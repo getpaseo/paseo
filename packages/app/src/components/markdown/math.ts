@@ -1,10 +1,10 @@
 import {
+  checkFenceContainerExit,
   classifyBlockLine,
   createBlockScanState,
   findLineEnd,
   isAsciiAlnum,
   isAsciiPunctuation,
-  isBlankRange,
   isClosingFenceAt,
   isWhitespaceChar,
   measureIndentAt,
@@ -159,20 +159,14 @@ function findClosingFence(
   let lineStart = contentStart;
   while (lineStart < source.length) {
     const { contentEnd, nextLineStart } = findLineEnd(source, lineStart);
-    const { quoteDepth: lineQuoteDepth, offset: afterQuotes } = stripBlockquotesAt(
+    const { exited, afterQuotes } = checkFenceContainerExit(
       source,
       lineStart,
       contentEnd,
+      quoteDepth,
+      listMinIndent,
     );
-    if (lineQuoteDepth < quoteDepth) {
-      return { closed: false, exitedAt: lineStart };
-    }
-    if (
-      listMinIndent > 0 &&
-      lineQuoteDepth === quoteDepth &&
-      !isBlankRange(source, afterQuotes, contentEnd) &&
-      measureIndentAt(source, afterQuotes, contentEnd).spaces < listMinIndent
-    ) {
+    if (exited) {
       return { closed: false, exitedAt: lineStart };
     }
     if (isClosingFenceAt(source, afterQuotes, contentEnd, maxCloseIndent, char, minLength)) {

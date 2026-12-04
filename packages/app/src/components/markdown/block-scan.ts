@@ -275,6 +275,28 @@ export function isClosingFenceAt(
   return true;
 }
 
+export function checkFenceContainerExit(
+  source: string,
+  lineStart: number,
+  contentEnd: number,
+  openQuoteDepth: number,
+  listMinIndent: number,
+): { exited: boolean; quoteDepth: number; afterQuotes: number } {
+  const { quoteDepth, offset: afterQuotes } = stripBlockquotesAt(source, lineStart, contentEnd);
+  if (quoteDepth < openQuoteDepth) {
+    return { exited: true, quoteDepth, afterQuotes };
+  }
+  if (
+    listMinIndent > 0 &&
+    quoteDepth === openQuoteDepth &&
+    !isBlankRange(source, afterQuotes, contentEnd) &&
+    measureIndentAt(source, afterQuotes, contentEnd).spaces < listMinIndent
+  ) {
+    return { exited: true, quoteDepth, afterQuotes };
+  }
+  return { exited: false, quoteDepth, afterQuotes };
+}
+
 export function createBlockScanState(): BlockScanState {
   return {
     listIndents: [],

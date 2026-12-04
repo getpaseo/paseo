@@ -1,4 +1,5 @@
 import {
+  checkFenceContainerExit,
   isAsciiAlnum,
   isAsciiPunctuation,
   isBlankRange,
@@ -35,6 +36,7 @@ interface OpenFence {
   lineStart: number;
   quoteDepth: number;
   maxCloseIndent: number;
+  listMinIndent: number;
   hasContent: boolean;
 }
 
@@ -381,8 +383,16 @@ function stepFenceLine(
   const { quoteDepth, offset } = stripBlockquotes(text);
 
   if (state.openFence !== null) {
-    if (quoteDepth < state.openFence.quoteDepth) {
-      // Leaving the blockquote closes any fence opened inside it.
+    if (
+      checkFenceContainerExit(
+        text,
+        0,
+        text.length,
+        state.openFence.quoteDepth,
+        state.openFence.listMinIndent,
+      ).exited
+    ) {
+      // Leaving the blockquote or enclosing list closes any fence opened inside it.
       state.openFence = null;
     } else if (
       isClosingFence(
@@ -448,6 +458,7 @@ function stepFenceLine(
       lineStart,
       quoteDepth,
       maxCloseIndent: lineIndentBase + 3,
+      listMinIndent: lineIndentBase,
       hasContent: false,
     };
     return;

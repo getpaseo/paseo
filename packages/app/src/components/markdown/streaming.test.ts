@@ -610,6 +610,14 @@ describe("streaming Markdown math safety", () => {
     expect(stabilizeStreamingMarkdown("Compute \\(a * b\\) and **bold")).toBe(
       "Compute \\(a * b\\) and **bold**",
     );
+
+    // An unclosed list-nested fence ends once a non-blank line exits the list container.
+    expect(stabilizeStreamingMarkdown("- ~~~sh\n  echo ok\nOutside\n$$")).toBe(
+      "- ~~~sh\n  echo ok\nOutside\n",
+    );
+    expect(stabilizeStreamingMarkdown("- ~~~sh\n  echo ok\nOutside **bo")).toBe(
+      "- ~~~sh\n  echo ok\nOutside **bo**",
+    );
   });
 
   it("maintains incremental stabilizer parity and idempotence across math streaming prefixes", () => {
