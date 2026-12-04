@@ -52,6 +52,6 @@ Both daemons default to port 6767. Launch this one once, quit it, then change `d
 ## Known limits
 
 - Close the app from its window. Stopping `flatpak run` or its service did not close the host app.
-- Update by rebuilding. The in-app updater has not been tested with this package.
+- Update by rebuilding. The in-app updater skips this package because `APPIMAGE` is not set.
 - No AppStream metadata, so it is not ready for a software store.
 - Tested only on x86_64 Bazzite.
