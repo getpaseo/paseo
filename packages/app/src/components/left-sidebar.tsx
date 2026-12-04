@@ -37,10 +37,7 @@ import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-nativ
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import {
-  TitlebarDragRegion,
-  WINDOW_CONTENT_DATASET,
-} from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import {
   resolveDesktopSidebarInsetLeft,
@@ -698,15 +695,13 @@ function MobileSidebar({
 
 interface SidebarNavScrollProps {
   closeGestureRef: RefObject<GestureType | undefined>;
-  /** Web only: the viewport emits no window regions (see WINDOW_CONTENT_DATASET). */
-  windowContent?: boolean;
   children: ReactNode;
 }
 
 // The capped, scrolling nav block shared by the mobile and desktop sidebars, with the
 // divider below it. The divider is a sibling because Unistyles does not patch the
 // gesture-handler ScrollView.
-function SidebarNavScroll({ closeGestureRef, windowContent, children }: SidebarNavScrollProps) {
+function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
   return (
     <>
       {platformIsNative ? (
@@ -723,7 +718,6 @@ function SidebarNavScroll({ closeGestureRef, windowContent, children }: SidebarN
         </GHScrollView>
       ) : (
         <ScrollView
-          dataSet={windowContent ? WINDOW_CONTENT_DATASET : undefined}
           style={styles.navScroll}
           showsVerticalScrollIndicator={false}
           alwaysBounceVertical={false}
@@ -899,11 +893,8 @@ function DesktopSidebar({
               </View>
             ) : null}
           </View>
-          {/* The drag overlay stays above this viewport: Electron does not clip
-              app-region rects to scroll viewports, so a scrolled-out row would
-              still claim its no-drag rect. */}
           {hasNavRows ? (
-            <SidebarNavScroll closeGestureRef={closeGestureRef} windowContent>
+            <SidebarNavScroll closeGestureRef={closeGestureRef}>
               <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={closeSidebar} />
             </SidebarNavScroll>
           ) : null}

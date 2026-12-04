@@ -39,6 +39,8 @@ interface AttachedBrowserRegistration {
 
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
+  deviceName: readArgValue("--paseo-device-name="),
+  osVersion: readArgValue("--paseo-os-version="),
   windowChromeMode: readWindowChromeMode(),
   browserHostLabel: readArgValue("--paseo-browser-host-label="),
   browserHostInstanceId: readArgValue("--paseo-browser-host-instance-id="),

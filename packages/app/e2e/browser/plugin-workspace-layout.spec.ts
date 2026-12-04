@@ -326,3 +326,286 @@ test("a file a plugin opens in another workspace waits there on a phone", async 
     });
   });
 });
+
+const PARAMS_AND_IDENTITY_ENTRY = `import {
+  type PluginClientContext,
+  type PluginWorkspacePanelProps,
+  useTabState,
+  useWorkspaceLayout,
+} from "@getpaseo/plugin/client";
+import { Pressable, Text, View } from "react-native";
+import { z } from "zod";
+
+const decisionParams = z.object({ decisionId: z.string() });
+const decisionStateSchema = z.object({ note: z.string() });
+
+function DecisionsPanel({
+  params,
+  revision,
+  tab,
+  theme,
+}: PluginWorkspacePanelProps<z.infer<typeof decisionParams>>) {
+  const [state, setState] = useTabState(tab, decisionStateSchema, { note: "initial" });
+  return (
+    <View style={{ flex: 1, padding: 16, gap: 8 }}>
+      <Text style={{ color: theme.colors.foreground }}>
+        {\`decision:\${params.decisionId}|rev:\${revision}|state:\${state.note}\`}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setState({ note: "pinned" })}
+      >
+        <Text style={{ color: theme.colors.foreground }}>Pin decision state</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const prParams = z.object({
+  prNumber: z.number(),
+  commentId: z.string().optional(),
+});
+
+function PrPanel({
+  workspaceId,
+  params,
+  revision,
+  theme,
+}: PluginWorkspacePanelProps<z.infer<typeof prParams>>) {
+  const readBack = useWorkspaceLayout(workspaceId, (layout) => {
+    const found = layout.tabs.find((entry) => entry.panelId === "workspace-layout/pr" && entry.params.prNumber === params.prNumber);
+    return found ? JSON.stringify(found.params) : "missing";
+  });
+  return (
+    <View style={{ flex: 1, padding: 16, gap: 8 }}>
+      <Text style={{ color: theme.colors.foreground }}>
+        {\`pr:\${params.prNumber}|comment:\${params.commentId ?? "none"}|rev:\${revision}\`}
+      </Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>
+        {\`readback:\${params.prNumber}:\${readBack}\`}
+      </Text>
+    </View>
+  );
+}
+
+function StaticPanel({ theme }: PluginWorkspacePanelProps) {
+  return (
+    <View style={{ flex: 1, padding: 16 }}>
+      <Text style={{ color: theme.colors.foreground }}>Static parameterless panel</Text>
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  client.addWorkspacePanel({
+    id: "decisions",
+    title: "Decisions",
+    icon: "ListChecks",
+    locations: ["explorer"],
+    params: decisionParams,
+    Component: DecisionsPanel,
+  });
+  client.addWorkspacePanel({
+    id: "pr",
+    title: "PR",
+    icon: "GitPullRequest",
+    params: prParams,
+    identity: (p) => String(p.prNumber),
+    Component: PrPanel,
+  });
+  client.addWorkspacePanel({
+    id: "static",
+    title: "Static",
+    icon: "Square",
+    locations: ["workspace", "explorer"],
+    Component: StaticPanel,
+  });
+
+  client.addCommandCenterItem({
+    id: "open-decision-d1",
+    title: "Open decision D1",
+    icon: "ListChecks",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "decisions", params: { decisionId: "D1" } });
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-decision-d2",
+    title: "Open decision D2",
+    icon: "ListChecks",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "decisions", params: { decisionId: "D2" } });
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-pr-1a",
+    title: "Open PR 1 comment a",
+    icon: "GitPullRequest",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "pr", params: { prNumber: 1, commentId: "a" } });
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-pr-2x",
+    title: "Open PR 2 comment x",
+    icon: "GitPullRequest",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "pr", params: { prNumber: 2, commentId: "x" } });
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-pr-1b",
+    title: "Open PR 1 comment b",
+    icon: "GitPullRequest",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "pr", params: { prNumber: 1, commentId: "b" } });
+    },
+  });
+
+  return () => {};
+}
+`;
+
+async function expectNewTabLauncherPanelAvailability(
+  page: Page,
+  input: { present: readonly string[]; absent: readonly string[] },
+): Promise<void> {
+  await mainPanes(page).first().getByTestId("workspace-new-tab-button").click();
+  const menu = page.getByTestId("workspace-new-tab-menu").filter({ visible: true });
+  for (const label of input.present) {
+    await expect(menu.getByText(label, { exact: true })).toBeVisible();
+  }
+  for (const label of input.absent) {
+    await expect(menu.getByText(label, { exact: true })).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+}
+
+async function expectDecisionsPanel(
+  page: Page,
+  input: { tabs: number; decisionId: string; revision: number; stateNote: string },
+): Promise<void> {
+  await expect(
+    explorer(page)
+      .getByTestId("workspace-tabs-row")
+      .getByRole("button", { name: "Decisions", exact: true }),
+  ).toHaveCount(input.tabs);
+  await expect(
+    explorer(page).getByText(
+      `decision:${input.decisionId}|rev:${input.revision}|state:${input.stateNote}`,
+      { exact: true },
+    ),
+  ).toBeVisible();
+}
+
+async function pinDecisionState(page: Page): Promise<void> {
+  await explorer(page).getByRole("button", { name: "Pin decision state" }).click();
+}
+
+async function expectPrPanel(
+  page: Page,
+  input: {
+    tabs: number;
+    prNumber: number;
+    commentId: string;
+    revision: number;
+    persistedParams?: { prNumber: number; commentId: string };
+  },
+): Promise<void> {
+  await expect(
+    mainPanes(page)
+      .first()
+      .getByTestId("workspace-tabs-row")
+      .getByRole("button", { name: "PR", exact: true }),
+  ).toHaveCount(input.tabs);
+  await expect(
+    page.getByText(`pr:${input.prNumber}|comment:${input.commentId}|rev:${input.revision}`, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  if (input.persistedParams) {
+    await expect(
+      page.getByText(`readback:${input.prNumber}:${JSON.stringify(input.persistedParams)}`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+  }
+}
+
+test("reused Explorer panels and keyed workspace panels deliver params, identity, revision, and tab state", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const example = await copyPluginExample("workspace-layout");
+  await writeFile(path.join(example.directory, "index.client.tsx"), PARAMS_AND_IDENTITY_ENTRY);
+  const workspace = await seedMockAgentWorkspace({
+    repoPrefix: "plugin-params-identity-",
+    title: AGENT_TITLE,
+    repo: { files: REPO_FILES },
+  });
+  try {
+    await withPluginInstalled(example.directory, async () => {
+      await page.setViewportSize(WIDE);
+      await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, ["workspace-layout"]);
+
+      await test.step("parameterless launcher hides panels with required params and keeps parameterless ones", async () => {
+        await expectNewTabLauncherPanelAvailability(page, {
+          present: ["Static"],
+          absent: ["PR", "Decisions"],
+        });
+      });
+
+      await test.step("reused Explorer panel updates params in place, bumps revision, and preserves tab.state", async () => {
+        await runCommand(page, "Open decision D1");
+        await expectDecisionsPanel(page, {
+          tabs: 1,
+          decisionId: "D1",
+          revision: 1,
+          stateNote: "initial",
+        });
+
+        await pinDecisionState(page);
+        await expectDecisionsPanel(page, {
+          tabs: 1,
+          decisionId: "D1",
+          revision: 1,
+          stateNote: "pinned",
+        });
+
+        await runCommand(page, "Open decision D2");
+        await expectDecisionsPanel(page, {
+          tabs: 1,
+          decisionId: "D2",
+          revision: 2,
+          stateNote: "pinned",
+        });
+      });
+
+      await test.step("keyed panel opens separate tabs per identity key and updates hint params on reveal", async () => {
+        await runCommand(page, "Open PR 1 comment a");
+        await expectPrPanel(page, { tabs: 1, prNumber: 1, commentId: "a", revision: 1 });
+
+        await runCommand(page, "Open PR 2 comment x");
+        await expectPrPanel(page, { tabs: 2, prNumber: 2, commentId: "x", revision: 1 });
+
+        await runCommand(page, "Open PR 1 comment b");
+        await expectPrPanel(page, {
+          tabs: 2,
+          prNumber: 1,
+          commentId: "b",
+          revision: 2,
+          persistedParams: { prNumber: 1, commentId: "b" },
+        });
+      });
+    });
+  } finally {
+    await workspace.cleanup();
+    await example.cleanup();
+  }
+});

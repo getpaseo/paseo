@@ -88,6 +88,7 @@ export default function contribute(server) {
       ${recordScope}
       return discover(scope, lookup${source === "claude" ? ", fetchApi" : ""});
     },
+    provider: '${source}',
     fetch: (input) => fetchUsage(inputSchema.parse(input), fetchApi, lookup),
   });
   return () => {};
@@ -1471,6 +1472,70 @@ export default function contribute(server) {
     expect(JSON.parse(await readFile(fetchCountFile, "utf8"))).toEqual({ claude: 1, codex: 1 });
   } finally {
     await feed?.release().catch(() => undefined);
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("#11529: stock claude and codex with harmless flags keep local usage while isolating flags and wrappers stay suppressed", async () => {
+  for (const name of API_HOST_ENV) vi.stubEnv(name, undefined);
+  const root = await mkdtemp(path.join(os.tmpdir(), "usage-chrome-flag-"));
+  const home = path.join(root, "home");
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+  vi.stubEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined);
+  vi.stubEnv("CODEX_HOME", undefined);
+  vi.stubEnv("XDG_DATA_HOME", undefined);
+  vi.stubEnv("XDG_CONFIG_HOME", undefined);
+  await json(path.join(home, ".claude", ".credentials.json"), {
+    claudeAiOauth: { accessToken: "fixture-default" },
+  });
+  await json(path.join(home, ".codex", "auth.json"), {
+    tokens: { access_token: "fixture-codex", account_id: "chatgpt-default" },
+  });
+  const builtinPlugins = await injectedUsageSources({
+    root,
+    lookup: { home, env: {} },
+    fetchApi: `async function fetchApi(url) {
+  if (String(url).endsWith('/profile')) {
+    return new Response(JSON.stringify({ account: { uuid: 'default' }, organization: { uuid: 'org' } }));
+  }
+  return new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: 15 } }, five_hour: { utilization: 25 } }));
+}`,
+  });
+  const daemon = await createTestPaseoDaemon({
+    pluginsEnabled: false,
+    agentClients: {},
+    builtinPlugins,
+    providerOverrides: {
+      claude: { command: ["claude", "--chrome"] },
+      codex: { command: ["codex", "--search"] },
+    },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const ids = async () =>
+    (await client.listUsageReports({ forceRefresh: true })).reports.map((entry) => entry.id).sort();
+  try {
+    await client.connect();
+    expect(await ids()).toEqual(["claude:default.org", "codex:chatgpt-default"]);
+
+    await client.patchDaemonConfig({
+      providers: {
+        claude: { command: ["claude", "--settings", path.join(root, "work.json")] },
+        codex: { command: ["codex", "--profile", "work"] },
+      },
+    });
+    expect(await ids()).toEqual([]);
+
+    await client.patchDaemonConfig({
+      providers: {
+        claude: { command: ["claude", "--chrome"] },
+        codex: { command: ["/opt/homebrew/bin/teamcodex", "run", "--"] },
+      },
+    });
+    expect(await ids()).toEqual(["claude:default.org"]);
+  } finally {
     await client.close();
     await daemon.close();
     await rm(root, { recursive: true, force: true });

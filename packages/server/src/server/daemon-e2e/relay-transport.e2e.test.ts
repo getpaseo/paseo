@@ -230,38 +230,35 @@ function parseEncryptedJson(sharedKey: Uint8Array, text: string): unknown {
   return JSON.parse(plaintext);
 }
 
-async function getAvailablePort(): Promise<number> {
+// Wrangler binds the port itself (`--port 0`) and reports it once it listens.
+// Reserving a free port first and passing it in races other test files that
+// bind ports between the reservation and wrangler's bind.
+async function waitForRelayListening(relay: ChildProcess, timeout = 60000): Promise<number> {
   return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => reject(new Error("Failed to acquire port")));
-        return;
-      }
-      server.close(() => resolve(address.port));
-    });
+    const output: string[] = [];
+    const cleanup = () => {
+      clearTimeout(timer);
+      relay.stdout?.off("data", onData);
+      relay.stderr?.off("data", onData);
+      relay.off("exit", onExit);
+    };
+    const fail = (reason: string) => {
+      cleanup();
+      reject(new Error(`${reason}. Recent output:\n${output.slice(-20).join("")}`));
+    };
+    const onData = (data: Buffer) => {
+      output.push(data.toString());
+      const ready = /Ready on http:\/\/127\.0\.0\.1:(\d+)\r?\n/.exec(output.join(""));
+      if (!ready) return;
+      cleanup();
+      resolve(Number(ready[1]));
+    };
+    const onExit = (code: number | null) => fail(`Local relay exited with code ${code}`);
+    const timer = setTimeout(() => fail(`Local relay did not listen within ${timeout}ms`), timeout);
+    relay.stdout?.on("data", onData);
+    relay.stderr?.on("data", onData);
+    relay.once("exit", onExit);
   });
-}
-
-async function waitForServer(port: number, timeout = 15000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const socket = net.connect(port, "127.0.0.1", () => {
-          socket.end();
-          resolve();
-        });
-        socket.on("error", reject);
-      });
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`Server did not start on port ${port} within ${timeout}ms`);
 }
 
 async function waitForRelayWebSocketReady(port: number, timeout = 60000): Promise<void> {
@@ -333,7 +330,6 @@ async function waitForCapturedLog(
       await waitForRelayWebSocketReady(relayPort, 60000);
       return;
     }
-    relayPort = options.port ?? (await getAvailablePort());
     const relayDir = path.resolve(process.cwd(), "../relay");
     const relayArgs = [
       "wrangler",
@@ -342,7 +338,7 @@ async function waitForCapturedLog(
       "--ip",
       "127.0.0.1",
       "--port",
-      String(relayPort),
+      String(options.port ?? 0),
       "--live-reload=false",
       "--show-interactive-dev-session=false",
     ];
@@ -386,7 +382,7 @@ async function waitForCapturedLog(
       }
     });
 
-    await waitForServer(relayPort, 30000);
+    relayPort = await waitForRelayListening(relayProcess);
     await waitForRelayWebSocketReady(relayPort, 60000);
   };
 
@@ -394,6 +390,7 @@ async function waitForCapturedLog(
     if (!relayProcess) return;
     const process = relayProcess;
     relayProcess = null;
+    if (process.exitCode !== null || process.signalCode !== null) return;
     const exited = once(process, "exit");
     process.kill("SIGTERM");
     await withTimeout(exited, 10000, "Local relay did not stop");

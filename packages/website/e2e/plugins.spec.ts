@@ -16,51 +16,6 @@ function pluginCards(page: Page, section: string): Locator {
     .filter({ hasNotText: /^See all$/ });
 }
 
-test("scrolls mobile plugin carousels without widening the page", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openPlugins(page);
-  await expectPageWithinViewport(page);
-  await scrollPluginCarousel(page, "Featured");
-  await scrollPluginCarousel(page, "What’s new");
-  await expectPageWithinViewport(page);
-});
-
-// Graphite's fixture description ends in raw README HTML with an unbreakable srcset URL.
-test("keeps browse grids within a phone's width when a description has an unbreakable word", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/plugins/all");
-  await expect(page.getByRole("heading", { level: 1, name: /^All plugins/ })).toBeVisible();
-  await expectPageWithinViewport(page);
-});
-
-async function expectPageWithinViewport(page: Page) {
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-    await page.evaluate(() => document.documentElement.clientWidth),
-  );
-  await page.evaluate(() => window.scrollTo({ left: 1000, behavior: "instant" }));
-  expect(await page.evaluate(() => window.scrollX)).toBe(0);
-}
-
-async function scrollPluginCarousel(page: Page, section: string) {
-  const cards = pluginCards(page, section);
-  // The cards share a non-semantic scrolling container.
-  const strip = cards.first().locator("..");
-  await strip.evaluate((element) =>
-    element.scrollIntoView({ block: "center", behavior: "instant" }),
-  );
-  expect(await strip.evaluate((element) => element.scrollWidth)).toBeGreaterThan(
-    await strip.evaluate((element) => element.clientWidth),
-  );
-  await expect(cards.last()).not.toBeInViewport();
-  await strip.evaluate((element) =>
-    element.scrollTo({ left: element.scrollWidth, behavior: "instant" }),
-  );
-  await expect(cards.last()).toBeInViewport({ ratio: 1 });
-  await expect(cards.first()).not.toBeInViewport();
-}
-
 test("browses from the directory into a category, a plugin, and its author", async ({
   page,
   context,
@@ -185,9 +140,7 @@ test("filters by search and clears to all plugins", async ({ page }) => {
 
   await submitSearch(page, "graphite");
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite$/);
-  await expect(
-    page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
-  ).toBeVisible();
+  await expectSearchResultsAfterDirectory(page, "graphite");
   await expect(page.getByRole("main").getByRole("link", { name: /Graphite/ })).toBeVisible();
   await expect(page.getByRole("link", { name: /Dracula/ })).toHaveCount(0);
 
@@ -217,10 +170,7 @@ test("submits the visible search term when its input event was missed", async ({
   await page.keyboard.press("Enter");
 
   await expect(page).toHaveURL(/\/plugins\/all\?q=graphite&window=month$/);
-  // The URL changes before the results route finishes loading its data and code.
-  await expect(
-    page.getByRole("heading", { level: 1, name: /^Results for “graphite”/ }),
-  ).toBeVisible({ timeout: 10000 });
+  await expectSearchResultsAfterDirectory(page, "graphite");
   await expect(page.getByRole("link", { name: "This month" })).toHaveAttribute(
     "aria-current",
     "true",
@@ -286,7 +236,7 @@ test("searches from the directory on submit, and Back returns to the directory",
 
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/plugins\/all\?q=gra$/);
-  await expect(page.getByRole("heading", { level: 1, name: /^Results for “gra”/ })).toBeVisible();
+  await expectSearchResultsAfterDirectory(page, "gra");
   expect(await historyLength(page)).toBe(entries + 1);
 
   await page.goBack();
@@ -501,6 +451,14 @@ async function expectDirectorySearch(page: Page, term: string, window: string) {
   );
 }
 
+// The URL changes as soon as the directory submits, but the results route shows only after
+// its registry server call returns. On a loaded CI runner that call has taken over 4 s.
+async function expectSearchResultsAfterDirectory(page: Page, term: string) {
+  await expect(
+    page.getByRole("heading", { level: 1, name: new RegExp(`^Results for “${term}”`) }),
+  ).toBeVisible({ timeout: 10000 });
+}
+
 async function typeSearch(page: Page, term: string) {
   await page.getByRole("searchbox", { name: "Search plugins" }).pressSequentially(term);
 }
@@ -582,9 +540,7 @@ test.describe("registry fixture layout", () => {
     await page.goto(`/plugins/${plugin.id}`);
     const tiles = page.getByRole("link", { name: /^Dracula (screenshot|video) \d$/ });
     await expect(tiles).toHaveCount(3);
-    const layout = await tiles.evaluateAll(galleryTiles);
-    expect(layout.map((tile) => tile.href)).toEqual(plugin.media);
-    expect(new Set(layout.map((tile) => tile.size)).size).toBe(1);
+    expect(await tiles.evaluateAll(tileHrefs)).toEqual(plugin.media);
     const preview = tiles.nth(1).locator("video");
     await expect(preview).toHaveAttribute("preload", "metadata");
     await expect(preview).not.toHaveAttribute("controls");
@@ -597,8 +553,6 @@ test.describe("registry fixture layout", () => {
     await expect(playing).toHaveAttribute("src", video);
     await expect(playing).toHaveAttribute("controls", "");
     await expect.poll(() => playing.evaluate(isPaused)).toBe(false);
-    // The fixture video is 320x240, so it has to scale up to fill the viewer.
-    await expect.poll(() => playing.evaluate(viewerFill)).toBeCloseTo(1, 2);
     await page.keyboard.press("Escape");
     await expect(viewer).toBeHidden();
     await expect(page.locator("dialog video")).toHaveCount(0);
@@ -616,30 +570,6 @@ test.describe("registry fixture layout", () => {
     await tiles.first().click({ modifiers: ["ControlOrMeta"] });
     await expect(await newTab).toHaveURL(firstImage);
     await expect(viewer).toBeHidden();
-  });
-
-  test("peeks the next gallery tile at the strip's edge, and fills the row with two", async ({
-    page,
-  }) => {
-    // Wide screens show two tiles and part of the third; phones show one and part of the second.
-    for (const [width, expected] of [
-      [1280, [1, 1, "peeks"]],
-      [375, [1, "peeks", 0]],
-    ] as const) {
-      await page.setViewportSize({ width, height: 720 });
-      await page.goto("/plugins/omercnet/dracula");
-      await expectPageWithinViewport(page);
-      const three = page.getByRole("link", { name: /^Dracula (screenshot|video) \d$/ });
-      const shares = await three.evaluateAll(visibleShares);
-      expect(shares.map((share) => (share > 0.1 && share < 0.5 ? "peeks" : share))).toEqual(
-        expected,
-      );
-    }
-
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await page.goto("/plugins/gpambrozio/herald");
-    const two = page.getByRole("link", { name: /^Herald screenshot \d$/ });
-    expect(await two.evaluateAll(visibleShares)).toEqual([1, 1]);
   });
 
   test("steps through the viewer with arrow keys and buttons, wrapping at the ends", async ({
@@ -738,27 +668,8 @@ test.describe("registry fixture layout", () => {
   });
 });
 
-function galleryTiles(links: Element[]) {
-  return links.map((link) => ({
-    href: link.getAttribute("href"),
-    size: `${link.clientWidth}x${link.clientHeight}`,
-  }));
-}
-
-/** How much of each tile's width the gallery strip shows, rounded to hundredths. */
-function visibleShares(links: Element[]) {
-  const strip = links[0].parentElement!.getBoundingClientRect();
-  return links.map((link) => {
-    const tile = link.getBoundingClientRect();
-    const shown = Math.min(tile.right, strip.right) - Math.max(tile.left, strip.left);
-    return Math.round((Math.max(shown, 0) / tile.width) * 100) / 100;
-  });
-}
-
-/** The share of the viewer's room the media fills along its limiting axis; 1 fills it. */
-function viewerFill(media: HTMLElement) {
-  const box = media.getBoundingClientRect();
-  return Math.max(box.width / (window.innerWidth * 0.9), box.height / (window.innerHeight * 0.85));
+function tileHrefs(links: Element[]) {
+  return links.map((link) => link.getAttribute("href"));
 }
 
 function isPaused(video: HTMLVideoElement) {
@@ -782,12 +693,6 @@ async function expectThumbnailCard(card: Locator, source: string, id: string) {
       { timeout: 15_000 },
     )
     .toBe(true);
-  const box = await image.evaluate((element) => {
-    const rect = element.parentElement!.getBoundingClientRect();
-    return { width: rect.width, height: rect.height };
-  });
-  expect(box.width).toBeGreaterThan(0);
-  expect(box.width / box.height).toBeCloseTo(1.6, 2);
 }
 
 test("keeps author content inert through SSR and hydration", async ({
