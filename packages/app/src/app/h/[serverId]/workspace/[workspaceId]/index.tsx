@@ -24,6 +24,7 @@ import {
   type WorkspaceSplitView,
 } from "@/screens/workspace/workspace-split-view";
 import { WindowChromeRegion } from "@/utils/desktop-window";
+import { usePointerDownCapture } from "@/hooks/use-pointer-down-capture";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -316,7 +317,10 @@ function WorkspaceSplitDivider({
     }
   }, []);
   const dividerStyle = useMemo(
-    () => StyleSheet.compose(styles.splitDivider, { left: `${splitView.leftFraction * 100}%` }),
+    () =>
+      StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitDivider, {
+        left: `${splitView.leftFraction * 100}%`,
+      }),
     [splitView.leftFraction],
   );
   return (
@@ -342,8 +346,14 @@ function resolveSplitSideStyle(
   if (!side || leftFraction === null) return undefined;
   const boundary = `${leftFraction * 100}%` as const;
   return side === "left"
-    ? StyleSheet.compose(styles.splitSide, { left: 0, width: boundary })
-    : StyleSheet.compose(styles.splitSide, { left: boundary, right: 0 });
+    ? StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitSide, {
+        left: 0,
+        width: boundary,
+      })
+    : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitSide, {
+        left: boundary,
+        right: 0,
+      });
 }
 
 function WorkspaceDeckEntry({
@@ -381,9 +391,10 @@ function WorkspaceDeckEntry({
   // Pressing into the other side makes it the route's workspace, so keyboard shortcuts, the
   // sidebar selection and the URL follow the side you are working in.
   const focusSplitSide = useCallback(() => {
-    if (active || !splitSide) return;
     navigateToWorkspace({ serverId: selection.serverId, workspaceId: selection.workspaceId });
-  }, [active, selection, splitSide]);
+  }, [selection]);
+  const splitSideRef = useRef<View>(null);
+  usePointerDownCapture(splitSideRef, splitSide && !active ? focusSplitSide : null);
 
   if (!shouldKeepMounted) {
     return null;
@@ -397,8 +408,9 @@ function WorkspaceDeckEntry({
     >
       <WindowChromeRegion corners={resolveSplitSideWindowChromeCorners(splitSide)}>
         <View
+          ref={splitSideRef}
+          collapsable={false}
           style={styles.splitSideContent}
-          onPointerDownCapture={splitSide ? focusSplitSide : undefined}
           testID={splitSide ? `workspace-deck-split-${splitSide}` : undefined}
         >
           <WorkspaceScreen

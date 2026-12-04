@@ -61,7 +61,7 @@ import {
   FloatingPanelPortalHostNameProvider,
 } from "@/components/ui/floating-panel-portal";
 import { SplitContainer } from "@/components/split-container";
-import { RetainedPanel } from "@/components/retained-panel";
+import { RetainedPanel, useRetainedPanelActive } from "@/components/retained-panel";
 import { WorkspaceActions } from "@/git/workspace-actions";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { WorkspaceScriptsButton, useWorkspaceScriptActions } from "@/screens/workspace/scripts";
@@ -1024,6 +1024,15 @@ function DesktopCenterColumnChrome({
   );
 }
 
+/**
+ * A workspace shown beside the focused one is on screen without owning the route. It loads its
+ * data like the focused workspace; focus only decides who owns shortcuts and selection.
+ */
+function useIsWorkspaceDataDemanded(isRouteFocused: boolean): boolean {
+  const isWorkspaceOnScreen = useRetainedPanelActive();
+  return isRouteFocused || isWorkspaceOnScreen;
+}
+
 function WorkspaceScreenContent({
   serverId,
   workspaceId,
@@ -1040,6 +1049,7 @@ function WorkspaceScreenContent({
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const desktopFocusModeEnabled = isFocusModeEnabled && !isMobile;
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
+  const isWorkspaceDataDemanded = useIsWorkspaceDataDemanded(isRouteFocused);
 
   const normalizedServerId = useMemo(() => trimNonEmpty(decodeSegment(serverId)) ?? "", [serverId]);
   useActiveRefusalHost(normalizedServerId, isRouteFocused);
@@ -1205,7 +1215,7 @@ function WorkspaceScreenContent({
   } = useWorkspaceTerminals({
     client,
     isConnected,
-    isRouteFocused,
+    isRouteFocused: isWorkspaceDataDemanded,
     normalizedServerId,
     normalizedWorkspaceId,
     workspaceDirectory,
@@ -1516,7 +1526,7 @@ function WorkspaceScreenContent({
   );
 
   useLayoutEffect(() => {
-    if (!isRouteFocused) {
+    if (!isWorkspaceDataDemanded) {
       return;
     }
     if (!normalizedServerId || !normalizedWorkspaceId || !persistenceKey) {
@@ -1553,7 +1563,7 @@ function WorkspaceScreenContent({
     hasHydratedWorkspaceLayoutStore,
     pendingTerminalCreateInput,
     createTerminalMutation.isPending,
-    isRouteFocused,
+    isWorkspaceDataDemanded,
     normalizedServerId,
     normalizedWorkspaceId,
     pendingByDraftId,
