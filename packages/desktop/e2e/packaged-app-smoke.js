@@ -1070,7 +1070,7 @@ async function smokeCliShim({ appPath, env }) {
   assertCleanDaemonStatusOutput(`${result.stdout}\n${result.stderr}`);
 }
 
-async function smokeColdCliDaemonStart({ appPath, executablePath }) {
+async function smokeColdCliDaemonStart({ appPath, executablePath, launchArgs = [] }) {
   const home = createTempDir("paseo-smoke-cli-daemon-home-");
   const pidPath = path.join(home, "paseo.pid");
   const port = await reserveLocalTcpPort();
@@ -1079,10 +1079,12 @@ async function smokeColdCliDaemonStart({ appPath, executablePath }) {
   configureIsolatedDaemonHome(home, listen);
 
   try {
-    const args = ["daemon", "start", "--home", home];
     if (executablePath) {
-      console.log("Packaged desktop smoke: cold-starting daemon through desktop executable");
-      const launch = getLaunchCommand(executablePath, ["daemon", "start"]);
+      const args = [...launchArgs, "daemon", "start"];
+      const launch = getLaunchCommand(executablePath, args);
+      console.log(
+        `Packaged desktop smoke: cold-starting daemon through ${executablePath} ${args.join(" ")}`,
+      );
       await runShellCommand({
         script: [launch.command, ...launch.args].map(shellQuote).join(" "),
         env: { ...env, PASEO_HOME: home, PASEO_ELECTRON_USER_DATA_DIR: home },
@@ -1090,7 +1092,12 @@ async function smokeColdCliDaemonStart({ appPath, executablePath }) {
       });
     } else {
       console.log("Packaged desktop smoke: cold-starting daemon through bundled CLI shim");
-      await runCliShimCommand({ appPath, env, args, label: "Bundled CLI shim cold daemon start" });
+      await runCliShimCommand({
+        appPath,
+        env,
+        args: ["daemon", "start", "--home", home],
+        label: "Bundled CLI shim cold daemon start",
+      });
     }
 
     const pidInfo = JSON.parse(await waitForFile(pidPath, "cold CLI daemon pid file"));
@@ -1336,7 +1343,7 @@ async function smokePackagedDesktopApp({
   assertLinuxDesktopIdentity(appPath);
   assertDarwinSigningAndLibraryValidation(appPath);
   if (process.platform === "linux") {
-    await smokeColdCliDaemonStart({ appPath, executablePath: getExecutablePath(appPath) });
+    await smokeColdCliDaemonStart({ appPath, executablePath, launchArgs });
   }
   await smokeColdCliDaemonStart({ appPath });
 
