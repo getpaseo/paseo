@@ -1056,3 +1056,43 @@ describe("provider icon SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("agent chat SDK boundary", () => {
+  it("exposes AgentChat and its props from client UI", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+      import {
+        AgentChat,
+        type AgentChatComposer,
+        type AgentChatProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      const plain: AgentChatComposer = { controls: "none", placeholder: "Message this agent" };
+
+      function Screen({ host, params }: PluginScreenProps) {
+        const props: AgentChatProps = { agentId: params.agentId ?? "", hostId: host.id };
+        return (
+          <>
+            <AgentChat {...props} />
+            <AgentChat agentId="agent-1" composer={plain} />
+            <AgentChat agentId="agent-1" composer={{ controls: "all" }} />
+            <AgentChat agentId="agent-1" composer={false} testID="chat" />
+            {/* @ts-expect-error agentId is required */}
+            <AgentChat hostId={host.id} />
+            {/* @ts-expect-error composer is false or options, never true */}
+            <AgentChat agentId="agent-1" composer={true} />
+            {/* @ts-expect-error controls is "all" or "none" */}
+            <AgentChat agentId="agent-1" composer={{ controls: "some" }} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Screen });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
