@@ -3,8 +3,8 @@ import { pressNewTabShortcut } from "./launcher";
 import { panWorkspaceTabsWithWheel } from "./workspace-tabs";
 import type { CreatedWorkspace } from "./with-workspace";
 
-const OVERFLOWING_TABS_VIEWPORT = { width: 760, height: 800 };
-const OVERFLOWING_TABS_COUNT = 12;
+const OVERFLOWING_TABS_VIEWPORT = { width: 1100, height: 800 };
+const OVERFLOWING_TABS_COUNT = 24;
 
 /** Open a narrow workspace with enough tabs to exercise the horizontal strip. */
 export async function openOverflowingWorkspaceTabs(
