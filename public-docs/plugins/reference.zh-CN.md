@@ -1773,7 +1773,7 @@ export default function contribute(client: PluginClientContext) {
 
 当用户能看到该标签页时，`visible` 为 `true`：它是其窗格的活动标签页、窗格正在显示、并且其工作区在屏幕上。
 用户切换标签页、隐藏 Explorer 或前往其他工作区或界面时，它变为 `false`。非活动标签页仍保持挂载，因此可以用
-它暂停轮询或动画。面板上方的 sheet、对话框和菜单不会改变它。在早于 Paseo 0.19.0 的应用中它为 `undefined`：
+它暂停轮询或动画。面板上方的 sheet、对话框和菜单不会改变它。在 Paseo 0.19.1 及更早的应用中它为 `undefined`：
 
 ```tsx
 function ReviewPanel({ visible }: PluginWorkspacePanelProps) {

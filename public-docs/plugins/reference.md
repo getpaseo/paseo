@@ -2198,8 +2198,8 @@ Paseo 0.19.0 or later.
 `visible` is `true` while the user can see the tab: it is its pane's active tab, its pane is shown,
 and its workspace is on screen. It turns `false` when the user switches tabs, hides the Explorer, or
 goes to another workspace or screen. Inactive tabs stay mounted, so use it to pause polling or
-animation. Sheets, dialogs, and menus over the panel do not change it. It is `undefined` on apps
-older than Paseo 0.19.0:
+animation. Sheets, dialogs, and menus over the panel do not change it. It is `undefined` on Paseo apps
+0.19.1 and older:
 
 ```tsx
 function ReviewPanel({ visible }: PluginWorkspacePanelProps) {
