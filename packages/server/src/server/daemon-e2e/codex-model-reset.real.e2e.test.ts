@@ -39,6 +39,9 @@ test("continues an existing Codex chat after clearing the model preference", asy
         status: "idle",
         lastMessage: "AFTER",
       });
+      expect(await client.fetchAgent({ agentId: agent.id })).toMatchObject({
+        agent: { model: null, runtimeInfo: { model: null } },
+      });
     } finally {
       await client.close();
       await daemon.close();
