@@ -95,7 +95,9 @@ const selectLeadingIcon = <ThemedCheckSquare size={14} uniProps={foregroundMuted
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
-const openBesideLeadingIcon = <ThemedColumns2 size={14} uniProps={foregroundMutedColorMapping} />;
+const openInSplitViewLeadingIcon = (
+  <ThemedColumns2 size={14} uniProps={foregroundMutedColorMapping} />
+);
 const closeSplitLeadingIcon = <ThemedX size={14} uniProps={foregroundMutedColorMapping} />;
 const removeFromSplitLeadingIcon = <ThemedMinus size={14} uniProps={foregroundMutedColorMapping} />;
 
@@ -190,7 +192,7 @@ function WorkspaceMenuItem({
 }
 
 /**
- * Shows the workspace beside the one you are working in, or removes it from the split it is in.
+ * Opens the workspace in split view next to the one you are working in, or removes it from the split.
  * Only layouts that split panes can show two workspaces.
  */
 function WorkspaceSplitMenuItem({
@@ -211,9 +213,9 @@ function WorkspaceSplitMenuItem({
   const target = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
   const splitIndex = resolveWorkspaceSplitIndex(split, target);
 
-  const openBeside = useCallback(() => {
+  const openInSplitView = useCallback(() => {
     if (!activeSelection) return;
-    useWorkspaceSplitStore.getState().openBeside({ active: activeSelection, target });
+    useWorkspaceSplitStore.getState().openInSplitView({ active: activeSelection, target });
     // Settings and other screens hide the deck; return to the workspace you were working in.
     navigateToWorkspace(activeSelection);
   }, [activeSelection, target]);
@@ -264,11 +266,11 @@ function WorkspaceSplitMenuItem({
   return (
     <WorkspaceMenuItem
       surface={surface}
-      testID={`sidebar-workspace-menu-open-beside-${workspaceKey}`}
-      leading={openBesideLeadingIcon}
-      onSelect={openBeside}
+      testID={`sidebar-workspace-menu-open-in-split-view-${workspaceKey}`}
+      leading={openInSplitViewLeadingIcon}
+      onSelect={openInSplitView}
     >
-      {t("sidebar.workspace.actions.openBeside")}
+      {t("sidebar.workspace.actions.openInSplitView")}
     </WorkspaceMenuItem>
   );
 }

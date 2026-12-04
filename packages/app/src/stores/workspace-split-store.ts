@@ -7,7 +7,7 @@ import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-worksp
 import {
   followActiveWorkspace,
   normalizeWorkspaceSplitSizes,
-  openWorkspaceBeside,
+  openWorkspaceInSplit,
   placeWorkspaceInSplit,
   removeWorkspaceFromSplit,
   type WorkspaceSplit,
@@ -35,7 +35,7 @@ type WorkspaceSplitPersistedState = z.infer<typeof WorkspaceSplitPersistedStateS
 
 interface WorkspaceSplitStoreState {
   split: WorkspaceSplit | null;
-  openBeside: (input: {
+  openInSplitView: (input: {
     active: ActiveWorkspaceSelection | null;
     target: ActiveWorkspaceSelection;
   }) => void;
@@ -64,8 +64,10 @@ export const useWorkspaceSplitStore = create<WorkspaceSplitStoreState>()(
   persist(
     (set) => ({
       split: null,
-      openBeside: ({ active, target }) =>
-        set((state) => changed(state, openWorkspaceBeside({ split: state.split, active, target }))),
+      openInSplitView: ({ active, target }) =>
+        set((state) =>
+          changed(state, openWorkspaceInSplit({ split: state.split, active, target })),
+        ),
       place: ({ active, target, drop }) =>
         set((state) =>
           changed(state, placeWorkspaceInSplit({ split: state.split, active, target, drop })),

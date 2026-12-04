@@ -26,8 +26,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { router, usePathname, type Href } from "expo-router";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { useWorkspaceRowDeckDrag } from "@/screens/workspace/workspace-deck-drop";
+import { useWorkspaceRowDeckDragRef } from "@/components/sidebar/use-workspace-row-deck-drag-ref";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
@@ -1141,21 +1140,12 @@ function WorkspaceRowInner({
   );
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
-  const canSplitWorkspaces = useWorkspaceLayoutStore((state) => state.layoutMode === "split-panes");
-  const rowNodeRef = useRef<View>(null);
-  const setActivatorNodeRef = dragHandleProps?.setActivatorNodeRef;
-  const setRowNodeRef = useCallback(
-    (node: View | null) => {
-      rowNodeRef.current = node;
-      (setActivatorNodeRef as ((element: View | null) => void) | undefined)?.(node);
-    },
-    [setActivatorNodeRef],
-  );
-  const deckDragTarget = useMemo(
-    () => ({ serverId: workspace.serverId, workspaceId: workspace.workspaceId }),
-    [workspace.serverId, workspace.workspaceId],
-  );
-  useWorkspaceRowDeckDrag(rowNodeRef, deckDragTarget, canSplitWorkspaces && !disableDrag);
+  const setRowNodeRef = useWorkspaceRowDeckDragRef({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    disabled: disableDrag,
+    setActivatorNodeRef: dragHandleProps?.setActivatorNodeRef,
+  });
 
   return (
     <SidebarWorkspaceRowFrame

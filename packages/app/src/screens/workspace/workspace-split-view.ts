@@ -81,7 +81,7 @@ function visibleSplit(
  * Shows `target` next to the active workspace, to its right. A full split replaces the side next
  * to the active one instead, so the user stays where they are working.
  */
-export function openWorkspaceBeside(input: {
+export function openWorkspaceInSplit(input: {
   split: WorkspaceSplit | null;
   active: ActiveWorkspaceSelection | null;
   target: ActiveWorkspaceSelection;

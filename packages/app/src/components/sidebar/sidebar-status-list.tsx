@@ -9,7 +9,6 @@ import {
   useState,
   type MutableRefObject,
   type ReactNode,
-  type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { View, Text, ScrollView } from "react-native";
@@ -42,6 +41,7 @@ import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
+import { useWorkspaceRowDeckDragRef } from "@/components/sidebar/use-workspace-row-deck-drag-ref";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
@@ -932,6 +932,12 @@ function StatusWorkspaceRowInnerContent({
   );
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
+  const setRowNodeRef = useWorkspaceRowDeckDragRef({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    disabled: disableDrag,
+    setActivatorNodeRef: dragHandleProps?.setActivatorNodeRef,
+  });
   const didLongPressRef = dragInteraction?.didLongPressRef;
   const startDragPress = dragInteraction?.handlePressIn;
   const moveDragPress = dragInteraction?.handleTouchMove;
@@ -992,7 +998,7 @@ function StatusWorkspaceRowInnerContent({
           <View
             {...dragAttributes}
             {...(disableDrag ? null : dragHandleProps?.listeners)}
-            ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+            ref={setRowNodeRef}
             style={styles.workspaceRowContainer}
             {...hoverHandlers}
           >

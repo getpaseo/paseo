@@ -3,7 +3,7 @@ import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-worksp
 import {
   followActiveWorkspace,
   normalizeWorkspaceSplitSizes,
-  openWorkspaceBeside,
+  openWorkspaceInSplit,
   placeWorkspaceInSplit,
   removeWorkspaceFromSplit,
   resolveWorkspaceSplitDropTarget,
@@ -33,16 +33,16 @@ function ids(value: WorkspaceSplit | null): string[] | null {
   return value ? value.workspaces.map((selection) => selection.workspaceId) : null;
 }
 
-describe("openWorkspaceBeside", () => {
+describe("openWorkspaceInSplit", () => {
   it("opens the target to the right of the active workspace", () => {
     expect(
-      openWorkspaceBeside({ split: null, active: workspace("a"), target: workspace("b") }),
+      openWorkspaceInSplit({ split: null, active: workspace("a"), target: workspace("b") }),
     ).toEqual(split(["a", "b"]));
   });
 
   it("opens a workspace from another host beside the active one", () => {
     expect(
-      openWorkspaceBeside({
+      openWorkspaceInSplit({
         split: null,
         active: workspace("a"),
         target: workspace("b", "other-host"),
@@ -51,7 +51,7 @@ describe("openWorkspaceBeside", () => {
   });
 
   it("adds a side next to the active one and keeps the others", () => {
-    const result = openWorkspaceBeside({
+    const result = openWorkspaceInSplit({
       split: split(["a", "b"], [0.3, 0.7]),
       active: workspace("a"),
       target: workspace("c"),
@@ -64,7 +64,7 @@ describe("openWorkspaceBeside", () => {
     expect(WORKSPACE_SPLIT_MAX_SIDES).toBe(10);
     const nine = split(fullSplitIds().slice(0, 9));
     expect(
-      openWorkspaceBeside({ split: nine, active: workspace("w8"), target: workspace("x") })
+      openWorkspaceInSplit({ split: nine, active: workspace("w8"), target: workspace("x") })
         ?.workspaces,
     ).toHaveLength(10);
   });
@@ -75,13 +75,13 @@ describe("openWorkspaceBeside", () => {
     const afterMiddle = fullIds.slice();
     afterMiddle[2] = "x";
     expect(
-      ids(openWorkspaceBeside({ split: full, active: workspace("w1"), target: workspace("x") })),
+      ids(openWorkspaceInSplit({ split: full, active: workspace("w1"), target: workspace("x") })),
     ).toEqual(afterMiddle);
     const beforeLast = fullIds.slice();
     beforeLast[fullIds.length - 2] = "x";
     expect(
       ids(
-        openWorkspaceBeside({
+        openWorkspaceInSplit({
           split: full,
           active: workspace(fullIds[fullIds.length - 1] ?? ""),
           target: workspace("x"),
@@ -92,21 +92,21 @@ describe("openWorkspaceBeside", () => {
 
   it("does nothing without an active workspace, for the active one, or for a side already shown", () => {
     const current = split(["a", "b"]);
-    expect(openWorkspaceBeside({ split: current, active: null, target: workspace("c") })).toBe(
+    expect(openWorkspaceInSplit({ split: current, active: null, target: workspace("c") })).toBe(
       current,
     );
     expect(
-      openWorkspaceBeside({ split: current, active: workspace("a"), target: workspace("a") }),
+      openWorkspaceInSplit({ split: current, active: workspace("a"), target: workspace("a") }),
     ).toBe(current);
     expect(
-      openWorkspaceBeside({ split: current, active: workspace("a"), target: workspace("b") }),
+      openWorkspaceInSplit({ split: current, active: workspace("a"), target: workspace("b") }),
     ).toBe(current);
   });
 
   it("starts a new split when the active workspace is outside the saved one", () => {
     expect(
       ids(
-        openWorkspaceBeside({
+        openWorkspaceInSplit({
           split: split(["a", "b"]),
           active: workspace("x"),
           target: workspace("y"),
