@@ -193,7 +193,16 @@ export function useAnchoredPosition({
 
     setPosition(holdSurfaceEdge(result, visibleContentSize.height));
     setActualPlacement(result.actualPlacement);
-  }, [triggerRect, visibleContentSize, screenWidth, screenHeight, side, align, offset, flipHorizontal]);
+  }, [
+    triggerRect,
+    visibleContentSize,
+    screenWidth,
+    screenHeight,
+    side,
+    align,
+    offset,
+    flipHorizontal,
+  ]);
 
   const onContentLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {

@@ -271,3 +271,80 @@ describe("submenu flyout side", () => {
     expect(flyout.left).toBeGreaterThanOrEqual(panel.right - MAX_OVERLAP);
   });
 });
+
+function scrollerInside(root: HTMLElement): HTMLElement {
+  const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))];
+  const scroller = candidates.find((candidate) => {
+    const overflowY = getComputedStyle(candidate).overflowY;
+    return (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      candidate.scrollHeight > candidate.clientHeight + 1
+    );
+  });
+  if (!scroller) throw new Error("The scrollable menu surface has no scroll viewport");
+  return scroller;
+}
+
+describe("scrollable menu surface on window resize", () => {
+  const ITEM_COUNT = 40;
+
+  beforeEach(async () => {
+    await page.viewport(1280, 720);
+  });
+
+  it("stays inside the window when shrunk and scrolls to the last item", async () => {
+    mount(
+      <View style={AWAY_FROM_EDGE}>
+        <MenuRoot>
+          <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+            <Text>Open menu</Text>
+          </MenuTrigger>
+          <MenuSurface scrollable width={232} testID="panel">
+            {Array.from({ length: ITEM_COUNT }, (_, index) => (
+              <MenuItem key={index} testID={`scroll-item-${index}`} closeOnSelect={false}>
+                {`Item ${index}`}
+              </MenuItem>
+            ))}
+          </MenuSurface>
+        </MenuRoot>
+      </View>,
+    );
+    act(() => element("pill").click());
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel");
+    const initialRect = panel.getBoundingClientRect();
+    expect(initialRect.top).toBeGreaterThanOrEqual(0);
+    expect(initialRect.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(initialRect.height).toBeLessThan(window.innerHeight);
+
+    // Wait for initial item focus so it does not reset scroll position right after scrolling.
+    await expect
+      .poll(() => document.activeElement?.getAttribute("data-testid"))
+      .toBe("scroll-item-0");
+
+    const lastItem = element(`scroll-item-${ITEM_COUNT - 1}`);
+    expect(lastItem.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
+
+    await page.viewport(1280, 540);
+    await expect.poll(() => panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(540);
+
+    const scroller = scrollerInside(panel);
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+    await expect
+      .poll(() => {
+        const row = lastItem.getBoundingClientRect();
+        const surface = panel.getBoundingClientRect();
+        return row.top >= surface.top && row.bottom <= surface.bottom + 1;
+      })
+      .toBe(true);
+  });
+});
