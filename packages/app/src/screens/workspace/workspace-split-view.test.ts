@@ -24,6 +24,11 @@ function split(workspaceIds: string[], sizes?: number[]): WorkspaceSplit {
   };
 }
 
+/** Workspace ids "w0".."wN" for a split at the limit. */
+function fullSplitIds(): string[] {
+  return Array.from({ length: WORKSPACE_SPLIT_MAX_SIDES }, (_, index) => `w${index}`);
+}
+
 function ids(value: WorkspaceSplit | null): string[] | null {
   return value ? value.workspaces.map((selection) => selection.workspaceId) : null;
 }
@@ -55,15 +60,34 @@ describe("openWorkspaceBeside", () => {
     expect(result?.sizes).toEqual([1 / 3, 1 / 3, 1 / 3]);
   });
 
+  it("keeps adding sides up to the deck's mounted-workspace limit", () => {
+    expect(WORKSPACE_SPLIT_MAX_SIDES).toBe(10);
+    const nine = split(fullSplitIds().slice(0, 9));
+    expect(
+      openWorkspaceBeside({ split: nine, active: workspace("w8"), target: workspace("x") })
+        ?.workspaces,
+    ).toHaveLength(10);
+  });
+
   it("replaces the side next to the active one when the split is full", () => {
-    const full = split(["a", "b", "c", "d"]);
+    const fullIds = fullSplitIds();
+    const full = split(fullIds);
+    const afterMiddle = fullIds.slice();
+    afterMiddle[2] = "x";
     expect(
-      ids(openWorkspaceBeside({ split: full, active: workspace("b"), target: workspace("e") })),
-    ).toEqual(["a", "b", "e", "d"]);
+      ids(openWorkspaceBeside({ split: full, active: workspace("w1"), target: workspace("x") })),
+    ).toEqual(afterMiddle);
+    const beforeLast = fullIds.slice();
+    beforeLast[fullIds.length - 2] = "x";
     expect(
-      ids(openWorkspaceBeside({ split: full, active: workspace("d"), target: workspace("e") })),
-    ).toEqual(["a", "b", "e", "d"]);
-    expect(full.workspaces).toHaveLength(WORKSPACE_SPLIT_MAX_SIDES);
+      ids(
+        openWorkspaceBeside({
+          split: full,
+          active: workspace(fullIds[fullIds.length - 1] ?? ""),
+          target: workspace("x"),
+        }),
+      ),
+    ).toEqual(beforeLast);
   });
 
   it("does nothing without an active workspace, for the active one, or for a side already shown", () => {
@@ -129,15 +153,19 @@ describe("placeWorkspaceInSplit", () => {
     ).toEqual(["a", "c", "b"]);
   });
 
-  it("replaces a side when the split is full", () => {
+  it("replaces a side when the split is full and keeps the widths", () => {
+    const fullIds = fullSplitIds();
+    const full = split(fullIds);
     const result = placeWorkspaceInSplit({
-      split: split(["a", "b", "c", "d"], [0.1, 0.2, 0.3, 0.4]),
-      active: workspace("a"),
-      target: workspace("e"),
+      split: full,
+      active: workspace("w0"),
+      target: workspace("x"),
       drop: { index: 2, position: "after" },
     });
-    expect(ids(result)).toEqual(["a", "b", "e", "d"]);
-    expect(result?.sizes).toEqual([0.1, 0.2, 0.3, 0.4]);
+    const expected = fullIds.slice();
+    expected[2] = "x";
+    expect(ids(result)).toEqual(expected);
+    expect(result?.sizes).toEqual(full.sizes);
   });
 
   it("moves a workspace already in the split and keeps the widths", () => {

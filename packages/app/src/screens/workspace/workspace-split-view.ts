@@ -1,5 +1,8 @@
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { areWorkspaceSelectionsEqual } from "@/screens/workspace/workspace-deck-retention";
+import {
+  areWorkspaceSelectionsEqual,
+  WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
+} from "@/screens/workspace/workspace-deck-retention";
 
 /** Workspaces shown side by side, left to right. The route's workspace is the focused side. */
 export interface WorkspaceSplit {
@@ -8,8 +11,11 @@ export interface WorkspaceSplit {
   sizes: number[];
 }
 
-/** Four sides keep each workspace usable on a large screen. */
-export const WORKSPACE_SPLIT_MAX_SIDES = 4;
+/**
+ * A split shows as many workspaces as the deck keeps mounted, so every side stays live and none
+ * remounts when focus moves between them.
+ */
+export const WORKSPACE_SPLIT_MAX_SIDES = WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES;
 /** Narrowest a side gets when resizing, as a fraction of the deck. */
 export const WORKSPACE_SPLIT_MIN_SIZE = 0.12;
 
