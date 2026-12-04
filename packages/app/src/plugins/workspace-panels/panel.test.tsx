@@ -302,4 +302,89 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     });
     expect(mounted.container.textContent).toBe("a1|7|c2|2");
   });
+
+  it("shows unavailable when a restored tab target fails the current params schema", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "v1-ok"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+    expect(mounted.container.textContent).toBe("v1-ok");
+
+    // Simulate upgrading the plugin to require `decisionId: z.string()` while the old tab remains in layout.
+    await act(async () => {
+      installPluginWithBundle(`(function(require) {
+        const React = require("react");
+        const { Text } = require("react-native");
+        const { z } = require("zod");
+        return { default: function(client) {
+          client.addWorkspacePanel({
+            id: "decision",
+            title: "Decision",
+            icon: "File",
+            params: z.object({ decisionId: z.string() }),
+            Component: ({ params }) => React.createElement(Text, null, params.decisionId.toUpperCase()),
+          });
+          return function() {};
+        }};
+      })`);
+    });
+
+    expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
+  });
+
+  it("validates and applies schema defaults when rendering a restored tab target", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "v1-ok"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+    expect(mounted.container.textContent).toBe("v1-ok");
+
+    await act(async () => {
+      installPluginWithBundle(`(function(require) {
+        const React = require("react");
+        const { Text } = require("react-native");
+        const { z } = require("zod");
+        return { default: function(client) {
+          client.addWorkspacePanel({
+            id: "decision",
+            title: "Decision",
+            icon: "File",
+            params: z.object({ filter: z.string().default("open") }),
+            Component: ({ params }) => React.createElement(Text, null, params.filter),
+          });
+          return function() {};
+        }};
+      })`);
+    });
+
+    expect(mounted.container.textContent).toBe("open");
+  });
 });

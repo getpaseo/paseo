@@ -65,18 +65,10 @@ export function openPluginPanelFromLegacyCommand(input: {
         }
       : undefined;
   if (target.context === "workspace") {
-    if (resolved) {
-      navigation.openWorkspacePanel(plugin.id, panelId, location, resolved);
-    } else {
-      navigation.openWorkspacePanel(plugin.id, panelId, location);
-    }
+    navigation.openWorkspacePanel(plugin.id, panelId, location, resolved);
     return;
   }
-  if (resolved) {
-    navigation.openAgentPanel(plugin.id, panelId, target.agentId, location, resolved);
-  } else {
-    navigation.openAgentPanel(plugin.id, panelId, target.agentId, location);
-  }
+  navigation.openAgentPanel(plugin.id, panelId, target.agentId, location, resolved);
 }
 
 export function createPluginCapabilities(

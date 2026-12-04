@@ -28,7 +28,11 @@ import { useInstalledPlugin } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
-import { resolvePluginWorkspacePanel } from "./resolution";
+import {
+  buildPluginPanelTarget,
+  describePluginPanelParams,
+  resolvePluginWorkspacePanel,
+} from "./resolution";
 import { resolvePluginPlatform } from "../platform";
 
 const EMPTY_WORKSPACE_PARAMS: PluginPanelTargetParams = Object.freeze({});
@@ -130,14 +134,26 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);
   const openScreen = usePluginOpenScreen(plugin);
+  const validatedTarget = useMemo(() => {
+    if (!contribution) return null;
+    try {
+      return buildPluginPanelTarget(
+        target.pluginId,
+        contribution,
+        describePluginPanelParams(target),
+      );
+    } catch {
+      return null;
+    }
+  }, [contribution, target]);
 
-  if (!plugin || !contribution || !workspaceExists) {
+  if (!plugin || !contribution || !validatedTarget || !workspaceExists) {
     return <PluginPanelUnavailable />;
   }
   if (!client) {
     return <PluginPanelUnavailable message="Plugin host is offline." />;
   }
-  if (contribution.context === "agent" && (!agentExists || target.context !== "agent")) {
+  if (contribution.context === "agent" && (!agentExists || validatedTarget.context !== "agent")) {
     return <PluginPanelUnavailable />;
   }
 
@@ -151,7 +167,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         <MountedPluginPanel
           key={getComponentMountKey(contribution.Component)}
           contribution={contribution}
-          target={target}
+          target={validatedTarget}
           theme={theme}
           host={host}
           layout={layout}
