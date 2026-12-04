@@ -5,17 +5,17 @@ import { z } from "zod";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import {
-  clampWorkspaceSplitFraction,
   followActiveWorkspace,
+  normalizeWorkspaceSplitSizes,
   openWorkspaceBeside,
   placeWorkspaceInSplit,
   removeWorkspaceFromSplit,
   type WorkspaceSplit,
-  type WorkspaceSplitSide,
+  type WorkspaceSplitDropTarget,
 } from "@/screens/workspace/workspace-split-view";
 
 const WORKSPACE_SPLIT_STORAGE_KEY = "workspace-split";
-const WORKSPACE_SPLIT_STORE_VERSION = 1;
+const WORKSPACE_SPLIT_STORE_VERSION = 2;
 
 const WorkspaceSelectionSchema = z.strictObject({
   serverId: z.string().min(1),
@@ -25,9 +25,8 @@ const WorkspaceSelectionSchema = z.strictObject({
 const WorkspaceSplitPersistedStateSchema = z.strictObject({
   split: z
     .strictObject({
-      left: WorkspaceSelectionSchema,
-      right: WorkspaceSelectionSchema,
-      leftFraction: z.number(),
+      workspaces: z.array(WorkspaceSelectionSchema),
+      sizes: z.array(z.number()),
     })
     .nullable(),
 });
@@ -43,15 +42,22 @@ interface WorkspaceSplitStoreState {
   place: (input: {
     active: ActiveWorkspaceSelection | null;
     target: ActiveWorkspaceSelection;
-    side: WorkspaceSplitSide;
+    drop: WorkspaceSplitDropTarget;
   }) => void;
   followActive: (input: {
     previous: ActiveWorkspaceSelection | null;
     next: ActiveWorkspaceSelection | null;
   }) => void;
   removeWorkspace: (selection: ActiveWorkspaceSelection) => void;
-  setLeftFraction: (fraction: number) => void;
+  setSizes: (sizes: number[]) => void;
   close: () => void;
+}
+
+function changed(
+  state: WorkspaceSplitStoreState,
+  split: WorkspaceSplit | null,
+): Partial<WorkspaceSplitStoreState> {
+  return split === state.split ? state : { split };
 }
 
 export const useWorkspaceSplitStore = create<WorkspaceSplitStoreState>()(
@@ -59,26 +65,26 @@ export const useWorkspaceSplitStore = create<WorkspaceSplitStoreState>()(
     (set) => ({
       split: null,
       openBeside: ({ active, target }) =>
-        set((state) => ({ split: openWorkspaceBeside({ split: state.split, active, target }) })),
-      place: ({ active, target, side }) =>
-        set((state) => {
-          const split = placeWorkspaceInSplit({ split: state.split, active, target, side });
-          return split === state.split ? state : { split };
-        }),
+        set((state) => changed(state, openWorkspaceBeside({ split: state.split, active, target }))),
+      place: ({ active, target, drop }) =>
+        set((state) =>
+          changed(state, placeWorkspaceInSplit({ split: state.split, active, target, drop })),
+        ),
       followActive: ({ previous, next }) =>
-        set((state) => {
-          const split = followActiveWorkspace({ split: state.split, previous, next });
-          return split === state.split ? state : { split };
-        }),
+        set((state) =>
+          changed(state, followActiveWorkspace({ split: state.split, previous, next })),
+        ),
       removeWorkspace: (selection) =>
-        set((state) => {
-          const split = removeWorkspaceFromSplit(state.split, selection);
-          return split === state.split ? state : { split };
-        }),
-      setLeftFraction: (fraction) =>
+        set((state) => changed(state, removeWorkspaceFromSplit(state.split, selection))),
+      setSizes: (sizes) =>
         set((state) =>
           state.split
-            ? { split: { ...state.split, leftFraction: clampWorkspaceSplitFraction(fraction) } }
+            ? {
+                split: {
+                  ...state.split,
+                  sizes: normalizeWorkspaceSplitSizes(sizes, state.split.workspaces.length),
+                },
+              }
             : state,
         ),
       close: () => set({ split: null }),

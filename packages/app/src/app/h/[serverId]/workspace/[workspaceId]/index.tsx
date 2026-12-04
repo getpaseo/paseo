@@ -18,11 +18,12 @@ import {
 import { ResizeHandle } from "@/components/resize-handle";
 import { useWorkspaceSplitStore } from "@/stores/workspace-split-store";
 import {
-  resolveWorkspaceSplitSide,
+  resolveWorkspaceSplitIndex,
+  resolveWorkspaceSplitOffsets,
   resolveWorkspaceSplitView,
-  type WorkspaceSplitSide,
   type WorkspaceSplitView,
 } from "@/screens/workspace/workspace-split-view";
+import type { WindowChromeCorners } from "@/utils/desktop-window";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import { usePointerDownCapture } from "@/hooks/use-pointer-down-capture";
 import { useWorkspaceDeckDropTarget } from "@/screens/workspace/workspace-deck-drop";
@@ -174,7 +175,7 @@ function WorkspaceDeck() {
   const visibleSelections = useMemo(
     () =>
       splitView
-        ? [splitView.left, splitView.right].filter(
+        ? splitView.workspaces.filter(
             (selection) => !areWorkspaceSelectionsEqual(selection, activeSelection),
           )
         : [],
@@ -259,13 +260,23 @@ function WorkspaceDeck() {
               key={getWorkspaceSelectionKey(selection)}
               selection={selection}
               active={active}
-              splitSide={splitView ? resolveWorkspaceSplitSide(splitView, selection) : null}
-              splitLeftFraction={splitView?.leftFraction ?? null}
+              splitPlacement={resolveSplitPlacement(splitView, selection)}
               onUnmountInactive={unmountWorkspaceSelection}
             />
           );
         })}
-        {splitView ? <WorkspaceSplitDivider splitView={splitView} deckWidth={deckWidth} /> : null}
+        {splitView
+          ? splitView.workspaces
+              .slice(0, -1)
+              .map((leftSelection, index) => (
+                <WorkspaceSplitDivider
+                  key={getWorkspaceSelectionKey(leftSelection)}
+                  index={index}
+                  splitView={splitView}
+                  deckWidth={deckWidth}
+                />
+              ))
+          : null}
         {canSplitWorkspaces ? <WorkspaceDeckDropZones /> : null}
       </View>
     </RenderProfile>
@@ -306,37 +317,33 @@ function useWorkspaceSplitDeckView(
 const WORKSPACE_SPLIT_DIVIDER_GROUP_ID = "workspace-split";
 
 function WorkspaceSplitDivider({
+  index,
   splitView,
   deckWidth,
 }: {
+  index: number;
   splitView: WorkspaceSplitView;
   deckWidth: number;
 }) {
-  const sizes = useMemo(
-    () => [splitView.leftFraction, 1 - splitView.leftFraction],
-    [splitView.leftFraction],
-  );
   const handleResize = useCallback((_groupId: string, nextSizes: number[]) => {
-    const [leftFraction] = nextSizes;
-    if (leftFraction !== undefined) {
-      useWorkspaceSplitStore.getState().setLeftFraction(leftFraction);
-    }
+    useWorkspaceSplitStore.getState().setSizes(nextSizes);
   }, []);
+  const boundary = (resolveWorkspaceSplitOffsets(splitView.sizes)[index + 1] ?? 0) * 100;
   const dividerStyle = useMemo(
     () =>
       StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitDivider, {
-        left: `${splitView.leftFraction * 100}%`,
+        left: `${boundary}%`,
       }),
-    [splitView.leftFraction],
+    [boundary],
   );
   return (
     <View style={dividerStyle}>
       <ResizeHandle
-        testID="workspace-deck-split-resize-handle"
+        testID={`workspace-deck-split-resize-handle-${index}`}
         direction="horizontal"
         groupId={WORKSPACE_SPLIT_DIVIDER_GROUP_ID}
-        index={0}
-        sizes={sizes}
+        index={index}
+        sizes={splitView.sizes}
         containerSize={deckWidth}
         onPreviewResizeSplit={handleResize}
         onResizeSplit={handleResize}
@@ -345,34 +352,46 @@ function WorkspaceSplitDivider({
   );
 }
 
-function resolveSplitSideStyle(
-  side: WorkspaceSplitSide | null,
-  leftFraction: number | null,
-): StyleProp<ViewStyle> {
-  if (!side || leftFraction === null) return undefined;
-  const boundary = `${leftFraction * 100}%` as const;
-  return side === "left"
-    ? StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitSide, {
-        left: 0,
-        width: boundary,
-      })
-    : StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitSide, {
-        left: boundary,
-        right: 0,
-      });
+/** Where a deck entry sits in the split, or null when the split does not show it. */
+interface SplitPlacement {
+  index: number;
+  count: number;
+  offset: number;
+  size: number;
+}
+
+function resolveSplitPlacement(
+  splitView: WorkspaceSplitView | null,
+  selection: ActiveWorkspaceSelection,
+): SplitPlacement | null {
+  if (!splitView) return null;
+  const index = resolveWorkspaceSplitIndex(splitView, selection);
+  if (index === null) return null;
+  return {
+    index,
+    count: splitView.workspaces.length,
+    offset: resolveWorkspaceSplitOffsets(splitView.sizes)[index] ?? 0,
+    size: splitView.sizes[index] ?? 0,
+  };
+}
+
+function resolveSplitSideStyle(placement: SplitPlacement | null): StyleProp<ViewStyle> {
+  if (!placement) return undefined;
+  return StyleSheet.compose<ViewStyle, ViewStyle, ViewStyle>(styles.splitSide, {
+    left: `${placement.offset * 100}%`,
+    width: `${placement.size * 100}%`,
+  });
 }
 
 function WorkspaceDeckEntry({
   selection,
   active,
-  splitSide,
-  splitLeftFraction,
+  splitPlacement,
   onUnmountInactive,
 }: {
   selection: ActiveWorkspaceSelection;
   active: boolean;
-  splitSide: WorkspaceSplitSide | null;
-  splitLeftFraction: number | null;
+  splitPlacement: SplitPlacement | null;
   onUnmountInactive: (selection: ActiveWorkspaceSelection) => void;
 }) {
   const hasHydratedWorkspaces = useHasHydratedWorkspaces(selection.serverId);
@@ -390,17 +409,15 @@ function WorkspaceDeckEntry({
     }
   }, [onUnmountInactive, selection, shouldKeepMounted]);
 
-  const sideStyle = useMemo(
-    () => resolveSplitSideStyle(splitSide, splitLeftFraction),
-    [splitLeftFraction, splitSide],
-  );
+  const sideStyle = useMemo(() => resolveSplitSideStyle(splitPlacement), [splitPlacement]);
+  const isSplitSide = splitPlacement !== null;
   // Pressing into the other side makes it the route's workspace, so keyboard shortcuts, the
   // sidebar selection and the URL follow the side you are working in.
   const focusSplitSide = useCallback(() => {
     navigateToWorkspace({ serverId: selection.serverId, workspaceId: selection.workspaceId });
   }, [selection]);
   const splitSideRef = useRef<View>(null);
-  usePointerDownCapture(splitSideRef, splitSide && !active ? focusSplitSide : null);
+  usePointerDownCapture(splitSideRef, isSplitSide && !active ? focusSplitSide : null);
 
   if (!shouldKeepMounted) {
     return null;
@@ -408,16 +425,16 @@ function WorkspaceDeckEntry({
 
   return (
     <RetainedPanel
-      active={active || splitSide !== null}
+      active={active || isSplitSide}
       style={sideStyle}
       testID={`workspace-deck-entry-${selection.serverId}:${selection.workspaceId}`}
     >
-      <WindowChromeRegion corners={resolveSplitSideWindowChromeCorners(splitSide)}>
+      <WindowChromeRegion corners={resolveSplitSideWindowChromeCorners(splitPlacement)}>
         <View
           ref={splitSideRef}
           collapsable={false}
           style={styles.splitSideContent}
-          testID={splitSide ? `workspace-deck-split-${splitSide}` : undefined}
+          testID={splitPlacement ? `workspace-deck-split-${splitPlacement.index}` : undefined}
         >
           <WorkspaceScreen
             serverId={selection.serverId}
@@ -430,10 +447,16 @@ function WorkspaceDeckEntry({
   );
 }
 
-function resolveSplitSideWindowChromeCorners(side: WorkspaceSplitSide | null) {
-  if (side === "left") return "top-left";
-  if (side === "right") return "top-right";
-  return "both";
+function resolveSplitSideWindowChromeCorners(
+  placement: SplitPlacement | null,
+): WindowChromeCorners {
+  if (!placement) return "both";
+  const isFirst = placement.index === 0;
+  const isLast = placement.index === placement.count - 1;
+  if (isFirst && isLast) return "both";
+  if (isFirst) return "top-left";
+  if (isLast) return "top-right";
+  return "none";
 }
 
 const styles = StyleSheet.create({

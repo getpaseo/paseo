@@ -7,14 +7,20 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceDeckDragStore } from "@/stores/workspace-deck-drag-store";
 import { useWorkspaceSplitStore } from "@/stores/workspace-split-store";
-import type { WorkspaceSplitSide } from "@/screens/workspace/workspace-split-view";
+import {
+  resolveWorkspaceSplitDropTarget,
+  resolveWorkspaceSplitIndex,
+  resolveWorkspaceSplitView,
+  WORKSPACE_SPLIT_MAX_SIDES,
+  type WorkspaceSplitDropTarget,
+} from "@/screens/workspace/workspace-split-view";
 
 /** Pointer travel before a press on a sidebar row becomes a drag toward the deck. */
 const WORKSPACE_DECK_DRAG_THRESHOLD_PX = 6;
 
 let deckDropTarget: HTMLElement | null = null;
 
-/** The deck registers its node so a sidebar drag can tell which half the pointer is over. */
+/** The deck registers its node so a sidebar drag can tell which side the pointer is over. */
 export function useWorkspaceDeckDropTarget(ref: RefObject<View | null>, enabled: boolean): void {
   useEffect(() => {
     const node = ref.current as unknown as HTMLElement | null;
@@ -26,22 +32,50 @@ export function useWorkspaceDeckDropTarget(ref: RefObject<View | null>, enabled:
   }, [enabled, ref]);
 }
 
-function resolveDeckSide(clientX: number, clientY: number): WorkspaceSplitSide | null {
+/** The widths of the sides the deck shows now: the visible split, or the active workspace alone. */
+function resolveDeckSizes(target: ActiveWorkspaceSelection): {
+  sizes: number[];
+  canInsert: boolean;
+} {
+  const split = useWorkspaceSplitStore.getState().split;
+  const view = resolveWorkspaceSplitView({
+    split,
+    active: getLastWorkspaceSelection(),
+    enabled: true,
+  });
+  if (!view) return { sizes: [1], canInsert: true };
+  const isShown = resolveWorkspaceSplitIndex(view, target) !== null;
+  return {
+    sizes: view.sizes,
+    canInsert: isShown || view.workspaces.length < WORKSPACE_SPLIT_MAX_SIDES,
+  };
+}
+
+function resolveDeckDrop(
+  target: ActiveWorkspaceSelection,
+  clientX: number,
+  clientY: number,
+): { drop: WorkspaceSplitDropTarget; sizes: number[] } | null {
   const rect = deckDropTarget?.getBoundingClientRect();
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
   if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
     return null;
   }
-  return clientX < rect.left + rect.width / 2 ? "left" : "right";
+  const { sizes, canInsert } = resolveDeckSizes(target);
+  const x = (clientX - rect.left) / rect.width;
+  return { drop: resolveWorkspaceSplitDropTarget({ x, sizes, canInsert }), sizes };
 }
 
-function dropWorkspaceOnDeck(target: ActiveWorkspaceSelection, side: WorkspaceSplitSide): void {
-  useWorkspaceSplitStore.getState().place({ active: getLastWorkspaceSelection(), target, side });
+function dropWorkspaceOnDeck(
+  target: ActiveWorkspaceSelection,
+  drop: WorkspaceSplitDropTarget,
+): void {
+  useWorkspaceSplitStore.getState().place({ active: getLastWorkspaceSelection(), target, drop });
   navigateToWorkspace(target);
 }
 
 /**
- * Lets a sidebar workspace row be dragged onto a half of the deck to show it there. The drag only
+ * Lets a sidebar workspace row be dragged next to, or over, a side of the deck to show it there. The drag only
  * acts once the pointer is over the deck, so reordering inside the sidebar keeps working.
  */
 export function useWorkspaceRowDeckDrag(
@@ -68,15 +102,15 @@ export function useWorkspaceRowDeckDrag(
           if (distance < WORKSPACE_DECK_DRAG_THRESHOLD_PX) return;
           dragging = true;
         }
-        const side = resolveDeckSide(move.clientX, move.clientY);
-        setDrag({ target: dragTarget, side });
-        document.body.style.cursor = side ? "copy" : "";
+        const over = resolveDeckDrop(dragTarget, move.clientX, move.clientY);
+        setDrag({ target: dragTarget, drop: over?.drop ?? null, sizes: over?.sizes ?? [] });
+        document.body.style.cursor = over ? "copy" : "";
       }
 
       function handlePointerUp(up: PointerEvent) {
-        const side = dragging ? resolveDeckSide(up.clientX, up.clientY) : null;
+        const over = dragging ? resolveDeckDrop(dragTarget, up.clientX, up.clientY) : null;
         stop();
-        if (side) dropWorkspaceOnDeck(dragTarget, side);
+        if (over) dropWorkspaceOnDeck(dragTarget, over.drop);
       }
 
       function stop() {

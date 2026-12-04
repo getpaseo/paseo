@@ -15,6 +15,7 @@ import {
   CircleCheck,
   Columns2,
   Copy,
+  Minus,
   MoreVertical,
   Pencil,
   Pin,
@@ -29,7 +30,7 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useWorkspaceSplitStore } from "@/stores/workspace-split-store";
-import { resolveWorkspaceSplitSide } from "@/screens/workspace/workspace-split-view";
+import { resolveWorkspaceSplitIndex } from "@/screens/workspace/workspace-split-view";
 import { areWorkspaceSelectionsEqual } from "@/screens/workspace/workspace-deck-retention";
 import { isWeb } from "@/constants/platform";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
@@ -82,6 +83,7 @@ const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
 const ThemedColumns2 = withUnistyles(Columns2);
 const ThemedX = withUnistyles(X);
+const ThemedMinus = withUnistyles(Minus);
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
@@ -95,6 +97,7 @@ const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMappin
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
 const openBesideLeadingIcon = <ThemedColumns2 size={14} uniProps={foregroundMutedColorMapping} />;
 const closeSplitLeadingIcon = <ThemedX size={14} uniProps={foregroundMutedColorMapping} />;
+const removeFromSplitLeadingIcon = <ThemedMinus size={14} uniProps={foregroundMutedColorMapping} />;
 
 /** Pointer-only, so it is always the kebab's pointer size. */
 const ARCHIVE_BUTTON_SIZE = 18;
@@ -187,7 +190,7 @@ function WorkspaceMenuItem({
 }
 
 /**
- * Shows the workspace beside the one you are working in, or closes the split it belongs to.
+ * Shows the workspace beside the one you are working in, or removes it from the split it is in.
  * Only layouts that split panes can show two workspaces.
  */
 function WorkspaceSplitMenuItem({
@@ -206,7 +209,7 @@ function WorkspaceSplitMenuItem({
   const activeSelection = useLastWorkspaceSelection();
   const split = useWorkspaceSplitStore((state) => state.split);
   const target = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
-  const isInSplit = resolveWorkspaceSplitSide(split, target) !== null;
+  const splitIndex = resolveWorkspaceSplitIndex(split, target);
 
   const openBeside = useCallback(() => {
     if (!activeSelection) return;
@@ -217,18 +220,44 @@ function WorkspaceSplitMenuItem({
   const closeSplit = useCallback(() => {
     useWorkspaceSplitStore.getState().close();
   }, []);
+  const removeFromSplit = useCallback(() => {
+    const store = useWorkspaceSplitStore.getState();
+    const workspaces = store.split?.workspaces ?? [];
+    const index = resolveWorkspaceSplitIndex(store.split, target);
+    store.removeWorkspace(target);
+    // Removing the side you are in moves you to its neighbor, so the rest of the split stays on screen.
+    if (
+      index === null ||
+      !activeSelection ||
+      !areWorkspaceSelectionsEqual(activeSelection, target)
+    ) {
+      return;
+    }
+    const neighbor = workspaces[index + 1] ?? workspaces[index - 1];
+    if (neighbor) navigateToWorkspace(neighbor);
+  }, [activeSelection, target]);
 
   if (!canSplit) return null;
-  if (isInSplit) {
+  if (splitIndex !== null) {
     return (
-      <WorkspaceMenuItem
-        surface={surface}
-        testID={`sidebar-workspace-menu-close-split-${workspaceKey}`}
-        leading={closeSplitLeadingIcon}
-        onSelect={closeSplit}
-      >
-        {t("sidebar.workspace.actions.closeSplitView")}
-      </WorkspaceMenuItem>
+      <>
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={`sidebar-workspace-menu-remove-from-split-${workspaceKey}`}
+          leading={removeFromSplitLeadingIcon}
+          onSelect={removeFromSplit}
+        >
+          {t("sidebar.workspace.actions.removeFromSplitView")}
+        </WorkspaceMenuItem>
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={`sidebar-workspace-menu-close-split-${workspaceKey}`}
+          leading={closeSplitLeadingIcon}
+          onSelect={closeSplit}
+        >
+          {t("sidebar.workspace.actions.closeSplitView")}
+        </WorkspaceMenuItem>
+      </>
     );
   }
   if (!activeSelection || areWorkspaceSelectionsEqual(activeSelection, target)) return null;
