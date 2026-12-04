@@ -205,4 +205,14 @@ describe("draft options model", () => {
       undefined,
     );
   });
+
+  it("drops option edits when switching to a different project scope, but not during initial hydration", () => {
+    const model = openDraftOptions({ provider: "codex", seed: { service_tier: "fast" } });
+    model.setOption("service_tier", "flex");
+    model.observeScope('["host","proj-a"]');
+    expect(model.getState().edits).toEqual({ service_tier: "flex" });
+
+    model.observeScope('["host","proj-b"]');
+    expect(model.getState().edits).toEqual({});
+  });
 });

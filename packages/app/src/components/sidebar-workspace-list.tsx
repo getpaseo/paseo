@@ -143,9 +143,11 @@ import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
   resolveSidebarProjectLocalPath,
+  resolveSidebarProjectPreferredServerId,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
 } from "@/utils/sidebar-project-row-model";
+import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
@@ -1600,6 +1602,7 @@ function ProjectBlock({
   dragHandleProps,
   creatingWorkspaceIds,
   activeWorkspaceSelection,
+  rememberedServerId,
   hostBadgeByServerId,
   supportsMultiplicityByServerId,
   supportsPinningByServerId,
@@ -1629,6 +1632,7 @@ function ProjectBlock({
   dragHandleProps?: DraggableListDragHandleProps;
   creatingWorkspaceIds: ReadonlySet<string>;
   activeWorkspaceSelection: ActiveWorkspaceSelection | null;
+  rememberedServerId: string | null;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
@@ -1650,7 +1654,14 @@ function ProjectBlock({
   });
   const activeServerId = activeWorkspaceSelection?.serverId ?? null;
   const activeHostStatus = useHostRuntimeConnectionStatus(activeServerId ?? "");
-  const preferredServerId = activeHostStatus === "online" ? activeServerId : null;
+  const rememberedHostStatus = useHostRuntimeConnectionStatus(rememberedServerId ?? "");
+  const preferredServerId = resolveSidebarProjectPreferredServerId({
+    project,
+    activeWorkspace: activeWorkspaceSelection,
+    activeHostOnline: activeHostStatus === "online",
+    rememberedServerId,
+    rememberedHostOnline: rememberedHostStatus === "online",
+  });
   const rowModel = useMemo(
     () =>
       buildSidebarProjectRowModel({
@@ -1926,6 +1937,7 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.isDragging === next.isDragging &&
     previous.dragHandleProps === next.dragHandleProps &&
     previous.creatingWorkspaceIds === next.creatingWorkspaceIds &&
+    previous.rememberedServerId === next.rememberedServerId &&
     previous.activeWorkspaceSelection?.serverId === next.activeWorkspaceSelection?.serverId &&
     areProjectBlockSelectionsEqual(previous, next)
   );
@@ -2019,6 +2031,8 @@ export function SidebarWorkspaceList({
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const supportsMultiplicityByServerId = useHostFeatureMap(serverIds, "workspaceMultiplicity");
   const supportsPinningByServerId = useHostFeatureMap(serverIds, "workspacePinning");
+  const { preferences: formPreferences } = useFormPreferences();
+  const projectHosts = formPreferences.projectHosts;
   const onToggleWorkspacePin = useSidebarWorkspacePinController();
   const getPinnedWorkspaceOrder = useSidebarOrderStore((state) => state.getPinnedWorkspaceOrder);
   const setPinnedWorkspaceOrder = useSidebarOrderStore((state) => state.setPinnedWorkspaceOrder);
@@ -2099,6 +2113,7 @@ export function SidebarWorkspaceList({
         dragGestureHostActive={dragGestureHostActive}
         pathname={pathname}
         hostBadgeByServerId={hostBadgeByServerId}
+        projectHosts={projectHosts}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         supportsPinningByServerId={supportsPinningByServerId}
         onToggleWorkspacePin={onToggleWorkspacePin}
@@ -2195,6 +2210,7 @@ function ProjectModeList({
   dragGestureHostActive,
   pathname,
   hostBadgeByServerId,
+  projectHosts,
   supportsMultiplicityByServerId,
   supportsPinningByServerId,
   onToggleWorkspacePin,
@@ -2213,6 +2229,7 @@ function ProjectModeList({
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   pathname: string;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
+  projectHosts: Record<string, string> | undefined;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
@@ -2491,6 +2508,7 @@ function ProjectModeList({
           dragHandleProps={dragState.dragHandleProps}
           creatingWorkspaceIds={creatingWorkspaceIds}
           activeWorkspaceSelection={activeWorkspaceSelection}
+          rememberedServerId={projectHosts?.[item.viewKey] ?? null}
           hostBadgeByServerId={hostBadgeByServerId}
           supportsMultiplicityByServerId={supportsMultiplicityByServerId}
           supportsPinningByServerId={supportsPinningByServerId}
@@ -2503,6 +2521,7 @@ function ProjectModeList({
       expandedProjectKeys,
       toggleProjectWorkspacesExpanded,
       activeWorkspaceSelection,
+      projectHosts,
       handleWorktreeCreated,
       manualSort,
       parentGestureRef,

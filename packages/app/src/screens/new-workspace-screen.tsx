@@ -62,7 +62,16 @@ import {
 } from "@/stores/workspace-draft-submission-store";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
-import { useFormPreferences } from "@/hooks/use-form-preferences";
+import {
+  mergeProjectHostPreference,
+  mergeProviderPreferences,
+  mergeScopedFormPreferences,
+  projectPreferenceKey,
+  resolveScopedFormPreferences,
+  useFormPreferences,
+  type FormPreferences,
+  type FormPreferenceScope,
+} from "@/hooks/use-form-preferences";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -119,6 +128,7 @@ import { shortenPath } from "@/utils/shorten-path";
 import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
+  resolveRememberedProjectHostServerId,
 } from "./new-workspace-initial-context";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
 import { useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
@@ -227,18 +237,21 @@ interface WorkspaceIsolationState {
 // the authoritative placement arrives, unsupported projects fall back to local.
 function useWorkspaceIsolation(input: {
   setup: NewWorkspaceSetup;
+  preferenceScope: FormPreferenceScope | null;
   supportsMultiplicity: boolean;
   canCreateWorktree: boolean;
   existingWorktrees: readonly ExistingWorktree[];
   projectDirectory: string | null;
 }): WorkspaceIsolationState {
-  const { setup, supportsMultiplicity, canCreateWorktree, existingWorktrees } = input;
+  const { setup, preferenceScope, supportsMultiplicity, canCreateWorktree, existingWorktrees } =
+    input;
   // The last isolation choice is remembered alongside the other New Workspace
   // form preferences (provider, model, mode). A manual in-screen pick overrides
-  // the remembered default until the screen remounts.
+  // the remembered default until the project/host changes or the screen remounts.
   const { preferences } = useFormPreferences();
+  const scopedPreferences = resolveScopedFormPreferences(preferences, preferenceScope);
   const { manualIsolation, existingWorktreePath: chosenPath } = useNewWorkspaceSetupState(setup);
-  const isolation = manualIsolation ?? preferences.isolation ?? "local";
+  const isolation = manualIsolation ?? scopedPreferences.isolation ?? "local";
   // A worktree that left the list (removed since it was chosen) is no choice.
   const existingWorktreePath =
     canCreateWorktree && existingWorktrees.some((worktree) => worktree.path === chosenPath)
@@ -612,20 +625,60 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
 
 function buildComposerConfig(input: {
   serverId: string;
+  projectId: string | null;
   workspaceDirectory: string | null;
   sourceDirectory: string | null;
   initialSetup?: WorkspaceDraftTabSetup | null;
 }): Parameters<typeof useAgentInputDraft>[0]["composer"] {
-  const { serverId, workspaceDirectory, sourceDirectory, initialSetup } = input;
+  const { serverId, projectId, workspaceDirectory, sourceDirectory, initialSetup } = input;
   const workingDir = workspaceDirectory || sourceDirectory || undefined;
   return {
     initialServerId: serverId || null,
+    projectId,
     initialValues: buildComposerInitialValues({ initialSetup }),
     initialProviderOptions: initialSetup?.providerOptions,
     context: "new-workspace" as const,
     isVisible: true,
     lockedWorkingDir: workingDir,
   };
+}
+
+function persistNewWorkspaceProjectPreferences(input: {
+  preferences: FormPreferences;
+  serverId: string;
+  project: HostProjectListItem | null;
+  launchTarget: LaunchTarget;
+  isolation?: "local" | "worktree";
+  provider?: AgentProvider | null;
+  providerOptions?: Record<string, unknown>;
+}): FormPreferences {
+  const projectId = input.project ? getHostProjectId(input.project, input.serverId) : null;
+  const scope: FormPreferenceScope | null =
+    input.serverId && projectId ? { serverId: input.serverId, projectId } : null;
+  let next = mergeScopedFormPreferences({
+    preferences: input.preferences,
+    scope,
+    updates: {
+      launchTarget: input.launchTarget,
+      ...(input.isolation !== undefined ? { isolation: input.isolation } : {}),
+    },
+  });
+  if (input.provider && input.providerOptions && Object.keys(input.providerOptions).length > 0) {
+    next = mergeProviderPreferences({
+      preferences: next,
+      provider: input.provider,
+      scope,
+      updates: { options: input.providerOptions },
+    });
+  }
+  if (input.project && (input.project.projectKey !== null || input.project.hosts.length > 1)) {
+    next = mergeProjectHostPreference({
+      preferences: next,
+      projectViewKey: input.project.viewKey,
+      serverId: input.serverId,
+    });
+  }
+  return next;
 }
 
 function usePendingWorkspaceDraftSetup(
@@ -772,9 +825,10 @@ function useNewWorkspaceHostSelector(input: {
     routeServerId,
     serverId: defaultServerId,
   }));
-  const [manualSelection, setManualSelection] = useState<{
+  const [selectedOverride, setSelectedOverride] = useState<{
     routeServerId: string;
     serverId: string;
+    source: "manual" | "project";
   } | null>(null);
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
 
@@ -816,18 +870,52 @@ function useNewWorkspaceHostSelector(input: {
     input.allServerIds.includes(automaticSelection.serverId)
       ? automaticSelection.serverId
       : defaultServerId;
-  const selectedServerId =
-    manualSelection?.routeServerId === routeServerId &&
-    input.allServerIds.includes(manualSelection.serverId)
-      ? manualSelection.serverId
-      : automaticServerId;
+  const activeOverride =
+    selectedOverride?.routeServerId === routeServerId &&
+    input.allServerIds.includes(selectedOverride.serverId)
+      ? selectedOverride
+      : null;
+  const selectedServerId = activeOverride?.serverId ?? automaticServerId;
 
   const handleSelectHost = useCallback(
     (id: string) => {
-      setManualSelection({ routeServerId, serverId: id });
+      setSelectedOverride({ routeServerId, serverId: id, source: "manual" });
       setHostPickerOpen(false);
     },
     [routeServerId],
+  );
+
+  const selectRememberedHostForProject = useCallback(
+    (
+      project: HostProjectListItem,
+      rememberedServerId: string | null | undefined,
+    ): string | null => {
+      if (activeOverride?.source === "manual") {
+        return null;
+      }
+      const nextServerId = resolveRememberedProjectHostServerId({
+        project,
+        rememberedServerId,
+        allServerIds: input.allServerIds,
+        projects: input.projects,
+        hostConnectionStatusByServerId: input.hostConnectionStatusByServerId,
+        workspaceMultiplicityByServerId: input.workspaceMultiplicityByServerId,
+      });
+      if (!nextServerId || nextServerId === selectedServerId) {
+        return null;
+      }
+      setSelectedOverride({ routeServerId, serverId: nextServerId, source: "project" });
+      return nextServerId;
+    },
+    [
+      activeOverride?.source,
+      input.allServerIds,
+      input.hostConnectionStatusByServerId,
+      input.projects,
+      input.workspaceMultiplicityByServerId,
+      routeServerId,
+      selectedServerId,
+    ],
   );
 
   const handleHostPickerOpenChange = useCallback((open: boolean) => {
@@ -842,6 +930,7 @@ function useNewWorkspaceHostSelector(input: {
     selectedServerId,
     hostPickerOpen,
     handleSelectHost,
+    selectRememberedHostForProject,
     handleHostPickerOpenChange,
     openHostPicker,
   };
@@ -852,6 +941,10 @@ interface NewWorkspaceInitialContextState {
   selectedServerId: string;
   hostPickerOpen: boolean;
   handleSelectHost: (id: string) => void;
+  selectRememberedHostForProject: (
+    project: HostProjectListItem,
+    rememberedServerId: string | null | undefined,
+  ) => string | null;
   handleHostPickerOpenChange: (open: boolean) => void;
   openHostPicker: () => void;
   projects: HostProjectListItem[];
@@ -913,6 +1006,7 @@ function useNewWorkspaceInitialContext({
     selectedServerId,
     hostPickerOpen,
     handleSelectHost,
+    selectRememberedHostForProject,
     handleHostPickerOpenChange,
     openHostPicker,
   } = useNewWorkspaceHostSelector({
@@ -929,6 +1023,7 @@ function useNewWorkspaceInitialContext({
     selectedServerId,
     hostPickerOpen,
     handleSelectHost,
+    selectRememberedHostForProject,
     handleHostPickerOpenChange,
     openHostPicker,
     projects,
@@ -962,6 +1057,7 @@ export function NewWorkspaceScreen({
     selectedServerId,
     hostPickerOpen,
     handleSelectHost,
+    selectRememberedHostForProject,
     handleHostPickerOpenChange,
     openHostPicker,
     projects,
@@ -1008,19 +1104,67 @@ export function NewWorkspaceScreen({
   // frozen useState initializer.
   const { preferences: formPreferences, updatePreferences: updateFormPreferences } =
     useFormPreferences();
+  const {
+    selectedProject,
+    selectedSourceDirectory,
+    projectPickerOptions,
+    projectByOptionId,
+    selectedProjectOptionId,
+    projectTriggerLabel,
+    handleSelectProjectOption: selectProjectOption,
+  } = useNewWorkspaceProjectPicker({
+    selectedServerId,
+    projects,
+    routeProject,
+    routeProjectContextViewKey,
+    lastActiveProject,
+    allowAllProjects: supportsWorkspaceMultiplicity,
+  });
+  const selectedProjectId = selectedProject
+    ? getHostProjectId(selectedProject, selectedServerId)
+    : null;
+  const preferenceScope = useMemo<FormPreferenceScope | null>(
+    () =>
+      selectedServerId && selectedProjectId
+        ? { serverId: selectedServerId, projectId: selectedProjectId }
+        : null,
+    [selectedProjectId, selectedServerId],
+  );
+  const preferenceScopeKey = preferenceScope ? projectPreferenceKey(preferenceScope) : null;
+  const scopedFormPreferences = useMemo(
+    () => resolveScopedFormPreferences(formPreferences, preferenceScope),
+    [formPreferences, preferenceScope],
+  );
   const { config: daemonConfig } = useDaemonConfig(selectedServerId);
   const terminalProfiles: readonly TerminalProfile[] = useMemo(
     () => resolveTerminalProfiles(daemonConfig?.terminalProfiles),
     [daemonConfig?.terminalProfiles],
   );
-  // Manual selection wins once the user picks something; until then the target
-  // reads live from preferences so the async load can't race a frozen
-  // initializer. Both go through `resolveLaunchTarget`, so a profile deleted
-  // daemon-side falls back to chat rather than leaving a dead selection.
-  const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(null);
+  // Manual selection wins once the user picks something for the current project;
+  // until then the target reads live from scoped preferences so the async load
+  // can't race a frozen initializer. Both go through `resolveLaunchTarget`, so a
+  // profile deleted daemon-side falls back to chat rather than leaving a dead selection.
+  const [manualLaunchTargetSelection, setManualLaunchTargetSelection] = useState<{
+    scopeKey: string | null;
+    target: LaunchTarget;
+  } | null>(null);
+  const manualLaunchTarget =
+    manualLaunchTargetSelection?.scopeKey === preferenceScopeKey
+      ? manualLaunchTargetSelection.target
+      : null;
+  const setManualLaunchTarget = useCallback(
+    (target: LaunchTarget) => {
+      setManualLaunchTargetSelection({ scopeKey: preferenceScopeKey, target });
+    },
+    [preferenceScopeKey],
+  );
   const launchTarget = useMemo(
-    () => resolveLaunchTarget(manualLaunchTarget ?? formPreferences.launchTarget, terminalProfiles),
-    [manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
+    () =>
+      resolveLaunchTarget(
+        manualLaunchTarget ?? scopedFormPreferences.launchTarget,
+        terminalProfiles,
+      ),
+    [manualLaunchTarget, scopedFormPreferences.launchTarget, terminalProfiles],
   );
   const [terminalPromptText, setTerminalPromptText] = useState("");
   const {
@@ -1057,22 +1201,6 @@ export function NewWorkspaceScreen({
   const { workspace } = creationResult;
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
-  const {
-    selectedProject,
-    selectedSourceDirectory,
-    projectPickerOptions,
-    projectByOptionId,
-    selectedProjectOptionId,
-    projectTriggerLabel,
-    handleSelectProjectOption: selectProjectOption,
-  } = useNewWorkspaceProjectPicker({
-    selectedServerId,
-    projects,
-    routeProject,
-    routeProjectContextViewKey,
-    lastActiveProject,
-    allowAllProjects: supportsWorkspaceMultiplicity,
-  });
   const projectIconTargets = useMemo(
     () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
     [projects, selectedServerId],
@@ -1092,6 +1220,7 @@ export function NewWorkspaceScreen({
     draftKey,
     composer: buildComposerConfig({
       serverId: selectedServerId,
+      projectId: selectedProjectId,
       workspaceDirectory: workspace?.workspaceDirectory ?? null,
       sourceDirectory: selectedSourceDirectory,
       initialSetup: forkDraftSetup?.setup,
@@ -1167,6 +1296,7 @@ export function NewWorkspaceScreen({
     workingDirectory,
   } = useWorkspaceIsolation({
     setup,
+    preferenceScope,
     supportsMultiplicity: supportsWorkspaceMultiplicity,
     canCreateWorktree,
     existingWorktrees,
@@ -1252,11 +1382,29 @@ export function NewWorkspaceScreen({
       // selectProjectOption enforces selectability (worktree-only when
       // multiplicity is off, any project when it's on); don't re-gate here on
       // canCreateWorktree or non-git projects become unselectable.
+      const nextProject = projectByOptionId.get(id) ?? null;
       selectProjectOption(id);
       setProjectPickerOpen(false);
       clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
+      if (nextProject) {
+        const switchedServerId = selectRememberedHostForProject(
+          nextProject,
+          formPreferences.projectHosts?.[nextProject.viewKey],
+        );
+        if (switchedServerId) {
+          clearPickerSelectionForTargetChange(selectedServerId, switchedServerId);
+        }
+      }
     },
-    [clearPickerSelectionForTargetChange, selectProjectOption, selectedProjectOptionId],
+    [
+      clearPickerSelectionForTargetChange,
+      formPreferences.projectHosts,
+      projectByOptionId,
+      selectProjectOption,
+      selectRememberedHostForProject,
+      selectedProjectOptionId,
+      selectedServerId,
+    ],
   );
 
   const handleSelectWorkspaceHost = useCallback(
@@ -1404,7 +1552,17 @@ export function NewWorkspaceScreen({
       try {
         setErrorMessage(null);
         await composerState?.persistFormPreferences();
-        await updateFormPreferences({ launchTarget });
+        await updateFormPreferences((current) =>
+          persistNewWorkspaceProjectPreferences({
+            preferences: current,
+            serverId: selectedServerId,
+            project: selectedProject,
+            launchTarget,
+            isolation: canCreateWorktree && !existingWorktreePath ? effectiveIsolation : undefined,
+            provider: composerState?.selectedProvider ?? null,
+            providerOptions: composerState?.providerOptions,
+          }),
+        );
         if (isEmptyWorkspaceSubmission(payload)) {
           setPendingAction("empty");
           let outcome: SubmitOutcome = "background";
@@ -1461,16 +1619,20 @@ export function NewWorkspaceScreen({
       }
     },
     [
+      canCreateWorktree,
       composerState,
       draftContextScopeKey,
       creationIdentity,
       chatDraft.clear,
       draftKey,
+      effectiveIsolation,
       ensureWorkspace,
+      existingWorktreePath,
       forkDraftSetup,
       isStillOnCreateScreen,
       launchTarget,
       leaveFullscreen,
+      selectedProject,
       selectedServerId,
       supportsForgeSearch,
       t,
@@ -1483,7 +1645,15 @@ export function NewWorkspaceScreen({
   const handleSubmitTerminalLaunch = useCallback(async () => {
     try {
       setErrorMessage(null);
-      await updateFormPreferences({ launchTarget });
+      await updateFormPreferences((current) =>
+        persistNewWorkspaceProjectPreferences({
+          preferences: current,
+          serverId: selectedServerId,
+          project: selectedProject,
+          launchTarget,
+          isolation: canCreateWorktree && !existingWorktreePath ? effectiveIsolation : undefined,
+        }),
+      );
       setPendingAction("terminal");
       let outcome: SubmitOutcome = "background";
       await runCreateTerminalWorkspace({
@@ -1548,10 +1718,14 @@ export function NewWorkspaceScreen({
       }
     }
   }, [
+    canCreateWorktree,
+    effectiveIsolation,
     ensureWorkspace,
+    existingWorktreePath,
     isStillOnCreateScreen,
     launchTarget,
     queryClient,
+    selectedProject,
     selectedServerId,
     selectedTerminalProfile,
     t,
@@ -1794,7 +1968,17 @@ function usePluginSetup(input: {
   // the draft is keyed per mount. A command and a pick run the same effects.
   const [setup] = useState(() =>
     createNewWorkspaceSetup(inputs, {
-      persistIsolation: (isolation) => void updatePreferences({ isolation }),
+      persistIsolation: (isolation, target) =>
+        void updatePreferences((current) =>
+          mergeScopedFormPreferences({
+            preferences: current,
+            scope:
+              target.serverId && target.projectId
+                ? { serverId: target.serverId, projectId: target.projectId }
+                : null,
+            updates: { isolation },
+          }),
+        ),
       syncBaseAttachment: (item) =>
         setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
     }),

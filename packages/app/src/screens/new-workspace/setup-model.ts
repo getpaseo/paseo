@@ -103,7 +103,7 @@ export interface NewWorkspaceSetup {
 /** What a pick does beyond changing the model, the same for the picker and for a command. */
 export interface SetupEffects {
   /** Remembers the isolation as the default for the next New workspace screen. */
-  persistIsolation(isolation: Isolation): void;
+  persistIsolation(isolation: Isolation, target: SetupTarget): void;
   /** Keeps the picker's change-request attachment in step with the chosen base. */
   syncBaseAttachment(item: PickerItem): void;
 }
@@ -181,7 +181,7 @@ export function createNewWorkspaceSetup(
   };
   const chooseIsolation = (isolation: Isolation) => {
     update({ manualIsolation: isolation, existingWorktreePath: null });
-    effects.persistIsolation(isolation);
+    effects.persistIsolation(isolation, setupTargetOf(inputs));
   };
   const refActionFor = (kind: RefKind): RefAction =>
     refActionOf({
@@ -278,7 +278,7 @@ export function createNewWorkspaceSetup(
       if (!next.project) return;
       const nextTarget = `${next.serverId}\n${next.project.id}`;
       if (screenTarget && screenTarget !== nextTarget) {
-        update({ branch: null, metadata: {}, existingWorktreePath: null });
+        update({ branch: null, metadata: {}, existingWorktreePath: null, manualIsolation: null });
       }
       screenTarget = nextTarget;
     },

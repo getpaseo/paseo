@@ -8,6 +8,7 @@ import {
   resolveSidebarProjectIconTarget,
   resolveSidebarProjectIconTargets,
   resolveSidebarProjectLocalPath,
+  resolveSidebarProjectPreferredServerId,
 } from "./sidebar-project-row-model";
 
 function workspace(overrides: Partial<SidebarWorkspaceEntry> = {}): SidebarWorkspaceEntry {
@@ -321,5 +322,64 @@ describe("buildSidebarProjectRowModel", () => {
         target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
       },
     });
+  });
+});
+
+describe("resolveSidebarProjectPreferredServerId", () => {
+  const grouped = project({
+    hosts: [
+      { serverId: "local", iconWorkingDir: "/local/repo", worktreeSupport: "supported" },
+      { serverId: "remote", iconWorkingDir: "/remote/repo", worktreeSupport: "supported" },
+    ],
+    workspaces: [
+      workspace({ serverId: "local", workspaceId: "ws-local" }),
+      workspace({ serverId: "remote", workspaceId: "ws-remote" }),
+    ],
+  });
+
+  it("keeps the active workspace host when the active workspace belongs to the same project", () => {
+    expect(
+      resolveSidebarProjectPreferredServerId({
+        project: grouped,
+        activeWorkspace: { serverId: "local", workspaceId: "ws-local" },
+        activeHostOnline: true,
+        rememberedServerId: "remote",
+        rememberedHostOnline: true,
+      }),
+    ).toBe("local");
+  });
+
+  it("prefers the project's remembered host when switching from a different project", () => {
+    expect(
+      resolveSidebarProjectPreferredServerId({
+        project: grouped,
+        activeWorkspace: { serverId: "local", workspaceId: "ws-other-project" },
+        activeHostOnline: true,
+        rememberedServerId: "remote",
+        rememberedHostOnline: true,
+      }),
+    ).toBe("remote");
+  });
+
+  it("falls back to the active host when the remembered host is offline or absent from the project", () => {
+    expect(
+      resolveSidebarProjectPreferredServerId({
+        project: grouped,
+        activeWorkspace: { serverId: "local", workspaceId: "ws-other-project" },
+        activeHostOnline: true,
+        rememberedServerId: "remote",
+        rememberedHostOnline: false,
+      }),
+    ).toBe("local");
+
+    expect(
+      resolveSidebarProjectPreferredServerId({
+        project: grouped,
+        activeWorkspace: { serverId: "local", workspaceId: "ws-other-project" },
+        activeHostOnline: true,
+        rememberedServerId: "removed-host",
+        rememberedHostOnline: true,
+      }),
+    ).toBe("local");
   });
 });

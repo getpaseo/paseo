@@ -37,7 +37,12 @@ import {
   setLiveAgentThinkingOption,
 } from "@/composer/agent-mutations";
 import { resolveProviderDefinition } from "@/utils/provider-definitions";
-import { mergeProviderPreferences, useFormPreferences } from "@/hooks/use-form-preferences";
+import {
+  mergeProviderPreferences,
+  resolveScopedFormPreferences,
+  useFormPreferences,
+  type FormPreferenceScope,
+} from "@/hooks/use-form-preferences";
 import {
   AgentModeControl,
   useAgentModeCycleShortcut,
@@ -376,6 +381,7 @@ function pickDesktopModel({
 type AgentControlsSlice = {
   provider: string;
   cwd: string | null;
+  projectId: string | null;
   runtimeModelId: string | null;
   model: string | null | undefined;
   options: ProviderOptions | undefined;
@@ -389,13 +395,18 @@ function selectAgentControlsSlice(
   serverId: string,
   agentId: string,
 ): AgentControlsSlice {
-  const currentAgent = state.sessions[serverId]?.agents?.get(agentId) ?? null;
+  const session = state.sessions[serverId];
+  const currentAgent = session?.agents?.get(agentId) ?? null;
   if (!currentAgent) {
     return null;
   }
+  const projectId = currentAgent.workspaceId
+    ? (session?.workspaces?.get(currentAgent.workspaceId)?.projectId ?? null)
+    : null;
   return {
     provider: currentAgent.provider,
     cwd: currentAgent.cwd,
+    projectId,
     runtimeModelId: currentAgent.runtimeInfo?.model ?? null,
     model: currentAgent.model,
     options: currentAgent.options,
@@ -1091,15 +1102,25 @@ function resolveAgentModelSelectionWithStagedSwitch(input: {
 
 function buildStagedDraftOptionsParams(input: {
   serverId: string;
+  projectId: string | null | undefined;
   agentCwd: string | null | undefined;
   activeStagedSwitch: StagedProviderSwitch | null;
   getProvider: () => AgentProvider | null;
   modelId: string | null;
   thinkingOptionId: string | null;
 }) {
-  const { serverId, agentCwd, activeStagedSwitch, getProvider, modelId, thinkingOptionId } = input;
+  const {
+    serverId,
+    projectId,
+    agentCwd,
+    activeStagedSwitch,
+    getProvider,
+    modelId,
+    thinkingOptionId,
+  } = input;
   return {
     serverId: activeStagedSwitch ? serverId : null,
+    projectId: activeStagedSwitch ? (projectId ?? null) : null,
     provider: activeStagedSwitch ? activeStagedSwitch.provider : null,
     getProvider,
     cwd: agentCwd,
@@ -1159,6 +1180,14 @@ export const AgentControls = memo(function AgentControls({
   const { preferences, updatePreferences } = useFormPreferences();
   const agent = useSessionStore(
     useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
+  );
+  const preferenceScope = useMemo<FormPreferenceScope | null>(
+    () => (agent?.projectId ? { serverId, projectId: agent.projectId } : null),
+    [agent?.projectId, serverId],
+  );
+  const scopedPreferences = useMemo(
+    () => resolveScopedFormPreferences(preferences, preferenceScope),
+    [preferenceScope, preferences],
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const supportsProviderSwitching = useSessionStore(
@@ -1296,6 +1325,7 @@ export const AgentControls = memo(function AgentControls({
   const stagedDraftOptions = useDraftProviderOptions(
     buildStagedDraftOptionsParams({
       serverId,
+      projectId: agent?.projectId,
       agentCwd: agent?.cwd,
       activeStagedSwitch,
       getProvider: getStagedProvider,
@@ -1314,6 +1344,7 @@ export const AgentControls = memo(function AgentControls({
           mergeProviderPreferences({
             preferences: current,
             provider: agentProvider,
+            scope: preferenceScope,
             updates: { model: modelId },
           }),
         );
@@ -1329,7 +1360,7 @@ export const AgentControls = memo(function AgentControls({
           toast.error(toErrorMessage(error));
         });
     },
-    [agentId, agentProvider, client, serverId, toast, updatePreferences],
+    [agentId, agentProvider, client, preferenceScope, serverId, toast, updatePreferences],
   );
 
   const handleSelectModel = useCallback(
@@ -1337,7 +1368,7 @@ export const AgentControls = memo(function AgentControls({
       if (activeStagedSwitch) {
         const nextModel = models?.find((candidate) => candidate.id === modelId);
         const preferredThinking =
-          preferences.providerPreferences?.[activeStagedSwitch.provider]?.thinkingByModel?.[
+          scopedPreferences.providerPreferences?.[activeStagedSwitch.provider]?.thinkingByModel?.[
             modelId
           ];
         const nextThinking =
@@ -1359,7 +1390,7 @@ export const AgentControls = memo(function AgentControls({
       agentId,
       applyLiveModel,
       models,
-      preferences.providerPreferences,
+      scopedPreferences.providerPreferences,
       serverId,
     ],
   );
@@ -1383,7 +1414,7 @@ export const AgentControls = memo(function AgentControls({
           nextProvider,
           modelId,
           snapshotEntries,
-          providerPreferences: preferences.providerPreferences,
+          providerPreferences: scopedPreferences.providerPreferences,
         }),
       );
     },
@@ -1393,7 +1424,7 @@ export const AgentControls = memo(function AgentControls({
       agentId,
       agentProvider,
       applyLiveModel,
-      preferences.providerPreferences,
+      scopedPreferences.providerPreferences,
       serverId,
       snapshotEntries,
       supportsProviderSwitching,
@@ -1499,6 +1530,7 @@ export const AgentControls = memo(function AgentControls({
           mergeProviderPreferences({
             preferences: current,
             provider: agentProvider,
+            scope: preferenceScope,
             updates: {
               model: activeModelId,
               thinkingByModel: {
@@ -1528,6 +1560,7 @@ export const AgentControls = memo(function AgentControls({
       agentId,
       agentProvider,
       client,
+      preferenceScope,
       serverId,
       toast,
       updatePreferences,
@@ -1551,6 +1584,7 @@ export const AgentControls = memo(function AgentControls({
         mergeProviderPreferences({
           preferences: current,
           provider: agentProvider,
+          scope: preferenceScope,
           updates: {
             options: {
               [key]: value,
@@ -1577,6 +1611,7 @@ export const AgentControls = memo(function AgentControls({
       agentId,
       agentProvider,
       client,
+      preferenceScope,
       serverId,
       stagedDraftOptions,
       toast,

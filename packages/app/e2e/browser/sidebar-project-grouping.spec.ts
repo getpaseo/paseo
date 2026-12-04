@@ -445,4 +445,43 @@ test.describe("Sidebar project grouping", () => {
       count: 2,
     });
   });
+
+  test("remembers a grouped project's selected host when returning from another project", async ({
+    page,
+    crossHostProject,
+  }) => {
+    const otherRepo = await createTempGitRepo("grouped-other-local-");
+    const primaryClient = await connectSeedClient();
+    let otherProject: CreatedProject | null = null;
+
+    try {
+      otherProject = await createProject(primaryClient, {
+        projectPath: otherRepo.path,
+        serverId: getServerId(),
+        workspaceName: "Other local workspace",
+        projectName: "Other local project",
+      });
+
+      await openScenario(page, crossHostProject);
+      await beginWorkspaceFromProject(page, GROUPED_PROJECT_NAME);
+      await selectWorkspaceHost(page, SECONDARY_HOST_LABEL);
+      await createWorkspaceWithoutAgent(page);
+      await expectProjectWorkspaceCountForHost(page, {
+        projectName: GROUPED_PROJECT_NAME,
+        hostName: SECONDARY_HOST_LABEL,
+        count: 2,
+      });
+
+      // Switch to a different project on Primary Host, then return to the grouped project's "+".
+      await openGroupedProjectWorkspace(page, "Other local project", "Other local workspace");
+      await beginWorkspaceFromProject(page, GROUPED_PROJECT_NAME);
+      await expectWorkspaceHost(page, SECONDARY_HOST_LABEL);
+    } finally {
+      if (otherProject) {
+        await primaryClient.removeProject(otherProject.projectId).catch(() => undefined);
+      }
+      await primaryClient.close().catch(() => undefined);
+      await otherRepo.cleanup().catch(() => undefined);
+    }
+  });
 });

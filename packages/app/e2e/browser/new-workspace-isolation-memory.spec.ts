@@ -1,10 +1,13 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { drillIntoProvider, openModelPicker } from "../support/helpers/agent-profiles";
+import { expectRememberedModel } from "../support/helpers/model-memory";
 import {
   archiveLocalWorkspaceFromDaemon,
   archiveWorkspaceFromDaemon,
   assertNewWorkspaceSidebarAndHeader,
   connectNewWorkspaceDaemonClient,
+  expectNewWorkspaceProjectSelected,
   expectWorkspaceIsolationSelected,
   openNewWorkspaceComposer,
   openProjectViaDaemon,
@@ -12,6 +15,7 @@ import {
   selectBranchInPicker,
 } from "../support/helpers/new-workspace";
 import { expectNoTruncation } from "../support/helpers/no-truncation";
+import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { getServerId } from "../support/helpers/server-id";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
@@ -95,6 +99,109 @@ test.describe("New workspace isolation memory", () => {
       await expectWorkspaceIsolationSelected(page, "worktree");
     } finally {
       await tempRepo.cleanup();
+    }
+  });
+
+  test("remembers isolation and model choices separately per project across switches", async ({
+    page,
+  }) => {
+    const serverId = getServerId();
+    const repoA = await createTempGitRepo("project-memory-a-", { branches: ["main"] });
+    const repoB = await createTempGitRepo("project-memory-b-", { branches: ["main"] });
+
+    try {
+      const projectA = await openProjectViaDaemon(client, repoA.path);
+      const projectB = await openProjectViaDaemon(client, repoB.path);
+      localWorkspaceIds.add(projectA.workspaceId);
+      localWorkspaceIds.add(projectB.workspaceId);
+
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+
+      // Configure Project A: worktree + Five minute stream.
+      await openNewWorkspaceComposer(page, {
+        projectKey: projectA.projectKey,
+        projectDisplayName: projectA.projectDisplayName,
+      });
+      await page.getByTestId("workspace-create-isolation-trigger").click();
+      await page.getByTestId("workspace-create-isolation-worktree").click();
+      await expectWorkspaceIsolationSelected(page, "worktree");
+      await openModelPicker(page);
+      await drillIntoProvider(page, "mock");
+      await page
+        .getByTestId("combobox-desktop-container")
+        .getByText("Five minute stream", { exact: true })
+        .click();
+      await expectRememberedModel(page, "Five minute stream");
+
+      // Switch to Project B on the same screen and configure: local + Ten second stream.
+      const projectTrigger = page.getByTestId("new-workspace-project-picker-trigger");
+      await projectTrigger.click();
+      await page
+        .getByTestId(
+          `new-workspace-project-picker-option-${projectEquivalenceViewKey(projectB.projectKey)}`,
+        )
+        .click();
+      await expectNewWorkspaceProjectSelected(page, projectB.projectDisplayName);
+
+      await page.getByTestId("workspace-create-isolation-trigger").click();
+      await page.getByTestId("workspace-create-isolation-local").click();
+      await expectWorkspaceIsolationSelected(page, "local");
+      await openModelPicker(page);
+      await drillIntoProvider(page, "mock");
+      await page
+        .getByTestId("combobox-desktop-container")
+        .getByText("Ten second stream", { exact: true })
+        .click();
+      await expectRememberedModel(page, "Ten second stream");
+
+      // Switching back to Project A restores A's worktree + model.
+      await projectTrigger.click();
+      await page
+        .getByTestId(
+          `new-workspace-project-picker-option-${projectEquivalenceViewKey(projectA.projectKey)}`,
+        )
+        .click();
+      await expectNewWorkspaceProjectSelected(page, projectA.projectDisplayName);
+      await expectWorkspaceIsolationSelected(page, "worktree");
+      await expectRememberedModel(page, "Five minute stream");
+
+      // Switching to Project B restores B's local + model, and survives creating + remounting /new.
+      await projectTrigger.click();
+      await page
+        .getByTestId(
+          `new-workspace-project-picker-option-${projectEquivalenceViewKey(projectB.projectKey)}`,
+        )
+        .click();
+      await expectNewWorkspaceProjectSelected(page, projectB.projectDisplayName);
+      await expectWorkspaceIsolationSelected(page, "local");
+      await expectRememberedModel(page, "Ten second stream");
+
+      await page.getByTestId("message-input-root").getByRole("button", { name: "Create" }).click();
+      const createdB = await assertNewWorkspaceSidebarAndHeader(page, {
+        serverId,
+        client,
+        previousWorkspaceId: projectB.workspaceId,
+        projectDisplayName: projectB.projectDisplayName,
+      });
+      localWorkspaceIds.add(createdB.workspaceId);
+
+      await openNewWorkspaceComposer(page, {
+        projectKey: projectA.projectKey,
+        projectDisplayName: projectA.projectDisplayName,
+      });
+      await expectWorkspaceIsolationSelected(page, "worktree");
+      await expectRememberedModel(page, "Five minute stream");
+
+      await openNewWorkspaceComposer(page, {
+        projectKey: projectB.projectKey,
+        projectDisplayName: projectB.projectDisplayName,
+      });
+      await expectWorkspaceIsolationSelected(page, "local");
+      await expectRememberedModel(page, "Ten second stream");
+    } finally {
+      await repoA.cleanup();
+      await repoB.cleanup();
     }
   });
 });
