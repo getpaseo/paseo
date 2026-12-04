@@ -1576,15 +1576,18 @@ for (const usage of [
   {
     usage: {
       observedAtMs: 1700000000000,
-      tier: "Pro",
+      tier: "123456789",
       window: { usedPercent: 75, resetsAtMs: 1700018000000, windowDurationMins: 300 },
       weekly: { usedPercent: 105, resetsAtMs: 1700604800000 },
     },
   },
 ]) {
   test(`usage source presents ${"usage" in usage ? "subscription windows" : "real route absence"} from discovered accounts`, async () => {
-    const h = await harness("catalog-controls", { MUSE_TEST_USAGE: JSON.stringify(usage) });
-    await h.open();
+    const h = await harness("catalog-controls", {
+      MUSE_TEST_USAGE: JSON.stringify(usage),
+      MUSE_TEST_USAGE_REFRESH: JSON.stringify({ subscriptionActive: false }),
+    });
+    expect(await h.open()).toMatchObject({ type: "session.ready" });
     const inputs = await h.usageSource.discover({ kind: "global" });
     expect(inputs).toHaveLength(1);
     const account = inputs[0]!;
@@ -1597,7 +1600,7 @@ for (const usage of [
     if ("usage" in usage)
       expect(report).toMatchObject({
         status: "available",
-        planLabel: "Pro",
+        planLabel: undefined,
         observedAt: new Date(usage.usage.observedAtMs).toISOString(),
         windows: [
           {
@@ -1615,12 +1618,28 @@ for (const usage of [
         status: "unavailable",
         problem: { kind: "no_quota", detail: "No usage quota reported" },
       });
-    expect((await h.recorded()).filter((f) => f.method === "usage/read")).toHaveLength(1);
+    const methods = (await h.recorded()).map((frame) => frame.method);
+    const expectedMethods = "usage" in usage ? ["usage/read"] : ["usage/read", "usage/refresh"];
+    expect(methods.filter((method) => method?.startsWith("usage/"))).toEqual(expectedMethods);
   });
 }
 
-test("usage source refreshes quota without an open Muse agent", async () => {
-  const h = await harness("catalog-controls", {
+test.each([
+  {
+    context: "without an open Muse agent",
+    fixture: "catalog-controls",
+    sessionId: undefined,
+    expectedMethods: ["usage/refresh"],
+  },
+  {
+    context: "after resuming a Muse agent with no usage observation",
+    fixture: "resume-without-cursor",
+    sessionId: "01a0ee48-3713-70a0-bab7-ab463b7bc580",
+    expectedMethods: ["usage/read", "usage/refresh"],
+  },
+])("usage source refreshes quota $context", async ({ fixture, sessionId, expectedMethods }) => {
+  const h = await harness(fixture, {
+    MUSE_TEST_USAGE: "{}",
     MUSE_TEST_USAGE_REFRESH: JSON.stringify({
       tierName: "Muse Code High Usage",
       subscriptionActive: true,
@@ -1632,7 +1651,13 @@ test("usage source refreshes quota without an open Muse agent", async () => {
       },
     }),
   });
-  expect(await h.provider.status!({ launch: h.launch })).toEqual({ available: true });
+  if (sessionId) {
+    expect(await h.open({ version: 1, data: { sessionId } })).toMatchObject({
+      type: "session.ready",
+    });
+  } else {
+    expect(await h.provider.status!({ launch: h.launch })).toEqual({ available: true });
+  }
   const accounts = await h.usageSource.discover({ kind: "global" });
   expect(accounts).toHaveLength(1);
   const report = await h.usageSource.fetch(accounts[0]!.input);
@@ -1646,7 +1671,21 @@ test("usage source refreshes quota without an open Muse agent", async () => {
     ],
   });
   const methods = (await h.recorded()).map((frame) => frame.method);
-  expect(methods.filter((method) => method?.startsWith("usage/"))).toEqual(["usage/refresh"]);
+  expect(methods.filter((method) => method?.startsWith("usage/"))).toEqual(expectedMethods);
+});
+
+test("usage source explains when the Muse host does not support quota refresh", async () => {
+  const h = await harness("catalog-controls", { MUSE_TEST_VERSION: "1.4.2" });
+  expect(await h.provider.status!({ launch: h.launch })).toEqual({ available: true });
+  const accounts = await h.usageSource.discover({ kind: "global" });
+  expect(accounts).toHaveLength(1);
+  expect(await h.usageSource.fetch(accounts[0]!.input)).toEqual({
+    status: "unavailable",
+    problem: {
+      kind: "no_quota",
+      detail: "Update Muse Code to refresh quota, or run a Muse agent to see its observed usage.",
+    },
+  });
 });
 
 test("a terminal before turn admission does not start an idle watchdog", async () => {

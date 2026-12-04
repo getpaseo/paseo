@@ -12,6 +12,7 @@ import {
 } from "@getpaseo/plugin/server/usage";
 
 import { MspConnection } from "./connection.js";
+import { MuseError } from "./errors.js";
 import { usageSchema } from "./wire.js";
 
 const inputSchema = z.object({ account: z.string() }).strict();
@@ -53,7 +54,7 @@ export class Usage {
       );
       usages.sort((a, b) => b.observedAtMs - a.observedAtMs);
       const [usage] = usages;
-      return { usage, planLabel: usage?.tier };
+      if (usage) return { usage };
     }
     const host = new MspConnection({ launch });
     try {
@@ -126,6 +127,14 @@ export class Usage {
             ],
           };
         } catch (error) {
+          const rpc = error instanceof MuseError ? error.rpc : undefined;
+          if (rpc?.method === "usage/refresh" && rpc.code === -32601) {
+            return unavailable({
+              kind: "no_quota",
+              detail:
+                "Update Muse Code to refresh quota, or run a Muse agent to see its observed usage.",
+            });
+          }
           return {
             status: "error",
             error: error instanceof Error ? error.message : String(error),

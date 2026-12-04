@@ -1,12 +1,18 @@
 import type { ProviderError, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import path from "node:path";
 
+interface MuseRpcFailure {
+  method: string;
+  code: number;
+}
+
 export class MuseError extends Error {
   constructor(
     readonly kind: string,
     message: string,
     readonly diagnostic?: string,
     readonly reason?: string,
+    readonly rpc?: MuseRpcFailure,
   ) {
     super(message);
     this.name = "MuseError";
