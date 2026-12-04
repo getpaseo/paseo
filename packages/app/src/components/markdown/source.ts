@@ -9,9 +9,11 @@ import { decodeString } from "micromark-util-decode-string";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
-// CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…) ends bare URLs and prose
-// paths; CJK letters do not.
+// CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…——·) ends bare URLs and
+// prose paths; CJK letters do not. Keep the ranges sorted: the path ranges are their complement.
 const PUNCTUATION_BOUNDARY_RANGES: readonly (readonly [number, number])[] = [
+  [0x00b7, 0x00b7],
+  [0x2014, 0x2014],
   [0x2018, 0x2019],
   [0x201c, 0x201d],
   [0x2026, 0x2026],
