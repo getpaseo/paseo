@@ -1,8 +1,9 @@
 import { router, useLocalSearchParams } from "expo-router";
+import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { X } from "lucide-react-native";
-import { useCallback, useMemo, type ComponentType } from "react";
+import { useCallback, useLayoutEffect, useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -17,6 +18,7 @@ import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { recordAppVisit } from "@/navigation/app-visit-history-navigation";
 import {
   useHostRuntimeClient,
   useHostRuntimeConnectionStatus,
@@ -214,6 +216,19 @@ export function PluginSurfaceScreen() {
     () => resolvePluginSurfaceContribution(plugin, identity),
     [identity, plugin],
   );
+  const focused = useIsFocused();
+  const available = Boolean(surface && client);
+  useLayoutEffect(() => {
+    if (focused && available && identity) {
+      recordAppVisit({
+        kind: "plugin",
+        serverId,
+        pluginId,
+        identity,
+        href: buildPluginSurfaceRoute(serverId, pluginId, identity, params),
+      });
+    }
+  }, [focused, available, identity, params, pluginId, serverId]);
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   // The hosts this contribution is installed on; the filter shows when there is a choice.
   const filterHosts = useMemo(() => {
