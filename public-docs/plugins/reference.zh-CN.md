@@ -2476,9 +2476,76 @@ export default function contribute(client: PluginClientContext) {
 
 ## Composer 胶囊 {#composer-pills}
 
-`client.addComposerPill({ id, workspaceId, agentId, button })` 使用同样的[按钮描述符](#button-descriptor)，
-并返回同样的注册对象。它面向某个 Agent 的 Composer 栏，与 Tasks 和 Subagents 并列。Composer 胶囊始终
-显示图标和 `label`（省略 `label` 时显示 `title`）。它们从不显示箭头，菜单和弹出框也一样。
+Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否有胶囊都会保留空间，因此增减胶囊不会移动对话记录。
+
+### 声明式 Composer 胶囊 {#declarative-composer-pills}
+
+`client.addComposerPillItem({ id, title, Component })` 会为插件所在主机上每个可见的 Agent 标签页挂载 `Component`，并返回一个清理函数。当胶囊由响应式插件状态或按 Agent 查询驱动时使用此方法，无需预先为每个 Agent 注册。
+
+`Component` 接收 `PluginComposerPillItemProps`：
+
+| 字段                      | 含义                                                                       |
+| ------------------------- | -------------------------------------------------------------------------- |
+| `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                   |
+| `workspaceId`、`agentId`  | 当前标签页的工作区与 Agent ID。                                            |
+| `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。    |
+| `openPopover(Content)`    | 在宽布局中锚定于按下的胶囊上方打开 `Content`，在紧凑布局中以底部面板打开。 |
+
+`Content` 接收 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）。打开界面会关闭弹出框。
+
+使用 `@getpaseo/plugin/client/ui` 中的 `ComposerPill` 渲染，或在无需显示时返回 `null`（返回 `null` 不会在轨道中留下空隙）。抛出错误的项不会渲染，轨道其余部分继续正常工作。
+
+| Prop       | 含义                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `icon`     | 必填。任意一种[图标](#icons)形式，以胶囊图标尺寸绘制。                                                                    |
+| `label`    | 必填。显示在胶囊内部的文字。                                                                                              |
+| `title`    | 可选。提示文字与无障碍标签；默认使用 `label`。                                                                            |
+| `disabled` | 可选。为 `true` 时阻止按下。                                                                                              |
+| `onPress`  | 必填。`() => void \| Promise<void>`。返回的 promise 进行期间胶囊会显示加载指示器并阻止重复按下；拒绝时以 toast 显示错误。 |
+
+```tsx
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginPopoverProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
+
+function ReviewSummary({ theme }: PluginPopoverProps) {
+  return (
+    <View>
+      <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
+    </View>
+  );
+}
+
+function ReviewPill({ workspaceId, agentId, openPopover }: PluginComposerPillItemProps) {
+  if (!workspaceId || !agentId) return null;
+  return (
+    <ComposerPill
+      icon="Scan"
+      label="Review"
+      title="Open review summary"
+      onPress={() => openPopover(ReviewSummary)}
+    />
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  return client.addComposerPillItem({
+    id: "review",
+    title: "Review summary",
+    Component: ReviewPill,
+  });
+}
+```
+
+### 命令式 Composer 胶囊 {#imperative-composer-pills}
+
+`client.addComposerPill({ id, workspaceId, agentId, button })` 使用[按钮描述符](#button-descriptor)，
+并返回 `{ update, remove }`。它面向某个 Agent 的 Composer 栏，与 Tasks 和 Subagents 并列。Composer 胶囊始终
+显示图标和 `label`（省略 `label` 时显示 `title`）。菜单和弹出框在所有布局中都会添加一个向上的箭头，因为它们的浮层在胶囊上方打开；操作不显示箭头。
 
 ```tsx
 const pill = client.addComposerPill({
@@ -2555,7 +2622,7 @@ type PluginButtonBehavior =
 
 ### 菜单项 {#menu-entries}
 
-菜单包含条目和分隔线。ID 由小写字母、数字和连字符组成，以字母开头，并且在该菜单内唯一。
+菜单包含条目和分隔线。条目 ID 可以是任意去除首尾空白后非空的字符串（如 `"D42"` 或 UUID），并且在该菜单内唯一。
 
 ```tsx
 const behavior: PluginButtonBehavior = {
@@ -2607,13 +2674,13 @@ const behavior: PluginButtonBehavior = {
 ### 更新与生命周期 {#updates-and-lifecycle}
 
 每个注册都属于一个插件安装、一个位置、一个工作区，以及（对于胶囊）一个 Agent。`id` 在该目标内是插件
-内部的，格式与菜单 ID 相同。同一个 ID 可以用于不同的目标或位置。在同一目标中重复注册会抛出错误。
+内部的，由小写字母、数字和连字符组成且以字母开头。同一个 ID 可以用于不同的目标或位置。在同一目标中重复注册会抛出错误。
 
 `update(patch: Partial<PluginButton>)` 原地修改描述符，保留其标识和顺序。修改 `behavior` 时，请提供
 完整的新 behavior 对象。无效的更新会抛出错误，并且不会改变现有按钮。订阅你自己的模型或客户端 API，并
 调用 `update` 来发布响应式的变化；修改最初的描述符不会更新 UI。
 
-隐藏或禁用按钮会关闭它的浮层。更新它的 behavior 也会关闭浮层。隐藏会保留注册，因此再次显示时会恢复它
+隐藏或禁用按钮会关闭它的浮层。更新它的 behavior 也会关闭浮层，除非将已打开的弹出框更新为同为 `kind: "popover"` 且 `Content` 组件引用相同的描述符。隐藏会保留注册，因此再次显示时会恢复它
 原来的位置。它不会取消已经在进行中的操作。
 
 `remove()` 是幂等的。移除之后的更新不起作用。当插件安装被销毁时，Paseo 会移除尚存的按钮（参见[主机与生命周期](#hosts-and-lifecycle)）。

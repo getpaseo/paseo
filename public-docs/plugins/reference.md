@@ -3047,13 +3047,78 @@ searches a fixed issue list from a daemon handler and sets the branch and metada
 
 ## Composer pills
 
-`client.addComposerPill({ id, workspaceId, agentId, button })` uses the same [button descriptor](#button-descriptor)
-and returns the same registration. It targets one agent's composer track alongside Tasks and
+The track above the composer shows pills alongside Tasks and Subagents and keeps its space whether or not it has pills, so adding and removing pills does not move the transcript.
+
+### Declarative composer pills {#declarative-composer-pills}
+
+`client.addComposerPillItem({ id, title, Component })` mounts `Component` for each visible agent tab on the plugin's host and returns a cleanup function. Use it when a pill derives from reactive plugin state or per-agent queries without registering per agent ahead of time.
+
+`Component` receives `PluginComposerPillItemProps`:
+
+| Field                     | Meaning                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                        |
+| `workspaceId`, `agentId`  | The tab's workspace and agent IDs.                                                                |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
+| `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
+
+`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover.
+
+Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
+
+| Prop       | Meaning                                                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `icon`     | Required. Any [icon](#icons) form, drawn at the pill's glyph size.                                                                                            |
+| `label`    | Required. Display text shown inside the pill.                                                                                                                 |
+| `title`    | Optional. Tooltip and accessible label; defaults to `label`.                                                                                                  |
+| `disabled` | Optional. Prevents presses when `true`.                                                                                                                       |
+| `onPress`  | Required. `() => void \| Promise<void>`. While a returned promise is pending, the pill shows a spinner and blocks repeat presses; rejections show in a toast. |
+
+```tsx
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginPopoverProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
+
+function ReviewSummary({ theme }: PluginPopoverProps) {
+  return (
+    <View>
+      <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
+    </View>
+  );
+}
+
+function ReviewPill({ workspaceId, agentId, openPopover }: PluginComposerPillItemProps) {
+  if (!workspaceId || !agentId) return null;
+  return (
+    <ComposerPill
+      icon="Scan"
+      label="Review"
+      title="Open review summary"
+      onPress={() => openPopover(ReviewSummary)}
+    />
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  return client.addComposerPillItem({
+    id: "review",
+    title: "Review summary",
+    Component: ReviewPill,
+  });
+}
+```
+
+### Imperative composer pills {#imperative-composer-pills}
+
+`client.addComposerPill({ id, workspaceId, agentId, button })` uses the [button descriptor](#button-descriptor)
+and returns `{ update, remove }`. It targets one agent's composer track alongside Tasks and
 Subagents. Composer pills always show the icon and `label` (or `title` when `label` is omitted).
 Menus and popovers add an upward chevron on every layout, because their surface opens above the
 pill; actions show none, so a pill that runs on tap reads differently from one that opens something.
-The track keeps its space above the composer whether or not it has pills, so adding and removing
-pills does not move the transcript.
 
 ```tsx
 const pill = client.addComposerPill({
@@ -3132,8 +3197,7 @@ The whole trigger opens the surface; there is no split-button behavior.
 
 ### Menu entries
 
-A menu contains items and separators. IDs use lowercase letters, digits, and hyphens, start with
-a letter, and are unique within that menu.
+A menu contains items and separators. Entry IDs can be any non-empty trimmed string (such as `"D42"` or a UUID) and must be unique within that menu.
 
 ```tsx
 const behavior: PluginButtonBehavior = {
@@ -3185,17 +3249,19 @@ The target context is one of:
 ### Updates and lifecycle
 
 Each registration belongs to one plugin installation, placement, workspace, and (for pills) agent.
-`id` is plugin-local within that target and uses the same format as menu IDs. The same ID may be
-used in different targets or placements. Duplicate registration in the same target throws.
+`id` is plugin-local within that target and uses lowercase letters, digits, and hyphens, starting
+with a letter. The same ID may be used in different targets or placements. Duplicate registration in
+the same target throws.
 
 `update(patch: Partial<PluginButton>)` changes the descriptor in place, preserving identity and
 order. When changing `behavior`, supply the complete new behavior object. Invalid updates throw
 without changing the existing button. Subscribe to your own model or the client API and call
 `update` to publish reactive changes; mutating the original descriptor does not update the UI.
 
-Hiding or disabling a button closes its surface. Updating its behavior also closes the surface.
-Hiding preserves the registration, so showing it again restores its position. It does not cancel
-an action already in progress.
+Hiding or disabling a button closes its surface. Updating its behavior also closes the surface,
+except when an already-open popover is updated with `kind: "popover"` and the same `Content`
+component reference. Hiding preserves the registration, so showing it again restores its position.
+It does not cancel an action already in progress.
 
 `remove()` is idempotent. Updates after removal do nothing. Paseo removes outstanding buttons when
 the plugin installation is disposed (see [Hosts and lifecycle](#hosts-and-lifecycle)). Return cleanup from the client entry for

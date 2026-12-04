@@ -1096,3 +1096,59 @@ describe("agent chat SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("composer pill item SDK boundary", () => {
+  it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginComposerPillItemContribution,
+        PluginComposerPillItemProps,
+        PluginPopoverProps,
+      } from "@getpaseo/plugin/client";
+      import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
+      import { Text } from "react-native";
+
+      function Details({ theme, close, openScreen }: PluginPopoverProps) {
+        openScreen({ screenId: "main", params: { from: "pill" } });
+        close();
+        return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
+      }
+
+      function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
+        const props: ComposerPillProps = {
+          icon: "Inbox",
+          label: \`\${workspaceId}:\${agentId}\`,
+          title: "Open inbox",
+          disabled: false,
+          async onPress() {
+            openPopover(Details);
+          },
+        };
+        if (workspaceId === "hidden") return null;
+        if (workspaceId === "screen") {
+          return <ComposerPill icon="ExternalLink" label="Screen" onPress={() => openScreen({ screenId: "main" })} />;
+        }
+        return <ComposerPill {...props} />;
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginComposerPillItemContribution = {
+          id: "inbox",
+          title: "Inbox",
+          Component: InboxPill,
+        };
+        const remove: () => void = client.addComposerPillItem(contribution);
+        // @ts-expect-error title is required on composer pill item contribution
+        client.addComposerPillItem({ id: "missing-title", Component: InboxPill });
+        // @ts-expect-error label is required on ComposerPill
+        void (<ComposerPill icon="Inbox" onPress={() => {}} />);
+        // @ts-expect-error onPress is required on ComposerPill
+        void (<ComposerPill icon="Inbox" label="Inbox" />);
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});

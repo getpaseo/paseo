@@ -189,6 +189,18 @@ export interface WorkspaceRowBadgeProps {
 /** One item on a sidebar workspace row's meta line. Render it from a workspace row badge item's `Component`. */
 export declare const WorkspaceRowBadge: ComponentType<WorkspaceRowBadgeProps>;
 
+export interface ComposerPillProps {
+  /** A Lucide icon name, inline SVG, or a component. */
+  icon: PluginIcon;
+  label: string;
+  /** Accessible label and tooltip. Defaults to `label`. */
+  title?: string;
+  disabled?: boolean;
+  onPress(): void | Promise<void>;
+}
+/** A pill above an agent's composer. Render it from a composer pill item's `Component`. */
+export declare const ComposerPill: ComponentType<ComposerPillProps>;
+
 /** Paseo's loading state. Fills the panel; the panel decides when to show it. */
 export declare const Loading: ComponentType;
 
