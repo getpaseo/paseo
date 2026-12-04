@@ -13,6 +13,7 @@ import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
+import { resolveAppClientIdentity } from "@/devices/client-info";
 import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
@@ -37,6 +38,7 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   createLogger: typeof createHostLogger;
   getClientId(): Promise<string>;
   resolveAppVersion(): string | null;
+  resolveClientIdentity?: typeof resolveAppClientIdentity;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
   buildDesktopTransportUrl(input: DesktopDaemonTransportTarget): string;
   createClient(config: DaemonClientConfig): TClient;
@@ -46,6 +48,7 @@ const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonCl
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
   resolveAppVersion,
+  resolveClientIdentity: resolveAppClientIdentity,
   createDesktopTransportFactory: createDesktopDaemonTransportFactory,
   buildDesktopTransportUrl: buildDesktopDaemonTransportUrl,
   createClient: (config) => new DaemonClient(config),
@@ -174,6 +177,7 @@ export async function buildClientConfig(
     DaemonConnectionDependencies<DaemonProbeClient>,
     | "getClientId"
     | "resolveAppVersion"
+    | "resolveClientIdentity"
     | "createDesktopTransportFactory"
     | "buildDesktopTransportUrl"
   > = defaultDaemonConnectionDependencies,
@@ -181,10 +185,12 @@ export async function buildClientConfig(
   if (connection.type === "routed")
     throw new Error("Routed host connections are resolved by HostRuntime");
   const clientId = await deps.getClientId();
+  const appIdentity = (deps.resolveClientIdentity ?? resolveAppClientIdentity)();
   const desktopTransportFactory = deps.createDesktopTransportFactory();
   const base = {
     clientId,
-    clientType: "mobile" as const,
+    clientType: appIdentity.clientType,
+    clientInfo: appIdentity.clientInfo,
     appVersion: deps.resolveAppVersion() ?? undefined,
     suppressSendErrors: true,
     webSocketFactory: createAppWebSocketFactory(),

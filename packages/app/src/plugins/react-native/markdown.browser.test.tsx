@@ -157,6 +157,7 @@ function createInstalledPlugin(serverId: string): InstalledPlugin {
     filePanels: [],
     composerItems: [],
     composerSections: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],

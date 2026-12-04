@@ -60,6 +60,7 @@ function installation(
     filePanels: [],
     composerItems: [],
     composerSections: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],

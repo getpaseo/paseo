@@ -54,6 +54,7 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
@@ -606,6 +607,7 @@ function CompactSidebarHost({
   return (
     <View
       collapsable={false}
+      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
       style={[
         layoutStyles.compactSidebarHost,
         { opacity: visible ? 1 : 0 },

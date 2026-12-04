@@ -64,9 +64,9 @@ describe("runtime-paths", () => {
     });
   });
 
-  it("uses the macOS Helper executable for packaged daemon node launches", () => {
+  it("uses the macOS Plugin Helper executable for packaged daemon node launches", () => {
     expect(resolveNodeExecPath()).toBe(
-      "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper",
+      "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)",
     );
   });
 });

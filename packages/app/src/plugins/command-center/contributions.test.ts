@@ -111,6 +111,7 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     filePanels: [],
     composerItems: [],
     composerSections: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [
       {

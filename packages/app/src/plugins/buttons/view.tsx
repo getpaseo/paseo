@@ -1,6 +1,7 @@
-import type {
-  ResolvedPluginButtonBehavior as PluginButtonBehavior,
-  ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
+import {
+  buttonPageId,
+  type ResolvedPluginButtonBehavior as PluginButtonBehavior,
+  type ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
 } from "./validation";
 import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -208,11 +209,6 @@ function ButtonSurfaceBody({
       </ButtonEnvironment>
     </SurfaceErrorBoundary>
   );
-}
-
-// Prefixed so plugin pages can share a surface with the host's own pages.
-function buttonPageId(key: number, path: readonly string[]): string {
-  return ["plugin-button", key, ...path].join("/");
 }
 
 type RenderButtonPage = (behavior: PluginButtonBehavior, path: readonly string[]) => ReactNode;

@@ -53,6 +53,7 @@ function installation(serverId: string): InstalledPlugin {
     legacySidebarItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     composerSections: [{ id: "suggestions", Component: Section }],
     newWorkspaceItems: [],
     workspacePanels: [],
