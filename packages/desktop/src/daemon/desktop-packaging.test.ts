@@ -253,60 +253,91 @@ describe("desktop packaging", () => {
     }
   });
 
-  it("assigns per-helper macOS entitlements via scripts/mac-sign.js", async () => {
+  it("overrides only Helper (Plugin) entitlements through the mac.sign entry point while preserving electron-builder defaults", async () => {
+    interface MacSignOptions {
+      app: string;
+      platform: string;
+      optionsForFile?: (filePath: string) => Record<string, unknown>;
+    }
+
     const macSign = requireFromTest(join(packageRoot, "scripts", "mac-sign.js")) as {
-      default: (opts: unknown) => Promise<void>;
-      sign: (opts: unknown) => Promise<void>;
-      DEFAULT_ENTITLEMENTS: { app: string; inherit: string; pluginHelper: string };
-      createMacSignOptions: (opts: {
-        app: string;
-        platform: string;
-        optionsForFile?: (filePath: string) => Record<string, unknown>;
-      }) => {
-        optionsForFile?: (filePath: string) => Record<string, unknown>;
-      };
-      signMacAppWith: (
-        opts: { app: string; platform: string },
-        deps: {
-          signAsync: (opts: unknown) => Promise<void>;
-          sleep: (ms: number) => Promise<void>;
-          maxAttempts?: number;
-          baseDelayMs?: number;
-        },
-      ) => Promise<void>;
+      default: (opts: MacSignOptions) => Promise<void>;
+      sign: (opts: MacSignOptions) => Promise<void>;
+      PLUGIN_HELPER_ENTITLEMENTS_PATH: string;
+      createMacSigner: (deps?: {
+        signAsync?: (opts: MacSignOptions) => Promise<void>;
+        sleep?: (ms: number) => Promise<void>;
+        maxAttempts?: number;
+        baseDelayMs?: number;
+      }) => (opts: MacSignOptions) => Promise<void>;
     };
 
     expect(macSign.default).toBe(macSign.sign);
 
     const appPath = "/tmp/release/mac-arm64/Paseo.app";
-    const signOpts = macSign.createMacSignOptions({
-      app: appPath,
-      platform: "darwin",
-      optionsForFile: () => ({
-        hardenedRuntime: true,
-        timestamp: "http://timestamp.apple.com/ts01",
-        additionalArguments: ["--strict"],
-      }),
+    const appPlist = join(packageRoot, "build", "entitlements.mac.plist");
+    const inheritPlist = join(packageRoot, "build", "entitlements.mac.inherit.plist");
+    const loginHelperPlist = join(packageRoot, "build", "entitlements.mac.login.plist");
+
+    const received: MacSignOptions[] = [];
+    const sleeps: number[] = [];
+    const signMacApp = macSign.createMacSigner({
+      signAsync: async (opts) => {
+        received.push(opts);
+        if (received.length < 3) {
+          throw new Error("The timestamp service is not available.");
+        }
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      maxAttempts: 4,
+      baseDelayMs: 100,
     });
 
+    await signMacApp({
+      app: appPath,
+      platform: "darwin",
+      optionsForFile: (filePath) => {
+        let entitlements = inheritPlist;
+        if (filePath === appPath) {
+          entitlements = appPlist;
+        } else if (filePath.includes("Library/LoginItems")) {
+          entitlements = loginHelperPlist;
+        }
+        return {
+          entitlements,
+          hardenedRuntime: true,
+          timestamp: "http://timestamp.apple.com/ts01",
+          additionalArguments: ["--strict"],
+        };
+      },
+    });
+
+    expect(received).toHaveLength(3);
+    expect(sleeps).toEqual([100, 200]);
+
+    const forwarded = received[0]!;
     const forFile = (relativePath: string) =>
-      signOpts.optionsForFile!(relativePath ? join(appPath, relativePath) : appPath);
+      forwarded.optionsForFile!(relativePath ? join(appPath, relativePath) : appPath);
 
     expect(forFile("")).toEqual({
       hardenedRuntime: true,
       timestamp: "http://timestamp.apple.com/ts01",
       additionalArguments: ["--strict"],
-      entitlements: macSign.DEFAULT_ENTITLEMENTS.app,
+      entitlements: appPlist,
     });
-    expect(forFile("Contents/MacOS/Paseo").entitlements).toBe(macSign.DEFAULT_ENTITLEMENTS.app);
 
-    expect(forFile("Contents/Frameworks/Paseo Helper (Plugin).app").entitlements).toBe(
-      macSign.DEFAULT_ENTITLEMENTS.pluginHelper,
-    );
+    expect(forFile("Contents/Frameworks/Paseo Helper (Plugin).app")).toEqual({
+      hardenedRuntime: true,
+      timestamp: "http://timestamp.apple.com/ts01",
+      additionalArguments: ["--strict"],
+      entitlements: macSign.PLUGIN_HELPER_ENTITLEMENTS_PATH,
+    });
     expect(
       forFile("Contents/Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)")
         .entitlements,
-    ).toBe(macSign.DEFAULT_ENTITLEMENTS.pluginHelper);
+    ).toBe(macSign.PLUGIN_HELPER_ENTITLEMENTS_PATH);
 
     for (const libraryValidatedPath of [
       "Contents/Frameworks/Paseo Helper.app",
@@ -318,34 +349,21 @@ describe("desktop packaging", () => {
       "Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt",
       "Contents/Resources/app.asar.unpacked/Paseo Helper (Plugin).app/Contents/MacOS/fake",
     ]) {
-      expect(forFile(libraryValidatedPath).entitlements, libraryValidatedPath).toBe(
-        macSign.DEFAULT_ENTITLEMENTS.inherit,
-      );
+      expect(forFile(libraryValidatedPath).entitlements, libraryValidatedPath).toBe(inheritPlist);
     }
 
-    const masOpts = { app: appPath, platform: "mas" };
-    expect(macSign.createMacSignOptions(masOpts)).toBe(masOpts);
-
-    let attempts = 0;
-    const sleeps: number[] = [];
-    await macSign.signMacAppWith(
-      { app: appPath, platform: "darwin" },
-      {
-        signAsync: async () => {
-          attempts += 1;
-          if (attempts < 3) {
-            throw new Error("The timestamp service is not available.");
-          }
-        },
-        sleep: async (ms) => {
-          sleeps.push(ms);
-        },
-        maxAttempts: 4,
-        baseDelayMs: 100,
-      },
+    expect(forFile("Contents/Library/LoginItems/Paseo Login Helper.app").entitlements).toBe(
+      loginHelperPlist,
     );
-    expect(attempts).toBe(3);
-    expect(sleeps).toEqual([100, 200]);
+
+    const masReceived: MacSignOptions[] = [];
+    const masOpts: MacSignOptions = { app: appPath, platform: "mas" };
+    await macSign.createMacSigner({
+      signAsync: async (opts) => {
+        masReceived.push(opts);
+      },
+    })(masOpts);
+    expect(masReceived).toEqual([masOpts]);
   });
 });
 
