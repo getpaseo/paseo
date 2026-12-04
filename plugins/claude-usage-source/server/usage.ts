@@ -532,7 +532,7 @@ function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
+export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
 
 /**
  * Suppresses reading default local `~/.claude` / Keychain credentials when the provider or session
@@ -544,7 +544,14 @@ function shouldSuppressLocalClaudeAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "claude", { isolatingFlags: CLAUDE_ISOLATING_FLAGS })) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "claude",
+      isolatingFlags: CLAUDE_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   if (
     hasNonEmpty(env.CLAUDE_CODE_OAUTH_TOKEN) ||
     hasNonEmpty(env.ANTHROPIC_API_KEY) ||

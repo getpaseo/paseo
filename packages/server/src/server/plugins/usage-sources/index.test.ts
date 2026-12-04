@@ -1,14 +1,20 @@
 import { expect, test } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { UsageSourceRegistry } from "./index.js";
-import { selectProviderUsageEnv } from "./provider-env.js";
+import {
+  CLAUDE_ISOLATING_FLAGS as SERVER_CLAUDE_ISOLATING_FLAGS,
+  CODEX_ISOLATING_FLAGS as SERVER_CODEX_ISOLATING_FLAGS,
+  selectProviderUsageEnv,
+} from "./provider-env.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CLAUDE_ISOLATING_FLAGS as PLUGIN_CLAUDE_ISOLATING_FLAGS,
   discover as discoverClaude,
   fetchUsage as fetchClaudeUsage,
 } from "../../../../../../plugins/claude-usage-source/server/usage.js";
+import { CODEX_ISOLATING_FLAGS as PLUGIN_CODEX_ISOLATING_FLAGS } from "../../../../../../plugins/codex-usage-source/server/usage.js";
 import { inputSchema as claudeInputSchema } from "../../../../../../plugins/claude-usage-source/shared/input.js";
 import {
   discover as discoverCursor,
@@ -2315,4 +2321,7 @@ test("#11529: selectProviderUsageEnv keeps stock binaries with harmless flags an
   ]) {
     expect(selectProviderUsageEnv({ provider: "codex", env: codexEnv, launch })).toBeNull();
   }
+
+  expect(SERVER_CLAUDE_ISOLATING_FLAGS).toEqual(PLUGIN_CLAUDE_ISOLATING_FLAGS);
+  expect(SERVER_CODEX_ISOLATING_FLAGS).toEqual(PLUGIN_CODEX_ISOLATING_FLAGS);
 });

@@ -189,7 +189,7 @@ function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-const CODEX_ISOLATING_FLAGS = [
+export const CODEX_ISOLATING_FLAGS = [
   "-c",
   "--config",
   "-p",
@@ -214,7 +214,14 @@ function shouldSuppressLocalCodexAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "codex", { isolatingFlags: CODEX_ISOLATING_FLAGS })) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "codex",
+      isolatingFlags: CODEX_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   return (
     hasNonEmpty(env.CODEX_API_KEY) ||
     hasNonEmpty(env.CODEX_ACCESS_TOKEN) ||

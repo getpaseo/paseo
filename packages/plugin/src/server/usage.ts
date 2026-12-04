@@ -232,7 +232,9 @@ export function unavailable(problem: UsageProblem): UsageReport {
   return { status: "unavailable", problem };
 }
 
-export interface WrapperLaunchOptions {
+export interface WrapperLaunchCheckInput {
+  readonly launch: Pick<ProviderLaunch, "command" | "args"> | undefined;
+  readonly expectedBinary: string;
   /**
    * CLI flags that isolate configuration, profile, endpoint, or credentials from
    * the binary's default local store. Long flags (`--name`) match `--name` and
@@ -258,11 +260,11 @@ function matchesIsolatingFlag(arg: string, isolatingFlags: readonly string[]): b
  * Returns true when a provider launch invokes a different executable than `expectedBinary`
  * (such as a wrapper script) or passes an isolating flag before `--`.
  */
-export function isWrapperLaunch(
-  launch: Pick<ProviderLaunch, "command" | "args"> | undefined,
-  expectedBinary: string,
-  options?: WrapperLaunchOptions,
-): boolean {
+export function isWrapperLaunch({
+  launch,
+  expectedBinary,
+  isolatingFlags,
+}: WrapperLaunchCheckInput): boolean {
   if (!launch) return false;
   const command = launch.command.trim();
   if (!command) return false;
@@ -270,7 +272,6 @@ export function isWrapperLaunch(
   const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
   if (stem !== expectedBinary.toLowerCase()) return true;
 
-  const isolatingFlags = options?.isolatingFlags;
   if (!isolatingFlags?.length) return false;
 
   for (const arg of launch.args) {

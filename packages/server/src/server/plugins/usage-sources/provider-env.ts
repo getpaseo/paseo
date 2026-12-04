@@ -52,9 +52,9 @@ function isEnabledFlag(value: string | undefined): boolean {
   return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
 }
 
-const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
+export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
 
-const CODEX_ISOLATING_FLAGS = [
+export const CODEX_ISOLATING_FLAGS = [
   "-c",
   "--config",
   "-p",
@@ -78,7 +78,14 @@ function targetsForeignUsageEndpoint(
   launch?: Pick<ProviderLaunch, "command" | "args">,
 ): boolean {
   if (baseProvider === "claude") {
-    if (isWrapperLaunch(launch, "claude", { isolatingFlags: CLAUDE_ISOLATING_FLAGS })) return true;
+    if (
+      isWrapperLaunch({
+        launch,
+        expectedBinary: "claude",
+        isolatingFlags: CLAUDE_ISOLATING_FLAGS,
+      })
+    )
+      return true;
     if (
       hasNonEmpty(effectiveEnv.CLAUDE_CODE_OAUTH_TOKEN) ||
       hasNonEmpty(effectiveEnv.ANTHROPIC_API_KEY) ||
@@ -98,7 +105,14 @@ function targetsForeignUsageEndpoint(
     );
   }
   if (baseProvider === "codex") {
-    if (isWrapperLaunch(launch, "codex", { isolatingFlags: CODEX_ISOLATING_FLAGS })) return true;
+    if (
+      isWrapperLaunch({
+        launch,
+        expectedBinary: "codex",
+        isolatingFlags: CODEX_ISOLATING_FLAGS,
+      })
+    )
+      return true;
     return (
       hasNonEmpty(effectiveEnv.CODEX_API_KEY) ||
       hasNonEmpty(effectiveEnv.CODEX_ACCESS_TOKEN) ||
