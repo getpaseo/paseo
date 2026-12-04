@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Image } from "expo-image";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ViewportFitOptions, ViewportSize } from "./geometry";
 import { measureImage } from "./image-size";
@@ -84,6 +84,8 @@ export function ZoomableImage({
       <ViewportImage
         // No transition, so the image appears together with its toolbar.
         transition={null}
+        // Android decodes to the fitted layout size by default. Pinching scales that same bitmap.
+        allowDownscaling={Platform.OS !== "android"}
         contentFit="contain"
         onError={onError}
         onLoad={handleLoad}
