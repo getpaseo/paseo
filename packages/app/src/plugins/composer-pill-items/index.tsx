@@ -6,7 +6,7 @@ import type {
   PluginPopoverProps,
 } from "@getpaseo/plugin/client";
 import { router } from "expo-router";
-import { useCallback, useMemo, useState, type ComponentType } from "react";
+import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
@@ -43,10 +43,12 @@ export function PluginComposerPillItems({
   serverId,
   workspaceId,
   agentId,
+  fallbackAnchorRef,
 }: {
   serverId: string;
   workspaceId: string;
   agentId: string;
+  fallbackAnchorRef?: RefObject<View | null>;
 }) {
   const installed = useInstalledPlugins();
   const targets = useMemo<ComposerPillItemTarget[]>(
@@ -63,6 +65,7 @@ export function PluginComposerPillItems({
       item={item}
       workspaceId={workspaceId}
       agentId={agentId}
+      fallbackAnchorRef={fallbackAnchorRef}
       uniProps={pluginThemeMapping}
     />
   ));
@@ -73,12 +76,14 @@ function ComposerPillItemHost({
   item,
   workspaceId,
   agentId,
+  fallbackAnchorRef,
   theme,
 }: {
   plugin: InstalledPlugin;
   item: PluginComposerPillItemContribution;
   workspaceId: string;
   agentId: string;
+  fallbackAnchorRef?: RefObject<View | null>;
   theme: PluginTheme;
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
@@ -109,6 +114,7 @@ function ComposerPillItemHost({
             item={item}
             workspaceId={workspaceId}
             agentId={agentId}
+            fallbackAnchorRef={fallbackAnchorRef}
             hostProps={hostProps}
             environment={environment}
             popover={popover}
@@ -128,6 +134,7 @@ function ComposerPillItemContent({
   item,
   workspaceId,
   agentId,
+  fallbackAnchorRef,
   hostProps,
   environment,
   popover,
@@ -138,13 +145,14 @@ function ComposerPillItemContent({
   item: PluginComposerPillItemContribution;
   workspaceId: string;
   agentId: string;
+  fallbackAnchorRef?: RefObject<View | null>;
   hostProps: PluginHostProps;
   environment: PluginEnvironment;
   popover: PopoverContent | null;
   popoverOpen: boolean;
   showPopover: (content: PopoverContent | null) => void;
 }) {
-  const { triggerRef, anchorTo, offerAnchor, releaseAnchor } =
+  const { triggerRef, anchorTo, offerAnchor, releaseAnchor, anchorToFallback } =
     usePluginPopoverAnchor("PluginComposerPillItem");
   const title = plugin.i18n.resolve(item.title, plugin.locale);
   const testID = `plugin-composer-pill-${plugin.id}-${item.id}`;
@@ -168,9 +176,10 @@ function ComposerPillItemContent({
 
   const openPopover = useCallback(
     (Content: PopoverContent) => {
+      if (fallbackAnchorRef) anchorToFallback(fallbackAnchorRef);
       showPopover(Content);
     },
-    [showPopover],
+    [anchorToFallback, fallbackAnchorRef, showPopover],
   );
 
   const close = useCallback(() => showPopover(null), [showPopover]);

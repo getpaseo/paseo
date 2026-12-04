@@ -19,6 +19,13 @@ export function requireButtonId(value: string): string {
   return value;
 }
 
+/** Submenu page IDs joined on `/` must encode segments so arbitrary menu IDs (e.g. `a/b`) stay unique. */
+export function buttonPageId(key: number, path: readonly string[]): string {
+  return ["plugin-button", String(key), ...path.map((segment) => encodeURIComponent(segment))].join(
+    "/",
+  );
+}
+
 function requireMenuEntryId(value: string): string {
   if (typeof value !== "string") {
     throw new Error(`Invalid plugin button menu item id: ${String(value)}`);

@@ -1,4 +1,12 @@
-import React, { act, useCallback, useMemo, useState, type ReactNode } from "react";
+import React, {
+  act,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { createPaseoApi } from "@getpaseo/client";
@@ -409,5 +417,56 @@ describe("PluginComposerPillItems & ComposerPill", () => {
     ) as HTMLElement;
     act(() => syncPill.click());
     expect(errors).toEqual(["Sync boom"]);
+  });
+
+  it("anchors openPopover above fallbackAnchorRef when an item opens without a mounted ComposerPill", async () => {
+    function FallbackPopoverBody() {
+      return <Text testID="fallback-popover-body">Opened from effect</Text>;
+    }
+
+    const plugin = makePlugin([
+      {
+        id: "effect-only",
+        title: "Effect only",
+        Component({ openPopover }: PluginComposerPillItemProps) {
+          useEffect(() => {
+            openPopover(FallbackPopoverBody);
+          }, [openPopover]);
+          return null;
+        },
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+    const { toast } = makeToast();
+
+    function FallbackHarness() {
+      const fallbackAnchorRef = useRef<View | null>(null);
+      return (
+        <View ref={fallbackAnchorRef} testID="fallback-anchor" style={anchoredWrapperStyle}>
+          <PluginComposerPillItems
+            serverId="host-a"
+            workspaceId="ws-1"
+            agentId="agent-1"
+            fallbackAnchorRef={fallbackAnchorRef}
+          />
+        </View>
+      );
+    }
+
+    const container = mount(<FallbackHarness />, toast);
+    const anchor = container.querySelector('[data-testid="fallback-anchor"]') as HTMLElement;
+    await expect
+      .poll(() => document.querySelector('[data-testid="fallback-popover-body"]')?.textContent)
+      .toBe("Opened from effect");
+    const popoverSurface = document.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-effect-only-popover"]',
+    ) as HTMLElement;
+    expect(popoverSurface).toBeTruthy();
+    await expect
+      .poll(
+        () =>
+          popoverSurface.getBoundingClientRect().bottom <= anchor.getBoundingClientRect().top + 1,
+      )
+      .toBe(true);
   });
 });
