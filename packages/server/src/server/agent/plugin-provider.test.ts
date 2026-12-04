@@ -4478,3 +4478,256 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("propagates ACP createSessionObserver subsessions, nested timelines, replay, and close through AgentManager", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-acp-subsession-e2e-"));
+  const logger = createTestLogger();
+  const executable = join(dir, "acp-subsession.cjs");
+  await writeFsFile(
+    executable,
+    `
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp-root-1" } });
+  } else if (message.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: message.params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "spawn-1",
+          name: "invoke_subagent",
+          title: "Invoke subagent",
+          status: "completed",
+          rawInput: { Role: "Researcher", Prompt: "Find docs" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-root-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "spawn-1",
+          name: "invoke_subagent",
+          title: "Invoke subagent",
+          status: "in_progress",
+          rawInput: { Role: "Researcher", Prompt: "Find docs" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-root-1",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "spawn-1", status: "completed" },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`,
+  );
+
+  let closeObserverCalls = 0;
+  const registration = runAcpProvider({
+    id: "acp-subsession-e2e",
+    label: "ACP Subsession E2E",
+    command: [process.execPath, executable],
+    transformers: [
+      {
+        createSessionObserver(context) {
+          let emittedLive = false;
+          const emitSubtree = (status: "running" | "completed") => {
+            context.emit({
+              type: "session.opened",
+              sessionId: "child-1",
+              parentSessionId: context.sessionId,
+              toolCallId: "spawn-1",
+              capabilities: [],
+              restoration: "parent",
+              title: "Researcher",
+              description: "Find docs",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "child-1",
+              turnId: "child-1:turn:1",
+              state: "started",
+            });
+            context.emit({
+              type: "timeline.item",
+              sessionId: "child-1",
+              item: { type: "assistant_message", id: "c1-msg", text: "Checking nested worker" },
+            });
+            context.emit({
+              type: "session.opened",
+              sessionId: "grandchild-1",
+              parentSessionId: "child-1",
+              toolCallId: "child-spawn-1",
+              capabilities: [],
+              restoration: "parent",
+              title: "Deep Worker",
+              description: "Read detail",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "grandchild-1",
+              turnId: "grandchild-1:turn:1",
+              state: "started",
+            });
+            context.emit({
+              type: "timeline.item",
+              sessionId: "grandchild-1",
+              item: { type: "assistant_message", id: "gc1-msg", text: "Grandchild result" },
+            });
+            if (status === "completed") {
+              context.emit({
+                type: "session.turn",
+                sessionId: "grandchild-1",
+                turnId: "grandchild-1:turn:1",
+                state: "completed",
+              });
+              context.emit({
+                type: "session.turn",
+                sessionId: "child-1",
+                turnId: "child-1:turn:1",
+                state: "completed",
+              });
+            }
+          };
+          return {
+            onToolCall(toolCall) {
+              if (
+                context.history === "skip" &&
+                toolCall.id === "spawn-1" &&
+                toolCall.status === "completed" &&
+                !emittedLive
+              ) {
+                emittedLive = true;
+                emitSubtree("running");
+              }
+            },
+            onReplayEnd() {
+              emitSubtree("completed");
+            },
+            onClose() {
+              closeObserverCalls += 1;
+              context.emit({
+                type: "session.turn",
+                sessionId: "grandchild-1",
+                turnId: "grandchild-1:turn:1",
+                state: "canceled",
+              });
+              context.emit({ type: "session.closed", sessionId: "grandchild-1" });
+              context.emit({
+                type: "session.turn",
+                sessionId: "child-1",
+                turnId: "child-1:turn:1",
+                state: "canceled",
+              });
+              context.emit({ type: "session.closed", sessionId: "child-1" });
+            },
+          };
+        },
+      },
+    ],
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const manager = new AgentManager({
+    logger,
+    clients: { [registration.id]: registry[registration.id].createClient(logger) },
+    providerDefinitions: { [registration.id]: registry[registration.id] },
+  });
+
+  try {
+    const liveAgent = await manager.createAgent(
+      { provider: registration.id, cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.runAgent(liveAgent.id, "Run subagent");
+    await expect.poll(() => manager.listProviderSubagents(liveAgent.id)).toHaveLength(2);
+
+    expect(await manager.listProviderSubagents(liveAgent.id)).toMatchObject([
+      {
+        id: "child-1",
+        parentSubagentId: null,
+        toolCallId: "spawn-1",
+        title: "Researcher",
+        description: "Find docs",
+        status: "running",
+      },
+      {
+        id: "grandchild-1",
+        parentSubagentId: "child-1",
+        toolCallId: "child-spawn-1",
+        title: "Deep Worker",
+        description: "Read detail",
+        status: "running",
+      },
+    ]);
+
+    const childTimeline = await manager.fetchProviderSubagentTimeline(liveAgent.id, "child-1");
+    expect(childTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Checking nested worker" }),
+    );
+    const grandchildTimeline = await manager.fetchProviderSubagentTimeline(
+      liveAgent.id,
+      "grandchild-1",
+    );
+    expect(grandchildTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Grandchild result" }),
+    );
+
+    const persistence = liveAgent.persistence!;
+    await manager.closeAgent(liveAgent.id);
+    expect(closeObserverCalls).toBe(1);
+
+    const imported = await manager.importProviderSession({
+      provider: registration.id,
+      cwd: dir,
+      providerHandleId: persistence.sessionId,
+      workspaceId: liveAgent.workspaceId ?? "",
+    });
+    expect(await manager.listProviderSubagents(imported.id)).toMatchObject([
+      { id: "child-1", parentSubagentId: null, status: "completed" },
+      { id: "grandchild-1", parentSubagentId: "child-1", status: "completed" },
+    ]);
+    const replayedTimeline = await manager.fetchProviderSubagentTimeline(
+      imported.id,
+      "grandchild-1",
+    );
+    expect(replayedTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Grandchild result" }),
+    );
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

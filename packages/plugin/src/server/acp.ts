@@ -7,6 +7,8 @@ import type {
   ProviderCommand,
   ProviderConfigState,
   ProviderError,
+  ProviderEvent,
+  ProviderLaunch,
   ProviderMode,
   ProviderNotice,
   ProviderPersistence,
@@ -160,7 +162,38 @@ export type AcpVendorUpdate =
   | { type: "timeline"; item: ProviderTimelineItem }
   | { type: "notice"; notice: ProviderNotice };
 
+export type AcpSessionObserverEvent =
+  | (Omit<Extract<ProviderEvent, { type: "session.opened" }>, "parentSessionId" | "restoration"> & {
+      parentSessionId: string;
+      restoration: "parent";
+    })
+  | Extract<ProviderEvent, { type: "timeline.item" }>
+  | Extract<ProviderEvent, { type: "session.turn" }>
+  | Extract<ProviderEvent, { type: "session.closed" }>;
+
+export interface AcpSessionObserverContext extends AcpContext {
+  nativeSessionId: string;
+  cwd: string;
+  launch?: ProviderLaunch;
+  wrap?: readonly [string, ...string[]];
+  history: "replay" | "skip";
+  emit(event: AcpSessionObserverEvent): void;
+}
+
+export interface AcpSessionObserver {
+  onToolCall?(toolCall: AcpToolCallSnapshot): void;
+  onTurnEnd?(outcome: {
+    turnId: string;
+    state: "completed" | "failed" | "canceled";
+    error?: ProviderError;
+  }): void;
+  onReplayEnd?(): Promise<void> | void;
+  onClose?(): Promise<void> | void;
+}
+
 export interface AcpTransformer {
+  /** Observes a session's lifecycle and publishes provider subsessions or companion timeline updates. */
+  createSessionObserver?(context: AcpSessionObserverContext): AcpSessionObserver | null | undefined;
   /** Decode an older saved session and supply extension metadata for session/new or session/load. */
   sessionOpen?(context: {
     persistence?: ProviderPersistence;
