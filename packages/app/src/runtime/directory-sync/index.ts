@@ -518,7 +518,10 @@ export class DirectorySync {
       : Promise.all([agents, workspaces]).then(() => undefined);
     this.demandRefresh = refresh
       .then(() => {
-        if (this.subscriptionGeneration === subscriptionGeneration) {
+        if (
+          this.subscriptionGeneration === subscriptionGeneration &&
+          useSessionStore.getState().sessions[this.serverId]?.hasLiveWorkspaceDirectory
+        ) {
           this.satisfiedDemandSource = source;
         }
         return undefined;
@@ -713,6 +716,7 @@ export class DirectorySync {
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
     const { client, source } = onlineConnection;
+    const subscribe = input?.subscribe === true;
     const subscriptionGeneration = this.subscriptionGeneration;
     const transaction = this.workspaceTransactions.begin(source, () =>
       this.createWorkspaceRefreshSnapshot(),
@@ -731,7 +735,7 @@ export class DirectorySync {
           client,
           source,
           transaction,
-          input?.subscribe === true,
+          subscribe,
           supportsDirectorySync,
           projectsReady,
         ),
@@ -742,13 +746,33 @@ export class DirectorySync {
           transaction.snapshot.syncModes?.workspaces;
       }
       this.completeWorkspaceRefresh(client, source, transaction);
-      if (input?.subscribe && subscriptionGeneration === this.subscriptionGeneration) {
+      if (subscribe && subscriptionGeneration === this.subscriptionGeneration) {
         useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, true);
       }
     } catch (error) {
-      const deltas = this.workspaceTransactions.fail(transaction);
-      if (deltas && deltas.length > 0) this.applyWorkspaceDeltaBatch(deltas);
+      this.failWorkspaceRefresh({ transaction, client, subscribe, subscriptionGeneration });
       throw error;
+    }
+  }
+
+  private failWorkspaceRefresh(input: {
+    transaction: DirectoryTransaction<WorkspaceRefreshSnapshot, WorkspaceDirectoryDelta>;
+    client: DaemonClient;
+    subscribe: boolean;
+    subscriptionGeneration: number;
+  }): void {
+    const deltas = this.workspaceTransactions.fail(input.transaction);
+    if (deltas && deltas.length > 0) this.applyWorkspaceDeltaBatch(deltas);
+    if (
+      input.subscribe &&
+      deltas !== null &&
+      input.subscriptionGeneration === this.subscriptionGeneration &&
+      this.isCurrent(input.client, input.transaction.source)
+    ) {
+      void this.workspaceSubscription?.release().catch(() => undefined);
+      this.workspaceSubscription = null;
+      this.satisfiedDemandSource = null;
+      useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, false);
     }
   }
 

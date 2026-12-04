@@ -391,6 +391,62 @@ it("retries the same workspace link after a workspace read times out while anoth
   }
 });
 
+it("retries workspace demand after replacing a live subscription fails", async () => {
+  const serverId = "srv_link_refresh_retry";
+  const { client, directory } = createDirectory(serverId);
+  useSessionStore.getState().initializeSession(serverId, client as unknown as DaemonClient, 1);
+  useSessionStore.getState().updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true },
+  });
+  const session = () => useSessionStore.getState().sessions[serverId];
+  const link = { serverId, path: "/repo/linked" };
+  const resolveLink = () =>
+    resolveWorkspaceDeepLinkAction({
+      target: link,
+      hostExists: true,
+      directoryReady: session().hasLiveWorkspaceDirectory,
+      workspaces: session().workspaces.values(),
+    });
+
+  try {
+    directory.setDemand({}, true);
+    await directory.refreshDemand();
+    expect(session().hasLiveWorkspaceDirectory).toBe(true);
+    expect(client.fetchWorkspacesCalls).toBe(1);
+
+    const readyAtFailure: boolean[] = [];
+    const linkDemand = {};
+    directory.setDemand(linkDemand, true, () => {
+      readyAtFailure.push(session().hasLiveWorkspaceDirectory);
+    });
+    client.nextWorkspaceFetchError = new Error("Workspace RPC failed");
+    await expect(directory.refreshDemand()).rejects.toThrow("Workspace RPC failed");
+
+    expect(readyAtFailure).toEqual([false]);
+    expect(resolveLink()).toEqual({ kind: "wait-for-directory" });
+    expect(client.fetchWorkspacesCalls).toBe(2);
+    directory.setDemand(linkDemand, false);
+
+    const release = client.holdWorkspaceFetch();
+    directory.setDemand({}, true, () => readyAtFailure.push(session().hasLiveWorkspaceDirectory));
+    await expect.poll(() => client.fetchWorkspacesCalls).toBe(3);
+    expect(resolveLink()).toEqual({ kind: "wait-for-directory" });
+    release({
+      requestId: "retried-directory",
+      entries: [createWorkspaceEntry("linked")],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    });
+    await expect.poll(resolveLink).toEqual({ kind: "open-workspace", workspaceId: "linked" });
+    expect(readyAtFailure).toEqual([false]);
+  } finally {
+    directory.dispose();
+  }
+});
+
 describe("DirectorySync session readiness", () => {
   function createCachedDirectory(
     serverId: string,
