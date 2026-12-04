@@ -2031,17 +2031,71 @@ export const ko: TranslationResources = {
       confirmMessage: "이 기기는 Tailscale로 연결되어 있어 호스트와의 연결이 끊깁니다.",
       confirmAction: "끄기",
     },
+    access: {
+      title: "접근",
+      passwordLabel: "비밀번호",
+      passwordNotSetSummary: "설정되지 않음",
+      passwordNotSetHint: "페어링 링크를 가진 누구나 연결할 수 있습니다",
+      passwordSetSummary: "설정됨",
+      passwordSetHint: "원격 연결에 필요",
+      passwordEnvSummary: "환경 변수로 설정됨",
+      passwordEnvHint: "이 호스트의 PASEO_PASSWORD로 제어됩니다",
+    },
+    password: {
+      setTitle: "비밀번호 설정",
+      changeTitle: "비밀번호 변경",
+      removeTitle: "비밀번호 제거",
+      setAction: "비밀번호 설정",
+      setting: "설정 중...",
+      saveAction: "비밀번호 저장",
+      saving: "저장 중...",
+      removeAction: "비밀번호 제거",
+      removing: "제거 중...",
+      show: "비밀번호 표시",
+      hide: "비밀번호 숨기기",
+      setInfo:
+        "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      changeInfo:
+        "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      removeWarning:
+        "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
+      fields: {
+        current: "현재 비밀번호",
+        new: "새 비밀번호",
+        confirm: "비밀번호 확인",
+        confirmNew: "새 비밀번호 확인",
+      },
+      errors: {
+        currentRequired: "현재 비밀번호를 입력하세요.",
+        currentIncorrect: "현재 비밀번호가 올바르지 않습니다.",
+        tooShort: "8자 이상 입력하세요.",
+        tooLong: "비밀번호는 72바이트 이하여야 합니다.",
+        mismatch: "비밀번호가 일치하지 않습니다.",
+      },
+      toast: {
+        set: "비밀번호가 설정되었습니다.",
+        setDisconnectedOne: "비밀번호가 설정되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
+        setDisconnectedOther:
+          "비밀번호가 설정되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
+        updated: "비밀번호가 업데이트되었습니다.",
+        updatedDisconnectedOne:
+          "비밀번호가 업데이트되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
+        updatedDisconnectedOther:
+          "비밀번호가 업데이트되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
+        removed: "비밀번호가 제거되었습니다.",
+      },
+    },
     connected: {
-      title: "연결된 클라이언트",
+      title: "기기",
       thisDevice: "이 기기",
-      loading: "연결된 클라이언트를 불러오는 중...",
-      empty: "연결된 클라이언트가 없습니다",
-      unavailable: "연결된 클라이언트를 불러올 수 없습니다",
-      updateTitle: "연결된 클라이언트를 보려면 이 호스트를 업데이트하세요",
-      updateHint: "이 호스트는 아직 연결된 클라이언트 보고를 지원하지 않습니다",
+      loading: "기기를 불러오는 중...",
+      empty: "연결된 기기가 없습니다",
+      unavailable: "기기를 불러올 수 없습니다",
+      updateTitle: "연결된 기기를 보려면 이 호스트를 업데이트하세요",
+      updateHint: "이 호스트는 아직 연결된 기기 보고를 지원하지 않습니다",
       permissionTitle: "접근 관리 권한이 필요합니다",
-      permissionHint: "현재 세션에는 연결된 클라이언트를 볼 권한이 없습니다",
-      errorTitle: "연결된 클라이언트를 불러오지 못했습니다",
+      permissionHint: "현재 세션에는 연결된 기기를 볼 권한이 없습니다",
+      errorTitle: "기기를 불러오지 못했습니다",
     },
     hosts: {
       title: "연결된 호스트",
@@ -2074,8 +2128,21 @@ export const ko: TranslationResources = {
       hub: "Hub",
       plugin: "플러그인",
       client: "클라이언트",
+      host: "호스트",
+    },
+    auth: {
+      localMachine: "로컬 기기",
+      password: "비밀번호",
+      openAccess: "열린 접근",
+      hub: "Hub",
     },
     details: {
+      device: "기기",
+      app: "앱",
+      connection: "연결",
+      ipAddress: "IP 주소",
+      auth: "인증",
+      access: "접근",
       permissions: "권한",
       connected: "연결됨",
       lastSeen: "마지막 온라인",
@@ -2095,6 +2162,51 @@ export const ko: TranslationResources = {
       minutesAgo: "{{count}}분 전",
       hoursAgo: "{{count}}시간 전",
       daysAgo: "{{count}}일 전",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "비밀번호가 필요합니다",
+      description: "연결하려면 이 호스트의 비밀번호를 입력하세요.",
+    },
+    incorrectPassword: {
+      title: "비밀번호가 올바르지 않습니다",
+      description: "저장된 비밀번호가 이 호스트에서 거부되었습니다.",
+    },
+    updateRequired: {
+      title: "연결하려면 Paseo를 업데이트하세요",
+      incompatibleDescription: "이 호스트에는 최신 버전의 Paseo가 필요합니다.",
+      unsupportedAuthDescription:
+        "이 호스트에는 현재 버전의 Paseo에서 지원하지 않는 로그인 방식이 필요합니다.",
+    },
+    pairingRequired: {
+      title: "페어링이 필요합니다",
+      description: "연결하려면 이 기기를 호스트와 다시 페어링하세요.",
+    },
+    refusedByHost: {
+      title: "{{hostName}}에서 연결을 거부했습니다",
+      description: "이 호스트의 설정을 확인한 후 다시 시도하세요.",
+    },
+    messageFromHost: "{{hostName}}의 메시지: “{{message}}”",
+    shortStatus: {
+      passwordRequired: "비밀번호 필요",
+      updateRequired: "업데이트 필요",
+      pairingRequired: "페어링 필요",
+      refused: "거부됨",
+    },
+    actions: {
+      enterPassword: "비밀번호 입력",
+      pairLink: "페어링 링크 붙여넣기",
+      scanQr: "QR 코드 스캔",
+      checkForUpdates: "업데이트 확인",
+    },
+    passwordSheet: {
+      title: "{{hostName}} 비밀번호",
+      label: "비밀번호",
+      placeholder: "호스트 비밀번호 입력",
+      connect: "연결",
+      connecting: "연결 중...",
+      requiredError: "계속하려면 비밀번호를 입력하세요.",
     },
   },
   pairing: {
@@ -2261,6 +2373,8 @@ export const ko: TranslationResources = {
       hint: "휴대폰의 Paseo로 이 QR 코드를 스캔하거나 아래 링크를 복사하세요.",
       securityWarning:
         "이 페어링 링크는 비밀번호처럼 취급하세요. 링크를 가진 사람은 누구나 이 데몬에 접근할 수 있습니다.",
+      passwordProtected:
+        "비밀번호가 필요합니다. 이 코드를 스캔하는 기기는 이 호스트의 비밀번호를 입력해야 합니다.",
       qrUnavailable: "QR 코드를 사용할 수 없습니다.",
       qrAccessibility: "페어링 QR 코드",
       retry: "다시 시도",

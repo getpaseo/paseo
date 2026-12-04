@@ -9,6 +9,7 @@ import {
   resolveDesktopDivisionLayout,
 } from "@/window-layout";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
@@ -53,6 +54,7 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
@@ -531,6 +533,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     <View style={layoutStyles.surfaceFill}>
       {workspaceChrome}
       <AddHostFlowHost />
+      <HostRefusalSheetHost />
       <WorkspaceArchiveShortcutHandler />
       <AppearanceStyleBoundary>
         {!isCompactLayout && appChromeLayout.sidebarToggleOwner === "window" ? (
@@ -604,6 +607,7 @@ function CompactSidebarHost({
   return (
     <View
       collapsable={false}
+      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
       style={[
         layoutStyles.compactSidebarHost,
         { opacity: visible ? 1 : 0 },

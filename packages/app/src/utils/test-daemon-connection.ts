@@ -1,8 +1,11 @@
 import {
-  DaemonAuthenticationError,
   DaemonClient,
+  createHelloRejectedError,
   getDaemonAuthFailureReason,
+  getDaemonHelloRejection,
+  normalizeHelloRejection,
   type DaemonAuthFailureReason,
+  type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
 import type { HostConnection } from "@/types/host-connection";
@@ -10,6 +13,7 @@ import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
+import { resolveAppClientIdentity } from "@/devices/client-info";
 import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
@@ -23,6 +27,7 @@ import type { DesktopDaemonTransportTarget } from "@/desktop/daemon/desktop-daem
 
 export interface DaemonProbeClient {
   readonly lastError: string | null;
+  readonly helloRejection?: DaemonHelloRejection | null;
   readonly authFailureReason?: DaemonAuthFailureReason | null;
   connect(): Promise<void>;
   close(): Promise<void>;
@@ -33,6 +38,7 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
   createLogger: typeof createHostLogger;
   getClientId(): Promise<string>;
   resolveAppVersion(): string | null;
+  resolveClientIdentity?: typeof resolveAppClientIdentity;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
   buildDesktopTransportUrl(input: DesktopDaemonTransportTarget): string;
   createClient(config: DaemonClientConfig): TClient;
@@ -42,6 +48,7 @@ const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonCl
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
   resolveAppVersion,
+  resolveClientIdentity: resolveAppClientIdentity,
   createDesktopTransportFactory: createDesktopDaemonTransportFactory,
   buildDesktopTransportUrl: buildDesktopDaemonTransportUrl,
   createClient: (config) => new DaemonClient(config),
@@ -94,9 +101,20 @@ function pickBestReason(reason: string | null, lastError: string | null): string
   return "Unable to connect";
 }
 
+function deriveAuthFailureReason(
+  rejection: DaemonHelloRejection | null,
+): DaemonAuthFailureReason | null {
+  if (!rejection) return null;
+  if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
+    return rejection.reason;
+  }
+  return null;
+}
+
 export class DaemonConnectionTestError extends Error {
   reason: string | null;
   lastError: string | null;
+  helloRejection: DaemonHelloRejection | null;
   authFailureReason: DaemonAuthFailureReason | null;
 
   constructor(
@@ -104,6 +122,7 @@ export class DaemonConnectionTestError extends Error {
     details: {
       reason: string | null;
       lastError: string | null;
+      helloRejection?: DaemonHelloRejection | null;
       authFailureReason?: DaemonAuthFailureReason | null;
     },
   ) {
@@ -111,8 +130,19 @@ export class DaemonConnectionTestError extends Error {
     this.name = "DaemonConnectionTestError";
     this.reason = details.reason;
     this.lastError = details.lastError;
-    this.authFailureReason = details.authFailureReason ?? null;
+    this.helloRejection =
+      details.helloRejection ??
+      (details.authFailureReason
+        ? normalizeHelloRejection({ reason: details.authFailureReason, accepts: ["password"] })
+        : null);
+    this.authFailureReason =
+      details.authFailureReason ?? deriveAuthFailureReason(this.helloRejection);
   }
+}
+
+export function getConnectionHelloRejection(error: unknown): DaemonHelloRejection | null {
+  if (error instanceof DaemonConnectionTestError) return error.helloRejection;
+  return getDaemonHelloRejection(error);
 }
 
 export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailureReason | null {
@@ -147,6 +177,7 @@ export async function buildClientConfig(
     DaemonConnectionDependencies<DaemonProbeClient>,
     | "getClientId"
     | "resolveAppVersion"
+    | "resolveClientIdentity"
     | "createDesktopTransportFactory"
     | "buildDesktopTransportUrl"
   > = defaultDaemonConnectionDependencies,
@@ -154,10 +185,12 @@ export async function buildClientConfig(
   if (connection.type === "routed")
     throw new Error("Routed host connections are resolved by HostRuntime");
   const clientId = await deps.getClientId();
+  const appIdentity = (deps.resolveClientIdentity ?? resolveAppClientIdentity)();
   const desktopTransportFactory = deps.createDesktopTransportFactory();
   const base = {
     clientId,
-    clientType: "mobile" as const,
+    clientType: appIdentity.clientType,
+    clientInfo: appIdentity.clientInfo,
     appVersion: deps.resolveAppVersion() ?? undefined,
     suppressSendErrors: true,
     webSocketFactory: createAppWebSocketFactory(),
@@ -276,13 +309,27 @@ export function connectAndProbe(
             error instanceof Error ? error.message : String(error),
           );
           const lastError = normalizeNonEmptyString(client.lastError);
-          const authFailureReason =
+          const legacyAuthFailure =
             getDaemonAuthFailureReason(error) ?? client.authFailureReason ?? null;
-          const message = authFailureReason
-            ? new DaemonAuthenticationError(authFailureReason).message
+          const helloRejection =
+            getDaemonHelloRejection(error) ??
+            client.helloRejection ??
+            (legacyAuthFailure
+              ? normalizeHelloRejection({ reason: legacyAuthFailure, accepts: ["password"] })
+              : null);
+          const authFailureReason = deriveAuthFailureReason(helloRejection);
+          const message = helloRejection
+            ? createHelloRejectedError(helloRejection).message
             : pickBestReason(reason, lastError);
           void client.close().catch(() => undefined);
-          reject(new DaemonConnectionTestError(message, { reason, lastError, authFailureReason }));
+          reject(
+            new DaemonConnectionTestError(message, {
+              reason,
+              lastError,
+              helloRejection,
+              authFailureReason,
+            }),
+          );
         });
     },
   );

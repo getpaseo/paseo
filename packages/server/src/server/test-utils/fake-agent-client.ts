@@ -60,11 +60,23 @@ const TEST_MODELS: Record<string, Array<{ id: string; label: string }>> = {
 };
 
 const TEST_MODES: AgentMode[] = [
-  { id: "bypassPermissions", label: "Bypass", description: "No permissions" },
-  { id: "default", label: "Default", description: "Ask for permissions" },
-  { id: "full-access", label: "Full access", description: "No prompts" },
-  { id: "auto", label: "Auto", description: "Ask/allow based on policy" },
-  { id: "always-ask", label: "Always Ask", description: "Always prompt" },
+  {
+    id: "bypassPermissions",
+    label: "Bypass",
+    description: "No permissions",
+    colorTier: "dangerous",
+    isUnattended: true,
+  },
+  { id: "default", label: "Default", description: "Ask for permissions", colorTier: "safe" },
+  {
+    id: "full-access",
+    label: "Full access",
+    description: "No prompts",
+    colorTier: "dangerous",
+    isUnattended: true,
+  },
+  { id: "auto", label: "Auto", description: "Ask/allow based on policy", colorTier: "moderate" },
+  { id: "always-ask", label: "Always Ask", description: "Always prompt", colorTier: "safe" },
 ];
 
 interface Deferred<T> {

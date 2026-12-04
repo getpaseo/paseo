@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { getBrowserPartition, PASEO_BROWSER_PROFILE_PARTITION } from "../browser-partition.js";
 import {
   getPaseoBrowserIdForWebContents,
-  getPaseoBrowserWorkspaceId,
+  getPaseoBrowserScope,
   isPaseoBrowserWebviewAttach,
   preparePaseoBrowserWebContents,
   registerAttachedPaseoBrowser,
@@ -98,6 +98,7 @@ describe("browser webview attachment", () => {
 
     const registered = registerAttachedPaseoBrowser({
       browserId: "browser-proxied",
+      serverId: "remote-host-a",
       workspaceId: "workspace-remote",
       webContentsId: guest.id,
       sender: renderer,
@@ -109,7 +110,33 @@ describe("browser webview attachment", () => {
 
     expect(registered).toBe(true);
     expect(getPaseoBrowserIdForWebContents(guest)).toBe("browser-proxied");
+    expect(getPaseoBrowserScope("browser-proxied")).toEqual({
+      serverId: "remote-host-a",
+      workspaceId: "workspace-remote",
+    });
     unregisterPaseoBrowser("browser-proxied");
+  });
+
+  test("rejects a host partition belonging to another serverId", () => {
+    const otherHostPartition = hostPartitionFor("remote-host-b");
+    const proxiedSession = {};
+    const renderer = new FakeRenderer(91);
+    const guest = new FakeBrowserGuest(911, renderer, proxiedSession);
+
+    const registered = registerAttachedPaseoBrowser({
+      browserId: "browser-mismatched-host",
+      serverId: "remote-host-a",
+      workspaceId: "workspace-remote",
+      webContentsId: guest.id,
+      sender: renderer,
+      partition: otherHostPartition,
+      sessionFromPartition: (partition) => (partition === otherHostPartition ? proxiedSession : {}),
+      isAllowedHostSession: (session) => session === proxiedSession,
+      findWebContents: () => guest,
+    });
+
+    expect(registered).toBe(false);
+    expect(getPaseoBrowserIdForWebContents(guest)).toBeNull();
   });
 
   test("admits a host-proxied named profile only once its session is bound to the host proxy", () => {
@@ -144,6 +171,7 @@ describe("browser webview attachment", () => {
     const register = (isAllowedHostSession: (session: object) => boolean) =>
       registerAttachedPaseoBrowser({
         browserId: "browser-proxied-work",
+        serverId: "remote-host-a",
         workspaceId: "workspace-remote",
         webContentsId: guest.id,
         sender: renderer,
@@ -186,6 +214,7 @@ describe("browser webview attachment", () => {
 
     const registered = registerAttachedPaseoBrowser({
       browserId: "browser-a",
+      serverId: "local-host",
       workspaceId: "workspace-a",
       webContentsId: guest.id,
       sender: renderer,
@@ -196,7 +225,10 @@ describe("browser webview attachment", () => {
 
     expect(registered).toBe(true);
     expect(getPaseoBrowserIdForWebContents(guest)).toBe("browser-a");
-    expect(getPaseoBrowserWorkspaceId("browser-a")).toBe("workspace-a");
+    expect(getPaseoBrowserScope("browser-a")).toEqual({
+      serverId: "local-host",
+      workspaceId: "workspace-a",
+    });
     unregisterPaseoBrowser("browser-a");
   });
 
@@ -208,6 +240,7 @@ describe("browser webview attachment", () => {
 
     const registered = registerAttachedPaseoBrowser({
       browserId: "browser-rejected-owner",
+      serverId: "local-host",
       workspaceId: "workspace-a",
       webContentsId: guest.id,
       sender: claimant,
@@ -227,6 +260,7 @@ describe("browser webview attachment", () => {
 
     const registered = registerAttachedPaseoBrowser({
       browserId: "browser-rejected-profile",
+      serverId: "local-host",
       workspaceId: "workspace-a",
       webContentsId: guest.id,
       sender: renderer,
@@ -252,6 +286,7 @@ describe("browser webview attachment", () => {
 
     registerAttachedPaseoBrowser({
       browserId: "browser-second",
+      serverId: "local-host",
       workspaceId: "workspace-second",
       webContentsId: secondGuest.id,
       sender: secondRenderer,
@@ -261,6 +296,7 @@ describe("browser webview attachment", () => {
     });
     registerAttachedPaseoBrowser({
       browserId: "browser-first",
+      serverId: "local-host",
       workspaceId: "workspace-first",
       webContentsId: firstGuest.id,
       sender: firstRenderer,
@@ -288,6 +324,7 @@ describe("browser webview attachment", () => {
     ] as const) {
       registerAttachedPaseoBrowser({
         browserId: "browser-shared-hosts",
+        serverId: "local-host",
         workspaceId: "workspace-shared",
         webContentsId: guest.id,
         sender: renderer,
@@ -301,7 +338,10 @@ describe("browser webview attachment", () => {
 
     expect(getPaseoBrowserIdForWebContents(firstGuest)).toBeNull();
     expect(getPaseoBrowserIdForWebContents(secondGuest)).toBe("browser-shared-hosts");
-    expect(getPaseoBrowserWorkspaceId("browser-shared-hosts")).toBe("workspace-shared");
+    expect(getPaseoBrowserScope("browser-shared-hosts")).toEqual({
+      serverId: "local-host",
+      workspaceId: "workspace-shared",
+    });
     unregisterPaseoBrowser("browser-shared-hosts");
   });
 
@@ -312,6 +352,7 @@ describe("browser webview attachment", () => {
     preparePaseoBrowserWebContents(guest);
     registerAttachedPaseoBrowser({
       browserId: "browser-cleanup",
+      serverId: "local-host",
       workspaceId: "workspace-cleanup",
       webContentsId: guest.id,
       sender: renderer,

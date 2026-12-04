@@ -106,7 +106,11 @@ export function useWorkspaceExplorerControls({
           />
         ),
         titlebarAction: (
-          <View pointerEvents="box-none" style={styles.titlebarSlot}>
+          <View
+            pointerEvents="box-none"
+            style={styles.titlebarSlot}
+            dataSet={WINDOW_NO_DRAG_DATASET}
+          >
             <WorkspaceExplorerToggle {...props} mobile={false} />
           </View>
         ),
