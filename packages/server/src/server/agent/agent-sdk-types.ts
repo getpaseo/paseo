@@ -824,8 +824,8 @@ export interface AgentPermissionResult {
 }
 
 export interface AgentPermissionResolutionOptions {
-  /** Record approval while closing the provider's pending request for a separate turn. */
-  planApproval?: "implement_with_notes";
+  /** Release a blocking native plan prompt while retaining the proposal for a separate turn. */
+  deferPlanApproval?: true;
 }
 
 export interface AgentUsageSession {

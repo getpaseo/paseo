@@ -12810,17 +12810,21 @@ test.each([
   ["claude", "custom-claude", "success"],
   ["codex", "custom-codex", "success"],
   ["claude", "claude", "startup failed"],
+  ["codex", "codex", "startup failed"],
   ["codex", "codex", "stopped"],
   ["claude", "claude", "reloaded"],
 ] as const)(
   "plan review for %s as %s with outcome %s",
   async (provider, configuredProvider, outcome) => {
+    const startingRevision = deferred<void>();
+    const releaseRevision = deferred<void>();
     const startingImplementation = deferred<AbortSignal>();
     const releaseImplementation = deferred<void>();
     const releasePlanningTurn = deferred<void>();
     const permissionAnswered = deferred<void>();
     const calls: string[] = [];
     let mode = "plan";
+    let implementationAttempts = 0;
     let request: AgentPermissionRequest | undefined = {
       id: "plan-request",
       provider,
@@ -12860,16 +12864,23 @@ test.each([
           })();
           return { turnId: "planning" };
         }
-        if (outcome === "startup failed") throw new Error("Claude input startup failed");
         if (outcome === "revision startup failed") {
+          startingRevision.resolve();
+          await releaseRevision.promise;
           throw new Error("Codex rejected the revision");
         }
-        if (outcome === "stopped") {
+        if (++implementationAttempts === 1) {
           startingImplementation.resolve(options!.planReview!.signal);
           await releaseImplementation.promise;
           options!.planReview!.signal.throwIfAborted();
+          if (outcome === "startup failed") throw new Error("The provider rejected implementation");
         }
         calls.push(JSON.stringify(prompt));
+        if (!request) throw new Error("No permission proposal available at admission");
+        await this.respondToPermission(request.id, {
+          behavior: "allow",
+          selectedActionId: "implement_with_notes",
+        });
         this.pushEvent({ type: "turn_completed", provider, turnId: "implement" });
         return { turnId: "implement" };
       }
@@ -12890,8 +12901,11 @@ test.each([
         options?: AgentPermissionResolutionOptions,
       ) {
         if (!request || !response) throw new Error("No permission response available");
-        expect(response).toMatchObject({ behavior: "deny", interrupt: provider === "claude" });
-        expect(options?.planApproval).toBe("implement_with_notes");
+        if (options?.deferPlanApproval) {
+          expect(response).toMatchObject({ behavior: "deny", interrupt: true });
+          permissionAnswered.resolve();
+          return;
+        }
         this.pushEvent({
           type: "permission_resolved",
           provider,
@@ -12899,7 +12913,6 @@ test.each([
           resolution: response,
         });
         request = undefined;
-        permissionAnswered.resolve();
       }
     }
 
@@ -12968,7 +12981,8 @@ test.each([
         await planning;
       }
       if (outcome === "revision startup failed") {
-        await expect(
+        const proposal = request;
+        const rejected = expect(
           manager.reviewPlan(
             {
               agentId: agent.id,
@@ -12979,7 +12993,17 @@ test.each([
             delivery,
           ),
         ).rejects.toThrow("Codex rejected the revision");
-        expect(agent.pendingPermissions.get("plan-request")).toEqual(request);
+        await startingRevision.promise;
+        for (const behavior of ["allow", "deny"] as const) {
+          await expect(
+            manager.respondToPermission(agent.id, "plan-request", { behavior }),
+          ).rejects.toThrow("A plan review is already being submitted.");
+        }
+        releaseRevision.resolve();
+        await rejected;
+        expect(manager.getPendingPermissions(agent.id)).toEqual([proposal]);
+        await manager.respondToPermission(agent.id, "plan-request", { behavior: "deny" });
+        expect(manager.getPendingPermissions(agent.id)).toEqual([]);
         return;
       }
       if (outcome === "revision") {
@@ -13022,17 +13046,16 @@ test.each([
           ? expect(review).resolves.toBeUndefined()
           : expect(review).rejects.toThrow(
               outcome === "startup failed"
-                ? "Claude input startup failed"
+                ? "The provider rejected implementation"
                 : "The plan review was canceled",
             );
-      await permissionAnswered.promise;
-      const duplicate = expect(manager.reviewPlan(input, delivery)).rejects.toThrow(
-        "no longer awaiting review",
+      if (provider === "claude") await permissionAnswered.promise;
+      await expect(manager.reviewPlan(input, delivery)).rejects.toThrow(
+        "A plan review is already being submitted.",
       );
       if (outcome === "reloaded") {
         await manager.reloadAgentSession(agent.id);
         await outcomeCheck;
-        await duplicate;
         expect(calls).toEqual([]);
         return;
       }
@@ -13041,21 +13064,34 @@ test.each([
         releasePlanningTurn.resolve();
         await planning;
       }
+      const signal = await startingImplementation.promise;
+      await expect(
+        manager.respondToPermission(agent.id, "plan-request", { behavior: "deny" }),
+      ).rejects.toThrow("A plan review is already being submitted.");
       if (outcome === "stopped") {
-        const signal = await startingImplementation.promise;
         await manager.cancelAgentRun(agent.id);
         expect(signal.aborted).toBe(true);
+      } else {
+        releaseImplementation.resolve();
       }
       await outcomeCheck;
-      await duplicate;
       if (outcome !== "success") {
         expect(calls).toEqual(
           provider === "claude"
             ? ["mode:acceptEdits", "mode:plan"]
             : ["plan-mode:false", "plan-mode:true"],
         );
+        expect(manager.getPendingPermissions(agent.id)).toEqual([request]);
+        if (outcome === "startup failed") {
+          await manager.reviewPlan(input, delivery);
+          expect(calls.at(-1)).toContain("Use the replacement text.");
+          expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+        }
         return;
       }
+      await expect(manager.reviewPlan(input, delivery)).rejects.toThrow(
+        "no longer awaiting review",
+      );
       expect(calls).toEqual([
         provider === "claude" ? "mode:acceptEdits" : "plan-mode:false",
         expect.stringContaining("Add the original text."),
@@ -13069,6 +13105,7 @@ test.each([
         }),
       );
     } finally {
+      releaseRevision.resolve();
       releaseImplementation.resolve();
       releasePlanningTurn.resolve();
       await planning.catch(() => undefined);

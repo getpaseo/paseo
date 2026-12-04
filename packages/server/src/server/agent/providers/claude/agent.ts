@@ -141,6 +141,7 @@ import {
   type AgentPermissionRequestKind,
   type AgentPermissionResponse,
   type AgentPermissionResolutionOptions,
+  type AgentPermissionResult,
   type AgentPermissionUpdate,
   type AgentPersistenceHandle,
   type AgentProviderNotice,
@@ -2676,7 +2677,11 @@ class ClaudeAgentSession implements AgentSession {
       this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
     getSettledParentToolCall: (toolUseId) => this.settledSubagentToolCalls.get(toolUseId)?.item,
   });
-  private readonly annotatedPlanApprovals = new Set<string>();
+  private deferredPlanApproval: {
+    request: AgentPermissionRequest;
+    resumeMode: PermissionMode | null;
+  } | null = null;
+  private readonly annotatedPlanApprovals = new Map<string, string>();
   private persistedHistory: PersistedTimelineEntry[] = [];
   private persistedProviderSubagentEvents: Extract<
     AgentStreamEvent,
@@ -2758,7 +2763,15 @@ class ClaudeAgentSession implements AgentSession {
       const approvedCallIds = handle.metadata?.annotatedPlanApprovals;
       if (Array.isArray(approvedCallIds)) {
         for (const id of approvedCallIds) {
-          if (typeof id === "string") this.annotatedPlanApprovals.add(id);
+          if (typeof id === "string") {
+            this.annotatedPlanApprovals.set(id, "implement_with_notes");
+          } else if (
+            isObjectRecord(id) &&
+            typeof id.callId === "string" &&
+            typeof id.actionId === "string"
+          ) {
+            this.annotatedPlanApprovals.set(id.callId, id.actionId);
+          }
         }
       }
     } else {
@@ -2943,9 +2956,16 @@ class ClaudeAgentSession implements AgentSession {
   ): Promise<void> {
     try {
       await this.ensureQuery();
-      options?.planReview?.signal.throwIfAborted();
-      if (options?.planReview && this.currentMode !== "acceptEdits") {
-        throw new Error("The Claude implementation mode changed before the review could start.");
+      const review = options?.planReview;
+      review?.signal.throwIfAborted();
+      if (review) {
+        const requiredMode = review.mode === "implement" ? "acceptEdits" : "plan";
+        if (this.currentMode !== requiredMode) {
+          throw new Error("The Claude mode changed before the review could start.");
+        }
+        if (this.deferredPlanApproval?.request.id !== review.permissionRequestId) {
+          throw new Error("This plan is no longer awaiting review.");
+        }
       }
       if (isCanceled()) {
         // Stopped while Claude was still starting up: withdrawn by never sending it.
@@ -2959,6 +2979,13 @@ class ClaudeAgentSession implements AgentSession {
       this.activeForegroundInput = this.input;
       this.runtimeSafety.notePromptSent();
       this.input.push(sdkMessage);
+      if (this.deferredPlanApproval) {
+        this.resolveDeferredPlanApproval(
+          review?.mode === "implement"
+            ? { behavior: "allow", selectedActionId: "implement_with_notes" }
+            : { behavior: "deny", message: "Superseded by a new prompt" },
+        );
+      }
       setTimeout(() => {
         if (this.activeForegroundTurnId === turnId) {
           void this.emitSubmittedUserMessage(sdkMessage, turnId, options?.clientMessageId).catch(
@@ -3345,7 +3372,9 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {
-    return Array.from(this.pendingPermissions.values()).map((entry) => entry.request);
+    const pending = Array.from(this.pendingPermissions.values()).map((entry) => entry.request);
+    if (this.deferredPlanApproval) pending.push(this.deferredPlanApproval.request);
+    return pending;
   }
 
   /**
@@ -3402,34 +3431,27 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
-  private restoreAnnotatedPlanApproval(name: string, callId: string | null, input: unknown) {
-    if (name !== "ExitPlanMode" || !callId || !this.annotatedPlanApprovals.has(callId)) return null;
+  private restoreAnnotatedPlanApproval(callId: string | null, input: unknown) {
+    const actionId = callId ? this.annotatedPlanApprovals.get(callId) : undefined;
+    if (!callId || !actionId) return null;
     return mapClaudeCompletedToolCall({
-      name,
+      name: "ExitPlanMode",
       callId,
       input,
-      metadata: { actionId: "implement_with_notes" },
+      metadata: { actionId },
     });
   }
 
   private resolveDeniedPermission(
     request: AgentPermissionRequest,
     response: Extract<AgentPermissionResponse, { behavior: "deny" }>,
-    options?: AgentPermissionResolutionOptions,
   ): PermissionResult {
-    const planApproval = request.kind === "plan" ? options?.planApproval : undefined;
-    if (planApproval) {
-      this.annotatedPlanApprovals.add(this.planToolCallId(request));
-      this.persistence = null;
-      this.recordApprovedPlan(request, planApproval);
-    } else {
-      this.recordDeniedPermissionTimeline(request, response);
-    }
+    this.recordDeniedPermissionTimeline(request, response);
     this.pushEvent({
       type: "permission_resolved",
       provider: "claude",
       requestId: request.id,
-      resolution: planApproval ? { behavior: "allow", selectedActionId: planApproval } : response,
+      resolution: response,
     });
     return {
       behavior: "deny",
@@ -3455,11 +3477,61 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  private resolveDeferredPlanApproval(response: AgentPermissionResponse): void {
+    const request = this.deferredPlanApproval?.request;
+    if (!request) return;
+    this.deferredPlanApproval = null;
+    if (response.behavior === "allow") {
+      const actionId = response.selectedActionId ?? "implement";
+      this.annotatedPlanApprovals.set(this.planToolCallId(request), actionId);
+      this.persistence = null;
+      this.recordApprovedPlan(request, actionId);
+    } else {
+      this.recordDeniedPermissionTimeline(request, response);
+    }
+    this.pushEvent({
+      type: "permission_resolved",
+      provider: "claude",
+      requestId: request.id,
+      resolution: response,
+    });
+  }
+
+  private async setModeForPlanApproval(
+    actionId?: string,
+    resumeMode = this.planResumeMode,
+  ): Promise<void> {
+    const resumePriorMode =
+      actionId === "implement_resume" &&
+      (resumeMode === "bypassPermissions" || resumeMode === "auto");
+    await this.setMode(resumePriorMode ? resumeMode : "acceptEdits");
+  }
+
+  private async respondToDeferredPlanApproval(
+    deferred: NonNullable<ClaudeAgentSession["deferredPlanApproval"]>,
+    response: AgentPermissionResponse,
+  ): Promise<AgentPermissionResult | void> {
+    if (response.behavior === "deny") {
+      this.resolveDeferredPlanApproval(response);
+      return;
+    }
+    const plan = deferred.request.metadata?.planText ?? deferred.request.input?.plan;
+    if (typeof plan !== "string" || !plan.trim()) {
+      throw new Error("This proposal has no plan text to implement.");
+    }
+    await this.setModeForPlanApproval(response.selectedActionId, deferred.resumeMode);
+    this.resolveDeferredPlanApproval(response);
+    return { followUpPrompt: "Implement the approved plan.\n\n" + plan };
+  }
+
   async respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,
     options?: AgentPermissionResolutionOptions,
-  ): Promise<void> {
+  ): Promise<AgentPermissionResult | void> {
+    if (this.deferredPlanApproval?.request.id === requestId) {
+      return this.respondToDeferredPlanApproval(this.deferredPlanApproval, response);
+    }
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
       throw new Error(`No pending permission request with id '${requestId}'`);
@@ -3475,14 +3547,8 @@ class ClaudeAgentSession implements AgentSession {
 
     if (response.behavior === "allow") {
       if (pending.request.kind === "plan") {
-        const selectedActionId = response.selectedActionId;
-        const resumeMode = this.planResumeMode;
-        const shouldResumePriorMode =
-          selectedActionId === "implement_resume" &&
-          (resumeMode === "bypassPermissions" || resumeMode === "auto");
-        const targetMode: PermissionMode = shouldResumePriorMode ? resumeMode : "acceptEdits";
-        await this.setMode(targetMode);
-        this.recordApprovedPlan(pending.request, selectedActionId ?? "implement");
+        await this.setModeForPlanApproval(response.selectedActionId);
+        this.recordApprovedPlan(pending.request, response.selectedActionId ?? "implement");
       }
       const updatedInput =
         pending.request.kind === "question"
@@ -3498,7 +3564,18 @@ class ClaudeAgentSession implements AgentSession {
       };
       pending.resolve(result);
     } else {
-      pending.resolve(this.resolveDeniedPermission(pending.request, response, options));
+      if (options?.deferPlanApproval && pending.request.kind === "plan") {
+        // Claude must leave the native callback to start a separate turn, but the user
+        // needs the same proposal if launching that turn fails before input is accepted.
+        this.deferredPlanApproval = { request: pending.request, resumeMode: this.planResumeMode };
+        pending.resolve({
+          behavior: "deny",
+          message: response.message ?? "Plan review in progress",
+          interrupt: true,
+        });
+      } else {
+        pending.resolve(this.resolveDeniedPermission(pending.request, response));
+      }
       return;
     }
 
@@ -3529,7 +3606,11 @@ class ClaudeAgentSession implements AgentSession {
       metadata: {
         ...persistedConfig,
         ...(this.annotatedPlanApprovals.size > 0
-          ? { annotatedPlanApprovals: [...this.annotatedPlanApprovals] }
+          ? {
+              annotatedPlanApprovals: [...this.annotatedPlanApprovals].map(([callId, actionId]) =>
+                actionId === "implement_with_notes" ? callId : { callId, actionId },
+              ),
+            }
           : {}),
       },
     };
@@ -6009,6 +6090,9 @@ class ClaudeAgentSession implements AgentSession {
 
     const requestId = `permission-${randomUUID()}`;
     const kind = resolvePermissionKind(toolName, input);
+    if (kind === "plan" && this.deferredPlanApproval) {
+      this.resolveDeferredPlanApproval({ behavior: "deny", message: "Superseded by a newer plan" });
+    }
     const requestInput = normalizeClaudeAskUserQuestionRequestInput(toolName, input);
     const metadata: AgentMetadata = {};
     if (options.toolUseID) {
@@ -6105,7 +6189,7 @@ class ClaudeAgentSession implements AgentSession {
 
   private flushPendingToolCalls() {
     for (const [id, entry] of this.toolUseCache) {
-      if (entry.started) {
+      if (entry.started && !this.isDeferredPlanCall(id)) {
         this.pushToolCall(
           mapClaudeCanceledToolCall({
             name: entry.name,
@@ -6636,13 +6720,18 @@ class ClaudeAgentSession implements AgentSession {
     this.toolUseCache.set(entry.id, entry);
     const input = entry.input ?? this.normalizeToolInput(block.input) ?? null;
     const approval = this.replayingHistory
-      ? this.restoreAnnotatedPlanApproval(entry.name, entry.id, input)
+      ? this.restoreAnnotatedPlanApproval(entry.id, input)
       : null;
     this.pushToolCall(
       approval ??
         mapClaudeRunningToolCall({ name: entry.name, callId: entry.id, input, output: null }),
       items,
     );
+  }
+
+  private isDeferredPlanCall(callId: string | null): boolean {
+    const deferred = this.deferredPlanApproval;
+    return deferred !== null && callId === this.planToolCallId(deferred.request);
   }
 
   private async handleToolResult(
@@ -6658,6 +6747,10 @@ class ClaudeAgentSession implements AgentSession {
         ? block.tool_use_id
         : (entry?.id ?? null);
 
+    if (this.isDeferredPlanCall(callId)) {
+      if (callId) this.toolUseCache.delete(callId);
+      return;
+    }
     const normalizedBlock = normalizeClaudeAdvisorToolResultBlock(block);
 
     // Pull image blocks out of the result so base64 never reaches the tool output, and render each
@@ -6667,7 +6760,7 @@ class ClaudeAgentSession implements AgentSession {
 
     const call = { name: toolName, callId, input: entry?.input, output };
     const settledToolCall =
-      this.restoreAnnotatedPlanApproval(call.name, call.callId, call.input) ??
+      this.restoreAnnotatedPlanApproval(call.callId, call.input) ??
       (normalizedBlock.is_error
         ? mapClaudeFailedToolCall({ ...call, error: { ...normalizedBlock, content: text } })
         : mapClaudeCompletedToolCall(call));

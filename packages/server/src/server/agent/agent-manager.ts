@@ -53,7 +53,6 @@ import {
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
-  type AgentPermissionResolutionOptions,
   type AgentPersistenceHandle,
   type AgentProviderNotice,
   type AgentPromptInput,
@@ -678,7 +677,6 @@ type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
 
 interface HandleStreamEventOptions {
   fromHistory?: boolean;
-  preservePermissionRequestId?: string;
 }
 
 interface StreamEventDispatch {
@@ -1247,7 +1245,10 @@ export class AgentManager {
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
-  private readonly planReviewStarts = new Map<string, AbortController>();
+  private readonly planReviewStarts = new Map<
+    string,
+    { agent: ActiveManagedAgent; requestId: string; startup: AbortController }
+  >();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -4728,20 +4729,11 @@ export class AgentManager {
       try {
         // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
         await this.recordRejectedForegroundPrompt(agent, effectivePrompt, options);
-        const review = options?.planReview;
-        // A proposal still pending at the provider belongs to the previous turn.
-        const preservePermissionRequestId =
-          review?.mode === "plan" &&
-          agent.session
-            .getPendingPermissions()
-            .some((request) => request.id === review.permissionRequestId)
-            ? review.permissionRequestId
-            : undefined;
-        await this.handleStreamEvent(
-          agent,
-          { type: "turn_failed", provider: agent.provider, error: errorMsg },
-          { preservePermissionRequestId },
-        );
+        await this.handleStreamEvent(agent, {
+          type: "turn_failed",
+          provider: agent.provider,
+          error: errorMsg,
+        });
         this.finalizeForegroundTurn(agent);
       } finally {
         // A steer waiting on this start is released only once the run is cleared.
@@ -5525,15 +5517,18 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     requestId: string,
     response: AgentPermissionResponse,
-    options?: AgentPermissionResolutionOptions,
   ): Promise<AgentPermissionResult | void> {
+    const review = this.planReviewStarts.get(agent.id);
+    if (review?.agent === agent && review.requestId === requestId) {
+      throw new Error("A plan review is already being submitted.");
+    }
     if (agent.inFlightPermissionResponses.has(requestId)) {
       throw new Error("A response to this permission request is already being submitted");
     }
     agent.inFlightPermissionResponses.add(requestId);
 
     try {
-      const result = await agent.session.respondToPermission(requestId, response, options);
+      const result = await agent.session.respondToPermission(requestId, response);
       agent.pendingPermissions.delete(requestId);
 
       try {
@@ -5543,7 +5538,6 @@ export class AgentManager {
       }
       agent.pendingPermissions.delete(requestId);
 
-      if (options?.planApproval) this.refreshSessionPersistence(agent);
       this.touchUpdatedAt(agent);
       await this.persistSnapshot(agent);
       this.emitState(agent);
@@ -5581,11 +5575,14 @@ export class AgentManager {
         async () => {
           const agent = this.requireSessionAgent(agentId);
           await this.drainSessionEvents(agentId);
-          const { plan } = this.readPlanReview(agent, permissionRequestId);
           if (this.planReviewStarts.has(agentId)) {
             throw new Error("A plan review is already being submitted.");
           }
-          this.planReviewStarts.set(agentId, startup);
+          if (agent.inFlightPermissionResponses.has(permissionRequestId)) {
+            throw new Error("A response to this permission request is already being submitted");
+          }
+          const { plan } = this.readPlanReview(agent, permissionRequestId);
+          this.planReviewStarts.set(agentId, { agent, requestId: permissionRequestId, startup });
           return { agent, plan };
         },
       );
@@ -5619,7 +5616,9 @@ export class AgentManager {
           }),
       );
     } finally {
-      if (this.planReviewStarts.get(agentId) === startup) this.planReviewStarts.delete(agentId);
+      if (this.planReviewStarts.get(agentId)?.startup === startup) {
+        this.planReviewStarts.delete(agentId);
+      }
     }
   }
 
@@ -5642,7 +5641,8 @@ export class AgentManager {
       }
       await this.drainSessionEvents(agentId);
       const { provider } = this.readPlanReview(agent, permissionRequestId);
-      if (mode === "plan" && provider === "claude") {
+      const run = this.runs.getRun(agentId);
+      if (mode === "plan" && provider === "claude" && run) {
         await this.steerClaudePlanReview(
           agent,
           permissionRequestId,
@@ -5652,21 +5652,16 @@ export class AgentManager {
         );
         return null;
       }
-      const run = this.runs.getRun(agentId);
-      if (mode === "implement") {
-        // Settle the parked ExitPlanMode turn before starting the annotated implementation.
-        if (provider === "claude" && !run) {
-          throw new Error("The planning turn is no longer active.");
-        }
-        await this.respondToPermissionNow(
-          agent,
+      if (mode === "implement" && provider === "claude" && run) {
+        // Release the native ExitPlanMode while the proposal stays claimed in Paseo.
+        await agent.session.respondToPermission(
           permissionRequestId,
           {
             behavior: "deny",
             message: "The user approved implementation with notes in a separate turn.",
-            interrupt: provider === "claude",
+            interrupt: true,
           },
-          { planApproval: "implement_with_notes" },
+          { deferPlanApproval: true },
         );
       }
       return { run, provider };
@@ -5679,7 +5674,7 @@ export class AgentManager {
       if (this.agents.get(agentId) !== agent || this.hasInFlightRun(agentId)) {
         throw new Error("The agent changed before the plan review could start.");
       }
-      if (mode === "plan") this.readPlanReview(agent, permissionRequestId);
+      this.readPlanReview(agent, permissionRequestId);
       return this.streamInteractiveAgent(agent, prompt, {
         clientMessageId,
         uploadedImages,
@@ -5828,6 +5823,8 @@ export class AgentManager {
         // The manager broadcasts stream events to subscribers.
       }
     })().catch((err) => this.logger.error({ err, agentId }, "Plan review stream failed"));
+    // Wait for the already queued resolution without following the rest of the live stream.
+    await this.sessionEventTails.get(agentId);
   }
 
   /** Stop the running turn. Nothing replaces it, so `onStop` listeners hear about it first. */
@@ -5857,7 +5854,7 @@ export class AgentManager {
     agentId: string,
     cause: RunCancellationCause,
   ): Promise<AgentRunCancellationResult> {
-    this.planReviewStarts.get(agentId)?.abort(new Error("The plan review was canceled."));
+    this.planReviewStarts.get(agentId)?.startup.abort(new Error("The plan review was canceled."));
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -7789,8 +7786,16 @@ export class AgentManager {
     options: HandleStreamEventOptions | undefined,
     message: string,
   ): void {
+    const review = this.planReviewStarts.get(agent.id);
+    // Terminal events during startup belong to a different turn than a proposal still
+    // held by the provider. Keep it actionable if the review never reaches admission.
+    const preservedRequestId =
+      review?.agent === agent &&
+      agent.session.getPendingPermissions().some((request) => request.id === review.requestId)
+        ? review.requestId
+        : undefined;
     for (const [requestId] of agent.pendingPermissions) {
-      if (requestId === options?.preservePermissionRequestId) continue;
+      if (requestId === preservedRequestId) continue;
       agent.pendingPermissions.delete(requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(agent.id, {

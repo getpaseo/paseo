@@ -1604,7 +1604,8 @@ describe("ClaudeAgentSession features", () => {
       const sessionId = "a4924618-4355-457e-b4a7-8f90927d3139";
       const approvedCall = "toolu_approved";
       const rejectedCall = "toolu_rejected";
-      const { queryFactory } = createQueryMock();
+      const { queryFactory, queryMock } = createQueryMock();
+      Object.assign(queryMock, { setPermissionMode: async () => undefined });
       const client = new ClaudeAgentClient({
         logger,
         queryFactory,
@@ -1641,12 +1642,34 @@ describe("ClaudeAgentSession features", () => {
             { plan: "Use the approved plan" },
             { toolUseID: approvedCall },
           );
+          const [proposal] = session.getPendingPermissions();
           await session.respondToPermission(
-            session.getPendingPermissions()[0]!.id,
+            proposal!.id,
             { behavior: "deny", interrupt: true, message: interrupted.content },
-            { planApproval: "implement_with_notes" },
+            { deferPlanApproval: true },
           );
           await expect(decision).resolves.toMatchObject({ behavior: "deny", interrupt: true });
+          await session.interrupt();
+          await session.setMode("acceptEdits");
+          const launch = session as unknown as { ensureQuery(): Promise<unknown> };
+          vi.spyOn(launch, "ensureQuery").mockRejectedValueOnce(
+            new Error("Claude input startup failed"),
+          );
+          const options = {
+            planReview: {
+              mode: "implement" as const,
+              permissionRequestId: proposal!.id,
+              signal: new AbortController().signal,
+            },
+          };
+          await expect(session.startTurn("Implement with notes", options)).rejects.toThrow(
+            "Claude input startup failed",
+          );
+          expect(session.getPendingPermissions()).toEqual([proposal]);
+          expect(session.describePersistence()?.metadata?.annotatedPlanApprovals).toBeUndefined();
+
+          await session.startTurn("Implement with notes", options);
+          expect(session.getPendingPermissions()).toEqual([]);
           handle = session.describePersistence();
           expect(handle?.metadata?.annotatedPlanApprovals).toEqual([approvedCall]);
         } finally {
