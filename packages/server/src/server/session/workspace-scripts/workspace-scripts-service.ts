@@ -188,11 +188,16 @@ export function createWorkspaceScriptsService(deps: {
       const project = await projectRegistry.get(workspace.projectId);
       const projectConfig = await readPaseoConfig(project?.rootPath ?? workspace.cwd);
       if (!projectConfig.ok) throw paseoConfigParseError(projectConfig);
-      const suppressedScriptNames = new Set(getWorkspaceLaunchConfigs(projectConfig.config).keys());
+      const launchConfigs = getWorkspaceLaunchConfigs(projectConfig.config);
+      const suppressedScriptNames = await includeLiveLaunchNames(
+        workspace,
+        new Set(launchConfigs.keys()),
+      );
       if (suppressedScriptNames.has(input.scriptName)) {
-        throw new Error(
-          `Script '${input.scriptName}' is configured as a project launch; use 'paseo launch start ${input.scriptName}' instead`,
-        );
+        const message = launchConfigs.has(input.scriptName)
+          ? `Script '${input.scriptName}' is configured as a project launch; use 'paseo launch start ${input.scriptName}' instead`
+          : `Script '${input.scriptName}' is still owned by a project launch; stop that launch and wait for cleanup before starting the legacy script`;
+        throw new Error(message);
       }
       const result = await spawnWorkspaceScript({
         repoRoot: workspace.cwd,
@@ -321,9 +326,30 @@ export function createWorkspaceScriptsService(deps: {
     project: PersistedProjectRecord | null,
   ): Promise<Set<string>> {
     const configDirectory = project?.rootPath ?? workspace.cwd;
-    return new Set(
+    const configuredNames = new Set(
       getWorkspaceLaunchConfigs(await readPaseoConfigForProjection(configDirectory, logger)).keys(),
     );
+    return await includeLiveLaunchNames(workspace, configuredNames);
+  }
+
+  async function includeLiveLaunchNames(
+    workspace: PersistedWorkspaceRecord,
+    names: Set<string>,
+  ): Promise<Set<string>> {
+    if (!terminalManager || terminalManager.getUnavailableError?.()) return names;
+    const terminals = await terminalManager.getTerminals(workspace.cwd, {
+      workspaceId: workspace.workspaceId,
+    });
+    const running = terminals.filter((terminal) => terminal.getExitInfo() === null);
+    const closing = terminalManager.getClosingTerminals?.() ?? [];
+    // Config removal does not stop a launch. Keep its legacy name suppressed
+    // until the worker has finished closing it, including after PTY exit.
+    for (const terminal of [...running, ...closing]) {
+      if (terminal.workspaceId === workspace.workspaceId && terminal.workspaceLaunch) {
+        names.add(terminal.workspaceLaunch.launchName);
+      }
+    }
+    return names;
   }
 
   async function start(request: StartWorkspaceScriptRequest): Promise<void> {

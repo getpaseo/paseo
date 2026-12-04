@@ -13,6 +13,7 @@ import type {
   StartWorkspaceScriptRequest,
 } from "../../messages.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
+import type { TerminalExitInfo, TerminalSession } from "../../../terminal/terminal.js";
 import type { TunnelTarget } from "@getpaseo/plugin/server";
 import type {
   PersistedProjectRecord,
@@ -68,7 +69,40 @@ function fakeRuntimeStore() {
   };
 }
 
-const availableTerminalManager = {} as unknown as TerminalManager;
+const availableTerminalManager = {
+  getTerminals: async () => [],
+  getClosingTerminals: () => [],
+} as unknown as TerminalManager;
+
+function createLaunchTerminal(
+  workspace: Pick<PersistedWorkspaceRecord, "workspaceId" | "cwd">,
+  getExitInfo: () => TerminalExitInfo | null,
+): TerminalSession {
+  return {
+    id: `launch-${workspace.workspaceId}`,
+    name: "launch:dev",
+    cwd: workspace.cwd,
+    workspaceId: workspace.workspaceId,
+    workspaceLaunch: { launchName: "dev", command: "./bin/dev", portBase: 43000, portCount: 4 },
+    getExitInfo,
+    send() {},
+    subscribe: () => () => {},
+    onExit: () => () => {},
+    onCommandFinished: () => () => {},
+    onTitleChange: () => () => {},
+    onActivityChange: () => () => {},
+    getSize: () => ({ rows: 24, cols: 80 }),
+    hasOutput: () => false,
+    getReplayPreamble: () => "",
+    getTitle: () => undefined,
+    getActivity: () => null,
+    setActivity() {},
+    clearActivityAttention: () => false,
+    setTitle() {},
+    kill() {},
+    async killAndWait() {},
+  };
+}
 
 interface BuildOptions {
   project?: PersistedProjectRecord | null;
@@ -345,6 +379,7 @@ describe("stop", () => {
     expect(tunnelManager.getExposure(exposureId)).not.toBeNull();
 
     const terminalManager = {
+      ...availableTerminalManager,
       getTerminal: (terminalId: string) => (terminalId === "terminal-1" ? {} : undefined),
       async killTerminalAndWait(terminalId: string) {
         expect(terminalId).toBe("terminal-1");
@@ -534,6 +569,7 @@ describe("tunnels", () => {
       exitCode: null,
     });
     const terminalManager = {
+      ...availableTerminalManager,
       getTerminal: (terminalId: string) => (terminalId === "terminal-dev" ? {} : undefined),
       async killTerminalAndWait(terminalId: string) {
         runtimeStore.set({
@@ -567,6 +603,100 @@ describe("tunnels", () => {
 });
 
 describe("start", () => {
+  test.each([
+    { change: "removed", launches: {} },
+    { change: "renamed", launches: { renamed: { command: "./bin/renamed" } } },
+  ])(
+    "keeps a $change launch's legacy script suppressed until its owner stops",
+    async ({ launches }) => {
+      const projectDirectory = mkdtempSync(join(tmpdir(), "project-live-launch-"));
+      const workspaceDirectory = mkdtempSync(join(tmpdir(), "workspace-live-launch-"));
+      tempDirs.push(projectDirectory, workspaceDirectory);
+      const configPath = join(projectDirectory, "paseo.json");
+      writeFileSync(configPath, JSON.stringify({ launches: { dev: { command: "./bin/dev" } } }));
+      writeFileSync(
+        join(workspaceDirectory, "paseo.json"),
+        JSON.stringify({
+          scripts: {
+            dev: { type: "service", command: "./bin/legacy-dev" },
+            inspect: { command: "./bin/inspect" },
+          },
+        }),
+      );
+      const project = createPersistedProjectRecord({
+        projectId: "prj-live-launch",
+        rootPath: projectDirectory,
+        kind: "git",
+        displayName: "app",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
+      const workspace = createPersistedWorkspaceRecord({
+        workspaceId: "ws-live-launch",
+        projectId: project.projectId,
+        cwd: workspaceDirectory,
+        kind: "worktree",
+        displayName: "feature",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
+      let exitInfo: TerminalExitInfo | null = null;
+      let closing = false;
+      const terminal = createLaunchTerminal(workspace, () => exitInfo);
+      const foreign = createLaunchTerminal(
+        { workspaceId: "other-workspace", cwd: workspaceDirectory },
+        () => null,
+      );
+      const terminalManager: TerminalManager = {
+        ...availableTerminalManager,
+        getTerminals: async () => [terminal, foreign],
+        getClosingTerminals: () => (closing ? [terminal] : []),
+      };
+      const { service, emitted, spawnCalls } = buildService({
+        workspace,
+        project,
+        terminalManager,
+      });
+      expect(
+        (await service.buildSnapshot(workspace, project)).map((script) => script.scriptName),
+      ).toEqual(["inspect"]);
+      writeFileSync(configPath, JSON.stringify({ launches }));
+
+      expect(
+        (await service.list(workspace.workspaceId)).map((script) => script.scriptName),
+      ).toEqual(["inspect"]);
+      const input = { workspaceId: workspace.workspaceId, scriptName: "dev" };
+      await expect(service.launch(input)).rejects.toThrow("still owned by a project launch");
+      await service.start({ ...request, ...input });
+      expect(emitted).toContainEqual({
+        type: "start_workspace_script_response",
+        payload: {
+          requestId: request.requestId,
+          ...input,
+          terminalId: null,
+          error: expect.stringContaining("still owned by a project launch"),
+        },
+      });
+      expect(spawnCalls).toEqual([]);
+
+      exitInfo = { exitCode: 0, signal: null, lastOutputLines: [] };
+      closing = true;
+      expect(
+        (await service.buildSnapshot(workspace, project)).map((script) => script.scriptName),
+      ).toEqual(["inspect"]);
+      await expect(service.launch(input)).rejects.toThrow("still owned by a project launch");
+      expect(spawnCalls).toEqual([]);
+
+      closing = false;
+      expect(
+        (await service.buildSnapshot(workspace, project)).map((script) => script.scriptName),
+      ).toEqual(["dev", "inspect"]);
+      await expect(service.launch(input)).resolves.toMatchObject({ scriptName: "dev" });
+      expect(spawnCalls).toHaveLength(1);
+      expect(spawnCalls[0]?.suppressedScriptNames).toEqual(new Set(Object.keys(launches)));
+    },
+  );
+
   test.each([
     {
       name: "malformed JSON",
