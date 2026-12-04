@@ -19,6 +19,7 @@ import {
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
+import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
@@ -266,6 +267,60 @@ function normalizeAgentProviders(value: unknown): unknown {
   };
 }
 
+export const DaemonMcpServerAuthConfigSchema = z
+  .object({
+    oauth: z
+      .boolean()
+      .optional()
+      .describe("Allow apps to sign in with OAuth 2.1. Defaults to true."),
+    bearerTokens: z
+      .boolean()
+      .optional()
+      .describe("Allow static Bearer tokens created in Paseo. Defaults to true."),
+    defaultPermissions: z
+      .array(DaemonPermissionSchema)
+      .optional()
+      .describe(
+        "Permissions granted to unauthenticated requests when both OAuth and Bearer tokens are disabled.",
+      ),
+  })
+  .strict();
+
+export const DaemonMcpServerConfigSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    listenHost: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Interface the MCP Server listener binds. Defaults to 127.0.0.1. Use 0.0.0.0 or an interface address to expose it directly. This never exposes the daemon's own port.",
+      ),
+    port: z
+      .number()
+      .int()
+      .min(1)
+      .max(65535)
+      .optional()
+      .describe("MCP Server listener port. Defaults to 6770."),
+    tunnelProviderId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Tunnel provider that adds a public HTTPS URL for the listener."),
+    publicUrl: z
+      .url()
+      .optional()
+      .describe("Your own URL for a reverse proxy or domain in front of the listener."),
+    auth: DaemonMcpServerAuthConfigSchema.optional().describe(
+      "Authentication settings for the MCP Server.",
+    ),
+  })
+  .strict();
+
+export type DaemonMcpServerAuthConfig = z.infer<typeof DaemonMcpServerAuthConfigSchema>;
+export type DaemonMcpServerConfig = z.infer<typeof DaemonMcpServerConfigSchema>;
+
 export const PersistedConfigSchema = z
   .object({
     $schema: z.string().optional(),
@@ -373,6 +428,9 @@ export const PersistedConfigSchema = z
             "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           ),
         auth: DaemonAuthSchema.optional(),
+        mcpServer: DaemonMcpServerConfigSchema.optional().describe(
+          "MCP Server: an MCP server on its own listener for apps outside Paseo.",
+        ),
       })
       .strict()
       .transform(({ allowedHosts, ...daemon }) => {
