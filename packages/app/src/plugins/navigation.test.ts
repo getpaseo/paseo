@@ -43,6 +43,7 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
   };
 }

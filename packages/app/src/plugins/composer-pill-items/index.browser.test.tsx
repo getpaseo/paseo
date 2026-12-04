@@ -99,6 +99,7 @@ function makePlugin(
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
     ...overrides,
   };

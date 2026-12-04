@@ -13,6 +13,7 @@ import {
 import { addConnectedHostAndReload } from "./hosts";
 import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { getServerId } from "./server-id";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 export const FOOTER_PLUGIN_ID = "timeline-footer-e2e";
@@ -123,6 +124,7 @@ export async function withTimelineFooterPlugin(
     await client.installDirectoryPlugin(directory);
     await client.invokePluginRpc(FOOTER_PLUGIN_ID, "seed", { agentId: agent.agentId });
     await openAgentRoute(page, agent);
+    await approveClientPluginsInUi(page, [FOOTER_PLUGIN_ID]);
     await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeVisible();
     await run(agent);
   } catch (error) {
