@@ -35,8 +35,6 @@ import {
 } from "./resolution";
 import { resolvePluginPlatform } from "../platform";
 
-const EMPTY_WORKSPACE_PARAMS: PluginPanelTargetParams = Object.freeze({});
-
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
