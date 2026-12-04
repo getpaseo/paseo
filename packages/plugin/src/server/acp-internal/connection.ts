@@ -625,6 +625,8 @@ interface AcpToolCallPresentation {
 interface AcpToolCallState extends AcpToolCallPresentation {
   /** False when `includeToolCall` kept the call out of the timeline; it still backs permissions. */
   included: boolean;
+  /** True when `toolCallTimeline` replaced this call's tool row. */
+  replaced: boolean;
 }
 
 class AcpRuntime {
@@ -1963,7 +1965,7 @@ class AcpRuntime {
     const preserve = options?.preserveQualifyingOpenTools === true;
     for (const [id, tool] of this.toolCalls) {
       const snapshot = tool.presentation;
-      if (!tool.included) continue;
+      if (!tool.included || tool.replaced) continue;
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
@@ -1976,6 +1978,7 @@ class AcpRuntime {
         source: { ...tool.source, status: completed.status },
         presentation: completed,
         included: true,
+        replaced: false,
       });
       this.emit({
         type: "timeline.item",
@@ -2016,6 +2019,26 @@ class AcpRuntime {
     return { source, presentation };
   }
 
+  private transformToolCallTimeline(
+    snapshot: AcpToolCallSnapshot,
+    previous: AcpToolCallSnapshot | undefined,
+  ): readonly ProviderTimelineItem[] | undefined {
+    const context = {
+      sessionId: this.options.boundarySessionId,
+      mcpServerNames: this.mcpServerNames,
+      previous,
+    };
+    for (const transformer of this.transformers) {
+      const transformed = transformer.toolCallTimeline?.(snapshot, context);
+      if (transformed !== undefined) {
+        return Array.isArray(transformed)
+          ? (transformed as readonly ProviderTimelineItem[])
+          : [transformed as ProviderTimelineItem];
+      }
+    }
+    return undefined;
+  }
+
   private reduceToolCall(
     update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>,
     wireSeq: number,
@@ -2037,8 +2060,38 @@ class AcpRuntime {
       this.toolKeepsTurnOpen(current);
     const { source, presentation: snapshot } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
-    this.toolCalls.set(snapshot.id, { source, presentation: snapshot, included });
-    if (!included) return;
+    if (!included) {
+      this.toolCalls.set(snapshot.id, {
+        source,
+        presentation: snapshot,
+        included: false,
+        replaced: false,
+      });
+      return;
+    }
+    const replacement = this.transformToolCallTimeline(snapshot, current);
+    if (replacement !== undefined) {
+      this.toolCalls.set(snapshot.id, {
+        source,
+        presentation: snapshot,
+        included: true,
+        replaced: true,
+      });
+      this.liveOpenToolIds.delete(snapshot.id);
+      if (replacement.length > 0) {
+        this.fallbackChunkIds.clear();
+        this.recordLastAssistantMessage(undefined);
+        for (const item of replacement) this.emitVendorTimelineItem(item);
+      }
+      this.noteDeferredToolTransition(wasOpenQualifying, false, false, snapshot, wireSeq);
+      return;
+    }
+    this.toolCalls.set(snapshot.id, {
+      source,
+      presentation: snapshot,
+      included: true,
+      replaced: false,
+    });
     if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
@@ -2082,15 +2135,7 @@ class AcpRuntime {
       if (this.configTransaction) this.stagedTransformerConfig = update.config;
       else this.emitConfigSnapshot(update.config);
     } else if (update.type === "timeline") {
-      if (update.item.type === "tool_call") {
-        if (update.item.status === "running") this.vendorToolCalls.set(update.item.id, update.item);
-        else this.vendorToolCalls.delete(update.item.id);
-      }
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: update.item,
-      });
+      this.emitVendorTimelineItem(update.item);
     } else {
       this.emit({
         type: "session.notice",
@@ -2098,6 +2143,18 @@ class AcpRuntime {
         notice: update.notice,
       });
     }
+  }
+
+  private emitVendorTimelineItem(item: ProviderTimelineItem): void {
+    if (item.type === "tool_call") {
+      if (item.status === "running") this.vendorToolCalls.set(item.id, item);
+      else this.vendorToolCalls.delete(item.id);
+    }
+    this.emit({
+      type: "timeline.item",
+      sessionId: this.options.boundarySessionId,
+      item,
+    });
   }
 
   private call<Value>(operation: Promise<Value>): Promise<Value> {

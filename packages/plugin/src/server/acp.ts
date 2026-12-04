@@ -191,6 +191,19 @@ export interface AcpTransformer {
     },
   ): AcpToolCallSnapshot;
   /**
+   * Replaces a tool call update with canonical timeline items (for example turning a vendor
+   * step-tracking tool into a `todo` item). Return `undefined` to keep the normal tool row,
+   * `[]` to suppress this update without emitting a row, or one or more timeline items.
+   */
+  toolCallTimeline?(
+    toolCall: AcpToolCallSnapshot,
+    context: AcpContext & {
+      mcpServerNames?: readonly string[];
+      /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
+      previous?: AcpToolCallSnapshot;
+    },
+  ): ProviderTimelineItem | readonly ProviderTimelineItem[] | undefined;
+  /**
    * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
    * Return `{ state: "failed", error }` to report it as a failure. It can run more than once
    * in a turn, so keep it free of side effects.
