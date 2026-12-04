@@ -385,7 +385,10 @@ describe("MCP Server", () => {
     expect(tools).not.toContain("speak");
 
     const file = path.join(daemon.paseoHome, "mcp-server", "credentials.json");
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    // Windows exposes inherited ACLs rather than POSIX mode bits.
+    if (process.platform !== "win32") {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
     expect(await readFile(file, "utf8")).not.toContain(token.slice(-43));
 
     await owner.revokeMcpServerCredential(credential.id);

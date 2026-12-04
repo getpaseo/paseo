@@ -55,7 +55,10 @@ describe("CredentialStore", () => {
     const { credential, token } = await issue(store);
     expect(credential.permissions).toEqual(["daemon.read", "workspace.read"]);
     await store.flush();
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    // Windows exposes inherited ACLs rather than POSIX mode bits.
+    if (process.platform !== "win32") {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
     expect(await readFile(file, "utf8")).not.toContain(token.slice(-43));
 
     const reloaded = makeStore();
