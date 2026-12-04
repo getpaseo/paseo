@@ -450,8 +450,8 @@ export class AgentTimeline {
    * The newest assistant reply, with its streamed chunks joined in order. Notifications within
    * an identified reply can sit between its chunks. Null when there is no assistant message.
    */
-  lastAssistantMessage(scope: TimelineScope): Promise<string | null> {
-    return this.run(scope, () => this.backendFor(scope).lastAssistantMessage(scope));
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): Promise<string | null> {
+    return this.run(scope, () => this.backendFor(scope).lastAssistantMessage(scope, turnId));
   }
 
   /**
