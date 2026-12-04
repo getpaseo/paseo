@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
@@ -17,6 +18,18 @@ import {
 } from "@getpaseo/protocol/network-tunnel";
 
 const cleanup: (() => Promise<unknown>)[] = [];
+
+function mcpTransport(
+  host: Pick<TestPaseoDaemon, "port" | "paseoHome">,
+  callerAgentId?: string,
+): StreamableHTTPClientTransport {
+  const url = new URL(`http://127.0.0.1:${host.port}/mcp/agents`);
+  if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
+  const token = readLocalCredential(host.paseoHome);
+  return new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: `Bearer ${token!}` } },
+  });
+}
 
 // These asynchronous failures otherwise disappear into the fixture's silent logger.
 // Only completion errors and filesystem metadata belong in CI, never prompts or credentials.
@@ -1583,11 +1596,7 @@ test(
     });
     const mcp = new Client({ name: "fleet-delegation", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     const result = await mcp.callTool({ name: "list_hosts", arguments: {} });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
@@ -1768,11 +1777,7 @@ test(
     });
     const mcp = new Client({ name: "background-delegation", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     const call = async (name: string, args: Record<string, unknown>) => {
       const response = await mcp.callTool({ name, arguments: args });
       expect(response.isError, JSON.stringify(response)).not.toBe(true);
@@ -1873,11 +1878,7 @@ test(
     });
     const caller = async (host: TestPaseoDaemon, agentId: string) => {
       const mcp = new Client({ name: "batching-agent", version: "1" });
-      await mcp.connect(
-        new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${host.port}/mcp/agents?callerAgentId=${agentId}`),
-        ),
-      );
+      await mcp.connect(mcpTransport(host, agentId));
       cleanup.push(() => mcp.close());
       return mcp;
     };
@@ -2034,9 +2035,7 @@ test(
     });
     const mcp = new Client({ name: "human-mode-send", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${a.port}/mcp/agents`)),
-    );
+    await mcp.connect(mcpTransport(a));
     const response = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: { serverId, agentId: agent.id, prompt: "Human task", sessionMode: "full-access" },
@@ -2110,11 +2109,7 @@ test(
       title: "Remote parent",
     });
     const mcp = new Client({ name: "durable-remote-parent", version: "1" });
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     cleanup.push(() => mcp.close());
     const response = await mcp.callTool({
       name: "create_agent",
@@ -2184,11 +2179,7 @@ test(
     });
     const mcp = new Client({ name: "mode-parent", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     const remoteMode = async (provider: string, settings?: { modeId: string }) => {
       const response = await mcp.callTool({
         name: "create_agent",
@@ -2251,11 +2242,7 @@ test(
     });
     const mcp = new Client({ name: "permission-parent", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     const response = await mcp.callTool({
       name: "create_agent",
       arguments: {
@@ -2335,11 +2322,7 @@ test(
     });
     const mcp = new Client({ name: "offline-parent", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
     const response = await mcp.callTool({
       name: "send_agent_prompt",
@@ -2400,11 +2383,7 @@ test.each(["removed", "disabled"] as const)(
     });
     const mcp = new Client({ name: "removed-host-parent", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     const response = await mcp.callTool({
       name: "create_agent",
       arguments: {
@@ -2732,11 +2711,7 @@ test.each([false, true])(
     else await b.daemon.agentManager.closeAgent(child.id);
     expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("closed");
     const mcp = new Client({ name: "closed-target-caller", version: "1" });
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
     cleanup.push(() => mcp.close());
     const result = await mcp.callTool({
       name: "send_agent_prompt",
@@ -2993,11 +2968,7 @@ test(
 
     const mcp = new Client({ name: "remote-shortid-caller", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
 
     const status = await mcp.callTool({
       name: "get_agent_status",

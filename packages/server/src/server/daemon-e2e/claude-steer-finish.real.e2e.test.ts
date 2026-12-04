@@ -11,6 +11,7 @@ import { parseAgentMessage } from "../agent/agent-messages/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import { canRunRealProvider, createRealProviderClients } from "./real-provider-test-config.js";
 
 const CallToolResultSchema = z.object({
@@ -19,15 +20,21 @@ const CallToolResultSchema = z.object({
 
 async function callAgentTool(
   port: number,
+  paseoHome: string,
   callerAgentId: string,
   name: string,
   args: Record<string, unknown>,
 ) {
   const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
+  const token = readLocalCredential(paseoHome)!;
   const mcp = new Client({ name: "claude-steer-finish-test", version: "1.0.0" });
   try {
-    await mcp.connect(new StreamableHTTPClientTransport(url));
+    await mcp.connect(
+      new StreamableHTTPClientTransport(url, {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      }),
+    );
     return await mcp.callTool({ name, arguments: args });
   } finally {
     await mcp.close();
@@ -84,7 +91,7 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
       title: "Finish caller",
       modeId: "full-access",
     });
-    const created = await callAgentTool(daemon.port, caller.id, "create_agent", {
+    const created = await callAgentTool(daemon.port, daemon.paseoHome, caller.id, "create_agent", {
       relationship: { kind: "subagent" },
       workspace: { kind: "current" },
       provider: "claude/haiku",
@@ -101,11 +108,17 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
       { timeout: 45_000, interval: 50 },
     );
 
-    const steer = await callAgentTool(daemon.port, caller.id, "send_agent_prompt", {
-      agentId: childId,
-      activeTurnBehavior: "steer",
-      prompt: `Reply with exactly ${token}. Use no tools.`,
-    });
+    const steer = await callAgentTool(
+      daemon.port,
+      daemon.paseoHome,
+      caller.id,
+      "send_agent_prompt",
+      {
+        agentId: childId,
+        activeTurnBehavior: "steer",
+        prompt: `Reply with exactly ${token}. Use no tools.`,
+      },
+    );
     expect(steer.isError).not.toBe(true);
     expect(steer.structuredContent).toMatchObject({ deliveryStatus: "queued" });
     writeFileSync(hookReleasePath, "");
