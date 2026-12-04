@@ -84,6 +84,7 @@ function createApp(options: {
     }),
   );
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
+  app.get("/mcp/test", (_req, res) => res.json({ mcp: true }));
   app.get("/_internal/mcp/agents", (_req, res) => res.json({ mcp: true }));
   if (options.publicDir) {
     app.use("/public", express.static(options.publicDir));
@@ -268,10 +269,10 @@ describe("daemon web UI route module", () => {
     expect(res.body).toBe('{"ok":true}');
   });
 
-  test("does not catch /mcp/* paths", async () => {
+  test.each(["/mcp/test", "/_internal/mcp/agents"])("does not catch %s", async (route) => {
     const app = createApp({ enabled: true, distDir, publicDir });
 
-    const res = await request(app, "GET", "/_internal/mcp/agents");
+    const res = await request(app, "GET", route);
 
     expect(res.status).toBe(200);
     expect(res.body).toBe('{"mcp":true}');
