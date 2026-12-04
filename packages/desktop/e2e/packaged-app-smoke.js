@@ -510,7 +510,7 @@ function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, 
       return;
     }
 
-    if (!sip.enabled) {
+    if (!sip.enabled && genericLoad.status === 0) {
       log(
         `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because host SIP is disabled (${sip.raw}); Hardened Runtime flag and entitlements were verified via codesign`,
       );

@@ -447,56 +447,50 @@ describe("desktop packaging", () => {
 
       const invocations: Array<{ command: string; args: string[] }> = [];
       const createFakeSpawn = (overrides?: {
-        genericHelperAcceptsAddon?: boolean;
+        genericHelperResult?: { status: number; stdout: string; stderr: string };
         sipEnabled?: boolean;
         missingRuntimeFlagFor?: string;
         entitlementsOverride?: Map<string, string>;
       }) => {
         const map = overrides?.entitlementsOverride ?? entitlementsByPath;
-        const sipEnabled = overrides?.sipEnabled ?? true;
+        const sipStatusLine = `System Integrity Protection status: ${overrides?.sipEnabled === false ? "disabled" : "enabled"}.\n`;
+        const genericHelperResult = overrides?.genericHelperResult ?? {
+          status: 1,
+          stdout: "",
+          stderr:
+            "Error: dlopen(pty.node): code signature not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs",
+        };
         return (command: string, args: string[]) => {
           invocations.push({ command, args });
-          if (command === "codesign" && args[0] === "-d" && args[1] === "-v") {
-            const flags =
-              overrides?.missingRuntimeFlagFor === args[2]
-                ? "flags=0x0(none)"
-                : "flags=0x10000(runtime)";
-            return {
-              status: 0,
-              stdout: "",
-              stderr: `CodeDirectory v=20500 size=100 ${flags}\n`,
-            };
+          if (command === "codesign") {
+            if (args[0] === "-d" && args[1] === "-v") {
+              const flags =
+                overrides?.missingRuntimeFlagFor === args[2]
+                  ? "flags=0x0(none)"
+                  : "flags=0x10000(runtime)";
+              return { status: 0, stdout: "", stderr: `CodeDirectory v=20500 size=100 ${flags}\n` };
+            }
+            if (args[0] === "-d" && args[1] === "--entitlements") {
+              return { status: 0, stdout: map.get(args[3]!) ?? "", stderr: "" };
+            }
+            if (args[0] === "--force") {
+              return { status: 0, stdout: "", stderr: "" };
+            }
           }
-          if (command === "codesign" && args[0] === "-d" && args[1] === "--entitlements") {
-            return { status: 0, stdout: map.get(args[3]!) ?? "", stderr: "" };
-          }
-          if (command === "codesign" && args[0] === "--force") {
-            return { status: 0, stdout: "", stderr: "" };
-          }
-          if (command === "csrutil" && args[0] === "status") {
-            return {
-              status: 0,
-              stdout: `System Integrity Protection status: ${sipEnabled ? "enabled" : "disabled"}.\n`,
-              stderr: "",
-            };
+          if (command === "csrutil") {
+            return { status: 0, stdout: sipStatusLine, stderr: "" };
           }
           if (command === pluginHelperExe) {
             return { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
           }
           if (command === genericHelperExe) {
-            if (overrides?.genericHelperAcceptsAddon) {
-              return { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
-            }
-            return {
-              status: 1,
-              stdout: "",
-              stderr:
-                "Error: dlopen(pty.node): code signature not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs",
-            };
+            return genericHelperResult;
           }
           return { status: 1, stdout: "", stderr: `Unexpected command: ${command}` };
         };
       };
+
+      const addonLoadedResult = { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
 
       smoke.assertDarwinSigningAndLibraryValidation(appPath, {
         platform: "darwin",
@@ -517,7 +511,10 @@ describe("desktop packaging", () => {
           platform: "darwin",
           arch: "arm64",
           log: () => {},
-          spawnSync: createFakeSpawn({ genericHelperAcceptsAddon: true, sipEnabled: true }),
+          spawnSync: createFakeSpawn({
+            genericHelperResult: addonLoadedResult,
+            sipEnabled: true,
+          }),
         }),
       ).toThrow(/Expected generic Helper to reject ad-hoc-signed addon/);
 
@@ -528,9 +525,25 @@ describe("desktop packaging", () => {
         platform: "darwin",
         arch: "arm64",
         log: (message) => sipDisabledLogs.push(message),
-        spawnSync: createFakeSpawn({ genericHelperAcceptsAddon: true, sipEnabled: false }),
+        spawnSync: createFakeSpawn({
+          genericHelperResult: addonLoadedResult,
+          sipEnabled: false,
+        }),
       });
       expect(sipDisabledLogs.some((line) => line.includes("host SIP is disabled"))).toBe(true);
+
+      // Even when SIP is disabled, an unrelated non-zero generic Helper failure must still fail smoke.
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          platform: "darwin",
+          arch: "arm64",
+          log: () => {},
+          spawnSync: createFakeSpawn({
+            genericHelperResult: { status: 134, stdout: "", stderr: "Abort trap: 6" },
+            sipEnabled: false,
+          }),
+        }),
+      ).toThrow(/Expected generic Helper to reject ad-hoc-signed addon/);
 
       expect(() =>
         smoke.assertDarwinSigningAndLibraryValidation(appPath, {
