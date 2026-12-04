@@ -770,6 +770,29 @@ describe("agent MCP caller authorization policy", () => {
     });
   });
 
+  it("lets an agent record a helper's team role and nothing else in the team namespace", async () => {
+    const h = await createHarness();
+    const parent = await h.spawn("claude", { modeId: "bypassPermissions" });
+    const child = await h.spawn("claude", { modeId: "default", parentId: parent.id });
+    const parentCatalog = h.catalogFor(parent.id);
+
+    await expect(
+      parentCatalog.executeTool("update_agent", {
+        agentId: child.id,
+        labels: { "paseo.team-role": "writer" },
+      }),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+    expect(h.agentManager.getAgent(child.id)?.labels).toMatchObject({
+      "paseo.team-role": "writer",
+    });
+    await expect(
+      parentCatalog.executeTool("update_agent", {
+        agentId: child.id,
+        labels: { "paseo.team": "spoof" },
+      }),
+    ).rejects.toThrow(PaseoToolInputError);
+  });
+
   it("enforces caller mode ceiling on create_schedule and update_schedule", async () => {
     const h = await createHarness();
     const planCaller = await h.spawn("claude", { modeId: "plan" });

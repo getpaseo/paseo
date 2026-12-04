@@ -2711,6 +2711,8 @@ export class VoiceAssistantWebSocketServer {
         uploadedImageAttachments: true,
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
         daemonPasswordManagement: true,
+        // COMPAT(agentTeams): added in v0.12.0, remove gate after 2027-10-21.
+        agentTeams: true,
       },
     };
   }

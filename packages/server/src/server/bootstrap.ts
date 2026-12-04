@@ -179,6 +179,7 @@ import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
 import type { PushNotifications, PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
+import { listResolvedAgentTeams, type AgentTeamsConfig } from "./agent/agent-teams.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
 import type {
   AgentProfile,
@@ -387,6 +388,8 @@ export interface PaseoDaemonConfig {
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
   agentProfiles?: AgentProfile[];
+  /** Seeds `teams` in the mutable config; later edits go through DaemonConfigStore. */
+  teams?: AgentTeamsConfig;
   skillSelection?: AgentSkillSelection;
   pluginsEnabled?: boolean;
   plugins?: Record<string, PluginSource>;
@@ -598,7 +601,28 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     initialConfig.agentProfiles = config.agentProfiles;
   }
 
+  seedMutableTeams(initialConfig, config.teams);
   return initialConfig;
+}
+
+/** An empty record is stored as no teams, matching what a config patch persists. */
+function seedMutableTeams(
+  initialConfig: MutableDaemonConfig,
+  teams: AgentTeamsConfig | undefined,
+): void {
+  if (teams !== undefined && Object.keys(teams).length > 0) initialConfig.teams = teams;
+}
+
+function warnAboutUnusableTeams(
+  teams: AgentTeamsConfig | undefined,
+  daemonConfigStore: DaemonConfigStore,
+  logger: Logger,
+): void {
+  const { error } = listResolvedAgentTeams({
+    teams,
+    agentProfiles: daemonConfigStore.get().agentProfiles,
+  });
+  if (error) logger.warn({ problems: error }, "Some teams in daemon.teams cannot be used");
 }
 
 export async function createPaseoDaemon(
@@ -703,6 +727,7 @@ async function assemblePaseoDaemon({
       },
     },
   });
+  warnAboutUnusableTeams(config.teams, daemonConfigStore, logger);
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
   void orchestrationSkills.autoUpdate().catch((error) => {
     logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
