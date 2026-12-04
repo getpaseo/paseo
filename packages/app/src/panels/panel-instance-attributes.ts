@@ -158,21 +158,13 @@ export function usePublishPanelInstanceAttributes(attributes: PanelInstanceAttri
 }
 
 /** Publishes tab state (`modified` and `title`) for the current pane tab and resets it on unmount. */
-export function usePanelTab(options?: {
-  suspendPendingSave?: () => () => void;
-  resetKey?: unknown;
-}): PluginTab {
+export function usePanelTab(options?: { suspendPendingSave?: () => () => void }): PluginTab {
   const { tabId, state, setCurrentTabState } = usePaneContext();
   const [modified, setModified] = useState(false);
   const [title, setTitleState] = useState<string | undefined>(undefined);
   const setTitle = useCallback((nextTitle: string | null) => {
     setTitleState(normalizePanelTitle(nextTitle));
   }, []);
-  const resetKey = options?.resetKey;
-  useEffect(() => {
-    setModified(false);
-    setTitleState(undefined);
-  }, [resetKey]);
   usePublishPanelInstanceAttributes({
     modified,
     title,

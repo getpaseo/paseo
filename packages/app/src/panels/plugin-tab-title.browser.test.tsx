@@ -82,6 +82,18 @@ const FILE_TAB: WorkspaceTabDescriptor = {
   },
 };
 
+const MOUNT_TAB: WorkspaceTabDescriptor = {
+  key: "plugin-mount-1",
+  tabId: "plugin-mount-1",
+  kind: "plugin",
+  target: {
+    kind: "plugin",
+    pluginId: PLUGIN_ID,
+    panelId: "mount-effect",
+    context: "workspace",
+  },
+};
+
 function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
   const controllers = (
     getHostRuntimeStore() as unknown as {
@@ -252,6 +264,22 @@ function buildBundle(versionLabel: string): string {
           files: { extensions: ["txt"] },
           Component: function(props) {
             return React.createElement(Controls, { tab: props.tab, prefix: "file" });
+          },
+        });
+        client.addWorkspacePanel({
+          id: "mount-effect",
+          title: "Static Mount",
+          icon: "PanelsTopLeft",
+          Component: function(props) {
+            React.useEffect(function() {
+              if ("${versionLabel}" === "v1") {
+                props.tab.setTitle("Mounted title");
+                props.tab.setModified(true);
+              } else if ("${versionLabel}" === "v3") {
+                props.tab.setTitle("Mounted v3");
+              }
+            }, []);
+            return React.createElement(RN.Text, null, "mount-${versionLabel}");
           },
         });
         return function() {};
@@ -487,5 +515,37 @@ describe("PluginTab.setTitle browser integration", () => {
     // Unmounting clears any override.
     renderFile(false);
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("notes.txt");
+  });
+
+  it("preserves title and modified set in a mount effect and resets on reload", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+    const paneContext = makePaneContext(MOUNT_TAB);
+
+    root.render(
+      <PortalProvider>
+        <PresentationProbe tab={MOUNT_TAB} />
+        <PaneProvider value={paneContext}>
+          <PaneFocusProvider value={FOCUS_VALUE}>
+            <PluginPanel />
+          </PaneFocusProvider>
+        </PaneProvider>
+      </PortalProvider>,
+    );
+
+    await expect.element(page.getByText("mount-v1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Mounted title");
+    await expect.element(page.getByTestId("probe-modified")).toHaveTextContent("true");
+
+    // Reloading to v2 (which does not call setTitle/setModified) clears both back to static defaults.
+    installTestPlugin(client, "v2");
+    await expect.element(page.getByText("mount-v2")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Static Mount");
+    await expect.element(page.getByTestId("probe-modified")).toHaveTextContent("false");
+
+    // Reloading to v3 (which calls setTitle in its mount effect) applies the new mount title.
+    installTestPlugin(client, "v3");
+    await expect.element(page.getByText("mount-v3")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Mounted v3");
+    await expect.element(page.getByTestId("probe-modified")).toHaveTextContent("false");
   });
 });
