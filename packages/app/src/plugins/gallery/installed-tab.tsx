@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-api-context";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { usePluginEvaluationError } from "@/plugins/registry";
+import { usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { settingsStyles } from "@/styles/settings";
 import { usePluginActions } from "./actions";
@@ -143,6 +144,8 @@ function InstalledRow({
   const name = pluginDisplayName(plugin);
   const error = usePluginEvaluationError(serverId, plugin.id) ?? plugin.error;
   const failed = error !== undefined || plugin.status === "failed";
+  const clientDecision = usePluginExecutionDecision(serverId, plugin.id);
+  const clientBlocked = !failed && plugin.enabled && clientDecision === "declined";
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, plugin.id)),
     [plugin.id, serverId],
@@ -152,13 +155,21 @@ function InstalledRow({
     [onPrepareOpen, plugin],
   );
   const toggle = useCallback((enabled: boolean) => onToggle(plugin, enabled), [onToggle, plugin]);
-  const badge = useMemo(
-    () =>
-      failed ? (
-        <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
-      ) : null,
-    [failed, t],
-  );
+  const badge = useMemo(() => {
+    if (failed) {
+      return <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />;
+    }
+    if (clientBlocked) {
+      return (
+        <StatusBadge
+          label={t("settings.plugins.clientExecution.blockedBadge")}
+          variant="warning"
+          size="xs"
+        />
+      );
+    }
+    return null;
+  }, [clientBlocked, failed, t]);
   return (
     <PluginRow
       name={name}

@@ -79,20 +79,31 @@ async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
   }
 }
 
-test("an agent's message without a behavior waits for the running turn and says how to deliver it now", async () => {
+test("an agent's message without a behavior steers a steering turn and can be overridden to queue", async () => {
   const { client, runtime, recipient, sender, close } = await createWorkingRecipient();
   try {
-    const receipt = await client.sendAgentMessage(recipient.id, "Report when done", {
+    const steered = await client.sendAgentMessage(recipient.id, "Adjust approach", {
       sourceAgentId: sender.id,
     });
-    expect(receipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
-    expect(receipt.guidance).toContain("Queued, not delivered yet.");
-    expect(receipt.guidance).toContain('"steer" (it joins the running turn)');
-    expect(runtime.prompts).toHaveLength(1);
+    expect(steered).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "steer" });
+    expect(steered.guidance).toBe(
+      "Steering the running turn. The agent reads your message at its next step and keeps working.",
+    );
+    await expect.poll(() => runtime.prompts.length).toBe(2);
+    expect(runtime.prompts[1]).toContain("Adjust approach");
+
+    const queued = await client.sendAgentMessage(recipient.id, "Report when done", {
+      sourceAgentId: sender.id,
+      activeTurnBehavior: "queue",
+    });
+    expect(queued).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
+    expect(queued.guidance).toContain("Queued, not delivered yet.");
+    expect(queued.guidance).toContain('"steer" (it joins the running turn)');
+    expect(runtime.prompts).toHaveLength(2);
 
     runtime.finishExecution();
-    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);
-    expect(runtime.prompts[1]).toContain("Report when done");
+    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(3);
+    expect(runtime.prompts[2]).toContain("Report when done");
   } finally {
     await close();
   }
@@ -229,6 +240,11 @@ async function createModeBoundaryRecipient(input: {
       onStartTurn: (prompt, config) => {
         executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
       },
+      onInterrupt: () => {
+        for (const gate of gates.values()) {
+          gate.release();
+        }
+      },
       beforeTurnComplete: async (prompt) => {
         const text = String(prompt);
         for (const [needle, gate] of gates) {
@@ -277,12 +293,12 @@ async function createModeBoundaryRecipient(input: {
   }
 }
 
-test("a direct broader-mode send behind a queued plan-mode message runs as two separate turns in their respective modes", async () => {
+test("a direct broader-mode send while a plan-mode message is queued runs as two separate turns in their respective modes", async () => {
   const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
     initialModeId: "default",
     title: "Mode Boundary Worker",
     initialPrompt: "Initial work",
-    heldPrompts: ["Inspect files read-only"],
+    heldPrompts: ["Edit production files"],
   });
   try {
     const queuedReceipt = await client.sendAgentMessage(agent.id, "Inspect files read-only", {
@@ -295,21 +311,20 @@ test("a direct broader-mode send behind a queued plan-mode message runs as two s
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toMatchObject({
-      deliveryStatus: "queued",
-      activeTurnBehavior: "interrupt",
-    });
+    expect(directReceipt).toEqual({});
 
-    releaseTurn("Initial work");
     expect(await waitForTurn(1)).toEqual({
-      prompt: "Inspect files read-only",
-      modeId: "plan",
-    });
-
-    releaseTurn("Inspect files read-only");
-    expect(await waitForTurn(2)).toEqual({
       prompt: "Edit production files",
       modeId: "bypassPermissions",
+    });
+    expect((await client.listAgentQueue(agent.id)).items).toMatchObject([
+      { text: "Inspect files read-only", state: "queued" },
+    ]);
+
+    releaseTurn("Edit production files");
+    expect(await waitForTurn(2)).toEqual({
+      prompt: "Inspect files read-only",
+      modeId: "plan",
     });
     await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle");
   } finally {
@@ -317,12 +332,12 @@ test("a direct broader-mode send behind a queued plan-mode message runs as two s
   }
 });
 
-test("a direct bypassPermissions send behind a queued implicit-mode message on a restricted-mode agent runs as two separate turns", async () => {
+test("a direct bypassPermissions send while an implicit-mode message is queued on a restricted-mode agent runs as two separate turns", async () => {
   const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
     initialModeId: "always-ask",
     title: "Implicit Mode Worker",
     initialPrompt: "Initial restricted turn",
-    heldPrompts: ["Queued in existing mode"],
+    heldPrompts: ["Apply edits in bypass mode"],
   });
   try {
     const queuedReceipt = await client.sendAgentMessage(agent.id, "Queued in existing mode", {
@@ -334,24 +349,156 @@ test("a direct bypassPermissions send behind a queued implicit-mode message on a
       activeTurnBehavior: "interrupt",
       sessionMode: "bypassPermissions",
     });
-    expect(directReceipt).toMatchObject({
-      deliveryStatus: "queued",
-      activeTurnBehavior: "interrupt",
-    });
+    expect(directReceipt).toEqual({});
 
-    releaseTurn("Initial restricted turn");
     expect(await waitForTurn(1)).toEqual({
-      prompt: "Queued in existing mode",
-      modeId: "always-ask",
-    });
-
-    releaseTurn("Queued in existing mode");
-    expect(await waitForTurn(2)).toEqual({
       prompt: "Apply edits in bypass mode",
+      modeId: "bypassPermissions",
+    });
+    expect((await client.listAgentQueue(agent.id)).items).toMatchObject([
+      { text: "Queued in existing mode", state: "queued" },
+    ]);
+
+    releaseTurn("Apply edits in bypass mode");
+    expect(await waitForTurn(2)).toEqual({
+      prompt: "Queued in existing mode",
       modeId: "bypassPermissions",
     });
     await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle");
   } finally {
     await close();
+  }
+});
+
+test.each(["steer", "interrupt"] as const)(
+  "a human direct %s keeps queued user messages in the host queue and dispatches them after the turn ends",
+  async (behavior) => {
+    const { client, runtime, recipient, close } = await createWorkingRecipient();
+    try {
+      const queuedReceipt = await client.sendAgentMessage(recipient.id, "Queued user follow-up", {
+        activeTurnBehavior: "queue",
+      });
+      expect(queuedReceipt).toMatchObject({
+        deliveryStatus: "queued",
+        activeTurnBehavior: "queue",
+      });
+
+      const directReceipt = await client.sendAgentMessage(recipient.id, "Human direct prompt", {
+        activeTurnBehavior: behavior,
+      });
+      expect(directReceipt).toEqual({});
+
+      await expect.poll(() => runtime.prompts.length, { timeout: 5_000 }).toBe(2);
+      expect(runtime.prompts[1]).toBe("Human direct prompt");
+      expect(runtime.prompts[1]).not.toContain("Queued user follow-up");
+
+      const queueState = await client.listAgentQueue(recipient.id);
+      expect(queueState.items).toHaveLength(1);
+      expect(queueState.items[0]).toMatchObject({
+        text: "Queued user follow-up",
+        state: "queued",
+      });
+
+      runtime.finishExecution();
+      await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(3);
+      expect(runtime.prompts[2]).toBe("Queued user follow-up");
+      await expect
+        .poll(async () => (await client.listAgentQueue(recipient.id)).items.length, {
+          timeout: 5_000,
+        })
+        .toBe(0);
+    } finally {
+      await close();
+    }
+  },
+);
+
+test("agent steer falls back to queue on a non-steering provider without interrupting, while explicit interrupt replaces the turn", async () => {
+  const artifacts = path.resolve(".artifacts");
+  await mkdir(artifacts, { recursive: true });
+  const root = await mkdtemp(path.join(artifacts, "agent-non-steering-behavior-"));
+  const runtime = new V2Harness();
+  runtime.autoComplete = false;
+  runtime.api.model.list = async () => ({ location: runtime.info.location, data: [] });
+  runtime.api.provider.list = async () => ({
+    location: runtime.info.location,
+    data: [{ id: "test", name: "Test", activation: "enabled", package: "test" }],
+  });
+  let interrupts = 0;
+  const origInterrupt = runtime.api.session.interrupt;
+  runtime.api.session.interrupt = async (input, options) => {
+    interrupts += 1;
+    return origInterrupt(input, options);
+  };
+  runtime.prompt = async (input) => {
+    runtime.prompts.push(input.text);
+    runtime.startExecution();
+  };
+  const bridge = new OpenCodeBridge({
+    paseoHome: path.join(root, "bridge"),
+    logger: createTestLogger(),
+  });
+  await bridge.start();
+  const opencodeClient = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: runtime.runtime,
+    bridge,
+  });
+  // Disable mid-turn steering to model an ACP provider without steerActiveTurn.
+  const originalCreateSession = opencodeClient.createSession.bind(opencodeClient);
+  opencodeClient.createSession = async (config) => {
+    const session = await originalCreateSession(config);
+    session.steerActiveTurn = undefined;
+    return session;
+  };
+  const daemon = await createTestPaseoDaemon({
+    agentClients: {
+      ...createTestAgentClients(),
+      opencode: opencodeClient,
+    },
+    paseoHomeRoot: path.join(root, "daemon"),
+    staticDir: path.join(root, "static"),
+    cleanup: false,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const recipient = await client.createAgent({
+      provider: "opencode",
+      cwd: root,
+      title: "ACP-like",
+    });
+    const sender = await client.createAgent({ provider: "claude", cwd: root });
+    await client.sendMessage(recipient.id, "Long initial turn");
+    await client.waitForAgentUpsert(recipient.id, (agent) => agent.status === "running");
+
+    // Default omitted behavior and explicit steer both fall back to queue without interrupting.
+    const defaultSteer = await client.sendAgentMessage(recipient.id, "Default steer note", {
+      sourceAgentId: sender.id,
+    });
+    expect(defaultSteer).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "queue" });
+    expect(interrupts).toBe(0);
+    expect(runtime.prompts).toHaveLength(1);
+
+    runtime.finishExecution();
+    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);
+    expect(runtime.prompts[1]).toContain("Default steer note");
+    await client.waitForAgentUpsert(recipient.id, (agent) => agent.status === "running");
+
+    // Explicit interrupt still interrupts and starts a new turn.
+    const interrupt = await client.sendAgentMessage(recipient.id, "Urgent stop", {
+      sourceAgentId: sender.id,
+      activeTurnBehavior: "interrupt",
+    });
+    expect(interrupt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "interrupt" });
+    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(3);
+    expect(interrupts).toBeGreaterThanOrEqual(1);
+    expect(runtime.prompts[2]).toContain("Urgent stop");
+  } finally {
+    await client.close();
+    await daemon.close();
+    await bridge.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -76,19 +76,21 @@ export async function openDevicesPage(page: Page, daemon: PairingHost): Promise<
 
 export async function expectConnectedClientRow(
   page: Page,
-  title: string,
+  title: string | RegExp,
   scopeLabel: string,
 ): Promise<void> {
   const card = page.getByTestId("devices-connected-clients-card");
-  const row = card.getByRole("button", { name: title, exact: true });
+  const row = card.getByRole("button", { name: title, exact: typeof title === "string" });
   await expect(row).toBeVisible();
   await expect(card.getByText(scopeLabel, { exact: true }).first()).toBeVisible();
 }
 
-export async function expandConnectedClientRow(page: Page, title: string): Promise<void> {
+export async function expandConnectedClientRow(page: Page, title: string | RegExp): Promise<void> {
   const card = page.getByTestId("devices-connected-clients-card");
-  await card.getByRole("button", { name: title, exact: true }).click();
-  await expect(card.getByText("Permissions", { exact: true })).toBeVisible();
+  const toggle = card.getByRole("button", { name: title, exact: typeof title === "string" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(card.getByText("Access", { exact: true }).first()).toBeVisible();
 }
 
 export async function returnFromRelayToWaysToConnect(page: Page): Promise<void> {

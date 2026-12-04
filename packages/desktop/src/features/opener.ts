@@ -1,3 +1,5 @@
+import type { WindowOpenHandlerResponse, HandlerDetails } from "electron";
+
 interface ExternalUrlOwner {
   open(url: string): Promise<void>;
 }
@@ -11,11 +13,25 @@ const asExternalUrl = (input: unknown): URL | undefined => {
 };
 
 export function createExternalUrlOpener(owner: ExternalUrlOwner) {
-  return async (candidate: unknown): Promise<void> => {
-    const url = asExternalUrl(candidate);
-    if (url === undefined) {
-      throw new Error("Only HTTP(S) URLs can open externally.");
-    }
-    return owner.open(url.href);
+  return {
+    async open(candidate: unknown): Promise<void> {
+      const url = asExternalUrl(candidate);
+      if (url === undefined) {
+        throw new Error("Only HTTP(S) URLs can open externally.");
+      }
+      return owner.open(url.href);
+    },
+
+    handleWindowOpen(
+      { url, postBody }: HandlerDetails,
+      onError: (error: unknown) => void,
+    ): WindowOpenHandlerResponse {
+      const externalUrl = asExternalUrl(url);
+      if (!externalUrl || postBody) {
+        return { action: "allow" };
+      }
+      void owner.open(externalUrl.href).catch(onError);
+      return { action: "deny" };
+    },
   };
 }
