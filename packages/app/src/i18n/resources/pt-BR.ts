@@ -2932,6 +2932,7 @@ export const ptBR: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "Geral",
       sending: "Envio",
       setup: {

@@ -2858,6 +2858,11 @@ export const zhCN: TranslationResources = {
       },
     },
     general: {
+      textComposer: {
+        section: "输入建议",
+        label: "Show text composer",
+        hint: "仅桌面端，暂时仅支持 Claude 和 Codex。显示原生下一句建议，按 Tab 填入可编辑草稿，可能消耗额外模型额度。需要支持的 CLI 版本；Claude 可能从下一轮开始生效。",
+      },
       title: "通用",
       sending: "发送",
       setup: {

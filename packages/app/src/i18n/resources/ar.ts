@@ -2923,6 +2923,7 @@ export const ar: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "عام",
       sending: "الإرسال",
       setup: {

@@ -2904,6 +2904,7 @@ export const ko: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "일반",
       sending: "전송",
       setup: {

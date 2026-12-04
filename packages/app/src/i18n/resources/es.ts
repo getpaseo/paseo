@@ -2949,6 +2949,7 @@ export const es: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "General",
       sending: "Envío",
       setup: {

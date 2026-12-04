@@ -2935,6 +2935,7 @@ export const ru: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "Основные",
       sending: "Отправка",
       setup: {
