@@ -707,7 +707,7 @@ describe("Suite A: Core Fixes", () => {
     try {
       agentId = await createTopLevelAgent({ settings: { features: { test_feature: true } } });
       const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
+      expect(internalSnapshot?.config.providerOptions).toEqual({ test_feature: true });
 
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
@@ -725,7 +725,7 @@ describe("Suite A: Core Fixes", () => {
         settings: { features: { test_feature: true } },
       });
       const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
+      expect(internalSnapshot?.config.providerOptions).toEqual({ test_feature: true });
 
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
@@ -745,7 +745,7 @@ describe("Suite A: Core Fixes", () => {
       });
       expect(updated.success).toBe(true);
       const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
+      expect(internalSnapshot?.config.providerOptions).toEqual({ test_feature: true });
 
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
@@ -1167,7 +1167,7 @@ describe("Suite D: Provider Tools", () => {
   test("list_profiles returns configured agent profiles, including notes", async () => {
     const payload = await callToolStructured(topLevelClient, "list_profiles");
     const profiles = recordArr(payload.profiles);
-    expect(profiles).toEqual([seededAgentProfile]);
+    expect(profiles).toEqual([{ ...seededAgentProfile, options: null, thinkingOptionId: null }]);
   });
 });
 
