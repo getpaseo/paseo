@@ -85,10 +85,10 @@ export function resolveNodeExecPath(): string {
         bundleRoot,
         "Contents",
         "Frameworks",
-        `${name} Helper.app`,
+        `${name} Helper (Plugin).app`,
         "Contents",
         "MacOS",
-        `${name} Helper`,
+        `${name} Helper (Plugin)`,
       );
       if (existsSync(helperPath)) {
         return helperPath;

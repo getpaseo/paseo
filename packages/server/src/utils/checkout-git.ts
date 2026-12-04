@@ -44,7 +44,6 @@ import { areEquivalentPaths, normalizePathForComparison } from "./path.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
-import { unquoteGitPath } from "./git-quoted-path.js";
 import {
   isPaseoOwnedWorktreeCwd,
   readWorktreeRegistration,
@@ -639,30 +638,6 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
-function normalizeNumstatPath(pathField: string): string {
-  if (/^"(?:\\.|[^"\\])*"$/.test(pathField)) {
-    return unquoteGitPath(pathField);
-  }
-
-  const braceRenameMatch = pathField.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
-  if (braceRenameMatch) {
-    const [, prefix, , renamed, suffix] = braceRenameMatch;
-    // Moving out of a directory prints `src/{nested => }/a.ts`, so an empty
-    // destination leaves a separator from each side behind.
-    if (!renamed) {
-      return unquoteGitPath(`${prefix}${suffix.slice(1)}`);
-    }
-    return unquoteGitPath(`${prefix}${renamed}${suffix}`);
-  }
-
-  const inlineRenameMatch = pathField.match(/^(.*) => (.*)$/);
-  if (inlineRenameMatch) {
-    return unquoteGitPath(inlineRenameMatch[2] ?? pathField);
-  }
-
-  return unquoteGitPath(pathField);
-}
-
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
 export const GIT_PATCH_FORMAT_ARGS = [
   "--no-ext-diff",
@@ -692,6 +667,32 @@ function isUnbornHeadDiffError(error: unknown): boolean {
   );
 }
 
+// With -z, a rename has an empty path in the counts field followed by the old
+// and new paths as separate NUL fields. Every other path is stored verbatim.
+function readNumstatEntry(
+  field: string,
+  fields: Iterator<string, undefined>,
+): { path: string; stat: FileStat } | null {
+  const parts = field.split("\t");
+  if (parts.length < 3) return null;
+  let path = parts.slice(2).join("\t");
+  if (!path) {
+    fields.next();
+    path = fields.next().value ?? "";
+    if (!path) return null;
+  }
+  if (parts[0] === "-" || parts[1] === "-") {
+    return { path, stat: { additions: 0, deletions: 0, isBinary: true } };
+  }
+  const additions = Number.parseInt(parts[0], 10);
+  const deletions = Number.parseInt(parts[1], 10);
+  const stat =
+    Number.isNaN(additions) || Number.isNaN(deletions)
+      ? null
+      : { additions, deletions, isBinary: false };
+  return { path, stat };
+}
+
 async function getTrackedNumstatByPath(
   cwd: string,
   refs: CheckoutDiffRefs,
@@ -711,39 +712,10 @@ async function getTrackedNumstatByPath(
   );
 
   const stats = new Map<string, FileStat>();
-  const records = result.stdout.split("\0");
-  for (let index = 0; index < records.length; index += 1) {
-    const parts = records[index].split("\t");
-    if (parts.length < 3) {
-      continue;
-    }
-
-    const additionsField = parts[0] ?? "";
-    const deletionsField = parts[1] ?? "";
-    let path = parts.slice(2).join("\t");
-    if (!path) {
-      // A rename has an empty path here, followed by separate old/new NUL fields.
-      path = records[index + 2];
-      index += 2;
-    }
-
-    if (!path) {
-      continue;
-    }
-
-    if (additionsField === "-" || deletionsField === "-") {
-      stats.set(path, { additions: 0, deletions: 0, isBinary: true });
-      continue;
-    }
-
-    const additions = Number.parseInt(additionsField, 10);
-    const deletions = Number.parseInt(deletionsField, 10);
-    if (Number.isNaN(additions) || Number.isNaN(deletions)) {
-      stats.set(path, null);
-      continue;
-    }
-
-    stats.set(path, { additions, deletions, isBinary: false });
+  const fields = result.stdout.split("\0").values();
+  for (const field of fields) {
+    const entry = readNumstatEntry(field, fields);
+    if (entry) stats.set(entry.path, entry.stat);
   }
 
   return stats;
@@ -2756,105 +2728,49 @@ function mapNameStatusLetter(letter: string): CheckoutCommitFileStatus | undefin
   }
 }
 
-// A `--raw` line: `:<srcmode> <dstmode> <srcsha> <dstsha> <STATUS>\t<path>`
-// (rename/copy add a second path: `R100\t<old>\t<new>`). The status token is the
-// last space-separated field before the first tab. Keyed on the destination path.
-function parseRawStatusLine(line: string, statuses: Map<string, CheckoutCommitFileStatus>): void {
-  const tabParts = line.split("\t");
-  const meta = tabParts[0] ?? "";
-  const statusToken = meta.slice(meta.lastIndexOf(" ") + 1);
-  const letter = statusToken.charAt(0);
-  const status = mapNameStatusLetter(letter);
-  if (!status) {
-    return;
-  }
-  const path =
-    letter === "R" || letter === "C" ? (tabParts[tabParts.length - 1] ?? "") : (tabParts[1] ?? "");
-  if (!path) {
-    return;
-  }
-  statuses.set(unquoteGitPath(path), status);
-}
-
-// A `--numstat` line: `<adds>\t<dels>\t<path>` (renames use `old => new`, binary
-// files report `-` for both counts). Keyed on the (normalized) destination path.
-function parseNumstatLine(
-  line: string,
-  stats: Map<string, { additions: number; deletions: number }>,
-): void {
-  const parts = line.split("\t");
-  if (parts.length < 3) {
-    return;
-  }
-  const additionsField = parts[0] ?? "";
-  const deletionsField = parts[1] ?? "";
-  const path = normalizeNumstatPath(parts.slice(2).join("\t"));
-  if (!path) {
-    return;
-  }
-  if (additionsField === "-" || deletionsField === "-") {
-    stats.set(path, { additions: 0, deletions: 0 });
-    return;
-  }
-  const additions = Number.parseInt(additionsField, 10);
-  const deletions = Number.parseInt(deletionsField, 10);
-  if (Number.isNaN(additions) || Number.isNaN(deletions)) {
-    return;
-  }
-  stats.set(path, { additions, deletions });
-}
-
-// Parses the single combined `git log ... --raw --numstat -M` stream. Each record
-// (split on the record separator) starts with the NUL-field-separated header line,
-// then a blank line, then the interleaved `--raw` (status) and `--numstat` (counts)
-// blocks. We merge both by destination path so each file carries counts + status.
+// Git writes the commit header, raw status records, then numstat records.
+// Consume path fields with their record so their contents cannot be mistaken
+// for a new commit header or Git's human-readable rename notation.
 function parseCheckoutCommitRecords(stdout: string): ParsedCheckoutCommit[] {
-  const records = stdout.split(COMMIT_RECORD_SEPARATOR).filter((record) => record.length > 0);
+  const fields = stdout.split(COMMIT_FIELD_SEPARATOR).values();
   const commits: ParsedCheckoutCommit[] = [];
-  for (const record of records) {
-    const lines = record.split("\n");
-    const fields = (lines[0] ?? "").split(COMMIT_FIELD_SEPARATOR);
-    if (fields.length < 5) {
+  const statuses = new Map<string, CheckoutCommitFileStatus>();
+  let commit: ParsedCheckoutCommit | undefined;
+  for (const field of fields) {
+    if (field.startsWith(COMMIT_RECORD_SEPARATOR)) {
+      commit = {
+        sha: field.slice(1),
+        shortSha: fields.next().value ?? "",
+        authorName: fields.next().value ?? "",
+        authorDate: fields.next().value ?? "",
+        subject: fields.next().value ?? "",
+        files: [],
+      };
+      commits.push(commit);
+      statuses.clear();
       continue;
     }
-    const sha = (fields[0] ?? "").trim();
-    if (!sha) {
+    if (!commit || !field) continue;
+    // Git separates the header from the first raw record with a newline.
+    if (field.startsWith(":") || field.startsWith("\n:")) {
+      const letter = field[field.lastIndexOf(" ") + 1];
+      if (letter === "R" || letter === "C") fields.next();
+      const path = fields.next().value;
+      const status = mapNameStatusLetter(letter);
+      if (path && status) statuses.set(path, status);
       continue;
     }
-
-    const stats = new Map<string, { additions: number; deletions: number }>();
-    const statuses = new Map<string, CheckoutCommitFileStatus>();
-    for (let index = 1; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      if (!line) {
-        continue;
-      }
-      if (line.startsWith(":")) {
-        parseRawStatusLine(line, statuses);
-      } else {
-        parseNumstatLine(line, stats);
-      }
-    }
-
-    const files: CheckoutCommitFile[] = [];
-    for (const [path, stat] of stats) {
+    const entry = readNumstatEntry(field, fields);
+    if (entry?.stat) {
+      const { path, stat } = entry;
       const status = statuses.get(path);
-      files.push({
+      commit.files.push({
         path,
         additions: stat.additions,
         deletions: stat.deletions,
         ...(status ? { status } : {}),
       });
     }
-
-    commits.push({
-      sha,
-      shortSha: (fields[1] ?? "").trim(),
-      authorName: fields[2] ?? "",
-      authorDate: (fields[3] ?? "").trim(),
-      subject: fields[4] ?? "",
-      files,
-    });
   }
   return commits;
 }
@@ -2883,6 +2799,9 @@ async function getCheckoutCommitRecords({
     "log",
     revision,
     "--diff-merges=first-parent",
+    // Signature diagnostics would prefix the NUL-delimited commit header.
+    "--no-show-signature",
+    "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",
     "--numstat",

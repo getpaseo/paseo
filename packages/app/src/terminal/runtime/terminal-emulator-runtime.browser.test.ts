@@ -475,6 +475,47 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(mounted.inputs).toEqual(["legacy renderer paste"]);
   });
 
+  it.skipIf(!navigator.platform.includes("Linux")).each([
+    {
+      mode: "mouse tracking",
+      sequence: "\x1b[?1000h\x1b[?1006h",
+      shiftKey: false,
+      reportsMouse: true,
+    },
+    { mode: "shell", sequence: "", shiftKey: false, reportsMouse: false },
+    {
+      mode: "forced selection",
+      sequence: "\x1b[?1000h\x1b[?1006h",
+      shiftKey: true,
+      reportsMouse: false,
+    },
+  ])(
+    "routes a middle click in $mode to one input path",
+    async ({ sequence, shiftKey, reportsMouse }) => {
+      const mounted = createTerminalHost({ width: 720, height: 360 });
+      await new Promise<void>((resolve) =>
+        mounted.runtime.write({ data: terminalOutput(sequence + "ready"), onCommitted: resolve }),
+      );
+      const screen = mounted.host.querySelector(".xterm-screen")!;
+      const bounds = screen.getBoundingClientRect();
+      const mouse = {
+        button: 1,
+        bubbles: true,
+        cancelable: true,
+        shiftKey,
+        clientX: bounds.x + 2,
+        clientY: bounds.y + 2,
+      };
+
+      screen.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 4 }));
+      const release = new MouseEvent("mouseup", mouse);
+      screen.dispatchEvent(release);
+
+      expect(mounted.inputs).toEqual(reportsMouse ? ["\x1b[<1;1;1M", "\x1b[<1;1;1m"] : []);
+      expect(release.defaultPrevented).toBe(reportsMouse);
+    },
+  );
+
   it("pastes clipboard text on Ctrl+V without reading the clipboard image", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360, isMac: false });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });

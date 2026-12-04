@@ -1219,6 +1219,30 @@ test.describe("Agent message submission", () => {
     await retryRestoredSubmission(page, prompt);
   });
 
+  test("keeps a follow-up draft after the earlier send is rejected", async ({ page }, testInfo) => {
+    const gate = await gateNextAgentMessage(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: `pending-rejection-${testInfo.workerIndex}-`,
+      title: "Pending rejection",
+      model: "ten-second-stream",
+      featureValues: { mockPromptRejections: 1 },
+    });
+    try {
+      await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+      await expectAgentIdle(page);
+      await submitMessage(page, "Send this first.");
+      await gate.waitForRequest();
+      await fillComposerDraft(page, "Keep this follow-up.");
+      gate.accept();
+      await expect(
+        page.getByRole("alert").filter({ hasText: "Requested mock prompt rejection" }),
+      ).toBeVisible();
+      await expectComposerDraft(page, "Keep this follow-up.");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("restores an ambiguous Steer failure without retrying or interrupting", async ({
     page,
   }, testInfo) => {
@@ -1346,7 +1370,7 @@ test.describe("Agent message submission", () => {
         ).toHaveCount(0);
       });
 
-      await test.step("tapping Send still steers and takes the queued row along", async () => {
+      await test.step("tapping Send still steers without sweeping the queued row", async () => {
         const steeredPrompt = "Steer this turn with a tap.";
         await fillComposerDraft(page, steeredPrompt);
         await page.getByRole("button", { name: "Send and steer", exact: true }).click();
@@ -1355,13 +1379,13 @@ test.describe("Agent message submission", () => {
         expect(request.text).toBe(steeredPrompt);
         expect(request.activeTurnBehavior).toBe("steer");
         gate.accept(1);
-        await expect(
-          page.getByTestId("user-message").filter({ hasText: steeredPrompt }),
-        ).toHaveCount(1);
-        await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(0);
+        const steeredMessage = page.getByTestId("user-message").filter({ hasText: steeredPrompt });
+        await expect(steeredMessage).toHaveCount(1);
+        await expect(steeredMessage).toHaveAttribute("aria-busy", "false");
+        await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(1);
         await expect(
           page.getByTestId("user-message").filter({ hasText: queuedPrompt }),
-        ).toHaveCount(1);
+        ).toHaveCount(0);
       });
     } finally {
       await agent.cleanup();
