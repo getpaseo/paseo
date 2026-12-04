@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import type {
   AgentPromptInput,
   AgentRunOptions,
+  AgentSlashCommand,
   AgentStreamEvent,
   SteerActiveTurnOptions,
   SteerResult,
@@ -38,6 +39,17 @@ type ExecutionEvent = Extract<
       | "session.execution.interrupted";
   }
 >;
+const SLASH_INVOCATION = /^\/([^\s]+)(?:\s+([\s\S]*))?$/;
+
+// OpenCode v2 skills are not slash commands; deliver them as a structured skill attachment.
+function skillPromptFields(selected: AgentSlashCommand | undefined, args: string | undefined) {
+  if (selected?.kind !== "skill") return {};
+  return {
+    skills: [{ id: selected.name }],
+    text: args ?? `Use the ${selected.name} skill.`,
+  };
+}
+
 function isExecutionEvent(event: { type: string }): event is ExecutionEvent {
   return (
     event.type === "session.execution.started" ||
@@ -477,21 +489,17 @@ export class SessionTurns {
     options?: AgentRunOptions,
     output?: ReturnType<typeof structuredOutput>,
   ) {
-    const command = input.text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
+    const command = input.text.match(SLASH_INVOCATION);
     if (command?.[1] === "compact" || command?.[1] === "summarize") {
       await this.options.client().session.compact({ sessionID: this.options.id });
       return;
     }
-    const selected = command
-      ? (await commands(this.options.client(), this.options.cwd)).find(
-          (item) => item.name === command[1],
-        )
-      : undefined;
+    const { selected, args } = await this.resolveSlashInvocation(input.text);
     if (selected && selected.kind !== "skill") {
       await this.options.client().session.command({
         sessionID: this.options.id,
         name: selected.name,
-        text: command?.[2] ?? "",
+        text: args ?? "",
         files: input.files,
       });
       return;
@@ -499,17 +507,20 @@ export class SessionTurns {
     await this.options.client().session.prompt({
       sessionID: this.options.id,
       ...input,
-      ...(selected?.kind === "skill"
-        ? {
-            skills: [{ id: selected.name }],
-            text: command?.[2] ?? `Use the ${selected.name} skill.`,
-          }
-        : {}),
+      ...skillPromptFields(selected, args),
       metadata: {
         ...(options?.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
         ...(output ? { paseoOutputSchema: output.schema } : {}),
       },
     });
+  }
+  private async resolveSlashInvocation(text: string) {
+    const command = text.match(SLASH_INVOCATION);
+    if (!command) return { selected: undefined, args: undefined };
+    const selected = (await commands(this.options.client(), this.options.cwd)).find(
+      (item) => item.name === command[1],
+    );
+    return { selected, args: command[2] };
   }
   private promptInput(prompt: AgentPromptInput) {
     if (typeof prompt === "string") return { text: prompt, files: [] };
@@ -528,9 +539,16 @@ export class SessionTurns {
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
+    const input = this.promptInput(prompt);
+    const { selected, args } = await this.resolveSlashInvocation(input.text);
+    // Commands (including compact) cannot be steered into a running turn; let the caller
+    // replace the turn so dispatch() runs them. Skills ride along as a skill attachment.
+    if (selected && selected.kind !== "skill") return { status: "unavailable" };
+    if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
     await this.options.client().session.prompt({
       sessionID: this.options.id,
-      ...this.promptInput(prompt),
+      ...input,
+      ...skillPromptFields(selected, args),
       delivery: "steer",
       metadata: options.clientMessageId
         ? { paseoClientMessageId: options.clientMessageId }

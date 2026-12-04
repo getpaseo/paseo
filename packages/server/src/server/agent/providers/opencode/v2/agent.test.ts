@@ -3258,3 +3258,70 @@ describe("OpenCode v2 rewind", () => {
     expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: true })]);
   });
 });
+
+describe("OpenCode v2 skill invocation while a turn is running", () => {
+  function skillHarness() {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    const location = { directory: "/tmp/project" };
+    harness.api.command.list = async () =>
+      ({
+        location,
+        data: [{ name: "review", description: "Review", source: "command" }],
+      }) as unknown as Awaited<ReturnType<V2Api["command"]["list"]>>;
+    harness.api.skill.list = async () =>
+      ({
+        location,
+        data: [{ id: "grill-with-docs", description: "Grill" }],
+      }) as unknown as Awaited<ReturnType<V2Api["skill"]["list"]>>;
+    const sent: Parameters<V2Api["session"]["prompt"]>[0][] = [];
+    const prompt = harness.prompt;
+    harness.prompt = async (input, options) => {
+      sent.push(input);
+      await prompt(input, options);
+    };
+    return { harness, sent };
+  }
+
+  test("steers a /skill prompt as a skill attachment instead of literal text", async () => {
+    const { harness, sent } = skillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("Work");
+      await expect.poll(() => harness.prompts).toEqual(["Work"]);
+      await expect(
+        session.steerActiveTurn!("/grill-with-docs the plan", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      expect(sent[1]).toMatchObject({
+        text: "the plan",
+        skills: [{ id: "grill-with-docs" }],
+        delivery: "steer",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("leaves a /command prompt to replace the turn instead of steering it as text", async () => {
+    const { harness, sent } = skillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("Work");
+      await expect.poll(() => harness.prompts).toEqual(["Work"]);
+      await expect(
+        session.steerActiveTurn!("/review now", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      expect(sent).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+});
