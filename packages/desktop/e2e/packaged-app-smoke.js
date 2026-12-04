@@ -347,8 +347,37 @@ function findBundledDarwinPtyAddon(appPath, arch = process.arch) {
 
 const DARWIN_TCC_ENTITLEMENT_PATTERN =
   /^com\.apple\.security\.(device|personal-information|automation)\./;
+const DARWIN_HARDENED_RUNTIME_FLAG_PATTERN = /flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i;
 const DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN =
   /not valid for use in process|different Team IDs|mapping process and mapped file|library validation|code signature/i;
+
+function assertDarwinHardenedRuntimeFlag(bundlePath, label, runSync) {
+  const result = runSyncChecked(runSync, "codesign", ["-d", "-v", bundlePath], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  const output = `${result.stderr ?? ""}\n${result.stdout ?? ""}`.trim();
+  if (result.status !== 0 || !DARWIN_HARDENED_RUNTIME_FLAG_PATTERN.test(output)) {
+    throw new Error(
+      `Expected Hardened Runtime flag on ${label} (${bundlePath}), got code ${result.status}.\nOutput:\n${
+        output || "<empty>"
+      }`,
+    );
+  }
+}
+
+function readDarwinSipStatus(runSync) {
+  const result = runSync("csrutil", ["status"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (result.error) {
+    return { enabled: true, raw: `<csrutil error: ${result.error.message}>` };
+  }
+  const raw = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim();
+  const disabled = /System Integrity Protection status:\s*disabled/i.test(raw);
+  return { enabled: !disabled, raw: raw || `<exit ${result.status}>` };
+}
 
 function assertDarwinBundleEntitlements(appPath, { runSync, log }) {
   const expectedBundles = [
@@ -384,6 +413,7 @@ function assertDarwinBundleEntitlements(appPath, { runSync, log }) {
   ];
 
   for (const { label, bundlePath, expectedKeys } of expectedBundles) {
+    assertDarwinHardenedRuntimeFlag(bundlePath, label, runSync);
     const actualKeys = readDarwinBundleEntitlements(bundlePath, runSync);
     log(`Packaged desktop smoke: entitlements for ${label}: ${actualKeys.join(", ") || "<none>"}`);
     assert.deepEqual(
@@ -460,6 +490,7 @@ function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, 
       `Packaged desktop smoke: Helper (Plugin) loaded ad-hoc-signed pty.node (exports: ${pluginStdout})`,
     );
 
+    const sip = readDarwinSipStatus(runSync);
     const genericLoad = runSyncChecked(
       runSync,
       genericHelperExecutable,
@@ -467,17 +498,29 @@ function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, 
       execOptions,
     );
     const genericOutput = `${genericLoad.stderr ?? ""}\n${genericLoad.stdout ?? ""}`.trim();
-    if (genericLoad.status === 0 || !DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN.test(genericOutput)) {
-      throw new Error(
-        `Expected generic Helper to reject ad-hoc-signed addon ${tempAddonPath} under Library Validation, got code ${genericLoad.status}.\nOutput:\n${
-          genericOutput || "<empty>"
-        }`,
+    const rejectedByLibraryValidation =
+      genericLoad.status !== 0 && DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN.test(genericOutput);
+
+    if (rejectedByLibraryValidation) {
+      const rejectionSummary =
+        genericOutput.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
+      log(
+        `Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node under Library Validation (code ${genericLoad.status}): ${rejectionSummary.slice(0, 300)}`,
       );
+      return;
     }
-    const rejectionSummary =
-      genericOutput.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
-    log(
-      `Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node under Library Validation (code ${genericLoad.status}): ${rejectionSummary.slice(0, 300)}`,
+
+    if (!sip.enabled) {
+      log(
+        `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because host SIP is disabled (${sip.raw}); Hardened Runtime flag and entitlements were verified via codesign`,
+      );
+      return;
+    }
+
+    throw new Error(
+      `Expected generic Helper to reject ad-hoc-signed addon ${tempAddonPath} under Library Validation (SIP status: ${sip.raw}), got code ${genericLoad.status}.\nOutput:\n${
+        genericOutput || "<empty>"
+      }`,
     );
   } finally {
     fs.rmSync(addonTempDir, { recursive: true, force: true });

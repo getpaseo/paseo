@@ -448,16 +448,37 @@ describe("desktop packaging", () => {
       const invocations: Array<{ command: string; args: string[] }> = [];
       const createFakeSpawn = (overrides?: {
         genericHelperAcceptsAddon?: boolean;
+        sipEnabled?: boolean;
+        missingRuntimeFlagFor?: string;
         entitlementsOverride?: Map<string, string>;
       }) => {
         const map = overrides?.entitlementsOverride ?? entitlementsByPath;
+        const sipEnabled = overrides?.sipEnabled ?? true;
         return (command: string, args: string[]) => {
           invocations.push({ command, args });
-          if (command === "codesign" && args[0] === "-d") {
+          if (command === "codesign" && args[0] === "-d" && args[1] === "-v") {
+            const flags =
+              overrides?.missingRuntimeFlagFor === args[2]
+                ? "flags=0x0(none)"
+                : "flags=0x10000(runtime)";
+            return {
+              status: 0,
+              stdout: "",
+              stderr: `CodeDirectory v=20500 size=100 ${flags}\n`,
+            };
+          }
+          if (command === "codesign" && args[0] === "-d" && args[1] === "--entitlements") {
             return { status: 0, stdout: map.get(args[3]!) ?? "", stderr: "" };
           }
           if (command === "codesign" && args[0] === "--force") {
             return { status: 0, stdout: "", stderr: "" };
+          }
+          if (command === "csrutil" && args[0] === "status") {
+            return {
+              status: 0,
+              stdout: `System Integrity Protection status: ${sipEnabled ? "enabled" : "disabled"}.\n`,
+              stderr: "",
+            };
           }
           if (command === pluginHelperExe) {
             return { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
@@ -490,14 +511,37 @@ describe("desktop packaging", () => {
       expect(invocations.some((call) => call.command === pluginHelperExe)).toBe(true);
       expect(invocations.some((call) => call.command === genericHelperExe)).toBe(true);
 
+      // When SIP is enabled, generic Helper must reject the ad-hoc-signed addon.
       expect(() =>
         smoke.assertDarwinSigningAndLibraryValidation(appPath, {
           platform: "darwin",
           arch: "arm64",
           log: () => {},
-          spawnSync: createFakeSpawn({ genericHelperAcceptsAddon: true }),
+          spawnSync: createFakeSpawn({ genericHelperAcceptsAddon: true, sipEnabled: true }),
         }),
       ).toThrow(/Expected generic Helper to reject ad-hoc-signed addon/);
+
+      // When host SIP is disabled (e.g. GitHub Actions macOS runners), the smoke still passes
+      // after confirming Hardened Runtime flags, per-bundle entitlements, and Helper (Plugin) dlopen.
+      const sipDisabledLogs: string[] = [];
+      smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+        platform: "darwin",
+        arch: "arm64",
+        log: (message) => sipDisabledLogs.push(message),
+        spawnSync: createFakeSpawn({ genericHelperAcceptsAddon: true, sipEnabled: false }),
+      });
+      expect(sipDisabledLogs.some((line) => line.includes("host SIP is disabled"))).toBe(true);
+
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          platform: "darwin",
+          arch: "arm64",
+          log: () => {},
+          spawnSync: createFakeSpawn({
+            missingRuntimeFlagFor: join(appPath, "Contents", "Frameworks", "Paseo Helper.app"),
+          }),
+        }),
+      ).toThrow(/Expected Hardened Runtime flag on Paseo Helper\.app/);
 
       const badEntitlements = new Map(entitlementsByPath);
       badEntitlements.set(
