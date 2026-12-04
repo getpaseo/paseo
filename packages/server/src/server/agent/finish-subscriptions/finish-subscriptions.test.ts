@@ -1264,6 +1264,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
     await storage.initialize();
 
     const sessions = new Map<string, ControllableSession>();
+    let lastCreatedSession: ControllableSession | null = null;
     const pendingTimers = new Set<() => void>();
     const schedule = options.manualTimers
       ? (_delayMs: number, callback: () => void) => {
@@ -1295,6 +1296,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
           config,
           canSteer: options.canSteer ?? true,
         });
+        lastCreatedSession = session;
         return session;
       },
       async resumeSession(handle, config) {
@@ -1385,6 +1387,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
     await finishSubscriptions.start();
 
     async function createAgent(title: string) {
+      lastCreatedSession = null;
       const created = await manager.createAgent(
         { provider: "codex", cwd: home, title },
         undefined,
@@ -1392,9 +1395,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
           workspaceId: undefined,
         },
       );
-      const session = (
-        manager as unknown as { agents: Map<string, { session: ControllableSession }> }
-      ).agents.get(created.id)!.session;
+      const session = lastCreatedSession!;
       session.onTurnStart = (turn) => options.onTurnStart?.(created.id, turn, session) ?? null;
       sessions.set(created.id, session);
       return { id: created.id, session };
@@ -1592,19 +1593,23 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       await until(() => daemon.delivery.hasPending(b.id));
       await daemon.tickTimers();
 
-      // Both notification-only turns start. Complete both turns cleanly without looping.
+      // Both notification-only turns start. Complete both turns cleanly without looping:
+      // A received an interim notice in turn 2 (while waiting on B) and receives the final notice in turn 3;
+      // B receives only the final notice in turn 2.
       await until(() => a.session.turns.length === 2 && b.session.turns.length === 2);
       a.session.completeTurn("A ack");
       b.session.completeTurn("B ack");
+      await until(() => daemon.delivery.hasPending(a.id));
       await daemon.tickTimers();
-      await daemon.tickTimers();
-      if (a.session.turns.length === 3) a.session.completeTurn("A ack 2");
-      if (b.session.turns.length === 3) b.session.completeTurn("B ack 2");
+      await until(() => a.session.turns.length === 3);
+      a.session.completeTurn("A ack 2");
       await daemon.tickTimers();
 
       await expect.poll(async () => (await daemon.store.list()).length, { timeout: 3000 }).toBe(0);
-      expect(daemon.notificationsReceived(a.session)).toBeLessThanOrEqual(2);
-      expect(daemon.notificationsReceived(b.session)).toBeLessThanOrEqual(2);
+      expect(a.session.turns).toHaveLength(3);
+      expect(b.session.turns).toHaveLength(2);
+      expect(daemon.notificationsReceived(a.session)).toBe(2);
+      expect(daemon.notificationsReceived(b.session)).toBe(1);
     } finally {
       await daemon.close();
     }
@@ -1803,7 +1808,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
 
       await until(() => daemon.notificationsReceived(parent.session) === 4);
       expect(parent.session.turns[3]!.prompt).toContain("BG complete");
-      await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+      await expect.poll(async () => (await daemon.store.list()).length, { timeout: 3000 }).toBe(0);
     } finally {
       await daemon.close();
     }
@@ -1860,7 +1865,7 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       await daemon.tickTimers();
       await until(() => daemon.notificationsReceived(parent.session) === 2);
       expect(parent.session.turns[1]!.prompt).toContain("Middle final after mixed batch");
-      await expect.poll(async () => (await daemon.store.list()).length).toBe(0);
+      await expect.poll(async () => (await daemon.store.list()).length, { timeout: 3000 }).toBe(0);
     } finally {
       await daemon.close();
     }
@@ -1945,7 +1950,9 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
 
     // B finishes Turn 2 while A is running Turn 2 -> finish notice queued on A in SQLite before restart.
     b.session.completeTurn("B done before restart");
-    await expect.poll(async () => (await first.delivery.list(a.id)).items.length).toBe(1);
+    await expect
+      .poll(async () => (await first.delivery.list(a.id)).items.length, { timeout: 3000 })
+      .toBe(1);
     expect((await first.delivery.list(a.id)).items[0]?.source?.kind).toBe("agent-notification");
     await first.close();
 

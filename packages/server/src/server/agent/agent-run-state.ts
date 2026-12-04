@@ -45,6 +45,9 @@ export interface ForegroundRunAgentState {
   finalizedForegroundTurnIds: Set<string>;
 }
 
+const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
+const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
+
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
   private readonly notificationOnlyTurnIds = new Map<string, Set<string>>();
@@ -74,19 +77,31 @@ export class AgentRunState {
     return this.notificationOnlyTurnIds.get(agentId)?.has(turnId) ?? false;
   }
 
+  discardAgentHistory(agentId: string): void {
+    this.notificationOnlyTurnIds.delete(agentId);
+  }
+
   private rememberNotificationOnlyTurn(agentId: string, turnId: string): void {
     let turns = this.notificationOnlyTurnIds.get(agentId);
-    if (!turns) {
+    if (turns) {
+      // Refresh LRU position while updating this agent's entry.
+      this.notificationOnlyTurnIds.delete(agentId);
+    } else {
       turns = new Set();
-      this.notificationOnlyTurnIds.set(agentId, turns);
     }
+    this.notificationOnlyTurnIds.set(agentId, turns);
     turns.add(turnId);
-    if (turns.size <= 50) {
-      return;
+    if (turns.size > MAX_RETAINED_NOTIFICATION_TURN_IDS) {
+      const oldestTurn = turns.values().next().value;
+      if (oldestTurn) {
+        turns.delete(oldestTurn);
+      }
     }
-    const oldest = turns.values().next().value;
-    if (oldest) {
-      turns.delete(oldest);
+    if (this.notificationOnlyTurnIds.size > MAX_RETAINED_NOTIFICATION_AGENTS) {
+      const oldestAgent = this.notificationOnlyTurnIds.keys().next().value;
+      if (oldestAgent) {
+        this.notificationOnlyTurnIds.delete(oldestAgent);
+      }
     }
   }
 

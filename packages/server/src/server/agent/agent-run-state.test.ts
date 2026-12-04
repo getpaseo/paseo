@@ -78,5 +78,18 @@ describe("notificationOnly tracking", () => {
     expect(runs.wasTurnNotificationOnly("agent", "turn-notif")).toBe(false);
     expect(runs.wasTurnNotificationOnly("agent", "extra-1")).toBe(false);
     expect(runs.wasTurnNotificationOnly("agent", "extra-51")).toBe(true);
+
+    runs.discardAgentHistory("agent");
+    expect(runs.wasTurnNotificationOnly("agent", "extra-51")).toBe(false);
+
+    // Bounded agent map evicts the oldest agent entry once more than 200 agents are retained.
+    for (let i = 1; i <= 201; i++) {
+      const id = `agent-${i}`;
+      const run = runs.createPendingRun(id, { notificationOnly: true });
+      runs.settleForegroundStart(run, { status: "started", turnId: `turn-${i}` });
+      runs.settleTerminalRun(id, `turn-${i}`);
+    }
+    expect(runs.wasTurnNotificationOnly("agent-1", "turn-1")).toBe(false);
+    expect(runs.wasTurnNotificationOnly("agent-201", "turn-201")).toBe(true);
   });
 });
