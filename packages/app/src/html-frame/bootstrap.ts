@@ -145,19 +145,39 @@ const SOURCE = `(function () {
 
   var last = -1;
   var lastWidth = window.innerWidth || 0;
+  var lastViewportHeight = window.innerHeight || 0;
+  var coupledStreak = 0;
   var mutated = true;
   var pending = false;
   function measure() {
     pending = false;
     var width = window.innerWidth || 0;
+    var vh = window.innerHeight || 0;
     if (width !== lastWidth) {
       lastWidth = width;
       mutated = true;
     }
-    if (!mutated && (window.innerHeight || 0) === last) return;
+    if (mutated) coupledStreak = 0;
     var height = measureContentHeight();
+    if (height === last) {
+      lastViewportHeight = vh;
+      mutated = false;
+      return;
+    }
+    if (!mutated && last >= 0) {
+      var dVh = vh - lastViewportHeight;
+      var dH = height - last;
+      if (dVh > 0 && dH > 0 && Math.abs(dH - dVh) <= 2) {
+        coupledStreak += 1;
+      } else {
+        coupledStreak = 0;
+      }
+    }
+    lastViewportHeight = vh;
     mutated = false;
-    if (height === last) return;
+    // Halt viewport-coupled feedback loops (e.g. a child with min-height:100vh + padding) while
+    // still following genuine CSS transitions and keyframes animations.
+    if (coupledStreak >= 2) return;
     last = height;
     internal({ type: "height", height: height });
   }
@@ -209,7 +229,7 @@ const SOURCE = `(function () {
   }
   window.addEventListener("load", function () {
     signalReady();
-    markAndSchedule();
+    schedule();
   });
 })();`;
 

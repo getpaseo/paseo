@@ -2213,7 +2213,7 @@ const ref = useRef<HtmlFrameHandle>(null);
 
 页面不能使用存储、Cookie、弹窗、表单、下载或导航，除 `csp` 中的来源外也没有网络。页面可以读取 `document.documentElement.dataset.paseoPlatform`，其值为 `"ios"`、`"android"` 或 `"web"`。只接受 `https` 和 `wss` 来源；仅通配符、仅协议、`http`、IP 地址和带引号的条目都会被丢弃，并通过 `onError`（`type: "csp"`）报告。浏览器无法在请求发出前阻止页面导航自身：在 Web 上，框架会被替换为空白页、清空待发消息并通过 `onError` 报告 `type: "navigation"`；在原生平台上，该导航会被拒绝。页面在框架内能读取到的任何内容，都可以发送到 `connectDomains` 中的来源，所以只列出用户已批准的来源。
 
-**版本要求：** 请在 `paseo-plugin.json` 中将 `requirements.paseo`（或 `requirements.app`）设为引入 `HtmlFrame` 的 Paseo 版本。旧版应用会跳过不满足版本要求的插件。
+**版本要求：** 早于引入 `HtmlFrame` 版本的旧版应用不会导出它（`HtmlFrame` 为 `undefined`）。可在运行时通过 `if (HtmlFrame)` 在旧版应用中回退，或在该版本发布后在 `paseo-plugin.json` 中设置 `requirements.app`（或 `requirements.paseo`）。
 
 ## Command Center 条目 {#command-center-items}
 

@@ -274,6 +274,49 @@ describe("HtmlFrame on web", () => {
     await until(() => Number.parseInt(current?.style.height ?? "999", 10) <= 130, "shrunk iframe");
   });
 
+  it("follows CSS transitions and keyframes animations while halting 100vh + padding feedback loops", async () => {
+    const transitionHeights: number[] = [];
+    const frame = await mount({
+      html: `<style>
+          body { margin: 0; }
+          #box { height: 20px; transition: height 150ms linear; }
+          #box.open { height: 400px; }
+        </style>
+        <div id="box"></div>
+        <script>
+          setTimeout(function () { document.getElementById("box").classList.add("open"); }, 40);
+        </script>`,
+      autoHeight: BOUNDED,
+      onContentHeight: ({ height }) => transitionHeights.push(height),
+    });
+    await until(() => hasHeightAtLeast(transitionHeights, 395), "transition final height");
+    await until(() => Number.parseInt(frame?.style.height ?? "0", 10) >= 395, "transition iframe");
+
+    const keyframeHeights: number[] = [];
+    await rerender({
+      html: `<style>
+          body { margin: 0; }
+          @keyframes grow { from { height: 10px; } to { height: 300px; } }
+          #anim { height: 10px; animation: grow 150ms linear forwards; }
+        </style>
+        <div id="anim"></div>`,
+      autoHeight: BOUNDED,
+      onContentHeight: ({ height }) => keyframeHeights.push(height),
+    });
+    await until(() => hasHeightAtLeast(keyframeHeights, 295), "keyframes final height");
+
+    const vhHeights: number[] = [];
+    await rerender({
+      html: `<style>body{margin:0}.wrap{min-height:100vh;padding:16px}</style><div class="wrap"><p>short</p></div>`,
+      autoHeight: BOUNDED,
+      onContentHeight: ({ height }) => vhHeights.push(height),
+    });
+    await until(() => vhHeights.length > 0, "100vh initial height");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const vhFrame = container?.querySelector("iframe");
+    expect(Number.parseInt(vhFrame?.style.height ?? "0", 10)).toBeLessThan(260);
+  });
+
   it("keeps a placeholder of the last height when inactive and loads again when active", async () => {
     const heights: number[] = [];
     await mount({

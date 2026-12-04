@@ -2729,9 +2729,9 @@ with an empty page, queued messages are dropped, and `onError` reports `type: "n
 native the navigation is refused. Anything the page can read inside the frame, it can send to an
 origin in `connectDomains`, so list only origins the user approved.
 
-**Version requirement:** Set `requirements.paseo` (or `requirements.app`) in `paseo-plugin.json` to
-the Paseo release that introduces `HtmlFrame`. Older apps skip plugins whose requirements they do
-not satisfy.
+**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
+(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
 
 ## Command Center items
 
