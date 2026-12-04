@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SessionInboundMessageSchema,
+  WSHelloRejectedMessageSchema,
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
@@ -198,6 +199,61 @@ describe("unknown list variants degrade to one skipped element", () => {
       },
     });
   });
+
+  it("skips a queued message item with an unknown sender variant and keeps the update", () => {
+    const knownItem = {
+      id: "msg-1",
+      seq: 1,
+      enqueuedAt: "2026-11-30T08:00:00.000Z",
+      text: "Check logs",
+      sender: { kind: "user" },
+      held: false,
+      state: "queued",
+    };
+    const futureItem = {
+      id: "msg-2",
+      seq: 2,
+      enqueuedAt: "2026-11-30T08:00:01.000Z",
+      text: "Future trigger",
+      sender: { kind: "future_trigger", source: "cron" },
+      held: false,
+      state: "queued",
+    };
+    const envelope = session({
+      type: "agent.queue.update",
+      payload: {
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 3,
+        event: {
+          upserts: [
+            { seq: 2, value: knownItem },
+            { seq: 3, value: futureItem },
+          ],
+          removals: [],
+        },
+      },
+    });
+
+    const generated = validateWSOutboundMessage(envelope);
+    const zod = safeParseSkippingUnknownVariants(WSOutboundMessageSchema, envelope);
+
+    expect(generated).toMatchObject({
+      success: true,
+      data: {
+        message: {
+          payload: {
+            epoch: "epoch-1",
+            prevSeq: 1,
+            seq: 3,
+            event: { upserts: [{ seq: 2, value: knownItem }], removals: [] },
+          },
+        },
+      },
+    });
+    expect(zod.success).toBe(true);
+    expect(zod.success && zod.data).toEqual(generated.success && generated.data);
+  });
 });
 
 describe("what still fails", () => {
@@ -234,5 +290,53 @@ describe("what still fails", () => {
       success: false,
       unknownVariant: false,
     });
+  });
+});
+
+describe("evolvable hello.rejected refusals", () => {
+  it("accepts known reasons, future reasons, future accepts, omitted accepts, and optional message in Zod and AOT", () => {
+    const validFrames = [
+      { type: "hello.rejected", reason: "password_required", accepts: ["password"] },
+      { type: "hello.rejected", reason: "incorrect_password", accepts: ["password"] },
+      { type: "hello.rejected", reason: "incompatible_protocol", accepts: [] },
+      {
+        type: "hello.rejected",
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair this device again.",
+      },
+      {
+        type: "hello.rejected",
+        reason: "credential_revoked",
+        accepts: ["password", "invite"],
+        message: "Device access was revoked.",
+      },
+      { type: "hello.rejected", reason: "maintenance", accepts: [], message: "Back in 5m" },
+      { type: "hello.rejected", reason: "rate_limited" },
+      { type: "hello.rejected", reason: "future_reason", extraField: true },
+    ];
+
+    for (const frame of validFrames) {
+      expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(true);
+      expect(WSOutboundMessageSchema.safeParse(frame).success).toBe(true);
+      expect(validateWSOutboundMessage(frame).success).toBe(true);
+    }
+  });
+
+  it("rejects malformed hello.rejected payloads", () => {
+    const invalidFrames = [
+      { type: "hello.rejected", reason: "" },
+      { type: "hello.rejected", reason: 42 },
+      { type: "hello.rejected" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: "invite" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [""] },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [123] },
+      { type: "hello.rejected", reason: "pairing_required", message: 123 },
+    ];
+
+    for (const frame of invalidFrames) {
+      expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(false);
+      expect(validateWSOutboundMessage(frame).success).toBe(false);
+    }
   });
 });

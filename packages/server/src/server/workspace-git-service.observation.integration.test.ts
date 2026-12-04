@@ -15,6 +15,7 @@ import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   getCheckoutStatus as readCheckoutStatus,
+  getPullRequestStatus as readPullRequestStatus,
   type CheckoutSnapshotFacts,
   type CheckoutStatusGit,
 } from "../utils/checkout-git.js";
@@ -1386,16 +1387,19 @@ test("a parent lookup that finishes during a refresh keeps its answer", async ()
     logger: pino({ enabled: false }),
     paseoHome: path.join(path.dirname(repo), "home"),
     deps: {
+      getPullRequestStatus: async (...args) => {
+        if (holdNextStatusLoad) {
+          holdNextStatusLoad = false;
+          statusLoadStarted.resolve();
+          await releaseStatusLoad.promise;
+        }
+        return readPullRequestStatus(...args);
+      },
       forgeOverrides: {
         github: createGitHubService({
           resolveGhPath: async () => "gh",
           resolveRepoHost: async () => null,
           runner: async (args) => {
-            if (args[0] === "auth" && args[1] === "status" && holdNextStatusLoad) {
-              holdNextStatusLoad = false;
-              statusLoadStarted.resolve();
-              await releaseStatusLoad.promise;
-            }
             if (args[0] === "repo" && args[1] === "view" && args[2] === "fork-owner/repo") {
               repositoryViews += 1;
               if (repositoryViews === 1) {
@@ -1417,7 +1421,11 @@ test("a parent lookup that finishes during a refresh keeps its answer", async ()
       },
     },
   });
-  cleanup.push(() => service.dispose());
+  cleanup.push(async () => {
+    releaseLookup.resolve();
+    releaseStatusLoad.resolve();
+    await service.dispose();
+  });
 
   await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
   await lookupStarted.promise;

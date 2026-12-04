@@ -147,6 +147,9 @@ function HostWorkspaceRouteContent() {
 }
 
 function WorkspaceDeck() {
+  // The compiler caches render-time Date.now() without this directive.
+  "use no memo";
+
   const activeSelection = useActiveWorkspaceSelection();
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],

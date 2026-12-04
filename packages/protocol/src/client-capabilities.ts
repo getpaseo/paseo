@@ -2,6 +2,10 @@ export const CLIENT_CAPS = {
   terminalChunkedReplay: "terminal_chunked_replay",
   binaryChunkingV1: "binary_chunking_v1",
   helloRejection: "hello_rejection",
+  // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03 once client floor >= v0.20.0.
+  // Clients advertising this accept open hello.rejected reason/accepts/message payloads; older
+  // hello_rejection-only clients require legacy reasons, accepts restricted to ["password"] | [], and no message.
+  evolvableHelloRejection: "evolvable_hello_rejection",
   // COMPAT(ownedSubscriptions): added in v0.8.0, remove legacy ownership after 2027-03-09.
   ownedSubscriptions: "owned_subscriptions",
   // Clients outside the Paseo app version series can explicitly accept provider IDs.

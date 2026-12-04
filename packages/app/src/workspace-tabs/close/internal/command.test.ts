@@ -1,3 +1,5 @@
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,6 +168,7 @@ afterEach(() => {
     );
   }
   seedSessionHosts([]);
+  useDraftStore.setState({ drafts: {} });
 });
 
 describe("closing a tab with no guard", () => {
@@ -218,6 +221,78 @@ describe("closing a tab with unsaved work", () => {
 
     expect(openTabIds()).toContain(tabId);
     expect(saves).toEqual(["suspended", "resumed"]);
+  });
+});
+
+describe("closing a New Agent tab", () => {
+  const draftId = "new-agent-draft";
+  const draftKey = buildDraftStoreKey({ serverId: SERVER_ID, agentId: "", draftId });
+
+  it("closes an empty draft without a prompt", async () => {
+    const { closeTab, dialog } = setup();
+    const tabId = open({ kind: "draft", draftId });
+
+    await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(true);
+
+    expect(openTabIds()).not.toContain(tabId);
+    expect(dialog.prompts).toEqual([]);
+  });
+
+  it("keeps the conversation if it starts while the discard prompt is open", async () => {
+    const { closeTab, dialog } = setup();
+    const tabId = open({ kind: "draft", draftId });
+    useDraftStore.getState().editDraftText({ draftKey, text: "My first prompt" });
+    const answer = Promise.withResolvers<boolean>();
+    dialog.answer(answer.promise);
+
+    const close = closeTab(WORKSPACE_KEY, tabId);
+    expect(dialog.prompts).toHaveLength(1);
+    useWorkspaceLayoutStore.getState().replaceTab(WORKSPACE_KEY, tabId, {
+      kind: "agent",
+      agentId: "started-agent",
+    });
+    answer.resolve(true);
+
+    await expect(close).resolves.toBe(false);
+    expect(openTabIds()).toContain(tabId);
+  });
+
+  it("keeps the tab and unsent text when the user cancels", async () => {
+    const { closeTab, dialog } = setup();
+    const tabId = open({ kind: "draft", draftId });
+    useDraftStore.getState().stageDraftText({ draftKey, text: "Keep my prompt" });
+    expect(useDraftStore.getState().getDraftInput(draftKey)).toBeUndefined();
+    dialog.answer(false);
+
+    await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(false);
+
+    expect(dialog.prompts).toHaveLength(1);
+    expect(openTabIds()).toContain(tabId);
+    expect(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("Keep my prompt");
+  });
+
+  it("abandons an attachment-only draft when the user confirms", async () => {
+    const { closeTab, dialog } = setup();
+    const tabId = open({ kind: "draft", draftId });
+    useDraftStore.getState().saveDraftInput({
+      draftKey,
+      draft: {
+        text: "",
+        attachments: [
+          { kind: "workspace_file", path: "README.md", selection: { kind: "whole_file" } },
+        ],
+      },
+    });
+    dialog.answer(true);
+
+    await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(true);
+
+    expect(openTabIds()).not.toContain(tabId);
+    expect(dialog.prompts).toHaveLength(1);
+    expect(useDraftStore.getState().drafts[draftKey]).toMatchObject({
+      lifecycle: "abandoned",
+      input: { text: "", attachments: [] },
+    });
   });
 });
 
