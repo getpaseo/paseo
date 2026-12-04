@@ -1411,6 +1411,8 @@ export class OmpAgentSession implements AgentSession {
     try {
       await this.runtimeSession.close();
     } finally {
+      // The manager can drain only events that the provider has published.
+      await this.pendingOutput;
       await this.hostTools?.close();
       this.clearOmpSessionState();
     }
@@ -1565,7 +1567,7 @@ export class OmpAgentSession implements AgentSession {
     const pending = (this.pendingOutput ?? Promise.resolve())
       .then(render)
       .then((events) => {
-        if (!this.closed) for (const event of events) this.publish(event);
+        for (const event of events) this.publish(event);
         return undefined;
       })
       .catch((err: unknown) => this.logger.error({ err }, "OMP output rendering failed"));
