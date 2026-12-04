@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/menu";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import {
   iconButtonChromeStyle,
@@ -289,11 +290,21 @@ function buttonPages(
   });
 }
 
+function resolveButtonLabel(
+  button: { label?: string; title: string },
+  composer: boolean,
+  compact: boolean,
+): string | undefined {
+  if (composer) return button.label ?? button.title;
+  return compact ? undefined : button.label;
+}
+
 function ButtonControl({ view }: { view: ButtonView }) {
   const { entry, props } = view;
   const { button } = entry;
   const [instanceId] = useState(() => Symbol("plugin-button-instance"));
-  const isOpen = entry.open && openButtonInstanceByKey.get(entry.key) === instanceId;
+  const panelActive = useRetainedPanelActive();
+  const isOpen = panelActive && entry.open && openButtonInstanceByKey.get(entry.key) === instanceId;
   const composer = entry.placement === "composer";
   const disabled = button.disabled || entry.pending;
   const expanded = button.behavior.kind !== "action";
@@ -302,9 +313,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
   // the label and the chevron with it.
   const chevron = expanded && (composer || !props.layout.compact);
   const Chevron = composer ? ChevronUp : ChevronDown;
-  let label = button.label;
-  if (composer) label = button.label ?? button.title;
-  else if (props.layout.compact) label = undefined;
+  const label = resolveButtonLabel(button, composer, props.layout.compact);
   const press = useCallback(() => pressButton(view, []), [view]);
   useEffect(() => {
     if (!entry.open && openButtonInstanceByKey.get(entry.key) === instanceId) {
@@ -443,7 +452,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
           <Text style={styles.tooltipLabel}>{button.title}</Text>
         </TooltipContent>
       </Tooltip>
-      {expanded ? (
+      {expanded && panelActive ? (
         <PluginPopoverSurface
           sheetTitle={button.title}
           side={composer ? "top" : "bottom"}
