@@ -53,12 +53,14 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 | ------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
 | `workspace.create.before` | yes   | `{ request }`                                          | Entire create request                                                  |
 | `workspace.create.after`  | no    | `{ workspace }`                                        |                                                                        |
+| `workspace.update.after`  | no    | `{ workspaceId, previousTitle, title, source }`        |                                                                        |
 | `workspace.archive.after` | no    | `{ workspace }`                                        |                                                                        |
 | `worktree.create.before`  | yes   | `{ request }`                                          | Creation options and destination                                       |
 | `worktree.create.after`   | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
 | `agent.create.before`     | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
 | `agent.create.after`      | no    | `{ agent }`                                            |                                                                        |
 | `agent.open.before`       | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.update.after`      | no    | `{ agentId, previousTitle, title, source }`            |                                                                        |
 | `agent.close.after`       | no    | `{ agent }`                                            |                                                                        |
 | `agent.archive.after`     | no    | `{ agent, archivedAt }`                                |                                                                        |
 | `agent.turn.before`       | no    | `{ agent, turnId }`                                    |                                                                        |
@@ -190,6 +192,22 @@ server.addHook("workspace.archive.after", async ({ workspace }) => {
   console.log(workspace);
 });
 ```
+
+## workspace.update.after and agent.update.after
+
+Available from Paseo 0.18.3. Both fire after a change to an existing title, or to who set it, is saved. Creating a workspace or agent does not fire them, and neither do other updates such as labels or metadata.
+
+```ts
+server.addHook("workspace.update.after", async ({ workspaceId, previousTitle, title, source }) => {
+  console.log(workspaceId, previousTitle, title, source);
+});
+
+server.addHook("agent.update.after", async ({ agentId, previousTitle, title, source }) => {
+  console.log(agentId, previousTitle, title, source);
+});
+```
+
+`source` is `"user"` for a rename in the app and `"automation"` for the CLI, agent tools, plugins and generated titles. `title` and `previousTitle` are `null` when there is none. Handlers are not guaranteed to finish in the order the titles changed.
 
 ## worktree.create.before {#worktreecreatebefore}
 

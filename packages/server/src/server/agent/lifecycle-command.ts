@@ -1,3 +1,4 @@
+import type { AgentRenameAndLabels } from "./agent-manager.js";
 import type { Logger } from "pino";
 
 import {
@@ -28,13 +29,7 @@ export interface LifecycleAgentManager {
     modeId: string,
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null>;
-  updateAgentMetadata(
-    agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-    },
-  ): Promise<void>;
+  updateAgentMetadata(agentId: string, updates: AgentRenameAndLabels): Promise<void>;
 }
 
 export interface LifecycleAgentStorage {
@@ -140,11 +135,13 @@ export interface UpdateAgentResult {
 }
 
 export async function updateAgentCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
+  dependencies: { agentManager: Pick<LifecycleAgentManager, "updateAgentMetadata"> },
   input: {
     agentId: string;
     name?: string;
     labels?: Record<string, string>;
+    titleSource?: AgentRenameAndLabels["titleSource"];
+    allowOverwriteUserTitle?: boolean;
   },
 ): Promise<UpdateAgentResult> {
   const title = input.name?.trim();
@@ -159,6 +156,8 @@ export async function updateAgentCommand(
 
   await dependencies.agentManager.updateAgentMetadata(input.agentId, {
     ...(title ? { title } : {}),
+    ...(title && input.titleSource ? { titleSource: input.titleSource } : {}),
+    ...(title && input.allowOverwriteUserTitle ? { allowOverwriteUserTitle: true } : {}),
     ...(labels ? { labels } : {}),
   });
 

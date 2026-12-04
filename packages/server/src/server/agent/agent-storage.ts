@@ -11,6 +11,18 @@ import {
   AgentOptionControlSchema,
   AgentStatusSchema,
 } from "../messages.js";
+import { NameHistoryEntrySchema, TitleSourceSchema } from "@getpaseo/protocol/messages";
+import {
+  describeTitleChange,
+  isTitleLocked,
+  resolveTitleChange,
+  TitleLockedError,
+  titleProvenance,
+  withTitleFields,
+  type TitleChange,
+  type TitleFields,
+  type TitleWrite,
+} from "../title-history.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
@@ -60,6 +72,8 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   lastActivityAt: z.string().optional(),
   lastUserMessageAt: z.string().nullable().optional(),
   title: z.string().nullable().optional(),
+  titleSource: TitleSourceSchema.optional(),
+  nameHistory: z.array(NameHistoryEntrySchema).optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
   lastStatus: AgentStatusSchema.default("closed"),
@@ -147,39 +161,69 @@ export function appendUniquePreviousSession(
   return existing;
 }
 
-function resolveSnapshotFields(
+interface SnapshotOptions {
+  title?: string | null;
+  /** Marks the title override as a rename, which fails when the user's title is locked. */
+  titleWrite?: TitleWrite;
+  internal?: boolean;
+  previousSessions?: StoredPersistenceHandle[];
+}
+
+interface SnapshotOverrides {
+  hasTitleOverride: boolean;
+  hasInternalOverride: boolean;
+  hasPreviousSessionsOverride: boolean;
+  options?: SnapshotOptions;
+}
+
+function resolveSnapshotTitle(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,
-  overrides: {
-    hasTitleOverride: boolean;
-    hasInternalOverride: boolean;
-    options?: { title?: string | null; internal?: boolean };
-  },
-) {
-  const title = overrides.hasTitleOverride
-    ? (overrides.options?.title ?? null)
-    : (existing?.title ?? null);
-  const internal = overrides.hasInternalOverride
-    ? overrides.options?.internal
-    : (agent.internal ?? existing?.internal);
-  return { title, createdAt: existing?.createdAt, internal };
+  overrides: SnapshotOverrides,
+): TitleFields {
+  const unchanged: TitleFields = {
+    title: existing?.title ?? null,
+    titleSource: existing?.titleSource,
+    nameHistory: existing?.nameHistory,
+  };
+  if (!overrides.hasTitleOverride) {
+    return unchanged;
+  }
+  const current = {
+    title: unchanged.title,
+    ...titleProvenance(existing),
+    updatedAt: existing?.updatedAt ?? agent.updatedAt.toISOString(),
+  };
+  const title = overrides.options?.title ?? null;
+  const rename = overrides.options?.titleWrite;
+  if (rename) {
+    return resolveTitleChange(current, title, rename);
+  }
+  // A snapshot restates a title it read earlier; it must not undo a user's newer one.
+  const write: TitleWrite = { source: "automation" };
+  if (title === current.title || isTitleLocked(current, write)) {
+    return unchanged;
+  }
+  return resolveTitleChange(current, title, write);
 }
 
 function mergeStoredAgentSnapshot(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,
-  overrides: {
-    hasTitleOverride: boolean;
-    hasInternalOverride: boolean;
-    hasPreviousSessionsOverride: boolean;
-    options?: {
-      title?: string | null;
-      internal?: boolean;
-      previousSessions?: StoredPersistenceHandle[];
-    };
-  },
+  overrides: SnapshotOverrides,
 ): StoredAgentRecord {
-  const record = toStoredAgentRecord(agent, resolveSnapshotFields(agent, existing, overrides));
+  const internal = overrides.hasInternalOverride
+    ? overrides.options?.internal
+    : (agent.internal ?? existing?.internal);
+  const titleFields = resolveSnapshotTitle(agent, existing, overrides);
+  const record = withTitleFields(
+    toStoredAgentRecord(agent, {
+      title: titleFields.title,
+      createdAt: existing?.createdAt,
+      internal,
+    }),
+    titleFields,
+  );
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
@@ -196,6 +240,8 @@ function mergeStoredAgentSnapshot(
     Boolean(existing?.resumeOnStartup) && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
   return record;
 }
+
+export type AgentTitleChange = TitleChange & { agentId: string };
 
 export class AgentStorage {
   private cache: Map<string, StoredAgentRecord> = new Map();
@@ -214,6 +260,8 @@ export class AgentStorage {
   private baseDir: string;
   private loadPromise: Promise<void> | null = null;
   private logger: Logger;
+
+  private readonly titleListeners = new Set<(change: AgentTitleChange) => void>();
 
   constructor(baseDir: string, logger: Logger) {
     this.baseDir = baseDir;
@@ -369,6 +417,60 @@ export class AgentStorage {
     return agentId ? (this.cache.get(agentId) ?? null) : null;
   }
 
+  /** Notified after a title write to an existing record is on disk. */
+  subscribeToTitleChanges(listener: (change: AgentTitleChange) => void): () => void {
+    this.titleListeners.add(listener);
+    return () => this.titleListeners.delete(listener);
+  }
+
+  private publishTitleChange(previous: StoredAgentRecord, next: StoredAgentRecord): void {
+    const change = describeTitleChange(previous, next);
+    if (!change) {
+      return;
+    }
+    for (const listener of this.titleListeners) {
+      try {
+        listener({ agentId: next.id, ...change });
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: next.id }, "Agent title listener failed");
+      }
+    }
+  }
+
+  /**
+   * Replaces a stored record with what `change` makes of it, with no write in between. Rejects with
+   * whatever `change` throws, leaving the record as it was.
+   */
+  async update(
+    agentId: string,
+    change: (existing: StoredAgentRecord) => StoredAgentRecord,
+  ): Promise<StoredAgentRecord> {
+    const updated = await this.updateIfPresent(agentId, change);
+    if (!updated) throw new Error(`Agent ${agentId} not found`);
+    return updated;
+  }
+
+  async updateIfPresent(
+    agentId: string,
+    change: (existing: StoredAgentRecord) => StoredAgentRecord,
+  ): Promise<StoredAgentRecord | null> {
+    await this.load();
+    const outcome: { updated?: StoredAgentRecord; failure?: { error: unknown } } = {};
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) return null;
+      try {
+        outcome.updated = change(existing);
+        return outcome.updated;
+      } catch (error) {
+        // Report the caller's error without rejecting later writes queued behind this one.
+        outcome.failure = { error };
+        return null;
+      }
+    });
+    if (outcome.failure) throw outcome.failure.error;
+    return outcome.updated ?? null;
+  }
+
   async upsert(record: StoredAgentRecord): Promise<void> {
     await this.load();
     await this.queueRecordWrite(record);
@@ -378,9 +480,10 @@ export class AgentStorage {
     return this.queueRecordMutation(record.id, () => record);
   }
 
+  /** `mutate` returns null to write nothing. */
   private queueRecordMutation(
     agentId: string,
-    mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord,
+    mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
     const next = prev.then(async () => {
@@ -388,8 +491,15 @@ export class AgentStorage {
         return undefined;
       }
 
-      const record = mutate(this.cache.get(agentId) ?? null);
+      const existing = this.cache.get(agentId) ?? null;
+      const record = mutate(existing);
+      if (!record || Object.is(record, existing)) {
+        return undefined;
+      }
       await this.writeRecord(record);
+      if (existing) {
+        this.publishTitleChange(existing, record);
+      }
       return undefined;
     });
 
@@ -477,14 +587,7 @@ export class AgentStorage {
     this.pathsById.delete(agentId);
   }
 
-  async applySnapshot(
-    agent: ManagedAgent,
-    options?: {
-      title?: string | null;
-      internal?: boolean;
-      previousSessions?: StoredPersistenceHandle[];
-    },
-  ): Promise<void> {
+  async applySnapshot(agent: ManagedAgent, options?: SnapshotOptions): Promise<void> {
     await this.load();
     const hasTitleOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "title");
@@ -492,24 +595,37 @@ export class AgentStorage {
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
-    await this.queueRecordMutation(agent.id, (existing) =>
-      mergeStoredAgentSnapshot(agent, existing, {
-        hasTitleOverride,
-        hasInternalOverride,
-        hasPreviousSessionsOverride,
-        options,
-      }),
-    );
+    // Thrown after the queue, so a refused rename does not fail the writes chained behind it.
+    const refused: { error?: TitleLockedError } = {};
+    await this.queueRecordMutation(agent.id, (existing) => {
+      try {
+        return mergeStoredAgentSnapshot(agent, existing, {
+          hasTitleOverride,
+          hasInternalOverride,
+          hasPreviousSessionsOverride,
+          options,
+        });
+      } catch (error) {
+        if (!(error instanceof TitleLockedError)) {
+          throw error;
+        }
+        refused.error = error;
+        return null;
+      }
+    });
+    if (refused.error) {
+      throw refused.error;
+    }
   }
 
-  async setTitle(agentId: string, title: string): Promise<void> {
-    await this.load();
-    await this.waitForPendingWrite(agentId);
-    const record = await this.get(agentId);
-    if (!record) {
-      throw new Error(`Agent ${agentId} not found`);
-    }
-    await this.upsert({ ...record, title });
+  async setTitle(
+    agentId: string,
+    title: string,
+    write: TitleWrite = { source: "automation" },
+  ): Promise<void> {
+    await this.update(agentId, (record) =>
+      withTitleFields(record, resolveTitleChange(record, title, write)),
+    );
   }
 
   async flush(): Promise<void> {
@@ -654,10 +770,6 @@ export class AgentStorage {
       this.daemonAgentIdsByExecution.delete(key);
     }
     this.daemonExecutionKeysByAgentId.delete(agentId);
-  }
-
-  private async waitForPendingWrite(agentId: string): Promise<void> {
-    await (this.pendingWrites.get(agentId) ?? Promise.resolve()).catch(() => undefined);
   }
 }
 

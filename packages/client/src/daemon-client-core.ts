@@ -1691,6 +1691,25 @@ function buildFetchAgentsRequest(
   });
 }
 
+/** How a title write is attributed. A daemon treats an omitted source as "automation". */
+export interface TitleWriteOptions {
+  titleSource?: "user" | "automation";
+  /** Replace a title the user set. Without it the daemon rejects non-user writes to one. */
+  allowOverwriteUserTitle?: boolean;
+}
+
+function titleWriteFields(options: TitleWriteOptions): TitleWriteOptions {
+  return {
+    ...(options.titleSource ? { titleSource: options.titleSource } : {}),
+    ...(options.allowOverwriteUserTitle ? { allowOverwriteUserTitle: true } : {}),
+  };
+}
+
+/** A refused update; `code` carries the daemon's `errorCode`, such as "title_locked". */
+function rejectedUpdate(message: string, code: string | undefined): Error {
+  return Object.assign(new Error(message), code ? { code } : {});
+}
+
 export class DaemonClientCore {
   private readonly codec: DaemonProtocolCodec;
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
@@ -4070,7 +4089,7 @@ export class DaemonClientCore {
 
   async updateAgent(
     agentId: string,
-    updates: { name?: string; labels?: Record<string, string> },
+    updates: { name?: string; labels?: Record<string, string> } & TitleWriteOptions,
   ): Promise<void> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
@@ -4080,6 +4099,7 @@ export class DaemonClientCore {
       ...(updates.labels && Object.keys(updates.labels).length > 0
         ? { labels: updates.labels }
         : {}),
+      ...titleWriteFields(updates),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -4097,7 +4117,7 @@ export class DaemonClientCore {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "updateAgent rejected");
+      throw rejectedUpdate(payload.error ?? "updateAgent rejected", payload.errorCode);
     }
   }
 
@@ -4190,6 +4210,7 @@ export class DaemonClientCore {
     workspaceId: string,
     title: string | null,
     requestId?: string,
+    options: TitleWriteOptions = {},
   ): Promise<{ title: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
@@ -4197,11 +4218,12 @@ export class DaemonClientCore {
         type: "workspace.title.set.request",
         workspaceId,
         title,
+        ...titleWriteFields(options),
       },
       responseType: "workspace.title.set.response",
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "setWorkspaceTitle rejected");
+      throw rejectedUpdate(payload.error ?? "setWorkspaceTitle rejected", payload.errorCode);
     }
     return { title: payload.title };
   }

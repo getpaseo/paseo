@@ -607,6 +607,32 @@ test("workspace handles keep identity and refresh snapshots through existing dri
     }),
   );
   await expect(titlePromise).resolves.toEqual({ title: "SDK review" });
+  const refusedPromise = workspace.setTitle("Agent name", "workspace-locked-request", {
+    titleSource: "automation",
+    allowOverwriteUserTitle: true,
+  });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "workspace.title.set.request",
+    titleSource: "automation",
+    allowOverwriteUserTitle: true,
+  });
+  ws.message(
+    sessionMessage({
+      type: "workspace.title.set.response",
+      payload: {
+        requestId: "workspace-locked-request",
+        workspaceId: "workspace_sdk",
+        accepted: false,
+        title: null,
+        error: "Title is locked",
+        errorCode: "title_locked",
+      },
+    }),
+  );
+  await expect(refusedPromise).rejects.toMatchObject({
+    message: "Title is locked",
+    code: "title_locked",
+  });
   const basePromise = workspace.setBaseBranch({
     baseRef: "refs/heads/release",
     requestId: "workspace-base-request",

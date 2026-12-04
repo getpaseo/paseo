@@ -22,9 +22,11 @@ import {
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
   type WorkspaceMutationContext,
+  type WorkspaceTitleChange,
   createPersistedWorkspaceRecord,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { resolveTitleChange, withTitleFields } from "../../title-history.js";
 import { checkoutLiteFromGitSnapshot } from "../../workspace-registry-model.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import {
@@ -588,6 +590,79 @@ test("reopening an archived workspace refreshes placement without renaming it", 
   });
   expect(reopened.updatedAt).toEqual(expect.any(String));
   expect(await workspaceRegistry.get(created.workspaceId)).toEqual(reopened);
+});
+
+test.each([
+  { path: "active placement refresh", archivedAt: null },
+  { path: "archived workspace recovery", archivedAt: ARCHIVED_AT },
+])("preserves a user title committed during $path", async ({ archivedAt }) => {
+  const repo = path.join(tmpDir, "repo");
+  mkdirSync(repo, { recursive: true });
+  gitRoots.add(repo);
+  const workspace = await provisioning.findOrCreateWorkspaceForDirectory(repo);
+  await workspaceRegistry.upsert({ ...workspace, title: "Previous title", archivedAt });
+  gitBranches.set(repo, "renamed-branch");
+
+  const observation = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const git = gitService();
+  const delayedProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: {
+      ...git,
+      getCheckout: async (cwd) => {
+        observation.resolve();
+        await release.promise;
+        return git.getCheckout(cwd);
+      },
+    },
+    isDirectory,
+    logger,
+  });
+  const titleChanges: WorkspaceTitleChange[] = [];
+  const unsubscribe = workspaceRegistry.subscribeToTitleChanges((change) =>
+    titleChanges.push(change),
+  );
+  const reopening = delayedProvisioning.findOrCreateWorkspaceForDirectory(repo);
+  try {
+    await observation.promise;
+    const renamed = await workspaceRegistry.update(workspace.workspaceId, (current) => ({
+      ...withTitleFields(
+        current,
+        resolveTitleChange(current, "My title", { source: "user" }, new Date().toISOString()),
+      ),
+      metadata: { concurrentlyCommitted: true },
+    }));
+    expect(renamed?.nameHistory).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "My title", source: "user" })]),
+    );
+
+    release.resolve();
+    const reopened = await reopening;
+    expect(reopened).toMatchObject({
+      archivedAt: null,
+      branch: "renamed-branch",
+      title: "My title",
+      titleSource: "user",
+      nameHistory: renamed?.nameHistory,
+      metadata: { concurrentlyCommitted: true },
+    });
+    expect(await workspaceRegistry.get(workspace.workspaceId)).toEqual(reopened);
+    expect(titleChanges).toEqual([
+      {
+        workspaceId: workspace.workspaceId,
+        previousTitle: "Previous title",
+        title: "My title",
+        source: "user",
+      },
+    ]);
+  } finally {
+    release.resolve();
+    await reopening.catch(() => undefined);
+    unsubscribe();
+  }
 });
 
 test("opening a subpath of an archived git workspace mints a fresh workspace at the exact subpath", async () => {
@@ -1273,12 +1348,20 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
 
   class FailingWorkspaceRegistry extends FileBackedWorkspaceRegistry {
     failWrites = true;
-    override async upsert(
-      record: PersistedWorkspaceRecord,
+    override async update(
+      workspaceId: string,
+      updater: (current: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
       context?: WorkspaceMutationContext,
-    ): Promise<void> {
-      if (this.failWrites && !record.archivedAt) throw new Error("Workspace write failed");
-      await super.upsert(record, context);
+    ): Promise<PersistedWorkspaceRecord | null> {
+      return super.update(
+        workspaceId,
+        (current) => {
+          const next = updater(current);
+          if (this.failWrites && !next.archivedAt) throw new Error("Workspace write failed");
+          return next;
+        },
+        context,
+      );
     }
   }
   const registry = new FailingWorkspaceRegistry(
@@ -1302,6 +1385,7 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
   );
   expect((await registry.get(workspace.workspaceId))?.archivedAt).toBe(ARCHIVED_AT);
   expect(agentArchived).toBe(true);
+  expect(registry.isPublicationDeferred(workspace.workspaceId)).toBe(false);
 
   registry.failWrites = false;
   await recovery.ensureWorkspaceRecordUnarchived(archived);

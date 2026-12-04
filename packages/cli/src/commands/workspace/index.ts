@@ -49,10 +49,12 @@ export function createWorkspaceCommand(): Command {
   addJsonAndDaemonHostOptions(
     workspace
       .command("rename")
+      .alias("update")
       .description("Set a workspace's user-visible title")
       .argument("<workspace-id>", "Workspace id")
       .argument("[title]", "New workspace title")
       .option("--reset", "Clear the title and revert to the branch or directory name")
+      .option("--force-user-title", "Replace a title the user set")
       // Commander 12 accepts excess positionals by default, which would rename to
       // the first word of an unquoted multi-word title and silently drop the rest.
       .allowExcessArguments(false),

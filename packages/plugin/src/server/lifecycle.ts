@@ -115,6 +115,13 @@ export interface PluginCommandRunRequest {
   wrap?: PluginLaunchWrap;
 }
 
+/** A saved title write. `source` is who wrote it; the title or its source changed. */
+export interface PluginHookTitleChange {
+  previousTitle: string | null;
+  title: string | null;
+  source: "user" | "automation";
+}
+
 export interface PluginHookAgent {
   id: string;
   workspaceId: string | null;
@@ -182,6 +189,8 @@ export interface PluginHookEvents {
   "agent.close.after": { agent: PluginHookAgent };
   "workspace.create.after": { workspace: PluginHookWorkspace };
   "workspace.archive.after": { workspace: PluginHookWorkspace };
+  "agent.update.after": { agentId: string } & PluginHookTitleChange;
+  "workspace.update.after": { workspaceId: string } & PluginHookTitleChange;
 }
 
 export interface PluginHookRequests {
@@ -269,6 +278,8 @@ export const pluginHookRegistry = {
   "workspace.create.before": { waits: true },
   "workspace.create.after": { waits: false },
   "workspace.archive.after": { waits: false },
+  "workspace.update.after": { waits: false },
+  "agent.update.after": { waits: false },
   "worktree.create.before": { waits: true },
   "worktree.create.after": { waits: true },
   "agent.create.before": { waits: true },

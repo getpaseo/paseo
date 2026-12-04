@@ -20,6 +20,7 @@ export interface WorkspaceRenameOptions {
   host?: string;
   daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
   reset?: boolean;
+  forceUserTitle?: boolean;
 }
 
 /**
@@ -66,7 +67,9 @@ export async function runRenameCommand(
     } satisfies CommandError;
   });
   try {
-    const applied = await client.setWorkspaceTitle(workspaceId, title);
+    const applied = await client.setWorkspaceTitle(workspaceId, title, undefined, {
+      allowOverwriteUserTitle: options.forceUserTitle,
+    });
     return {
       type: "single",
       data: { workspaceId, title: applied.title },
