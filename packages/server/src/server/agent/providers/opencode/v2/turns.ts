@@ -156,6 +156,7 @@ interface TurnOptions {
   reconcile(): Promise<TurnSnapshot>;
   scheduleReconcile(): void;
   clearPermissions(): Promise<void>;
+  hasPendingQuestion(): boolean;
   reportReconciliationError(error: unknown): void;
 }
 interface Turn {
@@ -528,6 +529,10 @@ export class SessionTurns {
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
+    // Dismissing an open question ends OpenCode's execution and drops a steer sent into it, so
+    // refuse the steer and let the caller interrupt and send the message as a new turn.
+    if (options.clearPendingPermissions && this.options.hasPendingQuestion())
+      return { status: "unavailable" };
     await this.options.client().session.prompt({
       sessionID: this.options.id,
       ...this.promptInput(prompt),

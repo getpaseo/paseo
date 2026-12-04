@@ -194,6 +194,8 @@ export class OpenCodeV2Session implements AgentSession {
               "The user answered with a message instead of approving. Their message follows.",
           });
       },
+      hasPendingQuestion: () =>
+        this.permissions.list().some((request) => request.kind === "question"),
     });
     this.usage = new SessionUsage({
       client: () => this.client,

@@ -421,6 +421,47 @@ describe("OpenCode v2 session lifecycle", () => {
     }
   });
 
+  test("refuses a steer that would dismiss an open question so the message starts a new turn", async () => {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    let form: FormInfo | null = null;
+    let cancels = 0;
+    harness.api.session.form.list = async () => (form ? [form] : []);
+    harness.api.session.form.cancel = async () => {
+      cancels += 1;
+      form = null;
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("ask me something");
+      await expect.poll(() => harness.prompts).toHaveLength(1);
+      form = {
+        id: "question",
+        sessionID: "session",
+        title: "Color",
+        fields: [{ key: "color", type: "string", options: [{ label: "Red", value: "red" }] }],
+      };
+      harness.push({ id: "form", created: 2, type: "form.created", data: { form } });
+      await expect.poll(() => session.getPendingPermissions()).toHaveLength(1);
+
+      await expect(
+        session.steerActiveTurn!("actually, blue", {
+          expectedTurnId: turnId,
+          clearPendingPermissions: true,
+        }),
+      ).resolves.toEqual({ status: "unavailable" });
+      expect(harness.prompts).toHaveLength(1);
+      expect(cancels).toBe(0);
+      expect(session.getPendingPermissions()).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("ends the turn when the user denies a tool permission", async () => {
     const harness = new V2Harness();
     harness.autoComplete = false;
