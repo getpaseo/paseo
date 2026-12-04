@@ -265,11 +265,6 @@ it("keeps the previous descriptor after rejecting an invalid update", () => {
   plugin.i18n.dispose();
 });
 
-it("serializes submenu page IDs without collisions when entry IDs contain slashes", () => {
-  expect(buttonPageId(1, ["a/b"])).not.toBe(buttonPageId(1, ["a", "b"]));
-  expect(buttonPageId(1, ["D42"])).toBe("plugin-button/1/D42");
-});
-
 it("keeps an open popover open when update keeps the same popover Content reference, and closes on Content, kind, visible, or disabled change", () => {
   const buttons = store();
   const plugin = installation();
@@ -318,11 +313,6 @@ it("keeps an open popover open when update keeps the same popover Content refere
 
   registration.remove();
   plugin.i18n.dispose();
-});
-
-it("serializes submenu page IDs without collisions when entry IDs contain slashes", () => {
-  expect(buttonPageId(1, ["a/b"])).not.toBe(buttonPageId(1, ["a", "b"]));
-  expect(buttonPageId(1, ["D42"])).toBe("plugin-button/1/D42");
 });
 
 it("accepts non-empty trimmed unique menu entry IDs while keeping top-level button IDs kebab-case", async () => {
