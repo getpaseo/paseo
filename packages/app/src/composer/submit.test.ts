@@ -1,3 +1,4 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it, vi } from "vitest";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
 import {
@@ -25,6 +26,39 @@ function createDeferredPromise<T>() {
 }
 
 describe("submitAgentInput", () => {
+  it("explains an interrupted send and restores the draft", async () => {
+    let draft = "hello";
+    let sendError: string | null = null;
+    const result = await submitAgentInput({
+      message: draft,
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      queueMessage: async () => {
+        throw new Error("Expected to send directly");
+      },
+      submitMessage: async () => {
+        throw new DaemonConnectionError("Software caused connection abort");
+      },
+      getDraftRevision: () => 0,
+      clearDraft: () => {
+        draft = "";
+      },
+      setUserInput: (text) => {
+        draft = text;
+      },
+      setAttachments: () => {},
+      setSendError: (message) => {
+        sendError = message;
+      },
+      setIsProcessing: () => {},
+    });
+
+    expect(result).toBe("failed");
+    expect(draft).toBe("hello");
+    expect(sendError).toBe("Connection lost. Paseo could not confirm that your message was sent.");
+  });
+
   it("clears the composer before an in-flight submit resolves", async () => {
     const deferred = createDeferredPromise<void>();
     const queueMessage = vi.fn();
