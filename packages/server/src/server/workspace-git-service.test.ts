@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { join } from "node:path";
 import type pino from "pino";
-import type { ForgeService } from "../services/forge-service.js";
+import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
 import { GitHubAuthenticationError, GitHubCliMissingError } from "../services/github-service.js";
 import type {
   CheckoutSnapshotFacts,
@@ -953,6 +953,78 @@ describe("WorkspaceGitServiceImpl", () => {
         expect(service.readPrStatus(REPO_CWD)).toEqual({ ...original, stale: true });
         expect(getPullRequestStatus).toHaveBeenCalledTimes(lookups);
         expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test.each(["merged PR", "no PR"])(
+    "an older forge fallback keeps the newer %s observation after target release",
+    async (observation) => {
+      const initialTime = new Date();
+      const initial = createPullRequestStatusResult({ checkedAtMs: initialTime.getTime() });
+      const fallbackError = "Forge revalidation failed";
+      const retainPoll = vi.fn<NonNullable<ForgeService["retainCurrentPullRequestStatusPoll"]>>(
+        () => ({ unsubscribe: vi.fn() }),
+      );
+      const getPullRequestStatus = vi.fn(async () => initial);
+      const service = new WorkspaceGitServiceImpl({
+        logger: createLogger() as unknown as pino.Logger,
+        paseoHome: "/tmp/paseo-test",
+        deps: {
+          ...buildDefaultTestServiceDeps(),
+          getPullRequestStatus,
+          forgeOverrides: {
+            github: {
+              ...createGitHubServiceStub(),
+              retainCurrentPullRequestStatusPoll: retainPoll,
+            },
+          },
+          now: () => new Date(),
+        },
+      });
+
+      try {
+        const first = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        await service.getSnapshot(REPO_CWD);
+        await waitForObservationToSettle(service, 1);
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          status: { state: "open" },
+          updatedAt: initialTime.toISOString(),
+        });
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        const merged: CurrentPullRequestStatus = {
+          ...initial.status!,
+          state: "merged",
+          isMerged: true,
+          mergeable: "MERGEABLE",
+          checks: [],
+          checksStatus: "success",
+          reviewDecision: "approved",
+        };
+        const [poll] = retainPoll.mock.lastCall!;
+        poll.onStatus(observation === "merged PR" ? merged : null);
+        const observed = service.readPrStatus(REPO_CWD);
+        expect(observed).toMatchObject({
+          status: observation === "merged PR" ? { state: "merged", checksStatus: "success" } : null,
+          updatedAt: new Date().toISOString(),
+        });
+
+        first.unsubscribe();
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        getPullRequestStatus.mockResolvedValue({ ...initial, fallbackError });
+
+        service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        await waitForObservationToSettle(service, 1);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({
+          ...observed,
+          state: "error",
+          stale: true,
+          error: fallbackError,
+        });
       } finally {
         await service.dispose();
       }

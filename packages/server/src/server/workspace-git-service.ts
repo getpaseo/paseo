@@ -4395,12 +4395,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.publishedForgeStatus = null;
       return;
     }
-    const error = target.latestForgeFallbackError ?? getWorkspaceForgeError(forge);
-    const sameBranch =
-      previous?.snapshot.git.currentBranch === snapshot.git.currentBranch &&
-      previous?.snapshot.git.remoteUrl === snapshot.git.remoteUrl;
-    const previousForBranch = sameBranch ? previous : null;
-    const retainPrevious = error !== null && !target.latestForgeFallbackError;
+    const fallbackError = target.latestForgeFallbackError;
+    const error = fallbackError ?? getWorkspaceForgeError(forge);
+    const previousForBranch = getForgeStatusForBranch(previous, snapshot.git);
+    if (
+      fallbackError !== null &&
+      previousForBranch?.updatedAtMs != null &&
+      previousForBranch.updatedAtMs > checkedAtMs
+    ) {
+      // Self-heal polls publish independently of the checkout lookup's fallback cache.
+      target.publishedForgeStatus = { ...previousForBranch, snapshot, error: fallbackError };
+      return;
+    }
+
+    const retainPrevious = error !== null && fallbackError === null;
     const retained = retainPrevious ? previousForBranch : null;
     const updatedAtMs = retainPrevious ? (retained?.updatedAtMs ?? null) : checkedAtMs;
     target.publishedForgeStatus = {
@@ -5127,6 +5135,20 @@ function isWorkspacePrStatusRefreshing(target: WorkspaceGitTarget | undefined): 
     explicitPrRefresh !== null ||
     (refreshState.status === "in-flight" && refreshState.request.includeForge)
   );
+}
+
+function getForgeStatusForBranch(
+  status: PublishedForgeStatus | null,
+  git: WorkspaceGitRuntimeSnapshot["git"],
+): PublishedForgeStatus | null {
+  if (
+    status &&
+    status.snapshot.git.currentBranch === git.currentBranch &&
+    status.snapshot.git.remoteUrl === git.remoteUrl
+  ) {
+    return status;
+  }
+  return null;
 }
 
 function getWorkspaceForgeError(forge: WorkspaceGitRuntimeSnapshot["forge"]): string | null {
