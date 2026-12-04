@@ -503,13 +503,16 @@ export interface ManagedImportableSessionsResult {
   providerErrors: ImportableSessionProviderError[];
 }
 
-export type AgentAttentionCallback = (params: {
+export interface AgentAttentionEvent {
   agentId: string;
   provider: AgentProvider;
   reason: "finished" | "error" | "permission";
+  finishedTurnId?: string;
   /** When the agent's current unread attention started; null when the agent is read. */
   attentionTimestamp: Date | null;
-}) => void;
+}
+
+export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
@@ -5118,7 +5121,7 @@ export class AgentManager {
     );
     if (!shouldHoldBusyForReplacement) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent);
+      this.emitState(mutableAgent, { finishedTurnId: turnId });
     }
   }
 
@@ -5957,12 +5960,12 @@ export class AgentManager {
     });
   }
 
-  async getLastAssistantMessage(agentId: string): Promise<string | null> {
+  async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
     const scope: TimelineScope = { agentId };
     if (!(await this.timeline.describe(scope))) {
       return null;
     }
-    return await this.timeline.lastAssistantMessage(scope);
+    return await this.timeline.lastAssistantMessage(scope, turnId);
   }
 
   private getLastAssistantMessageFromTimeline(
@@ -7032,7 +7035,7 @@ export class AgentManager {
           this.finalizeForegroundTurn(agent, eventTurnId);
         } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
           // Publish autonomous readiness only after the tracked run has settled.
-          this.emitState(agent);
+          this.emitState(agent, { finishedTurnId: eventTurnId });
         }
       }
 
@@ -7837,9 +7840,12 @@ export class AgentManager {
     return parts.join("\n\n");
   }
 
-  private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {
+  private emitState(
+    agent: ManagedAgent,
+    options?: { persist?: boolean; finishedTurnId?: string },
+  ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    this.checkAndSetAttention(agent);
+    this.checkAndSetAttention(agent, options?.finishedTurnId);
     if (options?.persist !== false) {
       this.enqueueBackgroundPersist(agent);
     }
@@ -7872,7 +7878,7 @@ export class AgentManager {
     }
   }
 
-  private checkAndSetAttention(agent: ManagedAgent): void {
+  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string): void {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -7892,7 +7898,7 @@ export class AgentManager {
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {
-        this.broadcastAgentAttention(agent, "finished");
+        this.broadcastAgentAttention(agent, "finished", finishedTurnId);
       }
       return;
     }
@@ -7903,7 +7909,7 @@ export class AgentManager {
         attentionReason: "finished",
         attentionTimestamp: new Date(),
       };
-      this.broadcastAgentAttention(agent, "finished");
+      this.broadcastAgentAttention(agent, "finished", finishedTurnId);
     }
   }
 
@@ -7985,6 +7991,7 @@ export class AgentManager {
   private broadcastAgentAttention(
     agent: ManagedAgent,
     reason: "finished" | "error" | "permission",
+    finishedTurnId?: string,
   ): void {
     if (isDelegatedAgent(agent)) {
       return;
@@ -7994,6 +8001,7 @@ export class AgentManager {
       agentId: agent.id,
       provider: agent.provider,
       reason,
+      ...(finishedTurnId === undefined ? {} : { finishedTurnId }),
       attentionTimestamp: agent.attention.requiresAttention
         ? agent.attention.attentionTimestamp
         : null,

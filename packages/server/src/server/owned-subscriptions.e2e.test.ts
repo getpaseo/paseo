@@ -1386,6 +1386,37 @@ test("dictation failure belongs only to its requesting source and releases speec
   }
 });
 
+test("a tool-only turn uses the generic finish notification", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: daemon.staticDir,
+      modeId: "bypassPermissions",
+    });
+
+    await client.sendMessage(agent.id, "Respond with exactly: Previous report is ready.");
+    await expect.poll(() => bodies).toEqual(["Previous report is ready."]);
+    await client.clearAgentAttention(agent.id);
+
+    await client.sendMessage(agent.id, "Run echo hello without replying");
+    await expect.poll(() => bodies.length).toBe(2);
+    expect(bodies[1]).toBe("Finished working.");
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+});
+
 test("a legacy socket cannot borrow a modern sibling's directory observation", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
