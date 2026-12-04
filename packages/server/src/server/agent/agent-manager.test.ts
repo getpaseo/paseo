@@ -5,7 +5,7 @@ import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
 } from "./agent-messages/index.js";
-import { expect, test, vi, onTestFinished } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,7 +22,8 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
-import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
+import { AgentTimeline, createStoredAgentTimeline, type TimelineScope } from "./timeline/index.js";
+import type { ProviderSubagentDescriptor } from "./provider-subagents/store.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -13985,6 +13986,372 @@ test("a child an earlier runtime reported running is live activity only once the
     await storage.flush().catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+describe("a child left running by a runtime that stopped without reporting its end", () => {
+  const childReport = (
+    status: "running" | "completed" | "failed",
+    timestamp?: string,
+    id = "provider-child",
+  ): Extract<AgentStreamEvent, { type: "provider_subagent" }> => ({
+    type: "provider_subagent",
+    provider: "codex",
+    event: {
+      type: "upsert",
+      id,
+      title: "Provider child",
+      status,
+      ...(timestamp ? { timestamp } : {}),
+    },
+  });
+
+  /**
+   * Holds the first read of one child's stored state until the test releases it, and fails the
+   * next child descriptor write on request.
+   */
+  class GatedChildBackend extends DeferredTimelineBackend {
+    failNextSetChild = false;
+
+    private gate: { subagentId: string; reached: Deferred<void>; release: Deferred<void> } | null =
+      null;
+
+    hold(subagentId: string): { reached: Promise<void>; release: () => void } {
+      const gate = { subagentId, reached: deferred<void>(), release: deferred<void>() };
+      this.gate = gate;
+      return { reached: gate.reached.promise, release: () => gate.release.resolve() };
+    }
+
+    override async child(scope: TimelineScope) {
+      const gate = this.gate;
+      if (gate && scope.subagentId === gate.subagentId) {
+        this.gate = null;
+        gate.reached.resolve();
+        await gate.release.promise;
+      }
+      return super.child(scope);
+    }
+
+    override async setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor) {
+      if (this.failNextSetChild) {
+        this.failNextSetChild = false;
+        throw new Error("disk full");
+      }
+      return super.setChild(scope, descriptor);
+    }
+  }
+
+  /** Re-reads the provider history without consuming it, as Claude's resumed sessions do. */
+  class HistorySession extends TestAgentSession {
+    historyStreams = 0;
+
+    constructor(
+      config: AgentSessionConfig,
+      private readonly history: () => readonly AgentStreamEvent[],
+    ) {
+      super(config);
+    }
+
+    override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+      this.historyStreams += 1;
+      yield* this.history();
+    }
+
+    async readProviderSubagentHistory(): Promise<
+      Extract<AgentStreamEvent, { type: "provider_subagent" }>[]
+    > {
+      return this.history().flatMap((event) => (event.type === "provider_subagent" ? [event] : []));
+    }
+  }
+
+  async function withStrandedChild(
+    run: (context: {
+      manager: AgentManager;
+      parentId: string;
+      providerHistory: AgentStreamEvent[];
+      sessions: HistorySession[];
+      events: AgentManagerEvent[];
+      backend: GatedChildBackend;
+      load: () => Promise<unknown>;
+    }) => Promise<void>,
+    strandedIds: readonly string[] = ["provider-child"],
+  ): Promise<void> {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stranded-provider-child-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const backend = new GatedChildBackend();
+    const providerHistory: AgentStreamEvent[] = [childReport("running")];
+    const sessions: HistorySession[] = [];
+    class HistoryClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new HistorySession(config, () => providerHistory);
+        sessions.push(session);
+        return session;
+      }
+
+      override async resumeSession(
+        handle: AgentPersistenceHandle,
+        config?: Partial<AgentSessionConfig>,
+      ): Promise<AgentSession> {
+        const session = new HistorySession(
+          { provider: "codex", cwd: config?.cwd ?? workdir },
+          () => providerHistory,
+        );
+        session.describePersistence = () => handle;
+        sessions.push(session);
+        return session;
+      }
+    }
+    const first = new AgentManager({
+      clients: { codex: new HistoryClient() },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    const next = new AgentManager({
+      clients: { codex: new HistoryClient() },
+      registry: storage,
+      logger,
+      timeline: new AgentTimeline(backend),
+    });
+    try {
+      const parent = await first.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      for (const id of strandedIds) {
+        sessions[0]!.pushEvent(childReport("running", "2026-12-03T15:04:26.000Z", id));
+      }
+      await first.flush();
+      await storage.flush();
+      // The first daemon quits without closing its agent, as an update does.
+      const events: AgentManagerEvent[] = [];
+      next.subscribe((event) => events.push(event), { replayState: false });
+      await run({
+        manager: next,
+        parentId: parent.id,
+        providerHistory,
+        sessions,
+        events,
+        backend,
+        load: () =>
+          ensureAgentLoaded(parent.id, { agentManager: next, agentStorage: storage, logger }),
+      });
+    } finally {
+      await Promise.all(next.listAgents().map((agent) => next.closeAgent(agent.id))).catch(
+        () => undefined,
+      );
+      await storage.flush().catch(() => undefined);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  }
+
+  function childUpserts(events: AgentManagerEvent[], id = "provider-child"): string[] {
+    return events.flatMap((event) =>
+      event.type === "provider_subagent" &&
+      event.event.type === "upsert" &&
+      event.event.subagent.id === id
+        ? [event.event.subagent.status]
+        : [],
+    );
+  }
+
+  /** Lets a pushed live event reach the manager's session queue without waiting for its write. */
+  async function deliverLiveEvent(): Promise<void> {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  test("a running report the store fails to record does not make the child live", async () => {
+    await withStrandedChild(async ({ manager, parentId, sessions, events, backend, load }) => {
+      await load();
+      sessions.at(-1)!.pushEvent(childReport("completed"));
+      await manager.flush();
+      backend.failNextSetChild = true;
+
+      sessions.at(-1)!.pushEvent(childReport("running"));
+      await manager.flush();
+
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "completed",
+      );
+      expect(childUpserts(events)).toEqual(["completed"]);
+      expect(await manager.listProviderSubagentActivity()).toEqual([]);
+      expect(runtimeIsCollectable(manager, parentId)).toBe(true);
+    });
+  });
+
+  test("a child the live runtime reports running while later children settle is published running last", async () => {
+    const ids = ["child-a", "child-b", "child-c"];
+    await withStrandedChild(
+      async ({ manager, parentId, providerHistory, sessions, events, backend, load }) => {
+        await load();
+        for (const id of ids) {
+          providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z", id));
+        }
+        const held = backend.hold("child-b");
+
+        const reconcile = manager.reconcileProviderHistory(parentId);
+        // child-a is settled; child-b's write is waiting on storage when the live runtime reports
+        // child-a running again.
+        await held.reached;
+        sessions.at(-1)!.pushEvent(childReport("running", undefined, "child-a"));
+        await deliverLiveEvent();
+        held.release();
+        expect(await reconcile).toEqual({ kind: "unchanged" });
+        await manager.flush();
+
+        expect((await manager.getProviderSubagent(parentId, "child-a"))?.status).toBe("running");
+        expect(childUpserts(events, "child-a").at(-1)).toBe("running");
+        for (const id of ["child-b", "child-c"]) {
+          expect((await manager.getProviderSubagent(parentId, id))?.status).toBe("failed");
+          expect(childUpserts(events, id)).toEqual(["failed"]);
+        }
+      },
+      ids,
+    );
+  });
+
+  test("a child Reload agent imports that the live runtime reports running meanwhile is published running last", async () => {
+    await withStrandedChild(
+      async ({ manager, parentId, providerHistory, sessions, events, backend, load }) => {
+        await load();
+        // The conversation was continued outside Paseo, with new children in the new turn.
+        providerHistory.push(
+          {
+            type: "timeline",
+            provider: "codex",
+            item: { type: "user_message", text: "review", messageId: "provider-2" },
+          },
+          childReport("completed", "2026-12-03T15:30:00.000Z", "child-x"),
+          childReport("completed", "2026-12-03T15:30:00.000Z", "child-y"),
+          childReport("completed", "2026-12-03T15:30:00.000Z", "child-z"),
+        );
+        const held = backend.hold("child-y");
+
+        const reconcile = manager.reconcileProviderHistory(parentId);
+        await held.reached;
+        sessions.at(-1)!.pushEvent(childReport("running", undefined, "child-x"));
+        await deliverLiveEvent();
+        held.release();
+        expect(await reconcile).toEqual({ kind: "appended" });
+        await manager.flush();
+
+        expect((await manager.getProviderSubagent(parentId, "child-x"))?.status).toBe("running");
+        expect(childUpserts(events, "child-x").at(-1)).toBe("running");
+        for (const id of ["child-y", "child-z"]) {
+          expect(childUpserts(events, id)).toEqual(["completed"]);
+        }
+      },
+    );
+  });
+
+  test("resuming the parent ends it as the provider history records, without consuming that history", async () => {
+    await withStrandedChild(
+      async ({ manager, parentId, providerHistory, sessions, events, load }) => {
+        providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z"));
+
+        await load();
+
+        expect(await manager.getProviderSubagent(parentId, "provider-child")).toMatchObject({
+          status: "failed",
+          createdAt: "2026-12-03T15:04:26.000Z",
+          updatedAt: "2026-12-03T15:11:04.509Z",
+        });
+        expect(childUpserts(events)).toEqual(["failed"]);
+        expect(sessions.at(-1)!.historyStreams).toBe(0);
+        expect(await manager.listProviderSubagentActivity()).toEqual([]);
+      },
+    );
+  });
+
+  test("resuming the parent keeps it running when the provider history has no ending", async () => {
+    await withStrandedChild(async ({ manager, parentId, events, load }) => {
+      await load();
+
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "running",
+      );
+      expect(childUpserts(events)).toEqual([]);
+    });
+  });
+
+  test("Reload agent ends it when the provider history is otherwise unchanged", async () => {
+    await withStrandedChild(async ({ manager, parentId, providerHistory, events, load }) => {
+      await load();
+      providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z"));
+
+      expect(await manager.reconcileProviderHistory(parentId)).toEqual({ kind: "unchanged" });
+
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "failed",
+      );
+      expect(childUpserts(events)).toEqual(["failed"]);
+    });
+  });
+
+  test("the live runtime's report wins over the provider history", async () => {
+    await withStrandedChild(async ({ manager, parentId, providerHistory, sessions, load }) => {
+      await load();
+      sessions.at(-1)!.pushEvent(childReport("running"));
+      await manager.flush();
+      providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z"));
+
+      expect(await manager.reconcileProviderHistory(parentId)).toEqual({ kind: "unchanged" });
+
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "running",
+      );
+      expect(await manager.listProviderSubagentActivity()).toEqual([
+        expect.objectContaining({ id: "provider-child" }),
+      ]);
+    });
+  });
+
+  test("a live report that arrives during or after the history read leaves it running", async () => {
+    await withStrandedChild(
+      async ({ manager, parentId, providerHistory, sessions, events, load }) => {
+        await load();
+        providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z"));
+
+        const reconcile = manager.reconcileProviderHistory(parentId);
+        sessions.at(-1)!.pushEvent(childReport("running"));
+        await reconcile;
+        await manager.flush();
+
+        expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+          "running",
+        );
+        expect(childUpserts(events).at(-1)).toBe("running");
+        expect(await manager.listProviderSubagentActivity()).toEqual([
+          expect.objectContaining({ id: "provider-child" }),
+        ]);
+
+        sessions.at(-1)!.pushEvent(childReport("completed"));
+        await manager.flush();
+        expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+          "completed",
+        );
+        expect(await manager.listProviderSubagentActivity()).toEqual([]);
+      },
+    );
+  });
+
+  test("a child the provider reports running again after it was ended runs again", async () => {
+    await withStrandedChild(async ({ manager, parentId, providerHistory, sessions, load }) => {
+      providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z"));
+      await load();
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "failed",
+      );
+
+      sessions.at(-1)!.pushEvent(childReport("running"));
+      await manager.flush();
+
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "running",
+      );
+      expect(await manager.listProviderSubagentActivity()).toEqual([
+        expect.objectContaining({ id: "provider-child" }),
+      ]);
+    });
+  });
 });
 
 test("load waits for an in-flight explicit close and creates one resumed runtime", async () => {
