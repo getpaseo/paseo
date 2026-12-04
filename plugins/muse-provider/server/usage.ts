@@ -15,6 +15,7 @@ import { MspConnection } from "./connection.js";
 import { usageSchema } from "./wire.js";
 
 const inputSchema = z.object({ account: z.string() }).strict();
+const refreshSchema = usageSchema.extend({ tierName: z.string().optional() });
 type Observation = z.infer<typeof usageSchema>;
 
 function accountKey(env: ProviderLaunch["env"]): string {
@@ -40,7 +41,10 @@ export class Usage {
   detach(id: string): void {
     this.sessions.delete(id);
   }
-  private async read(account: string, launch: ProviderLaunch): Promise<Observation> {
+  private async read(
+    account: string,
+    launch: ProviderLaunch,
+  ): Promise<Observation & { planLabel?: string }> {
     const readers = [...this.sessions.values()].filter((session) => session.account === account);
     if (readers.length > 0) {
       const observations = await Promise.all(readers.map((session) => session.read()));
@@ -48,12 +52,14 @@ export class Usage {
         observation.usage ? [observation.usage] : [],
       );
       usages.sort((a, b) => b.observedAtMs - a.observedAtMs);
-      return usages.length > 0 ? { usage: usages[0] } : {};
+      const [usage] = usages;
+      return { usage, planLabel: usage?.tier };
     }
     const host = new MspConnection({ launch });
     try {
       await host.initialize();
-      return await host.request("usage/read", {}, usageSchema);
+      const { usage, tierName } = await host.request("usage/refresh", {}, refreshSchema);
+      return { usage, planLabel: tierName };
     } finally {
       await host.close();
     }
@@ -85,13 +91,13 @@ export class Usage {
         const launch = this.launches.get(account);
         if (!launch) throw new Error("Muse login no longer exists");
         try {
-          const { usage } = await this.read(account, launch);
+          const { usage, planLabel } = await this.read(account, launch);
           if (!usage) return unavailable({ kind: "no_quota", detail: "No usage quota reported" });
           const observedAt = new Date(usage.observedAtMs).toISOString();
           return {
             status: "available",
             observedAt,
-            planLabel: usage.tier,
+            planLabel,
             windows: [
               windowFromReportedDuration({
                 durationSeconds: usage.window.windowDurationMins * 60,

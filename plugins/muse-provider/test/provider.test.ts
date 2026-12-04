@@ -1619,6 +1619,36 @@ for (const usage of [
   });
 }
 
+test("usage source refreshes quota without an open Muse agent", async () => {
+  const h = await harness("catalog-controls", {
+    MUSE_TEST_USAGE_REFRESH: JSON.stringify({
+      tierName: "Muse Code High Usage",
+      subscriptionActive: true,
+      usage: {
+        observedAtMs: 1700000000000,
+        tier: "123456789",
+        window: { usedPercent: 25, resetsAtMs: 1700018000000, windowDurationMins: 300 },
+        weekly: { usedPercent: 60, resetsAtMs: 1700604800000 },
+      },
+    }),
+  });
+  expect(await h.provider.status!({ launch: h.launch })).toEqual({ available: true });
+  const accounts = await h.usageSource.discover({ kind: "global" });
+  expect(accounts).toHaveLength(1);
+  const report = await h.usageSource.fetch(accounts[0]!.input);
+  expect(report, JSON.stringify(report)).toMatchObject({
+    status: "available",
+    planLabel: "Muse Code High Usage",
+    observedAt: "2023-11-14T22:13:20.000Z",
+    windows: [
+      { id: "five_hour", usedPct: 25, remainingPct: 75 },
+      { id: "weekly", usedPct: 60, remainingPct: 40 },
+    ],
+  });
+  const methods = (await h.recorded()).map((frame) => frame.method);
+  expect(methods.filter((method) => method?.startsWith("usage/"))).toEqual(["usage/refresh"]);
+});
+
 test("a terminal before turn admission does not start an idle watchdog", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_ACK_LAST: "1" });
   await h.open();
