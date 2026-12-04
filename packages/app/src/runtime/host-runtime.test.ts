@@ -169,8 +169,19 @@ class FakeDaemonClient {
     hosts: [],
   });
 
+  private hostDirectoryListeners = new Set<(message: SessionOutboundMessage) => void>();
+
   observeHosts() {
-    return subscriptionFixture(this.hostDirectory, () => () => {});
+    return subscriptionFixture(this.hostDirectory, (receive) => {
+      this.hostDirectoryListeners.add(receive);
+      return () => this.hostDirectoryListeners.delete(receive);
+    });
+  }
+
+  emitHostDirectory(directory: HostDirectory): void {
+    for (const receive of this.hostDirectoryListeners) {
+      receive({ type: "hosts.changed", payload: { subscriptionId: "sub_hosts", directory } });
+    }
   }
 
   public ownedSubscriptions = true;
@@ -2845,6 +2856,118 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
 }
 
 describe("HostRuntimeStore", () => {
+  it.each(["relay", "relay and Via C", "last connection", "whole host"] as const)(
+    "keeps an explicitly removed Via route absent (%s)",
+    async (scenario) => {
+      const keepRelay = scenario === "relay" || scenario === "relay and Via C";
+      const keepViaC = scenario === "relay and Via C";
+      const relay: HostConnection = {
+        id: "relay:relay.example.test:443",
+        type: "relay",
+        relayEndpoint: "relay.example.test:443",
+        daemonPublicKeyB64: "pk_b",
+      };
+      const listing = (origin: string, targets: string[]): HostDirectory => ({
+        self: { serverId: origin, label: origin },
+        hosts: targets.map((target) => ({
+          registrationId: `reg_${target}`,
+          serverId: target,
+          label: target,
+          source: { id: "user", key: target },
+          metadata: {},
+          enabled: true,
+          status: "online",
+          targetDescription: "relay",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        })),
+      });
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:e2e": "1",
+        [REGISTRY_KEY]: JSON.stringify(
+          keepRelay ? [makeHost({ serverId: "srv_b", connections: [relay] })] : [],
+        ),
+      });
+      const makeStore = (targets: string[]) => {
+        const originA = makeConnectedProbeClient(5);
+        originA.connectedHosts = true;
+        originA.hostDirectory = Promise.resolve(listing("srv_a", targets));
+        const originC = makeConnectedProbeClient(5);
+        originC.connectedHosts = true;
+        originC.hostDirectory = Promise.resolve(listing("srv_c", ["srv_b"]));
+        const origins = new Map([
+          ["srv_a", originA],
+          ["srv_c", originC],
+        ]);
+        const relayClient = makeConnectedProbeClient(5);
+        const store = new HostRuntimeStore({
+          storage,
+          replicaRowStore: createMemoryReplicaRowStore(),
+          revokePushNotifications: async () => undefined,
+          onHostTrustReset: () => {},
+          deps: {
+            getClientId: async () => "cid_via_removal",
+            createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+            connectToDaemon: async ({ host, connection }) => {
+              const origin = origins.get(host.serverId);
+              const client =
+                origin ??
+                (connection.type === "relay" ? relayClient : makeConnectedProbeClient(10));
+              return {
+                client: client as unknown as DaemonClient,
+                serverId: host.serverId,
+                hostname: host.label,
+              };
+            },
+          },
+        });
+        return { store, originA, relayClient };
+      };
+      const connections = (store: HostRuntimeStore, serverId = "srv_b") =>
+        store
+          .getHosts()
+          .find((host) => host.serverId === serverId)
+          ?.connections.map(({ id }) => id);
+      const expected = keepRelay ? [relay.id, ...(keepViaC ? ["via:srv_c"] : [])] : undefined;
+      const { store, originA } = makeStore(["srv_b"]);
+      const restarted = makeStore(["srv_b", "srv_snapshot"]);
+      try {
+        await store.boot();
+        await store.upsertDirectConnection({ serverId: "srv_a", endpoint: "a:6767" });
+        if (keepViaC) {
+          await store.upsertDirectConnection({ serverId: "srv_c", endpoint: "c:6767" });
+        }
+        await vi.waitFor(() => {
+          expect(connections(store)).toContain("via:srv_a");
+          if (keepViaC) expect(connections(store)).toContain("via:srv_c");
+        });
+
+        if (scenario === "whole host") await store.removeHost("srv_b");
+        else await store.removeConnection("srv_b", "via:srv_a");
+        expect(connections(store)).toEqual(expected);
+
+        originA.emitHostDirectory(listing("srv_a", ["srv_b", "srv_update"]));
+        expect(connections(store, "srv_update")).toEqual(["via:srv_a"]);
+        expect.soft(connections(store), "after hosts.changed").toEqual(expected);
+
+        store.syncHosts([]);
+        await restarted.store.boot();
+        await vi.waitFor(() =>
+          expect(connections(restarted.store, "srv_snapshot")).toEqual(["via:srv_a"]),
+        );
+        expect(connections(restarted.store), "after the fresh snapshot").toEqual(expected);
+        if (scenario === "relay") {
+          await waitForHostOnline(restarted.store, "srv_b");
+          expect(restarted.store.getClient("srv_b")).toBe(restarted.relayClient);
+        }
+      } finally {
+        store.syncHosts([]);
+        restarted.store.syncHosts([]);
+      }
+    },
+  );
+
   function gatewayRecoveryFixture() {
     const parent = new FakeDaemonClient();
     parent.connectedHosts = true;

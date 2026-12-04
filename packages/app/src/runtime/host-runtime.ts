@@ -55,7 +55,7 @@ import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemo
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
-import { readValidatedString } from "@/storage/validated-storage";
+import { readValidatedJson, readValidatedString } from "@/storage/validated-storage";
 import {
   selectBestConnection,
   type ConnectionCandidate,
@@ -1920,6 +1920,11 @@ export class HostRuntimeController {
 }
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+const REMOVED_VIA_ROUTES_STORAGE_KEY = "@paseo:removed-via-routes";
+
+function viaRouteKey(targetServerId: string, originServerId: string): string {
+  return JSON.stringify([targetServerId, originServerId]);
+}
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
@@ -2032,6 +2037,8 @@ export class HostRuntimeStore {
   private hostListVersion = 0;
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
+  private removedViaRoutes = new Set<string>();
+  private removedViaRoutesWrite = Promise.resolve();
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
@@ -2144,6 +2151,12 @@ export class HostRuntimeStore {
     let shouldPersistHosts = false;
     let profiles: HostProfile[] = [];
     try {
+      const removedViaRoutes = await readValidatedJson(
+        this.storage,
+        REMOVED_VIA_ROUTES_STORAGE_KEY,
+        z.array(z.string()),
+      );
+      this.removedViaRoutes = new Set(removedViaRoutes);
       const stored = await this.readStoredRegistry();
       if (stored) {
         // An entry this build can't read skips only that host or connection, and stays stored.
@@ -2704,10 +2717,13 @@ export class HostRuntimeStore {
   async removeHost(serverId: string): Promise<void> {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     this.onHostTrustReset(serverId);
+    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
+    const removedRoutes = this.rememberRemovedViaRoutes(serverId, host?.connections ?? []);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
     this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
+    if (removedRoutes) await this.persistRemovedViaRoutes();
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
@@ -2716,6 +2732,10 @@ export class HostRuntimeStore {
       await this.removeHost(serverId);
       return;
     }
+    const removedRoutes = this.rememberRemovedViaRoutes(
+      serverId,
+      host?.connections.filter((connection) => connection.id === connectionId) ?? [],
+    );
     const now = new Date().toISOString();
     const next = this.hosts
       .map((daemon) => {
@@ -2738,6 +2758,29 @@ export class HostRuntimeStore {
       .filter((entry): entry is HostProfile => entry !== null);
     this.setHostsAndSync(next);
     await this.persistHosts();
+    if (removedRoutes) await this.persistRemovedViaRoutes();
+  }
+
+  private rememberRemovedViaRoutes(serverId: string, connections: HostConnection[]): boolean {
+    let removedRoute = false;
+    for (const connection of connections) {
+      if (connection.type === "routed") {
+        this.removedViaRoutes.add(viaRouteKey(serverId, connection.originServerId));
+        removedRoute = true;
+      }
+    }
+    return removedRoute;
+  }
+
+  private persistRemovedViaRoutes(): Promise<void> {
+    const write = this.removedViaRoutesWrite.then(() =>
+      this.storage.setItem(
+        REMOVED_VIA_ROUTES_STORAGE_KEY,
+        JSON.stringify([...this.removedViaRoutes]),
+      ),
+    );
+    this.removedViaRoutesWrite = write.catch(() => undefined);
+    return write;
   }
 
   private async upsertHostConnection(input: {
@@ -2929,6 +2972,7 @@ export class HostRuntimeStore {
       if (this.hostObservations.get(serverId)?.client !== client) return;
       for (const target of directory.hosts) {
         if (!target.serverId || target.serverId === serverId) continue;
+        if (this.removedViaRoutes.has(viaRouteKey(target.serverId, serverId))) continue;
         const { profiles: next } = upsertHostConnectionInProfiles({
           profiles: this.hosts,
           serverId: target.serverId,
