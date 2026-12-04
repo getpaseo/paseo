@@ -145,6 +145,10 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.requireState(scope).projection.isRetired(entry);
   }
 
+  hasItemInTurn(scope: TimelineScope, item: AgentTimelineItem, turnId: string): boolean {
+    return this.states.get(scopeKey(scope))?.projection.hasItemInTurn(item, turnId) === true;
+  }
+
   promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.requireState(scope)
       .projection.getRows()

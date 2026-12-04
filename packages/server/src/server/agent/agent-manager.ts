@@ -30,6 +30,7 @@ import {
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
+import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
@@ -135,6 +136,7 @@ import {
   type ForegroundPromptStart,
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
+  type TrackedAgentRun,
 } from "./agent-run-state.js";
 import {
   invokeRewindCapability,
@@ -285,11 +287,21 @@ export interface SwitchAgentProviderResult {
 type RunCancellationCause = "reload" | "replace" | "rewind" | "stop" | "switch";
 
 export class AgentRunCancellationError extends Error {
+  readonly deliveryOutcome?: "not_submitted";
+
   constructor(agentId: string, action: RunCancellationCause) {
-    super(
-      `Cannot ${action} agent ${agentId} because its active run cancellation was not acknowledged`,
-    );
+    const reason = "Paseo could not confirm the agent stopped.";
+    const message = {
+      stop: `${reason} Try Stop again.`,
+      replace: `${reason} Your message was not sent. Try Stop, then retry your message.`,
+      reload: `Cannot reload agent ${agentId}. ${reason} Try Stop first.`,
+      rewind: `Cannot rewind agent ${agentId}. ${reason} Try Stop first.`,
+      switch: `Cannot switch agent ${agentId} because its active run cancellation was not acknowledged`,
+    }[action];
+    super(message);
     this.name = "AgentRunCancellationError";
+    // Replacement stops here, before reserving or submitting the new prompt.
+    if (action === "replace") this.deliveryOutcome = "not_submitted";
   }
 }
 
@@ -5593,10 +5605,15 @@ export class AgentManager {
     agentId: string,
     cause: RunCancellationCause,
   ): Promise<AgentRunCancellationResult> {
-    const cancellation = this.runForegroundMutation(agentId, () => {
-      this.requireSessionAgent(agentId).pendingReplacement = false;
-      return this.cancelAgentRunNow(agentId, cause);
-    });
+    const cancellation = this.runForegroundMutation(
+      agentId,
+      async (): Promise<AgentRunCancellationResult> => {
+        const agent = this.requireAgent(agentId);
+        if (!agent.session) return { status: "not_running" };
+        agent.pendingReplacement = false;
+        return this.cancelAgentRunNow(agentId, cause);
+      },
+    );
     this.pendingCancellations.set(agentId, cancellation);
     try {
       return await cancellation;
@@ -5615,7 +5632,7 @@ export class AgentManager {
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
-    if (!run) {
+    if (!run && !agent.session.hasPendingInterruptRecovery?.()) {
       return this.providerSwitchReservations.has(agentId)
         ? { status: "refused" }
         : { status: "not_running" };
@@ -5623,7 +5640,9 @@ export class AgentManager {
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
     }
+    if (!run) return this.retryInterruptRecovery(agent);
 
+    const interruptedPermissions = new Map(agent.pendingPermissions);
     const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
@@ -5631,11 +5650,41 @@ export class AgentManager {
     });
 
     if (!interruptAcknowledged) {
-      return { status: settlement === "completed" ? "settled" : "refused" };
+      return {
+        status:
+          settlement === "completed" && !agent.session.hasPendingInterruptRecovery?.()
+            ? "settled"
+            : "refused",
+      };
+    }
+
+    if (settlement === "timed_out") await this.settleAcknowledgedInterrupt(agent, run);
+
+    if (agent.pendingPermissions.size > 0) {
+      this.resolvePendingPermissionsForAgent(
+        agent,
+        agent.provider,
+        { requests: interruptedPermissions },
+        "Interrupted",
+      );
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+    }
+    return { status: "settled" };
+  }
+
+  private async settleAcknowledgedInterrupt(
+    agent: ActiveManagedAgent,
+    run: TrackedAgentRun,
+  ): Promise<void> {
+    const agentId = agent.id;
+    // A terminal event can make room for a successor while Stop awaits provider acknowledgement.
+    if (this.runs.getRun(agentId) !== run) {
+      return;
     }
 
     const runTurnId = this.runs.getTurnId(agentId);
-    if (settlement === "timed_out" && runTurnId) {
+    if (runTurnId) {
       this.logger.warn(
         { agentId, turnId: runTurnId, kind: run.kind },
         "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
@@ -5647,7 +5696,7 @@ export class AgentManager {
         turnId: runTurnId,
       });
       await run.settledPromise;
-    } else if (settlement === "timed_out" && run.kind === "foreground") {
+    } else if (run.kind === "foreground") {
       this.logger.warn(
         { agentId, kind: run.kind },
         "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
@@ -5658,7 +5707,7 @@ export class AgentManager {
         this.touchUpdatedAt(agent);
         this.emitState(agent);
       }
-    } else if (settlement === "timed_out" && run.kind === "autonomous") {
+    } else if (run.kind === "autonomous") {
       this.logger.warn(
         { agentId, kind: run.kind },
         "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
@@ -5669,13 +5718,15 @@ export class AgentManager {
         reason: "interrupted",
       });
     }
+  }
 
-    if (agent.pendingPermissions.size > 0) {
-      this.resolvePendingPermissionsForAgent(agent, agent.provider, undefined, "Interrupted");
-      this.touchUpdatedAt(agent);
-      this.emitState(agent);
-    }
-    return { status: "settled" };
+  private async retryInterruptRecovery(
+    agent: ActiveManagedAgent,
+  ): Promise<AgentRunCancellationResult> {
+    const stopped = await this.interruptSession(agent.session, agent.id);
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
+    return { status: stopped ? "settled" : "refused" };
   }
 
   private async cancelAgentRunBefore(
@@ -6713,14 +6764,33 @@ export class AgentManager {
       return;
     }
     const pendingRun = this.runs.getPendingRun(agentId);
-    if (pendingRun?.start.status === "pending") {
+    let stagedUpdate:
+      | { run: PendingForegroundRun; item: AgentTimelineItem; turnId: string }
+      | undefined;
+    if (
+      pendingRun?.start.status === "pending" &&
+      event.type !== "provider_subagent" &&
+      event.type !== "background_work"
+    ) {
+      // Stage in arrival order. A durable lookup may finish after startup drains this array.
       pendingRun.stagedEvents.push(event);
-      return;
+      const turnId = getAgentStreamEventTurnId(event);
+      if (event.type !== "timeline" || !turnId || timelineItemIdentity(event.item) === null) return;
+      stagedUpdate = { run: pendingRun, item: event.item, turnId };
     }
     const previous = this.sessionEventTails.get(agentId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
       .then(async () => {
+        if (stagedUpdate) {
+          const { run, item, turnId } = stagedUpdate;
+          // Updates to existing rows survive a failed start. If startup has already
+          // drained the event, its ordinary dispatch owns the update.
+          if (!(await this.timeline.hasItemInTurn({ agentId }, item, turnId))) return;
+          const index = run.stagedEvents.indexOf(event);
+          if (index === -1) return;
+          run.stagedEvents.splice(index, 1);
+        }
         const current = this.agents.get(agentId);
         if (!current) {
           return;
@@ -7550,10 +7620,13 @@ export class AgentManager {
   private resolvePendingPermissionsForAgent(
     agent: ActiveManagedAgent,
     provider: AgentProvider,
-    options: { fromHistory?: boolean } | undefined,
+    options:
+      | { fromHistory?: boolean; requests?: ReadonlyMap<string, AgentPermissionRequest> }
+      | undefined,
     message: string,
   ): void {
-    for (const [requestId] of agent.pendingPermissions) {
+    for (const [requestId, request] of agent.pendingPermissions) {
+      if (options?.requests && options.requests.get(requestId) !== request) continue;
       agent.pendingPermissions.delete(requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(agent.id, {

@@ -6,6 +6,7 @@
   python3,
   makeWrapper,
   autoPatchelfHook,
+  procps,
   # node-pty needs libuv headers on Linux
   libuv,
   # Exposed so downstream flakes that follow a different nixpkgs revision
@@ -19,6 +20,9 @@
   npmDepsHash ? lib.fileContents ./npm-deps.hash,
 }:
 
+let
+  processToolsPath = if stdenv.hostPlatform.isLinux then lib.makeBinPath [ procps ] else "/bin:/usr/bin";
+in
 buildNpmPackage rec {
   pname = "paseo";
   version = (builtins.fromJSON (builtins.readFile ../package.json)).version;
@@ -135,11 +139,13 @@ buildNpmPackage rec {
     # Keep Paseo's runtime mode separate from NODE_ENV, which belongs to spawned agents.
     makeWrapper ${nodejs}/bin/node $out/bin/paseo-server \
       --add-flags "$out/lib/paseo/packages/server/dist/scripts/supervisor-entrypoint.js" \
+      --set PASEO_PROCESS_TOOLS_PATH "${processToolsPath}" \
       --set PASEO_NODE_ENV production
 
     # Create wrapper for the CLI
     makeWrapper ${nodejs}/bin/node $out/bin/paseo \
       --add-flags "$out/lib/paseo/packages/cli/dist/index.js" \
+      --set PASEO_PROCESS_TOOLS_PATH "${processToolsPath}" \
       --set NODE_PATH "$out/lib/paseo/node_modules"
 
     runHook postInstall

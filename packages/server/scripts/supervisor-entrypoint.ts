@@ -102,6 +102,14 @@ async function main(): Promise<void> {
   const config = parseConfig(process.argv.slice(2));
   const workerEntry = config.devMode ? resolveDevWorkerEntry() : resolveWorkerEntry();
   const workerExecArgv = resolveWorkerExecArgv(workerEntry, config.devMode);
+  // Nix supplies the process inventory tools separately because the desktop login
+  // shell and systemd can each supply a PATH that omits them.
+  const processToolsPath = process.env.PASEO_PROCESS_TOOLS_PATH;
+  if (processToolsPath) {
+    process.env.PATH = process.env.PATH
+      ? [processToolsPath, process.env.PATH].join(path.delimiter)
+      : processToolsPath;
+  }
   const workerEnv: NodeJS.ProcessEnv = { ...process.env };
   const packagedNodeEntrypointRunner =
     process.env.ELECTRON_RUN_AS_NODE === "1"
