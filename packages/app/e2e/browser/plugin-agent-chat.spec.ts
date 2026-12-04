@@ -2,6 +2,7 @@ import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 
 const PLUGIN_ID = "agent-chat-example";
@@ -14,6 +15,7 @@ function embed(page: Page) {
 
 async function openAgentInEmbed(page: Page): Promise<void> {
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, [PLUGIN_ID]);
   await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page
     .getByTestId("example-agent-list")
