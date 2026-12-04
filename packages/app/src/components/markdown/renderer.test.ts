@@ -1442,3 +1442,43 @@ describe("web Markdown parser preload", () => {
     expect(ast?.children?.map((node) => node.type)).toEqual(["Heading", "Paragraph"]);
   });
 });
+
+describe("math preparation compatibility with latexMath false and true", () => {
+  it("renders currency literally with latexMath: false while enabling math with latexMath: true", async () => {
+    const source =
+      "Costs $5 and $10; inline $E = mc^2$, \\(a+b\\), \\[c+d\\], and:\n\n```math\nx^2\n```";
+    const prepared = prepareMarkdownSource(source).render();
+
+    const noMathAst = await parseMarkdown(prepared, {
+      latexMath: false,
+      hardSoftBreaks: true,
+      admonitions: true,
+    });
+    const noMathText = JSON.stringify(noMathAst);
+    expect(noMathText).toContain("Costs $5 and $10");
+    expect(noMathText).not.toContain("LatexMath");
+
+    const mathAst = await parseMarkdown(prepared, {
+      latexMath: true,
+      hardSoftBreaks: true,
+      admonitions: true,
+    });
+    const mathNodes: { type: string; content: string }[] = [];
+    const walk = (node: ASTNode) => {
+      if (node.type === "LatexMathInline" || node.type === "LatexMathDisplay") {
+        mathNodes.push({
+          type: node.type,
+          content: (node.children ?? []).map((child) => child.content ?? "").join(""),
+        });
+      }
+      node.children?.forEach(walk);
+    };
+    walk(mathAst);
+    expect(mathNodes.map((n) => [n.type, n.content.trim()])).toEqual([
+      ["LatexMathInline", "E = mc^2"],
+      ["LatexMathInline", "a+b"],
+      ["LatexMathDisplay", "c+d"],
+      ["LatexMathDisplay", "x^2"],
+    ]);
+  });
+});

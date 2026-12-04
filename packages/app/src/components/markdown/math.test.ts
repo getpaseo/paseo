@@ -1,0 +1,309 @@
+import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
+import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
+import { describe, expect, it, vi } from "vitest";
+
+const fromMarkdownSpy = vi.hoisted(() => vi.fn());
+
+vi.mock("mdast-util-from-markdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("mdast-util-from-markdown")>();
+  fromMarkdownSpy.mockImplementation(actual.fromMarkdown);
+  return {
+    ...actual,
+    fromMarkdown: fromMarkdownSpy,
+  };
+});
+
+import { normalizeMarkdownHtml } from "./html";
+import { adaptMarkdownMath, scanMarkdownMath } from "./math";
+import { prepareMarkdownSource } from "./source";
+
+const MATH_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
+const NO_MATH_FLAGS = { latexMath: false, hardSoftBreaks: true, admonitions: true };
+
+function collectNodes(node: ASTNode, result: ASTNode[] = []): ASTNode[] {
+  result.push(node);
+  node.children?.forEach((child) => collectNodes(child, result));
+  return result;
+}
+
+function collectMathNodes(ast: ASTNode): { type: string; content: string }[] {
+  return collectNodes(ast)
+    .filter((node) => node.type === "LatexMathInline" || node.type === "LatexMathDisplay")
+    .map((node) => ({
+      type: node.type,
+      content: (node.children ?? []).map((child) => child.content ?? "").join(""),
+    }));
+}
+
+function collectText(node: ASTNode): string {
+  if (node.type === "LatexMathInline" || node.type === "LatexMathDisplay") return "";
+  if (node.type === "Text") return node.content ?? "";
+  return (node.children ?? []).map(collectText).join("");
+}
+
+describe("math source adaptation — currency, shell, regex, and literal prose", () => {
+  it.each([
+    ["Costs $5 and $10.", "Costs $5 and $10."],
+    ["Costs $5 and 10$", "Costs $5 and 10$"],
+    ["From $100/mo to $200/mo", "From $100/mo to $200/mo"],
+    ["Costs $100/mo (or 200$)", "Costs $100/mo (or 200$)"],
+    ["Total: $5 ($)", "Total: $5 ($)"],
+    ["Costs $5. Run $ ls", "Costs $5. Run $ ls"],
+    ["Pay $10 and get $ back", "Pay $10 and get $ back"],
+    ["I have $ 5 and $ 10", "I have $ 5 and $ 10"],
+    ["Price is US$5 or CA$10", "Price is US$5 or CA$10"],
+    ["Set $PATH and $HOME", "Set $PATH and $HOME"],
+    ["Use $PATH with /^foo$/", "Use $PATH with /^foo$/"],
+    ["Save $5 with sed s/foo$/bar/", "Save $5 with sed s/foo$/bar/"],
+    ["Check $HOME then foo$", "Check $HOME then foo$"],
+    ["$3$4", "$3$4"],
+    ["Costs $50k or $10M or $2B today", "Costs $50k or $10M or $2B today"],
+    ["Costs $5! Or $10)?", "Costs $5! Or $10)?"],
+    ["Escaped \\$x\\$", "Escaped $x$"],
+    ["See citation \\[1, 2\\]", "See citation [1, 2]"],
+  ])(
+    "keeps %s literal when parsed with latexMath: true and latexMath: false",
+    async (source, expectedText) => {
+      const rendered = prepareMarkdownSource(source).render();
+      for (const flags of [MATH_FLAGS, NO_MATH_FLAGS]) {
+        const ast = await parseMarkdown(rendered, flags);
+        expect(collectMathNodes(ast)).toEqual([]);
+        expect(collectText(ast)).toBe(expectedText);
+      }
+    },
+  );
+
+  it("leaves inline code and latex/tex code fences literal", async () => {
+    const inlineCode = "Use `$x$` and ``$$y$$`` and `\\(z\\)`";
+    const preparedInline = prepareMarkdownSource(inlineCode).render();
+    expect(preparedInline).toBe(inlineCode);
+    const inlineAst = await parseMarkdown(preparedInline, MATH_FLAGS);
+    expect(collectMathNodes(inlineAst)).toEqual([]);
+
+    for (const lang of ["latex", "tex"]) {
+      const fence = `\`\`\`${lang}\n\\documentclass{article}\n$x = 1$\n\`\`\``;
+      const preparedFence = prepareMarkdownSource(fence).render();
+      expect(preparedFence).toBe(fence);
+      const fenceAst = await parseMarkdown(preparedFence, MATH_FLAGS);
+      expect(collectMathNodes(fenceAst)).toEqual([]);
+      expect(collectNodes(fenceAst).some((node) => node.type === "CodeBlock")).toBe(true);
+    }
+  });
+
+  it("ignores escaped \\\\( and \\\\[ and HTML comments", async () => {
+    const source = "Literal \\\\(x\\\\) and \\\\[y\\\\] and <!-- $hidden$ -->";
+    const rendered = prepareMarkdownSource(source).render();
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    expect(collectMathNodes(ast)).toEqual([]);
+    expect(collectText(ast)).toContain("\\(x\\)");
+    expect(collectText(ast)).toContain("\\[y\\]");
+  });
+
+  it("protects <autolinks> containing dollar signs", async () => {
+    const source = "Visit <https://example.com/$5> and pay $10";
+    const rendered = prepareMarkdownSource(source).render();
+    expect(rendered).toContain("<https://example.com/$5>");
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    expect(collectMathNodes(ast)).toEqual([]);
+    const link = collectNodes(ast).find((node) => node.type === "Link");
+    expect(link?.attributes?.url).toBe("https://example.com/$5");
+  });
+});
+
+describe("math source adaptation — valid inline and display math", () => {
+  it.each([
+    ["$x$", "x"],
+    ["$a_i$", "a_i"],
+    ["$E = mc^2$", "E = mc^2"],
+    ["$2^k$", "2^k"],
+    ["$3x + 1$", "3x + 1"],
+    ["$0.5\\theta$", "0.5\\theta"],
+    ["$1/2$", "1/2"],
+    ["$5+2$", "5+2"],
+    ["$10 \\times 20$", "10 \\times 20"],
+    ["$\\theta \\in [0.5, 1.0]$", "\\theta \\in [0.5, 1.0]"],
+    ["$k$-means", "k"],
+    ["公式$x=1$的值", "x=1"],
+    ["\\(a^2 + b^2 = c^2\\)", "a^2 + b^2 = c^2"],
+    ["$x < y$ and $a > b$", "x < y"],
+    ["$a < b > c$", "a < b > c"],
+  ])("parses inline math %s through md4c", async (source, firstContent) => {
+    const rendered = prepareMarkdownSource(source).render();
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    const mathNodes = collectMathNodes(ast);
+    expect(mathNodes.length).toBeGreaterThanOrEqual(1);
+    expect(mathNodes[0]).toMatchObject({
+      type: "LatexMathInline",
+      content: firstContent,
+    });
+  });
+
+  it("parses both $x < y$ and $a > b$ without HTML mangling", async () => {
+    const source = "$x < y$ and $a > b$";
+    const ast = await parseMarkdown(prepareMarkdownSource(source).render(), MATH_FLAGS);
+    expect(collectMathNodes(ast)).toEqual([
+      { type: "LatexMathInline", content: "x < y" },
+      { type: "LatexMathInline", content: "a > b" },
+    ]);
+  });
+
+  it("inserts hair space around CJK-flanked math and preserves surrounding CJK text", async () => {
+    const source = "公式$x=1$的值";
+    const rendered = prepareMarkdownSource(source).render();
+    expect(rendered).toBe("公式\u200A$x=1$\u200A的值");
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    expect(collectMathNodes(ast)).toEqual([{ type: "LatexMathInline", content: "x=1" }]);
+    expect(collectText(ast)).toBe("公式\u200A\u200A的值");
+  });
+
+  it("escapes GFM table pipes inside math without splitting columns", async () => {
+    const source = [
+      "| Metric | Formula | Norm |",
+      "| --- | --- | --- |",
+      "| Cond | $P(A|B)$ | $\\|x\\|$ |",
+    ].join("\n");
+    const rendered = prepareMarkdownSource(source).render();
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    const table = collectNodes(ast).find((node) => node.type === "Table");
+    const bodyRow = table?.children?.find((node) => node.type === "TableBody")?.children?.[0];
+    expect(bodyRow?.children).toHaveLength(3);
+    expect(collectMathNodes(bodyRow!)).toEqual([
+      { type: "LatexMathInline", content: "P(A\\vert B)" },
+      { type: "LatexMathInline", content: "\\Vert x\\Vert " },
+    ]);
+  });
+
+  it("keeps matrix & and || intact inside math when mdast runs", async () => {
+    const source = [
+      "Before &amp; ||spoiler||",
+      "",
+      "$$",
+      "\\begin{pmatrix}",
+      "a & b \\\\",
+      "c & d",
+      "\\end{pmatrix}",
+      "$$",
+      "",
+      "Norm $\\|x\\| + ||y||$ and &lt;end&gt;.",
+    ].join("\n");
+    const rendered = prepareMarkdownSource(source).render();
+    const ast = await parseMarkdown(rendered, MATH_FLAGS);
+    const mathNodes = collectMathNodes(ast);
+    expect(mathNodes).toHaveLength(2);
+    expect(mathNodes[0].type).toBe("LatexMathDisplay");
+    expect(mathNodes[0].content).toContain("a & b \\\\");
+    expect(mathNodes[1]).toEqual({
+      type: "LatexMathInline",
+      content: "\\|x\\| + ||y||",
+    });
+    const text = collectText(ast);
+    expect(text).toContain("Before & ||spoiler||");
+    expect(text).toContain("<end>.");
+  });
+
+  it("parses display math syntaxes: $$, multiline $$ with blank lines/comments, \\[...\\], and ```math", async () => {
+    const single = await parseMarkdown(prepareMarkdownSource("$$E = mc^2$$").render(), MATH_FLAGS);
+    expect(collectMathNodes(single)).toEqual([{ type: "LatexMathDisplay", content: "E = mc^2" }]);
+
+    const multilineBlank = [
+      "$$",
+      "x = 1 % first variable",
+      "% whole line comment",
+      "",
+      "y = 50\\% + 2 % trailing comment",
+      "$$",
+    ].join("\n");
+    const multiAst = await parseMarkdown(
+      prepareMarkdownSource(multilineBlank).render(),
+      MATH_FLAGS,
+    );
+    const multiMath = collectMathNodes(multiAst);
+    expect(multiMath).toHaveLength(1);
+    expect(multiMath[0].type).toBe("LatexMathDisplay");
+    expect(multiMath[0].content).toContain("x = 1");
+    expect(multiMath[0].content).toContain("y = 50\\% + 2");
+    expect(multiMath[0].content).not.toContain("first variable");
+    expect(multiMath[0].content).not.toContain("whole line comment");
+    expect(multiMath[0].content).not.toContain("trailing comment");
+
+    const bracketSource = "\\[ \\int_0^1 x^2\\,dx \\]";
+    const bracketAst = await parseMarkdown(
+      prepareMarkdownSource(bracketSource).render(),
+      MATH_FLAGS,
+    );
+    expect(collectMathNodes(bracketAst)).toEqual([
+      { type: "LatexMathDisplay", content: " \\int_0^1 x^2\\,dx " },
+    ]);
+
+    const fencedMath = "```math\n\\sum_{i=1}^n i\n```";
+    const fencedAst = await parseMarkdown(prepareMarkdownSource(fencedMath).render(), MATH_FLAGS);
+    expect(collectMathNodes(fencedAst)).toHaveLength(1);
+    expect(collectMathNodes(fencedAst)[0].type).toBe("LatexMathDisplay");
+    expect(collectMathNodes(fencedAst)[0].content?.trim()).toBe("\\sum_{i=1}^n i");
+
+    const tildeMath = "~~~math\na^2 + b^2 = c^2\n~~~";
+    const tildeAst = await parseMarkdown(prepareMarkdownSource(tildeMath).render(), MATH_FLAGS);
+    expect(collectMathNodes(tildeAst)).toHaveLength(1);
+    expect(collectMathNodes(tildeAst)[0].type).toBe("LatexMathDisplay");
+    expect(collectMathNodes(tildeAst)[0].content?.trim()).toBe("a^2 + b^2 = c^2");
+  });
+
+  it("escapes internal unescaped $ inside \\(...\\), \\[...\\], and ```math", async () => {
+    const paren = prepareMarkdownSource("\\(\\text{cost } $5\\)").render();
+    expect(paren).toBe("$\\text{cost } \\$5$");
+    const parenAst = await parseMarkdown(paren, MATH_FLAGS);
+    expect(collectMathNodes(parenAst)).toEqual([
+      { type: "LatexMathInline", content: "\\text{cost } \\$5" },
+    ]);
+
+    const bracket = prepareMarkdownSource("\\[\\text{cost } $5\\]").render();
+    const bracketAst = await parseMarkdown(bracket, MATH_FLAGS);
+    expect(collectMathNodes(bracketAst)).toEqual([
+      { type: "LatexMathDisplay", content: "\\text{cost } \\$5" },
+    ]);
+
+    const fenced = prepareMarkdownSource("```math\n\\text{cost } $5\n```").render();
+    const fencedAst = await parseMarkdown(fenced, MATH_FLAGS);
+    expect(collectMathNodes(fencedAst)[0].content?.trim()).toBe("\\text{cost } \\$5");
+  });
+
+  it("keeps unclosed ```math, $$, \\[, \\(, and $ literal", () => {
+    expect(adaptMarkdownMath("```math\n\\frac{a}{").source).toBe("```math\n\\frac{a}{");
+    expect(adaptMarkdownMath("$$\n\\frac{a}{").source).toBe("\\$\\$\n\\frac{a}{");
+    expect(adaptMarkdownMath("\\[\n\\frac{a}{").source).toBe("\\[\n\\frac{a}{");
+    expect(adaptMarkdownMath("$\\alpha +").source).toBe("\\$\\alpha +");
+    expect(adaptMarkdownMath("\\(\\alpha +").source).toBe("\\(\\alpha +");
+  });
+
+  it("protects math ranges in normalizeMarkdownHtml", () => {
+    expect(normalizeMarkdownHtml("$a < b > c$ and <b>bold</b>")).toBe("$a < b > c$ and **bold**");
+    expect(normalizeMarkdownHtml("$$\n<div>x</div>\n$$")).toBe("$$\n<div>x</div>\n$$");
+    expect(
+      normalizeMarkdownHtml("<details><summary>Proof</summary>\n\n$a < b > c$\n</details>"),
+    ).toBe("**Proof**\n\n\n\n$a < b > c$\n");
+  });
+});
+
+describe("math fast path invariants", () => {
+  it("bails out immediately on plain prose without math triggers", () => {
+    const prose = "Plain markdown with **bold**, `code`, and [link](https://example.com).";
+    expect(scanMarkdownMath(prose)).toEqual([]);
+    const adapted = adaptMarkdownMath(prose);
+    expect(adapted.source).toBe(prose);
+    expect(adapted.mathRanges).toEqual([]);
+  });
+
+  it("does not invoke mdast fromMarkdown for plain prose or math-only prose", () => {
+    fromMarkdownSpy.mockClear();
+    prepareMarkdownSource("Plain prose without special triggers.").render();
+    expect(fromMarkdownSpy).not.toHaveBeenCalled();
+
+    fromMarkdownSpy.mockClear();
+    const mathSource =
+      "Inline $E = mc^2$, paren \\(a+b\\), display $$x^2 + y^2$$, and ```math\nz = 1\n```.";
+    const rendered = prepareMarkdownSource(mathSource).render();
+    expect(rendered).toContain("$E = mc^2$");
+    expect(rendered).toContain("$a+b$");
+    expect(fromMarkdownSpy).not.toHaveBeenCalled();
+  });
+});
