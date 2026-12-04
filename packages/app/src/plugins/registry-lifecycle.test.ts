@@ -40,6 +40,7 @@ function registry(
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
+    isExecutionApproved: null,
     createRuntime: (installation) => {
       setupClients.set(installation.id, installation.paseo);
       return {

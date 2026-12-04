@@ -24,6 +24,7 @@ import {
   FOCUS_FIXTURE_PATH,
   runBrowserFocusIsolationRegression,
 } from "./browser-focus.electron.mjs";
+import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -231,11 +232,21 @@ async function waitForDesktopStatus(page) {
   );
 }
 
-async function settleDesktopStartup(page) {
+async function settleDesktopStartup(page, { approveSeededPlugin = false } = {}) {
   // The plugin-links regression adds a second host with the same workspace IDs.
   await expect(
     page.getByTestId(/^sidebar-workspace-row-.*:desktop-browser-original$/).first(),
   ).toBeVisible({ timeout: desktopStartupTimeoutMs });
+  if (approveSeededPlugin) {
+    const approvalPrompt = page.getByTestId("plugin-execution-approval");
+    await expect(approvalPrompt).toBeVisible({ timeout: desktopStartupTimeoutMs });
+    await expect(page.getByTestId("plugin-execution-approval-plugin")).toContainText("link-check");
+    await approvalPrompt.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect(approvalPrompt).toBeHidden();
+  }
+  await expect(page.getByRole("button", { name: "Plugin links QA", exact: true })).toBeVisible({
+    timeout: desktopStartupTimeoutMs,
+  });
   // The dev launcher supplies its package directory as an open-project request.
   // Before the local host connects, that request opens the connection prompt.
   // Finish startup before exercising the unrelated Settings/browser workflows.
@@ -247,6 +258,7 @@ async function settleDesktopStartup(page) {
 }
 
 const CSP_PAGE_PATH = "/csp-no-eval";
+const UPLOAD_FIXTURE_PATH = "/upload-fixture";
 
 async function startTargetPage() {
   const fillFixture = await buildFillFixture();
@@ -268,6 +280,19 @@ async function startTargetPage() {
     if (request.url === FOCUS_FIXTURE_PATH) {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(focusFixture);
+      return;
+    }
+    if (request.url === UPLOAD_FIXTURE_PATH) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(`<!doctype html>
+        <html>
+          <head><title>Upload fixture</title></head>
+          <body>
+            <h1>Upload fixture</h1>
+            <label for="file-upload">File upload</label>
+            <input id="file-upload" type="file" />
+          </body>
+        </html>`);
       return;
     }
     if (request.url === CSP_PAGE_PATH) {
@@ -551,6 +576,88 @@ async function verifyEvaluateOnPageWithoutUnsafeEval(client, targetUrl) {
     );
   } finally {
     await callBrowserTool(client, "browser_close_tab", { browserId });
+  }
+}
+
+async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, runtimeDir }) {
+  const allowedPath = path.join(workspaceDir, "allowed-upload.txt");
+  const outsideDir = path.join(runtimeDir, "outside-upload-target");
+  const outsideFile = path.join(outsideDir, "outside.txt");
+  const outsideLink = path.join(workspaceDir, "outside-link.txt");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(allowedPath, "workspace-upload-ok");
+  fs.writeFileSync(outsideFile, "outside-content");
+  fs.symlinkSync(outsideFile, outsideLink);
+
+  let browserId = null;
+  try {
+    const created = await callBrowserTool(client, "browser_new_tab", {
+      url: new URL(UPLOAD_FIXTURE_PATH, targetUrl).href,
+    });
+    browserId = created.browserId;
+    assert(
+      typeof browserId === "string",
+      "browser_new_tab returned no browserId for upload fixture",
+    );
+    await callBrowserTool(client, "browser_wait", {
+      browserId,
+      text: "Upload fixture",
+      timeoutMs: 15_000,
+    });
+    const snapshot = await callBrowserTool(client, "browser_snapshot", { browserId });
+    const refMatch = snapshot.snapshot.match(/File upload"[^\n]*ref=(@e\d+)/);
+    assert(
+      refMatch,
+      `Could not find file input ref in upload fixture snapshot:\n${snapshot.snapshot}`,
+    );
+    const ref = refMatch[1];
+
+    const uploaded = await callBrowserTool(client, "browser_upload", {
+      browserId,
+      ref,
+      filePaths: ["allowed-upload.txt"],
+    });
+    assert(
+      uploaded.filePaths.length === 1,
+      `Expected 1 uploaded file, got ${JSON.stringify(uploaded)}`,
+    );
+    const readAllowed = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function:
+        "async () => await document.getElementById('file-upload')?.files?.[0]?.text() ?? null",
+    });
+    assert(
+      JSON.parse(readAllowed.resultJson) === "workspace-upload-ok",
+      `Expected uploaded workspace file contents, got ${readAllowed.resultJson}`,
+    );
+
+    await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "() => { document.getElementById('file-upload').value = ''; return true; }",
+    });
+    const rejected = await client.callTool({
+      name: "browser_upload",
+      args: { browserId, ref, filePaths: ["outside-link.txt"] },
+    });
+    assert(
+      rejected.structuredContent?.ok === false &&
+        rejected.structuredContent?.error?.code === "browser_unsupported",
+      `Expected outside-workspace symlink upload to be rejected, got ${JSON.stringify(rejected.structuredContent)}`,
+    );
+    const remainingFiles = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "() => document.getElementById('file-upload')?.files?.length ?? -1",
+    });
+    assert(
+      JSON.parse(remainingFiles.resultJson) === 0,
+      `Expected file input to stay empty after rejected symlink upload, got ${remainingFiles.resultJson}`,
+    );
+    return { allowedUpload: "passed", outsideSymlinkRejected: "passed" };
+  } finally {
+    if (browserId) await callBrowserTool(client, "browser_close_tab", { browserId });
+    fs.rmSync(allowedPath, { force: true });
+    fs.rmSync(outsideLink, { force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 }
 
@@ -1077,6 +1184,23 @@ async function runRegression({
     { id: browserId, webContentsId: firstGuest.webContentsId },
     { timeout: timeoutMs },
   );
+  const parkedAppRegions = await page.evaluate((id) => {
+    const surface = document.querySelector(`[data-paseo-browser-surface="${id}"]`);
+    const webview = document.querySelector(`[data-paseo-browser-id="${id}"]`);
+    const shadowIframe = webview?.shadowRoot?.querySelector("iframe") ?? null;
+    return [surface, webview, shadowIframe]
+      .filter((node) => node instanceof Element)
+      .map((node) => ({
+        tag: node.tagName,
+        appRegion: getComputedStyle(node).getPropertyValue("-webkit-app-region"),
+      }))
+      .filter((entry) => entry.appRegion !== "none");
+  }, browserId);
+  if (parkedAppRegions.length > 0) {
+    failures.push(
+      `parked browser webview must emit no window app-regions: ${JSON.stringify(parkedAppRegions)}`,
+    );
+  }
   try {
     await callBrowserTool(client, "browser_screenshot", { browserId });
   } catch (error) {
@@ -1496,7 +1620,7 @@ async function main() {
         ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
         : desktopArgs;
     let desktop;
-    async function launchDesktop() {
+    async function launchDesktop({ approveSeededPlugin = false } = {}) {
       desktop = spawnLogged(
         "desktop",
         desktopCommand,
@@ -1522,10 +1646,10 @@ async function main() {
       const opened = await waitForAppPage(browser, expoPort);
       await hideDeveloperToasts(opened);
       const openedStatus = await waitForDesktopStatus(opened);
-      await settleDesktopStartup(opened);
+      await settleDesktopStartup(opened, { approveSeededPlugin });
       return { page: opened, status: openedStatus };
     }
-    const { page, status } = await launchDesktop();
+    const { page, status } = await launchDesktop({ approveSeededPlugin: true });
     async function checkProfiles() {
       const caller = await createCallerAgent(daemonPort);
       const profileClient = await connectBrowserToolClient(daemonPort, caller);
@@ -1594,6 +1718,22 @@ async function main() {
         resizeWindow: (size) => resizeDesktopWindow(inspectorPort, size),
         evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
       });
+    const checkPermissions = (browserClient) =>
+      runBrowserPermissionsRegression({
+        page,
+        call: (name, args) => callBrowserTool(browserClient, name, args),
+        serverId: status.serverId,
+        targetUrl: target.url,
+        browserWorkspaceId: workspaceIds[0],
+      });
+    if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
+      const callerAgentId = await createCallerAgent(daemonPort);
+      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const permissions = await checkPermissions(client);
+      writeJson(path.join(artifactDir, "result.json"), { permissions });
+      console.log("Desktop browser permissions regression passed.");
+      return;
+    }
     if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
       const callerAgentId = await createCallerAgent(daemonPort);
       const typingAgent = {
@@ -1648,7 +1788,14 @@ async function main() {
       typingAgent,
       artifactDir,
     });
+    const localUploadContainment = await verifyLocalUploadContainment({
+      client,
+      targetUrl: target.url,
+      workspaceDir: path.join(workspaceRoot, "workspace-1"),
+      runtimeDir,
+    });
     const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
+    const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
     const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
     try {
@@ -1665,7 +1812,9 @@ async function main() {
     const profiles = await checkProfiles();
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
+      localUploadContainment,
       focusIsolation,
+      permissions,
       settingsMemory,
       pluginLinks,
       adaptiveTheme,

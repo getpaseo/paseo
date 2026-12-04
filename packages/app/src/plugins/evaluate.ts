@@ -39,6 +39,7 @@ import type {
   PluginSidebarItemContribution,
   PluginWorkspacePanelContribution,
   PluginWorkspaceRowBadgeItemContribution,
+  PluginComposerPillItemContribution,
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
@@ -164,6 +165,7 @@ export function runPluginClientBundle(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],
@@ -185,6 +187,7 @@ export function runPluginClientBundle(
   const workspaceRowItemIds = new Set<string>();
   const filePanelIds = new Set<string>();
   const composerItemIds = new Set<string>();
+  const composerPillItemIds = new Set<string>();
   const newWorkspaceItemIds = new Set<string>();
   const workspacePanelIds = new Set<string>();
   const commandCenterItemIds = new Set<string>();
@@ -322,6 +325,22 @@ export function runPluginClientBundle(
         collector.composerItems,
         { id: normalizedId, Component: contribution.Component },
         () => composerItemIds.delete(normalizedId),
+      );
+    },
+    addComposerPillItem(contribution: PluginComposerPillItemContribution) {
+      const itemId = requireId(contribution.id, "composer pill item id");
+      if (composerPillItemIds.has(itemId))
+        throw new Error(`Duplicate composer pill item: ${itemId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Composer pill item ${itemId} has no title`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Composer pill item ${itemId} is not a component`);
+      }
+      composerPillItemIds.add(itemId);
+      return register(
+        collector.composerPillItems,
+        { id: itemId, title, Component: contribution.Component },
+        () => composerPillItemIds.delete(itemId),
       );
     },
     addNewWorkspaceItem(contribution) {
@@ -711,6 +730,7 @@ export function runPluginClientBundle(
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
+    composerPillItems: collector.composerPillItems,
     newWorkspaceItems: collector.newWorkspaceItems,
     workspacePanels: collector.workspacePanels as EvaluatedPlugin["workspacePanels"],
     commandCenterItems: collector.commandCenterItems,

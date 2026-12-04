@@ -12,7 +12,7 @@ import type {
   UpdateScheduleNewAgentConfig,
 } from "./types.js";
 import { parseDuration } from "../../utils/duration.js";
-import { resolveProviderAndModel } from "../../utils/provider-model.js";
+import { parseModelOption, resolveProviderAndModel } from "../../utils/provider-model.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
 
 export interface ScheduleCommandOptions extends CommandOptions {
@@ -422,7 +422,7 @@ function buildNewAgentConfigPatch(
   options: ScheduleUpdateOptionsInput,
 ): UpdateScheduleNewAgentConfig | undefined {
   const patch: UpdateScheduleNewAgentConfig = {};
-  if (options.provider !== undefined || options.model !== undefined) {
+  if (options.provider !== undefined) {
     const resolved = resolveProviderAndModel({
       provider: options.provider,
       model: options.model,
@@ -431,6 +431,8 @@ function buildNewAgentConfigPatch(
     if (resolved.model !== undefined) {
       patch.model = resolved.model;
     }
+  } else if (options.model !== undefined) {
+    patch.model = parseModelOption(options.model);
   }
   if (options.mode !== undefined) {
     const trimmed = options.mode.trim();

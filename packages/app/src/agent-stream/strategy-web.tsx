@@ -1702,7 +1702,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     !liveAuxiliary;
 
   return (
-    <div style={viewportStyle} data-window-content>
+    <div style={viewportStyle}>
       <div
         ref={handleScrollContainerRef}
         // Let clicks focus the feed for browser keyboard scrolling without adding a Tab stop.

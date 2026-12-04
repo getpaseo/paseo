@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "../support/fixtures";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
 import {
   attachImageFromMenu,
@@ -158,6 +159,7 @@ test.describe("Client slash commands", () => {
       }`,
       run: async () => {
         await withOpenReadyMockAgent(page, { title: "Attached slash command" }, async () => {
+          await approveClientPluginsInUi(page, ["attachment-slash-e2e"]);
           const input = composerLocator(page);
           await input.fill("/pict");
           await expect(

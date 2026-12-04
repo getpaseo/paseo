@@ -952,6 +952,51 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
         await discover({ kind: "global" }, { ...lookup, env: { HOME: home, ...envOverride } }),
       ).toEqual([]);
     }
+
+    // #11529: harmless flags on stock codex (e.g. --search, --no-alt-screen, -C) keep local usage auth.
+    for (const launch of [
+      { command: "codex", args: ["--search"], env: { HOME: home } },
+      {
+        command: "C:\\Users\\alice\\.local\\bin\\codex.exe",
+        args: ["--no-alt-screen", "-C", home],
+        env: { HOME: home },
+      },
+      {
+        command: "/opt/codex-nightly/codex",
+        args: ["--enable", "fast_mode", "--model", "gpt-5.4"],
+        env: { HOME: home },
+      },
+    ]) {
+      expect(
+        await discover({ kind: "session", provider: "codex", env: { HOME: home }, launch }, lookup),
+      ).toEqual([expect.objectContaining({ key: "default-acct" })]);
+      expect(await discover({ kind: "global", launch }, lookup)).toEqual([
+        expect.objectContaining({ key: "default-acct" }),
+      ]);
+    }
+
+    // Stock codex with account/config/provider-switching flags remains isolated.
+    for (const args of [
+      ["-c", "model_provider=azure"],
+      ["-cmodel_provider=azure"],
+      ["--config", "openai_base_url=https://proxy.example.test/v1"],
+      ["--config=profile=work"],
+      ["-p", "work"],
+      ["-pwork"],
+      ["--profile", "work"],
+      ["--profile=work"],
+      ["--oss"],
+      ["--local-provider", "ollama"],
+      ["--remote", "ws://127.0.0.1:9000"],
+      ["--remote-auth-token-env", "REMOTE_TOKEN"],
+      ["--startup-sign-out"],
+    ]) {
+      const launch = { command: "codex", args, env: { HOME: home } };
+      expect(
+        await discover({ kind: "session", provider: "codex", env: { HOME: home }, launch }, lookup),
+      ).toEqual([]);
+      expect(await discover({ kind: "global", launch }, lookup)).toEqual([]);
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

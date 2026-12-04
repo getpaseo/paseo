@@ -8,6 +8,7 @@ import { expect, test as base, type Page } from "../fixtures";
 import appPackage from "../../../package.json";
 import { gotoAppShell, openSettings } from "./app";
 import { addConnectedHostAndReload } from "./hosts";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   expectToast,
@@ -396,6 +397,7 @@ export async function installListingFromRow(page: Page) {
   const sheet = page.getByTestId("plugin-install-sheet");
   await expect(sheet).toContainText("Acme");
   await sheet.getByTestId("plugin-install-confirm").click();
+  await approveClientPluginsInUi(page, ["directory-example"]);
   await expect(listingRow(page).getByTestId(`plugin-uninstall-${LISTING.id}`)).toBeVisible({
     timeout: 60_000,
   });
@@ -430,6 +432,7 @@ export async function uninstallFromPage(page: Page) {
 export async function installFromPage(page: Page) {
   await page.getByTestId(`plugin-install-${LISTING.id}`).filter({ visible: true }).click();
   await page.getByTestId("plugin-install-confirm").click();
+  await approveClientPluginsInUi(page, ["directory-example"]);
   await expect(
     page.getByRole("button", { name: `Actions for ${LISTING.name}`, exact: true }),
   ).toBeVisible({ timeout: 60_000 });
