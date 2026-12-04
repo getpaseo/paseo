@@ -9660,4 +9660,226 @@ lines.on("line", (line) => {
       await connection.close();
     }
   }, 15_000);
+
+  it("advertises session.persistence and restores sessions via session/resume when loadSession is absent", async () => {
+    const { connector, instances } = connectorHarness({
+      capabilities: { sessionCapabilities: { resume: {} } },
+      handleRequest(instance, request) {
+        if (request.method === "session/resume") {
+          instance.respond(request, {
+            modes: null,
+            configOptions: [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: "deepseek-v4",
+                options: [{ value: "deepseek-v4", name: "DeepSeek V4" }],
+              },
+            ],
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "test-acp-resume",
+      label: "Test ACP Resume",
+      connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      expect(connection.capabilities).toContain("session.persistence");
+      await connection.send({
+        type: "session.open",
+        requestId: "open-resume",
+        sessionId: "session-resume-1",
+        persistence: { version: 1, data: { sessionId: "persisted-dsh-1" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "session-resume-1",
+      );
+      const resumeRequest = instances
+        .flatMap((instance) => instance.requests)
+        .find((request) => request.method === "session/resume");
+      expect(resumeRequest?.params).toMatchObject({
+        sessionId: "persisted-dsh-1",
+        cwd: process.cwd(),
+        mcpServers: [],
+      });
+      expect(
+        instances.flatMap((instance) => instance.requests).some((r) => r.method === "session/load"),
+      ).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("prefers session/load when an agent advertises both loadSession and sessionCapabilities.resume", async () => {
+    const { connector, instances } = connectorHarness({
+      capabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+    });
+    const registration = runAcpProvider({
+      id: "test-acp-load-preferred",
+      label: "Test ACP Load Preferred",
+      connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-load",
+        sessionId: "session-load-1",
+        persistence: { version: 1, data: { sessionId: "persisted-both-1" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "session-load-1",
+      );
+      expect(
+        instances.flatMap((instance) => instance.requests).some((r) => r.method === "session/load"),
+      ).toBe(true);
+      expect(
+        instances
+          .flatMap((instance) => instance.requests)
+          .some((r) => r.method === "session/resume"),
+      ).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("encodes empty-string config option values during discovery and round-trips them on configure", async () => {
+    let currentThinking = "";
+    const wireThinkingValues: string[] = [];
+    const buildConfigOptions = () => [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "model-a",
+        options: [{ value: "model-a", name: "Model A" }],
+      },
+      {
+        id: "reasoning_effort",
+        name: "Reasoning effort",
+        category: "thought_level",
+        type: "select",
+        currentValue: currentThinking,
+        options: [
+          { value: "", name: "Provider default" },
+          { value: "high", name: "High" },
+          { value: "max", name: "Max" },
+        ],
+      },
+    ];
+    const { connector } = connectorHarness({
+      capabilities: { sessionCapabilities: { resume: {} } },
+      handleRequest(instance, request) {
+        if (request.method === "session/new") {
+          instance.respond(request, {
+            sessionId: "empty-opt-session",
+            modes: null,
+            configOptions: buildConfigOptions(),
+          });
+          return true;
+        }
+        if (request.method === "session/set_config_option") {
+          const params = request.params as { configId: string; value: string };
+          if (params.configId === "reasoning_effort") {
+            wireThinkingValues.push(params.value);
+            currentThinking = params.value;
+          }
+          instance.respond(request, { configOptions: buildConfigOptions() });
+          return true;
+        }
+        return false;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "test-acp-empty-option",
+      label: "Test ACP Empty Option",
+      connector,
+      acpOptions: { perModelThinkingOptions: true },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "cat-1" });
+      const catalogEvent = (await waitForEvent(
+        events,
+        (event) => event.type === "catalog" && event.requestId === "cat-1",
+      )) as Extract<ProviderEvent, { type: "catalog" }>;
+      const providerDefaultOption = catalogEvent.catalog.thinkingOptions?.[0];
+      expect(providerDefaultOption?.label).toBe("Provider default");
+      expect(providerDefaultOption?.id.length).toBeGreaterThan(0);
+      expect(catalogEvent.catalog.defaultThinkingOption).toBe(providerDefaultOption?.id);
+      expect(catalogEvent.catalog.models[0]?.thinkingOptions?.[0]?.id).toBe(
+        providerDefaultOption?.id,
+      );
+      expect(catalogEvent.catalog.models[0]?.defaultThinkingOptionId).toBe(
+        providerDefaultOption?.id,
+      );
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-empty-1",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "session-empty-1",
+      );
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "cfg-max",
+        sessionId: "session-empty-1",
+        changes: { thinkingOption: "max" },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "cfg-max",
+      );
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "cfg-default",
+        sessionId: "session-empty-1",
+        changes: { thinkingOption: providerDefaultOption!.id },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "cfg-default",
+      );
+
+      expect(wireThinkingValues).toEqual(["max", ""]);
+    } finally {
+      await connection.close();
+    }
+  });
 });

@@ -83,6 +83,29 @@ const ADAPTER_CAPABILITIES = [
 ] as const;
 
 const WARM_PROBE_IDLE_MS = 5_000;
+const EMPTY_ACP_OPTION_VALUE = "__paseo_acp_empty__";
+
+function supportsSessionRestore(capabilities: AgentCapabilities): boolean {
+  return capabilities.loadSession === true || Boolean(capabilities.sessionCapabilities?.resume);
+}
+
+function encodeAcpOptionValue(value: string): string {
+  return value === "" ? EMPTY_ACP_OPTION_VALUE : value;
+}
+
+function encodeOptionalOptionValue(value: string | undefined): string | undefined {
+  return value === undefined ? undefined : encodeAcpOptionValue(value);
+}
+
+function rawConfigOptionValue(change: AcpConfigChange): boolean | string {
+  if (typeof change.value === "boolean") return change.value;
+  if (change.target === "setting") return String(change.value);
+  return decodeAcpOptionValue(String(change.value));
+}
+
+function decodeAcpOptionValue(value: string): string {
+  return value === EMPTY_ACP_OPTION_VALUE ? "" : value;
+}
 
 function readPluginPackageVersion(): string {
   try {
@@ -135,7 +158,7 @@ export async function createAcpProviderConnection(
   if (probe.agentCapabilities.sessionCapabilities?.list) {
     supportedCapabilities.push("session.list");
   }
-  if (probe.agentCapabilities.loadSession) {
+  if (supportsSessionRestore(probe.agentCapabilities)) {
     supportedCapabilities.push("session.persistence");
   }
   if (options.acpOptions?.deferTurnOnRunningTools) {
@@ -852,20 +875,7 @@ class AcpRuntime {
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
     let response: Pick<NewSessionResponse, "modes" | "configOptions">;
     if (nativeSessionId) {
-      // ACP agents replay the loaded session's updates before session/load resolves,
-      // so the native id must be registered first for them to pass the session filter.
-      this.nativeSessionId = nativeSessionId;
-      this.replayWindow = input.history === "replay" ? "replay" : "skip";
-      response = await this.call(
-        this.connection.loadSession({
-          sessionId: nativeSessionId,
-          cwd: input.config.cwd,
-          mcpServers,
-          ...(meta ? { _meta: meta } : {}),
-        }),
-      );
-      await this.drainNotifications();
-      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
+      response = await this.restoreSession(nativeSessionId, input, mcpServers, meta);
     } else {
       const newSession = await this.call(
         this.connection.newSession({
@@ -902,9 +912,41 @@ class AcpRuntime {
     await this.finishSessionOpen(isConnectionClosed);
     this.canReopen =
       input.config.persist &&
-      this.agentCapabilities.loadSession === true &&
+      supportsSessionRestore(this.agentCapabilities) &&
       sessionCapabilities.includes("session.persistence");
     return sessionCapabilities;
+  }
+
+  private async restoreSession(
+    nativeSessionId: string,
+    input: Extract<ProviderInput, { type: "session.open" }>,
+    mcpServers: ReturnType<typeof toAcpMcpServers>,
+    meta: Record<string, unknown> | undefined,
+  ): Promise<Pick<NewSessionResponse, "modes" | "configOptions">> {
+    this.nativeSessionId = nativeSessionId;
+    const params = {
+      sessionId: nativeSessionId,
+      cwd: input.config.cwd,
+      mcpServers,
+      ...(meta ? { _meta: meta } : {}),
+    };
+    if (this.agentCapabilities.loadSession === true) {
+      // ACP agents replay the loaded session's updates before session/load resolves,
+      // so the native id must be registered first for them to pass the session filter.
+      this.replayWindow = input.history === "replay" ? "replay" : "skip";
+      const response = await this.call(this.connection.loadSession(params));
+      await this.drainNotifications();
+      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
+      return response;
+    }
+    if (this.agentCapabilities.sessionCapabilities?.resume) {
+      const response = await this.call(this.connection.resumeSession(params));
+      await this.drainNotifications();
+      return response;
+    }
+    throw new Error(
+      `ACP provider ${this.options.options.id} does not support loading or resuming sessions`,
+    );
   }
 
   private async finishSessionOpen(isConnectionClosed: () => boolean): Promise<void> {
@@ -967,7 +1009,7 @@ class AcpRuntime {
   }
 
   private async selectModel(model: string): Promise<void> {
-    if (selectedValue(modelOption(this.configOptions)) === model) return;
+    if (encodeOptionalOptionValue(selectedValue(modelOption(this.configOptions))) === model) return;
     await this.applyNativeConfigChange({ target: "model", value: model });
   }
 
@@ -1149,7 +1191,7 @@ class AcpRuntime {
     for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
     const killGraceMs =
       this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
-    const error: ProviderError | undefined = this.agentCapabilities.loadSession
+    const error: ProviderError | undefined = supportsSessionRestore(this.agentCapabilities)
       ? undefined
       : {
           message: `Stopped unresponsive ${this.options.options.id} process after cancel timed out. This provider does not support session resume; start a new agent or reload to continue.`,
@@ -1533,13 +1575,14 @@ class AcpRuntime {
     if (change.value === null) {
       throw new Error(`ACP configuration ${configId} cannot be cleared`);
     }
+    const rawValue = rawConfigOptionValue(change);
     const response = await this.call(
       this.connection.setSessionConfigOption({
         sessionId: this.nativeSessionId,
         configId,
-        ...(typeof change.value === "boolean"
-          ? { type: "boolean" as const, value: change.value }
-          : { value: String(change.value) }),
+        ...(typeof rawValue === "boolean"
+          ? { type: "boolean" as const, value: rawValue }
+          : { value: rawValue }),
       }),
     );
     this.configOptions = response.configOptions;
@@ -1583,7 +1626,10 @@ class AcpRuntime {
   }
 
   private nativeModeId(): string | undefined {
-    return selectedValue(modeOption(this.configOptions)) ?? this.modes?.currentModeId;
+    return (
+      encodeOptionalOptionValue(selectedValue(modeOption(this.configOptions))) ??
+      this.modes?.currentModeId
+    );
   }
 
   private emitConfigSnapshot(config: ProviderConfigState): void {
@@ -2834,13 +2880,16 @@ function toProviderConfigState(
   const thinking = options.find((option) => option.category === "thought_level");
   const modeConfig = modeOption(options);
   return {
-    model: selectedValue(model),
-    mode: selectedValue(modeConfig) ?? modes?.currentModeId,
-    thinkingOption: selectedValue(thinking),
-    models: selectOptions(model).map((option) => ({ id: option.value, label: option.label })),
+    model: encodeOptionalOptionValue(selectedValue(model)),
+    mode: encodeOptionalOptionValue(selectedValue(modeConfig)) ?? modes?.currentModeId,
+    thinkingOption: encodeOptionalOptionValue(selectedValue(thinking)),
+    models: selectOptions(model).map((option) => ({
+      id: encodeAcpOptionValue(option.value),
+      label: option.label,
+    })),
     modes: modeConfig
       ? selectOptions(modeConfig).map((option) => ({
-          id: option.value,
+          id: encodeAcpOptionValue(option.value),
           label: option.label,
           description: option.description,
         }))
@@ -2850,7 +2899,7 @@ function toProviderConfigState(
           description: mode.description ?? undefined,
         })) ?? []),
     thinkingOptions: selectOptions(thinking).map((option) => ({
-      id: option.value,
+      id: encodeAcpOptionValue(option.value),
       label: option.label,
     })),
     settings: options
