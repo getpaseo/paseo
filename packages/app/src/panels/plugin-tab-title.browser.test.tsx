@@ -207,6 +207,10 @@ function buildBundle(versionLabel: string): string {
     var RN = require("react-native");
     function Controls(props) {
       var prefix = props.prefix;
+      var _useState = React.useState(false);
+      var crashed = _useState[0];
+      var setCrashed = _useState[1];
+      if (crashed) throw new Error(prefix + " crashed");
       return React.createElement(
         RN.View,
         null,
@@ -234,6 +238,14 @@ function buildBundle(versionLabel: string): string {
             onPress: function() { props.tab.setTitle(null); },
           },
           React.createElement(RN.Text, null, "Reset " + prefix + " title")
+        ),
+        React.createElement(
+          RN.Pressable,
+          {
+            accessibilityRole: "button",
+            onPress: function() { setCrashed(true); },
+          },
+          React.createElement(RN.Text, null, "Crash " + prefix + " panel")
         )
       );
     }
@@ -501,7 +513,23 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("notes.txt");
     await expect.element(page.getByTestId("probe-tooltip")).toHaveTextContent("docs/notes.txt");
 
-    // Switching the active file panel unmounts MountedFilePanel and resets the override.
+    // Reloading the file plugin clears the active title override.
+    await page.getByRole("button", { name: "Set file title", exact: true }).click();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("file Override");
+    installTestPlugin(client, "v2");
+    await expect.element(page.getByText("v2")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("notes.txt");
+
+    // A render error inside the file plugin surface clears the title override too.
+    await page.getByRole("button", { name: "Set file title", exact: true }).click();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("file Override");
+    await page.getByRole("button", { name: "Crash file panel", exact: true }).click();
+    await expect.element(page.getByText("Plugin failed: file crashed")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("notes.txt");
+
+    // Re-install to recover from error boundary, then switch the active file panel.
+    installTestPlugin(client, "v3");
+    await expect.element(page.getByText("v3")).toBeVisible();
     await page.getByRole("button", { name: "Set file title", exact: true }).click();
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("file Override");
     getFilePanelChoice({

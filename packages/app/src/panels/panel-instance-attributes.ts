@@ -157,6 +157,19 @@ export function usePublishPanelInstanceAttributes(attributes: PanelInstanceAttri
   }, [modified, serverId, suspendPendingSave, tabId, title, workspaceId]);
 }
 
+const componentMountKeys = new WeakMap<object, number>();
+let nextComponentMountKey = 1;
+
+/** Returns a stable numeric React key for a component function/object identity. */
+export function getComponentMountKey(component: object): number {
+  let key = componentMountKeys.get(component);
+  if (key === undefined) {
+    key = nextComponentMountKey++;
+    componentMountKeys.set(component, key);
+  }
+  return key;
+}
+
 /** Publishes tab state (`modified` and `title`) for the current pane tab and resets it on unmount. */
 export function usePanelTab(options?: { suspendPendingSave?: () => () => void }): PluginTab {
   const { tabId, state, setCurrentTabState } = usePaneContext();

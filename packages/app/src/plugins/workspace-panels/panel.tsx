@@ -1,4 +1,4 @@
-import { usePanelTab } from "@/panels/panel-instance-attributes";
+import { getComponentMountKey, usePanelTab } from "@/panels/panel-instance-attributes";
 import type {
   PluginAgentPanelProps,
   PluginHostProps,
@@ -35,17 +35,6 @@ const pluginThemeMapping = (theme: Theme) => ({
 });
 
 const EMPTY_WORKSPACE_PARAMS = {} as const;
-const componentMountKeys = new WeakMap<object, number>();
-let nextComponentMountKey = 1;
-
-function getComponentMountKey(component: object): number {
-  let key = componentMountKeys.get(component);
-  if (key === undefined) {
-    key = nextComponentMountKey++;
-    componentMountKeys.set(component, key);
-  }
-  return key;
-}
 
 function MountedPluginPanel({
   contribution,

@@ -1,5 +1,4 @@
 import { useCallback, useMemo } from "react";
-import type { PluginFile } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { Download } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -8,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useFileHandle, useFileHandleSnapshot } from "@/file-panels/file";
 import { FilePanelLoading } from "@/file-panels/loading";
-import { FilePanelPicker, FilePanelView, useFilePanelChoice, type FilePanel } from "@/file-panels";
+import { FilePanelPicker, FilePanelView, useFilePanelChoice } from "@/file-panels";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
-import { usePanelTab } from "@/panels/panel-instance-attributes";
+import { getComponentMountKey } from "@/panels/panel-instance-attributes";
 import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
@@ -118,11 +117,14 @@ export function FilePane({
       </>
     );
   } else {
+    const panelMountKey = panel.builtin
+      ? `${panel.id}:${targetKey}`
+      : `${panel.id}:${targetKey}:${getComponentMountKey(panel.contribution.Component)}`;
     return (
       <View style={styles.container} testID="workspace-file-pane">
         <FilePanelPicker choice={choice} />
-        <MountedFilePanel
-          key={`${panel.id}:${targetKey}`}
+        <FilePanelView
+          key={panelMountKey}
           panel={panel}
           file={handle.file}
           params={panelLocation}
@@ -137,24 +139,6 @@ export function FilePane({
       <View style={styles.centerState}>{body}</View>
     </View>
   );
-}
-
-/** One panel mount. Its tab reports unsaved changes and title overrides until the panel unmounts. */
-function MountedFilePanel({
-  panel,
-  file,
-  params,
-  revision,
-  suspendPendingSave,
-}: {
-  panel: FilePanel;
-  file: PluginFile;
-  params: { path: string; lineStart?: number; lineEnd?: number };
-  revision: number;
-  suspendPendingSave?: () => () => void;
-}) {
-  const tab = usePanelTab({ suspendPendingSave });
-  return <FilePanelView panel={panel} file={file} tab={tab} params={params} revision={revision} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
