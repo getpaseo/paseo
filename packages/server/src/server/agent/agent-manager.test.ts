@@ -4637,7 +4637,8 @@ test("createAgent injects paseo MCP server only into provider launch config", as
   expect(client.lastConfig?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: `http://127.0.0.1:6767/mcp/agents?callerAgentId=${snapshot.id}`,
+      url: "http://127.0.0.1:6767/mcp/agents",
+      headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
       type: "stdio",
@@ -4922,7 +4923,6 @@ test("createAgent allows best-effort internal MCP when the provider session repo
     registry: storage,
     logger,
     mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    mcpAuthToken: "cap-token",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -4935,11 +4935,12 @@ test("createAgent allows best-effort internal MCP when the provider session repo
     { workspaceId: undefined },
   );
 
-  expect(manager.getMcpAuthToken()).toBe("cap-token");
+  const token = manager.getAgentMcpToken(snapshot.id);
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(client.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: `http://127.0.0.1:6767/mcp/agents?callerAgentId=${snapshot.id}`,
-    headers: { Authorization: "Bearer cap-token" },
+    url: "http://127.0.0.1:6767/mcp/agents",
+    headers: { Authorization: `Bearer ${token!}` },
   });
 
   rmSync(workdir, { recursive: true, force: true });
@@ -5077,7 +5078,8 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
 
   expect(enabledClient.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: `http://127.0.0.1:6767/mcp/agents?callerAgentId=${enabledAgent.id}`,
+    url: "http://127.0.0.1:6767/mcp/agents",
+    headers: { Authorization: `Bearer ${enabledManager.getAgentMcpToken(enabledAgent.id)}` },
   });
 
   const disabledClient = new McpClient();
@@ -5198,7 +5200,6 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     registry: storage,
     logger,
     mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    mcpAuthToken: "voice-token",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: (agentId) => voiceActiveAgents.has(agentId),
     paseoToolCatalogFactory: (context) => {
@@ -5232,10 +5233,12 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
       { systemPrompt: "voice prompt" },
       { requireVoiceSpeak: true },
     );
+    const voiceToken = manager.getAgentMcpToken(claudeAgent.id);
+    expect(voiceToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mcpClient.configs.at(-1)?.mcpServers?.paseo).toEqual({
       type: "http",
-      url: `http://127.0.0.1:6767/mcp/agents?callerAgentId=${claudeAgent.id}`,
-      headers: { Authorization: "Bearer voice-token" },
+      url: "http://127.0.0.1:6767/mcp/agents",
+      headers: { Authorization: `Bearer ${voiceToken!}` },
     });
 
     // Enabling voice mode on native-tools provider builds a voiceOnly catalog with speak only.
@@ -5440,7 +5443,8 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
   expect(client.resumeOverrides[0]?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: `http://127.0.0.1:6768/mcp/agents?callerAgentId=${snapshot.id}`,
+      url: "http://127.0.0.1:6768/mcp/agents",
+      headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
       type: "stdio",

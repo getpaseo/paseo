@@ -1,5 +1,4 @@
 import { compare, hash, hashSync } from "bcryptjs";
-import { timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { matchesLocalCredential } from "./local-credential.js";
@@ -163,38 +162,65 @@ export function shouldBypassBearerAuth(method: string, path: string): boolean {
   return isBearerFreeRoute(path);
 }
 
+export type AgentMcpCaller =
+  | { kind: "agent"; agentId: string }
+  | { kind: "owner"; callerAgentId: string | undefined }
+  | { kind: "forbidden"; reason: string }
+  | { kind: "throttled" }
+  | { kind: "unauthorized" };
+
 /**
- * Authorizes a request to the Agent MCP endpoint (/mcp/agents), which is exempt
- * from the global daemon-password middleware. Accepts either the per-daemon-run
- * capability token the daemon injects into its own agents' configs and MCP
- * client, or a valid daemon-password bearer (so existing password-authenticated
- * callers keep working). When no daemon password is configured the endpoint is
- * open, matching the global middleware's behavior.
+ * Resolves the authenticated caller for `/mcp/agents`, which is exempt from the
+ * global daemon-password middleware and enforces its own auth boundary. Fails
+ * closed even when no daemon password is configured so callers cannot drop
+ * credentials to become an unrestricted owner.
+ *
+ * Resolution order:
+ * 1. Per-agent capability token -> agent caller strictly bound to its agentId
+ *    (rejects mismatched `?callerAgentId=` with `forbidden`).
+ * 2. Daemon `localCredential` (`$PASEO_HOME/local-credential`) -> owner caller.
+ * 3. Configured daemon password -> owner caller (or `throttled` under rate limit).
+ * 4. Anything else -> `unauthorized`.
  */
-export async function isAgentMcpRequestAuthorized(input: {
-  password: string | undefined;
-  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
-  capabilityToken: string | null;
+export async function resolveAgentMcpCaller(input: {
   authorizationHeader: string | undefined;
-}): Promise<boolean> {
-  if (!input.password) {
-    return true;
-  }
+  queryCallerAgentId: string | undefined;
+  resolveAgentToken: (token: string) => string | null;
+  localCredential: string | null;
+  passwordHash: string | undefined;
+  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
+}): Promise<AgentMcpCaller> {
   const token = extractHttpBearerToken(input.authorizationHeader);
-  if (input.capabilityToken !== null && token !== null) {
-    // Constant-time compare; length-guard first because timingSafeEqual throws
-    // on differing buffer lengths.
-    const provided = Buffer.from(token);
-    const expected = Buffer.from(input.capabilityToken);
-    if (provided.length === expected.length && timingSafeEqual(provided, expected)) {
-      return true;
+  if (token === null) {
+    return { kind: "unauthorized" };
+  }
+
+  const boundAgentId = input.resolveAgentToken(token);
+  if (boundAgentId !== null) {
+    if (input.queryCallerAgentId !== undefined && input.queryCallerAgentId !== boundAgentId) {
+      return {
+        kind: "forbidden",
+        reason: "callerAgentId does not match token",
+      };
+    }
+    return { kind: "agent", agentId: boundAgentId };
+  }
+
+  if (input.localCredential !== null && matchesLocalCredential(input.localCredential, token)) {
+    return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
+  }
+
+  if (input.passwordHash) {
+    const verification = input.verifyPassword
+      ? await input.verifyPassword(token)
+      : { ok: await compare(token, input.passwordHash), throttled: false };
+    if (verification.ok) {
+      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
+    }
+    if (verification.throttled) {
+      return { kind: "throttled" };
     }
   }
-  if (token === null) {
-    return false;
-  }
-  if (input.verifyPassword) {
-    return (await input.verifyPassword(token)).ok;
-  }
-  return isBearerTokenValidAsync({ password: input.password, token });
+
+  return { kind: "unauthorized" };
 }

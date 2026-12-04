@@ -8,7 +8,7 @@ import type { TestInfo } from "@playwright/test";
 import { test as base, expect, type Page } from "../fixtures";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { openSessions } from "./archive-tab";
-import { getE2EDaemonPort } from "./daemon-port";
+import { getE2EDaemonPort, getE2EMcpRequestInit } from "./daemon-port";
 import { assertComposerIdle } from "./rewind-flow";
 import { getServerId } from "./server-id";
 import { archiveWorkspaceFromSidebar, expectWorkspaceAbsentFromSidebar } from "./sidebar";
@@ -90,6 +90,7 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
       await mcp.connect(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents`),
+          { requestInit: getE2EMcpRequestInit() },
         ),
       );
       workspace = workspaceSchema.parse(

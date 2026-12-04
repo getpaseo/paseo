@@ -20,6 +20,7 @@ import {
 } from "../agent/providers/omp/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createRealProviderClients, getRealProviderConfig } from "./real-provider-test-config.js";
 
 const execFileAsync = promisify(execFile);
@@ -452,11 +453,13 @@ describe("daemon E2E (real OMP)", () => {
       try {
         const parent = await createAgent(harness, "follow-up-parent");
         const child = await createAgent(harness, "follow-up-child");
+        const token = readLocalCredential(harness.daemon.paseoHome)!;
         await mcp.connect(
           new StreamableHTTPClientTransport(
             new URL(
               `http://127.0.0.1:${harness.daemon.port}/mcp/agents?callerAgentId=${parent.id}`,
             ),
+            { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
           ),
         );
         const response = await mcp.callTool({
