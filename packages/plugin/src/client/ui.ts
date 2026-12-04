@@ -19,7 +19,7 @@ import type {
   TextProps,
 } from "react-native";
 import type { PluginIconProps } from "../icons.js";
-import type { PluginIcon } from "./contracts.js";
+import type { PluginIcon, PluginProviderIconProps } from "./contracts.js";
 
 export interface ModalProps {
   title: string;
@@ -60,6 +60,8 @@ export type IconProps = Partial<PluginIconProps> &
   ({ name: string; icon?: never } | { icon: PluginIcon; name?: never });
 
 export declare const Icon: ComponentType<IconProps>;
+/** Renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider. */
+export declare const ProviderIcon: ComponentType<PluginProviderIconProps>;
 export declare const Modal: ModalComponent;
 export declare function useToast(): ToastApi;
 export interface StreamedTextProps extends Omit<TextProps, "children"> {
@@ -70,6 +72,7 @@ export interface StreamedTextProps extends Omit<TextProps, "children"> {
 export declare const StreamedText: ComponentType<StreamedTextProps>;
 
 export type { PluginIconProps } from "../icons.js";
+export type { PluginProviderIconProps } from "./contracts.js";
 
 /** React Native scrolling with the host's sheet gestures when rendered inside a sheet. */
 export declare const ScrollView: ForwardRefExoticComponent<
@@ -173,6 +176,19 @@ export declare const SidebarRow: ComponentType<SidebarRowProps>;
 /** A line between groups of rows. Render it from a sidebar item's `Component`. */
 export declare const SidebarSeparator: ComponentType;
 
+export type WorkspaceRowBadgeTone = "muted" | "success" | "warning" | "danger" | "info";
+export interface WorkspaceRowBadgeProps {
+  /** A Lucide icon name, inline SVG, or a component. */
+  icon?: SidebarIcon;
+  label?: string;
+  /** Default "muted". */
+  tone?: WorkspaceRowBadgeTone;
+  /** Defaults to `label`, then the item's `title`. */
+  accessibilityLabel?: string;
+}
+/** One item on a sidebar workspace row's meta line. Render it from a workspace row badge item's `Component`. */
+export declare const WorkspaceRowBadge: ComponentType<WorkspaceRowBadgeProps>;
+
 /** Paseo's loading state. Fills the panel; the panel decides when to show it. */
 export declare const Loading: ComponentType;
 
@@ -185,6 +201,31 @@ export interface MarkdownProps {
 
 /** Renders Markdown using Paseo’s theme, selection, and link behavior. */
 export declare const Markdown: ComponentType<MarkdownProps>;
+
+export interface AgentChatComposer {
+  /**
+   * `"all"` (default): the agent tab's composer. `"none"`: a text box and Send; everything typed,
+   * slash commands included, goes to the agent as written.
+   */
+  controls?: "all" | "none";
+  /** Replaces the default placeholder. */
+  placeholder?: string;
+}
+
+export interface AgentChatProps {
+  agentId: string;
+  /** The agent's host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  /** The agent tab's composer when omitted. `false` shows the conversation without a composer. */
+  composer?: false | AgentChatComposer;
+  testID?: string;
+}
+
+/**
+ * An agent's conversation as its tab shows it, with a composer, and without the tab's chrome.
+ * Fills its parent. Undefined in apps older than this API.
+ */
+export declare const AgentChat: ComponentType<AgentChatProps>;
 
 export interface ComposerControlProps {
   /** The control's label and tooltip. */

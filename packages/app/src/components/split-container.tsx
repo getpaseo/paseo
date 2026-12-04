@@ -54,6 +54,8 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import {
   collectAllPanes,
   createDefaultLayout,
+  resolveGroupSizes,
+  resolveMainSplitTree,
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
   type SplitNode,
@@ -80,13 +82,12 @@ interface SplitContainerProps {
   uiTabs: WorkspaceTab[];
   hoveredCloseTabKey: string | null;
   setHoveredCloseTabKey: Dispatch<SetStateAction<string | null>>;
-  closingTabIds: Set<string>;
+  closingTabIds: ReadonlySet<string>;
   onNavigateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTabsToLeft: (tabId: string, paneTabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
@@ -175,7 +176,6 @@ export function SplitContainer({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -207,7 +207,7 @@ export function SplitContainer({
   );
 
   const mainRoot = useMemo(
-    () => removePaneFromSplitTree(layout.root, explorerSidebarPaneId),
+    () => resolveMainSplitTree(layout.root, explorerSidebarPaneId),
     [layout.root, explorerSidebarPaneId],
   );
   const workspaceHasMultiplePanes = Boolean(mainRoot && hasMultipleVisiblePanes(mainRoot));
@@ -252,13 +252,7 @@ export function SplitContainer({
   const renderRoot = useMemo(() => wrapRootPaneForStableMount(splitRoot.root), [splitRoot.root]);
   const panesShareWorkspaceHeader = hasMultipleVisiblePanes(splitRoot.root);
   const sharedCompactHeader = useMemo(
-    () =>
-      panesShareWorkspaceHeader ? (
-        <WindowChromeSafeArea placement="inline">
-          <TitlebarDragRegion />
-          {renderCompactHeader(null)}
-        </WindowChromeSafeArea>
-      ) : null,
+    () => (panesShareWorkspaceHeader ? renderCompactHeader(null) : null),
     [panesShareWorkspaceHeader, renderCompactHeader],
   );
   return (
@@ -289,7 +283,6 @@ export function SplitContainer({
                 onCopyResumeCommand={onCopyResumeCommand}
                 onCopyAgentId={onCopyAgentId}
                 onCopyTerminalId={onCopyTerminalId}
-                onCopyFilePath={onCopyFilePath}
                 onReloadAgent={onReloadAgent}
                 onRenameTab={onRenameTab}
                 onCloseTabsToLeft={onCloseTabsToLeft}
@@ -427,7 +420,6 @@ function SplitNodeView({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -462,8 +454,11 @@ function SplitNodeView({
     groupId ? state.splitSizesByWorkspace[workspaceKey]?.[groupId] : undefined,
   );
   const groupChildren = node.kind === "group" ? node.group.children : EMPTY_SPLIT_NODES;
+  // Dragged sizes live per group id, apart from the layout tree, and a group keeps its id when
+  // panes are added or removed. A list of the wrong length would leave the dividers past its end
+  // unable to move.
   const groupSizes =
-    storedGroupSizes ?? (node.kind === "group" ? node.group.sizes : EMPTY_SPLIT_SIZES);
+    node.kind === "group" ? resolveGroupSizes(node.group, storedGroupSizes) : EMPTY_SPLIT_SIZES;
   const visibleFlex = useMemo(
     () => resolveVisibleGroupFlex(groupChildren, groupSizes, maximizedPaneId),
     [groupChildren, groupSizes, maximizedPaneId],
@@ -518,7 +513,6 @@ function SplitNodeView({
             onCopyResumeCommand={onCopyResumeCommand}
             onCopyAgentId={onCopyAgentId}
             onCopyTerminalId={onCopyTerminalId}
-            onCopyFilePath={onCopyFilePath}
             onReloadAgent={onReloadAgent}
             onRenameTab={onRenameTab}
             onCloseTabsToLeft={onCloseTabsToLeft}
@@ -573,7 +567,6 @@ function SplitNodeView({
               onCopyResumeCommand={onCopyResumeCommand}
               onCopyAgentId={onCopyAgentId}
               onCopyTerminalId={onCopyTerminalId}
-              onCopyFilePath={onCopyFilePath}
               onReloadAgent={onReloadAgent}
               onRenameTab={onRenameTab}
               onCloseTabsToLeft={onCloseTabsToLeft}
@@ -647,7 +640,6 @@ const SplitPaneView = memo(function SplitPaneView({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -802,16 +794,13 @@ const SplitPaneView = memo(function SplitPaneView({
   });
   const compactHeader = useMemo(
     () =>
-      ownsWorkspaceHeader ? (
-        <WindowChromeSafeArea placement="inline">
-          <TitlebarDragRegion />
-          {renderCompactHeader({
+      ownsWorkspaceHeader
+        ? renderCompactHeader({
             tabs: paneTabs,
             activeTabKey: activeTabDescriptor?.key ?? "",
             actions: compactHeaderActions,
-          })}
-        </WindowChromeSafeArea>
-      ) : null,
+          })
+        : null,
     [
       ownsWorkspaceHeader,
       renderCompactHeader,
@@ -845,7 +834,6 @@ const SplitPaneView = memo(function SplitPaneView({
                 onCopyResumeCommand={onCopyResumeCommand}
                 onCopyAgentId={onCopyAgentId}
                 onCopyTerminalId={onCopyTerminalId}
-                onCopyFilePath={onCopyFilePath}
                 onReloadAgent={onReloadAgent}
                 onRenameTab={onRenameTab}
                 onCloseTabsToLeft={handleCloseTabsToLeft}
@@ -910,34 +898,6 @@ function wrapRootPaneForStableMount(node: SplitNode): SplitNode {
       direction: "horizontal",
       children: [node],
       sizes: [1],
-    },
-  };
-}
-
-function removePaneFromSplitTree(node: SplitNode, paneId: string | null): SplitNode | null {
-  if (!paneId) {
-    return node;
-  }
-  if (node.kind === "pane") {
-    return node.pane.id === paneId ? null : node;
-  }
-
-  const children = node.group.children.flatMap((child) => {
-    const nextChild = removePaneFromSplitTree(child, paneId);
-    return nextChild ? [nextChild] : [];
-  });
-  if (children.length === 0) {
-    return null;
-  }
-  if (children.length === 1) {
-    return children[0] ?? null;
-  }
-  return {
-    kind: "group",
-    group: {
-      ...node.group,
-      children,
-      sizes: children.map(() => 1 / children.length),
     },
   };
 }

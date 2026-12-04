@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z, type ZodType } from "zod";
+import { ProviderLaunchSchema, type ProviderLaunch } from "./provider.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
 export interface UsageWindow {
@@ -15,6 +16,8 @@ export interface UsageWindow {
   usedPct?: number | null;
   remainingPct?: number | null;
   resetsAt?: string | null;
+  /** Full length of the quota window when known. */
+  durationSeconds?: number;
   runsOutAt?: string | null;
   shortfallPct?: number | null;
   tone?: "default" | "ok" | "warning" | "danger";
@@ -47,12 +50,22 @@ export type UsageReport =
   | {
       status: "available";
       planLabel?: string;
+      /** When the provider measured the quota, if the report returns a previous reading. */
+      observedAt?: string;
       windows: UsageWindow[];
       balances?: UsageBalance[];
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | {
+      status: "error";
+      error: string;
+      /**
+       * ISO time when fetching again can succeed, such as when a vendor's rate limit ends. Paseo
+       * does not call `fetch` for this account before then, except when the user selects Refresh.
+       */
+      retryAt?: string;
+    };
 
 export interface UsageAccount {
   /** Stable across token rotation; [A-Za-z0-9._-]{1,128}. Never a credential or raw email. */
@@ -60,17 +73,20 @@ export interface UsageAccount {
   label?: string;
   /** Harness owning this login, e.g. Codex, OpenCode, Pi or OMP. */
   harness?: string;
+  /** Provider ID associated with this login, used as a hint for default visibility. */
+  provider?: string;
   /** Store locator, opaque to the daemon. */
   input: JsonValue;
 }
 
 export const UsageScopeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("global") }),
+  z.object({ kind: z.literal("global"), launch: ProviderLaunchSchema.optional() }),
   z.object({
     kind: z.literal("session"),
     provider: z.string(),
     model: z.string().optional(),
     env: z.record(z.string(), z.string()),
+    launch: ProviderLaunchSchema.optional(),
   }),
 ]);
 export type UsageScope = z.infer<typeof UsageScopeSchema>;
@@ -79,7 +95,18 @@ export interface UsageSourceRegistration {
   id: string;
   label: string;
   icon?: string;
+  /** Provider whose resolved launch is needed for discovery. */
+  provider?: string;
+  /** Provider IDs associated with this source, used as a hint for default visibility. */
+  providers?: readonly string[];
   input: ZodType;
+  /**
+   * When Paseo calls `fetch`. "automatic" (the default) fetches when a client lists usage and
+   * refreshes the result every few minutes. "manual" fetches only when the user selects Refresh:
+   * lists show the last result, or a prompt to refresh before the first one, and a failure is
+   * not retried. Use it when each fetch costs the user something, such as a vendor's quota check.
+   */
+  refresh?: "automatic" | "manual";
   /** Accounts for this scope only. The same key in any scope identifies the same account. */
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   /** Re-reads the login store; never writes it. */
@@ -92,6 +119,7 @@ export function windowFromUsedPct(input: {
   shortLabel?: string;
   summary?: boolean;
   utilizationPct: number | null | undefined;
+  durationSeconds?: number;
   resetsAt?: string | null;
   tone?: UsageWindow["tone"];
 }): UsageWindow {
@@ -103,6 +131,7 @@ export function windowFromUsedPct(input: {
     remainingPct: usedPct === null ? null : Math.max(0, 100 - usedPct),
     resetsAt: input.resetsAt ?? null,
   };
+  if (input.durationSeconds !== undefined) window.durationSeconds = input.durationSeconds;
   if (input.shortLabel !== undefined) window.shortLabel = input.shortLabel;
   if (input.summary) window.summary = true;
   if (input.tone) window.tone = input.tone;
@@ -125,11 +154,10 @@ export function windowFromReportedDuration(input: {
   summary?: boolean;
   tone?: UsageWindow["tone"];
 }): UsageWindow {
-  const duration = input.durationSeconds;
-  const name =
-    duration !== null && Number.isFinite(duration) && duration > 0
-      ? durationWindowName(duration)
-      : input.unknown;
+  const reported = input.durationSeconds;
+  const duration =
+    reported !== null && Number.isFinite(reported) && reported > 0 ? reported : undefined;
+  const name = duration === undefined ? input.unknown : durationWindowName(duration);
   const scope = input.scope;
   return windowFromUsedPct({
     id: scope ? `${scope.id}:${name.id}` : name.id,
@@ -138,6 +166,7 @@ export function windowFromReportedDuration(input: {
       ? `${scope.label}${name.shortLabel ? ` ${name.shortLabel}` : ""}`
       : name.shortLabel,
     utilizationPct: input.utilizationPct,
+    durationSeconds: duration,
     resetsAt: input.resetsAt,
     summary: input.summary,
     tone: input.tone,
@@ -201,4 +230,53 @@ export function hashAccountKey(value: string): string {
 
 export function unavailable(problem: UsageProblem): UsageReport {
   return { status: "unavailable", problem };
+}
+
+export interface WrapperLaunchCheckInput {
+  readonly launch: Pick<ProviderLaunch, "command" | "args"> | undefined;
+  readonly expectedBinary: string;
+  /**
+   * CLI flags that isolate configuration, profile, endpoint, or credentials from
+   * the binary's default local store. Long flags (`--name`) match `--name` and
+   * `--name=value`; short flags (`-x`) match `-x`, `-xvalue`, and `-x=value`.
+   */
+  readonly isolatingFlags?: readonly string[];
+}
+
+function matchesIsolatingFlag(arg: string, isolatingFlags: readonly string[]): boolean {
+  for (const flag of isolatingFlags) {
+    if (flag.startsWith("--")) {
+      if (arg === flag || arg.startsWith(`${flag}=`)) return true;
+    } else if (flag.startsWith("-") && flag.length === 2) {
+      if (arg === flag || arg.startsWith(flag)) return true;
+    } else if (arg === flag) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a provider launch invokes a different executable than `expectedBinary`
+ * (such as a wrapper script) or passes an isolating flag before `--`.
+ */
+export function isWrapperLaunch({
+  launch,
+  expectedBinary,
+  isolatingFlags,
+}: WrapperLaunchCheckInput): boolean {
+  if (!launch) return false;
+  const command = launch.command.trim();
+  if (!command) return false;
+  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
+  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (stem !== expectedBinary.toLowerCase()) return true;
+
+  if (!isolatingFlags?.length) return false;
+
+  for (const arg of launch.args) {
+    if (arg === "--") break;
+    if (matchesIsolatingFlag(arg, isolatingFlags)) return true;
+  }
+  return false;
 }

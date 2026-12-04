@@ -146,7 +146,8 @@ interface SessionTestAccess {
       preferredId?: string,
       extras?: unknown,
     ): Promise<unknown>;
-    hydrateTimelineFromProvider(agentId: string): Promise<unknown>;
+    hasStoredHistory(agentId: string): Promise<boolean>;
+    reconcileProviderHistory(agentId: string): Promise<unknown>;
     getTimeline(agentId: string): readonly unknown[];
     setTitle(agentId: string, title: string): Promise<unknown>;
   };
@@ -361,7 +362,6 @@ function makeManagedAgent(input: {
     inFlightPermissionResponses: new Set(),
     pendingReplacement: false,
     persistence: null,
-    historyPrimed: true,
     lastUserMessageAt: null,
     attention: {
       requiresAttention: false,
@@ -570,6 +570,7 @@ function createSessionForWorkspaceTests(
   options: {
     appVersion?: string | null;
     onMessage?: (message: SessionOutboundMessage) => void;
+    onMessageToSource?: SessionOptions["onMessageToSource"];
     onWorkspaceRecovered?: SessionOptions["onWorkspaceRecovered"];
     workspaceRuntimeStore?: WorkspaceRuntimeStore;
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
@@ -663,6 +664,7 @@ function createSessionForWorkspaceTests(
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
       onMessage: options.onMessage ?? vi.fn(),
+      onMessageToSource: options.onMessageToSource,
       onWorkspaceRecovered: options.onWorkspaceRecovered,
       logger: asSessionLogger(logger),
       downloadTokenStore: asDownloadTokenStore(),
@@ -1652,6 +1654,23 @@ test("agent_update emits remove when the agent has no workspaceId", async () => 
   const getSnapshot = vi.fn(async () => {
     throw new Error("getSnapshot should not be called for unregistered agent_update placement");
   });
+  const project = createPersistedProjectRecord({
+    projectId: "proj-1",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-30T15:00:00.000Z",
+    updatedAt: "2026-03-30T15:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-1",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-30T15:00:00.000Z",
+    updatedAt: "2026-03-30T15:00:00.000Z",
+  });
   const session = asTestSession(
     createSessionForWorkspaceTests({
       onMessage: (message) => emitted.push(message),
@@ -1661,15 +1680,31 @@ test("agent_update emits remove when the agent has no workspaceId", async () => 
       },
     }),
   );
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.listActive = async () => [workspace];
+  session.workspaceRegistry.get = async (id: string) =>
+    id === workspace.workspaceId ? workspace : null;
 
   await activateAgentUpdatesSubscription(session, "sub-agents", {});
+
+  // First include the agent in the subscription, then forward an update with no workspaceId.
+  await session.agentUpdates.forwardLiveAgent(
+    makeManagedAgent({
+      id: "agent-1",
+      cwd: REPO_CWD,
+      workspaceId: workspace.workspaceId,
+      lifecycle: "running",
+      updatedAt: "2026-03-30T15:00:00.000Z",
+    }),
+  );
+  emitted.length = 0;
 
   await session.agentUpdates.forwardLiveAgent(
     makeManagedAgent({
       id: "agent-1",
       cwd: UNREGISTERED_CWD,
       lifecycle: "running",
-      updatedAt: "2026-03-30T15:00:00.000Z",
+      updatedAt: "2026-03-30T15:00:01.000Z",
     }),
   );
 
@@ -1734,7 +1769,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
-        archiveAgent: async () => {
+        archiveAgentForClient: async () => {
           const archivedAt = new Date().toISOString();
           Object.assign(archivedRecord, {
             archivedAt,
@@ -1742,11 +1777,6 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
           });
           return { archivedAt };
         },
-        archiveSnapshot: async (_agentId: string, archivedAt: string) => {
-          Object.assign(archivedRecord, { archivedAt, updatedAt: archivedAt });
-          return archivedRecord;
-        },
-        clearAgentAttention: async () => {},
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -2170,7 +2200,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     archivedAt: null,
   };
   const killTerminal = vi.fn();
-  const cancelAgentRun = vi.fn(async () => ({ status: "settled" as const }));
+  const archiveAgentForClient = vi.fn(async () => ({ archivedAt }));
   const session = asTestSession(
     new Session({
       workspaceRuntimeStore: createWorkspaceRuntimeStore(),
@@ -2188,10 +2218,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-1" ? { id: agentId } : null),
-        hasInFlightRun: (agentId: string) => agentId === "agent-1",
-        cancelAgentRun,
-        archiveAgent: async () => ({ archivedAt }),
-        clearAgentAttention: async () => {},
+        archiveAgentForClient,
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -2289,7 +2316,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     requestId: "req-close-items",
   });
 
-  expect(cancelAgentRun).toHaveBeenCalledWith("agent-1");
+  expect(archiveAgentForClient).toHaveBeenCalledWith("agent-1");
   expect(killTerminal).toHaveBeenCalledWith("term-1");
   expect(emitted.find((message) => message.type === "close_items_response")?.payload).toEqual({
     agents: [{ agentId: "agent-1", archivedAt }],
@@ -2363,25 +2390,24 @@ test("close_items_request archives stored agents that are not currently loaded",
         subscribe: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-live" ? { id: agentId } : null),
-        hasInFlightRun: () => false,
-        archiveAgent: async (agentId: string) => {
-          if (agentId !== "agent-live") {
-            throw new Error(`Unexpected live archive: ${agentId}`);
+        archiveAgentForClient: async (agentId: string) => {
+          if (agentId === "agent-live") {
+            liveRecord.archivedAt = liveArchivedAt;
+            liveRecord.updatedAt = liveArchivedAt;
+            return { archivedAt: liveArchivedAt };
           }
-          liveRecord.archivedAt = liveArchivedAt;
-          liveRecord.updatedAt = liveArchivedAt;
-          return { archivedAt: liveArchivedAt };
-        },
-        archiveSnapshot: async (_agentId: string, archivedAt: string) => {
+          if (agentId !== storedAgentId) {
+            throw new Error(`Unexpected archive: ${agentId}`);
+          }
+          const archivedAt = new Date().toISOString();
           storedRecord.archivedAt = archivedAt;
           storedRecord.updatedAt = archivedAt;
           storedRecord.status = "completed";
           storedRecord.requiresAttention = false;
           storedRecord.attentionReason = null;
           storedRecord.attentionTimestamp = null;
-          return storedRecord;
+          return { archivedAt };
         },
-        clearAgentAttention: async () => {},
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -2530,14 +2556,12 @@ test("close_items_request continues after an archive failure", async () => {
         listAgents: () => [],
         getAgent: (agentId: string) =>
           agentId === "agent-bad" || agentId === "agent-good" ? { id: agentId } : null,
-        hasInFlightRun: () => false,
-        archiveAgent: async (agentId: string) => {
+        archiveAgentForClient: async (agentId: string) => {
           if (agentId === "agent-bad") {
             throw new Error("archive failed");
           }
           return { archivedAt };
         },
-        clearAgentAttention: async () => {},
         notifyAgentState: () => {},
       }),
       agentStorage: asAgentStorage({
@@ -5543,7 +5567,8 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5642,7 +5667,8 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5734,7 +5760,8 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5834,7 +5861,8 @@ test("refresh_agent_request does not inspect an archived worktree branch", async
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5964,7 +5992,8 @@ test("legacy refresh_agent_request restores a real deleted worktree", async () =
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
   session.agentManager.reloadAgentSession = async () => managed;
-  session.agentManager.hydrateTimelineFromProvider = async () => undefined;
+  session.agentManager.hasStoredHistory = async () => true;
+  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -6616,6 +6645,45 @@ test("lists Git runtime for a checkout explicitly owned by a non-Git project", a
   expect(descriptors[0]).toMatchObject({
     gitRuntime: { currentBranch: "main" },
     githubRuntime: expect.any(Object),
+  });
+});
+
+test("lists where the workspace's forge is on the web so every client builds the same links", async () => {
+  const session = createSessionForWorkspaceTests();
+  const project = createPersistedProjectRecord({
+    projectId: "proj-forge-web",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-forge-web",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.listAgentPayloads = async () => [];
+  session.projectRegistry.list = async () => [project];
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+  ];
+  session.workspaceRuntimeStore.get = () => ({
+    ...createWorkspaceRuntimeSnapshot(REPO_CWD),
+    forgeWeb: { host: "github.com", referenceRepository: "main-owner/repo" },
+  });
+
+  const [descriptor] = (
+    await session.buildWorkspaceDescriptorMap({ includeGitData: true })
+  ).values();
+
+  expect(descriptor?.forgeWeb).toEqual({
+    host: "github.com",
+    referenceRepository: "main-owner/repo",
   });
 });
 
@@ -8841,6 +8909,88 @@ test("terminal activity contribution change updates the correct workspace", asyn
   });
 });
 
+async function createWorkspaceWithTerminals(name: string) {
+  const emitted: SessionOutboundMessage[] = [];
+  const cwd = mkdtempSync(path.join(tmpdir(), `paseo-session-${name}-`));
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: `ws-${name}`,
+    projectId: `proj-${name}`,
+    cwd,
+    kind: "directory",
+    displayName: name,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const project = createPersistedProjectRecord({
+    projectId: `proj-${name}`,
+    rootPath: cwd,
+    kind: "non_git",
+    displayName: name,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const { session, terminalManager } = await createSessionWithTerminalManager({
+    workspaces: [workspace],
+    projects: [project],
+    onMessage: (message) => emitted.push(message),
+  });
+  const createTerminal = () =>
+    terminalManager.createTerminal({ cwd, workspaceId: workspace.workspaceId });
+  return { emitted, workspace, session, terminalManager, createTerminal };
+}
+
+test("workspace clear attention clears a finished terminal in the workspace", async () => {
+  const { emitted, workspace, session, terminalManager, createTerminal } =
+    await createWorkspaceWithTerminals("clear-terminal");
+  const terminal = await createTerminal();
+  await terminalManager.setTerminalActivity(terminal.id, "working");
+  await terminalManager.setTerminalActivity(terminal.id, "idle");
+  await waitForWorkspaceUpdate(
+    emitted,
+    (message) =>
+      message.payload.kind === "upsert" &&
+      message.payload.workspace.id === workspace.workspaceId &&
+      message.payload.workspace.status === "attention",
+    "a finished terminal marks the workspace for attention",
+  );
+
+  await session.handleMessage({
+    type: "workspace.clear_attention.request",
+    workspaceId: workspace.workspaceId,
+    requestId: "req-clear-terminal",
+  });
+
+  expect(findByType(emitted, "workspace.clear_attention.response").payload).toMatchObject({
+    requestId: "req-clear-terminal",
+    success: true,
+  });
+  expect(terminalManager.getTerminal(terminal.id)?.getActivity()?.attentionReason ?? null).toBe(
+    null,
+  );
+  const lastUpdate = filterByType(emitted, "workspace_update").findLast(
+    (message) =>
+      message.payload.kind === "upsert" && message.payload.workspace.id === workspace.workspaceId,
+  );
+  expect(lastUpdate?.payload).toMatchObject({ workspace: { status: "done" } });
+});
+
+test("workspace clear attention keeps a terminal that needs input", async () => {
+  const { session, workspace, terminalManager, createTerminal } =
+    await createWorkspaceWithTerminals("keep-needs-input");
+  const terminal = await createTerminal();
+  await terminalManager.setTerminalActivity(terminal.id, "attention");
+
+  await session.handleMessage({
+    type: "workspace.clear_attention.request",
+    workspaceId: workspace.workspaceId,
+    requestId: "req-keep-needs-input",
+  });
+
+  expect(terminalManager.getTerminal(terminal.id)?.getActivity()?.attentionReason).toBe(
+    "needs_input",
+  );
+});
+
 test("same-cwd terminal activity updates only the workspace that owns the terminal", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const cwd = mkdtempSync(path.join(tmpdir(), "paseo-session-same-cwd-"));
@@ -9583,6 +9733,26 @@ test("checkout.rename_branch.request renames the branch without a denormalized b
   expect(persisted?.title).toBe("Refactor auth flow");
 });
 
+test("workspace creation includes inline image count in the naming context", async () => {
+  const generateWorkspaceName = vi.fn(async () => null);
+  const session = createSessionForWorkspaceTests({ generateWorkspaceName });
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "create-with-screenshot",
+    source: { kind: "directory", path: REPO_CWD },
+    agent: {
+      config: { cwd: REPO_CWD, provider: "codex" },
+      initialPrompt: "",
+      images: [{ mimeType: "image/png", data: "c2NyZWVuc2hvdA==" }],
+    },
+  });
+  await expect
+    .poll(() => generateWorkspaceName.mock.calls)
+    .toContainEqual([
+      expect.objectContaining({ firstAgentContext: expect.objectContaining({ imageCount: 1 }) }),
+    ]);
+});
+
 test("workspace.create.response persists the first prompt as the initial title", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const workspaces = new Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>();
@@ -10010,6 +10180,8 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/feature",
+    upstreamStatus: { state: "none" },
+    pushTarget: null,
     pullRequestLookupTarget: { headRef: "feature" },
   };
   const githubStub = {
@@ -10216,6 +10388,810 @@ test("path archive of an archived exact child leaves its active parent untouched
     expect(parent.archivedAt).toBeNull();
     expect(existsSync(root)).toBe(true);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { name: "snapshot mode", useCursor: false, includeBackground: false },
+  { name: "changes mode", useCursor: true, includeBackground: false },
+  { name: "changes mode with background workspaces", useCursor: true, includeBackground: true },
+])(
+  "sequenced workspace subscriptions do not re-send unchanged workspaces after $name",
+  async ({ useCursor, includeBackground }) => {
+    const emitted: SessionOutboundMessage[] = [];
+    const cwd = path.join(tmpdir(), "paseo-sequenced-workspace-baseline");
+    const foreground = createPersistedWorkspaceRecord({
+      workspaceId: "ws-sequenced-fg",
+      projectId: "proj-sequenced",
+      cwd,
+      kind: "local_checkout",
+      displayName: "main",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const background = createPersistedWorkspaceRecord({
+      workspaceId: "ws-sequenced-bg",
+      projectId: "proj-sequenced",
+      cwd,
+      kind: "local_checkout",
+      displayName: "bg-worker",
+      background: true,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const records = [foreground, background];
+    const gitListeners: Array<(snapshot: WorkspaceGitRuntimeSnapshot) => void> = [];
+    const workspaceGitService = createNoopWorkspaceGitService();
+    workspaceGitService.registerWorkspace = (_params, listener) => {
+      gitListeners.push(listener);
+      return { unsubscribe: () => {} };
+    };
+    const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+    const initialSnapshot = createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "main" } });
+    workspaceRuntimeStore.set(initialSnapshot);
+
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+      workspaceGitService,
+      workspaceRuntimeStore,
+      workspaceRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        listAll: async () => records,
+        listActive: async () => records.filter((record) => !record.archivedAt),
+        get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+        upsert: async () => {},
+        update: async () => null,
+        remove: async () => {},
+        archive: async () => {},
+      },
+    });
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "initial",
+        includeBackground,
+        sync: {},
+      });
+      const initial = findByType(emitted, "fetch_workspaces_response")?.payload;
+      const expectedIds = includeBackground
+        ? ["ws-sequenced-fg", "ws-sequenced-bg"]
+        : ["ws-sequenced-fg"];
+      expect(initial?.entries.map((entry) => entry.id)).toEqual(expectedIds);
+
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "subscribed",
+        includeBackground,
+        sync: useCursor
+          ? { generation: initial?.sync?.generation, afterSeq: initial?.sync?.headSeq }
+          : {},
+        subscribe: { subscriptionId: "sub-sequenced" },
+      });
+      const subscribed = filterByType(emitted, "fetch_workspaces_response").at(-1)?.payload;
+      expect(subscribed?.entries).toHaveLength(useCursor ? 0 : expectedIds.length);
+      expect(subscribed?.sync?.mode).toBe(useCursor ? "changes" : "snapshot");
+      // Even in changes mode, git observers must be registered for the client's visible workspaces.
+      expect(gitListeners).toHaveLength(1);
+
+      // An unchanged git snapshot arriving on the observed checkout must emit zero workspace_updates.
+      gitListeners[0]?.(initialSnapshot);
+      await flushWorkspaceUpdateBackgroundWork();
+      expect(filterByType(emitted, "workspace_update")).toEqual([]);
+
+      // When the background workspace is archived, a foreground-only subscription must not
+      // receive a spurious remove; an includeBackground subscription must receive it.
+      records[1] = { ...background, archivedAt: "2026-03-02T12:00:00.000Z" };
+      await session.emitWorkspaceUpdatesForExternalWorkspaceIds([background.workspaceId]);
+      const bgUpdates = filterByType(emitted, "workspace_update");
+      if (includeBackground) {
+        expect(bgUpdates).toHaveLength(1);
+        expect(bgUpdates[0]?.payload).toMatchObject({ kind: "remove", id: background.workspaceId });
+      } else {
+        expect(bgUpdates).toEqual([]);
+      }
+
+      // A genuine git branch change must still emit an update for the visible workspace.
+      const changedSnapshot = createWorkspaceRuntimeSnapshot(cwd, {
+        git: { currentBranch: "feature/real-change" },
+      });
+      workspaceRuntimeStore.set(changedSnapshot);
+      gitListeners[0]?.(changedSnapshot);
+      await vi.waitFor(() => {
+        const upserts = filterByType(emitted, "workspace_update").filter(
+          (msg) => msg.payload.kind === "upsert",
+        );
+        expect(upserts).toHaveLength(1);
+      });
+      expect(
+        filterByType(emitted, "workspace_update").find((msg) => msg.payload.kind === "upsert")
+          ?.payload,
+      ).toMatchObject({
+        kind: "upsert",
+        workspace: {
+          id: foreground.workspaceId,
+          gitRuntime: { currentBranch: "feature/real-change" },
+        },
+      });
+    } finally {
+      await session.cleanup();
+    }
+  },
+);
+
+test("interactive RPC reply is not head-of-line blocked by a 200-workspace update burst", async () => {
+  const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
+  const cwd = path.join(tmpdir(), "paseo-200-ws-burst");
+  const records = Array.from({ length: 200 }, (_, index) =>
+    createPersistedWorkspaceRecord({
+      workspaceId: `ws-burst-${index}`,
+      projectId: "proj-burst",
+      cwd,
+      kind: "local_checkout",
+      displayName: `ws-${index}`,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  );
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+  workspaceRuntimeStore.set(
+    createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "main" } }),
+  );
+
+  const deliveredTypes: string[] = [];
+  let holdFirstBurstFrame = false;
+  let releaseFirstBurstFrame: (() => void) | null = null;
+  let notifyFirstBurstFrameStarted: (() => void) | null = null;
+  const firstBurstFrameStarted = new Promise<void>((resolve) => {
+    notifyFirstBurstFrameStarted = resolve;
+  });
+  const transport = new ChunkedTransport({
+    frameBytes: 1024 * 1024,
+    send: async (frame) => {
+      const parsed = JSON.parse(String(frame)) as SessionOutboundMessage;
+      if (holdFirstBurstFrame && parsed.type === "workspace_update") {
+        holdFirstBurstFrame = false;
+        notifyFirstBurstFrameStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseFirstBurstFrame = resolve;
+        });
+      }
+      deliveredTypes.push(parsed.type);
+    },
+    deliver: () => {},
+  });
+  const socket = {};
+  const session = createSessionForWorkspaceTests({
+    onMessage: () => {},
+    onMessageToSource: async (_source, message) => {
+      await transport.send(JSON.stringify(message), { waitForDrain: true });
+    },
+    workspaceRuntimeStore,
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records,
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    session.delivery.attach(socket, true);
+    await session.handleMessage(
+      {
+        type: "fetch_workspaces_request",
+        requestId: "sub-burst",
+        sync: {},
+        subscribe: {},
+      },
+      socket,
+    );
+    deliveredTypes.length = 0;
+
+    // Trigger a genuine 200-workspace update burst (e.g. branch change on a shared checkout).
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "feature/burst" } }),
+    );
+    holdFirstBurstFrame = true;
+    const burstDone = session.emitWorkspaceUpdatesForExternalWorkspaceIds(
+      records.map((record) => record.workspaceId),
+    );
+
+    // While the first burst frame is draining on the transport, send an interactive RPC
+    // on the same socket. Then release the transport drain and let everything finish.
+    await firstBurstFrameStarted;
+    const interactiveRpc = session.handleMessage(
+      {
+        type: "fetch_agents_request",
+        requestId: "interactive-rpc",
+        scope: "active",
+      },
+      socket,
+    );
+    await interactiveRpc;
+    releaseFirstBurstFrame?.();
+    await burstDone;
+    await vi.waitFor(() => {
+      expect(deliveredTypes.length).toBe(201);
+    });
+
+    const replyIndex = deliveredTypes.indexOf("fetch_agents_response");
+    const updateCount = deliveredTypes.filter((type) => type === "workspace_update").length;
+    expect(updateCount).toBe(200);
+    expect(replyIndex).toBeGreaterThanOrEqual(0);
+    // The interactive RPC reply must interleave near the front of the burst rather than
+    // waiting behind all 200 workspace_update frames.
+    expect(replyIndex).toBeLessThan(20);
+  } finally {
+    releaseFirstBurstFrame?.();
+    await session.cleanup();
+  }
+});
+
+test("overlapping rapid workspace updates coalesce instead of rebuilding descriptors for every trigger", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const cwd = path.join(tmpdir(), "paseo-coalesced-burst");
+  const records = Array.from({ length: 20 }, (_, index) =>
+    createPersistedWorkspaceRecord({
+      workspaceId: `ws-coal-${index}`,
+      projectId: "proj-coal",
+      cwd,
+      kind: "local_checkout",
+      displayName: `ws-${index}`,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  );
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+  workspaceRuntimeStore.set(createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v0" } }));
+
+  let projectListCalls = 0;
+  let releaseFirstBuild: (() => void) | null = null;
+  let holdFirstBuild = false;
+  let firstBuildStartedResolve: (() => void) | null = null;
+  const firstBuildStarted = new Promise<void>((resolve) => {
+    firstBuildStartedResolve = resolve;
+  });
+
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    workspaceRuntimeStore,
+    projectRegistry: {
+      initialize: async () => {},
+      list: async () => {
+        projectListCalls += 1;
+        if (holdFirstBuild) {
+          holdFirstBuild = false;
+          firstBuildStartedResolve?.();
+          await new Promise<void>((resolve) => {
+            releaseFirstBuild = resolve;
+          });
+        }
+        return [];
+      },
+      get: async () => null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records,
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "sub-coal",
+      sync: {},
+      subscribe: { subscriptionId: "sub-coal" },
+    });
+    emitted.length = 0;
+    projectListCalls = 0;
+    const ids = records.map((record) => record.workspaceId);
+
+    // Hold the first in-flight build while 5 overlapping update bursts arrive.
+    holdFirstBuild = true;
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v1" } }),
+    );
+    const trigger1 = session.emitWorkspaceUpdatesForExternalWorkspaceIds(ids);
+    await firstBuildStarted;
+
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v2" } }),
+    );
+    const trigger2 = session.emitWorkspaceUpdatesForExternalWorkspaceIds(ids);
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v3" } }),
+    );
+    const trigger3 = session.emitWorkspaceUpdatesForExternalWorkspaceIds(ids);
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v4" } }),
+    );
+    const trigger4 = session.emitWorkspaceUpdatesForExternalWorkspaceIds(ids);
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v5" } }),
+    );
+    const trigger5 = session.emitWorkspaceUpdatesForExternalWorkspaceIds(ids);
+
+    releaseFirstBuild?.();
+    await Promise.all([trigger1, trigger2, trigger3, trigger4, trigger5]);
+
+    // 1 in-flight build + 1 coalesced follow-up build = 2 (not 5).
+    expect(projectListCalls).toBe(2);
+    await vi.waitFor(() => {
+      const updates = filterByType(emitted, "workspace_update");
+      const lastForWs0 = updates.findLast(
+        (msg) => msg.payload.kind === "upsert" && msg.payload.workspace.id === "ws-coal-0",
+      );
+      expect(lastForWs0?.payload).toMatchObject({
+        kind: "upsert",
+        workspace: { id: "ws-coal-0", gitRuntime: { currentBranch: "v5" } },
+      });
+    });
+  } finally {
+    releaseFirstBuild?.();
+    await session.cleanup();
+  }
+});
+
+test("single-workspace emit and open_project_request do not wait behind a held 200-workspace burst", async () => {
+  const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
+  const burstCwd = path.join(tmpdir(), "paseo-200-ws-burst-p2");
+  const otherCwd = path.join(tmpdir(), "paseo-other-ws-p2");
+  const burstRecords = Array.from({ length: 200 }, (_, index) =>
+    createPersistedWorkspaceRecord({
+      workspaceId: `ws-burst-p2-${index}`,
+      projectId: "proj-burst-p2",
+      cwd: burstCwd,
+      kind: "local_checkout",
+      displayName: `ws-${index}`,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  );
+  const otherRecord = createPersistedWorkspaceRecord({
+    workspaceId: "ws-other-p2",
+    projectId: "proj-other-p2",
+    cwd: otherCwd,
+    kind: "local_checkout",
+    displayName: "other",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const records = [...burstRecords, otherRecord];
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+  workspaceRuntimeStore.set(
+    createWorkspaceRuntimeSnapshot(burstCwd, { git: { currentBranch: "main" } }),
+  );
+  workspaceRuntimeStore.set(
+    createWorkspaceRuntimeSnapshot(otherCwd, { git: { currentBranch: "main" } }),
+  );
+
+  const delivered: SessionOutboundMessage[] = [];
+  let holdFirstBurstFrame = false;
+  let releaseFirstBurstFrame: (() => void) | null = null;
+  let notifyFirstBurstFrameStarted: (() => void) | null = null;
+  const firstBurstFrameStarted = new Promise<void>((resolve) => {
+    notifyFirstBurstFrameStarted = resolve;
+  });
+  const transport = new ChunkedTransport({
+    frameBytes: 1024 * 1024,
+    send: async (frame) => {
+      const parsed = JSON.parse(String(frame)) as SessionOutboundMessage;
+      if (holdFirstBurstFrame && parsed.type === "workspace_update") {
+        holdFirstBurstFrame = false;
+        notifyFirstBurstFrameStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseFirstBurstFrame = resolve;
+        });
+      }
+      delivered.push(parsed);
+    },
+    deliver: () => {},
+  });
+  const socket = {};
+  const session = createSessionForWorkspaceTests({
+    onMessage: () => {},
+    onMessageToSource: async (_source, message) => {
+      await transport.send(JSON.stringify(message), { waitForDrain: true });
+    },
+    workspaceRuntimeStore,
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records,
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    session.delivery.attach(socket, true);
+    await session.handleMessage(
+      {
+        type: "fetch_workspaces_request",
+        requestId: "sub-burst-p2",
+        sync: {},
+        subscribe: {},
+      },
+      socket,
+    );
+    delivered.length = 0;
+
+    // Trigger a 200-workspace burst and hold frame 0 on the transport.
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(burstCwd, { git: { currentBranch: "feature/burst-p2" } }),
+    );
+    holdFirstBurstFrame = true;
+    void session.emitWorkspaceUpdatesForExternalWorkspaceIds(
+      burstRecords.map((record) => record.workspaceId),
+    );
+    await firstBurstFrameStarted;
+
+    // While frame 0 of the 200-workspace burst is STILL held on the transport,
+    // an unrelated single-workspace update (as awaited by create_workspace / open_project /
+    // agent.detach) must resolve immediately without waiting for the burst to drain.
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(otherCwd, { git: { currentBranch: "feature/other" } }),
+    );
+    const otherEmitResult = await Promise.race([
+      session.emitWorkspaceUpdateForWorkspaceId(otherRecord.workspaceId).then(() => "resolved"),
+      new Promise<string>((resolve) => setTimeout(() => resolve("blocked"), 150)),
+    ]);
+    expect(otherEmitResult).toBe("resolved");
+
+    // Release the held transport frame and verify ws-other's update arrives ahead of
+    // the remaining 199 burst frames.
+    releaseFirstBurstFrame?.();
+    await vi.waitFor(() => {
+      expect(delivered.length).toBe(201);
+    });
+
+    const otherIndex = delivered.findIndex(
+      (msg) =>
+        msg.type === "workspace_update" &&
+        msg.payload.kind === "upsert" &&
+        msg.payload.workspace.id === otherRecord.workspaceId,
+    );
+    expect(otherIndex).toBeGreaterThanOrEqual(0);
+    expect(otherIndex).toBeLessThan(5);
+  } finally {
+    releaseFirstBurstFrame?.();
+    await session.cleanup();
+  }
+});
+
+test("newer workspace update supersedes an older pending update during multi-workspace bootstrap flush", async () => {
+  const { ChunkedTransport } = await import("@getpaseo/protocol/chunked-transport");
+  const cwdA = path.join(tmpdir(), "paseo-bootstrap-p3-a");
+  const cwdB = path.join(tmpdir(), "paseo-bootstrap-p3-b");
+  const recordA = createPersistedWorkspaceRecord({
+    workspaceId: "ws-boot-a",
+    projectId: "proj-boot-p3",
+    cwd: cwdA,
+    kind: "local_checkout",
+    displayName: "boot-a",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const recordB = createPersistedWorkspaceRecord({
+    workspaceId: "ws-boot-b",
+    projectId: "proj-boot-p3",
+    cwd: cwdB,
+    kind: "local_checkout",
+    displayName: "boot-b",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const records = [recordA, recordB];
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+  workspaceRuntimeStore.set(createWorkspaceRuntimeSnapshot(cwdA, { git: { currentBranch: "v0" } }));
+  workspaceRuntimeStore.set(createWorkspaceRuntimeSnapshot(cwdB, { git: { currentBranch: "v0" } }));
+
+  const delivered: SessionOutboundMessage[] = [];
+  let holdFirstBootstrapUpdate = false;
+  let releaseFirstBootstrapUpdate: (() => void) | null = null;
+  let notifyFirstBootstrapUpdateStarted: (() => void) | null = null;
+  const firstBootstrapUpdateStarted = new Promise<void>((resolve) => {
+    notifyFirstBootstrapUpdateStarted = resolve;
+  });
+  let holdBootstrapRead = true;
+  let releaseBootstrapRead: (() => void) | null = null;
+  let notifyBootstrapReadStarted: (() => void) | null = null;
+  const bootstrapReadStarted = new Promise<void>((resolve) => {
+    notifyBootstrapReadStarted = resolve;
+  });
+
+  const transport = new ChunkedTransport({
+    frameBytes: 1024 * 1024,
+    send: async (frame) => {
+      const parsed = JSON.parse(String(frame)) as SessionOutboundMessage;
+      if (holdFirstBootstrapUpdate && parsed.type === "workspace_update") {
+        holdFirstBootstrapUpdate = false;
+        notifyFirstBootstrapUpdateStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseFirstBootstrapUpdate = resolve;
+        });
+      }
+      delivered.push(parsed);
+    },
+    deliver: () => {},
+  });
+  const socket = {};
+  let listAgentsCalls = 0;
+  const session = createSessionForWorkspaceTests({
+    onMessage: () => {},
+    onMessageToSource: async (_source, message) => {
+      await transport.send(JSON.stringify(message), { waitForDrain: true });
+    },
+    workspaceRuntimeStore,
+    agentManager: {
+      listAgents: () => {
+        listAgentsCalls += 1;
+        const lifecycle = listAgentsCalls === 1 ? "idle" : "running";
+        const updatedAt =
+          listAgentsCalls === 1 ? "2026-03-01T12:00:00.000Z" : "2026-03-01T12:05:00.000Z";
+        return [
+          makeManagedAgent({
+            id: "agent-boot-a",
+            cwd: cwdA,
+            workspaceId: recordA.workspaceId,
+            lifecycle,
+            updatedAt,
+          }),
+          makeManagedAgent({
+            id: "agent-boot-b",
+            cwd: cwdB,
+            workspaceId: recordB.workspaceId,
+            lifecycle,
+            updatedAt,
+          }),
+        ];
+      },
+    },
+    projectRegistry: {
+      initialize: async () => {},
+      list: async () => {
+        if (holdBootstrapRead) {
+          holdBootstrapRead = false;
+          notifyBootstrapReadStarted?.();
+          await new Promise<void>((resolve) => {
+            releaseBootstrapRead = resolve;
+          });
+        }
+        return [];
+      },
+      get: async () => null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listAll: async () => records,
+      listActive: async () => records,
+      get: async (id) => records.find((record) => record.workspaceId === id) ?? null,
+      upsert: async () => {},
+      update: async () => null,
+      remove: async () => {},
+      archive: async () => {},
+    },
+  });
+
+  try {
+    session.delivery.attach(socket, true);
+    const bootstrapPromise = session.handleMessage(
+      {
+        type: "fetch_workspaces_request",
+        requestId: "sub-boot-p3",
+        sync: {},
+        subscribe: {},
+      },
+      socket,
+    );
+    await bootstrapReadStarted;
+
+    // While fetch_workspaces_request is bootstrapping, both A and B receive newer state
+    // (newer activityAt ensures shouldEmitPendingBootstrapUpdate keeps both pending).
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwdA, { git: { currentBranch: "v1-a" } }),
+    );
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwdB, { git: { currentBranch: "v1-b" } }),
+    );
+    records[0] = { ...recordA, updatedAt: "2026-03-01T12:05:00.000Z" };
+    records[1] = { ...recordB, updatedAt: "2026-03-01T12:05:00.000Z" };
+    await session.emitWorkspaceUpdatesForExternalWorkspaceIds([
+      recordA.workspaceId,
+      recordB.workspaceId,
+    ]);
+
+    // Release bootstrap while holding the first flushed workspace_update frame on the transport.
+    holdFirstBootstrapUpdate = true;
+    releaseBootstrapRead?.();
+    await firstBootstrapUpdateStarted;
+
+    // While the first bootstrap update (A) is draining, B changes again to v2-b.
+    workspaceRuntimeStore.set(
+      createWorkspaceRuntimeSnapshot(cwdB, { git: { currentBranch: "v2-b" } }),
+    );
+    records[1] = { ...recordB, updatedAt: "2026-03-01T12:10:00.000Z" };
+    await session.emitWorkspaceUpdateForWorkspaceId(recordB.workspaceId);
+
+    // Release the held frame and let everything drain.
+    releaseFirstBootstrapUpdate?.();
+    await bootstrapPromise;
+    await vi.waitFor(() => {
+      const updates = filterByType(delivered, "workspace_update");
+      expect(
+        updates.some(
+          (msg) =>
+            msg.payload.kind === "upsert" &&
+            msg.payload.workspace.id === recordB.workspaceId &&
+            msg.payload.workspace.gitRuntime?.currentBranch === "v2-b",
+        ),
+      ).toBe(true);
+      expect(
+        updates.some(
+          (msg) =>
+            msg.payload.kind === "upsert" && msg.payload.workspace.id === recordA.workspaceId,
+        ),
+      ).toBe(true);
+    });
+
+    const bBranches = filterByType(delivered, "workspace_update")
+      .filter(
+        (msg) => msg.payload.kind === "upsert" && msg.payload.workspace.id === recordB.workspaceId,
+      )
+      .map((msg) =>
+        msg.payload.kind === "upsert" ? msg.payload.workspace.gitRuntime?.currentBranch : null,
+      );
+
+    // The stale v1-b bootstrap payload must NEVER arrive after v2-b.
+    expect(bBranches.at(-1)).toBe("v2-b");
+    expect(bBranches).not.toContain("v1-b");
+  } finally {
+    releaseBootstrapRead?.();
+    releaseFirstBootstrapUpdate?.();
+    await session.cleanup();
+  }
+});
+
+test("fetch_workspaces_request pre-filters without building unrelated descriptors and still matches live git branch names", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-prefilter-"));
+  const targetDir = path.join(root, "target");
+  const unrelatedDir = path.join(root, "unrelated");
+  mkdirSync(targetDir, { recursive: true });
+  mkdirSync(unrelatedDir, { recursive: true });
+  writeFileSync(
+    path.join(targetDir, "paseo.json"),
+    JSON.stringify({ scripts: { dev: { command: "echo ok" } } }),
+  );
+  // Make unrelated workspace's paseo.json invalid JSON so any read would log a parse failure.
+  writeFileSync(path.join(unrelatedDir, "paseo.json"), "{ invalid json");
+
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+  workspaceRuntimeStore.set(
+    createWorkspaceRuntimeSnapshot(targetDir, {
+      git: { currentBranch: "feature/live-branch-only" },
+    }),
+  );
+  const warnings: Array<Record<string, unknown>> = [];
+  const emitted: SessionOutboundMessage[] = [];
+  const project = createPersistedProjectRecord({
+    projectId: "prj_prefilter",
+    rootPath: root,
+    kind: "git",
+    displayName: "prefilter",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const targetWorkspace = createPersistedWorkspaceRecord({
+    workspaceId: "wks_target_only",
+    projectId: project.projectId,
+    cwd: targetDir,
+    kind: "local_checkout",
+    displayName: "persisted-main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const unrelatedWorkspace = createPersistedWorkspaceRecord({
+    workspaceId: "wks_unrelated_other",
+    projectId: project.projectId,
+    cwd: unrelatedDir,
+    kind: "local_checkout",
+    displayName: "other",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      workspaceRuntimeStore,
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  const origWarn = session.sessionLogger.warn.bind(session.sessionLogger);
+  session.sessionLogger.warn = ((...args: unknown[]) => {
+    warnings.push({ args });
+    return (origWarn as (...a: unknown[]) => unknown)(...args);
+  }) as typeof session.sessionLogger.warn;
+  session.listAgentPayloads = async () => [];
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    targetWorkspace,
+    unrelatedWorkspace,
+  ];
+  session.workspaceRegistry.get = async (id: string) =>
+    [targetWorkspace, unrelatedWorkspace].find((w) => w.workspaceId === id) ?? null;
+
+  const builtWorkspaceIds: string[] = [];
+  const origBuildDescriptor = session.buildWorkspaceDescriptor.bind(session);
+  session.buildWorkspaceDescriptor = async (input: {
+    workspace: PersistedWorkspaceRecord;
+    projectRecord?: PersistedProjectRecord | null;
+    includeGitData: boolean;
+  }) => {
+    builtWorkspaceIds.push(input.workspace.workspaceId);
+    return origBuildDescriptor(input);
+  };
+
+  try {
+    // 1. Single-ID lookup must build ONLY wks_target_only and never touch unrelatedDir.
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-single-id",
+      filter: { query: targetWorkspace.workspaceId, includeBackground: true },
+    });
+    const byIdResponse = findByType(emitted, "fetch_workspaces_response");
+    expect(byIdResponse?.payload.entries.map((entry) => entry.id)).toEqual([
+      targetWorkspace.workspaceId,
+    ]);
+    expect(builtWorkspaceIds).toEqual([targetWorkspace.workspaceId]);
+    expect(warnings).toEqual([]);
+
+    // 2. Query matching the live git branch name (not persisted displayName) must still find it
+    // without building the unrelated workspace.
+    emitted.length = 0;
+    builtWorkspaceIds.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-live-branch",
+      filter: { query: "live-branch-only" },
+    });
+    const byBranchResponse = findByType(emitted, "fetch_workspaces_response");
+    expect(byBranchResponse?.payload.entries.map((entry) => [entry.id, entry.name])).toEqual([
+      [targetWorkspace.workspaceId, "feature/live-branch-only"],
+    ]);
+    expect(builtWorkspaceIds).toEqual([targetWorkspace.workspaceId]);
+    expect(warnings).toEqual([]);
+  } finally {
+    await session.cleanup();
     rmSync(root, { recursive: true, force: true });
   }
 });

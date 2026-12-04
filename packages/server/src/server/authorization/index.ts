@@ -29,7 +29,7 @@ export class SessionAuthorization {
     this.permissions = new Set(permissions);
   }
 
-  allowsInbound(message: SessionInboundMessage): boolean {
+  allowsInbound(message: Pick<SessionInboundMessage, "type">): boolean {
     return this.allows(requiredPermissionForInbound(message.type));
   }
 
@@ -52,7 +52,12 @@ export class SessionAuthorization {
   private allows(requirement: PermissionRequirement): boolean {
     if (requirement === null) return true;
     if (typeof requirement === "string") return this.permissions.has(requirement);
-    return requirement.some((permission) => this.permissions.has(permission));
+    if (Array.isArray(requirement)) {
+      return requirement.some((permission) => this.permissions.has(permission));
+    }
+    return (requirement as { readonly all: readonly DaemonPermission[] }).all.every((permission) =>
+      this.permissions.has(permission),
+    );
   }
 }
 

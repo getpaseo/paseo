@@ -13,14 +13,15 @@ export function seedPluginLinks(paseoHome, workspaceId, url, remoteWorkspaceId) 
     path.join(directory, "index.client.tsx"),
     `
 import { useState } from "react";
-import { View, Text, Pressable } from "react-native";
+import { Linking, View, Text, Pressable } from "react-native";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { ExternalLink } from "@getpaseo/plugin/client/ui";
 function Links({ navigation }) {
   const [result, setResult] = useState("Ready");
   return <View>
     <Text>{result}</Text>
-    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(url)}, "_blank", "noopener,noreferrer"); }}><Text>Old documentation workaround</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(url)}, "_blank", "noopener,noreferrer"); }}><Text>Open with window.open</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => Linking.openURL(${JSON.stringify(url)})}><Text>Open with Linking</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={async () => { try { await openExternalUrl(${JSON.stringify(url)}); setResult("Opened externally"); } catch (error) { setResult(String(error)); } }}><Text>Open externally</Text></Pressable>
     {ExternalLink ? <ExternalLink href={${JSON.stringify(url)}}>Documentation link</ExternalLink> : null}
     <Pressable accessibilityRole="button" onPress={() => navigation.openBrowser({ url: ${JSON.stringify(url)}, workspaceId: ${JSON.stringify(remoteWorkspaceId)}, serverId: "plugin-links-remote" })}><Text>Open remote workspace browser</Text></Pressable>
@@ -67,26 +68,14 @@ export async function runPluginLinksRegression({
   }, remotePort);
   await page.reload();
   await pluginEntry.click();
-  await expect(
-    page.getByRole("button", { name: "Old documentation workaround", exact: true }),
-  ).toBeVisible({ timeout: 60_000 });
-  const oldPopup = page.waitForEvent("popup");
-  await page.getByRole("button", { name: "Old documentation workaround", exact: true }).click();
-  const popup = await oldPopup;
-  await popup.waitForLoadState();
-  await popup.screenshot({ path: path.join(artifactDir, "plugin-old-popup.png") });
-  await popup.close();
-
   const popups = [];
   page.on("popup", (openedPopup) => popups.push(openedPopup));
-  await page.getByRole("button", { name: "Open externally", exact: true }).click();
+  await clickPluginLink(page, "Open with window.open");
+  await clickPluginLink(page, "Open with Linking");
+  await clickPluginLink(page, "Open externally");
   await expect(page.getByText("Opened externally", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Documentation link", exact: true }).click();
-  if (externalOpenLog) {
-    await expect
-      .poll(() => fs.readFileSync(externalOpenLog, "utf8").trim().split("\n"))
-      .toEqual([url, url]);
-  }
+  await expectExternalLinkHandoffs({ externalOpenLog, url, popups });
   await expect(page.getByText("Browser available", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open workspace browser", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/workspace/${workspaceId}`));
@@ -100,11 +89,23 @@ export async function runPluginLinksRegression({
   await page.screenshot({ path: path.join(artifactDir, "plugin-remote-workspace-browser.png") });
   return {
     remoteWorkspaceId,
-    oldWorkaroundOpenedPopup: true,
-    newExternalPopups: popups.length,
+    externalPopups: popups.length,
     workspaceId,
     url,
   };
+}
+
+function clickPluginLink(page, name) {
+  return page.getByRole("button", { name, exact: true }).click();
+}
+
+async function expectExternalLinkHandoffs({ externalOpenLog, url, popups }) {
+  expect(popups).toHaveLength(0);
+  if (externalOpenLog) {
+    await expect
+      .poll(() => fs.readFileSync(externalOpenLog, "utf8").trim().split("\n"))
+      .toEqual([url, url, url, url]);
+  }
 }
 
 async function expectPresentedBrowser(page, url) {

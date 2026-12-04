@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { addProjectFlow, addProjectFlowInput, chooseAddProjectMethod } from "./add-project-flow";
+import type {
+  MutableDaemonToolGroups,
+  MutableDaemonToolsConfigPatch,
+} from "@getpaseo/protocol/messages";
+import { addProjectFlow, addProjectFlowInput, expectAddProjectTab } from "./add-project-flow";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { startIsolatedHostDaemon, type IsolatedHostDaemonOptions } from "./isolated-host-daemon";
@@ -86,6 +90,17 @@ export function setupModal(page: Page): Locator {
   return page.getByTestId("onboarding-modal").getByRole("dialog");
 }
 
+/** A sheet opened from a setup step, which should sit exactly on the setup card. */
+export function setupSheet(page: Page, testID: "provider-settings-sheet" | "add-provider-sheet") {
+  return page.getByTestId(testID).getByRole("dialog");
+}
+
+export async function expectSheetCoversSetupCard(page: Page, sheet: Locator): Promise<void> {
+  await expect(sheet).toBeVisible();
+  const card = await setupModal(page).boundingBox();
+  await expect.poll(() => sheet.boundingBox()).toEqual(card);
+}
+
 export async function expectSetupStep(page: Page, title: string): Promise<void> {
   await expect(setupModal(page).getByRole("heading", { name: title, exact: true })).toBeVisible({
     timeout: 60_000,
@@ -111,7 +126,7 @@ export async function skipSetup(page: Page): Promise<void> {
 export async function addProjectFromSetup(page: Page, projectPath: string): Promise<void> {
   await setupModal(page).getByRole("button", { name: "Add project", exact: true }).click();
   await expect(addProjectFlow(page)).toBeVisible({ timeout: 30_000 });
-  await chooseAddProjectMethod(page, "directory-search");
+  await expectAddProjectTab(page, "existing");
   await addProjectFlowInput(page).fill(projectPath);
   await page.keyboard.press("Enter");
   await expect(addProjectFlow(page)).toHaveCount(0, { timeout: 30_000 });
@@ -119,7 +134,7 @@ export async function addProjectFromSetup(page: Page, projectPath: string): Prom
 
 export async function showSetupAgainFromSettings(page: Page): Promise<void> {
   await page.locator('[data-testid="sidebar-settings"]:visible').first().click();
-  await page.getByRole("button", { name: "Show setup again", exact: true }).click();
+  await page.getByRole("button", { name: "Show", exact: true }).click();
 }
 
 export async function goToSetupStep(page: Page, label: string): Promise<void> {
@@ -127,7 +142,7 @@ export async function goToSetupStep(page: Page, label: string): Promise<void> {
 }
 
 export function paseoToolsSwitch(scope: Page | Locator): Locator {
-  return scope.getByRole("switch", { name: "Inject Paseo tools", exact: true });
+  return scope.getByRole("switch", { name: "Enable tools", exact: true });
 }
 
 /** Whether the host gives its agents Paseo tools, read from the host itself. */
@@ -136,7 +151,37 @@ export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise
     Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
   >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
   try {
-    return (await client.getDaemonConfig()).config.mcp.injectIntoAgents !== false;
+    const config = (await client.getDaemonConfig()).config;
+    return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
+  } finally {
+    await client.close();
+  }
+}
+
+/** The host's saved tool groups, read from the host itself. */
+export async function hostToolGroups(host: {
+  port: number;
+}): Promise<MutableDaemonToolGroups | undefined> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    return (await client.getDaemonConfig()).config.tools?.groups;
+  } finally {
+    await client.close();
+  }
+}
+
+/** Saves tool settings on the host, the way Settings does. */
+export async function setHostTools(
+  host: { port: number },
+  tools: MutableDaemonToolsConfigPatch,
+): Promise<void> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "patchDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    await client.patchDaemonConfig({ tools });
   } finally {
     await client.close();
   }
@@ -150,7 +195,7 @@ export async function finishSetup(page: Page): Promise<void> {
 /** Opens the Phone step's Relay row: the pair device modal, over setup. */
 export async function openRelayPairingFromSetup(page: Page): Promise<Locator> {
   await setupModal(page).getByRole("button", { name: "Relay", exact: true }).click();
-  const pairing = page.getByTestId("onboarding-pair-device-card");
+  const pairing = page.getByTestId("devices-relay-pairing");
   await expect(pairing).toBeVisible();
   return pairing;
 }
@@ -160,20 +205,9 @@ export async function closeRelayPairing(pairing: Locator): Promise<void> {
   await expect(pairing).toHaveCount(0);
 }
 
-/** Clicks the Phone step's Tailscale row and returns the docs page it opened. */
-export async function openTailscaleDocsFromSetup(page: Page): Promise<string> {
-  await page
-    .context()
-    .route("https://paseo.sh/**", (route) =>
-      route.fulfill({ contentType: "text/html", body: "<title>Paseo docs</title>" }),
-    );
-  const popup = page.waitForEvent("popup");
-  await setupModal(page).getByRole("link", { name: "Tailscale, Docs", exact: true }).click();
-  const docs = await popup;
-  await docs.waitForLoadState("domcontentloaded");
-  const url = docs.url();
-  await docs.close();
-  return url;
+export async function expectTailscaleSwitchDisabled(page: Page): Promise<void> {
+  const setup = setupModal(page);
+  await expect(setup.getByRole("switch", { name: "Tailscale", exact: true })).toBeDisabled();
 }
 
 export interface SetupHost {
@@ -185,7 +219,7 @@ export interface SetupHost {
 /**
  * An isolated host whose only agent history is the Claude sessions given here, so suggestions
  * never depend on the machine running the test. Its HOME is a scratch folder, so the skills setup
- * installs never land in the real ~/.agents, ~/.claude or ~/.codex. `withBrokenProvider` adds a
+ * installs never land in the real ~/.agents, ~/.claude, ~/.codex, or ~/.gemini/config. `withBrokenProvider` adds a
  * provider that cannot start.
  */
 export async function startSetupHost(

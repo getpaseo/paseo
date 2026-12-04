@@ -5,6 +5,7 @@ import type { PluginPaseoApi } from "./reference-api.js";
 import type { AgentTimelineItem, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginFile } from "./file.js";
+import type { PluginWorkspaceLayout } from "./workspace-layout.js";
 import type {
   PluginComposer,
   PluginComposerItemContribution,
@@ -33,6 +34,7 @@ import type {
   PluginCleanup,
 } from "../contracts.js";
 import type { PluginIconProps, PluginSerializableIcon } from "../icons.js";
+import type { PluginNotificationOpenHandler } from "./notifications.js";
 
 export interface PluginHostProps {
   theme: PluginTheme;
@@ -46,17 +48,29 @@ export interface PluginHostProps {
   };
 }
 
+export interface PluginHostNavigationActions {
+  readonly openAgent: (input: {
+    readonly agentId: string;
+    readonly serverId?: string;
+    /** Select only the destination host in the sidebar and clear project/label filters. */
+    readonly focusHost?: boolean;
+  }) => void;
+  readonly openWorkspace: (input: {
+    readonly workspaceId: string;
+    readonly serverId?: string;
+    /** Select only the destination host in the sidebar and clear project/label filters. */
+    readonly focusHost?: boolean;
+  }) => void;
+}
+
 interface PluginNavigableHostProps extends PluginHostProps {
   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
-  readonly navigation?: {
+  readonly navigation?: PluginHostNavigationActions & {
+    /** This client supports the focusHost option on agent/workspace navigation. */
+    readonly supportsFocusHost?: boolean;
     /** Present only on Electron. The browser runs locally; serverId selects workspace ownership. */
     readonly openBrowser?: (input: {
       readonly url: string;
-      readonly workspaceId: string;
-      readonly serverId?: string;
-    }) => void;
-    readonly openAgent: (input: { readonly agentId: string; readonly serverId?: string }) => void;
-    readonly openWorkspace: (input: {
       readonly workspaceId: string;
       readonly serverId?: string;
     }) => void;
@@ -121,6 +135,22 @@ export interface PluginSidebarViewContribution<Text extends PluginText = string>
   Component: ComponentType<PluginSidebarViewProps>;
 }
 
+export interface PluginWorkspaceRowBadgeItemProps extends PluginHostProps {
+  workspaceId: string;
+}
+
+/**
+ * Part of the line under a workspace's title in the sidebar, on every workspace of the plugin's host.
+ * Render `WorkspaceRowBadge`, or nothing when there is nothing to say about this workspace.
+ */
+export interface PluginWorkspaceRowBadgeItemContribution<Text extends PluginText = string> {
+  id: string;
+  /** The item's toggle in the sidebar's Show menu. */
+  title: Text;
+  icon: PluginIcon;
+  Component: ComponentType<PluginWorkspaceRowBadgeItemProps>;
+}
+
 /**
  * A Lucide icon name, inline SVG markup, or a component. Components receive the surface's size
  * and color; buttons widen the props with their host and target context.
@@ -128,6 +158,14 @@ export interface PluginSidebarViewContribution<Text extends PluginText = string>
 export type PluginIcon<Props extends PluginIconProps = PluginIconProps> =
   | PluginSerializableIcon
   | ComponentType<Props>;
+
+export interface PluginProviderIconProps {
+  provider: string;
+  /** Target host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  size?: number;
+  color?: string;
+}
 
 export type PluginPanelLocation = "workspace" | "explorer";
 
@@ -143,6 +181,8 @@ interface PluginWorkspacePanelBase<Text extends PluginText = string> {
 }
 
 export interface PluginTab {
+  /** This tab in its workspace's layout, as `useWorkspaceLayout` reads and arranges it. */
+  readonly id: string;
   /** Shows the tab's unsaved dot and asks before closing. */
   setModified(modified: boolean): void;
   /** Opaque persisted JSON. Undefined until written; the panel validates it. */
@@ -214,6 +254,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addSidebarHeaderItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   addSidebarFooterItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>): PluginCleanup;
+  addWorkspaceRowBadgeItem(
+    contribution: PluginWorkspaceRowBadgeItemContribution<PluginText>,
+  ): PluginCleanup;
   addWorkspacePanel(contribution: PluginWorkspacePanelContribution<PluginText>): PluginCleanup;
   addCommandCenterItem(
     contribution: PluginCommandCenterItemContribution<PluginText>,
@@ -236,6 +279,17 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTimelineRenderer<Schema extends ZodType>(
     contribution: PluginTimelineRendererContribution<Schema>,
   ): PluginCleanup;
+  onNotificationOpen(handler: PluginNotificationOpenHandler): PluginCleanup;
+  /**
+   * A handle on a workspace's panes and tabs on this client, for any workspace of the plugin's
+   * host. Components use `useWorkspaceLayout`, which returns the same handle.
+   */
+  workspaceLayout(workspaceId: string): PluginWorkspaceLayout;
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
+  /**
+   * @deprecated Use `workspaceLayout(workspaceId).open({ panelId }, { placement })`, then
+   * `navigation.openWorkspace` when the user is somewhere else.
+   */
   openPanel(id: string, options: PluginClientOpenPanelOptions): void;
   /**
    * Subscribes to a plugin subscription on this client's host. Paseo re-subscribes after a
@@ -356,6 +410,10 @@ export interface PluginGlobalCommandContext extends PluginCommandCapabilities {
 export interface PluginWorkspaceCommandContext extends PluginCommandCapabilities {
   context: "workspace";
   workspace: PluginWorkspaceSnapshot;
+  /** The panes and tabs of `workspace`. */
+  workspaceLayout: PluginWorkspaceLayout;
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
+  /** @deprecated Use `workspaceLayout.open({ panelId }, { placement })`. */
   openPanel(id: string, options?: PluginOpenPanelOptions): void;
 }
 
@@ -363,6 +421,13 @@ export interface PluginAgentCommandContext extends PluginCommandCapabilities {
   context: "agent";
   workspace: PluginWorkspaceSnapshot;
   agent: PluginAgentSnapshot;
+  /** The panes and tabs of `workspace`. */
+  workspaceLayout: PluginWorkspaceLayout;
+  // COMPAT(pluginOpenPanel): added in v0.18.3, remove after 2027-05-01
+  /**
+   * @deprecated Use `workspaceLayout.open({ panelId }, { placement })`. An agent panel takes
+   * `params: { agentId: agent.id }`.
+   */
   openPanel(id: string, options?: PluginOpenPanelOptions): void;
 }
 

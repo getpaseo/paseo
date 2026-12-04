@@ -20,10 +20,22 @@ settings the native composer does not implement.
 
 ## Native sources
 
-Use the iOS window press stream for hardware keys. `UIKeyCommand` only takes keys
-that must bypass the focused text control: composer Return and the top overlay's
-Enter and arrows. Keep the stream as the sole shortcut emitter: a command-owned
+Use the iOS window press stream for hardware keys. The stream reaches JavaScript
+after the focused text control has already handled the press, so the pipeline's
+`preventDefault` cannot stop a key from typing. A key the text control would type
+must be claimed up front. `UIKeyCommand` takes only those keys: composer Return, the
+top overlay's Enter and arrows, and the Shift or Option shortcuts whose binding is
+active in the current focus scope, such as Shift+Tab in the composer.
+`sources/native.ts` computes the claims from the published bindings and recomputes
+them when the focus scope changes. Cmd and Ctrl combos are never claimed, because
+text controls do not type them. Android takes no claims: a focused `EditText`
+types nothing for these combos. Keep the stream as the sole shortcut emitter: a command-owned
 press is still observed by the window.
+
+Register composer Return on every iOS device. Only a physical key press runs a
+`UIKeyCommand`, so the on-screen keyboard's Return still inserts a newline. Do not
+gate it on the interface idiom, which excludes iPhones with a keyboard attached, or
+on `GCKeyboard`, which the command does not need.
 
 The source spike used an iPad Pro 11-inch (M4) simulator on iOS 18.6 with a
 `UITextView` first responder. Both `UIWindow.sendEvent` and the root controller's
@@ -41,6 +53,9 @@ through rebinds. For numeric injection, use AppleScript physical key codes (for 
 25 for 9); `keystroke "9"` did not deliver a digit in the QA session.
 Simulator exposes a virtual `GCKeyboard` even with Connect Hardware Keyboard off.
 Verify the iOS absence case on a physical iPhone.
+Xcode 27.2 has Device Hub in place of Simulator. AppleScript keystrokes reach the
+device only while its view has Mac focus. Give it focus with a real mouse click
+(a `CGEvent`); keystrokes sent elsewhere drive Device Hub's own controls.
 
 Never register Backspace: it would take deletion away from text fields. Changes
 to the native module require a native rebuild; an over-the-air JavaScript update
@@ -52,6 +67,8 @@ Register keyboard handling with `useOverlayRegistration` from `@/keyboard`.
 Pass the surface's open state, layer, handled keys and `onKeyDown`. The highest
 layer gets first refusal; the latest registration wins a tie. Native registration
 does not need a DOM ref. Web adds focus trapping and restoration through its adapter.
+Declaring Tab takes it from the web focus trap and hands it to `onKeyDown`; the command
+center rotates its tabs with it. Native sources drop Tab from the declarations.
 
 Capture a global overlay’s layer in state for its opening lifetime. Memo caches can
 be discarded or removed by React Compiler; recomputing against the registry lets an
@@ -84,6 +101,11 @@ its DOM-derived scope.
 Escape interrupts an agent only in the message input or an unclaimed surface.
 A focused terminal excludes that binding. The source leaves terminal Escape alone;
 terminal Escape/Ctrl forwarding is a separate feature.
+
+Terminal arrows never pass through the shortcut pipeline. The Android hardware
+module claims them while the terminal's native input (`nativeID`) owns the focus,
+so Android DPAD focus search cannot move focus away from the terminal view, while
+leaving active IME composition spans untouched for candidate navigation.
 
 ## Keys shared with text editing
 

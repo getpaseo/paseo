@@ -51,42 +51,71 @@
       }
     </style>
     <style>
-      button,
-      a,
-      input,
-      textarea,
-      select,
-      [role="button"],
-      [role="link"],
-      [role="textbox"],
-      [role="combobox"],
-      [role="tab"],
-      [role="switch"],
-      [role="checkbox"],
-      [role="slider"],
-      [role="menuitem"],
-      [tabindex],
-      [contenteditable="true"] {
+      /* Only interactive controls that can overlap a window drag surface
+         emit -webkit-app-region: no-drag. Controls in ordinary window content
+         rely on normal DOM hit testing so scrolled viewports and parked
+         browser webviews never emit unclipped no-drag boxes over the titlebar. */
+      :is(
+          [data-window-drag-region] ~ *,
+          [style*="-webkit-app-region: drag"],
+          [style*="-webkit-app-region:drag"],
+          #overlay-root,
+          [data-window-overlay-host],
+          [role="dialog"],
+          [aria-modal="true"]
+        )
+        :is(
+          button,
+          a,
+          input,
+          textarea,
+          select,
+          [role="button"],
+          [role="link"],
+          [role="textbox"],
+          [role="combobox"],
+          [role="tab"],
+          [role="switch"],
+          [role="checkbox"],
+          [role="slider"],
+          [role="menuitem"],
+          [tabindex],
+          [contenteditable="true"]
+        ),
+      [data-window-drag-region]
+        ~ :is(
+          button,
+          a,
+          input,
+          textarea,
+          select,
+          [role="button"],
+          [role="link"],
+          [role="textbox"],
+          [role="combobox"],
+          [role="tab"],
+          [role="switch"],
+          [role="checkbox"],
+          [role="slider"],
+          [role="menuitem"],
+          [tabindex],
+          [contenteditable="true"]
+        ),
+      [data-window-no-drag],
+      [data-window-no-drag] * {
         -webkit-app-region: no-drag !important;
-      }
-
-      /* Electron does not clip app-region rectangles to scroll viewports.
-         Content-only viewports emit no window regions, including from their
-         controls. Visible controls here use normal DOM hit testing.
-         Use initial: Blink parses the explicit value none as no-drag. */
-      [data-window-content],
-      [data-window-content] * {
-        -webkit-app-region: initial !important;
       }
 
       /* Suppress the browser's default focus outline — it appears on mouse
          clicks and looks out of place against our themed surfaces. Keep a
-         themed ring for keyboard users via :focus-visible. */
+         themed ring for keyboard users via :focus-visible. The ring is the active
+         theme's `ring` color, exposed by Unistyles as a CSS variable; the fallback
+         only shows before the theme mounts. */
       *:focus {
         outline: none;
       }
       *:focus-visible {
-        outline: 2px solid #20744a;
+        outline: 2px solid var(--colors-ring, #20744a);
         outline-offset: 2px;
       }
     </style>

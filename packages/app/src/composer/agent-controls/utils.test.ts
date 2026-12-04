@@ -4,6 +4,7 @@ import {
   getAgentControlHintKey,
   normalizeModelId,
   resolveAgentModelSelection,
+  shortModelLabel,
 } from "./utils";
 
 describe("getAgentControlHintKey", () => {
@@ -19,6 +20,7 @@ describe("feature metadata helpers", () => {
     expect(getFeatureHighlightColor("fast_mode")).toBe("yellow");
     expect(getFeatureHighlightColor("service_tier")).toBe("yellow");
     expect(getFeatureHighlightColor("plan_mode")).toBe("blue");
+    expect(getFeatureHighlightColor("ultracode")).toBe("purple");
     expect(getFeatureHighlightColor("other")).toBe("default");
   });
 });
@@ -153,6 +155,39 @@ describe("resolveAgentModelSelection", () => {
     expect(selection.selectedThinkingId).toBe("high");
   });
 
+  it("lists and selects the agent's thinking level when the model does not list it", () => {
+    const selection = resolveAgentModelSelection({
+      models: [
+        {
+          id: "opus",
+          provider: "claude",
+          label: "opus",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High", isDefault: true },
+            { id: "max", label: "Max" },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+      ],
+      runtimeModelId: "opus",
+      configuredModelId: "opus",
+      runtimeThinkingOptionId: null,
+      explicitThinkingOptionId: "xhigh",
+    });
+
+    expect(selection.selectedThinkingId).toBe("xhigh");
+    expect(selection.displayThinking).toBe("Extra high");
+    expect(selection.thinkingOptions?.map((option) => option.id)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "max",
+      "xhigh",
+    ]);
+  });
+
   it("formats raw thinking labels in the selected model display", () => {
     const selection = resolveAgentModelSelection({
       models: [
@@ -249,5 +284,21 @@ describe("resolveAgentModelSelection", () => {
     expect(selection.activeModelId).toBe("gpt-6.1-sol");
     expect(selection.displayModel).toBe("gpt-6.1-sol");
     expect(selection.displayThinking).toBe("Max");
+  });
+});
+
+describe("shortModelLabel", () => {
+  it("drops a provider namespace", () => {
+    expect(shortModelLabel("openrouter/gpt-5.5")).toBe("gpt-5.5");
+    expect(shortModelLabel("openrouter/google/gemini-2.5-flash")).toBe("gemini-2.5-flash");
+  });
+
+  it("keeps slashes inside a display name", () => {
+    expect(shortModelLabel("DeepSeek V4.1 Flash (~6-7 tok/s, 56/56)")).toBe(
+      "DeepSeek V4.1 Flash (~6-7 tok/s, 56/56)",
+    );
+    expect(shortModelLabel("llama-swap/DeepSeek V4.1 Flash (56/56)")).toBe(
+      "DeepSeek V4.1 Flash (56/56)",
+    );
   });
 });

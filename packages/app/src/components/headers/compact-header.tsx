@@ -5,6 +5,7 @@ import { router } from "expo-router";
 import { ArrowLeft } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import {
@@ -17,6 +18,7 @@ import {
   HEADER_INNER_HEIGHT_MOBILE,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
+import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useTopBand } from "@/window-layout";
 
@@ -27,6 +29,7 @@ const NO_SHORTCUT: ShortcutKey[] = [];
 interface CompactHeaderProps {
   /** The leading island: the sidebar menu, or a back button. */
   navigation: "menu" | "back";
+  inDesktopTitlebar?: boolean;
   /** Back button action. Defaults to navigating back. */
   onBack?: () => void;
   title?: string;
@@ -49,6 +52,7 @@ interface CompactHeaderProps {
  */
 export function CompactHeader({
   navigation,
+  inDesktopTitlebar = false,
   onBack,
   title,
   titleTestID,
@@ -58,36 +62,45 @@ export function CompactHeader({
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
   const inTopBand = useTopBand() !== null;
+  const usesTitlebarHeight = inTopBand || inDesktopTitlebar;
   const rootStyle = useMemo(
     () => [
       styles.root,
       {
-        paddingTop: insets.top + (inTopBand ? 0 : HEADER_TOP_PADDING_MOBILE),
+        paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE),
         marginLeft: insets.left,
         marginRight: insets.right,
       },
     ],
-    [inTopBand, insets.top, insets.left, insets.right],
+    [usesTitlebarHeight, insets.top, insets.left, insets.right],
   );
 
   return (
     <IconButtonChromeProvider value="header-island">
-      <View style={rootStyle}>
-        <View style={inTopBand ? styles.topBandRow : styles.row}>
-          <View style={styles.island}>
-            {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+      <WindowChromeSafeArea placement="inline" style={styles.chromeContainer}>
+        <TitlebarDragRegion />
+        <View style={rootStyle}>
+          <View
+            style={[
+              usesTitlebarHeight ? styles.titlebarRow : styles.row,
+              inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
+            ]}
+          >
+            <View style={styles.island}>
+              {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+            </View>
+            <View style={styles.titleGroup}>
+              <CompactHeaderTitle
+                loading={loading}
+                title={title}
+                titleTestID={titleTestID}
+                subtitle={subtitle}
+              />
+            </View>
+            {actions ? <View style={styles.island}>{actions}</View> : null}
           </View>
-          <View style={styles.titleGroup}>
-            <CompactHeaderTitle
-              loading={loading}
-              title={title}
-              titleTestID={titleTestID}
-              subtitle={subtitle}
-            />
-          </View>
-          {actions ? <View style={styles.island}>{actions}</View> : null}
         </View>
-      </View>
+      </WindowChromeSafeArea>
     </IconButtonChromeProvider>
   );
 }
@@ -146,6 +159,9 @@ function BackButton({ onBack }: { onBack?: () => void }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  chromeContainer: {
+    position: "relative",
+  },
   root: {
     paddingHorizontal: theme.spacing[3],
   },
@@ -155,11 +171,15 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  topBandRow: {
+  titlebarRow: {
     height: HEADER_INNER_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  desktopTitlebarDividerSpace: {
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: "transparent",
   },
   titleGroup: {
     flex: 1,

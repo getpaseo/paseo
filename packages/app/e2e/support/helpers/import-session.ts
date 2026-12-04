@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { buildHostWorkspaceRoute } from "@/utils/host-routes";
+import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import { gotoAppShell } from "./app";
 import { openCommandCenter } from "./command-center";
 import { openGlobalNewWorkspaceComposer } from "./new-workspace";
@@ -97,18 +97,15 @@ export class ImportSessionFlow {
     await target.scrollIntoViewIfNeeded();
     await expect(target).toBeInViewport();
   }
+  /**
+   * Scrolls the virtualized list, the only one that leaves rows unmounted. A row handle is no way
+   * in: the list unmounts rows as it scrolls, and a detached row has no scroller above it.
+   */
   private async scrollList(forward: boolean) {
-    await this.page
-      .locator('[data-testid^="import-session-session-"]')
-      .first()
-      .evaluate((row, advance) => {
-        let element = row.parentElement;
-        while (element && !["auto", "scroll"].includes(getComputedStyle(element).overflowY))
-          element = element.parentElement;
-        if (!element) throw new Error("Import list has no scroll owner");
-        element.scrollTop = advance ? element.scrollTop + element.clientHeight * 0.8 : 0;
-        element.dispatchEvent(new Event("scroll"));
-      }, forward);
+    await this.page.getByTestId("import-session-list").evaluate((list, advance) => {
+      list.scrollTop = advance ? list.scrollTop + list.clientHeight * 0.8 : 0;
+      list.dispatchEvent(new Event("scroll"));
+    }, forward);
   }
   async search(query: string) {
     await this.page.getByTestId("import-session-search").fill(query);
@@ -120,25 +117,61 @@ export class ImportSessionFlow {
     await this.page.getByTestId("import-session-search").fill("");
     await expect(this.page.getByTestId("import-session-load-more")).toBeVisible();
   }
+  /** Load more keeps the reader down the list instead of sending them back to the top. */
   async loadMore() {
-    await this.page.getByTestId("import-session-load-more").click();
+    const loadMore = this.page.getByTestId("import-session-load-more");
+    const topRow = this.page.getByTestId((await this.rowIds())[0]!);
+    await expect(topRow).toBeInViewport();
+    await loadMore.click();
+    // The next page is the last and short, so the button leaves once it lands.
+    await expect(loadMore).toHaveCount(0);
+    await expect(this.page.getByText("Loading sessions...", { exact: true })).toHaveCount(0);
+    await expect(topRow).not.toBeInViewport();
     await this.revealSession("fixture-root-20");
     await expect(this.page.getByText("Root session 20", { exact: true })).toBeInViewport();
-    await expect(this.page.getByTestId("import-session-load-more")).toHaveCount(0);
   }
   async retryProvider(provider: string, label: string) {
     await this.expectProviderError(label);
-    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+    await this.startProviderRetry(provider);
     await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeEnabled();
     await this.expectProviderError(label);
     await expect(this.page.getByRole("progressbar")).toHaveCount(0);
   }
-  async importSession(id: string) {
+  async startProviderRetry(provider: string) {
+    await this.page.getByTestId(`import-session-retry-${provider}`).click();
+  }
+  async expectProviderRetryPending(provider: string) {
+    await expect(this.page.getByTestId(`import-session-retry-${provider}`)).toBeDisabled();
+  }
+  async expectProviderRequestTimeout() {
+    await expect(
+      this.page
+        .getByText("No response to fetch_recent_provider_sessions_request after 100000ms", {
+          exact: true,
+        })
+        .first(),
+    ).toBeVisible();
+  }
+  async expectProviderRecovered(label: string) {
+    await expect(
+      this.page.getByText(`Could not load ${label} sessions`, { exact: true }),
+    ).toHaveCount(0);
+  }
+  async startImport(id: string) {
     await this.revealSession(id);
     await this.page.getByTestId(rowTestId(id)).click();
+  }
+  async importSession(id: string) {
+    await this.startImport(id);
+    await this.expectClosed();
+  }
+  async expectClosed() {
     await expect(this.page.getByTestId("import-session-sheet")).toHaveCount(0, {
       timeout: 30_000,
     });
+  }
+  async expectSessionUnavailable(id: string) {
+    await expect(this.page.getByTestId(rowTestId(id))).toHaveCount(0);
   }
   async expectTranscript(userText: string, assistantText: string) {
     await expect(this.page.getByTestId("user-message").filter({ visible: true })).toContainText(
@@ -161,9 +194,40 @@ export class ImportSessionFlow {
       userText,
     );
   }
+  /** The import opened in a workspace of its own, listed in the sidebar beside `existingWorkspaceId`. */
+  async expectImportedIntoNewWorkspace(input: {
+    existingWorkspaceId: string;
+    userText: string;
+  }): Promise<string> {
+    await expect
+      .poll(
+        () => {
+          const workspaceId = this.currentWorkspaceId();
+          return workspaceId !== null && workspaceId !== input.existingWorkspaceId;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const importedWorkspaceId = this.currentWorkspaceId();
+    if (!importedWorkspaceId) throw new Error("The import left the workspace route");
+    await this.expectImportedIntoWorkspace(importedWorkspaceId, input.userText);
+    for (const id of [input.existingWorkspaceId, importedWorkspaceId]) {
+      await expect(
+        this.page.getByTestId(`sidebar-workspace-row-${getServerId()}:${id}`),
+      ).toBeVisible();
+    }
+    return importedWorkspaceId;
+  }
   async close() {
     await this.page.getByRole("button", { name: "Close", exact: true }).last().click();
     await expect(this.page.getByTestId("import-session-sheet")).toHaveCount(0);
+  }
+  async chooseHostForImport(hostLabel: string) {
+    const panel = await openCommandCenter(this.page);
+    await panel.getByTestId("command-center-input").fill("import");
+    await panel.getByText("Import session", { exact: true }).click();
+    await this.page.getByRole("dialog").getByRole("button", { name: hostLabel }).click();
+    await this.expectScope(`Sessions on ${hostLabel}`);
   }
   async expectCommandCenterMatch() {
     const panel = await openCommandCenter(this.page);
@@ -177,6 +241,11 @@ export class ImportSessionFlow {
     await expect(sheet.getByText("Loading sessions...", { exact: true })).toHaveCount(0, {
       timeout: 30_000,
     });
+  }
+  private currentWorkspaceId(): string | null {
+    return (
+      parseHostWorkspaceRouteFromPathname(new URL(this.page.url()).pathname)?.workspaceId ?? null
+    );
   }
   private async rowIds() {
     return await this.page
