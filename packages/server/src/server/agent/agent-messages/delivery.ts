@@ -1110,6 +1110,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       changed(recipientId);
     } catch (error) {
       fail(item, error);
+      holdIfNothingReopensIt(recipientId);
       throw error;
     }
   }

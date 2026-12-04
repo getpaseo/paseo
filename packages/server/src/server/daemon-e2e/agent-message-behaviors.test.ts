@@ -318,6 +318,44 @@ test("a queued peer message survives archive and reaches the recipient when a la
   }
 });
 
+test("a rejected peer send leaves an archived recipient and its full queue on hold", async () => {
+  const { agent, client, waitForTurn, close } = await createModeBoundaryRecipient({
+    initialModeId: "default",
+    title: "Worker",
+    initialPrompt: "Initial work",
+    heldPrompts: [],
+  });
+  try {
+    const sender = await client.createAgent({ provider: "claude", cwd: agent.cwd });
+    const options = { sourceAgentId: sender.id, activeTurnBehavior: "queue" } as const;
+    for (let index = 1; index <= 100; index++) {
+      const queued = await client.sendAgentMessage(
+        agent.id,
+        `Held peer message ${index}.`,
+        options,
+      );
+      expect(queued.deliveryStatus).toBe("queued");
+    }
+
+    const { archivedAt } = await client.archiveAgent(agent.id);
+    await expect(client.sendAgentMessage(agent.id, "Rejected follow-up", options)).rejects.toThrow(
+      "already has 100 queued messages",
+    );
+    const settled = await client.waitForFinish(agent.id, 10_000);
+    expect(settled.final).toMatchObject({ status: "closed", archivedAt });
+
+    await client.sendAgentMessage(agent.id, "Reopen the recipient", {
+      activeTurnBehavior: "interrupt",
+    });
+    const released = await waitForTurn(2);
+    expect(released?.prompt).toContain("Held peer message 1.");
+    expect(released?.prompt).toContain("Held peer message 100.");
+    expect(released?.prompt).not.toContain("Rejected follow-up");
+  } finally {
+    await close();
+  }
+});
+
 test("a direct broader-mode send while a plan-mode message is queued runs as two separate turns in their respective modes", async () => {
   const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
     initialModeId: "default",
