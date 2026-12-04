@@ -1144,6 +1144,77 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。
 
+### Agent 对话 {#agent-chat}
+
+从 `@getpaseo/plugin/client/ui` 导入 `AgentChat`，即可在屏幕、面板或弹窗中按 Agent 标签页的样子显示
+Agent 的对话，但不带标签页的标题栏。下面的屏幕左侧列出 Agent，右侧通过一个简单的消息框与选中的 Agent 对话：
+
+```tsx
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { View } from "react-native";
+import { AgentList } from "./agent-list";
+
+export function Overseer() {
+  const [agentId, setAgentId] = useState<string | null>(null);
+  return (
+    <View style={{ flex: 1, flexDirection: "row" }}>
+      <AgentList selected={agentId} onSelect={setAgentId} />
+      {agentId ? <AgentChat agentId={agentId} composer={{ controls: "none" }} /> : null}
+    </View>
+  );
+}
+```
+
+| 属性       | 默认值                  | 含义                                                      |
+| ---------- | ----------------------- | --------------------------------------------------------- |
+| `agentId`  | 必填                    | 要显示的 Agent。                                          |
+| `hostId`   | 当前插件安装所在的主机  | Agent 所在的主机。                                        |
+| `composer` | Agent 标签页的 composer | `false` 显示不带 composer 的对话；对象用于配置 composer。 |
+| `testID`   | 无                      | 对话根节点的测试标识。                                    |
+
+`composer` 接受：
+
+| 字段          | 取值                       | 含义                                                                                                                                                                    |
+| ------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controls`    | `"all"`（默认）或 `"none"` | `"all"` 是 Agent 标签页的 composer。`"none"` 只保留输入框和发送按钮：没有模型、模式或思考控件，无法添加文件（按钮、粘贴或拖放均不可），也没有语音、自动补全或用量显示。 |
+| `placeholder` | 字符串                     | 替换输入框的占位文字。                                                                                                                                                  |
+
+对话由宿主提供：你的插件和其他插件贡献的[时间线条目](#timeline-items)、向上滚动时加载的更早历史、
+流式输出、权限、回退，以及加载、错误和已归档状态。组件会填满父容器，不添加标题；composer 位于底部，
+并在屏幕键盘弹出时移到键盘上方。在紧凑布局中请让它占满整个屏幕，就像示例中列表和对话轮流显示那样。
+
+与 Agent 标签页不同的行为：
+
+- **权限与提问。** 无论是否有 composer，用户都可以直接在对话中回答。
+- **需要关注。** 带 composer 的对话在显示时会清除 Agent 的关注状态，与获得焦点的标签页相同。
+  不带 composer 的对话从不清除，这样一页预览不会掩盖需要用户处理的 Agent。
+- **键盘。** 同一屏幕上有多个对话时，用户最后点按或输入的那个对话处理 Escape（中断）和发送，
+  与工作区中获得焦点的窗格相同。
+- **斜杠文本。** 使用 `controls: "none"` 时，用户输入的所有内容（包括 `/exit` 和 `/clear`）都会原样发送给 Agent。
+  使用标签页的 composer 时，`/exit` 会归档 Agent，`/clear` 会归档 Agent 并在其工作区中打开一个新草稿，这会离开你的屏幕。
+- **草稿。** 对话编辑的是 Agent 自己的草稿，与其标签页显示的是同一份。用户在标签页中附加的文件
+  仍留在该草稿中：使用 `controls: "none"` 时，它们显示在输入框上方，可以在那里移除，并会随消息一起发送。
+- **没有胶囊轨道。** 任务、子 Agent 和[Composer 胶囊](#composer-pills)会打开工作区的标签页和面板，
+  因此对话不显示它们。
+
+当 Agent 同时在标签页或多个对话中打开时，不会产生额外开销：Paseo 对每个 Agent 只保持一个实时订阅。
+
+早于此 API 的应用没有 `AgentChat`，该导出为 undefined。请先检查它是否存在，否则回退到 Agent 的标签页：
+
+```tsx
+{
+  typeof AgentChat === "function" ? (
+    <AgentChat agentId={agentId} composer={{ controls: "none" }} />
+  ) : (
+    <Button title="Open agent" onPress={() => navigation?.openAgent({ agentId })} />
+  );
+}
+```
+
+可运行的 [Agent 对话示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
+可在消息框、标签页的 composer 和不带 composer 的对话之间切换。
+
 ### Modal {#modal}
 
 `Modal` 在紧凑布局中使用底部面板，否则使用居中的对话框。`open` 状态由插件负责。

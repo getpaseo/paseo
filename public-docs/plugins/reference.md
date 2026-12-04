@@ -1452,6 +1452,85 @@ The component adds no page padding or scroll container. Use a surrounding layout
 scroll view when needed. Fetching content and showing loading or error states belong
 to your plugin.
 
+### Agent chat
+
+Import `AgentChat` from `@getpaseo/plugin/client/ui` to show an agent's conversation the way its
+tab shows it, inside a screen, panel, or modal, without the tab's header. This screen lists agents
+on the left and talks to the selected one on the right through a plain message box:
+
+```tsx
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { View } from "react-native";
+import { AgentList } from "./agent-list";
+
+export function Overseer() {
+  const [agentId, setAgentId] = useState<string | null>(null);
+  return (
+    <View style={{ flex: 1, flexDirection: "row" }}>
+      <AgentList selected={agentId} onSelect={setAgentId} />
+      {agentId ? <AgentChat agentId={agentId} composer={{ controls: "none" }} /> : null}
+    </View>
+  );
+}
+```
+
+| Prop       | Default                        | Meaning                                                                     |
+| ---------- | ------------------------------ | --------------------------------------------------------------------------- |
+| `agentId`  | Required                       | The agent to show.                                                          |
+| `hostId`   | The plugin installation's host | The host the agent runs on.                                                 |
+| `composer` | The agent tab's composer       | `false` shows the conversation without a composer; an object configures it. |
+| `testID`   | None                           | Test identifier for the chat's root.                                        |
+
+`composer` takes:
+
+| Field         | Values                        | Meaning                                                                                                                                                                                                      |
+| ------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no way to attach files (button, paste, or drop), and no voice, autocomplete, or usage meter. |
+| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                         |
+
+The conversation is the host's own: [timeline items](#timeline-items) your plugin and others
+contribute, older history as the user scrolls up, streaming, permissions, rewind, and the loading,
+error, and archived states. The component fills its parent and adds no header; the composer sits at
+its bottom and moves above the on-screen keyboard. On compact layouts give it the whole screen, as
+the example's list and chat take turns doing.
+
+Behavior that differs from the agent's tab:
+
+- **Permissions and questions.** The user answers them in the chat, with or without a composer.
+- **Needs attention.** A chat with a composer clears the agent's attention while it is shown, like
+  a focused tab. A chat without one never clears it, so a page of previews doesn't hide agents that
+  need the user.
+- **Keyboard.** With several chats on one screen, the one the user last pressed or typed in owns
+  Escape (interrupt) and send, as a focused pane does in a workspace.
+- **Slash text.** With `controls: "none"` everything the user types, including `/exit` and
+  `/clear`, is sent to the agent as written. With the tab's composer, `/exit` archives the agent
+  and `/clear` archives it and opens a fresh draft in its workspace, which leaves your screen.
+- **Draft.** The chat edits the agent's own draft, the same one its tab shows. Files the user
+  attached in the tab stay in that draft: with `controls: "none"` they show above the text box,
+  can be removed there, and are sent with the message.
+- **No pill track.** Tasks, subagents, and [composer pills](#composer-pills) open tabs and sheets
+  of a workspace, so the chat does not show them.
+
+Showing an agent that is also open in a tab, or in several chats, adds no work: Paseo keeps one
+live subscription per agent.
+
+Apps older than this API have no `AgentChat`; the export is undefined there. Check for it and fall
+back to the agent's tab:
+
+```tsx
+{
+  typeof AgentChat === "function" ? (
+    <AgentChat agentId={agentId} composer={{ controls: "none" }} />
+  ) : (
+    <Button title="Open agent" onPress={() => navigation?.openAgent({ agentId })} />
+  );
+}
+```
+
+The runnable [agent chat example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
+switches between the message box, the tab's composer, and no composer.
+
 ### Modal
 
 `Modal` uses a bottom sheet on compact layouts and a centered dialog otherwise. The plugin owns

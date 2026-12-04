@@ -14,7 +14,7 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { pathToFileURL } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import {
   app,
@@ -799,11 +799,30 @@ function getWorkAreasPrimaryFirst(): Electron.Rectangle[] {
   return [primary, ...others].map((display) => display.workArea);
 }
 
+function resolveDesktopOsVersion(): string | undefined {
+  if (process.platform === "linux") {
+    try {
+      const content = readFileSync("/etc/os-release", "utf8");
+      const match = content.match(/^PRETTY_NAME=(?:"([^"\n]+)"|'([^'\n]+)'|([^\n]+))$/m);
+      const prettyName = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+      if (prettyName) {
+        return prettyName.slice(0, 48);
+      }
+    } catch {
+      // Fall through to Electron's process.getSystemVersion() when /etc/os-release is unavailable.
+    }
+  }
+  const systemVersion =
+    typeof process.getSystemVersion === "function" ? process.getSystemVersion().trim() : "";
+  return systemVersion ? systemVersion.slice(0, 48) : undefined;
+}
+
 const browserHostComputerName =
   hostname()
     .replace(/\.local$/i, "")
     .trim()
     .slice(0, 120) || "Desktop";
+const desktopOsVersion = resolveDesktopOsVersion();
 const browserHostSessionCode = randomBytes(3).toString("hex").toUpperCase();
 let browserHostWindowNumber = 0;
 
@@ -846,6 +865,8 @@ async function createWindow(
       preload: getPreloadPath(),
       additionalArguments: [
         windowChromeModeArgument(DESKTOP_WINDOW_CHROME_MODE),
+        `--paseo-device-name=${browserHostComputerName}`,
+        ...(desktopOsVersion ? [`--paseo-os-version=${desktopOsVersion}`] : []),
         `--paseo-browser-host-label=${browserHostLabel}`,
         `--paseo-browser-host-instance-id=${randomUUID()}`,
       ],

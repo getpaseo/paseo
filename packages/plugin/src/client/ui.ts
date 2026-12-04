@@ -202,6 +202,31 @@ export interface MarkdownProps {
 /** Renders Markdown using Paseo’s theme, selection, and link behavior. */
 export declare const Markdown: ComponentType<MarkdownProps>;
 
+export interface AgentChatComposer {
+  /**
+   * `"all"` (default): the agent tab's composer. `"none"`: a text box and Send; everything typed,
+   * slash commands included, goes to the agent as written.
+   */
+  controls?: "all" | "none";
+  /** Replaces the default placeholder. */
+  placeholder?: string;
+}
+
+export interface AgentChatProps {
+  agentId: string;
+  /** The agent's host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  /** The agent tab's composer when omitted. `false` shows the conversation without a composer. */
+  composer?: false | AgentChatComposer;
+  testID?: string;
+}
+
+/**
+ * An agent's conversation as its tab shows it, with a composer, and without the tab's chrome.
+ * Fills its parent. Undefined in apps older than this API.
+ */
+export declare const AgentChat: ComponentType<AgentChatProps>;
+
 export interface ComposerControlProps {
   /** The control's label and tooltip. */
   title: string;
