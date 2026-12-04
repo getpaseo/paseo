@@ -44,7 +44,7 @@ deleting the agent, or a provider removing one of its own children, deletes hist
   same prompt IDs and text in order. They then append whole new turns, starting at the next
   prompt. Existing replies, including partial replies, stay as recorded. If the prompts differ,
   for example because the provider stored expanded attachment text, the chat stays unchanged and
-  Paseo reports a mismatch. A provider child Paseo already holds, listed or retired, is never imported again.
+  Paseo reports a mismatch. A provider child Paseo already holds, listed or retired, is never imported again. Only its stored `running` status can still change; see [workspace activity](agent-lifecycle.md#workspace-activity).
 - **Archive and reload** keep the history and the provider children. An archived chat reads them
   without its provider. Opening a stored agent that has no provider session to resume starts its
   first session on the same history.
