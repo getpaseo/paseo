@@ -70,7 +70,7 @@ describe("createLoopbackAgentEndpoint", () => {
       target: { type: "tcp", host: "127.0.0.1", port: 6767 },
       dedicated: false,
     });
-    expect(endpoint.getMcpBaseUrl()).toBe("http://127.0.0.1:6767/mcp/agents");
+    expect(endpoint.getMcpBaseUrl()).toBe("http://127.0.0.1:6767/_internal/mcp/agents");
     expect(endpoint.getTerminalActivityUrl()).toBe("http://127.0.0.1:6767/api/terminal-activity");
 
     await endpoint.stop();
@@ -130,6 +130,10 @@ describe("createLoopbackAgentEndpoint", () => {
       expect(activityBodies).toEqual([{ terminalId: "t1", token: "tok", state: "running" }]);
 
       // Unmounted daemon routes are never served on the internal loopback server.
+      const legacyResponse = await fetch(`http://127.0.0.1:${started.target.port}/mcp/agents`, {
+        method: "POST",
+      });
+      expect(legacyResponse.status).toBe(404);
       const statusResponse = await fetch(`http://127.0.0.1:${started.target.port}/api/status`);
       expect(statusResponse.status).toBe(404);
       const healthResponse = await fetch(`http://127.0.0.1:${started.target.port}/api/health`);
@@ -141,7 +145,7 @@ describe("createLoopbackAgentEndpoint", () => {
           {
             host: "127.0.0.1",
             port: started.target.port,
-            path: "/mcp/agents",
+            path: "/_internal/mcp/agents",
             method: "POST",
             headers: {
               host: `attacker.invalid:${started.target.port}`,

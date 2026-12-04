@@ -23,7 +23,7 @@ function mcpTransport(
   host: Pick<TestPaseoDaemon, "port" | "paseoHome">,
   callerAgentId?: string,
 ): StreamableHTTPClientTransport {
-  const url = new URL(`http://127.0.0.1:${host.port}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`);
   if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
   const token = readLocalCredential(host.paseoHome);
   return new StreamableHTTPClientTransport(url, {

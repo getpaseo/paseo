@@ -204,7 +204,7 @@ describe("exact MCP preapproval mappings", () => {
     expect(
       applyCodexMcpToolApproval(
         {
-          "mcp_servers.paseo": { url: "http://127.0.0.1/mcp/agents?callerAgentId=a1" },
+          "mcp_servers.paseo": { url: "http://127.0.0.1/_internal/mcp/agents?callerAgentId=a1" },
           "mcp_servers.other": { command: "node" },
         },
         "paseo",
@@ -212,7 +212,7 @@ describe("exact MCP preapproval mappings", () => {
       ),
     ).toEqual({
       "mcp_servers.paseo": {
-        url: "http://127.0.0.1/mcp/agents?callerAgentId=a1",
+        url: "http://127.0.0.1/_internal/mcp/agents?callerAgentId=a1",
         tools: { speak: { approval_mode: "approve" } },
       },
       "mcp_servers.other": { command: "node" },
@@ -222,7 +222,7 @@ describe("exact MCP preapproval mappings", () => {
       applyCodexMcpToolApproval(
         {
           mcp_servers: {
-            paseo: { url: "http://127.0.0.1/mcp/agents?callerAgentId=a1" },
+            paseo: { url: "http://127.0.0.1/_internal/mcp/agents?callerAgentId=a1" },
             "my.dotted": { url: "http://127.0.0.1/other" },
           },
         },
@@ -232,7 +232,7 @@ describe("exact MCP preapproval mappings", () => {
     ).toEqual({
       mcp_servers: {
         paseo: {
-          url: "http://127.0.0.1/mcp/agents?callerAgentId=a1",
+          url: "http://127.0.0.1/_internal/mcp/agents?callerAgentId=a1",
           tools: { speak: { approval_mode: "approve" } },
         },
         "my.dotted": { url: "http://127.0.0.1/other" },

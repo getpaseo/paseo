@@ -747,7 +747,7 @@ async function assemblePaseoDaemon({
   });
 
   // Per-agent capability tokens authenticating local agent processes to the
-  // Agent MCP endpoint (/mcp/agents). Random 256-bit tokens kept strictly in
+  // Agent MCP endpoint (/_internal/mcp/agents). Random 256-bit tokens kept strictly in
   // memory and revoked on close, archive, delete, or daemon shutdown.
   const agentMcpTokens = new AgentMcpTokenRegistry();
 
@@ -1764,7 +1764,7 @@ async function assemblePaseoDaemon({
   setAgentProviderToolsEnabled(initialInject);
 
   {
-    const agentMcpRoute = "/mcp/agents";
+    const agentMcpRoute = "/_internal/mcp/agents";
 
     // Stateless serving: createMcpHandler builds a fresh server per request and
     // serves both protocol eras — modern 2026-07-28 (per-request envelope) and

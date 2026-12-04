@@ -305,7 +305,9 @@ async function callPaseoToolAs(
   const mcp = new Client({ name: "turn-collapse-e2e", version: "1" });
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${callerAgentId}`),
+      new URL(
+        `http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
       { requestInit: getE2EMcpRequestInit() },
     ),
   );

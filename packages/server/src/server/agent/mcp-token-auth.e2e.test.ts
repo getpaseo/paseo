@@ -71,7 +71,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     daemons.push(passwordless, passwordProtected, disabledMcp);
 
     for (const daemon of [passwordless, passwordProtected, disabledMcp]) {
-      const url = `http://127.0.0.1:${daemon.port}/mcp/agents`;
+      const url = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
       const missingAuth = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -90,10 +90,18 @@ describe("Agent MCP per-agent capability token authentication", () => {
       expect(unknownAuth.status).toBe(401);
     }
 
+    const ownerToken = readLocalCredential(passwordless.paseoHome);
+    const legacy = await fetch(`http://127.0.0.1:${passwordless.port}/mcp/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: `Bearer ${ownerToken}` },
+      body: MCP_INIT_BODY,
+    });
+    expect(legacy.status).toBe(404);
+
     // Authenticated owner caller observes 404 when mcpEnabled=false.
     const disabledLocalToken = readLocalCredential(disabledMcp.paseoHome);
     expect(disabledLocalToken).toBeTruthy();
-    const disabledAuth = await fetch(`http://127.0.0.1:${disabledMcp.port}/mcp/agents`, {
+    const disabledAuth = await fetch(`http://127.0.0.1:${disabledMcp.port}/_internal/mcp/agents`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -159,7 +167,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     const launchA = launches[0]?.config.mcpServers?.paseo;
     expect(launchA).toEqual({
       type: "http",
-      url: `http://127.0.0.1:${daemon.port}/mcp/agents`,
+      url: `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
       headers: { Authorization: `Bearer ${tokenA!}` },
     });
 
@@ -174,12 +182,12 @@ describe("Agent MCP per-agent capability token authentication", () => {
       const content = await readFile(path.join(agentsDir, file), "utf8");
       expect(content).not.toContain(tokenA!);
       expect(content).not.toContain(tokenB!);
-      expect(content).not.toContain("/mcp/agents");
+      expect(content).not.toContain("/_internal/mcp/agents");
     }
 
     // Mismatched ?callerAgentId= is rejected with 403 Forbidden.
     const mismatched = await fetch(
-      `http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${agentB.id}`,
+      `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${agentB.id}`,
       {
         method: "POST",
         headers: {
@@ -193,7 +201,10 @@ describe("Agent MCP per-agent capability token authentication", () => {
 
     // Connecting with ONLY Bearer <tokenA> (no query string) binds callerAgentId=agentA.id,
     // applies claude's paseoToolPolicy (list_hosts disabled), and enforces agent-caller-policy.
-    const mcpA = await connectMcpClient(`http://127.0.0.1:${daemon.port}/mcp/agents`, tokenA!);
+    const mcpA = await connectMcpClient(
+      `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
+      tokenA!,
+    );
     try {
       const { tools } = await mcpA.listTools();
       const toolNames = tools.map((tool) => tool.name);
@@ -226,7 +237,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     const daemon = await createTestPaseoDaemon({ mcpEnabled: true });
     daemons.push(daemon);
 
-    const mcpUrl = `http://127.0.0.1:${daemon.port}/mcp/agents`;
+    const mcpUrl = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
 
     // 1. Close -> old token immediately returns 401; resume -> mints fresh working token.
     const closable = await daemon.daemon.agentManager.createAgent(
@@ -354,7 +365,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     });
     daemons.push(daemon);
 
-    const mcpUrl = `http://127.0.0.1:${daemon.port}/mcp/agents`;
+    const mcpUrl = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
     const localToken = readLocalCredential(daemon.paseoHome);
     expect(localToken).toBeTruthy();
 

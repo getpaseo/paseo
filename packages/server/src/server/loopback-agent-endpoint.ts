@@ -70,7 +70,7 @@ export function createAgentMcpBaseUrl(listenTarget: ListenTarget | null): string
     return null;
   }
   return new URL(
-    "/mcp/agents",
+    "/_internal/mcp/agents",
     `http://${formatHostForHttpUrl(loopbackTarget.host)}:${loopbackTarget.port}`,
   ).toString();
 }
@@ -149,9 +149,9 @@ export function createLoopbackAgentEndpoint(
     });
     internalApp.use(express.json());
 
-    internalApp.post("/mcp/agents", options.handleAgentMcpRequest);
-    internalApp.get("/mcp/agents", options.handleAgentMcpRequest);
-    internalApp.delete("/mcp/agents", options.handleAgentMcpRequest);
+    internalApp.post("/_internal/mcp/agents", options.handleAgentMcpRequest);
+    internalApp.get("/_internal/mcp/agents", options.handleAgentMcpRequest);
+    internalApp.delete("/_internal/mcp/agents", options.handleAgentMcpRequest);
     internalApp.post("/api/terminal-activity", options.handleTerminalActivityRequest);
 
     const server = createHTTPServer(internalApp);

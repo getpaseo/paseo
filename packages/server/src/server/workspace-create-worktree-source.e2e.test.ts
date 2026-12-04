@@ -707,9 +707,12 @@ test("setup details follow one workspace/source and restore after reconnect with
   try {
     const localToken = readLocalCredential(daemon.paseoHome);
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
-        requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
-      }),
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+        {
+          requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
+        },
+      ),
     );
     writeFileSync(
       path.join(repoDir, "paseo.json"),

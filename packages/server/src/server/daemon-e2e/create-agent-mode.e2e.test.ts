@@ -22,7 +22,9 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
     const localToken = readLocalCredential(ctx.daemon.paseoHome)!;
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${parent.id}`),
+        new URL(
+          `http://127.0.0.1:${ctx.daemon.port}/_internal/mcp/agents?callerAgentId=${parent.id}`,
+        ),
         { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
       ),
     );

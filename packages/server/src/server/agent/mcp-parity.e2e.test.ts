@@ -61,7 +61,7 @@ function formatHostForHttpUrl(host: string): string {
 
 function buildExpectedAgentMcpUrl(params: { host: string; port: number; agentId: string }): string {
   const baseUrl = new URL(
-    "/mcp/agents",
+    "/_internal/mcp/agents",
     `http://${formatHostForHttpUrl(params.host)}:${params.port}`,
   );
   baseUrl.searchParams.set("callerAgentId", params.agentId);
@@ -286,7 +286,7 @@ beforeAll(async () => {
   });
   const localToken = readLocalCredential(daemonHandle.paseoHome)!;
   topLevelClient = await createMcpClient(
-    `http://127.0.0.1:${daemonHandle.port}/mcp/agents`,
+    `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents`,
     localToken,
   );
 
@@ -301,7 +301,7 @@ beforeAll(async () => {
   parentAgentId = str(parentPayload.agentId);
 
   agentScopedClient = await createMcpClient(
-    `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${parentAgentId}`,
+    `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${parentAgentId}`,
     localToken,
   );
 
@@ -666,7 +666,7 @@ describe("Suite A: Core Fixes", () => {
       agentId = snapshot.id;
 
       const expectedUrl = new URL(
-        "/mcp/agents",
+        "/_internal/mcp/agents",
         `http://${formatHostForHttpUrl(listenTarget!.host)}:${listenTarget!.port}`,
       ).toString();
       const expectedToken = daemonHandle.daemon.agentManager.getAgentMcpToken(agentId);
@@ -1231,7 +1231,7 @@ describe("Suite E: Workspace Tools", () => {
       });
       const agentId = str(child.agentId);
       const workerClient = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${agentId}`,
+        `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${agentId}`,
         readLocalCredential(daemonHandle.paseoHome)!,
       );
       let terminalId: string;
@@ -1284,7 +1284,7 @@ describe("Suite E: Workspace Tools", () => {
         initialPrompt: "Say done.",
       });
       scoped = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(parent.agentId)}`,
+        `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${str(parent.agentId)}`,
         readLocalCredential(daemonHandle.paseoHome)!,
       );
       const inherited = await callToolStructured(scoped, "create_workspace", {
@@ -1376,7 +1376,7 @@ describe("Suite E: Workspace Tools", () => {
         initialPrompt: "Say done.",
       });
       scoped = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(child.agentId)}`,
+        `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${str(child.agentId)}`,
         readLocalCredential(daemonHandle.paseoHome)!,
       );
 
@@ -1455,7 +1455,7 @@ describe("Suite E: Workspace Tools", () => {
       daemonHandle.daemon.agentManager.getAgent(agentId)?.background;
     expect(background(callerId)).toBe(true);
     const scoped = await createMcpClient(
-      `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${callerId}`,
+      `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${callerId}`,
       readLocalCredential(daemonHandle.paseoHome)!,
     );
     const ownedWorkspaces: string[] = [];

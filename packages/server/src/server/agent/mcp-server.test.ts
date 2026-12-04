@@ -8663,7 +8663,7 @@ describe("modern MCP protocol (2026-07-28)", () => {
   // covers the modern path: widening the accepted version list alone would
   // keep the legacy tests green without serving it.
   const modernRequest = (id: number, method: string): Request =>
-    new Request("http://localhost/mcp/agents", {
+    new Request("http://localhost/_internal/mcp/agents", {
       method: "POST",
       headers: {
         "content-type": "application/json",

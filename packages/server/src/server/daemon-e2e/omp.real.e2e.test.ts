@@ -414,7 +414,7 @@ describe("daemon E2E (real OMP)", () => {
         await mcp.connect(
           new StreamableHTTPClientTransport(
             new URL(
-              `http://127.0.0.1:${harness.daemon.port}/mcp/agents?callerAgentId=${parent.id}`,
+              `http://127.0.0.1:${harness.daemon.port}/_internal/mcp/agents?callerAgentId=${parent.id}`,
             ),
             { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
           ),

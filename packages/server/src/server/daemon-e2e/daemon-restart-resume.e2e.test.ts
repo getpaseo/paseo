@@ -154,7 +154,7 @@ test.each([false, true])(
       mcp = new Client({ name: "durable-parent", version: "1" });
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
             requestInit: {
               headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
@@ -464,7 +464,7 @@ test.each([false, true])(
       const mcp = new Client({ name: "queue-parent", version: "1" });
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
             requestInit: {
               headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
@@ -514,7 +514,7 @@ test("Stop holds the queue and its finish notice across a restart until the next
     const mcp = new Client({ name: "held-parent", version: "1" });
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+        new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
         {
           requestInit: {
             headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },

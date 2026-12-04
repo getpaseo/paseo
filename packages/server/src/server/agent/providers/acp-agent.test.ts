@@ -3637,7 +3637,7 @@ describe("ACPAgentSession", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
         },
       },
@@ -3705,7 +3705,10 @@ describe("ACPAgentSession", () => {
     }
 
     const mcpServers: AgentSessionConfig["mcpServers"] = {
-      paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+      paseo: {
+        type: "http",
+        url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+      },
       local: { type: "stdio", command: "node", args: ["mcp.js"] },
     };
 
@@ -3738,7 +3741,7 @@ describe("ACPAgentSession", () => {
         {
           type: "http",
           name: "paseo",
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           headers: [],
         },
         { name: "local", command: "node", args: ["mcp.js"], env: [] },

@@ -210,7 +210,7 @@ describe("live daemon password management and session eviction", () => {
     const persistedAfterSet = readPersistedConfig(testDaemon.paseoHome);
     expect(persistedAfterSet.daemon?.auth?.password).toMatch(/^\$2[aby]\$12\$/);
 
-    // HTTP /api/status and /mcp/agents enforce the new password immediately with zero restart.
+    // HTTP /api/status and /_internal/mcp/agents enforce the new password immediately with zero restart.
     const unauthStatus = await fetch(`${httpBase}/api/status`);
     expect(unauthStatus.status).toBe(401);
     const authStatus = await fetch(`${httpBase}/api/status`, {
@@ -224,7 +224,7 @@ describe("live daemon password management and session eviction", () => {
     expect(authStatusJson.passwordConfigured).toBe(true);
     expect(authStatusJson.passwordManagedByEnv).toBe(false);
 
-    const unauthMcp = await fetch(`${httpBase}/mcp/agents`, {
+    const unauthMcp = await fetch(`${httpBase}/_internal/mcp/agents`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",

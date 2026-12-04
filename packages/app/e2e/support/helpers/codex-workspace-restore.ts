@@ -80,7 +80,7 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
     async createWorktreeWithCodex() {
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents`),
+          new URL(`http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents`),
           { requestInit: getE2EMcpRequestInit() },
         ),
       );

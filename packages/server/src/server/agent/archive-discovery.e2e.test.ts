@@ -53,9 +53,12 @@ test.each(["codex", "claude"] as const)(
       await client.connect();
       const localToken = readLocalCredential(daemon.paseoHome);
       await mcp.connect(
-        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
-          requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
-        }),
+        new StreamableHTTPClientTransport(
+          new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+          {
+            requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
+          },
+        ),
       );
       const realModel = provider === "codex" ? "gpt-5.6-sol" : "haiku";
       const agent = await client.createAgent({

@@ -25,7 +25,7 @@ export function getE2EDaemonPort(): string {
 
 /**
  * Returns `requestInit` with the isolated E2E daemon's `local-credential`
- * bearer header for authenticating direct `/mcp/agents` owner calls.
+ * bearer header for authenticating direct `/_internal/mcp/agents` owner calls.
  */
 export function getE2EMcpRequestInit(): { headers: Record<string, string> } {
   const paseoHome = process.env.E2E_PASEO_HOME;

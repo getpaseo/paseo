@@ -149,7 +149,7 @@ export function createRequireBearerMiddleware(
   };
 }
 
-const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/mcp/agents"]);
+const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);
 
 function isBearerFreeRoute(path: string): boolean {
   return path === "/api/health" || SELF_AUTHENTICATING_ROUTES.has(path);
@@ -170,7 +170,7 @@ export type AgentMcpCaller =
   | { kind: "unauthorized" };
 
 /**
- * Resolves the authenticated caller for `/mcp/agents`, which is exempt from the
+ * Resolves the authenticated caller for `/_internal/mcp/agents`, which is exempt from the
  * global daemon-password middleware and enforces its own auth boundary. Fails
  * closed even when no daemon password is configured so callers cannot drop
  * credentials to become an unrestricted owner.

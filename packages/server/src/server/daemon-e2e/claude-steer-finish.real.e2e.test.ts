@@ -25,7 +25,7 @@ async function callAgentTool(
   name: string,
   args: Record<string, unknown>,
 ) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
   const token = readLocalCredential(paseoHome)!;
   const mcp = new Client({ name: "claude-steer-finish-test", version: "1.0.0" });
