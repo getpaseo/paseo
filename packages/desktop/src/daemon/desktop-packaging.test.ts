@@ -365,6 +365,157 @@ describe("desktop packaging", () => {
     })(masOpts);
     expect(masReceived).toEqual([masOpts]);
   });
+
+  it("verifies signed macOS entitlements and live ad-hoc addon dlopen behavior in packaged smoke", () => {
+    const smoke = requireFromTest(join(packageRoot, "e2e", "packaged-app-smoke.js")) as {
+      assertDarwinSigningAndLibraryValidation: (
+        appPath: string,
+        deps?: {
+          platform?: NodeJS.Platform;
+          arch?: string;
+          log?: (message: string) => void;
+          spawnSync?: (
+            command: string,
+            args: string[],
+            options?: Record<string, unknown>,
+          ) => { status: number | null; stdout: string; stderr: string };
+        },
+      ) => void;
+    };
+
+    const root = mkdtempSync(join(tmpdir(), "paseo-darwin-smoke-test-"));
+    try {
+      const appPath = join(root, "Paseo.app");
+      const pluginHelperExe = join(
+        appPath,
+        "Contents",
+        "Frameworks",
+        "Paseo Helper (Plugin).app",
+        "Contents",
+        "MacOS",
+        "Paseo Helper (Plugin)",
+      );
+      const genericHelperExe = join(
+        appPath,
+        "Contents",
+        "Frameworks",
+        "Paseo Helper.app",
+        "Contents",
+        "MacOS",
+        "Paseo Helper",
+      );
+      const bundledAddon = join(
+        appPath,
+        "Contents",
+        "Resources",
+        "app.asar.unpacked",
+        "node_modules",
+        "@getpaseo",
+        "server",
+        "node_modules",
+        "node-pty",
+        "prebuilds",
+        "darwin-arm64",
+        "pty.node",
+      );
+      mkdirSync(dirname(pluginHelperExe), { recursive: true });
+      mkdirSync(dirname(genericHelperExe), { recursive: true });
+      mkdirSync(dirname(bundledAddon), { recursive: true });
+      writeExecutable(pluginHelperExe, "#!/bin/sh\n");
+      writeExecutable(genericHelperExe, "#!/bin/sh\n");
+      writeFileSync(bundledAddon, "fake-mach-o");
+
+      const entitlementsByPath = new Map<string, string>([
+        [appPath, readFileSync(join(packageRoot, "build", "entitlements.mac.plist"), "utf8")],
+        [
+          join(appPath, "Contents", "Frameworks", "Paseo Helper.app"),
+          readFileSync(join(packageRoot, "build", "entitlements.mac.inherit.plist"), "utf8"),
+        ],
+        [
+          join(appPath, "Contents", "Frameworks", "Paseo Helper (GPU).app"),
+          readFileSync(join(packageRoot, "build", "entitlements.mac.inherit.plist"), "utf8"),
+        ],
+        [
+          join(appPath, "Contents", "Frameworks", "Paseo Helper (Renderer).app"),
+          readFileSync(join(packageRoot, "build", "entitlements.mac.inherit.plist"), "utf8"),
+        ],
+        [
+          join(appPath, "Contents", "Frameworks", "Paseo Helper (Plugin).app"),
+          readFileSync(join(packageRoot, "build", "entitlements.mac.plugin.plist"), "utf8"),
+        ],
+      ]);
+
+      const invocations: Array<{ command: string; args: string[] }> = [];
+      const createFakeSpawn = (overrides?: {
+        genericHelperAcceptsAddon?: boolean;
+        entitlementsOverride?: Map<string, string>;
+      }) => {
+        const map = overrides?.entitlementsOverride ?? entitlementsByPath;
+        return (command: string, args: string[]) => {
+          invocations.push({ command, args });
+          if (command === "codesign" && args[0] === "-d") {
+            return { status: 0, stdout: map.get(args[3]!) ?? "", stderr: "" };
+          }
+          if (command === "codesign" && args[0] === "--force") {
+            return { status: 0, stdout: "", stderr: "" };
+          }
+          if (command === pluginHelperExe) {
+            return { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
+          }
+          if (command === genericHelperExe) {
+            if (overrides?.genericHelperAcceptsAddon) {
+              return { status: 0, stdout: "fork,open,process,resize\n", stderr: "" };
+            }
+            return {
+              status: 1,
+              stdout: "",
+              stderr:
+                "Error: dlopen(pty.node): code signature not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs",
+            };
+          }
+          return { status: 1, stdout: "", stderr: `Unexpected command: ${command}` };
+        };
+      };
+
+      smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+        platform: "darwin",
+        arch: "arm64",
+        log: () => {},
+        spawnSync: createFakeSpawn(),
+      });
+
+      expect(
+        invocations.some((call) => call.command === "codesign" && call.args[0] === "--force"),
+      ).toBe(true);
+      expect(invocations.some((call) => call.command === pluginHelperExe)).toBe(true);
+      expect(invocations.some((call) => call.command === genericHelperExe)).toBe(true);
+
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          platform: "darwin",
+          arch: "arm64",
+          log: () => {},
+          spawnSync: createFakeSpawn({ genericHelperAcceptsAddon: true }),
+        }),
+      ).toThrow(/Expected generic Helper to reject ad-hoc-signed addon/);
+
+      const badEntitlements = new Map(entitlementsByPath);
+      badEntitlements.set(
+        appPath,
+        readFileSync(join(packageRoot, "build", "entitlements.mac.plugin.plist"), "utf8"),
+      );
+      expect(() =>
+        smoke.assertDarwinSigningAndLibraryValidation(appPath, {
+          platform: "darwin",
+          arch: "arm64",
+          log: () => {},
+          spawnSync: createFakeSpawn({ entitlementsOverride: badEntitlements }),
+        }),
+      ).toThrow(/Unexpected macOS entitlements on Paseo\.app/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 it("installs the Linux helper as root-owned 4755 regardless of root's namespace access", () => {
