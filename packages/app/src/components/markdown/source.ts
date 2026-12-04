@@ -9,11 +9,56 @@ import { decodeString } from "micromark-util-decode-string";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
+// CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…) ends bare URLs and prose
+// paths; CJK letters do not.
+const PUNCTUATION_BOUNDARY_RANGES: readonly (readonly [number, number])[] = [
+  [0x2018, 0x2019],
+  [0x201c, 0x201d],
+  [0x2026, 0x2026],
+  [0x3000, 0x3003],
+  [0x3008, 0x3011],
+  [0x3014, 0x301f],
+  [0xff01, 0xff0f],
+  [0xff1a, 0xff20],
+  [0xff3b, 0xff40],
+  [0xff5b, 0xff65],
+];
+
+function formatCharacterRanges(ranges: readonly (readonly [number, number])[]): string {
+  const escape = (codePoint: number) =>
+    `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+  return ranges
+    .map(([start, end]) => (start === end ? escape(start) : `${escape(start)}-${escape(end)}`))
+    .join("");
+}
+
+/** The parts of `from`..`to` that no excluded range covers. */
+function subtractCharacterRanges(
+  from: number,
+  to: number,
+  excluded: readonly (readonly [number, number])[],
+): [number, number][] {
+  const kept: [number, number][] = [];
+  let next = from;
+  for (const [start, end] of excluded) {
+    if (start > next) kept.push([next, start - 1]);
+    next = end + 1;
+  }
+  if (next <= to) kept.push([next, to]);
+  return kept;
+}
+
+const URL_BOUNDARY = formatCharacterRanges(PUNCTUATION_BOUNDARY_RANGES);
+// Non-ASCII characters a path can contain: everything from U+0080 except boundary punctuation.
+const PATH_NON_ASCII = formatCharacterRanges(
+  subtractCharacterRanges(0x80, 0xffff, PUNCTUATION_BOUNDARY_RANGES),
+);
+
 // Keep this regex in the syntax shared by JavaScript, ICU and java.util.regex.
 // The Unicode flag makes Metro expand it to escapes rejected by native engines.
-const PATH_CHARACTER = String.raw`[a-zA-Z0-9\u0080-\uFFFF_@.%+-]`;
+const PATH_CHARACTER = String.raw`[a-zA-Z0-9${PATH_NON_ASCII}_@.%+-]`;
 const PATH_LETTER = String.raw`[a-zA-Z]`;
-const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*[a-zA-Z0-9\u0080-\uFFFF_@%+-]`;
+const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*[a-zA-Z0-9${PATH_NON_ASCII}_@%+-]`;
 const LINE_SUFFIX = String.raw`(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)?`;
 const FILE_EXTENSIONS = [...ASSISTANT_FILE_EXTENSIONS]
   .map((extension) => extension.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`))
@@ -30,16 +75,13 @@ function createTextPattern(path: string, forgeReferencePattern?: string): RegExp
   const forgeReference = forgeReferencePattern ? `|${forgeReferencePattern}` : "";
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9\u0080-\uFFFF_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9\u0080-\uFFFF_@%+:/\\-]|\.${PATH_CHARACTER}))`,
+    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CHARACTER}))`,
     "g",
   );
 }
 
 // Matches bare URLs that MD4C does not autolink, like single-label or bracketed hosts.
 // Quotes and unbalanced closing parentheses end the URL. Trailing sentence punctuation stays outside.
-// CJK, fullwidth and typographic punctuation (、。，（）【】「」“”…) also ends it; CJK letters do not.
-const URL_BOUNDARY =
-  "\\u2018\\u2019\\u201C\\u201D\\u2026\\u3000-\\u3003\\u3008-\\u3011\\u3014-\\u301F\\uFF01-\\uFF0F\\uFF1A-\\uFF20\\uFF3B-\\uFF40\\uFF5B-\\uFF65";
 const URL_CHARACTER = String.raw`[^\s<>()"'\x60${URL_BOUNDARY}]`;
 const URL_GROUP = String.raw`\(${URL_CHARACTER}*\)`;
 const BARE_URL = String.raw`https?://(?:${URL_CHARACTER}|${URL_GROUP})*(?:[^\s<>()"'\x60.,;:!?${URL_BOUNDARY}]|${URL_GROUP})`;
@@ -57,11 +99,24 @@ function textPattern(forgeReferencePattern?: string): RegExp {
   return pattern;
 }
 
-// External Markdown links only what its author wrote as an https URL.
-const EXTERNAL_LINKS = {
-  text: new RegExp(BARE_URL.replace("https?", "https"), "g"),
-  inlineCode: /^https:\/\/[^\s<>]+$/,
-};
+// External/https-only Markdown links only what its author wrote as an https URL,
+// plus optional forge shorthand when the caller enables it.
+const HTTPS_BARE_URL = BARE_URL.replace("https?", "https");
+const HTTPS_TEXT_PATTERN = new RegExp(HTTPS_BARE_URL, "g");
+const HTTPS_INLINE_CODE_PATTERN = /^https:\/\/[^\s<>]+$/;
+const httpsTextPatternsByForgeReference = new Map<string, RegExp>();
+
+function httpsTextPattern(forgeReferencePattern?: string): RegExp {
+  if (!forgeReferencePattern) return HTTPS_TEXT_PATTERN;
+  let pattern = httpsTextPatternsByForgeReference.get(forgeReferencePattern);
+  if (!pattern) {
+    pattern = new RegExp(String.raw`(?:${HTTPS_BARE_URL}|${forgeReferencePattern})`, "g");
+    httpsTextPatternsByForgeReference.set(forgeReferencePattern, pattern);
+  }
+  return pattern;
+}
+
+export type MarkdownDestinations = "host" | "https";
 
 function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
   // The engine accepts regexes on both platforms. Classify complete code spans
@@ -167,11 +222,12 @@ export function prepareMarkdownSource(
     /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
     forgeReferencePattern?: string;
     /**
-     * Author-controlled Markdown from outside this host, such as a plugin README. It follows the
-     * registry's overview contract: only absolute https links and images, and nothing is
-     * recognized as a file, forge reference or command.
+     * Allowed link and image destinations:
+     * - `"host"` (default): host/workspace file links, host images, and web URLs.
+     * - `"https"`: absolute `https://` links and images only (the registry overview contract);
+     *   nothing is recognized as a local file path.
      */
-    external?: boolean;
+    destinations?: MarkdownDestinations;
   } = {},
 ) {
   source = normalizeMarkdownHtml(source);
@@ -182,9 +238,15 @@ export function prepareMarkdownSource(
       extensions: [gfmTable()],
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
-  const external = options.external === true;
-  const metadata = external
-    ? { linkRecognition: EXTERNAL_LINKS, linkSource: markdownLinkSource }
+  const httpsOnly = options.destinations === "https";
+  const metadata = httpsOnly
+    ? {
+        linkRecognition: {
+          text: httpsTextPattern(options.forgeReferencePattern),
+          inlineCode: HTTPS_INLINE_CODE_PATTERN,
+        },
+        linkSource: markdownLinkSource,
+      }
     : linkMetadata(
         collectInlineCodePaths(source, workspaceRoot, options.commandNames),
         options.forgeReferencePattern,
@@ -198,8 +260,8 @@ export function prepareMarkdownSource(
     !/^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)(?=[\t >:|-]*\|)[\t >|]*:?-[-\t :|]*$/m.test(
       source,
     ) &&
-    !mayLinkIntoWorkspace(source, workspaceRoot) &&
-    !(external && /\]|<[a-z]+:/i.test(source))
+    !(!httpsOnly && mayLinkIntoWorkspace(source, workspaceRoot)) &&
+    !(httpsOnly && /\]|<[a-z]+:/i.test(source))
   ) {
     return { images, ...metadata, render: () => source };
   }
@@ -218,7 +280,7 @@ export function prepareMarkdownSource(
   ) {
     const target = node.type === "image" ? node : definitions.get(node.identifier);
     if (
-      (external && !pluginOverviewUrl(target?.url)) ||
+      (httpsOnly && !pluginOverviewUrl(target?.url)) ||
       (target &&
         options.supportsSvg === false &&
         /(?:\.svg(?:[?#]|$)|^data:image\/svg\+xml)/i.test(target.url))
@@ -308,8 +370,9 @@ export function prepareMarkdownSource(
         const boundary = lineStart - newline.length;
         edits.push({ start: boundary, end: lineStart, text: `${newline}${blank}${newline}` });
       }
-      if (external) dropUnsafeDestination(node, start, end);
-      if (node.type === "link") {
+      if (httpsOnly) {
+        dropUnsafeDestination(node, start, end);
+      } else if (node.type === "link") {
         const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
         if (title !== null)
           edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });

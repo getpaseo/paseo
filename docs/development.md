@@ -440,15 +440,13 @@ that reads what it needs from `process.env` and invoke it as
 
 Every `scripts` entry with `"type": "service"` receives these environment variables:
 
-| Variable                    | Value                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `PASEO_SERVICE_<NAME>_URL`  | Proxied URL for a declared peer service. Prefer this for peer discovery; it survives peer restarts.                       |
-| `PASEO_SERVICE_<NAME>_PORT` | Raw ephemeral port for a declared peer service. Use only as a bypass escape hatch; it can go stale if that peer restarts. |
-| `PASEO_URL`                 | Self alias for `PASEO_SERVICE_<SELF>_URL`.                                                                                |
-| `PASEO_PORT`                | Self alias for `PASEO_SERVICE_<SELF>_PORT`.                                                                               |
-| `HOST`                      | Bind host for the service process.                                                                                        |
-
-Service proxy hostnames use the double-dash shape: `web--feature-auth--project.localhost` or, on the default branch, `web--project.localhost`. Optional public aliases use the same leftmost label under the configured public base host.
+| Variable                    | Value                                                            |
+| --------------------------- | ---------------------------------------------------------------- |
+| `PASEO_SERVICE_<NAME>_URL`  | Local `http://localhost:<port>` URL for a declared peer service. |
+| `PASEO_SERVICE_<NAME>_PORT` | Allocated port for a declared peer service.                      |
+| `PASEO_URL`                 | Self alias for `PASEO_SERVICE_<SELF>_URL`.                       |
+| `PASEO_PORT`                | Self alias for `PASEO_SERVICE_<SELF>_PORT`.                      |
+| `HOST`                      | Bind host for the service process.                               |
 
 `<NAME>` is normalized from the script name by uppercasing it, replacing each run of non-`A-Z0-9` characters with `_`, and trimming leading or trailing `_`. For example, `app-server` and `app.server` both normalize to `APP_SERVER`; that collision fails at spawn time with an actionable error.
 
@@ -507,8 +505,8 @@ start later when a slot opens. An admitted job releases its scope on cancellatio
 
 Install the launcher and its `is-main-module.mjs` dependency at a stable path
 outside a disposable worktree. Schedule `reap` in a user systemd timer once a
-minute to cover wrapper SIGKILL or crashes. Ordinary exit and SIGTERM clean up
-immediately. Scope names carry the Paseo agent ID when `PASEO_AGENT_ID` is present;
+minute to cover wrapper SIGKILL or crashes. Ordinary exit, SIGHUP, and SIGTERM
+clean up immediately. Scope names carry the Paseo agent ID when `PASEO_AGENT_ID` is present;
 resource reports omit provider argv and environment values. Old `codex-*` and
 `claude-*` scopes can be inspected or stopped explicitly, but automatic reaping
 never guesses their owners. Existing runtimes keep their old launch behavior
@@ -545,7 +543,7 @@ Or persist it in `config.json`:
 }
 ```
 
-When enabled, opening the daemon HTTP origin (for example `http://localhost:6767/`) serves the web app. The same HTTP server continues to serve `/api/*`, `/mcp/*`, `/public/*`, the WebSocket upgrade, and service-proxy routes. Static files load without daemon bearer auth; API and WebSocket calls still enforce auth.
+When enabled, opening the daemon HTTP origin (for example `http://localhost:6767/`) serves the web app. The same HTTP server continues to serve `/api/*`, `/mcp/*`, `/public/*`, and the WebSocket upgrade. Static files load without daemon bearer auth; API and WebSocket calls still enforce auth.
 
 The served app auto-bootstraps a connection to the same origin, so opening `http://localhost:6767/` directly usually skips the Add Host step.
 

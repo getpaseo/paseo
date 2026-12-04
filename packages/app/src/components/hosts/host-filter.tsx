@@ -2,16 +2,15 @@ import { useCallback, useMemo, useRef, useState, type ReactElement } from "react
 import { Text, View } from "react-native";
 import { Server } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { HOST_STATUS_DOT_SIZE } from "@/components/host-status-dot";
-import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
+import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { mapLayout } from "@/components/ui/control-sizing";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { density } from "@/styles/density";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
   ALL_HOSTS_OPTION_ID,
   getHostPickerLabel,
   HostPicker,
-  HostStatusDotSlot,
   type HostPickerHost,
 } from "@/components/hosts/host-picker";
 
@@ -65,12 +64,8 @@ export function HostFilter({
   const handleFilterOpen = useCallback(() => setIsFilterOpen(true), []);
   const showsAllHosts = selectedHost === ALL_HOSTS_OPTION_ID;
   const slotStyle = useMemo(
-    () => [
-      styles.triggerSlot,
-      hang && styles.triggerSlotHang,
-      hang && (showsAllHosts ? styles.glyphHang : styles.dotHang),
-    ],
-    [hang, showsAllHosts],
+    () => [styles.triggerSlot, hang && styles.triggerSlotHang, hang && styles.glyphHang],
+    [hang],
   );
 
   const triggerStyle = useCallback(
@@ -80,6 +75,26 @@ export function HostFilter({
       pressed && styles.triggerPressed,
     ],
     [],
+  );
+
+  const renderTriggerContent = useCallback(
+    ({ hovered, pressed }: ComboboxTriggerState) => (
+      <>
+        {showsAllHosts ? (
+          <ThemedServer size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
+        ) : (
+          <HostStatusIcon
+            serverId={selectedHost}
+            size="sm"
+            backdrop={hovered || pressed ? "surface2" : "surface0"}
+          />
+        )}
+        <Text style={styles.label} numberOfLines={1}>
+          {selectedHostLabel}
+        </Text>
+      </>
+    ),
+    [selectedHost, selectedHostLabel, showsAllHosts],
   );
 
   return (
@@ -105,14 +120,7 @@ export function HostFilter({
           accessibilityRole="button"
           accessibilityLabel={`Filter: ${selectedHostLabel}`}
         >
-          {showsAllHosts ? (
-            <ThemedServer size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
-          ) : (
-            <HostStatusDotSlot serverId={selectedHost} />
-          )}
-          <Text style={styles.label} numberOfLines={1}>
-            {selectedHostLabel}
-          </Text>
+          {renderTriggerContent}
         </ComboboxTrigger>
       </View>
     </HostPicker>
@@ -132,13 +140,9 @@ const styles = StyleSheet.create((theme) => ({
   triggerSlotHang: {
     marginVertical: mapLayout(density.tightRowHeight, (height) => (LABEL_LINE - height) / 2),
   },
-  // Hangs the padding, so the server glyph's box sits on the rail.
+  // Hangs the padding, so the leading glyph's box sits on the rail.
   glyphHang: {
     marginLeft: -theme.spacing[2],
-  },
-  // Hangs the padding and the dot's inset in its icon slot, so the dot's ink sits on the rail.
-  dotHang: {
-    marginLeft: -(theme.spacing[2] + (ICON_SIZE.sm - HOST_STATUS_DOT_SIZE) / 2),
   },
   // The Settings host trigger: a borderless row that fills on hover and press.
   trigger: {

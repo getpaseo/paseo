@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useCallback, type ReactNode, type RefObject } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { MenuSurface, type MenuSurfaceProps } from "@/components/ui/menu";
+import { MenuSurface, useMenuContext, type MenuSurfaceProps } from "@/components/ui/menu";
 import { ToastApiProvider, type useToast } from "@/contexts/toast-context";
 import type { createPluginClientStateSource } from "./client-state/source";
 import { PluginInstallationProvider } from "./installation-provider";
@@ -51,6 +51,43 @@ export function PluginPopoverSurface(props: PluginPopoverSurfaceProps) {
 
 export function PluginPopoverContent({ children }: { children: ReactNode }) {
   return <View style={styles.content}>{children}</View>;
+}
+
+function assignRef(ref: RefObject<View | null>, node: View | null) {
+  Object.assign(ref, { current: node });
+}
+
+/**
+ * Shared popover anchor plumbing for declarative plugin item slots (`SidebarRow`, `ComposerPill`).
+ * `anchorTo` moves the anchor to the pressed element; `offerAnchor` sets it only when nothing is
+ * anchored; `releaseAnchor` drops a departing element; `anchorToFallback` covers items with none.
+ */
+export function usePluginPopoverAnchor(name: string): {
+  triggerRef: RefObject<View | null>;
+  anchorTo: (node: View | null) => void;
+  offerAnchor: (node: View | null) => void;
+  releaseAnchor: (node: View | null) => void;
+  anchorToFallback: (fallback: RefObject<View | null>) => void;
+} {
+  const { triggerRef } = useMenuContext(name);
+  const anchorTo = useCallback((node: View | null) => assignRef(triggerRef, node), [triggerRef]);
+  const offerAnchor = useCallback(
+    (node: View | null) => {
+      if (!triggerRef.current) assignRef(triggerRef, node);
+    },
+    [triggerRef],
+  );
+  const releaseAnchor = useCallback(
+    (node: View | null) => {
+      if (triggerRef.current === node) assignRef(triggerRef, null);
+    },
+    [triggerRef],
+  );
+  const anchorToFallback = useCallback(
+    (fallback: RefObject<View | null>) => offerAnchor(fallback.current),
+    [offerAnchor],
+  );
+  return { triggerRef, anchorTo, offerAnchor, releaseAnchor, anchorToFallback };
 }
 
 const styles = StyleSheet.create((theme) => ({

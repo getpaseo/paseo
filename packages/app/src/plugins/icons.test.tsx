@@ -1,14 +1,78 @@
-import { Settings } from "lucide-react-native";
-import React, { isValidElement, type ReactElement, type ReactNode } from "react";
-import { SvgXml } from "react-native-svg";
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { createPaseoApi } from "@getpaseo/client";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginIconProps } from "@getpaseo/plugin";
-import { Icon, parsePluginIcon, parseSerializablePluginIcon, PluginIconView } from "./icons";
+import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
+import { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { Bot, Settings } from "lucide-react-native";
+import React, { isValidElement, type ReactElement, type ReactNode } from "react";
+import Svg, { SvgXml } from "react-native-svg";
+import { afterEach, describe, expect, it } from "vitest";
+import { replaceProviderSnapshotIcons } from "@/data/provider-icons";
+import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
+import {
+  Icon,
+  parsePluginIcon,
+  parseSerializablePluginIcon,
+  PluginIconView,
+  ProviderIcon,
+} from "./icons";
+import { PluginInstallationProvider } from "./installation-provider";
+import type { InstalledPlugin } from "./types";
 
 const SVG = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16v16H4z" /></svg>';
 const SVG_ICON = { svg: SVG };
 
-const GLYPHS = new Set<unknown>([Settings, SvgXml]);
+const GLYPHS = new Set<unknown>([Settings, Bot, Svg, SvgXml]);
+
+afterEach(() => {
+  cleanup();
+  replaceProviderSnapshotIcons("host-a", []);
+  replaceProviderSnapshotIcons("host-b", []);
+});
+
+function makePlugin(serverId: string): InstalledPlugin {
+  return {
+    id: "icons-test",
+    serverId,
+    clientBundle: "",
+    lifetime: new AbortController(),
+    locale: "en",
+    i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
+    paseo: createPaseoApi(
+      new DaemonClient({
+        url: "ws://127.0.0.1:1",
+        clientId: "icons-test",
+        reconnect: { enabled: false },
+      }),
+    ),
+    invoke: async () => undefined,
+    subscribe: () => {
+      throw new Error("Subscriptions are not used here");
+    },
+    queryClient: new QueryClient(),
+    cleanup: () => undefined,
+    settingsScreens: [],
+    surfaces: [],
+    sidebarViews: [],
+    sidebarItems: { header: [], footer: [] },
+    legacySidebarItems: [],
+    workspaceRowBadgeItems: [],
+    filePanels: [],
+    composerItems: [],
+    composerPillItems: [],
+    newWorkspaceItems: [],
+    workspacePanels: [],
+    commandCenterItems: [],
+    clientSlashCommands: [],
+    attachmentSources: [],
+    themes: [],
+    timelineTransformers: [],
+    timelineRenderers: [],
+    notificationOpenHandlers: [],
+  };
+}
 
 /** Expands function components down to what reaches the screen: a Lucide glyph, SvgXml, or DOM. */
 function draw(node: ReactNode): ReactElement | null {
@@ -100,5 +164,102 @@ describe("Icon", () => {
     expect(Icon({ name: "Icon" })).toBeNull();
     expect(Icon({ name: "createLucideIcon" })).toBeNull();
     expect(Icon({ icon: { svg: '<svg onload="run()"></svg>' } })).toBeNull();
+  });
+});
+
+describe("ProviderIcon", () => {
+  function hostWrapper(serverId: string) {
+    const plugin = makePlugin(serverId);
+    return function Wrapper({ children }: { children: ReactNode }) {
+      return <PluginInstallationProvider plugin={plugin}>{children}</PluginInstallationProvider>;
+    };
+  }
+
+  it("renders built-in, catalog, host-scoped daemon plugin SVGs, reactive updates, and fallback icons", () => {
+    const evaluated = runPluginClientBundle(
+      { serverId: "host-a", pluginId: "icons-test" },
+      `(function(require) {
+        const { ProviderIcon } = require("@getpaseo/plugin/client/ui");
+        return {
+          default: function(plugin) {
+            plugin.addSurface("main", function() { return null; });
+            plugin.__ProviderIcon = ProviderIcon;
+            return function() {};
+          },
+        };
+      })`,
+      {} as PluginClientRuntime,
+    );
+    expect(evaluated.surfaces.map((s) => s.id)).toEqual(["main"]);
+
+    const hostASvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+    const hostBSvg = '<svg viewBox="0 0 24 24"><path d="M12 2L2 22h20z" /></svg>';
+    replaceProviderSnapshotIcons("host-a", [{ provider: "direct-example", iconSvg: hostASvg }]);
+    replaceProviderSnapshotIcons("host-b", [{ provider: "direct-example", iconSvg: hostBSvg }]);
+
+    const wrapper = hostWrapper("host-a");
+
+    // Built-in provider resolves without hostId
+    const builtin = renderHook(
+      () => ProviderIcon({ provider: "codex", size: 18, color: "#123456" }),
+      { wrapper },
+    );
+    expect(draw(builtin.result.current)).toMatchObject({
+      type: Svg,
+      props: { width: 18, height: 18, fill: "#123456" },
+    });
+
+    // Catalog provider resolves with defaults
+    const catalog = renderHook(() => ProviderIcon({ provider: "devin" }), { wrapper });
+    expect(draw(catalog.result.current)).toMatchObject({
+      type: SvgXml,
+      props: { width: 24, height: 24, color: "currentColor" },
+    });
+
+    // Daemon-registered plugin provider defaults to enclosing installation host and reacts to updates
+    const implicitHost = renderHook(
+      () => ProviderIcon({ provider: "direct-example", size: 20, color: "#abcdef" }),
+      { wrapper },
+    );
+    expect(draw(implicitHost.result.current)).toMatchObject({
+      type: SvgXml,
+      props: { xml: hostASvg, width: 20, height: 20, color: "#abcdef" },
+    });
+
+    const updatedSvg = '<svg viewBox="0 0 24 24"><path d="M1 1h22v22H1z" /></svg>';
+    act(() => {
+      replaceProviderSnapshotIcons("host-a", [{ provider: "direct-example", iconSvg: updatedSvg }]);
+    });
+    expect(draw(implicitHost.result.current)).toMatchObject({
+      type: SvgXml,
+      props: { xml: updatedSvg, width: 20, height: 20, color: "#abcdef" },
+    });
+
+    // Explicit hostId targets the named host without leaking across hosts
+    const explicitHost = renderHook(
+      () =>
+        ProviderIcon({ provider: "direct-example", hostId: "host-b", size: 16, color: "#654321" }),
+      { wrapper },
+    );
+    expect(draw(explicitHost.result.current)).toMatchObject({
+      type: SvgXml,
+      props: { xml: hostBSvg, width: 16, height: 16, color: "#654321" },
+    });
+
+    // Unknown provider falls back to Bot
+    const fallback = renderHook(
+      () =>
+        ProviderIcon({
+          provider: "unknown-provider",
+          hostId: "host-a",
+          size: 18,
+          color: "#111111",
+        }),
+      { wrapper },
+    );
+    expect(draw(fallback.result.current)).toMatchObject({
+      type: Bot,
+      props: { size: 18, color: "#111111" },
+    });
   });
 });

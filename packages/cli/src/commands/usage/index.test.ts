@@ -316,3 +316,25 @@ it("shows retained values with current failures and separates successful time fr
   expect(render(inspected)).toContain("Five hours: 12.5% used");
   expect(render(inspected)).toContain("Reason: Rate limited");
 });
+
+it("says when a failure that waits on its retry time is retried, in list and inspect", async () => {
+  const waiting: UsageReportEntry = {
+    ...reports[0]!,
+    report: {
+      status: "error",
+      error: "Rate limited by Claude.",
+      retryAt: "2026-10-09T12:11:00.000Z",
+    },
+  };
+  const daemon = host([waiting]);
+  const listed = await runUsageCommand(options, { kind: "list" }, daemon.connect);
+  expect(render(listed)).toContain("Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.");
+  const inspected = await runUsageCommand(
+    options,
+    { kind: "inspect", id: waiting.id },
+    daemon.connect,
+  );
+  expect(render(inspected)).toContain(
+    "Reason: Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.",
+  );
+});

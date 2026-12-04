@@ -35,7 +35,7 @@ function toListItem(
     agentId: agent.id,
     agentShortId: agent.id.slice(0, 7),
     name: permission.name,
-    description: permission.description ?? "-",
+    description: permission.description ?? permission.title ?? "-",
   };
 }
 
