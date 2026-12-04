@@ -82,14 +82,16 @@ function WorkspaceTabPresentationResolverInner({
     (state) => draftKey !== null && hasUnsavedDraft(state, draftKey),
   );
   const modified = attributes.modified || draftModified;
+  const label = attributes.title ?? descriptor.label;
+  const tooltip = attributes.title ?? descriptor.tooltip;
 
   const presentation = useMemo(
     () => ({
       key: tab.key,
       kind: tab.kind,
-      label: descriptor.label,
+      label,
       subtitle: descriptor.subtitle,
-      tooltip: descriptor.tooltip,
+      tooltip,
       modified,
       showCloseButton: registration.showCloseButton,
       titleState: descriptor.titleState,
@@ -98,8 +100,8 @@ function WorkspaceTabPresentationResolverInner({
     }),
     [
       descriptor.icon,
-      descriptor.label,
-      descriptor.tooltip,
+      label,
+      tooltip,
       descriptor.statusBucket,
       descriptor.subtitle,
       descriptor.titleState,

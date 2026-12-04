@@ -344,6 +344,30 @@ describe("reading the layout", () => {
     expect(events).toHaveLength(2);
   });
 
+  it("reflects dynamic tab title overrides and resets to static title when cleared", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "overview" });
+    const events: unknown[] = [];
+    const unsubscribe = layout.subscribe((event) => events.push(event));
+    expect(tab(layout, tabId).title).toBe("overview");
+
+    setPanelInstanceAttributes(
+      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { modified: false, title: "Overview (3)" },
+    );
+    expect(tab(layout, tabId).title).toBe("Overview (3)");
+    expect(events).toEqual([{ type: "changed" }]);
+
+    setPanelInstanceAttributes(
+      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { modified: false },
+    );
+    expect(tab(layout, tabId).title).toBe("overview");
+    expect(events).toHaveLength(2);
+
+    unsubscribe();
+  });
+
   it("hands out one handle per workspace", () => {
     expect(handle()).toBe(handle());
     expect(handle().workspaceId).toBe(WORKSPACE_ID);

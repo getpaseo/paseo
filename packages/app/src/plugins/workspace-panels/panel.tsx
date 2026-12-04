@@ -1,12 +1,12 @@
-import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { getComponentMountKey, usePanelTab } from "@/panels/panel-instance-attributes";
 import type {
   PluginAgentPanelProps,
+  PluginHostProps,
   PluginWorkspacePanelProps,
-  PluginTab,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { CircleAlert } from "lucide-react-native";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
@@ -18,6 +18,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
+import type { PluginWorkspaceTabTarget } from "@/workspace-tabs/model";
 import { usePluginHostNavigation } from "../host-navigation";
 import { usePluginOpenScreen } from "../navigation";
 import { toPluginTheme } from "../theme";
@@ -25,6 +26,7 @@ import { pluginIconComponent } from "../icons";
 import { useInstalledPlugin } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
+import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
 import { resolvePluginWorkspacePanel } from "./resolution";
 import { resolvePluginPlatform } from "../platform";
 
@@ -32,22 +34,72 @@ const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
 
-function PluginPanelBody({ theme }: { theme: PluginTheme }) {
-  const {
-    serverId,
+const EMPTY_WORKSPACE_PARAMS = {} as const;
+
+function MountedPluginPanel({
+  contribution,
+  target,
+  theme,
+  host,
+  layout,
+  navigation,
+  openScreen,
+  workspaceId,
+  revision,
+}: {
+  contribution: EvaluatedPluginWorkspacePanelContribution;
+  target: PluginWorkspaceTabTarget;
+  theme: PluginTheme;
+  host: PluginHostProps["host"];
+  layout: PluginHostProps["layout"];
+  navigation: PluginWorkspacePanelProps["navigation"];
+  openScreen: PluginWorkspacePanelProps["openScreen"];
+  workspaceId: string;
+  revision: number;
+}) {
+  const tab = usePanelTab();
+  const agentId = target.context === "agent" ? target.agentId : null;
+  const agentParams = useMemo(() => (agentId ? { agentId } : null), [agentId]);
+
+  if (contribution.context === "workspace") {
+    const props: PluginWorkspacePanelProps = {
+      // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
+      context: "workspace",
+      params: EMPTY_WORKSPACE_PARAMS,
+      revision,
+      tab,
+      theme,
+      host,
+      layout,
+      navigation,
+      openScreen,
+      workspaceId,
+    };
+    const Component = contribution.Component;
+    return <Component {...props} />;
+  }
+  invariant(agentParams && agentId, "PluginAgentPanel requires agent target");
+  const props: PluginAgentPanelProps = {
+    // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
+    context: "agent",
+    params: agentParams,
+    revision,
+    tab,
+    theme,
+    host,
+    layout,
+    navigation,
+    openScreen,
     workspaceId,
-    tabId,
-    target,
-    state: tabState,
-    setCurrentTabState,
-    panelRevision,
-  } = usePaneContext();
-  const [modified, setModified] = useState(false);
-  usePublishPanelInstanceAttributes({ modified });
-  const tab = useMemo<PluginTab>(
-    () => ({ id: tabId, state: tabState, setState: setCurrentTabState, setModified }),
-    [tabId, tabState, setCurrentTabState],
-  );
+    // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
+    agentId,
+  };
+  const Component = contribution.Component;
+  return <Component {...props} />;
+}
+
+function PluginPanelBody({ theme }: { theme: PluginTheme }) {
+  const { serverId, workspaceId, target, panelRevision } = usePaneContext();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
   const plugin = useInstalledPlugin(serverId, target.pluginId);
   const contribution = resolvePluginWorkspacePanel(plugin, target);
@@ -76,56 +128,30 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   if (!client) {
     return <PluginPanelUnavailable message="Plugin host is offline." />;
   }
-
-  let panel;
-  let Surface: unknown;
-  if (contribution.context === "workspace") {
-    const props: PluginWorkspacePanelProps = {
-      // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
-      context: "workspace",
-      params: {},
-      revision: panelRevision ?? 0,
-      tab,
-      theme,
-      host,
-      layout,
-      navigation,
-      openScreen,
-      workspaceId,
-    };
-    const Component = contribution.Component;
-    Surface = Component;
-    panel = <Component {...props} />;
-  } else if (agentExists && target.context === "agent") {
-    const props: PluginAgentPanelProps = {
-      // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
-      context: "agent",
-      params: { agentId: target.agentId },
-      revision: panelRevision ?? 0,
-      tab,
-      theme,
-      host,
-      layout,
-      navigation,
-      openScreen,
-      workspaceId,
-      // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
-      agentId: target.agentId,
-    };
-    const Component = contribution.Component;
-    Surface = Component;
-    panel = <Component {...props} />;
-  } else {
+  if (contribution.context === "agent" && (!agentExists || target.context !== "agent")) {
     return <PluginPanelUnavailable />;
   }
 
   return (
     <SurfaceErrorBoundary
       installation={plugin}
-      Surface={Surface}
+      Surface={contribution.Component}
       key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
     >
-      <PluginInstallationProvider plugin={plugin}>{panel}</PluginInstallationProvider>
+      <PluginInstallationProvider plugin={plugin}>
+        <MountedPluginPanel
+          key={getComponentMountKey(contribution.Component)}
+          contribution={contribution}
+          target={target}
+          theme={theme}
+          host={host}
+          layout={layout}
+          navigation={navigation}
+          openScreen={openScreen}
+          workspaceId={workspaceId}
+          revision={panelRevision ?? 0}
+        />
+      </PluginInstallationProvider>
     </SurfaceErrorBoundary>
   );
 }
