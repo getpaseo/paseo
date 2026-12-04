@@ -101,7 +101,6 @@ import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useOpenDirectoryInEditor } from "@/workspace/open-in-editor/directory";
 import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { useScrollToRevealedEntry } from "@/file-explorer/use-scroll-to-revealed-entry";
-import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 
 const SORT_OPTIONS: { value: SortOption }[] = [
   { value: "name" },
@@ -1518,8 +1517,6 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
                 renderItem={renderTreeRow}
                 keyExtractor={listRowKeyExtractor}
                 testID="file-explorer-tree-scroll"
-                // Rows scrolled out of view still sit under the titlebar; keep them from cutting it.
-                dataSet={WINDOW_CONTENT_DATASET}
                 contentContainerStyle={styles.entriesContent}
                 onLayout={onListLayout}
                 onScrollToIndexFailed={onScrollToIndexFailed}

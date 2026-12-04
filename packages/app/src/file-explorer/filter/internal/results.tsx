@@ -11,7 +11,6 @@ import { useHostRuntimeClient, useHostRuntimeConnectionStatus } from "@/runtime/
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import { resolveFileFilterView, type FileFilterMatch, type FileFilterResponse } from "./model";
-import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 
 const SEARCH_DEBOUNCE_MS = 100;
 const SEARCH_LIMIT = 100;
@@ -99,8 +98,6 @@ export function FileFilterResults({
           keyExtractor={matchKey}
           keyboardShouldPersistTaps="handled"
           testID="file-filter-results"
-          // Matches scrolled out of view still sit under the titlebar; keep them from cutting it.
-          dataSet={WINDOW_CONTENT_DATASET}
           onLayout={scrollbar.onLayout}
           onScroll={scrollbar.onScroll}
           onContentSizeChange={scrollbar.onContentSizeChange}

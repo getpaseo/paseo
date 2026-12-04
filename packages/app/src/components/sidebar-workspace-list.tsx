@@ -166,7 +166,6 @@ import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { bySizing } from "@/components/ui/control-geometry";
-import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 
 const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspace.workspaceKey;
 
@@ -2683,8 +2682,6 @@ function ProjectModeList({
         </NestableScrollContainer>
       ) : (
         <ScrollView
-          // Rows scrolled out of view still sit under the titlebar; keep them from cutting it.
-          dataSet={WINDOW_CONTENT_DATASET}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
