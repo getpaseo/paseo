@@ -1258,4 +1258,26 @@ describe("author-defined panel params and identity", () => {
     }
     expect(layout.get()).toBe(before);
   });
+
+  it("caches parsed params across repeated layout.get() reads even with non-deterministic defaults", () => {
+    install(`
+      const { z } = require("zod");
+      let count = 0;
+      plugin.addWorkspacePanel({
+        id: "generated-default",
+        title: "Generated",
+        icon: "Square",
+        params: z.object({ token: z.string().default(() => String(++count)) }),
+        Component,
+      });
+    `);
+    const layout = handle();
+    const opened = layout.open({ panelId: "generated-default" });
+    const first = layout.get();
+    const second = layout.get();
+    expect(second).toBe(first);
+    expect(tab(layout, opened.tabId).params).toEqual(
+      first.tabs.find((entry) => entry.id === opened.tabId)?.params,
+    );
+  });
 });

@@ -87,30 +87,62 @@ export function buildPluginPanelTarget(
   };
 }
 
+const parsedPanelParamsCache = new WeakMap<
+  EvaluatedPluginWorkspacePanelContribution,
+  WeakMap<PluginWorkspaceTabTarget, ParsedPluginPanelParams>
+>();
+
 /**
- * Validates stored params on `target` against `panel`'s current schema once for rendering or
- * layout inspection. Unexpected callback exceptions inside schema transforms are not swallowed.
+ * Validates stored params on `target` against `panel`'s current schema once per
+ * `(panel, target)` pair and caches the result so repeated layout reads stay stable.
+ * Unexpected callback exceptions inside schema transforms are not swallowed.
  */
 export function parseRegisteredPluginPanelParams(
   panel: EvaluatedPluginWorkspacePanelContribution,
   target: PluginWorkspaceTabTarget,
 ): ParsedPluginPanelParams {
-  if (target.context !== panel.context) return { ok: false };
+  let byTarget = parsedPanelParamsCache.get(panel);
+  const cached = byTarget?.get(target);
+  if (cached) return cached;
+
+  const computed = computeRegisteredPluginPanelParams(panel, target);
+  if (!byTarget) {
+    byTarget = new WeakMap();
+    parsedPanelParamsCache.set(panel, byTarget);
+  }
+  byTarget.set(target, computed);
+  return computed;
+}
+
+function computeRegisteredPluginPanelParams(
+  panel: EvaluatedPluginWorkspacePanelContribution,
+  target: PluginWorkspaceTabTarget,
+): ParsedPluginPanelParams {
+  if (target.context !== panel.context) return Object.freeze({ ok: false });
   const schema = panel.paramsSchema ?? EMPTY_PARAMS_SCHEMA;
   if (panel.context === "agent" && target.context === "agent") {
     const parsedAgentId = AGENT_ID_SCHEMA.safeParse(target.agentId);
-    if (!parsedAgentId.success) return { ok: false };
+    if (!parsedAgentId.success) return Object.freeze({ ok: false });
     const parsed = schema.safeParse(target.params ?? {});
-    if (!parsed.success) return { ok: false };
+    if (!parsed.success) return Object.freeze({ ok: false });
     const params = extractFlatPrimitiveParams(parsed.data, true);
-    if (!params) return { ok: false };
-    return { ok: true, context: "agent", agentId: parsedAgentId.data, params };
+    if (!params) return Object.freeze({ ok: false });
+    return Object.freeze({
+      ok: true,
+      context: "agent",
+      agentId: parsedAgentId.data,
+      params: Object.freeze(params),
+    });
   }
   const parsed = schema.safeParse(target.params ?? {});
-  if (!parsed.success) return { ok: false };
+  if (!parsed.success) return Object.freeze({ ok: false });
   const params = extractFlatPrimitiveParams(parsed.data, false);
-  if (!params) return { ok: false };
-  return { ok: true, context: "workspace", params };
+  if (!params) return Object.freeze({ ok: false });
+  return Object.freeze({
+    ok: true,
+    context: "workspace",
+    params: Object.freeze(params),
+  });
 }
 
 /**
