@@ -282,7 +282,7 @@ export async function registerSharedBridge(context) {
       },
     },
   );
-  const filter = await context.session.hook("context", async (input) => {
+  async function configureTools(input) {
     const binding = await find(input.sessionID);
     if (binding) await adopt(binding, input.sessionID);
     const scope =
@@ -303,12 +303,20 @@ export async function registerSharedBridge(context) {
       if (name.startsWith("paseo_") && name !== STRUCTURED_OUTPUT_TOOL && !allowed.has(name))
         delete input.tools[name];
     }
-    // The instructions of Paseo-hosted MCP servers go with every request of the session and its
+    return scope;
+  }
+  const filter = await context.session.hook("context", async (input) => {
+    const scope = await configureTools(input);
+    // The instructions of Paseo-hosted MCP servers go with every turn request of the session and its
     // descendants. OpenCode loads instruction entries before this hook runs, so an entry written
     // when a child is adopted would miss the child's first request.
     if (scope?.mcpInstructions) input.system.push({ type: "text", text: scope.mcpInstructions });
   });
+  const compaction = await context.session.hook("compaction", async (input) => {
+    await configureTools(input);
+  });
   return async () => {
+    await compaction.dispose();
     await filter.dispose();
     await rpc.dispose();
     await Promise.all([...registrations.values()].map((registration) => registration.dispose()));

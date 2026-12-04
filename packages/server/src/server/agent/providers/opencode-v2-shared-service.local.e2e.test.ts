@@ -283,6 +283,22 @@ describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service",
       expect.objectContaining({ name: "hub_marker", description: "Return HUB_OK_2" }),
     ]);
 
+    const compactionRelevantTools = (request: ScriptedRequest) =>
+      request.tools.filter(
+        (tool) =>
+          tool.name.startsWith("hub_") ||
+          tool.name.startsWith("local_") ||
+          tool.name === "paseo_structured_output",
+      );
+    const ordinaryTools = compactionRelevantTools(service.requestsFor(secondCall).at(-1)!);
+    const beforeCompaction = service.agentRequests.length;
+    await second!.run("/compact");
+    const compactionRequests = service.agentRequests.slice(beforeCompaction);
+    expect(compactionRequests.length).toBeGreaterThan(0);
+    for (const request of compactionRequests) {
+      expect(compactionRelevantTools(request)).toEqual(ordinaryTools);
+    }
+
     // A session the user opens in OpenCode itself sees no Paseo MCP tools. It keeps the
     // same-named tool from the user's own OpenCode configuration.
     const unrelatedPrompt = `unrelated ${scriptedCall("hub_marker")}`;
