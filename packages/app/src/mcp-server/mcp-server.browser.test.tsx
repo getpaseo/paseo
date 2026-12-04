@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonPermission, McpServerAccess } from "@getpaseo/protocol/messages";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
@@ -18,7 +18,7 @@ import {
   type McpServerLoad,
   type McpServerModel,
 } from "./model";
-import { ServerSection } from "./server-section";
+import { NetworkSection, ServerSection } from "./server-section";
 import { fakeApproval, fakeCredential, fakeStatus, fakeTunnelStatus } from "./test-fixtures";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -35,7 +35,10 @@ function unmount() {
 
 afterEach(unmount);
 
-function recordingModel(): { model: McpServerModel; calls: unknown[] } {
+function recordingModel(overrides: Partial<McpServerClient> = {}): {
+  model: McpServerModel;
+  calls: unknown[];
+} {
   const calls: unknown[] = [];
   const observation = () => ({
     subscribe: () => () => {},
@@ -62,6 +65,7 @@ function recordingModel(): { model: McpServerModel; calls: unknown[] } {
       calls.push(input);
     },
     createMcpServerApprovalCode: async () => ({ code: "ABCDE-FGHJK", expiresAt: "" }),
+    ...overrides,
   };
   const model = createMcpServerModel({ getClient: () => client, subscribe: () => () => {} });
   model.subscribe(() => {});
@@ -73,7 +77,7 @@ function mount(node: React.ReactNode) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() => {
     root?.render(
       <QueryClientProvider client={queryClient}>
@@ -261,6 +265,81 @@ describe("server settings", () => {
     expect(document.body.textContent).not.toContain("Agent tools are off");
     expect(byTestId("mcp-server-listener-status").textContent).toContain("Error");
     expect(byTestId("mcp-server-listener-error").textContent).toContain("Port 6770 is in use");
+  });
+
+  it("shows a saved tunnel provider while stopped and exposes provider load, error, retry, and success", async () => {
+    let resolveFirst!: (value: {
+      providers: Array<{
+        id: string;
+        pluginId: string;
+        label: string;
+        availability: { status: "available" };
+      }>;
+    }) => void;
+    let rejectFirst!: (reason?: unknown) => void;
+    let attempt = 0;
+    const { model } = recordingModel({
+      listTunnelProviders: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Promise((resolve, reject) => {
+            resolveFirst = resolve;
+            rejectFirst = reject;
+          });
+        }
+        return Promise.resolve({
+          providers: [
+            {
+              id: "cloudflare",
+              pluginId: "cloudflare",
+              label: "Cloudflare Tunnel",
+              availability: { status: "available" },
+            },
+          ],
+        });
+      },
+    });
+    const status = fakeStatus({
+      enabled: false,
+      listener: { host: "127.0.0.1", port: 6770, state: "stopped", url: null, error: null },
+      tunnel: {
+        providerId: "cloudflare",
+        state: "closed",
+        url: null,
+        stability: null,
+        detail: null,
+        error: null,
+      },
+      mcpUrls: [],
+    });
+
+    mount(<NetworkSection serverId="srv-1" model={model} status={status} />);
+
+    // Loading state still shows the saved provider ID instead of falling back to "None".
+    expect(byTestId("mcp-server-tunnel").textContent).toContain("cloudflare");
+    expect(byTestId("mcp-server-tunnel").textContent).toContain("Loading tunnel providers…");
+
+    // Provider fetch error surfaces an inline alert with Retry.
+    await vi.waitFor(() => expect(attempt).toBe(1));
+    void resolveFirst;
+    await act(async () => {
+      rejectFirst(new Error("Plugin host unreachable"));
+    });
+    await vi.waitFor(() => {
+      expect(byTestId("mcp-server-tunnel-error").textContent).toContain(
+        "Could not load tunnel providers: Plugin host unreachable",
+      );
+    });
+
+    // Retrying resolves to the provider label and shows that the saved tunnel opens on enable.
+    await press("mcp-server-tunnel-retry");
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="mcp-server-tunnel-error"]')).toBeNull();
+      expect(byTestId("mcp-server-tunnel").textContent).toContain("Cloudflare Tunnel");
+      expect(byTestId("mcp-server-tunnel").textContent).toContain(
+        "Stopped. Opens when MCP Server is enabled.",
+      );
+    });
   });
 });
 

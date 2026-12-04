@@ -487,26 +487,38 @@ export class PaseoMcpServer {
 
   private async reconcileTunnel(config: DaemonMcpServerConfig): Promise<void> {
     const listening = this.listener.kind === "listening" ? this.listener : null;
-    const providerId = listening ? config.tunnelProviderId : undefined;
+    const savedProviderId = config.tunnelProviderId ?? null;
+    const activeProviderId = listening && savedProviderId ? savedProviderId : undefined;
     const target = listening ? { host: reachableHost(listening.host), port: listening.port } : null;
     const current = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
     if (
       current &&
-      (current.providerId !== providerId ||
+      (current.providerId !== activeProviderId ||
         current.target.host !== target?.host ||
         current.target.port !== target?.port)
     ) {
       await this.options.tunnels.close(TUNNEL_EXPOSURE_ID);
     }
-    if (!providerId || !target) {
+    if (!savedProviderId) {
       this.tunnel = null;
+      return;
+    }
+    if (!target) {
+      this.tunnel = {
+        providerId: savedProviderId,
+        state: "closed",
+        url: null,
+        stability: null,
+        detail: null,
+        error: null,
+      };
       return;
     }
     if (this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)) return;
     try {
       const exposure = await this.options.tunnels.expose({
         id: TUNNEL_EXPOSURE_ID,
-        providerId,
+        providerId: savedProviderId,
         host: target.host,
         port: target.port,
         label: "MCP Server",
@@ -517,7 +529,7 @@ export class PaseoMcpServer {
     } catch (error) {
       // Provider plugins register late. A providers.changed event retries.
       this.tunnel = {
-        providerId,
+        providerId: savedProviderId,
         state: "error",
         url: null,
         stability: null,

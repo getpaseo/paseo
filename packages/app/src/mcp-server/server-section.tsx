@@ -149,6 +149,15 @@ export function NetworkSection({
   const editPublicUrl = useCallback(() => setEditing("publicUrl"), []);
   const stopEditing = useCallback(() => setEditing(null), []);
   const { listener } = status;
+  const providers = useFetchQuery({
+    queryKey: ["mcp-server-tunnel-providers", serverId],
+    queryFn: () => model.listTunnelProviders(),
+    staleTimeMs: 30_000,
+    dataShape: "list",
+  });
+  const retryProviders = useCallback(() => {
+    void providers.refetch();
+  }, [providers]);
 
   return (
     <SettingsSection title={t("mcpServer.network.section")}>
@@ -165,7 +174,7 @@ export function NetworkSection({
           onPress={editListener}
           testID="mcp-server-listener"
         />
-        <TunnelRow serverId={serverId} model={model} status={status} />
+        <TunnelRow model={model} status={status} providers={providers} />
         <SettingsDetailRow
           label={t("mcpServer.server.publicUrl")}
           hint={t("mcpServer.server.publicUrlHint")}
@@ -174,6 +183,26 @@ export function NetworkSection({
           testID="mcp-server-public-url"
         />
       </SettingsCard>
+      {providers.isError ? (
+        <InlineAlert
+          size="sm"
+          variant="error"
+          title={t("mcpServer.server.tunnelLoadFailed", { message: providers.error.message })}
+          testID="mcp-server-tunnel-error"
+        >
+          <View style={styles.retryRow}>
+            <Button
+              variant="outline"
+              size="sm"
+              loading={providers.isFetching}
+              onPress={retryProviders}
+              testID="mcp-server-tunnel-retry"
+            >
+              {t("common.actions.retry")}
+            </Button>
+          </View>
+        </InlineAlert>
+      ) : null}
       <ListenerSheet
         model={model}
         status={status}
@@ -190,32 +219,31 @@ export function NetworkSection({
   );
 }
 
-/** What the tunnel row says under its label: what a tunnel is for, its URL, or its progress. */
+/** What the tunnel row says under its label: saved-while-stopped, live URL, or progress. */
 function tunnelHint(status: McpServerStatus, t: TFunction): string {
   const { tunnel } = status;
-  if (!tunnel || !status.enabled || tunnel.state === "error") {
+  if (!tunnel || tunnel.state === "error") {
     return t("mcpServer.server.tunnelHint");
+  }
+  if (!status.enabled || tunnel.state === "closed") {
+    return t("mcpServer.server.tunnelSavedStopped");
   }
   if (tunnel.state === "ready" && tunnel.url) return tunnel.url;
   return t("mcpServer.server.tunnelStarting");
 }
 
 function TunnelRow({
-  serverId,
   model,
   status,
+  providers,
 }: {
-  serverId: string;
   model: McpServerModel;
   status: McpServerStatus;
+  providers: ReturnType<
+    typeof useFetchQuery<Awaited<ReturnType<McpServerModel["listTunnelProviders"]>>>
+  >;
 }) {
   const { t } = useTranslation();
-  const providers = useFetchQuery({
-    queryKey: ["mcp-server-tunnel-providers", serverId],
-    queryFn: () => model.listTunnelProviders(),
-    staleTimeMs: 30_000,
-    dataShape: "list",
-  });
   const choose = useMutation({
     mutationFn: (providerId: string) =>
       model.configure({ tunnelProviderId: providerId === NO_TUNNEL ? null : providerId }),
@@ -226,7 +254,8 @@ function TunnelRow({
     for (const provider of providers.data ?? []) {
       list.push({ value: provider.id, label: provider.label });
     }
-    // A provider from a plugin that is not loaded still shows, so the owner can turn it off.
+    // A provider that is saved while loading or from an unloaded plugin stays selectable so it
+    // remains visible and can be cleared.
     if (!list.some((option) => option.value === current)) {
       list.push({ value: current, label: current });
     }
@@ -239,7 +268,7 @@ function TunnelRow({
   return (
     <SettingsSelect
       label={t("mcpServer.server.tunnel")}
-      hint={tunnelHint(status, t)}
+      hint={providers.isPending ? t("mcpServer.server.tunnelLoading") : tunnelHint(status, t)}
       value={choose.isPending && choose.variables ? choose.variables : current}
       options={options}
       onValueChange={choose.mutate}
@@ -466,6 +495,7 @@ function PublicUrlForm({
 
 const styles = StyleSheet.create((theme) => ({
   stack: { gap: theme.spacing[4] },
+  retryRow: { flexDirection: "row", marginTop: theme.spacing[2] },
   actions: { flexDirection: "row", gap: theme.spacing[3] },
   action: { flex: 1 },
   emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },

@@ -95,6 +95,33 @@ describe("PaseoMcpServer", () => {
     });
   }
 
+  test("preserves the saved tunnel provider while stopped and opens it when enabled", async () => {
+    const opened: string[] = [];
+    tunnels.registerProvider(fakeTunnelProvider("https://saved.tunnel.example", opened));
+
+    const stopped = await mcpServer.configure({ enabled: false, tunnelProviderId: "fake" });
+    expect(stopped.tunnel).toEqual({
+      providerId: "fake",
+      state: "closed",
+      url: null,
+      stability: null,
+      detail: null,
+      error: null,
+    });
+    expect(stopped.mcpUrls).toEqual([]);
+    expect(opened).toEqual([]);
+
+    const ready = nextStatus((status) => status.tunnel?.state === "ready");
+    await mcpServer.configure({ enabled: true });
+    const started = await ready;
+    expect(started.tunnel).toMatchObject({
+      providerId: "fake",
+      state: "ready",
+      url: "https://saved.tunnel.example",
+    });
+    expect(started.mcpUrls).toContain("https://saved.tunnel.example/mcp");
+  });
+
   test("a tunnel attached before its provider loads opens once the provider registers", async () => {
     const waiting = await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" });
     expect(waiting.tunnel).toMatchObject({ providerId: "fake", state: "error" });

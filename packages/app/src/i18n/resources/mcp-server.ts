@@ -22,6 +22,9 @@ const en = {
     tunnel: "Tunnel",
     tunnelHint: "Adds a public HTTPS address for apps that run in the cloud",
     tunnelNone: "None",
+    tunnelLoading: "Loading tunnel providers…",
+    tunnelLoadFailed: "Could not load tunnel providers: {{message}}",
+    tunnelSavedStopped: "Stopped. Opens when MCP Server is enabled.",
     tunnelStarting: "Starting the tunnel…",
     tunnelError: "The tunnel failed: {{message}}",
     tunnelEphemeral:
@@ -188,6 +191,9 @@ const ar: McpServerStrings = {
     tunnel: "النفق",
     tunnelHint: "يضيف عنوان HTTPS عامًا للتطبيقات التي تعمل في السحابة",
     tunnelNone: "لا شيء",
+    tunnelLoading: "جارٍ تحميل موفري الأنفاق…",
+    tunnelLoadFailed: "تعذّر تحميل موفري الأنفاق: {{message}}",
+    tunnelSavedStopped: "متوقف. يفتح عند تفعيل خادم MCP.",
     tunnelStarting: "جارٍ بدء النفق…",
     tunnelError: "فشل النفق: {{message}}",
     tunnelEphemeral:
@@ -352,6 +358,9 @@ const es: McpServerStrings = {
     tunnel: "Túnel",
     tunnelHint: "Añade una dirección HTTPS pública para apps que se ejecutan en la nube",
     tunnelNone: "Ninguno",
+    tunnelLoading: "Cargando proveedores de túnel…",
+    tunnelLoadFailed: "No se pudieron cargar los proveedores de túnel: {{message}}",
+    tunnelSavedStopped: "Detenido. Se abre al activar el servidor MCP.",
     tunnelStarting: "Iniciando el túnel…",
     tunnelError: "El túnel falló: {{message}}",
     tunnelEphemeral:
@@ -520,6 +529,9 @@ const fr: McpServerStrings = {
     tunnel: "Tunnel",
     tunnelHint: "Ajoute une adresse HTTPS publique pour les apps qui tournent dans le cloud",
     tunnelNone: "Aucun",
+    tunnelLoading: "Chargement des fournisseurs de tunnel…",
+    tunnelLoadFailed: "Impossible de charger les fournisseurs de tunnel : {{message}}",
+    tunnelSavedStopped: "Arrêté. S’ouvre lorsque le serveur MCP est activé.",
     tunnelStarting: "Démarrage du tunnel…",
     tunnelError: "Le tunnel a échoué : {{message}}",
     tunnelEphemeral:
@@ -693,6 +705,9 @@ const ja: McpServerStrings = {
     tunnel: "トンネル",
     tunnelHint: "クラウドで動作するアプリ用に公開 HTTPS アドレスを追加します",
     tunnelNone: "なし",
+    tunnelLoading: "トンネルプロバイダーを読み込み中…",
+    tunnelLoadFailed: "トンネルプロバイダーを読み込めませんでした: {{message}}",
+    tunnelSavedStopped: "停止中。MCP サーバーを有効にすると開きます。",
     tunnelStarting: "トンネルを開始しています…",
     tunnelError: "トンネルでエラーが発生しました: {{message}}",
     tunnelEphemeral:
@@ -861,6 +876,9 @@ const ko: McpServerStrings = {
     tunnel: "터널",
     tunnelHint: "클라우드에서 실행되는 앱을 위한 공개 HTTPS 주소를 추가합니다",
     tunnelNone: "없음",
+    tunnelLoading: "터널 공급자 불러오는 중…",
+    tunnelLoadFailed: "터널 공급자를 불러오지 못했습니다: {{message}}",
+    tunnelSavedStopped: "중지됨. MCP 서버를 켜면 열립니다.",
     tunnelStarting: "터널을 시작하는 중…",
     tunnelError: "터널 오류: {{message}}",
     tunnelEphemeral:
@@ -1027,6 +1045,9 @@ const ptBR: McpServerStrings = {
     tunnel: "Túnel",
     tunnelHint: "Adiciona um endereço HTTPS público para apps que rodam na nuvem",
     tunnelNone: "Nenhum",
+    tunnelLoading: "Carregando provedores de túnel…",
+    tunnelLoadFailed: "Não foi possível carregar os provedores de túnel: {{message}}",
+    tunnelSavedStopped: "Parado. Abre quando o servidor MCP é ativado.",
     tunnelStarting: "Iniciando o túnel…",
     tunnelError: "O túnel falhou: {{message}}",
     tunnelEphemeral:
@@ -1196,6 +1217,9 @@ const ru: McpServerStrings = {
     tunnel: "Туннель",
     tunnelHint: "Добавляет публичный HTTPS-адрес для приложений, работающих в облаке",
     tunnelNone: "Нет",
+    tunnelLoading: "Загрузка провайдеров туннелей…",
+    tunnelLoadFailed: "Не удалось загрузить провайдеров туннелей: {{message}}",
+    tunnelSavedStopped: "Остановлен. Откроется при включении MCP-сервера.",
     tunnelStarting: "Запуск туннеля…",
     tunnelError: "Ошибка туннеля: {{message}}",
     tunnelEphemeral:
@@ -1366,6 +1390,9 @@ const zhCN: McpServerStrings = {
     tunnel: "隧道",
     tunnelHint: "为在云端运行的应用添加公共 HTTPS 地址",
     tunnelNone: "无",
+    tunnelLoading: "正在加载隧道提供商…",
+    tunnelLoadFailed: "无法加载隧道提供商：{{message}}",
+    tunnelSavedStopped: "已停止。启用 MCP 服务器后打开。",
     tunnelStarting: "正在启动隧道…",
     tunnelError: "隧道失败：{{message}}",
     tunnelEphemeral:

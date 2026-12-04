@@ -1,6 +1,6 @@
 # MCP Server
 
-The MCP Server lets clients outside Paseo use Paseo's top-level tools over HTTP. The daemon runs the MCP Server on a dedicated HTTP listener and acts as its own OAuth 2.1 authorization server. Nothing leaves the owner's machines, so there are no external accounts, third-party identity providers, or relay hops.
+The MCP Server lets clients outside Paseo use Paseo's top-level tools over HTTP. The daemon runs its own HTTP listener and OAuth 2.1 authorization server, so sign-in requires no external accounts or third-party identity providers. Connected clients receive only the tool inputs and results allowed by their granted permissions, and enabling a tunnel or public URL routes requests through that endpoint.
 
 Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and approval prompt), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets).
 
