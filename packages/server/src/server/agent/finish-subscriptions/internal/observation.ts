@@ -130,15 +130,22 @@ export function createFinishObservation(input: {
   });
   return {
     open: (record, signal, reportTracker) =>
-      openFinishObservation(resolver, record, signal, reportTracker),
+      openFinishObservation(resolver, record, signal, reportTracker, (turnId) =>
+        agentManager.wasTurnNotificationOnly(record.childAgentId, turnId),
+      ),
     pendingWork(record) {
       // Only this daemon can tell what will wake its own agents.
       if (record.serverId && record.serverId !== input.serverId) return [];
       const work: PendingWork[] = [];
-      if (agentManager.getAgent(record.childAgentId)?.lifecycle === "running") work.push("turn");
+      if (agentManager.hasPendingTurnWork(record.childAgentId)) work.push("turn");
       if (agentManager.hasPendingWakeup(record.childAgentId)) work.push("background work");
-      if (input.messages().hasPending(record.childAgentId)) work.push("queued messages");
+      if (input.messages().hasPending(record.childAgentId, { includeNotifications: false }))
+        work.push("queued messages");
       return work;
+    },
+    isTurnRunning(record) {
+      if (record.serverId && record.serverId !== input.serverId) return false;
+      return agentManager.hasInFlightRun(record.childAgentId);
     },
   };
 }

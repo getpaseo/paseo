@@ -1,3 +1,4 @@
+import { createStreamPresentation } from "@/agent-stream/presentation";
 import { DatabaseSync } from "node:sqlite";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
@@ -1220,6 +1221,65 @@ describe("the turn footer changes together with its messages", () => {
     expect(footer()).toBe("settled");
     owner.dispose();
   });
+
+  it.each([
+    { endsOffline: true, expectedPhase: "complete", expectedFooter: "settled" },
+    { endsOffline: false, expectedPhase: "streaming", expectedFooter: "running" },
+  ])(
+    "reconciles a live reply after reconnect (turn ends offline: $endsOffline)",
+    async ({ endsOffline, expectedPhase, expectedFooter }) => {
+      const owner = createChat(null);
+      try {
+        agentIsRunning();
+        await connectAndCatchUp(owner);
+        owner.applyStreamEvent(AGENT_ID, {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            turnId: OPEN_TURN.turnId,
+            item: { type: "assistant_message", text: "Done.", messageId: "reply-1" },
+          },
+          seq: 5,
+          epoch: "epoch-1",
+          timestamp: new Date("2026-08-26T10:00:01.000Z"),
+        });
+        owner.flushStreamAgent(AGENT_ID);
+        const session = () => useSessionStore.getState().sessions[SERVER_ID];
+        const present = createStreamPresentation();
+        const replyPhases = () => {
+          const phases: string[] = [];
+          present({
+            display: "collapseToolCalls",
+            expandedTurnHostIds: new Set(),
+            isTurnActive: footer() === "running",
+            tail: session()?.agentStreamTail.get(AGENT_ID) ?? [],
+            head: session()?.agentStreamHead.get(AGENT_ID) ?? [],
+            transform: ({ item: source, phase }) => {
+              if (source.type === "assistant_message" && source.text === "Done.")
+                phases.push(phase);
+              return undefined;
+            },
+          });
+          return phases;
+        };
+        expect(replyPhases()).toEqual(["streaming"]);
+
+        owner.setConnected(false);
+        owner.setConnected(true);
+        if (endsOffline) idleSnapshotArrives();
+        owner.applyTimelineResponse({
+          ...catchUpPage({ replyThroughSeq: null }),
+          window: { minSeq: 1, maxSeq: 5, nextSeq: 6 },
+        });
+
+        expect(footer()).toBe(expectedFooter);
+        expect(replies()).toEqual(["Done."]);
+        expect(replyPhases()).toEqual([expectedPhase]);
+      } finally {
+        owner.dispose();
+      }
+    },
+  );
 
   it("a turn that ended with no new messages settles when the empty catch-up lands", async () => {
     const owner = createChat("Done.");

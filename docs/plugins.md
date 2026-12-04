@@ -257,9 +257,13 @@ Do not put any other code modules in the plugin root.
 
 Shared files import contract helpers and types from `@getpaseo/plugin`. Server handler files import
 `PluginHandlerContext` from `@getpaseo/plugin/server`. Client files import Paseo UI from
-`@getpaseo/plugin/client/ui`. Its `Icon` draws a Lucide name from the client's installed
-icon set, or any `PluginIcon` through its `icon` prop; an unknown name or unsafe SVG renders nothing
-so it cannot break the plugin surface.
+`@getpaseo/plugin/client/ui`. The module provides host-rendered `Icon` and `ProviderIcon`
+components. `Icon` draws a Lucide name from the client's installed icon set, or any `PluginIcon`
+through its `icon` prop; an unknown name or unsafe SVG renders nothing so it cannot break the
+plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plugin provider icon,
+defaulting to the installation's host when `hostId` is omitted; unknown providers render the
+standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
+installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
 [host UI contract](../public-docs/plugins/reference.md#host-ui).
@@ -441,6 +445,16 @@ workspace only. Location controls hosting, not context. An agent panel target ke
 when moved between hosts. Explorer configuration can create workspace-context panels and remove
 existing agent-context instances, but it cannot create an agent panel without an agent-aware command.
 
+`AgentChat` renders the agent tab's own chain (`AgentPanelContent` in
+`packages/app/src/panels/agent-panel.tsx`) through `packages/app/src/agent-embed`. The chain takes
+a `ConversationSurface` instead of reading the pane: a pane has a tab to retarget and a pill track,
+an embed has neither, so its composer handles `/clear` by opening the agent's workspace and the
+track is never mounted. The embed publishes itself as a viewer with `useViewedAgent`, the hook the
+workspace sheet uses, so the tab and every embed of one agent share the sync's single observation.
+`controls: "none"` is the composer's `message` input mode (`composer/input-mode.ts`). Key focus
+follows the pane rule: the embed the user last pressed owns Escape and send, while its pane or
+screen is in front.
+
 Command Center callbacks use the selected host's existing `PaseoApi` for normal Paseo operations.
 They use typed plugin RPC only for plugin-specific backend work. Surface and panel navigation
 belongs to the app; plugins do not receive Expo Router or workspace-layout store access.
@@ -478,7 +492,9 @@ configuration; `agent.open.before` contributes launch-only `env`, `tools`, `mcpS
 `packages/server/src/server/plugins/session-attachments.ts` records what each plugin contributed to
 each live session. A plugin start, stop, or reload reruns only that plugin's callback per session,
 swaps its tools in place, and reopens a session only when its launch would differ. A reopen closes
-the provider process, so a reload must not reopen agents the plugin does not change.
+the provider process, so a reload must not reopen agents the plugin does not change, and a changed
+launch waits until the agent's provider subagents and background work end. If the provider cannot
+confirm that its runtime is safe to stop, the session stays open for the prompt.
 
 ### Launch wrap
 
