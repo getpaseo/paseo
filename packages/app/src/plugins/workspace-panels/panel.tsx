@@ -19,6 +19,7 @@ import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import { usePluginHostNavigation } from "../host-navigation";
+import { usePluginOpenScreen } from "../navigation";
 import { toPluginTheme } from "../theme";
 import { pluginIconComponent } from "../icons";
 import { useInstalledPlugin } from "../registry";
@@ -67,6 +68,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);
+  const openScreen = usePluginOpenScreen(plugin);
 
   if (!plugin || !contribution || !workspaceExists) {
     return <PluginPanelUnavailable />;
@@ -88,6 +90,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       host,
       layout,
       navigation,
+      openScreen,
       workspaceId,
     };
     const Component = contribution.Component;
@@ -104,6 +107,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       host,
       layout,
       navigation,
+      openScreen,
       workspaceId,
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       agentId: target.agentId,
