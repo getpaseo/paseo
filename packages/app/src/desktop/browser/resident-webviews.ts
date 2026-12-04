@@ -25,6 +25,7 @@ interface BrowserWebviewElement extends HTMLElement {
 interface BrowserWebviewIdentity {
   partition: string;
   browserId: string;
+  serverId: string;
   workspaceId: string;
 }
 
@@ -80,6 +81,7 @@ function registerBrowserWhenAttached(
         await browser.registerAttachedBrowser({
           partition: identity.partition,
           browserId: identity.browserId,
+          serverId: identity.serverId,
           workspaceId: identity.workspaceId,
           webContentsId,
         });
@@ -327,6 +329,7 @@ export function prepareBrowserWebview(
   webview: HTMLElement,
   input: {
     browserId: string;
+    serverId: string;
     workspaceId: string;
     initialUrl?: string | null;
     partition?: string;
@@ -348,6 +351,7 @@ export function prepareBrowserWebview(
     {
       partition: targetPartition,
       browserId: input.browserId,
+      serverId: input.serverId,
       workspaceId: input.workspaceId,
     },
     browser,
@@ -360,6 +364,7 @@ export function getResidentBrowserWebviewPartition(webview: HTMLElement): string
 
 export function ensureResidentBrowserWebview(input: {
   browserId: string;
+  serverId: string;
   workspaceId: string;
   url: string;
   partition?: string;
@@ -400,6 +405,7 @@ export function ensureResidentBrowserWebview(input: {
   const webview = ownerDocument.createElement("webview") as BrowserWebviewElement;
   prepareBrowserWebview(webview, {
     browserId,
+    serverId: input.serverId,
     workspaceId: input.workspaceId,
     initialUrl: input.url,
     partition: desiredPartition,

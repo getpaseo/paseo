@@ -402,6 +402,9 @@ export interface DaemonServerInfo {
   version: string | null;
   machineKind?: string | null;
   desktopManaged?: boolean;
+  passwordConfigured?: boolean;
+  passwordManagedByEnv?: boolean;
+  localCredentialAuth?: boolean;
   permissions?: ServerInfoStatusPayload["permissions"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
@@ -415,6 +418,15 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }
+      : {}),
+    ...(serverInfo.passwordConfigured !== undefined
+      ? { passwordConfigured: serverInfo.passwordConfigured }
+      : {}),
+    ...(serverInfo.passwordManagedByEnv !== undefined
+      ? { passwordManagedByEnv: serverInfo.passwordManagedByEnv }
+      : {}),
+    ...(serverInfo.localCredentialAuth !== undefined
+      ? { localCredentialAuth: serverInfo.localCredentialAuth }
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
@@ -939,36 +951,62 @@ function areServerInfoFeaturesEqual(
   return JSON.stringify(current ?? null) === JSON.stringify(next ?? null);
 }
 
+function areServerInfoPermissionsEqual(
+  left: ServerInfoStatusPayload["permissions"] | undefined,
+  right: ServerInfoStatusPayload["permissions"] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((permission, index) => permission === right[index]);
+}
+
+function areServerInfoAuthFieldsEqual(
+  currentServerInfo: DaemonServerInfo,
+  input: {
+    nextPasswordConfigured: boolean | undefined;
+    nextPasswordManagedByEnv: boolean | undefined;
+    nextLocalCredentialAuth: boolean | undefined;
+    nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+  },
+): boolean {
+  return (
+    currentServerInfo.passwordConfigured === input.nextPasswordConfigured &&
+    currentServerInfo.passwordManagedByEnv === input.nextPasswordManagedByEnv &&
+    currentServerInfo.localCredentialAuth === input.nextLocalCredentialAuth &&
+    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions)
+  );
+}
+
 function isSessionServerInfoUnchanged(input: {
   currentServerInfo: SessionState["serverInfo"] | undefined;
   nextHostname: string | null;
   nextVersion: string | null;
   nextMachineKind: string | null;
   nextDesktopManaged: boolean | undefined;
+  nextPasswordConfigured: boolean | undefined;
+  nextPasswordManagedByEnv: boolean | undefined;
+  nextLocalCredentialAuth: boolean | undefined;
+  nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextServerId: string;
 }): boolean {
-  const {
-    currentServerInfo,
-    nextHostname,
-    nextVersion,
-    nextMachineKind,
-    nextDesktopManaged,
-    nextCapabilities,
-    nextFeatures,
-  } = input;
-  const prevHostname = currentServerInfo?.hostname?.trim() || null;
-  const prevVersion = currentServerInfo?.version?.trim() || null;
-  const prevMachineKind = currentServerInfo?.machineKind?.trim() || null;
+  const { currentServerInfo } = input;
+  if (!currentServerInfo) {
+    return false;
+  }
+  const prevHostname = currentServerInfo.hostname?.trim() || null;
+  const prevVersion = currentServerInfo.version?.trim() || null;
+  const prevMachineKind = currentServerInfo.machineKind?.trim() || null;
   return (
-    currentServerInfo?.serverId === input.nextServerId &&
-    prevHostname === nextHostname &&
-    prevVersion === nextVersion &&
-    prevMachineKind === nextMachineKind &&
-    currentServerInfo?.desktopManaged === nextDesktopManaged &&
-    areServerCapabilitiesEqual(currentServerInfo?.capabilities, nextCapabilities) &&
-    areServerInfoFeaturesEqual(currentServerInfo?.features, nextFeatures)
+    currentServerInfo.serverId === input.nextServerId &&
+    prevHostname === input.nextHostname &&
+    prevVersion === input.nextVersion &&
+    prevMachineKind === input.nextMachineKind &&
+    currentServerInfo.desktopManaged === input.nextDesktopManaged &&
+    areServerInfoAuthFieldsEqual(currentServerInfo, input) &&
+    areServerCapabilitiesEqual(currentServerInfo.capabilities, input.nextCapabilities) &&
+    areServerInfoFeaturesEqual(currentServerInfo.features, input.nextFeatures)
   );
 }
 
@@ -1106,6 +1144,10 @@ export const useSessionStore = create<SessionStore>()(
           const nextVersion = info.version?.trim() || null;
           const nextMachineKind = info.machineKind?.trim() || null;
           const nextDesktopManaged = info.desktopManaged;
+          const nextPasswordConfigured = info.passwordConfigured;
+          const nextPasswordManagedByEnv = info.passwordManagedByEnv;
+          const nextLocalCredentialAuth = info.localCredentialAuth;
+          const nextPermissions = info.permissions;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
 
@@ -1116,6 +1158,10 @@ export const useSessionStore = create<SessionStore>()(
               nextVersion,
               nextMachineKind,
               nextDesktopManaged,
+              nextPasswordConfigured,
+              nextPasswordManagedByEnv,
+              nextLocalCredentialAuth,
+              nextPermissions,
               nextCapabilities,
               nextFeatures,
               nextServerId: info.serverId,
@@ -1138,6 +1184,16 @@ export const useSessionStore = create<SessionStore>()(
                   ...(nextDesktopManaged !== undefined
                     ? { desktopManaged: nextDesktopManaged }
                     : {}),
+                  ...(nextPasswordConfigured !== undefined
+                    ? { passwordConfigured: nextPasswordConfigured }
+                    : {}),
+                  ...(nextPasswordManagedByEnv !== undefined
+                    ? { passwordManagedByEnv: nextPasswordManagedByEnv }
+                    : {}),
+                  ...(nextLocalCredentialAuth !== undefined
+                    ? { localCredentialAuth: nextLocalCredentialAuth }
+                    : {}),
+                  ...(nextPermissions ? { permissions: nextPermissions } : {}),
                   ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
                   ...(nextFeatures ? { features: nextFeatures } : {}),
                 },

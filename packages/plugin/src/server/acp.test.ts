@@ -9420,3 +9420,244 @@ describe("includeToolCall", () => {
     }
   });
 });
+
+describe("ACP stdout byte admission", () => {
+  it("fails only the affected session on an oversized ACP notification while another session on the same connection stays alive", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "healthy-session", modes: null, configOptions: [] } });
+  } else if (message.method === "session/load") {
+    const chunk = Buffer.alloc(64 * 1024, "x").toString("utf8");
+    process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"poisoned","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"');
+    for (let index = 0; index < 1025; index += 1) process.stdout.write(chunk);
+    process.stdout.write('"}}}}\\n');
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "healthy-session",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  }
+});
+`);
+    const { connection, events } = await connect(executable, [
+      "prompt.message",
+      "session.persistence",
+    ]);
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-healthy",
+        sessionId: "healthy",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.sessionId === "healthy",
+      );
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-poisoned",
+        sessionId: "poisoned",
+        persistence: { version: 1, data: { sessionId: "poisoned" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      const failed = await waitForEvent(
+        events,
+        (event) => event.type === "request.failed" && event.requestId === "open-poisoned",
+      );
+      expect(failed).toMatchObject({
+        type: "request.failed",
+        requestId: "open-poisoned",
+        error: {
+          message: expect.stringMatching(/Start a new thread or reduce the provider response size/),
+        },
+      });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "healthy",
+        prompt: {
+          clientMessageId: "msg-healthy",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "ping" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "healthy" &&
+          event.state === "completed",
+      );
+    } finally {
+      await connection.close();
+    }
+  }, 15_000);
+
+  it("fails only the oversized ACP response request and keeps the session open for follow-up turns", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  } else if (message.method === "session/prompt") {
+    const text = message.params?.prompt?.[0]?.text ?? "";
+    if (text === "oversized-response") {
+      const chunk = Buffer.alloc(64 * 1024, "x").toString("utf8");
+      process.stdout.write('{"jsonrpc":"2.0","id":' + JSON.stringify(message.id) + ',"result":{"stopReason":"end_turn","extra":"');
+      for (let index = 0; index < 1025; index += 1) process.stdout.write(chunk);
+      process.stdout.write('"}}\\n');
+    } else {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "native-1",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "recovered" } },
+        },
+      });
+      send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+    }
+  }
+});
+`);
+    const { connection, events } = await connect(executable, ["prompt.message"]);
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "oversized-response" }] },
+        },
+      });
+      const failedTurn = await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "failed",
+      );
+      expect(failedTurn).toMatchObject({
+        type: "session.turn",
+        state: "failed",
+        error: {
+          message: expect.stringMatching(/Start a new thread or reduce the provider response size/),
+        },
+      });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "follow-up" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          item: expect.objectContaining({ type: "assistant_message", text: "recovered" }),
+        }),
+      );
+    } finally {
+      await connection.close();
+    }
+  }, 15_000);
+
+  it("fails session open when a trailing loadReplayQuietPeriodMs notification exceeds 64 MiB", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/load") {
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+    setTimeout(() => {
+      const chunk = Buffer.alloc(64 * 1024, "x").toString("utf8");
+      process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"trailing-poisoned","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"');
+      for (let index = 0; index < 1025; index += 1) process.stdout.write(chunk);
+      process.stdout.write('"}}}}\\n');
+    }, 20);
+  }
+});
+`);
+    const registration = runAcpProvider({
+      id: "test-acp-trailing",
+      label: "Test ACP Trailing",
+      command: [process.execPath, executable],
+      acpOptions: { loadReplayQuietPeriodMs: 200 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-trailing",
+        sessionId: "trailing-poisoned",
+        persistence: { version: 1, data: { sessionId: "trailing-poisoned" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      const failed = await waitForEvent(
+        events,
+        (event) => event.type === "request.failed" && event.requestId === "open-trailing",
+      );
+      expect(failed).toMatchObject({
+        type: "request.failed",
+        requestId: "open-trailing",
+        error: {
+          message: expect.stringMatching(/Start a new thread or reduce the provider response size/),
+        },
+      });
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  }, 15_000);
+});
