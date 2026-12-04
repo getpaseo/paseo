@@ -1742,6 +1742,52 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
         api,
       ),
     ).toEqual([]);
+
+    // #11529: harmless flags on stock claude (e.g. --chrome, -p, -c) keep local usage auth.
+    for (const launch of [
+      { command: "claude", args: ["--chrome"], env: { HOME: home } },
+      {
+        command: "C:\\Users\\alice\\.local\\bin\\claude.exe",
+        args: ["--chrome", "--verbose"],
+        env: { HOME: home },
+      },
+      {
+        command: "/opt/claude-nightly/claude",
+        args: ["--model", "sonnet", "-p", "-c"],
+        env: { HOME: home },
+      },
+    ]) {
+      expect(
+        await discover(
+          { kind: "session", provider: "claude", env: { HOME: home }, launch },
+          lookup,
+          api,
+        ),
+      ).toEqual([expect.objectContaining({ key: "default-account.org" })]);
+      expect(await discover({ kind: "global", launch }, lookup, api)).toEqual([
+        expect.objectContaining({ key: "default-account.org" }),
+      ]);
+    }
+
+    // Stock claude with account/settings-switching flags remains isolated.
+    for (const args of [
+      ["--settings", "/tmp/alt-settings.json"],
+      ["--settings=/tmp/alt-settings.json"],
+      ["--setting-sources", "project,local"],
+      ["--setting-sources=local"],
+      ["--bare"],
+      ["--chrome", "--bare"],
+    ]) {
+      const launch = { command: "claude", args, env: { HOME: home } };
+      expect(
+        await discover(
+          { kind: "session", provider: "claude", env: { HOME: home }, launch },
+          lookup,
+          api,
+        ),
+      ).toEqual([]);
+      expect(await discover({ kind: "global", launch }, lookup, api)).toEqual([]);
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

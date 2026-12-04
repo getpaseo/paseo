@@ -1,6 +1,7 @@
 import { describe, expect, it, test } from "vitest";
 import {
   balanceToneFromRemaining,
+  isWrapperLaunch,
   toneFromUsedPct,
   usedPctOf,
   windowFromUsedPct,
@@ -105,3 +106,58 @@ test.each([
     expect(window.durationSeconds).toBe(durationSeconds ?? undefined);
   },
 );
+
+describe("isWrapperLaunch", () => {
+  const options = { isolatingFlags: ["--settings", "--bare", "-c", "-p"] };
+
+  it("returns false for missing or empty launches and for the stock binary with harmless flags", () => {
+    expect(isWrapperLaunch(undefined, "claude", options)).toBe(false);
+    expect(isWrapperLaunch({ command: "   ", args: [] }, "claude", options)).toBe(false);
+    expect(isWrapperLaunch({ command: "claude", args: ["--chrome"] }, "claude", options)).toBe(
+      false,
+    );
+    expect(
+      isWrapperLaunch(
+        { command: "C:\\Users\\alice\\.local\\bin\\claude.exe", args: ["--chrome", "-C", "dir"] },
+        "claude",
+        options,
+      ),
+    ).toBe(false);
+    expect(
+      isWrapperLaunch(
+        { command: "/opt/claude-nightly/claude", args: ["--settings-extra", "--", "--bare"] },
+        "claude",
+        options,
+      ),
+    ).toBe(false);
+  });
+
+  it("returns true for renamed binaries and isolating long or short flags before --", () => {
+    expect(isWrapperLaunch({ command: "/opt/homebrew/bin/teamclaude", args: [] }, "claude")).toBe(
+      true,
+    );
+    expect(
+      isWrapperLaunch({ command: "claude-proxy-wrapper.cmd", args: [] }, "claude", options),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch(
+        { command: "claude", args: ["--settings", "/tmp/alt.json"] },
+        "claude",
+        options,
+      ),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({ command: "claude", args: ["--settings=/tmp/alt.json"] }, "claude", options),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({ command: "claude", args: ["--chrome", "--bare"] }, "claude", options),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({ command: "codex", args: ["-c", "model_provider=azure"] }, "codex", options),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({ command: "codex", args: ["-cmodel_provider=azure"] }, "codex", options),
+    ).toBe(true);
+    expect(isWrapperLaunch({ command: "codex", args: ["-pwork"] }, "codex", options)).toBe(true);
+  });
+});
