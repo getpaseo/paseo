@@ -52,7 +52,8 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addCommandCenterItem`                          | A global, workspace, or agent action in the Command Center                                                                   | Reference > Command Center items             | `local-plugin`                      |
 | `addSlashCommand`                               | A `/name args` command that runs plugin code and sends nothing to the agent                                                  | Reference > Slash commands                   | `translations`                      |
 | `addHeaderButton`                               | An action, menu, or popover in the workspace header                                                                          | Reference > Header buttons                   | `buttons`                           |
-| `addComposerPill`                               | A button above the composer of one agent, beside Tasks and Subagents                                                         | Reference > Composer pills                   | `local-plugin`                      |
+| `addComposerPillItem`                           | Declarative pills above the composer of visible agent tabs, drawn with `ComposerPill`                                        | Reference > Composer pills                   |                                     |
+| `addComposerPill`                               | An imperative button above the composer of one agent, beside Tasks and Subagents                                             | Reference > Composer pills                   | `local-plugin`                      |
 | `addComposerItem`                               | Composer controls that change the prompt, model, mode, provider options, or agent metadata through `useComposer()`           | Reference > Composer items                   | `composer-controls`                 |
 | `addNewWorkspaceItem`                           | A field on the New workspace screen that sets the branch, base, isolation, or workspace metadata through `useNewWorkspace()` | Reference > New workspace items              | `new-workspace-issues`              |
 | `addAttachmentSource`                           | Outside resources, such as issues, that the user searches and attaches to a prompt                                           | Reference > Add a composer attachment source | `linear`                            |
@@ -186,6 +187,7 @@ Read and change data through the API that owns it:
 - Read cached workspace and agent state with `useWorkspace(id, selector)` and `useAgent(id, selector)`. Select only the fields you render. Do not add an RPC to find the active workspace or agent.
 - Use `usePaseo()` for normal Paseo operations on projects, workspaces, agents, terminals, providers, and daemon configuration. It is the plugin's one client for the selected host. Do not create another client, and release the subscriptions that you open.
 - Use a plugin RPC only for work that Paseo does not do: vendor APIs, credentials, local files, and shell commands.
+- To show an agent's conversation inside plugin UI, render `<AgentChat agentId={id} />` from `/client/ui`. Do not redraw the timeline from fetched timeline items. Pass `composer={{ controls: "none" }}` for a plain message box or `composer={false}` for no composer. Check `typeof AgentChat === "function"` and fall back to `navigation.openAgent` in older apps. See Reference > Agent chat.
 - Use TanStack Query for request state, caching, and mutations.
 
 ### Add a workspace panel
@@ -242,7 +244,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `workspaceLayout`, which opens and arranges panes and tabs (Reference > Workspace layout; it names the release that added it). Panels stay mounted while hidden; pause polling when the `visible` prop is `false`.
+Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. Every panel (`PluginWorkspacePanelProps`, `PluginAgentPanelProps`, and `PluginFilePanelProps`) also receives `openScreen({ screenId, params })` to open one of this plugin's screens on that host (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `workspaceLayout`, which opens and arranges panes and tabs (Reference > Workspace layout; it names the release that added it). Panels stay mounted while hidden; pause polling when the `visible` prop is `false`.
 
 ### Add a screen and a sidebar item
 
@@ -293,7 +295,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Call `openPopover(Content)` from an item to open a popover instead of a screen. Paseo owns the route, the header, the host picker, and the error boundary of a screen.
+Call `openPopover(Content)` from an item to open a popover instead of a screen. Screens (`PluginScreenProps`) also receive `openScreen({ screenId, params })` to navigate to another screen of the same plugin (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Paseo owns the route, the header, the host picker, and the error boundary of a screen.
 
 ### Add a composer control
 
@@ -340,6 +342,33 @@ export default function contribute(client: PluginClientContext) {
 ```
 
 Paseo places each control inline when the composer has room, and in the overflow sheet when it does not. On a phone, controls are always in the sheet. Keep effects in an item safe to run twice, because the sheet mounts a second instance. To reach a composer from outside it, call `useComposers({ agentId })`, `useComposers({ focused: true })`, or `client.composers(selector)`.
+
+### Add a composer pill
+
+`addComposerPillItem` mounts a component above the composer for each visible agent tab. Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show:
+
+```tsx
+// index.client.tsx
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginPopoverProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { Text } from "react-native";
+
+function StatusPopover({ theme }: PluginPopoverProps) {
+  return <Text style={{ color: theme.colors.foreground }}>Checks passing</Text>;
+}
+
+function StatusPill({ openPopover }: PluginComposerPillItemProps) {
+  return <ComposerPill icon="Scan" label="Checks" onPress={() => openPopover(StatusPopover)} />;
+}
+
+export default function contribute(client: PluginClientContext) {
+  return client.addComposerPillItem({ id: "checks", title: "Checks", Component: StatusPill });
+}
+```
 
 ## Add daemon-side behavior
 

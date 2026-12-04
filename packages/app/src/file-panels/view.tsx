@@ -11,7 +11,7 @@ import { usePluginHostNavigation } from "@/plugins/host-navigation";
 import { resolvePluginPlatform } from "@/plugins/platform";
 import { toPluginTheme } from "@/plugins/theme";
 import type { Theme } from "@/styles/theme";
-import type { FilePanel } from "./panels";
+import type { BuiltinFilePanelProps, FilePanel } from "./panels";
 import { BuiltinFilePanelView } from "./builtin";
 import { PluginFilePanelHost } from "./plugin-host";
 
@@ -27,7 +27,7 @@ function FilePanelHost({ panel, theme, ...input }: Props & { theme: PluginTheme 
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const stateSource = useMemo(() => createPluginClientStateSource(serverId), [serverId]);
   const navigation = usePluginHostNavigation(serverId);
-  const props: PluginFilePanelProps = { ...input, workspaceId, theme, host, layout, navigation };
+  const props: BuiltinFilePanelProps = { ...input, workspaceId, theme, host, layout, navigation };
   if (panel.builtin)
     return (
       <PluginClientStateProvider source={stateSource}>

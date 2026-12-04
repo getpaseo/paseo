@@ -47,6 +47,7 @@ mac:
   icon: assets/icon.icon
   hardenedRuntime: true
   notarize: true
+  sign: ./scripts/mac-sign.js
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   extraResources:

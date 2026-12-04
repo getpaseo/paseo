@@ -172,4 +172,26 @@ describe("SessionAuthorization", () => {
     expect(hub.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
     expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
   });
+
+  test("requires both daemon.manage and access.manage for daemon.auth.password.set", () => {
+    const daemonOnly = new SessionAuthorization(["daemon.manage"]);
+    expect(daemonOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(
+      false,
+    );
+    expect(daemonOnly.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(
+      false,
+    );
+
+    const accessOnly = new SessionAuthorization(["access.manage"]);
+    expect(accessOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(
+      false,
+    );
+    expect(accessOnly.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(
+      false,
+    );
+
+    const both = new SessionAuthorization(["daemon.manage", "access.manage"]);
+    expect(both.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(true);
+    expect(both.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(true);
+  });
 });

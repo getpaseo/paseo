@@ -90,7 +90,7 @@ function normalizePrompt(prompt: string): string {
   return trimmed;
 }
 
-function applyNewAgentConfig(
+export function applyNewAgentConfig(
   target: Extract<ScheduleTarget, { type: "new-agent" }>,
   patch: UpdateScheduleNewAgentConfig,
 ): Extract<ScheduleTarget, { type: "new-agent" }> {

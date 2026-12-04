@@ -20,7 +20,9 @@ import {
 } from "../support/helpers/composer";
 
 import { openCommandCenter, closeCommandCenter } from "../support/helpers/command-center";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
+  PROMPT_PLUGIN_ID,
   expectPromptsDrawnByPlugin,
   withPromptTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
@@ -279,6 +281,7 @@ test("finds text in a prompt a timeline plugin draws", async ({ page }, testInfo
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await withPromptTimelinePlugin(async () => {
       await openAgentRoute(page, agent);
+      await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
       await expectPromptsDrawnByPlugin(page);
       await openChatFind(page);
       await query(page).fill("scope-needle");

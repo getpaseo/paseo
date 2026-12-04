@@ -51,16 +51,18 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
   });
   try {
     await openDevicesPage(page, daemon);
-    await expectConnectedClientRow(page, "This device", "Full access");
-    await expandConnectedClientRow(page, "This device");
-    await expect(
-      page
-        .getByTestId("devices-connected-clients-card")
-        .getByText("access.manage", { exact: true }),
-    ).toBeVisible();
+    await expectConnectedClientRow(page, /^Chrome on /, "Full access");
+    await expandConnectedClientRow(page, /^Chrome on /);
+    const card = page.getByTestId("devices-connected-clients-card");
+    await expect(card.getByText("IP address", { exact: true })).toBeVisible();
+    await expect(card.getByText("127.0.0.1", { exact: true })).toBeVisible();
+    await expect(card.getByText("access.manage", { exact: true })).toHaveCount(0);
 
     await viewer.connect();
     await expectConnectedClientRow(page, "Test Phone", "Read-only");
+    await expandConnectedClientRow(page, "Test Phone");
+    await expect(card.getByText("daemon.read", { exact: true })).toBeVisible();
+    await expect(card.getByText("workspace.read", { exact: true })).toBeVisible();
 
     await openPairDeviceModal(page);
     await expectPairingOffer(page);

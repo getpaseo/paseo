@@ -32,6 +32,7 @@ import {
 } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import {
   useInstalledPlugin,
@@ -508,6 +509,41 @@ function PluginTabPanel({
   );
 }
 
+function PluginClientBlockedAlert({
+  serverId,
+  plugin,
+}: {
+  serverId: string;
+  plugin: PluginListItem;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const decision = usePluginExecutionDecision(serverId, plugin.id);
+  const allow = useCallback(() => {
+    pluginExecutionApprovals.setDecision(serverId, plugin.id, "approved");
+    toast.show(
+      t("settings.plugins.clientExecution.allowedToast", { name: pluginDisplayName(plugin) }),
+      { variant: "success" },
+    );
+  }, [plugin, serverId, t, toast]);
+  if (!plugin.enabled || decision !== "declined") return null;
+  return (
+    <View style={styles.block}>
+      <Alert
+        size="sm"
+        variant="warning"
+        title={t("settings.plugins.clientExecution.blockedTitle")}
+        description={t("settings.plugins.clientExecution.blockedDescription")}
+        testID="plugin-client-blocked-alert"
+      >
+        <Button variant="outline" onPress={allow} testID="plugin-client-execution-allow">
+          {t("settings.plugins.clientExecution.allowAction")}
+        </Button>
+      </Alert>
+    </View>
+  );
+}
+
 function UnlistedPluginView({
   compact,
   onBack,
@@ -555,6 +591,7 @@ function UnlistedPluginView({
         ) : null}
       </View>
       {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
+      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
       {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
       {model.error ? (
         <View style={styles.block}>
@@ -690,6 +727,7 @@ function ListedPluginLayout({
         />
       </View>
       {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
+      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
       {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
       {model.error ? (
         <View style={styles.block}>
