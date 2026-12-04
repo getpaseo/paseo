@@ -618,6 +618,16 @@ describe("streaming Markdown math safety", () => {
     expect(stabilizeStreamingMarkdown("- ~~~sh\n  echo ok\nOutside **bo")).toBe(
       "- ~~~sh\n  echo ok\nOutside **bo**",
     );
+    expect(stabilizeStreamingMarkdown("- ```sh\n  echo ok\nOutside **bo")).toBe(
+      "- ```sh\n  echo ok\nOutside **bo**",
+    );
+    expect(stabilizeStreamingMarkdown("- item\n  - ```\n    code\n  back **bo")).toBe(
+      "- item\n  - ```\n    code\n  back **bo**",
+    );
+    // Exiting a deeper quote clears stale list indent so outer quoted code stays open.
+    expect(stabilizeStreamingMarkdown("> > - item\n>\n>   ~~~sh\n> echo **bo")).toBe(
+      "> > - item\n>\n>   ~~~sh\n> echo **bo",
+    );
   });
 
   it("maintains incremental stabilizer parity and idempotence across math streaming prefixes", () => {

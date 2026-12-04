@@ -34,6 +34,7 @@ interface OpenFence {
   char: "`" | "~";
   length: number;
   lineStart: number;
+  lastLineStart: number;
   quoteDepth: number;
   maxCloseIndent: number;
   listMinIndent: number;
@@ -53,6 +54,7 @@ interface FenceScanCheckpoint {
   openFence: OpenFence | null;
   openDisplayMath: OpenDisplayMath | null;
   listContentIndent: number;
+  listQuoteDepth: number;
   /** Start offset of the most recent closing fence line, or -1 if none. */
   lastClosedFenceLineStart: number;
 }
@@ -197,6 +199,7 @@ interface FenceStepState {
   openFence: OpenFence | null;
   openDisplayMath: OpenDisplayMath | null;
   listContentIndent: number;
+  listQuoteDepth: number;
   lastClosedFenceLineStart: number;
 }
 
@@ -393,6 +396,7 @@ function stepFenceLine(
       ).exited
     ) {
       // Leaving the blockquote or enclosing list closes any fence opened inside it.
+      state.lastClosedFenceLineStart = state.openFence.lastLineStart;
       state.openFence = null;
     } else if (
       isClosingFence(
@@ -407,6 +411,7 @@ function stepFenceLine(
       state.openFence = null;
       return;
     } else {
+      state.openFence.lastLineStart = lineStart;
       const partialCloser =
         isTrailingPartialLine &&
         quoteDepth === state.openFence.quoteDepth &&
@@ -429,12 +434,23 @@ function stepFenceLine(
     return;
   }
 
-  if (isBlankRest(text, offset)) return;
+  if (isBlankRest(text, offset)) {
+    if (quoteDepth < state.listQuoteDepth) {
+      state.listContentIndent = 0;
+      state.listQuoteDepth = quoteDepth;
+    }
+    return;
+  }
+
+  if (quoteDepth < state.listQuoteDepth) {
+    state.listContentIndent = 0;
+    state.listQuoteDepth = quoteDepth;
+  }
 
   let cursor = offset;
-  let lineIndentBase = state.listContentIndent;
+  let lineIndentBase = quoteDepth === state.listQuoteDepth ? state.listContentIndent : 0;
   const { spaces: firstSpaces } = measureIndent(text, cursor);
-  if (firstSpaces < state.listContentIndent) {
+  if (quoteDepth === state.listQuoteDepth && firstSpaces < state.listContentIndent) {
     state.listContentIndent = 0;
     lineIndentBase = 0;
   }
@@ -444,6 +460,7 @@ function stepFenceLine(
     const markerBase = cursor === offset ? 0 : lineIndentBase;
     const totalIndent = markerBase + marker.contentIndent;
     state.listContentIndent = totalIndent;
+    state.listQuoteDepth = quoteDepth;
     lineIndentBase = totalIndent;
     cursor = marker.markerEnd;
     peeledList = true;
@@ -456,6 +473,7 @@ function stepFenceLine(
       char: opener.char,
       length: opener.length,
       lineStart,
+      lastLineStart: lineStart,
       quoteDepth,
       maxCloseIndent: lineIndentBase + 3,
       listMinIndent: lineIndentBase,
@@ -508,6 +526,7 @@ function resolveFenceState(
     openFence: null,
     openDisplayMath: null,
     listContentIndent: 0,
+    listQuoteDepth: 0,
     lastClosedFenceLineStart: -1,
   };
 
@@ -520,6 +539,7 @@ function resolveFenceState(
     state.openFence = cloneOpenFence(checkpoint.openFence);
     state.openDisplayMath = cloneOpenDisplayMath(checkpoint.openDisplayMath);
     state.listContentIndent = checkpoint.listContentIndent;
+    state.listQuoteDepth = checkpoint.listQuoteDepth;
     state.lastClosedFenceLineStart = checkpoint.lastClosedFenceLineStart;
     scanFrom = checkpoint.scannedPrefix.length;
   }
@@ -533,6 +553,7 @@ function resolveFenceState(
     checkpoint.openFence = cloneOpenFence(state.openFence);
     checkpoint.openDisplayMath = cloneOpenDisplayMath(state.openDisplayMath);
     checkpoint.listContentIndent = state.listContentIndent;
+    checkpoint.listQuoteDepth = state.listQuoteDepth;
     checkpoint.lastClosedFenceLineStart = state.lastClosedFenceLineStart;
   }
 
@@ -1562,6 +1583,7 @@ export function createStreamingMarkdownStabilizer(): StreamingMarkdownStabilizer
     openFence: null,
     openDisplayMath: null,
     listContentIndent: 0,
+    listQuoteDepth: 0,
     lastClosedFenceLineStart: -1,
   };
   return {
