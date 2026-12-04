@@ -248,7 +248,7 @@ async function waitForRelayListening(relay: ChildProcess, timeout = 60000): Prom
     };
     const onData = (data: Buffer) => {
       output.push(data.toString());
-      const ready = /Ready on http:\/\/127\.0\.0\.1:(\d+)/.exec(output.join(""));
+      const ready = /Ready on http:\/\/127\.0\.0\.1:(\d+)\r?\n/.exec(output.join(""));
       if (!ready) return;
       cleanup();
       resolve(Number(ready[1]));
@@ -390,6 +390,7 @@ async function waitForCapturedLog(
     if (!relayProcess) return;
     const process = relayProcess;
     relayProcess = null;
+    if (process.exitCode !== null || process.signalCode !== null) return;
     const exited = once(process, "exit");
     process.kill("SIGTERM");
     await withTimeout(exited, 10000, "Local relay did not stop");
