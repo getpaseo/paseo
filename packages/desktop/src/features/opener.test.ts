@@ -36,4 +36,40 @@ describe("desktop opener", () => {
 
     expect(opened).toEqual([]);
   });
+
+  it.each([
+    {
+      scenario: "a web form submission with a POST body",
+      url: "https://example.com/submit",
+      postBody: {
+        contentType: "application/x-www-form-urlencoded",
+        data: [{ type: "rawData" as const, bytes: Buffer.from("name=Paseo") }],
+      },
+    },
+    { scenario: "a non-web popup", url: "about:blank" },
+  ])("keeps $scenario in Electron", ({ url, postBody }) => {
+    const opened: string[] = [];
+    const { handleWindowOpen } = createExternalUrlOpener({
+      open: async (externalUrl) => {
+        opened.push(externalUrl);
+      },
+    });
+
+    const result = handleWindowOpen(
+      {
+        url,
+        postBody,
+        frameName: "_blank",
+        features: "",
+        disposition: "new-window",
+        referrer: { url: "https://example.com/", policy: "default" },
+      },
+      (error) => {
+        throw error;
+      },
+    );
+
+    expect(result).toEqual({ action: "allow" });
+    expect(opened).toEqual([]);
+  });
 });
