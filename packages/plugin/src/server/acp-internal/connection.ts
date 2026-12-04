@@ -2164,7 +2164,7 @@ class AcpRuntime {
       included: true,
       replaced: false,
     });
-    if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
+    if (update.sessionUpdate === "tool_call" || tool?.replaced) this.fallbackChunkIds.clear();
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {

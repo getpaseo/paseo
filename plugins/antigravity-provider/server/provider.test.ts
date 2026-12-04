@@ -1635,6 +1635,78 @@ it.each([
   }
 });
 
+it("fails the turn when an update_steps call becomes visible after prose and an error frame follows", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+    const update = (update) => send({ method: "session/update", params: { sessionId: "native", update } });
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") {
+        send({ id, result: { protocolVersion: 1 } });
+      } else if (method === "session/new") {
+        send({ id, result: { sessionId: "native", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+        update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+      } else if (method === "session/prompt") {
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working on it." } });
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-fail",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "One", status: "in_progress" }] },
+        });
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "steps-fail",
+          name: "update_steps",
+          status: "failed",
+          rawInput: { steps: [{ title: "One", status: "in_progress" }] },
+        });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ agent executor error: boom" } });
+        send({ id, result: { stopReason: "end_turn" } });
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "steps-error",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.ready")).toBe(true);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "steps-error",
+      prompt: {
+        clientMessageId: "prompt",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "go" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.turn" && event.state !== "started"),
+      )
+      .toMatchObject({ state: "failed", error: { message: "agent executor error: boom" } });
+  } finally {
+    await connection.close();
+  }
+});
+
 const childCallId = "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906";
 
 // Replays agy 1.5.21: a subagent's approval-gated run_command is relayed onto the parent session
@@ -1892,24 +1964,39 @@ it.each(["live", "replay"] as const)(
           type: "todo",
           id: "acp-plan",
           items: [
-            { id: "Inspect repo", text: "Inspect repo", status: "in_progress", completed: false },
-            { id: "Edit file", text: "Edit file", status: "pending", completed: false },
-            { id: "Edit file#2", text: "Edit file", status: "pending", completed: false },
+            {
+              id: '["Inspect repo",1]',
+              text: "Inspect repo",
+              status: "in_progress",
+              completed: false,
+            },
+            { id: '["Edit file",1]', text: "Edit file", status: "pending", completed: false },
+            { id: '["Edit file",2]', text: "Edit file", status: "pending", completed: false },
           ],
         },
         {
           type: "todo",
           id: "acp-plan",
           items: [
-            { id: "Inspect repo", text: "Inspect repo", status: "completed", completed: true },
             {
-              id: "Run lint",
+              id: '["Inspect repo",1]',
+              text: "Inspect repo",
+              status: "completed",
+              completed: true,
+            },
+            {
+              id: '["Run lint",1]',
               text: "Run lint (skipped)",
               status: "completed",
               completed: true,
             },
-            { id: "Edit file", text: "Edit file (failed)", status: "pending", completed: false },
-            { id: "Edit file#2", text: "Edit file", status: "completed", completed: true },
+            {
+              id: '["Edit file",1]',
+              text: "Edit file (failed)",
+              status: "pending",
+              completed: false,
+            },
+            { id: '["Edit file",2]', text: "Edit file", status: "completed", completed: true },
           ],
         },
         {
@@ -2005,6 +2092,164 @@ it("keeps failed or malformed update_steps calls as visible tool_call items", as
       ["steps-failed", "failed"],
       ["steps-malformed", "completed"],
     ]);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("does not publish a stale update_steps card when arguments arrive in a later update", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt":
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-late",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+          });
+          update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-late",
+            name: "update_steps",
+            status: "completed",
+            rawInput: { steps: [{ title: "One", status: "done" }] },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "steps-late",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "steps-late",
+      prompt: {
+        clientMessageId: "turn-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Late steps" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.turn" && event.state !== "started"),
+      )
+      .toMatchObject({ state: "completed" });
+
+    const items = events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+    expect(items.filter((item) => item.type === "tool_call")).toEqual([]);
+    expect(items.filter((item) => item.type === "todo")).toHaveLength(1);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("gives repeated and literally suffixed update_steps titles distinct todo ids", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt":
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-ids",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+          });
+          update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-ids",
+            name: "update_steps",
+            status: "completed",
+            rawInput: { steps: [{ title: "Step", status: "done" }, { title: "Step", status: "pending" }, { title: "Step#2", status: "pending" }] },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "steps-ids",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "steps-ids",
+      prompt: {
+        clientMessageId: "turn-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Colliding steps" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.turn" && event.state !== "started"),
+      )
+      .toMatchObject({ state: "completed" });
+
+    const items = events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+    const todo = items.find((item) => item.type === "todo");
+    const ids = todo?.type === "todo" ? todo.items.map((item) => item.id) : [];
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
   } finally {
     await connection.close();
   }
