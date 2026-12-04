@@ -379,6 +379,7 @@ test.describe("Plugin sidebar items", () => {
     await test.step("on a wide layout the popover closes after navigating", async () => {
       await page.setViewportSize(WIDE);
       await gotoAppShell(page);
+      await approveSidebarPluginsInUi(page);
       const deploys = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
       await expect(deploys).toBeVisible({ timeout: 30_000 });
       await deploys.click();
