@@ -342,6 +342,18 @@ export const ru: TranslationResources = {
       clearSearch: "Очистить поиск",
     },
   },
+  board: {
+    title: "Доска",
+    columns: {
+      running: "Выполняются",
+      needsInput: "Требуют ввода",
+      failed: "С ошибкой",
+      idle: "Неактивные",
+    },
+    emptyColumn: "Нет сеансов",
+    checklistRemaining: "В списке задач осталось {{percent}} %",
+    hostUnavailable: "Не удалось обновить сеансы на {{host}}",
+  },
   agentList: {
     fallbackTitle: "Новая сессия",
     dateSections: {

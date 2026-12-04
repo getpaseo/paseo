@@ -342,6 +342,18 @@ export const ptBR: TranslationResources = {
       clearSearch: "Limpar busca",
     },
   },
+  board: {
+    title: "Quadro",
+    columns: {
+      running: "Em execução",
+      needsInput: "Requer intervenção",
+      failed: "Com falha",
+      idle: "Inativas",
+    },
+    emptyColumn: "Nenhuma sessão",
+    checklistRemaining: "Faltam {{percent}}% da lista de tarefas",
+    hostUnavailable: "Não foi possível atualizar as sessões de {{host}}",
+  },
   agentList: {
     fallbackTitle: "Nova sessão",
     dateSections: {

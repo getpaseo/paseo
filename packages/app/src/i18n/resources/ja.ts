@@ -343,6 +343,18 @@ export const ja: TranslationResources = {
       clearSearch: "検索をクリア",
     },
   },
+  board: {
+    title: "ボード",
+    columns: {
+      running: "実行中",
+      needsInput: "入力待ち",
+      failed: "失敗",
+      idle: "待機中",
+    },
+    emptyColumn: "セッションなし",
+    checklistRemaining: "チェックリストの残り {{percent}}%",
+    hostUnavailable: "{{host}} のセッションを更新できませんでした",
+  },
   agentList: {
     fallbackTitle: "新しいセッション",
     dateSections: {

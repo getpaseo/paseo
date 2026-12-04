@@ -338,6 +338,18 @@ export const ar: TranslationResources = {
       clearSearch: "مسح البحث",
     },
   },
+  board: {
+    title: "لوحة العمل",
+    columns: {
+      running: "قيد التشغيل",
+      needsInput: "بانتظار إدخال",
+      failed: "فشل",
+      idle: "خامل",
+    },
+    emptyColumn: "لا توجد جلسات",
+    checklistRemaining: "تبقّى {{percent}}٪ من قائمة المهام",
+    hostUnavailable: "تعذّر تحديث الجلسات من {{host}}",
+  },
   agentList: {
     fallbackTitle: "جلسة جديدة",
     dateSections: {

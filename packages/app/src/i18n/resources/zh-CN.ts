@@ -338,6 +338,18 @@ export const zhCN: TranslationResources = {
       clearSearch: "清除搜索",
     },
   },
+  board: {
+    title: "看板",
+    columns: {
+      running: "运行中",
+      needsInput: "等待输入",
+      failed: "失败",
+      idle: "空闲",
+    },
+    emptyColumn: "暂无会话",
+    checklistRemaining: "清单还剩 {{percent}}%",
+    hostUnavailable: "无法更新来自 {{host}} 的会话",
+  },
   agentList: {
     fallbackTitle: "新会话",
     dateSections: {

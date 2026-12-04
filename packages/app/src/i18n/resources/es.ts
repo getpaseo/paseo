@@ -343,6 +343,18 @@ export const es: TranslationResources = {
       clearSearch: "Borrar búsqueda",
     },
   },
+  board: {
+    title: "Tablero",
+    columns: {
+      running: "En ejecución",
+      needsInput: "Requiere intervención",
+      failed: "Con errores",
+      idle: "Inactivas",
+    },
+    emptyColumn: "No hay sesiones",
+    checklistRemaining: "Queda el {{percent}} % de la lista de tareas",
+    hostUnavailable: "No se pudieron actualizar las sesiones de {{host}}",
+  },
   agentList: {
     fallbackTitle: "Nueva sesión",
     dateSections: {

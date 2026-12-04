@@ -337,6 +337,18 @@ export const en = {
       clearSearch: "Clear search",
     },
   },
+  board: {
+    title: "Board",
+    columns: {
+      running: "Running",
+      needsInput: "Needs input",
+      failed: "Failed",
+      idle: "Idle",
+    },
+    emptyColumn: "No sessions",
+    checklistRemaining: "{{percent}}% of checklist left",
+    hostUnavailable: "Could not update sessions from {{host}}",
+  },
   agentList: {
     fallbackTitle: "New session",
     dateSections: {

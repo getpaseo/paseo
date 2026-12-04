@@ -374,6 +374,32 @@ test.describe("Sidebar workspace list", () => {
       await laptop.close();
     }
   });
+
+  test("opens an idle agent from the Board", async ({ page }) => {
+    const title = "Board test session";
+    const session = await seedMockAgentWorkspace({ repoPrefix: "sidebar-board-", title });
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await gotoAppShell(page);
+      await page.getByTestId("sidebar-board").click({ timeout: 30_000 });
+      await expect(page).toHaveURL(/\/board$/);
+
+      const card = page
+        .getByTestId("board-column-idle")
+        .getByRole("button", { name: /Board test session/ });
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await card.click();
+
+      const tab = page
+        .getByTestId(`workspace-tab-agent_${session.agentId}`)
+        .filter({ visible: true });
+      await expect(tab).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("recovers missing workspaces from a damaged legacy cache after reload", async ({
     page,
   }, testInfo) => {

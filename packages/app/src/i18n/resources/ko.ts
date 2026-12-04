@@ -339,6 +339,18 @@ export const ko: TranslationResources = {
       clearSearch: "검색 지우기",
     },
   },
+  board: {
+    title: "보드",
+    columns: {
+      running: "실행 중",
+      needsInput: "입력 필요",
+      failed: "실패",
+      idle: "대기 중",
+    },
+    emptyColumn: "세션 없음",
+    checklistRemaining: "체크리스트 {{percent}}% 남음",
+    hostUnavailable: "{{host}}의 세션을 업데이트할 수 없습니다",
+  },
   agentList: {
     fallbackTitle: "새 세션",
     dateSections: {
