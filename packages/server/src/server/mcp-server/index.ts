@@ -23,11 +23,10 @@ import { Approvals, ApprovalLimitError } from "./internal/approvals.js";
 import { CredentialLimitError, CredentialStore } from "./internal/credential-store.js";
 import { createMcpServerRequestListener } from "./internal/http-server.js";
 import { OAuthServer } from "./internal/oauth.js";
-import { knownOrigins } from "./internal/origins.js";
+import { knownOrigins, LOOPBACK_HOSTS, WILDCARD_HOSTS } from "./internal/origins.js";
 import { loadSigningKey } from "./internal/signing-key.js";
 
 const TUNNEL_EXPOSURE_ID = "mcp-server";
-const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
 
 export type McpServerErrorCode =
   | "invalid_config"
@@ -166,6 +165,33 @@ function assertCanConfigure(
   }
 }
 
+function widensListenHost(
+  current: DaemonMcpServerConfig,
+  next: DaemonMcpServerConfig,
+  patch: McpServerConfigPatch,
+): boolean {
+  if (patch.listenHost === undefined) return false;
+  const prevHost = (current.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST).trim().toLowerCase();
+  const nextHost = (next.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST).trim().toLowerCase();
+  if (nextHost === prevHost) return false;
+  return !(LOOPBACK_HOSTS.has(nextHost) && !LOOPBACK_HOSTS.has(prevHost));
+}
+
+function widensExposure(
+  current: DaemonMcpServerConfig,
+  next: DaemonMcpServerConfig,
+  patch: McpServerConfigPatch,
+  defaultPort: number,
+): boolean {
+  if (current.enabled !== true) return true;
+  if (widensListenHost(current, next, patch)) return true;
+  if (patch.port !== undefined && (next.port ?? defaultPort) !== (current.port ?? defaultPort)) {
+    return true;
+  }
+  if (patch.tunnelProviderId && next.tunnelProviderId !== current.tunnelProviderId) return true;
+  return Boolean(patch.publicUrl && next.publicUrl !== current.publicUrl);
+}
+
 function exposesUnauthenticatedDefaults(
   current: DaemonMcpServerConfig,
   next: DaemonMcpServerConfig,
@@ -174,30 +200,9 @@ function exposesUnauthenticatedDefaults(
 ): boolean {
   const prevAuth = resolveAuth(current);
   const nextAuth = resolveAuth(next);
-  const nextUnauthenticated = !nextAuth.oauth && !nextAuth.bearerTokens;
-  if (!nextUnauthenticated) return false;
-
-  const disablesAuth = prevAuth.oauth || prevAuth.bearerTokens;
-  if (disablesAuth) return true;
-  if (next.enabled !== true) return false;
-
-  const startsListener = current.enabled !== true;
-  const changesListenHost =
-    patch.listenHost !== undefined &&
-    (next.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST) !==
-      (current.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST);
-  const changesPort =
-    patch.port !== undefined && (next.port ?? defaultPort) !== (current.port ?? defaultPort);
-  const attachesTunnel =
-    patch.tunnelProviderId !== undefined &&
-    patch.tunnelProviderId !== null &&
-    next.tunnelProviderId !== current.tunnelProviderId;
-  const setsPublicUrl =
-    patch.publicUrl !== undefined &&
-    patch.publicUrl !== null &&
-    next.publicUrl !== current.publicUrl;
-
-  return startsListener || changesListenHost || changesPort || attachesTunnel || setsPublicUrl;
+  if (nextAuth.oauth || nextAuth.bearerTokens) return false;
+  if (prevAuth.oauth || prevAuth.bearerTokens) return true;
+  return next.enabled === true && widensExposure(current, next, patch, defaultPort);
 }
 
 function mergeMcpServerConfig(

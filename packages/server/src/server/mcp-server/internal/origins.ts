@@ -1,7 +1,8 @@
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 
-const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
+export const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
+export const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LOOPBACK_ALIASES = ["127.0.0.1", "localhost", "[::1]"];
 
 export interface KnownOriginsInput {
@@ -33,7 +34,7 @@ function interfaceAddresses(): string[] {
 
 function listenerHostsFor(host: string): string[] {
   if (WILDCARD_HOSTS.has(host)) return [...LOOPBACK_ALIASES, ...interfaceAddresses()];
-  if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
+  if (LOOPBACK_HOSTS.has(host)) {
     return [host, ...LOOPBACK_ALIASES];
   }
   return [host];

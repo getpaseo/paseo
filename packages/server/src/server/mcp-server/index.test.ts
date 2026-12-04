@@ -213,11 +213,14 @@ describe("PaseoMcpServer", () => {
 
     await mcpServer.configure({
       enabled: true,
+      listenHost: "0.0.0.0",
       publicUrl: "https://old.example.com",
     });
     await expect(
       mcpServer.configure({ publicUrl: "https://new.example.com" }, tunnelOperator),
     ).rejects.toMatchObject({ code: "permission_denied" });
+    const narrowedHost = await mcpServer.configure({ listenHost: "127.0.0.1" }, tunnelOperator);
+    expect(narrowedHost.listener.host).toBe("127.0.0.1");
     await expect(
       mcpServer.configure({ listenHost: "0.0.0.0" }, tunnelOperator),
     ).rejects.toMatchObject({ code: "permission_denied" });
