@@ -1,12 +1,12 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { expect, test } from "../support/fixtures";
-import { openSettings } from "../support/helpers/app";
-import { openFileExplorer } from "../support/helpers/file-explorer";
-import { gotoWorkspace } from "../support/helpers/launcher";
-import { seedWorkspace } from "../support/helpers/seed-client";
-import { openChangesPanel } from "../support/helpers/workspace-tabs";
+import { expect, test } from "../../app/e2e/support/fixtures";
+import { openSettings } from "../../app/e2e/support/helpers/app";
+import { openFileExplorer } from "../../app/e2e/support/helpers/file-explorer";
+import { gotoWorkspace } from "../../app/e2e/support/helpers/launcher";
+import { seedWorkspace } from "../../app/e2e/support/helpers/seed-client";
+import { openChangesPanel } from "../../app/e2e/support/helpers/workspace-tabs";
 
 async function installDesktopChromeHost(
   page: Page,
