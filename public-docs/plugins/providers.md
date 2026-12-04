@@ -781,6 +781,13 @@ early update, read it from `context.previous`, the call as Paseo last presented 
 [Hermes terminal transformer](https://github.com/getpaseo/paseo/blob/main/plugins/hermes-provider/server/terminal-command.ts)
 keeps the command from Hermes's first update this way.
 
+Use `toolCallTimeline` when an agent represents a non-tool timeline concept, such as a task
+checklist, as an ACP tool call. Return a `ProviderTimelineItem` or array of items to replace the
+tool row, `[]` to suppress an intermediate update without emitting anything, or `undefined` to
+keep the standard tool card. The
+[Antigravity tool transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/tool-calls.ts)
+maps `update_steps` calls into `todo` items this way.
+
 Use `sessionOpen` when an ACP agent needs extension metadata on `session/new` or `session/load`.
 The hook receives the system prompt and the agent capabilities' `_meta` from `initialize`.
 Return `metadata` to add fields to the session request's `_meta`.

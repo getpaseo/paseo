@@ -635,6 +635,8 @@ interface AcpToolCallPresentation {
 interface AcpToolCallState extends AcpToolCallPresentation {
   /** False when `includeToolCall` kept the call out of the timeline; it still backs permissions. */
   included: boolean;
+  /** True when `toolCallTimeline` replaced this call's tool row. */
+  replaced: boolean;
 }
 
 interface OrderedLoad {
@@ -663,6 +665,8 @@ class AcpRuntime {
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
+  /** IDs of calls that were open when `toolCallTimeline` replaced them; also suppressed on cancel. */
+  private readonly replacedOpenToolIds = new Set<string>();
   private readonly canceledToolCallIds = new Set<string>();
   // Running tool rows published by transformers; the turn's terminal closes any left open.
   private readonly vendorToolCalls = new Map<string, ToolCallTimelineItem>();
@@ -1350,6 +1354,7 @@ class AcpRuntime {
   ): Promise<InterruptResult> {
     active.retired = true;
     for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
     const killGraceMs =
       this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
     const error: ProviderError | undefined = this.agentCapabilities.loadSession
@@ -1373,6 +1378,7 @@ class AcpRuntime {
     // Record open tools owned by Stop before writing session/cancel so any failure
     // update arriving during cancel preserves their canceled state.
     for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
     let cancelTimedOut = false;
     if (!this.closing) {
       try {
@@ -2187,7 +2193,7 @@ class AcpRuntime {
     const preserve = options?.preserveQualifyingOpenTools === true;
     for (const [id, tool] of this.toolCalls) {
       const snapshot = tool.presentation;
-      if (!tool.included) continue;
+      if (!tool.included || tool.replaced) continue;
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
@@ -2200,6 +2206,7 @@ class AcpRuntime {
         source: { ...tool.source, status: completed.status },
         presentation: completed,
         included: true,
+        replaced: false,
       });
       this.emit({
         type: "timeline.item",
@@ -2240,6 +2247,26 @@ class AcpRuntime {
     return { source, presentation };
   }
 
+  private transformToolCallTimeline(
+    snapshot: AcpToolCallSnapshot,
+    previous: AcpToolCallSnapshot | undefined,
+  ): readonly ProviderTimelineItem[] | undefined {
+    const context = {
+      sessionId: this.options.boundarySessionId,
+      mcpServerNames: this.mcpServerNames,
+      previous,
+    };
+    for (const transformer of this.transformers) {
+      const transformed = transformer.toolCallTimeline?.(snapshot, context);
+      if (transformed !== undefined) {
+        return Array.isArray(transformed)
+          ? (transformed as readonly ProviderTimelineItem[])
+          : [transformed as ProviderTimelineItem];
+      }
+    }
+    return undefined;
+  }
+
   private reduceToolCall(
     update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>,
     wireSeq: number,
@@ -2264,8 +2291,26 @@ class AcpRuntime {
       this.toolKeepsTurnOpen(current);
     const { source, presentation: snapshot } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
-    this.toolCalls.set(snapshot.id, { source, presentation: snapshot, included });
-    if (!included) return;
+    if (!included) {
+      this.toolCalls.set(snapshot.id, {
+        source,
+        presentation: snapshot,
+        included: false,
+        replaced: false,
+      });
+      return;
+    }
+    const replacement = this.transformToolCallTimeline(snapshot, current);
+    if (replacement !== undefined) {
+      this.applyToolCallReplacement(source, snapshot, replacement, wasOpenQualifying, wireSeq);
+      return;
+    }
+    this.toolCalls.set(snapshot.id, {
+      source,
+      presentation: snapshot,
+      included: true,
+      replaced: false,
+    });
     if (update.sessionUpdate === "tool_call") this.fallbackChunkIds.clear();
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
@@ -2284,6 +2329,31 @@ class AcpRuntime {
     const isOpenQualifying =
       this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
+  }
+
+  /** Publishes a replaced call's timeline items and keeps its row off the timeline. */
+  private applyToolCallReplacement(
+    source: AcpToolCallSnapshot,
+    snapshot: AcpToolCallSnapshot,
+    replacement: readonly ProviderTimelineItem[],
+    wasOpenQualifying: boolean,
+    wireSeq: number,
+  ): void {
+    this.toolCalls.set(snapshot.id, {
+      source,
+      presentation: snapshot,
+      included: true,
+      replaced: true,
+    });
+    const wasOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
+    this.liveOpenToolIds.delete(snapshot.id);
+    if (wasOpen) this.replacedOpenToolIds.add(snapshot.id);
+    if (replacement.length > 0) {
+      this.fallbackChunkIds.clear();
+      this.recordLastAssistantMessage(undefined);
+      for (const item of replacement) this.emitVendorTimelineItem(item);
+    }
+    this.noteDeferredToolTransition(wasOpenQualifying, false, false, snapshot, wireSeq);
   }
 
   private initializeObservers(
@@ -2398,15 +2468,7 @@ class AcpRuntime {
       if (this.configTransaction) this.stagedTransformerConfig = update.config;
       else this.emitConfigSnapshot(update.config);
     } else if (update.type === "timeline") {
-      if (update.item.type === "tool_call") {
-        if (update.item.status === "running") this.vendorToolCalls.set(update.item.id, update.item);
-        else this.vendorToolCalls.delete(update.item.id);
-      }
-      this.emit({
-        type: "timeline.item",
-        sessionId: this.options.boundarySessionId,
-        item: update.item,
-      });
+      this.emitVendorTimelineItem(update.item);
     } else {
       this.emit({
         type: "session.notice",
@@ -2414,6 +2476,18 @@ class AcpRuntime {
         notice: update.notice,
       });
     }
+  }
+
+  private emitVendorTimelineItem(item: ProviderTimelineItem): void {
+    if (item.type === "tool_call") {
+      if (item.status === "running") this.vendorToolCalls.set(item.id, item);
+      else this.vendorToolCalls.delete(item.id);
+    }
+    this.emit({
+      type: "timeline.item",
+      sessionId: this.options.boundarySessionId,
+      item,
+    });
   }
 
   private call<Value>(operation: Promise<Value>): Promise<Value> {
@@ -2514,6 +2588,7 @@ class AcpRuntime {
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
+    this.replacedOpenToolIds.clear();
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);
     const outcome =
