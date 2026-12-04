@@ -6,6 +6,8 @@ import { SettingsRowHeader, type SettingsRowHintStatus } from "./row-header";
 
 interface SettingsCollapsibleRowProps {
   label: string;
+  /** An icon or status indicator shown before the label. */
+  leading?: ReactNode;
   /** A line under the label explaining the group. */
   hint?: string;
   hintStatus?: SettingsRowHintStatus;
@@ -13,6 +15,8 @@ interface SettingsCollapsibleRowProps {
   summary?: string;
   /** A control acting on the row's subject in place, such as a switch, before the chevron. */
   control?: ReactNode;
+  /** Passive trailing element (such as a pill) shown before the chevron. */
+  trailing?: ReactNode;
   /** Names the expand/collapse button for assistive tech when the label alone is not enough. */
   accessibilityLabel?: string;
   defaultExpanded?: boolean;
@@ -28,10 +32,12 @@ interface SettingsCollapsibleRowProps {
  */
 export function SettingsCollapsibleRow({
   label,
+  leading,
   hint,
   hintStatus,
   summary,
   control,
+  trailing,
   accessibilityLabel,
   defaultExpanded = false,
   testID,
@@ -50,10 +56,12 @@ export function SettingsCollapsibleRow({
     <View testID={testID}>
       <SettingsRowHeader
         label={label}
+        leading={leading}
         hint={hint}
         hintStatus={hintStatus}
         summary={summary}
         control={control}
+        trailing={trailing}
         accessibilityLabel={accessibilityLabel}
         onPress={toggle}
         expanded={expanded}

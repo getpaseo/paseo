@@ -79,6 +79,7 @@ describe("unlisted agent resolution", () => {
       status: "archived",
       archivedAt: "2026-11-15T00:00:00.000Z",
     });
+    expect(client.fetchAgentsCallCount).toBe(0);
     expect(client.fetchAgentCalls).toEqual([unlistedId]);
     expect(client.archived).toEqual([unlistedId]);
     expect(client.closed).toBe(true);

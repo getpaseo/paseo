@@ -7,6 +7,7 @@ import {
   hostRuntimeSyncHost,
   type SyncClient,
 } from "@/sync";
+import { optimisticPromoteAgentQueueItem, optimisticRemoveAgentQueueItem } from "./overlays";
 
 type AgentQueueClient = SyncClient &
   Pick<DaemonClient, "withdrawAgentQueueItem" | "promoteAgentQueueItem">;
@@ -17,13 +18,12 @@ export interface AgentQueueSnapshot {
   held: boolean;
   /** Admission order. The first row is sent next. */
   items: readonly PaseoAgentQueueItem[];
-  /** Rows with a command in flight. */
+  /** Rows with a command or optimistic enqueue in flight. */
   busy: ReadonlySet<string>;
 }
 
 /**
- * One agent's queue as the host holds it. The host is the only writer: a command changes
- * nothing here until the host answers it.
+ * One agent's queue as the host holds it, with optimistic overlays for in-flight queue commands.
  */
 export function createAgentQueueModel({
   serverId,
@@ -45,21 +45,21 @@ export function createAgentQueueModel({
     active: initialActive,
   });
   let busy: ReadonlySet<string> = new Set();
-  // Rows the host confirmed it removed. A later change to a row arrives as a new row object.
-  const withdrawn = new WeakSet<PaseoAgentQueueItem>();
-  let view: { source: unknown; snapshot: AgentQueueSnapshot } | null = null;
+  let view: { source: unknown; busy: ReadonlySet<string>; snapshot: AgentQueueSnapshot } | null =
+    null;
   const listeners = new Set<() => void>();
 
   const getSnapshot = (): AgentQueueSnapshot => {
     const source = store.getSnapshot();
-    if (view?.source !== source) {
+    if (view?.source !== source || view.busy !== busy) {
       view = {
         source,
+        busy,
         snapshot: {
           status: source.status,
           held: source.data?.meta.held ?? false,
-          items: source.data?.items.filter((item) => !withdrawn.has(item)) ?? [],
-          busy,
+          items: source.data?.items ?? [],
+          busy: mergeSets(busy, source.pending),
         },
       };
     }
@@ -76,20 +76,19 @@ export function createAgentQueueModel({
     return client;
   };
 
-  // The row as the host last sent it, which an update during a command may have replaced.
-  const hide = (messageId: string) => {
-    const row = store.getSnapshot().data?.items.find((entry) => entry.id === messageId);
-    if (row) withdrawn.add(row);
-  };
-
   /** Runs one command per row at a time. Returns null when the row cannot take one. */
-  const command = async <T>(messageId: string, run: () => Promise<T>): Promise<T | null> => {
-    const row = getSnapshot().items.find((entry) => entry.id === messageId);
-    if (!row || row.state === "dispatching" || busy.has(messageId)) return null;
+  const command = async <T>(
+    messageId: string,
+    run: (client: AgentQueueClient) => Promise<T>,
+  ): Promise<T | null> => {
+    const snapshot = getSnapshot();
+    const row = snapshot.items.find((entry) => entry.id === messageId);
+    if (!row || row.state === "dispatching" || snapshot.busy.has(messageId)) return null;
+    const client = connected();
     busy = new Set(busy).add(messageId);
     changed();
     try {
-      return await run();
+      return await run(client);
     } finally {
       const next = new Set(busy);
       next.delete(messageId);
@@ -110,19 +109,48 @@ export function createAgentQueueModel({
     },
     setActive: store.setActive,
     retry: store.retry,
-    withdraw: (messageId: string) =>
-      command(messageId, async () => {
-        const result = await connected().withdrawAgentQueueItem(agentId, messageId);
+    withdraw: (messageId: string, options?: { optimistic?: boolean }) =>
+      command(messageId, async (client) => {
+        if (options?.optimistic) {
+          const overlay = optimisticRemoveAgentQueueItem(client, agentId, messageId);
+          try {
+            const result = await client.withdrawAgentQueueItem(agentId, messageId);
+            if (result.withdrawn) overlay.commit();
+            else overlay.rollback();
+            return result;
+          } catch (error) {
+            overlay.rollback();
+            throw error;
+          }
+        }
+        const result = await client.withdrawAgentQueueItem(agentId, messageId);
         // The host confirmed the removal. Hide the row now so it is not pressable again
         // between this answer and the next update.
-        if (result.withdrawn) hide(messageId);
+        if (result.withdrawn) optimisticRemoveAgentQueueItem(client, agentId, messageId).commit();
         return result;
       }),
     promote: (messageId: string, activeTurnBehavior: ActiveTurnBehavior) =>
-      command(messageId, async () =>
-        connected().promoteAgentQueueItem(agentId, messageId, activeTurnBehavior),
-      ),
+      command(messageId, async (client) => {
+        const overlay = optimisticPromoteAgentQueueItem(client, agentId, messageId);
+        try {
+          const result = await client.promoteAgentQueueItem(agentId, messageId, activeTurnBehavior);
+          if (result.promoted) overlay.commit();
+          else overlay.rollback();
+          return result;
+        } catch (error) {
+          overlay.rollback();
+          throw error;
+        }
+      }),
   };
+}
+
+function mergeSets(left: ReadonlySet<string>, right: ReadonlySet<string>): ReadonlySet<string> {
+  if (left.size === 0) return right;
+  if (right.size === 0) return left;
+  const merged = new Set(left);
+  for (const value of right) merged.add(value);
+  return merged;
 }
 
 export type AgentQueueModel = ReturnType<typeof createAgentQueueModel>;

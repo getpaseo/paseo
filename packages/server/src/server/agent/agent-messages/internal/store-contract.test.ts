@@ -1,18 +1,30 @@
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import {
+  DatabaseClosedError,
+  openDaemonDatabase,
+  type DaemonDatabase,
+} from "../../../database/index.js";
+import { timelineSchema } from "../../timeline/index.js";
 import {
   MAX_AGENT_QUEUE_DEPTH,
-  createJsonAgentMessageQueueStore,
+  agentMessageQueueSchema,
   createMemoryAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
   type AgentMessageQueueStore,
   type EnqueueStoreInput,
 } from "../index.js";
 
+const openDatabases: DaemonDatabase[] = [];
 const temporaryHomes: string[] = [];
 
 afterEach(async () => {
+  for (const database of openDatabases.splice(0).toReversed()) {
+    database.close();
+  }
   await Promise.all(
     temporaryHomes.splice(0).map((home) => rm(home, { recursive: true, force: true })),
   );
@@ -24,16 +36,14 @@ async function createTempHome(): Promise<string> {
   return home;
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    await access(filePath);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return false;
-    }
-    throw error;
-  }
+function openQueueDatabase(home: string): DaemonDatabase {
+  const database = openDaemonDatabase({
+    path: join(home, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
+  openDatabases.push(database);
+  return database;
 }
 
 function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInput {
@@ -51,6 +61,7 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     urgency: overrides.urgency === undefined ? null : overrides.urgency,
     held: overrides.held ?? false,
     ...(overrides.fingerprint !== undefined ? { fingerprint: overrides.fingerprint } : {}),
+    ...(overrides.insertBeforeId !== undefined ? { insertBeforeId: overrides.insertBeforeId } : {}),
   };
 }
 
@@ -65,10 +76,11 @@ const adapters: AdapterFactory[] = [
     create: async () => ({ store: createMemoryAgentMessageQueueStore() }),
   },
   {
-    name: "json",
+    name: "sqlite",
     create: async () => {
       const home = await createTempHome();
-      return { store: createJsonAgentMessageQueueStore(home), home };
+      const database = openQueueDatabase(home);
+      return { store: createSqliteAgentMessageQueueStore(database), home };
     },
   },
 ];
@@ -180,6 +192,130 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
       "agent-1:msg-2:2",
       "agent-2:msg-other:1",
     ]);
+  });
+
+  test("round-trips NUL bytes, lone surrogates, CJK, and payloads over 64 KiB losslessly", async () => {
+    const { store } = await adapter.create();
+    const trickyId = "msg\0middle\ud800lone\udfff";
+    const secondId = "before\0\ud800id";
+    const trickyMode = "mode\0\ud800custom";
+    const trickyFingerprint = "fp\0\ud800hash";
+    const trickyText = `prefix\0middle\ud800lone\udfff日本語🚀${"x".repeat(70 * 1024)}`;
+    const largeAttachmentText = `attach\0\ud800${"y".repeat(70 * 1024)}`;
+
+    const inserted = await store.enqueue(
+      makeInput({
+        id: trickyId,
+        text: trickyText,
+        sessionMode: trickyMode,
+        fingerprint: trickyFingerprint,
+        source: { kind: "agent-message", agentId: "sender-1", title: "Worker\0\ud800日本語" },
+        attachments: [
+          {
+            type: "text",
+            fileName: "big.txt",
+            mimeType: "text/plain",
+            size: largeAttachmentText.length,
+            text: largeAttachmentText,
+          },
+        ],
+      }),
+    );
+
+    expect(inserted.status).toBe("inserted");
+
+    // Idempotency, insertBeforeId, markDispatching, revertDispatching, promote, clearUrgency,
+    // withdraw, and remove must all match the exact unmangled id.
+    const dup = await store.enqueue(
+      makeInput({ id: trickyId, text: "ignored", fingerprint: trickyFingerprint }),
+    );
+    expect(dup).toMatchObject({ status: "duplicate", record: { id: trickyId } });
+
+    const before = await store.enqueue(
+      makeInput({ id: secondId, text: "ahead", insertBeforeId: trickyId, urgency: "steer" }),
+    );
+    expect(before).toMatchObject({ status: "inserted", record: { id: secondId, seq: 1 } });
+
+    await store.clearUrgency("agent-1", [secondId]);
+    const promoted = await store.promote("agent-1", trickyId, "interrupt");
+    expect(promoted.status).toBe("promoted");
+    if (promoted.status === "promoted") {
+      expect(promoted.promoted.map((item) => item.id)).toEqual([secondId, trickyId]);
+    }
+
+    const marked = await store.markDispatching("agent-1", [trickyId], "2026-11-30T07:05:00.000Z");
+    expect(marked.map((item) => item.id)).toEqual([trickyId]);
+    await store.revertDispatching("agent-1", [trickyId]);
+
+    const listed = await store.listByRecipient("agent-1");
+    expect(listed.map((item) => item.id)).toEqual([secondId, trickyId]);
+    expect(listed[1]!.text).toBe(trickyText);
+    expect(listed[1]!.sessionMode).toBe(trickyMode);
+    expect(listed[1]!.fingerprint).toBe(trickyFingerprint);
+    expect(listed[1]!.source).toEqual({
+      kind: "agent-message",
+      agentId: "sender-1",
+      title: "Worker\0\ud800日本語",
+    });
+    expect(listed[1]!.attachments).toEqual([
+      {
+        type: "text",
+        fileName: "big.txt",
+        mimeType: "text/plain",
+        size: largeAttachmentText.length,
+        text: largeAttachmentText,
+      },
+    ]);
+
+    expect(await store.withdraw("agent-1", secondId)).toMatchObject({
+      status: "withdrawn",
+      item: { id: secondId },
+    });
+    await store.remove("agent-1", [trickyId]);
+    expect(await store.listByRecipient("agent-1")).toEqual([]);
+  });
+
+  test("insertBeforeId preserves ordering, shifts contiguous tails, and keeps nextSeq monotonic", async () => {
+    const { store } = await adapter.create();
+
+    await store.enqueue(makeInput({ id: "m1", text: "one" }));
+    await store.enqueue(makeInput({ id: "m2", text: "two" }));
+    await store.enqueue(makeInput({ id: "m3", text: "three" }));
+    await store.enqueue(makeInput({ id: "m4", text: "four" }));
+
+    // Create a gap at seq 3 by withdrawing m3.
+    expect(await store.withdraw("agent-1", "m3")).toMatchObject({ status: "withdrawn" });
+
+    // Insert before m1: m1 (1->2), m2 (2->3), gap at 3 absorbs shift so m4 stays at 4.
+    const beforeFirst = await store.enqueue(
+      makeInput({ id: "m0", text: "zero", insertBeforeId: "m1" }),
+    );
+    expect(beforeFirst).toMatchObject({ status: "inserted", record: { id: "m0", seq: 1 } });
+    expect((await store.listByRecipient("agent-1")).map((item) => [item.id, item.seq])).toEqual([
+      ["m0", 1],
+      ["m1", 2],
+      ["m2", 3],
+      ["m4", 4],
+    ]);
+
+    // Insert before m4: shifts m4 (4->5) and advances nextSeq past both old nextSeq+1 and maxSeq+1.
+    const beforeTail = await store.enqueue(
+      makeInput({ id: "m3b", text: "three-b", insertBeforeId: "m4" }),
+    );
+    expect(beforeTail).toMatchObject({ status: "inserted", record: { id: "m3b", seq: 4 } });
+    expect((await store.listByRecipient("agent-1")).map((item) => [item.id, item.seq])).toEqual([
+      ["m0", 1],
+      ["m1", 2],
+      ["m2", 3],
+      ["m3b", 4],
+      ["m4", 5],
+    ]);
+
+    // Missing insertBeforeId falls back to appending at nextSeq.
+    const fallback = await store.enqueue(
+      makeInput({ id: "m5", text: "five", insertBeforeId: "does-not-exist" }),
+    );
+    expect(fallback).toMatchObject({ status: "inserted", record: { id: "m5", seq: 7 } });
   });
 
   test("clones inputs and returned records so external mutations cannot corrupt store state", async () => {
@@ -375,6 +511,31 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     expect("dispatchAttemptedAt" in items[2]!).toBe(false);
   });
 
+  test("clearUrgency clears urgency for matching ids without changing held or state", async () => {
+    const { store } = await adapter.create();
+
+    await store.enqueue(makeInput({ id: "m1", urgency: "interrupt", held: false }));
+    await store.enqueue(makeInput({ id: "m2", urgency: "steer", held: true }));
+    await store.enqueue(makeInput({ id: "m3", urgency: null, held: false }));
+    await store.markDispatching("agent-1", ["m1"], "2026-11-30T07:05:00.000Z");
+
+    await store.clearUrgency("agent-1", ["m1", "m3", "missing"]);
+    await store.clearUrgency("agent-1", []);
+
+    expect(
+      (await store.listByRecipient("agent-1")).map((item) => ({
+        id: item.id,
+        urgency: item.urgency,
+        held: item.held,
+        state: item.state,
+      })),
+    ).toEqual([
+      { id: "m1", urgency: null, held: false, state: "dispatching" },
+      { id: "m2", urgency: "steer", held: true, state: "queued" },
+      { id: "m3", urgency: null, held: false, state: "queued" },
+    ]);
+  });
+
   test("markHeld marks all items held and clears urgency while preserving state", async () => {
     const { store } = await adapter.create();
 
@@ -400,6 +561,19 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
         urgency: null,
         state: "queued",
       }),
+    ]);
+
+    await store.clearHeld("agent-1");
+    expect(
+      (await store.listByRecipient("agent-1")).map((item) => ({
+        id: item.id,
+        held: item.held,
+        urgency: item.urgency,
+        state: item.state,
+      })),
+    ).toEqual([
+      { id: "m1", held: false, urgency: null, state: "dispatching" },
+      { id: "m2", held: false, urgency: null, state: "queued" },
     ]);
   });
 
@@ -523,7 +697,7 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     }
   });
 
-  test("rejects path traversal and invalid recipient ids on every recipient-scoped operation", async () => {
+  test("rejects invalid recipient ids on every recipient-scoped operation", async () => {
     const { store } = await adapter.create();
     const invalidIds = ["", ".", "..", "../escape", "a/b", "a\\b", "a\0b", "agent.json"];
 
@@ -539,6 +713,9 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
         /Invalid agent queue recipient/,
       );
       await expect(store.markHeld(badId)).rejects.toThrow(/Invalid agent queue recipient/);
+      await expect(store.clearUrgency(badId, ["msg-1"])).rejects.toThrow(
+        /Invalid agent queue recipient/,
+      );
       await expect(store.promote(badId, "msg-1", "steer")).rejects.toThrow(
         /Invalid agent queue recipient/,
       );
@@ -549,29 +726,51 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
   });
 });
 
-describe("createJsonAgentMessageQueueStore persistence & file hygiene", () => {
-  test("persists items, states, and monotonic nextSeq across store restarts", async () => {
+describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
+  test("persists items, states, payloads, and monotonic nextSeq across database reopen", async () => {
     const home = await createTempHome();
-    const store1 = createJsonAgentMessageQueueStore(home);
+    const db1 = openQueueDatabase(home);
+    const store1 = createSqliteAgentMessageQueueStore(db1);
+    const largeText = `first\0\ud800${"z".repeat(70 * 1024)}`;
 
     await store1.enqueue(
       makeInput({
         id: "m1",
-        text: "first",
+        text: largeText,
         source: { kind: "change-request-update", url: "https://github.com/getpaseo/paseo/pull/1" },
+        sessionMode: "plan",
         fingerprint: "fp-1",
       }),
     );
-    await store1.enqueue(makeInput({ id: "m2", text: "second", held: true }));
+    await store1.enqueue(
+      makeInput({
+        id: "m2",
+        text: "second",
+        held: true,
+        providerSwitch: {
+          provider: "codex",
+          model: "gpt-5.4",
+          modeId: "auto",
+          thinkingOptionId: null,
+        },
+      }),
+    );
     await store1.enqueue(makeInput({ id: "m3", text: "third" }));
     await store1.markDispatching("agent-1", ["m1"], "2026-11-30T07:10:00.000Z");
     await store1.withdraw("agent-1", "m3");
+    db1.close();
 
-    const restarted = createJsonAgentMessageQueueStore(home);
+    // Never creates the legacy agent-queues directory.
+    await expect(access(join(home, "agent-queues"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const db2 = openQueueDatabase(home);
+    const restarted = createSqliteAgentMessageQueueStore(db2);
     expect(await restarted.listAll()).toEqual([
       expect.objectContaining({
         id: "m1",
         seq: 1,
+        text: largeText,
+        sessionMode: "plan",
         state: "dispatching",
         dispatchAttemptedAt: "2026-11-30T07:10:00.000Z",
         fingerprint: "fp-1",
@@ -581,142 +780,69 @@ describe("createJsonAgentMessageQueueStore persistence & file hygiene", () => {
         seq: 2,
         held: true,
         state: "queued",
+        providerSwitch: {
+          provider: "codex",
+          model: "gpt-5.4",
+          modeId: "auto",
+          thinkingOptionId: null,
+        },
       }),
     ]);
 
     const afterRestartEnqueue = await restarted.enqueue(makeInput({ id: "m4", text: "fourth" }));
     expect(afterRestartEnqueue).toMatchObject({ status: "inserted", record: { id: "m4", seq: 4 } });
+
+    // Monotonic nextSeq also survives clearRecipient + reopen.
+    await restarted.clearRecipient("agent-1");
+    db2.close();
+
+    const db3 = openQueueDatabase(home);
+    const afterClear = createSqliteAgentMessageQueueStore(db3);
+    const fifth = await afterClear.enqueue(makeInput({ id: "m5", text: "fifth" }));
+    expect(fifth).toMatchObject({ status: "inserted", record: { id: "m5", seq: 5 } });
   });
 
-  test("deletes empty recipient queue files and avoids creating files for empty operations", async () => {
+  test("registers agent_message_queues schema alongside timelineSchema and leaves empty recipients untouched", async () => {
     const home = await createTempHome();
-    const store = createJsonAgentMessageQueueStore(home);
-    const queueFile = join(home, "agent-queues", "agent-1.json");
+    const database = openDaemonDatabase({
+      path: join(home, "paseo.db"),
+      modules: [timelineSchema, agentMessageQueueSchema],
+      logger: createTestLogger(),
+    });
+    openDatabases.push(database);
 
+    const version = database.read((sql) =>
+      sql.get<{ version: number; min_reader_version: number }>(
+        "SELECT version, min_reader_version FROM schema_versions WHERE module = ?",
+        "agent_message_queues",
+      ),
+    );
+    expect(version).toEqual({ version: 1, min_reader_version: 1 });
+
+    const store = createSqliteAgentMessageQueueStore(database);
     expect(await store.listByRecipient("agent-1")).toEqual([]);
     expect(await store.markHeld("agent-1")).toEqual([]);
     expect(await store.withdraw("agent-1", "missing")).toEqual({ status: "not_found" });
     expect(await store.promote("agent-1", "missing", "steer")).toEqual({ status: "not_found" });
+    await store.clearUrgency("agent-1", ["missing"]);
     await store.remove("agent-1", ["missing"]);
     expect(await store.clearRecipient("agent-1")).toEqual([]);
-    expect(await fileExists(queueFile)).toBe(false);
 
-    await store.enqueue(makeInput({ id: "m1" }));
-    expect(await fileExists(queueFile)).toBe(true);
-
-    await store.withdraw("agent-1", "m1");
-    expect(await fileExists(queueFile)).toBe(false);
-
-    await store.enqueue(makeInput({ id: "m2" }));
-    expect(await fileExists(queueFile)).toBe(true);
-    await store.remove("agent-1", ["m2"]);
-    expect(await fileExists(queueFile)).toBe(false);
-
-    await store.enqueue(makeInput({ id: "m3" }));
-    expect(await fileExists(queueFile)).toBe(true);
-    await store.clearRecipient("agent-1");
-    expect(await fileExists(queueFile)).toBe(false);
-
-    // Re-enqueuing in the same store instance still preserves monotonic seq after file deletion.
-    const next = await store.enqueue(makeInput({ id: "m4" }));
-    expect(next).toMatchObject({ status: "inserted", record: { id: "m4", seq: 4 } });
-  });
-
-  test("ignores hidden temp files in agent-queues directory during listAll", async () => {
-    const home = await createTempHome();
-    const queuesDir = join(home, "agent-queues");
-    await mkdir(queuesDir, { recursive: true });
-    await writeFile(join(queuesDir, ".agent-1.json.123.tmp"), "{not json", "utf8");
-
-    const store = createJsonAgentMessageQueueStore(home);
-    await store.enqueue(makeInput({ id: "m1" }));
-
-    expect((await store.listAll()).map((item) => item.id)).toEqual(["m1"]);
-  });
-
-  test("fails visibly on invalid persisted JSON, invalid schema, or recipientId mismatch", async () => {
-    const home = await createTempHome();
-    const queuesDir = join(home, "agent-queues");
-    await mkdir(queuesDir, { recursive: true });
-
-    await writeFile(join(queuesDir, "bad-json.json"), "{broken", "utf8");
-    await expect(
-      createJsonAgentMessageQueueStore(home).listByRecipient("bad-json"),
-    ).rejects.toThrow();
-
-    await writeFile(
-      join(queuesDir, "bad-schema.json"),
-      JSON.stringify({ version: 1, nextSeq: 1, items: [{ id: 42 }] }),
-      "utf8",
+    const recipientCount = database.read((sql) =>
+      sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM agent_message_queue_recipients"),
     );
-    await expect(
-      createJsonAgentMessageQueueStore(home).listByRecipient("bad-schema"),
-    ).rejects.toThrow();
+    expect(recipientCount?.count).toBe(0);
+  });
 
-    await writeFile(
-      join(queuesDir, "wrong-recipient.json"),
-      JSON.stringify({
-        version: 1,
-        nextSeq: 2,
-        items: [
-          {
-            id: "m1",
-            recipientId: "other-agent",
-            seq: 1,
-            enqueuedAt: "2026-11-30T07:00:00.000Z",
-            text: "hi",
-            attachments: [],
-            source: null,
-            unarchive: true,
-            clearPendingPermissions: false,
-            urgency: null,
-            held: false,
-            state: "queued",
-          },
-        ],
-      }),
-      "utf8",
+  test("rejects operations with DatabaseClosedError after the database closes", async () => {
+    const home = await createTempHome();
+    const database = openQueueDatabase(home);
+    const store = createSqliteAgentMessageQueueStore(database);
+    database.close();
+
+    await expect(store.listAll()).rejects.toBeInstanceOf(DatabaseClosedError);
+    await expect(store.enqueue(makeInput({ id: "m1" }))).rejects.toBeInstanceOf(
+      DatabaseClosedError,
     );
-    await expect(
-      createJsonAgentMessageQueueStore(home).listByRecipient("wrong-recipient"),
-    ).rejects.toThrow(/Mismatched recipientId/);
-  });
-
-  test("listAll sets one bad queue file aside and still loads every valid queue", async () => {
-    const home = await createTempHome();
-    const queuesDir = join(home, "agent-queues");
-    const writer = createJsonAgentMessageQueueStore(home);
-    await writer.enqueue(makeInput({ id: "m1", recipientId: "agent-1" }));
-    await writer.enqueue(makeInput({ id: "m2", recipientId: "agent-2" }));
-    await writeFile(join(queuesDir, "bad-agent.json"), "{broken", "utf8");
-    const corrupted: Array<{ recipientId: string; movedTo: string }> = [];
-    const store = createJsonAgentMessageQueueStore(home, {
-      onCorruptFile: ({ recipientId, movedTo }) => corrupted.push({ recipientId, movedTo }),
-    });
-
-    expect((await store.listAll()).map((item) => item.id)).toEqual(["m1", "m2"]);
-
-    const left = (await readdir(queuesDir)).filter((name) => name.startsWith("bad-agent"));
-    expect(left).toHaveLength(1);
-    const aside = left[0];
-    expect(aside).toMatch(/^bad-agent\.json\.corrupt\.\d+$/);
-    expect(await readFile(join(queuesDir, aside!), "utf8")).toBe("{broken");
-    expect(corrupted).toEqual([{ recipientId: "bad-agent", movedTo: join(queuesDir, aside!) }]);
-    // The recipient starts over with an empty queue.
-    await store.enqueue(makeInput({ id: "m3", recipientId: "bad-agent" }));
-    expect((await store.listByRecipient("bad-agent")).map((item) => item.id)).toEqual(["m3"]);
-  });
-
-  test("write failure rejects enqueue and does not pollute in-memory cache", async () => {
-    const home = await createTempHome();
-    const store = createJsonAgentMessageQueueStore(home);
-    expect(await store.listByRecipient("agent-1")).toEqual([]);
-
-    // Obstruct the target file path with a directory so rename fails.
-    await mkdir(join(home, "agent-queues", "agent-1.json"), { recursive: true });
-
-    await expect(store.enqueue(makeInput({ id: "m1" }))).rejects.toThrow();
-    await rm(join(home, "agent-queues", "agent-1.json"), { recursive: true, force: true });
-    expect(await store.listByRecipient("agent-1")).toEqual([]);
   });
 });

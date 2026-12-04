@@ -35,6 +35,7 @@ describe("submitAgentInput", () => {
       canSubmit: true,
       queueMessage,
       submitMessage,
+      getDraftRevision: () => 0,
       clearDraft,
       setUserInput,
       setAttachments,
@@ -59,6 +60,53 @@ describe("submitAgentInput", () => {
     expect(clearDraft).toHaveBeenCalledWith("sent");
   });
 
+  it.each([
+    { delivery: "send", outcome: "failed" },
+    { delivery: "send", outcome: "submitted" },
+    { delivery: "queue", outcome: "failed" },
+    { delivery: "queue", outcome: "queued" },
+  ] as const)(
+    "preserves edits made while a $delivery is pending ($outcome)",
+    async ({ delivery, outcome }) => {
+      let revision = 0;
+      let text = "first message";
+      let attachments = ["first.txt"];
+      const setUserInput = (next: string) => {
+        text = next;
+        revision++;
+      };
+      const setAttachments = (next: string[]) => {
+        attachments = next;
+        revision++;
+      };
+      const deferred = createDeferredPromise<void>();
+      const result = submitAgentInput({
+        message: text,
+        attachments,
+        isAgentRunning: delivery === "queue",
+        canSubmit: true,
+        queueMessage: () => deferred.promise,
+        submitMessage: () => deferred.promise,
+        clearDraft: () => {
+          setUserInput("");
+          setAttachments([]);
+        },
+        setUserInput,
+        setAttachments,
+        getDraftRevision: () => revision,
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+      setUserInput("follow-up");
+      setAttachments(["second.txt"]);
+      if (outcome === "failed") deferred.reject(new Error("offline"));
+      else deferred.resolve();
+      expect(await result).toBe(outcome);
+      expect(text).toBe("follow-up");
+      expect(attachments).toEqual(["second.txt"]);
+    },
+  );
+
   it("preserves the composer before an in-flight submit resolves when requested", async () => {
     const deferred = createDeferredPromise<void>();
     const attachments = [{ id: "img-1" }];
@@ -80,6 +128,7 @@ describe("submitAgentInput", () => {
       canSubmit: true,
       queueMessage,
       submitMessage,
+      getDraftRevision: () => 0,
       clearDraft,
       setUserInput,
       setAttachments,
@@ -123,6 +172,7 @@ describe("submitAgentInput", () => {
         submitMessage: async ({ message }) => {
           sent.push(message);
         },
+        getDraftRevision: () => 0,
         clearDraft: (lifecycle) => {
           composer.draft = lifecycle;
         },
@@ -193,6 +243,7 @@ describe("submitAgentInput", () => {
         canSubmit: true,
         queueMessage,
         submitMessage,
+        getDraftRevision: () => 0,
         clearDraft,
         setUserInput,
         setAttachments,
@@ -232,6 +283,7 @@ describe("submitAgentInput", () => {
         submitMessage: async () => {
           throw error;
         },
+        getDraftRevision: () => 0,
         clearDraft: vi.fn(),
         setUserInput,
         setAttachments,
@@ -265,6 +317,7 @@ describe("submitAgentInput", () => {
         canSubmit: true,
         queueMessage,
         submitMessage,
+        getDraftRevision: () => 0,
         clearDraft,
         setUserInput,
         setAttachments,

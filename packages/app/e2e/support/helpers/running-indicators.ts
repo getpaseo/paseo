@@ -120,6 +120,72 @@ export async function recordRingAngles(page: Page, windowMs: number): Promise<nu
     );
 }
 
+export interface IndicatorTurnovers {
+  /** Frames sampled, one per animation frame. */
+  frames: number;
+  /** The frames on which the ring's quarter moved. */
+  ring: number[];
+  /** The frames on which the tool-call shimmer's band moved. */
+  shimmer: number[];
+  /** Every horizontal offset the shimmer's band was seen at, in px. */
+  shimmerOffsets: number[];
+}
+
+/**
+ * Watches the first visible status ring and the running tool call's shimmer on every animation
+ * frame over the window, and reports on which frames each of them moved.
+ */
+export async function recordIndicatorTurnovers(
+  page: Page,
+  windowMs: number,
+): Promise<IndicatorTurnovers> {
+  const ring = await statusRings(page).first().elementHandle();
+  const shimmer = await runningToolCall(page).getByTestId("label-shimmer").elementHandle();
+  return page.evaluate(
+    ({ ring: ringRoot, shimmer: shimmerRoot, sampleWindowMs }) =>
+      new Promise<IndicatorTurnovers>((resolve, reject) => {
+        const movingTarget = (root: Element | null) =>
+          document
+            .getAnimations()
+            .map((animation) => animation.effect)
+            .filter((effect): effect is KeyframeEffect => effect instanceof KeyframeEffect)
+            .find((effect) => effect.target && root?.contains(effect.target))?.target;
+        const quarter = movingTarget(ringRoot);
+        const band = movingTarget(shimmerRoot);
+        if (!quarter || !band) {
+          reject(new Error("The status ring and the shimmer are not both moving"));
+          return;
+        }
+        const read = (element: Element) => getComputedStyle(element).transform;
+        const turnovers: IndicatorTurnovers = {
+          frames: 0,
+          ring: [],
+          shimmer: [],
+          shimmerOffsets: [],
+        };
+        const offsets = new Set<number>();
+        let previous = { ring: read(quarter), shimmer: read(band) };
+        const startedAt = performance.now();
+        const sample = () => {
+          const current = { ring: read(quarter), shimmer: read(band) };
+          turnovers.frames += 1;
+          if (current.ring !== previous.ring) turnovers.ring.push(turnovers.frames);
+          if (current.shimmer !== previous.shimmer) turnovers.shimmer.push(turnovers.frames);
+          offsets.add(Math.round(new DOMMatrixReadOnly(current.shimmer).e * 100) / 100);
+          previous = current;
+          if (performance.now() - startedAt >= sampleWindowMs) {
+            turnovers.shimmerOffsets = [...offsets].sort((first, second) => first - second);
+            resolve(turnovers);
+            return;
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }),
+    { ring, shimmer, sampleWindowMs: windowMs },
+  );
+}
+
 /** The loader's current step, or null while the dots are between two readable states. */
 export async function readLoaderStep(page: Page): Promise<number | null> {
   const opacities = await loaderDots(page).evaluateAll((dots) =>

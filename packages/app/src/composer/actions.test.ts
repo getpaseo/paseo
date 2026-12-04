@@ -838,6 +838,100 @@ describe("enqueueComposerAgentMessage", () => {
       enqueueComposerAgentMessage({ client, agentId: "agent", text: "hello", attachments: [] }),
     ).rejects.toBe(rejection);
   });
+
+  it("shows an optimistic row immediately during upload and send, disables it while pending, and reconciles or rolls back cleanly", async () => {
+    const { createAgentQueueModel } = await import("@/agent-queue/model");
+    const { queuedItem, startAgentQueueDaemon } = await import("@/test/agent-queue-daemon");
+    const daemon = await startAgentQueueDaemon();
+    try {
+      await daemon.publish("agent", {
+        held: true,
+        items: [queuedItem("existing", { seq: 1, held: true })],
+      });
+      const model = createAgentQueueModel({
+        serverId: "host",
+        agentId: "agent",
+        host: daemon.host,
+      });
+      model.subscribe(() => {});
+      await daemon.settle();
+      expect(model.getSnapshot().held).toBe(true);
+
+      let releaseUpload!: () => void;
+      const uploadGate = new Promise<void>((resolve) => {
+        releaseUpload = resolve;
+      });
+      let sentMessageId = "";
+      let sendFailure: Error | null = null;
+      const sendClient: Parameters<typeof enqueueComposerAgentMessage>[0]["client"] = {
+        ...createFakeSendClient(),
+        sync: daemon.client.sync,
+        sendAgentMessage: async (_agentId, text, options) => {
+          sentMessageId = options.messageId;
+          if (sendFailure) throw sendFailure;
+          await daemon.publish("agent", {
+            held: false,
+            items: [
+              queuedItem("existing", { seq: 1 }),
+              queuedItem(options.messageId, { seq: 2, text, attachments: options.attachments }),
+            ],
+          });
+        },
+      };
+
+      // Row appears immediately while image upload is still in flight, clears held, and is busy.
+      const pending = enqueueComposerAgentMessage({
+        client: sendClient,
+        agentId: "agent",
+        text: "follow up",
+        attachments: [{ kind: "image", metadata: imageWithId("img-1") }],
+        uploadImages: async (images) => {
+          await uploadGate;
+          return passthroughUploadImages(images);
+        },
+      });
+
+      const duringUpload = model.getSnapshot();
+      expect(duringUpload.held).toBe(false);
+      expect(duringUpload.items).toHaveLength(2);
+      expect(duringUpload.items[1]).toMatchObject({
+        text: "follow up",
+        state: "queued",
+        attachments: [expect.objectContaining({ id: "img-1", role: "image" })],
+      });
+      expect(duringUpload.busy.has(duringUpload.items[1]!.id)).toBe(true);
+
+      releaseUpload();
+      await pending;
+      await daemon.settle();
+
+      // Reconciled cleanly to authoritative server row with zero duplicates and busy cleared.
+      const firstMessageId = sentMessageId;
+      expect(model.getSnapshot().items.map((item) => item.id)).toEqual([
+        "existing",
+        firstMessageId,
+      ]);
+      expect(model.getSnapshot().busy).toEqual(new Set());
+
+      // A failed send rolls back its optimistic row immediately.
+      sendFailure = new Error("Send rejected");
+      await expect(
+        enqueueComposerAgentMessage({
+          client: sendClient,
+          agentId: "agent",
+          text: "will fail",
+          attachments: [],
+        }),
+      ).rejects.toThrow("Send rejected");
+      expect(model.getSnapshot().items.map((item) => item.id)).toEqual([
+        "existing",
+        firstMessageId,
+      ]);
+      expect(model.getSnapshot().busy).toEqual(new Set());
+    } finally {
+      await daemon.close();
+    }
+  });
 });
 
 describe("attachments restored from a queued message", () => {
@@ -899,6 +993,65 @@ describe("attachments restored from a queued message", () => {
     ]);
     expect(client.uploadCalls).toEqual([]);
     expect(client.calls[0]?.options.attachments).toEqual([uploadedImage]);
+  });
+
+  it("clears the optimistic timeline bubble when a direct send is queued behind a boundary", async () => {
+    const client = createFakeSendClient();
+    client.sendAgentMessage = async (agentId, text, options) => {
+      client.calls.push({ agentId, text, options });
+      return { deliveryStatus: "queued", messageId: options.messageId };
+    };
+    const stream = createFakeStream();
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "follow up",
+      attachments: [],
+      submission: stream,
+      activeTurnBehavior: "interrupt",
+    });
+
+    expect(stream.tail.get("agent") ?? []).toEqual([]);
+    expect(stream.head.get("agent") ?? []).toEqual([]);
+  });
+
+  it("clears the optimistic timeline bubble and settles staged switch via queued callback when a direct provider switch is queued", async () => {
+    const client = createFakeSendClient();
+    client.switchAgentProvider = async () => ({
+      deliveryStatus: "queued",
+      agent: undefined,
+    });
+    const stream = createFakeStream();
+    let committed = 0;
+    let queued = 0;
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "switch later",
+      attachments: [],
+      submission: stream,
+      currentProvider: "claude",
+      stagedProviderSwitch: {
+        provider: "codex",
+        model: null,
+        thinkingOptionId: null,
+        modeId: null,
+        providerOptions: {},
+      },
+      onProviderSwitchCommitted: () => {
+        committed += 1;
+      },
+      onProviderSwitchQueued: () => {
+        queued += 1;
+      },
+    });
+
+    expect(committed).toBe(0);
+    expect(queued).toBe(1);
+    expect(stream.tail.get("agent") ?? []).toEqual([]);
+    expect(stream.head.get("agent") ?? []).toEqual([]);
   });
 
   it("counts a restored forge item as selected and toggles it off", () => {

@@ -101,12 +101,45 @@ test("marks a row busy while it is withdrawn, then hides it ahead of the host up
 test("hides a withdrawn row even when an older update overtakes the answer", async () => {
   const { daemon, model, rowIds } = await observeQueue();
 
+  daemon.holdCommands();
   const result = model.withdraw("a");
   await daemon.publish("agent", queueOf("a", "b", "c"));
+  daemon.releaseCommands();
   await result;
   await daemon.settle();
 
   expect(rowIds()).toEqual(["b", "c"]);
+});
+
+test("optimistic cancel hides the row immediately and restores it if the host refuses", async () => {
+  const { daemon, model, rowIds } = await observeQueue();
+
+  daemon.holdCommands();
+  const pending = model.withdraw("a", { optimistic: true });
+  expect(rowIds()).toEqual(["b"]);
+
+  daemon.refuseWithdrawals("already_dispatching");
+  daemon.releaseCommands();
+  expect(await pending).toEqual({ withdrawn: false, reason: "already_dispatching" });
+  expect(rowIds()).toEqual(["a", "b"]);
+});
+
+test("optimistic promote marks the row dispatching, clears held, and rolls back if refused", async () => {
+  const { daemon, model } = await observeQueue({
+    held: true,
+    items: [queuedItem("a", { held: true }), queuedItem("b", { seq: 2, held: true })],
+  });
+
+  daemon.holdCommands();
+  const pending = model.promote("b", "interrupt");
+  expect(model.getSnapshot().held).toBe(false);
+  expect(model.getSnapshot().items.find((item) => item.id === "b")?.state).toBe("dispatching");
+
+  daemon.refusePromotions("already_dispatching");
+  daemon.releaseCommands();
+  expect(await pending).toEqual({ promoted: false, reason: "already_dispatching" });
+  expect(model.getSnapshot().held).toBe(true);
+  expect(model.getSnapshot().items.find((item) => item.id === "b")?.state).toBe("queued");
 });
 
 test("keeps the row when the host already started sending it", async () => {

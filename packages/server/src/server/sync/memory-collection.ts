@@ -49,6 +49,8 @@ export type MemoryCollectionBackend<TArgs, TItem, TMeta> = SyncBackend<
    * changed; a retained one is marked stale with no I/O; an unknown one is ignored.
    */
   notifyChanged(args: TArgs): Promise<void>;
+  /** Waits for any in-flight read or change already queued for `args` to finish publishing. */
+  flush(args: TArgs): Promise<void>;
   /** Forgets a partition, now or when its last subscriber leaves. Its next epoch is new. */
   evict(args: TArgs): void;
   close(): void;
@@ -291,6 +293,10 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
     setMeta: (args, meta) => mutate(args, (entries) => entries.replace({ kind: "meta", meta })),
     replaceAll: (args, state) => mutate(args, (entries) => replaceState(entries, state)),
     notifyChanged,
+    flush(args) {
+      const partition = partitions.get(resource.key(args));
+      return partition ? partition.queue : Promise.resolve();
+    },
     evict(args) {
       const key = resource.key(args);
       const partition = partitions.get(key);

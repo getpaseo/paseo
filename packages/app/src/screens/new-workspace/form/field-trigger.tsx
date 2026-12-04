@@ -2,10 +2,11 @@ import { forwardRef, useCallback, useMemo, type ReactElement, type ReactNode } f
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronDown } from "lucide-react-native";
-import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
+import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 /**
@@ -95,7 +96,25 @@ export function useFieldTriggerStyle(variant: FieldTriggerVariant, disabled: boo
   );
 }
 
-export interface FieldTriggerProps extends FieldTriggerContentProps {
+function resolveFieldTriggerBackdrop(
+  variant: FieldTriggerVariant,
+  hovered: boolean,
+  pressed: boolean,
+): SurfaceBackdrop {
+  if (variant === "field") {
+    return hovered || pressed ? "surface2" : "surface1";
+  }
+  return hovered && !pressed ? "surface2" : "surface0";
+}
+
+export interface FieldTriggerInteractionState {
+  hovered: boolean;
+  pressed: boolean;
+  backdrop: SurfaceBackdrop;
+}
+
+export interface FieldTriggerProps extends Omit<FieldTriggerContentProps, "icon"> {
+  icon: ReactNode | ((state: FieldTriggerInteractionState) => ReactNode);
   /** What a screen reader announces; defaults to `label`. */
   accessibilityLabel?: string;
   onPress: () => void;
@@ -108,7 +127,16 @@ export interface FieldTriggerProps extends FieldTriggerContentProps {
 
 /** A field trigger that anchors a Combobox. */
 export const FieldTrigger = forwardRef<View, FieldTriggerProps>(function FieldTrigger(
-  { accessibilityLabel, onPress, disabled = false, tooltip, shortcutAction, testID, ...content },
+  {
+    accessibilityLabel,
+    onPress,
+    disabled = false,
+    tooltip,
+    shortcutAction,
+    testID,
+    icon,
+    ...content
+  },
   ref,
 ): ReactElement {
   const style = useFieldTriggerStyle(content.variant, disabled);
@@ -123,6 +151,31 @@ export const FieldTrigger = forwardRef<View, FieldTriggerProps>(function FieldTr
       ) : undefined,
     [content.variant, tooltip, shortcutKeys],
   );
+  const renderDynamicContent = useCallback(
+    ({ hovered, pressed }: ComboboxTriggerState) => {
+      const effectiveHovered = !disabled && hovered;
+      const effectivePressed = !disabled && pressed;
+      return (
+        <FieldTriggerContent
+          {...content}
+          icon={
+            typeof icon === "function"
+              ? icon({
+                  hovered: effectiveHovered,
+                  pressed: effectivePressed,
+                  backdrop: resolveFieldTriggerBackdrop(
+                    content.variant,
+                    effectiveHovered,
+                    effectivePressed,
+                  ),
+                })
+              : icon
+          }
+        />
+      );
+    },
+    [content, disabled, icon],
+  );
   return (
     <ComboboxTrigger
       ref={ref}
@@ -136,7 +189,11 @@ export const FieldTrigger = forwardRef<View, FieldTriggerProps>(function FieldTr
       accessibilityLabel={accessibilityLabel ?? content.label}
       tooltip={tooltipContent}
     >
-      <FieldTriggerContent {...content} />
+      {typeof icon === "function" ? (
+        renderDynamicContent
+      ) : (
+        <FieldTriggerContent {...content} icon={icon} />
+      )}
     </ComboboxTrigger>
   );
 });

@@ -116,6 +116,8 @@ export interface SyncCollectionResult<TItem, TMeta> {
   byId: ReadonlyMap<string, TItem>;
   /** `null` until the host answers. */
   meta: TMeta | null;
+  /** Keys of active optimistic overlays on this partition. */
+  pending: ReadonlySet<string>;
   retry: () => void;
 }
 
@@ -129,7 +131,7 @@ export function useSyncCollection<TArgs, TItem, TMeta>(
   args: TArgs,
   options?: Omit<UseSyncOptions, "pageSize">,
 ): SyncCollectionResult<TItem, TMeta> {
-  const { status, error, data, retry } = useSync(serverId, resource, args, options);
+  const { status, error, data, pending, retry } = useSync(serverId, resource, args, options);
   return useMemo(
     () => ({
       status,
@@ -137,8 +139,9 @@ export function useSyncCollection<TArgs, TItem, TMeta>(
       items: data?.items ?? NO_ITEMS,
       byId: data?.byId ?? NO_ITEMS_BY_ID,
       meta: data?.meta ?? null,
+      pending,
       retry,
     }),
-    [status, error, data, retry],
+    [status, error, data, pending, retry],
   );
 }

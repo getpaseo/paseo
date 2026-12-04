@@ -11,6 +11,8 @@ export {
   SyncedStoreRegistry,
   type SyncedStoreRegistryOptions,
   type SyncHost,
+  type SyncOptimisticHandle,
+  type SyncOptimisticOverlay,
   type SyncPersistence,
   type SyncRequestMessage,
   type SyncRequestOptions,

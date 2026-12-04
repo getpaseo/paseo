@@ -134,7 +134,7 @@ export async function addProjectFromSetup(page: Page, projectPath: string): Prom
 
 export async function showSetupAgainFromSettings(page: Page): Promise<void> {
   await page.locator('[data-testid="sidebar-settings"]:visible').first().click();
-  await page.getByRole("button", { name: "Show setup again", exact: true }).click();
+  await page.getByRole("button", { name: "Show", exact: true }).click();
 }
 
 export async function goToSetupStep(page: Page, label: string): Promise<void> {
