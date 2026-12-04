@@ -4,6 +4,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import type { Logger } from "pino";
 import {
   createHostClient,
   createHostChannelTransport,
@@ -81,6 +82,7 @@ export class ConnectedHosts {
   constructor(
     private readonly home: string,
     private readonly self: HostDirectory["self"] & { version?: string },
+    private readonly logger?: Logger,
   ) {
     this.ready = this.load();
     void this.ready.catch(() => {});
@@ -356,6 +358,7 @@ export class ConnectedHosts {
           live.permissions = info.permissions ? [...info.permissions] : undefined;
           live.connectedAt = next.lastOnlineAt;
           attempts = 0;
+          this.logger?.info({ registrationId: row.registrationId }, "Connected host is online");
           this.changed();
         });
       } catch (error) {
@@ -389,23 +392,31 @@ export class ConnectedHosts {
         if (route.registrationId === row.registrationId) route.close();
       row.status = state.status === "connecting" ? "connecting" : "offline";
       row.nextRetryAt = state.status === "disconnected" ? (state.nextRetryAt ?? null) : null;
-      if (state.status === "disconnected")
-        row.error = connectionFailure(
-          Object.assign(new Error("Check the SSH configuration and daemon credentials"), {
-            code: state.failureCode,
-          }),
-          client.helloRejection !== null,
-        ) ?? {
+      if (state.status === "disconnected") {
+        row.error = connectionFailure(undefined, client.helloRejection !== null) ?? {
           code: "host_offline",
           message: "Cannot reach host. Check the connection; retrying automatically.",
         };
-      else if (row.error?.code !== "unsupported_capability") row.error = null;
-      if (row.error?.code === "authentication_failed") {
-        row.status = "error";
-        row.nextRetryAt = null;
-        client.setReconnectEnabled(false);
-        void client.close();
-      }
+        if (row.error.code === "authentication_failed") {
+          row.status = "error";
+          row.nextRetryAt = null;
+          client.setReconnectEnabled(false);
+          void client.close();
+        } else if (state.failureCode === "ssh_authentication_failed") {
+          row.error = {
+            code: state.failureCode,
+            message: `${state.reason ?? "SSH authentication failed."} Retrying automatically.`,
+          };
+          this.logger?.warn(
+            {
+              registrationId: row.registrationId,
+              code: row.error.code,
+              nextRetryAt: row.nextRetryAt,
+            },
+            row.error.message,
+          );
+        }
+      } else if (row.error?.code !== "unsupported_capability") row.error = null;
       this.changed();
     });
     void client.connect().catch(() => {});
@@ -629,8 +640,6 @@ const terminalFailures = new Set([
 
 function connectionFailure(error: unknown, authenticationFailed: boolean): HostSummary["error"] {
   if (error instanceof HostError) return { code: error.code, message: error.message };
-  if (error instanceof Error && "code" in error && error.code === "authentication_failed")
-    return { code: "authentication_failed", message: error.message };
   if (authenticationFailed)
     return {
       code: "authentication_failed",
