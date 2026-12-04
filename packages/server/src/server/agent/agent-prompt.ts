@@ -32,6 +32,12 @@ export type AgentRunController = Pick<
 
 export class AgentTurnBusyError extends Error {}
 
+export class AgentRecipientArchivedError extends Error {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} is archived`);
+  }
+}
+
 /** The turn a steer targeted ended or changed before the provider took the steer. */
 export class AgentTurnChangedError extends Error {}
 
@@ -344,6 +350,8 @@ export interface SendPromptToAgentParams {
    * schedule fires, notify-on-finish).
    */
   unarchive?: boolean;
+  /** Queue dispatch requires an acknowledgment only when a prompt reached the agent. */
+  rejectArchived?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
   logger: Logger;
@@ -524,6 +532,7 @@ export async function sendPreparedPromptToAgent(
   let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
+      if (params.rejectArchived) throw new AgentRecipientArchivedError(params.agentId);
       return { disposition: "turn_started", started: Promise.resolve() };
     }
     if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {

@@ -932,7 +932,8 @@ async function createAgentMcpServer(
         },
       },
       messages: () => messages,
-      callerIsActive: async (id) => !(await options.agentStorage.get(id))?.archivedAt,
+      callerStatus: async (id) =>
+        (await options.agentStorage.get(id))?.archivedAt ? "archived" : "active",
       serverId: options.serverId ?? "self",
       logger: options.logger,
       ...createFinishObservation({

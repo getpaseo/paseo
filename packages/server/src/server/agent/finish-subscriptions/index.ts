@@ -70,7 +70,7 @@ export interface FinishObservation {
 interface Dependencies extends FinishObservation {
   store: FinishSubscriptionStore;
   messages(): FinishMessages;
-  callerIsActive(agentId: string): Promise<boolean>;
+  callerStatus(agentId: string): Promise<"active" | "archived" | "deleted">;
   serverId: string;
   logger: Logger;
   retryDelayMs?: number;
@@ -274,11 +274,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       await Promise.all(pending.map((watch) => watch.decision));
     }
   }
-  async function suppressed(
-    record: FinishSubscription,
-    result?: WaitForFinishResult,
-  ): Promise<boolean> {
-    if (!(await deps.callerIsActive(record.callerAgentId))) return true;
+  function detached(record: FinishSubscription, result?: WaitForFinishResult): boolean {
     if (!record.requireParentOwnership || !result?.final) return false;
     const parent = getParentAddressFromLabels(
       result.final.labels,
@@ -469,13 +465,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       if (outcome === FOLLOW_LIMIT || outcome.status !== "permission" || watch.pending)
         await decisions(group);
       signal.throwIfAborted();
-      if (await suppressed(record, outcome === FOLLOW_LIMIT ? undefined : outcome))
-        return "suppressed";
+      if (detached(record, outcome === FOLLOW_LIMIT ? undefined : outcome)) return "suppressed";
       return following.decide(outcome);
     }
     /** Handles one outcome. Returns true once the subscription has ended. */
     async function step(): Promise<boolean> {
-      if (await suppressed(record)) return end(false);
+      if ((await deps.callerStatus(record.callerAgentId)) === "deleted") return end(false);
       if (!current) {
         const outcome = await observeNext();
         if (!outcome) {
@@ -495,6 +490,12 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       const { notice, done } = decision;
       if (done) watch.finishing = true;
       if (notice && !current.sent) {
+        const callerStatus = await deps.callerStatus(record.callerAgentId);
+        if (callerStatus === "deleted") return end(false);
+        if (callerStatus === "archived") {
+          await delay(signal, retries++);
+          return false;
+        }
         await deliver(record, notice, permissions, signal);
         signal.throwIfAborted();
         current.sent = true;
