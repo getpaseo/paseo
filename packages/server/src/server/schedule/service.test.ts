@@ -1768,7 +1768,11 @@ describe("ScheduleService", () => {
     expect((await service.inspect(created.id)).runs[0]?.status).toBe("succeeded");
   });
 
-  test("archives new-agent schedule sessions after the run finishes", async () => {
+  test.each([
+    { childRunning: false, output: "done", shouldArchive: true },
+    { childRunning: true, output: "LAUNCHED", shouldArchive: false },
+  ])("archives a finished Claude schedule workspace ($childRunning)", async (scenario) => {
+    const { childRunning, output, shouldArchive } = scenario;
     class CountingScheduleSession implements AgentSession {
       readonly provider = "claude";
       readonly capabilities = SCHEDULE_TEST_CAPABILITIES;
@@ -1784,8 +1788,8 @@ describe("ScheduleService", () => {
       async run(_prompt: AgentPromptInput, _options?: AgentRunOptions): Promise<AgentRunResult> {
         return {
           sessionId: this.id,
-          finalText: "done",
-          timeline: [{ type: "assistant_message", text: "done" }],
+          finalText: output,
+          timeline: [{ type: "assistant_message", text: output }],
         };
       }
 
@@ -1796,11 +1800,23 @@ describe("ScheduleService", () => {
         const turnId = `turn-${++this.turnCount}`;
         setImmediate(() => {
           this.emit({ type: "turn_started", provider: this.provider, turnId });
+          if (childRunning) {
+            this.emit({
+              type: "provider_subagent",
+              provider: this.provider,
+              event: {
+                type: "upsert",
+                id: "child",
+                title: "Background child",
+                status: "running",
+              },
+            });
+          }
           this.emit({
             type: "timeline",
             provider: this.provider,
             turnId,
-            item: { type: "assistant_message", text: "done" },
+            item: { type: "assistant_message", text: output },
           });
           this.emit({
             type: "turn_completed",
@@ -1903,6 +1919,8 @@ describe("ScheduleService", () => {
       }
     }
 
+    const { workspaceRegistry, createDirectoryWorkspace, createArchiveWorkspace } =
+      await createRegistryBackedScheduleWorkspaceDeps(tempDir);
     const client = new CountingScheduleClient();
     const manager = new AgentManager({
       logger: createTestLogger(),
@@ -1915,6 +1933,8 @@ describe("ScheduleService", () => {
       agentManager: manager,
       agentStorage,
       providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      createDirectoryWorkspace,
+      archiveWorkspace: createArchiveWorkspace({ agentManager: manager, agentStorage }),
       now: () => now,
     });
 
@@ -1932,17 +1952,28 @@ describe("ScheduleService", () => {
       maxRuns: 1,
     });
 
-    now = new Date("2026-01-01T00:01:00.000Z");
-    await service.tick();
+    const finished = await service.runOnce(created.id);
+    const run = finished.runs[0]!;
+    const agentId = run.agentId!;
 
-    const inspected = await service.inspect(created.id);
-    const agentId = inspected.runs[0]?.agentId;
-    expect(agentId).toBeTruthy();
-    expect(client.sessions).toHaveLength(1);
-    expect(client.sessions[0]?.closed).toBe(true);
-    expect(manager.getAgent(agentId!)).toBeNull();
-    const storedAgent = await agentStorage.get(agentId!);
-    expect(storedAgent?.archivedAt).toBeTruthy();
+    try {
+      expect(run).toMatchObject({ status: "succeeded", output });
+      expect(client.sessions).toHaveLength(1);
+      expect(client.sessions[0]?.closed).toBe(shouldArchive);
+      const storedAgent = await agentStorage.get(agentId);
+      const archivedAt = shouldArchive ? expect.any(String) : null;
+      expect(storedAgent?.archivedAt ?? null).toEqual(archivedAt);
+      expect(await workspaceRegistry.listAll()).toEqual([
+        expect.objectContaining({ workspaceId: storedAgent?.workspaceId, archivedAt }),
+      ]);
+      if (childRunning) {
+        expect(await manager.listProviderSubagents(agentId)).toEqual([
+          expect.objectContaining({ id: "child", status: "running" }),
+        ]);
+      }
+    } finally {
+      await manager.closeAgent(agentId);
+    }
   });
 
   test("records prompt-start failures as failed and archives the scheduled agent", async () => {
