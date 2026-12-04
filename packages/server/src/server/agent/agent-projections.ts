@@ -162,6 +162,9 @@ export function toAgentPayload(
       : {}),
     controls: normalizeControls(agent.controls),
     pendingPermissions: sanitizePendingPermissions(agent.pendingPermissions),
+    ...(agent.parentHandledPermissionIds?.length
+      ? { parentHandledPermissionIds: [...agent.parentHandledPermissionIds] }
+      : {}),
     persistence: projectPersistenceHandleForWire(agent.persistence),
     title: options?.title ?? null,
     labels: agent.labels,

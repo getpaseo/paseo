@@ -71,6 +71,11 @@ export const BUILTIN_TOOL_METADATA = {
   update_agent: { group: "orchestration", scope: "both", permission: "workspace.write" },
   set_agent_mode: { group: "orchestration", scope: "both", permission: "workspace.write" },
   list_pending_permissions: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  manage_child_permission: {
+    group: "orchestration",
+    scope: "agent",
+    permission: "workspace.write",
+  },
   respond_to_permission: { group: "orchestration", scope: "both", permission: "workspace.write" },
   list_providers: { group: "orchestration", scope: "both", permission: "daemon.read" },
   list_models: { group: "orchestration", scope: "both", permission: "daemon.read" },
