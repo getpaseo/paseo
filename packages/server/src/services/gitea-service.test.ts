@@ -470,6 +470,60 @@ describe("createGiteaService getReferenceRepository", () => {
 });
 
 describe("createGiteaService", () => {
+  it("shares Actions tasks across concurrent open PR status polls", async () => {
+    const repo = "repos/example-user/sample-repo";
+    const pulls = [1, 2, 3].map((number) => {
+      const pull = currentPullRequestApi({
+        number,
+        state: "open",
+        headRef: `feature-${number}`,
+        headSha: String(number).repeat(40),
+      });
+      pull.title = `Feature ${number}`;
+      return pull;
+    });
+    const tasks = pulls.map((pull) => ({
+      id: pull.number,
+      name: pull.title,
+      head_sha: pull.head.sha,
+      status: "success",
+    }));
+    const { service, calls } = makeService((args) => {
+      const endpoint = args.at(-1);
+      const json = (body: unknown) => ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+      if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) return json(pulls);
+      if (endpoint?.startsWith(`${repo}/commits/`)) {
+        return json({ state: "", statuses: [], total_count: 0 });
+      }
+      if (endpoint === `${repo}/actions/tasks?limit=50&page=1`) {
+        return json({ total_count: tasks.length, workflow_runs: tasks });
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const statuses = await Promise.all(
+      pulls.map((pull) =>
+        service.getCurrentPullRequestStatus({
+          cwd: `/worktrees/${pull.head.ref}`,
+          headRef: pull.head.ref,
+          pollRemoteUrl: "https://gitea.com/example-user/sample-repo.git",
+          reason: "self-heal-forge-pr-status",
+        }),
+      ),
+    );
+
+    expect(statuses).toMatchObject(
+      pulls.map((pull) => ({ title: pull.title, checks: [{ name: pull.title }] })),
+    );
+    expect(calls.map((args) => args.at(-1)).sort()).toEqual(
+      [
+        `${repo}/pulls?state=open&limit=50&page=1`,
+        `${repo}/actions/tasks?limit=50&page=1`,
+        ...pulls.map((pull) => `${repo}/commits/${pull.head.sha}/status`),
+      ].sort(),
+    );
+  });
+
   it("maps a tea pr list item to the neutral current PR status by head branch", async () => {
     const { service, calls } = makeService((args) => {
       if (args[0] === "pr" && args[1] === "list")

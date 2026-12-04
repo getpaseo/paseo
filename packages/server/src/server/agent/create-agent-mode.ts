@@ -107,6 +107,140 @@ export function isDefaultAgentCreateConfigUnattended(
   return input.availableModes.some((mode) => mode.id === input.modeId && isUnattendedMode(mode));
 }
 
+/**
+ * Combines runtime/session modes with definition/catalog modes so runtime entries
+ * keep their dynamic fields while inheriting static metadata (`icon`, `colorTier`,
+ * `isUnattended`) from provider definitions.
+ */
+export function mergeAgentModeMetadata(
+  primary: readonly AgentMode[] | undefined,
+  secondary: readonly AgentMode[] | undefined,
+): AgentMode[] {
+  const byId = new Map<string, AgentMode>();
+  for (const mode of secondary ?? []) {
+    byId.set(mode.id, mode);
+  }
+  const merged: AgentMode[] = [];
+  for (const mode of primary ?? []) {
+    const fallback = byId.get(mode.id);
+    merged.push(
+      fallback
+        ? {
+            ...mode,
+            ...(mode.icon !== undefined || fallback.icon !== undefined
+              ? { icon: mode.icon ?? fallback.icon }
+              : {}),
+            ...(mode.colorTier !== undefined || fallback.colorTier !== undefined
+              ? { colorTier: mode.colorTier ?? fallback.colorTier }
+              : {}),
+            ...(mode.isUnattended !== undefined || fallback.isUnattended !== undefined
+              ? { isUnattended: mode.isUnattended ?? fallback.isUnattended }
+              : {}),
+          }
+        : mode,
+    );
+    byId.delete(mode.id);
+  }
+  for (const remaining of byId.values()) {
+    merged.push(remaining);
+  }
+  return merged;
+}
+
+const MODE_COLOR_TIER_RANK = {
+  planning: 1,
+  safe: 2,
+  moderate: 3,
+  dangerous: 4,
+} as const;
+
+export type AgentModeRank = (typeof MODE_COLOR_TIER_RANK)[keyof typeof MODE_COLOR_TIER_RANK];
+
+export interface AgentModePrivilege {
+  provider: AgentProvider;
+  explicitModeId: string | null;
+  modeId: string | null;
+  isUnattended: boolean;
+  rank: AgentModeRank | null;
+}
+
+export function classifyModePrivilege(input: {
+  provider: AgentProvider;
+  modeId: string | null;
+  isUnattended: boolean;
+  availableModes: readonly AgentMode[];
+  defaultModeId?: string | null;
+}): AgentModePrivilege {
+  if (input.isUnattended) {
+    return {
+      provider: input.provider,
+      explicitModeId: input.modeId,
+      modeId: input.modeId,
+      isUnattended: true,
+      rank: MODE_COLOR_TIER_RANK.dangerous,
+    };
+  }
+  let effectiveModeId = input.modeId;
+  if (effectiveModeId === null && input.defaultModeId) {
+    const defaultMode = input.availableModes.find((mode) => mode.id === input.defaultModeId);
+    // Never infer unattended status from an unset mode; only inherit a constrained baseline.
+    if (defaultMode && defaultMode.isUnattended !== true) {
+      effectiveModeId = defaultMode.id;
+    }
+  }
+  const matched = effectiveModeId
+    ? input.availableModes.find((mode) => mode.id === effectiveModeId)
+    : undefined;
+  const rank =
+    matched?.colorTier && Object.hasOwn(MODE_COLOR_TIER_RANK, matched.colorTier)
+      ? MODE_COLOR_TIER_RANK[matched.colorTier as keyof typeof MODE_COLOR_TIER_RANK]
+      : null;
+  return {
+    provider: input.provider,
+    explicitModeId: input.modeId,
+    modeId: effectiveModeId,
+    isUnattended: false,
+    rank,
+  };
+}
+
+export function formatModePrivilegeLabel(privilege: AgentModePrivilege): string {
+  return privilege.modeId ?? privilege.explicitModeId ?? "<default>";
+}
+
+export function checkModeCeiling(
+  caller: AgentModePrivilege,
+  target: AgentModePrivilege,
+): { allowed: true } | { allowed: false; reason: string } {
+  if (caller.isUnattended) return { allowed: true };
+  if (target.isUnattended) {
+    return {
+      allowed: false,
+      reason: `Agent caller in mode '${formatModePrivilegeLabel(caller)}' (${caller.provider}) cannot set unattended mode or options for '${target.provider}'`,
+    };
+  }
+  if (target.modeId === null) return { allowed: true };
+  if (
+    caller.provider === target.provider &&
+    caller.explicitModeId !== null &&
+    caller.explicitModeId === target.modeId
+  ) {
+    return { allowed: true };
+  }
+  if (caller.rank !== null && target.rank !== null) {
+    return target.rank <= caller.rank
+      ? { allowed: true }
+      : {
+          allowed: false,
+          reason: `Agent caller in mode '${formatModePrivilegeLabel(caller)}' (${caller.provider}) cannot set more permissive mode '${target.modeId}' (${target.provider})`,
+        };
+  }
+  return {
+    allowed: false,
+    reason: `Agent caller in constrained mode '${formatModePrivilegeLabel(caller)}' (${caller.provider}) cannot switch to unclassified mode '${target.modeId}' (${target.provider})`,
+  };
+}
+
 function isUnattendedMode(mode: AgentMode): boolean {
   return mode.isUnattended === true;
 }

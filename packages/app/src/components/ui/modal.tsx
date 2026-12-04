@@ -3,9 +3,12 @@ import {
   Modal as NativeModal,
   Platform,
   useWindowDimensions,
+  StyleSheet,
   type ModalProps as NativeModalProps,
 } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { isNative } from "@/constants/platform";
 
 // React Native defaults iPhone modals to portrait even when the app supports rotation.
 const orientations: NonNullable<NativeModalProps["supportedOrientations"]> = [
@@ -22,13 +25,25 @@ type ModalProps = Omit<NativeModalProps, "onRequestClose"> & {
 
 function noClose() {}
 
-export function Modal(props: ModalProps) {
+export function Modal({ children, ...props }: ModalProps) {
   const { visible = true, onRequestClose, style } = props;
   useDismissibleOverlay(visible && onRequestClose !== undefined, onRequestClose ?? noClose);
   const windowFrame = useAndroidWindowFrame();
   const containerStyle = useMemo(() => [windowFrame, style], [windowFrame, style]);
-  return <NativeModal supportedOrientations={orientations} {...props} style={containerStyle} />;
+  return (
+    <NativeModal supportedOrientations={orientations} {...props} style={containerStyle}>
+      {isNative ? (
+        <GestureHandlerRootView style={styles.gestureRoot}>{children}</GestureHandlerRootView>
+      ) : (
+        children
+      )}
+    </NativeModal>
+  );
 }
+
+// A native modal is a separate window above the app's gesture root. Its content gets its own, so
+// gestures recognize there and gesture detectors (a horizontal ScrollView) can mount.
+const styles = StyleSheet.create({ gestureRoot: { flex: 1 } });
 
 /**
  * On Android, React Native lays out a modal's first frames at the screen size minus the status and
