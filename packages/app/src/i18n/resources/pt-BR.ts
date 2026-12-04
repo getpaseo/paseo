@@ -1504,6 +1504,8 @@ export const ptBR: TranslationResources = {
         archive: "Arquivar",
         openBeside: "Abrir ao lado",
         closeSplitView: "Fechar visualização dividida",
+        dropOnLeft: "Solte para mostrar à esquerda",
+        dropOnRight: "Solte para mostrar à direita",
         archiveWorkspace: "Arquivar workspace",
         hideFromSidebar: "Ocultar da barra lateral",
         archiving: "Arquivando...",

@@ -1514,6 +1514,8 @@ export const es: TranslationResources = {
         archive: "Archivo",
         openBeside: "Abrir al lado",
         closeSplitView: "Cerrar vista dividida",
+        dropOnLeft: "Suelta para mostrar a la izquierda",
+        dropOnRight: "Suelta para mostrar a la derecha",
         archiveWorkspace: "Archivar espacio de trabajo",
         hideFromSidebar: "Ocultar de la barra lateral",
         archiving: "Archivando...",

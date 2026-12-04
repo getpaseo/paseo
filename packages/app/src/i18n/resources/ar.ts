@@ -1477,6 +1477,8 @@ export const ar: TranslationResources = {
         archive: "أرشيف",
         openBeside: "افتح بجانبها",
         closeSplitView: "أغلق العرض المقسّم",
+        dropOnLeft: "أفلت للعرض على اليسار",
+        dropOnRight: "أفلت للعرض على اليمين",
         archiveWorkspace: "أرشفة مساحة العمل",
         hideFromSidebar: "إخفاء من الشريط الجانبي",
         archiving: "أرشفة...",

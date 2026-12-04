@@ -4,6 +4,7 @@ import {
   clampWorkspaceSplitFraction,
   followActiveWorkspace,
   openWorkspaceBeside,
+  placeWorkspaceInSplit,
   removeWorkspaceFromSplit,
   resolveWorkspaceSplitView,
   WORKSPACE_SPLIT_DEFAULT_LEFT_FRACTION,
@@ -150,5 +151,82 @@ describe("clampWorkspaceSplitFraction", () => {
     expect(clampWorkspaceSplitFraction(1)).toBe(1 - WORKSPACE_SPLIT_MIN_FRACTION);
     expect(clampWorkspaceSplitFraction(Number.NaN)).toBe(WORKSPACE_SPLIT_DEFAULT_LEFT_FRACTION);
     expect(clampWorkspaceSplitFraction(0.4)).toBe(0.4);
+  });
+});
+
+describe("placeWorkspaceInSplit", () => {
+  it("starts a split with the dropped workspace on the chosen side", () => {
+    expect(
+      placeWorkspaceInSplit({
+        split: null,
+        active: workspace("a"),
+        target: workspace("b"),
+        side: "left",
+      }),
+    ).toEqual(split("b", "a", WORKSPACE_SPLIT_DEFAULT_LEFT_FRACTION));
+    expect(
+      placeWorkspaceInSplit({
+        split: null,
+        active: workspace("a"),
+        target: workspace("b"),
+        side: "right",
+      }),
+    ).toEqual(split("a", "b", WORKSPACE_SPLIT_DEFAULT_LEFT_FRACTION));
+  });
+
+  it("replaces the chosen side of a visible split and keeps its width", () => {
+    expect(
+      placeWorkspaceInSplit({
+        split: split("a", "b", 0.3),
+        active: workspace("a"),
+        target: workspace("c"),
+        side: "left",
+      }),
+    ).toEqual(split("c", "b", 0.3));
+  });
+
+  it("swaps the sides when a workspace is dropped opposite to where it is", () => {
+    expect(
+      placeWorkspaceInSplit({
+        split: split("a", "b", 0.3),
+        active: workspace("a"),
+        target: workspace("b"),
+        side: "left",
+      }),
+    ).toEqual(split("b", "a", 0.3));
+  });
+
+  it("keeps the split when a workspace is dropped on its own side", () => {
+    const current = split("a", "b");
+    expect(
+      placeWorkspaceInSplit({
+        split: current,
+        active: workspace("b"),
+        target: workspace("a"),
+        side: "left",
+      }),
+    ).toBe(current);
+  });
+
+  it("does nothing when the active workspace alone is dropped on itself", () => {
+    expect(
+      placeWorkspaceInSplit({
+        split: null,
+        active: workspace("a"),
+        target: workspace("a"),
+        side: "right",
+      }),
+    ).toBeNull();
+  });
+
+  it("starts a new split beside the active workspace when the saved split is hidden", () => {
+    expect(
+      placeWorkspaceInSplit({
+        split: split("a", "b", 0.7),
+        active: workspace("x"),
+        target: workspace("y"),
+        side: "left",
+      }),
+    ).toEqual(split("y", "x", 0.7));
   });
 });

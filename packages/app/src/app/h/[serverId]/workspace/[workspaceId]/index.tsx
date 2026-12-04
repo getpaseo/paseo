@@ -25,6 +25,8 @@ import {
 } from "@/screens/workspace/workspace-split-view";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import { usePointerDownCapture } from "@/hooks/use-pointer-down-capture";
+import { useWorkspaceDeckDropTarget } from "@/screens/workspace/workspace-deck-drop";
+import { WorkspaceDeckDropZones } from "@/screens/workspace/workspace-deck-drop-zones";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -240,6 +242,9 @@ function WorkspaceDeck() {
     return () => clearTimeout(timeout);
   }, [activeSelection, nextRetainedSelections, reconciliationNow, visibleSelections]);
 
+  const canSplitWorkspaces = useWorkspaceLayoutStore((state) => state.layoutMode === "split-panes");
+  const deckRef = useRef<View>(null);
+  useWorkspaceDeckDropTarget(deckRef, canSplitWorkspaces);
   const [deckWidth, setDeckWidth] = useState(0);
   const handleDeckLayout = useCallback((event: LayoutChangeEvent) => {
     setDeckWidth(event.nativeEvent.layout.width);
@@ -247,7 +252,7 @@ function WorkspaceDeck() {
 
   return (
     <RenderProfile id="WorkspaceDeck">
-      <View style={styles.deck} onLayout={handleDeckLayout}>
+      <View ref={deckRef} collapsable={false} style={styles.deck} onLayout={handleDeckLayout}>
         {renderedEntries.map(({ selection, active }) => {
           return (
             <WorkspaceDeckEntry
@@ -261,6 +266,7 @@ function WorkspaceDeck() {
           );
         })}
         {splitView ? <WorkspaceSplitDivider splitView={splitView} deckWidth={deckWidth} /> : null}
+        {canSplitWorkspaces ? <WorkspaceDeckDropZones /> : null}
       </View>
     </RenderProfile>
   );

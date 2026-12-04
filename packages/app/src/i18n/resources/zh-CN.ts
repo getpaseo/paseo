@@ -1467,6 +1467,8 @@ export const zhCN: TranslationResources = {
         archive: "归档",
         openBeside: "在旁边打开",
         closeSplitView: "关闭分屏视图",
+        dropOnLeft: "拖放到左侧显示",
+        dropOnRight: "拖放到右侧显示",
         archiveWorkspace: "归档工作区",
         hideFromSidebar: "从侧边栏隐藏",
         archiving: "正在归档...",

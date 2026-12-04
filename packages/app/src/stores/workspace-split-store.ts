@@ -8,8 +8,10 @@ import {
   clampWorkspaceSplitFraction,
   followActiveWorkspace,
   openWorkspaceBeside,
+  placeWorkspaceInSplit,
   removeWorkspaceFromSplit,
   type WorkspaceSplit,
+  type WorkspaceSplitSide,
 } from "@/screens/workspace/workspace-split-view";
 
 const WORKSPACE_SPLIT_STORAGE_KEY = "workspace-split";
@@ -38,6 +40,11 @@ interface WorkspaceSplitStoreState {
     active: ActiveWorkspaceSelection | null;
     target: ActiveWorkspaceSelection;
   }) => void;
+  place: (input: {
+    active: ActiveWorkspaceSelection | null;
+    target: ActiveWorkspaceSelection;
+    side: WorkspaceSplitSide;
+  }) => void;
   followActive: (input: {
     previous: ActiveWorkspaceSelection | null;
     next: ActiveWorkspaceSelection | null;
@@ -53,6 +60,11 @@ export const useWorkspaceSplitStore = create<WorkspaceSplitStoreState>()(
       split: null,
       openBeside: ({ active, target }) =>
         set((state) => ({ split: openWorkspaceBeside({ split: state.split, active, target }) })),
+      place: ({ active, target, side }) =>
+        set((state) => {
+          const split = placeWorkspaceInSplit({ split: state.split, active, target, side });
+          return split === state.split ? state : { split };
+        }),
       followActive: ({ previous, next }) =>
         set((state) => {
           const split = followActiveWorkspace({ split: state.split, previous, next });

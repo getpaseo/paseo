@@ -1497,6 +1497,8 @@ export const ru: TranslationResources = {
         archive: "Архивировать",
         openBeside: "Открыть рядом",
         closeSplitView: "Закрыть разделённый вид",
+        dropOnLeft: "Отпустите, чтобы показать слева",
+        dropOnRight: "Отпустите, чтобы показать справа",
         archiveWorkspace: "Архивировать рабочее пространство",
         hideFromSidebar: "Скрыть на боковой панели",
         archiving: "Архивирование...",

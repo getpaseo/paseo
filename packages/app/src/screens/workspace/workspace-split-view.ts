@@ -101,3 +101,35 @@ export function resolveWorkspaceSplitView(input: {
     focusedSide,
   };
 }
+
+/**
+ * Puts `target` on `side`, as when a workspace is dropped there. The other side keeps what it
+ * shows, or the active workspace when there is no visible split. Dropping a workspace on the side
+ * opposite to where it already is swaps the two sides.
+ */
+export function placeWorkspaceInSplit(input: {
+  split: WorkspaceSplit | null;
+  active: ActiveWorkspaceSelection | null;
+  target: ActiveWorkspaceSelection;
+  side: WorkspaceSplitSide;
+}): WorkspaceSplit | null {
+  const { split, active, target, side } = input;
+  const otherSide: WorkspaceSplitSide = side === "left" ? "right" : "left";
+  const visibleSplit = resolveWorkspaceSplitSide(split, active) ? split : null;
+  const leftFraction = split?.leftFraction ?? WORKSPACE_SPLIT_DEFAULT_LEFT_FRACTION;
+
+  if (visibleSplit) {
+    if (areWorkspaceSelectionsEqual(visibleSplit[side], target)) return visibleSplit;
+    const other = areWorkspaceSelectionsEqual(visibleSplit[otherSide], target)
+      ? visibleSplit[side]
+      : visibleSplit[otherSide];
+    return side === "left"
+      ? { left: target, right: other, leftFraction }
+      : { left: other, right: target, leftFraction };
+  }
+
+  if (!active || areWorkspaceSelectionsEqual(active, target)) return split;
+  return side === "left"
+    ? { left: target, right: active, leftFraction }
+    : { left: active, right: target, leftFraction };
+}

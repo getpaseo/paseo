@@ -1488,6 +1488,8 @@ export const en = {
         archive: "Archive",
         openBeside: "Open beside",
         closeSplitView: "Close split view",
+        dropOnLeft: "Drop to show on the left",
+        dropOnRight: "Drop to show on the right",
         archiveWorkspace: "Archive workspace",
         hideFromSidebar: "Hide from sidebar",
         archiving: "Archiving...",

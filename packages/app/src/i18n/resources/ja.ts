@@ -1492,6 +1492,8 @@ export const ja: TranslationResources = {
         archive: "アーカイブ",
         openBeside: "横に開く",
         closeSplitView: "分割表示を閉じる",
+        dropOnLeft: "ドロップして左に表示",
+        dropOnRight: "ドロップして右に表示",
         archiveWorkspace: "ワークスペースをアーカイブ",
         hideFromSidebar: "サイドバーから非表示",
         archiving: "アーカイブ中...",

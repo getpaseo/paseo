@@ -1507,6 +1507,8 @@ export const fr: TranslationResources = {
         archive: "Archiver",
         openBeside: "Ouvrir à côté",
         closeSplitView: "Fermer la vue partagée",
+        dropOnLeft: "Déposez pour afficher à gauche",
+        dropOnRight: "Déposez pour afficher à droite",
         archiveWorkspace: "Archiver l’espace de travail",
         hideFromSidebar: "Masquer de la barre latérale",
         archiving: "Archivage…",
