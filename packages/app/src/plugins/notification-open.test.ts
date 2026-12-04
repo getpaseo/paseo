@@ -89,6 +89,7 @@ function makeInstalledPlugin(input: {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    turnFooterItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],

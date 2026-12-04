@@ -620,6 +620,37 @@ describe("evaluatePluginClientBundle", () => {
     expect(plugin.composerItems.map((item) => item.id)).toEqual(["flag"]);
   });
 
+  it("registers, validates, and removes turn footer items", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        function Item() { return null; }
+        const remove = plugin.addTurnFooterItem({ id: "pin", Component: Item });
+        remove();
+        plugin.addTurnFooterItem({ id: "pin", Component: Item });
+      `),
+    );
+    expect(plugin.turnFooterItems.map((item) => item.id)).toEqual(["pin"]);
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addTurnFooterItem({ id: "pin", Component: Item });
+          plugin.addTurnFooterItem({ id: "pin", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate turn footer item: pin");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`plugin.addTurnFooterItem({ id: "pin", Component: "nope" })`),
+      ),
+    ).toThrow("Turn footer item pin is not a component");
+  });
+
   it("rejects duplicate and non-component composer items", () => {
     expect(() =>
       evaluatePluginClientBundle(

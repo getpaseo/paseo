@@ -135,6 +135,26 @@ export interface PluginSidebarViewContribution<Text extends PluginText = string>
   Component: ComponentType<PluginSidebarViewProps>;
 }
 
+export interface PluginTurnFooterItemProps extends PluginHostProps {
+  /** Agent whose completed assistant turn owns this footer. */
+  agentId: string;
+  /** Plain-text assistant reply for this completed turn, when available. */
+  getContent?: () => string;
+  /** Completion timestamp of this turn, when known. */
+  completedAt?: Date;
+  /** Duration of this turn in milliseconds, when known. */
+  durationMs?: number;
+}
+
+/**
+ * Inline action rendered beside Copy and Fork in each completed assistant turn's footer on
+ * the plugin's host. Render nothing when there is no action for that turn.
+ */
+export interface PluginTurnFooterItemContribution {
+  id: string;
+  Component: ComponentType<PluginTurnFooterItemProps>;
+}
+
 export interface PluginWorkspaceRowBadgeItemProps extends PluginHostProps {
   workspaceId: string;
 }
@@ -270,6 +290,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   ): PluginButtonRegistration<PluginText>;
   addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
   addComposerItem(contribution: PluginComposerItemContribution): PluginCleanup;
+  addTurnFooterItem(contribution: PluginTurnFooterItemContribution): PluginCleanup;
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;

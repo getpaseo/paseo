@@ -29,6 +29,7 @@ function installation(): InstalledPlugin {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    turnFooterItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],
