@@ -654,6 +654,8 @@ export const vendorFailures: AcpTransformer = {
 
 返回 `{ state: "failed", error }` 会让这个回合失败而不是完成。`error` 包含 `message`，还可以包含 `code` 和 `diagnostic`。Paseo 会对每一个未被取消的回复调用 `turnEnd`，包括对后续提示词的回复，所以它在一个回合中可能运行多次。如果某条后续提示词失败时后面还有排队的提示词，Paseo 会用通知显示这次失败，继续发送排队的提示词，并由最后一个回复决定回合的结果。[Antigravity 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)用它处理执行器错误。
 
+当需要随 ACP 会话一起发布 Provider 子会话（`session.subsession`）或补充时间线更新时，请在 `AcpTransformer` 上实现 `createSessionObserver`。只要任意转换器实现了该钩子，Paseo 就会协商 `session.subsession`，向其传入 Paseo 会话 ID、原生 ACP 会话 ID、启动与 wrap 配置、历史模式以及 `emit`，并在生命周期中调用 `onToolCall`、`onTurnEnd`、`onReplayEnd`（重放时在 `session.ready` 之前等待完成）和 `onClose`。
+
 ## 测试与发布 {#test-and-publish}
 
 用真实的 Agent 测试 Provider，而不只是模拟的数据帧：
