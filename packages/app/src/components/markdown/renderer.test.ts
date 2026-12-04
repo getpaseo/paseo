@@ -806,8 +806,36 @@ it.each([
       color: theme.colors.accentBright,
     });
     expect(style.thematicBreak?.color).toBe(theme.colors.border);
+    expect(style.math).toMatchObject({
+      color: theme.colors.foreground,
+      backgroundColor: "transparent",
+      padding: 8,
+      marginTop: 0,
+      marginBottom: 16,
+      textAlign: "center",
+    });
+    expect(style.inlineMath).toMatchObject({
+      color: theme.colors.foreground,
+    });
   },
 );
+
+it("uses muted text colour for math when compact and muted", () => {
+  const { markdownStyle: style } = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: true,
+    blockGap: 12,
+  });
+  expect(style.math).toMatchObject({
+    color: darkTheme.colors.foregroundMuted,
+    backgroundColor: "transparent",
+    padding: 8,
+    marginTop: 0,
+    marginBottom: 12,
+    textAlign: "center",
+  });
+  expect(style.inlineMath).toEqual({ color: darkTheme.colors.foregroundMuted });
+});
 
 it.each([darkTheme, lightTheme])("supplies the theme selection colour to the renderer", (theme) => {
   expect(createMarkdownStyles(theme, { blockGap: 16 })).toHaveProperty(
@@ -1480,5 +1508,31 @@ describe("math preparation compatibility with latexMath false and true", () => {
       ["LatexMathDisplay", "c+d"],
       ["LatexMathDisplay", "x^2"],
     ]);
+  });
+});
+
+describe("web KaTeX .woff2-only stylesheet sync", () => {
+  it("includes all 20 .woff2 fonts from katex and drops .woff/.ttf fallbacks", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const katexCssPath = require.resolve("katex/dist/katex.min.css");
+    const katexFontsDir = path.join(path.dirname(katexCssPath), "fonts");
+    const woff2Files = fs
+      .readdirSync(katexFontsDir)
+      .filter((name) => name.endsWith(".woff2"))
+      .sort();
+    expect(woff2Files).toHaveLength(20);
+
+    const katexStylesSource = fs.readFileSync(
+      path.resolve(__dirname, "katex-styles.web.ts"),
+      "utf8",
+    );
+    for (const fontFile of woff2Files) {
+      expect(katexStylesSource).toContain(`katex/dist/fonts/${fontFile}`);
+    }
+    expect(katexStylesSource).not.toContain('.woff")');
+    expect(katexStylesSource).not.toContain('.ttf")');
+    expect(katexStylesSource).toContain(".katex{");
+    expect(katexStylesSource).toContain(".enrm-text .katex-display{margin:0}");
   });
 });

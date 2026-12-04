@@ -8,10 +8,11 @@ import {
   type ComponentProps,
   type MouseEvent,
 } from "react";
-import type {
-  CodeBlockRendererProps,
-  LinkRendererProps,
-  MarkdownRenderers,
+import {
+  registerKaTeXStyleLoader,
+  type CodeBlockRendererProps,
+  type LinkRendererProps,
+  type MarkdownRenderers,
 } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useFileLink } from "@/assistant-file-links";
@@ -150,6 +151,11 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
   },
 }));
+
+registerKaTeXStyleLoader(async () => {
+  const mod = await import("./katex-styles.web");
+  mod.ensureKaTeXStyles();
+});
 
 export const WEB_RENDERERS: MarkdownRenderers = {
   codeBlock: WebCodeBlock,
