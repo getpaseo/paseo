@@ -19,6 +19,9 @@ import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js"
 
 isolatePaseoHome();
 
+const ONE_PIXEL_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+
 const TURN_LIFECYCLE_EVENTS = new Set<AgentStreamEvent["type"]>([
   "turn_started",
   "turn_completed",
@@ -1350,7 +1353,7 @@ describe("OMP agent client and session", () => {
             {
               type: "image",
               mimeType: "image/png",
-              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+              data: ONE_PIXEL_PNG,
             },
           ],
         },
@@ -1373,6 +1376,36 @@ describe("OMP agent client and session", () => {
         },
         { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
       ]);
+  });
+
+  test("publishes the queued OMP browser screenshot and reply before close returns", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    onTestFinished(() => omp.close());
+    await omp.startTurn("capture the page");
+    omp.emit({ type: "agent_start" });
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_end",
+        toolCallId: "shot-1",
+        toolName: "browser_screenshot",
+        result: {
+          content: [{ type: "image", mimeType: "image/png", data: ONE_PIXEL_PNG }],
+        },
+      }),
+    );
+    omp.runtime().streamAssistantText("Here is the captured page.");
+    omp.runtime().finishTurn();
+
+    const closing = omp.close();
+    omp.runtime().acceptCustomMessage("Output after shutdown started");
+    await closing;
+
+    expect(omp.timeline().slice(-3)).toMatchObject([
+      { type: "tool_call", status: "completed" },
+      { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+      { type: "assistant_message", text: "Here is the captured page." },
+    ]);
   });
 
   test("preserves tool intent across live updates and completion", async () => {
