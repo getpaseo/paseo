@@ -54,9 +54,9 @@ function mapUpdateStep(
 
 export const mapToolCallTimeline: NonNullable<AcpTransformer["toolCallTimeline"]> = (call) => {
   if (call.name !== "update_steps" || call.status === "failed") return undefined;
+  if (call.status === "pending" || call.status === "in_progress") return [];
   const parsed = updateStepsInput.safeParse(call.input);
   if (!parsed.success) return undefined;
-  if (call.status === "pending" || call.status === "in_progress") return [];
   const seenTitles = new Map<string, number>();
   const items = parsed.data.steps.flatMap((step) => {
     const mapped = mapUpdateStep(step, seenTitles);
