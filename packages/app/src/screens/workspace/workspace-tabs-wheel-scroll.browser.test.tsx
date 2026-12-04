@@ -1,7 +1,10 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ScrollView } from "react-native";
 import { describe, expect, it } from "vitest";
-import { useWorkspaceTabsWheelScroll } from "@/screens/workspace/workspace-tabs-wheel-scroll.web";
+import * as nativeWheelScroll from "@/screens/workspace/workspace-tabs-wheel-scroll.native";
+import * as webWheelScroll from "@/screens/workspace/workspace-tabs-wheel-scroll.web";
+
+const { useWorkspaceTabsWheelScroll } = webWheelScroll;
 
 interface WheelHookProps {
   enabled: boolean;
@@ -69,6 +72,11 @@ function wheel(deltaY: number, options: Partial<WheelEventInit> = {}): WheelEven
 }
 
 describe("useWorkspaceTabsWheelScroll", () => {
+  it("exposes the hook as the platform module interface", () => {
+    expect(Object.keys(webWheelScroll)).toEqual(["useWorkspaceTabsWheelScroll"]);
+    expect(Object.keys(nativeWheelScroll)).toEqual(["useWorkspaceTabsWheelScroll"]);
+  });
+
   it("pans a vertical wheel and prevents the browser default", async () => {
     const strip = createScrollableStrip();
     const activeListeners = recordWheelListener(strip);

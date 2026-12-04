@@ -5,8 +5,6 @@ import {
   resolveWorkspaceTabsWheelScroll,
 } from "./workspace-tabs-wheel-scroll-core";
 
-export * from "./workspace-tabs-wheel-scroll-core";
-
 /** Let a plain vertical mouse wheel pan the overflowing workspace tab strip on web. */
 export function useWorkspaceTabsWheelScroll(enabled: boolean): RefObject<ScrollView | null> {
   const scrollRef = useRef<ScrollView>(null);
