@@ -284,9 +284,12 @@ export function AnchoredSurface({
 
   // The surface is placed once both measurements land. Until then it sits off-screen so it can
   // be measured, and it must not animate: an entering animation that ran there would be over
-  // before anyone saw the menu. Remounting on placement starts the native animation from the
-  // final position; web starts its own animation on placement.
+  // before anyone saw the menu. Native remounts the surface on placement so Reanimated's
+  // `entering` starts from the final position. Web keeps it mounted and starts its own animation
+  // on placement: a remount would mount the content twice per open, running its effects and
+  // requests again and dropping its first state.
   const placed = position !== null;
+  const surfaceKey = isWeb || placed ? "placed" : "measuring";
 
   useWebContentEntering({ placed, surfaceNativeID });
 
@@ -365,7 +368,7 @@ export function AnchoredSurface({
       ) : null}
       <View pointerEvents="box-none" style={frame.holder}>
         <FloatingSurface
-          key={placed ? "placed" : "measuring"}
+          key={surfaceKey}
           collapsable={false}
           tabIndex={-1}
           nativeID={surfaceNativeID}

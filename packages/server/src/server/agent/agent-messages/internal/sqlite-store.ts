@@ -391,6 +391,16 @@ export function createSqliteAgentMessageQueueStore(
       });
     },
 
+    async clearHeld(recipientId: string): Promise<void> {
+      assertValidRecipientId(recipientId);
+      database.write((sql) => {
+        sql.run(
+          "UPDATE agent_message_queue_items SET held = 0 WHERE recipient_id = ? AND held = 1",
+          recipientId,
+        );
+      });
+    },
+
     async clearUrgency(recipientId: string, ids: readonly string[]): Promise<void> {
       assertValidRecipientId(recipientId);
       if (ids.length === 0) {

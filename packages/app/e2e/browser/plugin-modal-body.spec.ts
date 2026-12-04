@@ -1,3 +1,4 @@
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { expect, test as base, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
@@ -119,6 +120,7 @@ const test = base.extend<{ modalExample: Page }>({
 async function openWideExamples(page: Page) {
   await page.setViewportSize({ width: 1100, height: 800 });
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["modal-ui-example"]);
   await page.getByRole("button", { name: "Modal examples", exact: true }).click();
 }
 
