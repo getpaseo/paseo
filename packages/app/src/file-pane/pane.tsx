@@ -1,6 +1,5 @@
-import { usePaneContext } from "@/panels/pane-context";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
+import { useCallback, useMemo } from "react";
+import type { PluginFile } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { Download } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -13,7 +12,7 @@ import { FilePanelPicker, FilePanelView, useFilePanelChoice, type FilePanel } fr
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
-import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { usePanelTab } from "@/panels/panel-instance-attributes";
 import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
@@ -79,8 +78,6 @@ export function FilePane({
     presentable: isActive,
     lineNavigation: location.lineStart ? navigationRevision : null,
   });
-  const [modified, setModified] = useState(false);
-  usePublishPanelInstanceAttributes({ modified, suspendPendingSave: handle?.holdWrites });
   const panelLocation = useMemo(
     () => ({
       lineStart: location.lineStart,
@@ -130,7 +127,7 @@ export function FilePane({
           file={handle.file}
           params={panelLocation}
           revision={navigationRevision}
-          onModifiedChange={setModified}
+          suspendPendingSave={handle.holdWrites}
         />
       </View>
     );
@@ -142,31 +139,21 @@ export function FilePane({
   );
 }
 
-/** One panel mount. Its tab reports unsaved changes until the panel unmounts. */
+/** One panel mount. Its tab reports unsaved changes and title overrides until the panel unmounts. */
 function MountedFilePanel({
   panel,
   file,
   params,
   revision,
-  onModifiedChange,
+  suspendPendingSave,
 }: {
   panel: FilePanel;
   file: PluginFile;
   params: { path: string; lineStart?: number; lineEnd?: number };
   revision: number;
-  onModifiedChange: (modified: boolean) => void;
+  suspendPendingSave?: () => () => void;
 }) {
-  const { tabId, state, setCurrentTabState } = usePaneContext();
-  const tab = useMemo<PluginTab>(
-    () => ({
-      id: tabId,
-      setModified: onModifiedChange,
-      state,
-      setState: setCurrentTabState,
-    }),
-    [tabId, onModifiedChange, state, setCurrentTabState],
-  );
-  useEffect(() => () => onModifiedChange(false), [onModifiedChange]);
+  const tab = usePanelTab({ suspendPendingSave });
   return <FilePanelView panel={panel} file={file} tab={tab} params={params} revision={revision} />;
 }
 
