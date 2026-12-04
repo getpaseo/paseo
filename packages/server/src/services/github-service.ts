@@ -29,7 +29,6 @@ import {
   ForgeAuthenticationError,
   ForgeCliMissingError,
   parseCliJsonOutput,
-  probeHostViaCliAuthStatus,
   runWithResolvedCliPath,
   ForgeCommandError,
   type ForgeCommandFailureParams,
@@ -1653,7 +1652,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       const authenticating = urls.map((url) => [url, watchedRequests.get(url)] as const);
       try {
         await run(
-          ["auth", "status", "--hostname", host],
+          githubHostAuthArgs(host),
           { cwd: process.cwd(), envOverlay: watchAuthProbeEnv },
           host,
         );
@@ -2920,7 +2919,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         readOptions: input,
         load: async () => {
           try {
-            await run(["auth", "status"], { cwd: input.cwd });
+            const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
+            await run(githubHostAuthArgs(host), { cwd: input.cwd });
             return true;
           } catch (error) {
             if (isGitHubAuthenticationError(error)) {
@@ -3187,28 +3187,30 @@ async function resolveGhPath(): Promise<string | null> {
  * Cloud github.com short-circuits via the registry's host match before this runs.
  */
 export async function probeGitHubHost(host: string): Promise<boolean> {
-  return probeGitHubAuthStatus(host);
+  try {
+    return await probeGitHubHostAuthentication(host);
+  } catch {
+    return false;
+  }
 }
 
-async function probeGitHubAuthStatus(host: string): Promise<boolean> {
-  return probeHostViaCliAuthStatus({
-    cli: "gh",
-    host,
-    envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
-  });
+// gh api uses the active login, just like the repository commands it gates.
+function githubHostAuthArgs(host: string): string[] {
+  return ["api", "--hostname", host, "--silent", "user"];
 }
 
-async function probeGitHubAuthStatusForRouting(host: string): Promise<boolean> {
+async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
   const ghPath = await findExecutable("gh");
   if (!ghPath) {
     throw new GitHubCliMissingError();
   }
 
-  const args = ["auth", "status", "--hostname", host];
+  const args = githubHostAuthArgs(host);
   try {
     await execCommand(ghPath, args, {
       envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
       timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+      killSignal: "SIGKILL",
     });
     return true;
   } catch (error) {
@@ -4486,7 +4488,8 @@ async function resolveGitHubEnterpriseHost(cwd: string): Promise<string | null> 
 
   const host = await resolveGitHubApiHost(stdout.trim());
   if (!host || host === "github.com") return null;
-  if (await probeGitHubAuthStatusForRouting(host)) return host;
+  if (await probeGitHubHostAuthentication(host)) return host;
+  // Don't fall back to github.com for an unauthenticated Enterprise origin.
   throw new GitHubAuthenticationError({
     stderr: `GitHub CLI is not authenticated for host ${host}`,
   });

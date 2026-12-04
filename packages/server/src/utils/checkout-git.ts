@@ -46,7 +46,6 @@ import { areEquivalentPaths, normalizePathForComparison } from "./path.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
-import { unquoteGitPath } from "./git-quoted-path.js";
 import {
   isPaseoOwnedWorktreeCwd,
   readWorktreeRegistration,
@@ -641,30 +640,6 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
-function normalizeNumstatPath(pathField: string): string {
-  if (/^"(?:\\.|[^"\\])*"$/.test(pathField)) {
-    return unquoteGitPath(pathField);
-  }
-
-  const braceRenameMatch = pathField.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
-  if (braceRenameMatch) {
-    const [, prefix, , renamed, suffix] = braceRenameMatch;
-    // Moving out of a directory prints `src/{nested => }/a.ts`, so an empty
-    // destination leaves a separator from each side behind.
-    if (!renamed) {
-      return unquoteGitPath(`${prefix}${suffix.slice(1)}`);
-    }
-    return unquoteGitPath(`${prefix}${renamed}${suffix}`);
-  }
-
-  const inlineRenameMatch = pathField.match(/^(.*) => (.*)$/);
-  if (inlineRenameMatch) {
-    return unquoteGitPath(inlineRenameMatch[2] ?? pathField);
-  }
-
-  return unquoteGitPath(pathField);
-}
-
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
 export const GIT_PATCH_FORMAT_ARGS = [
   "--no-ext-diff",
@@ -694,6 +669,32 @@ function isUnbornHeadDiffError(error: unknown): boolean {
   );
 }
 
+// With -z, a rename has an empty path in the counts field followed by the old
+// and new paths as separate NUL fields. Every other path is stored verbatim.
+function readNumstatEntry(
+  field: string,
+  fields: Iterator<string, undefined>,
+): { path: string; stat: FileStat } | null {
+  const parts = field.split("\t");
+  if (parts.length < 3) return null;
+  let path = parts.slice(2).join("\t");
+  if (!path) {
+    fields.next();
+    path = fields.next().value ?? "";
+    if (!path) return null;
+  }
+  if (parts[0] === "-" || parts[1] === "-") {
+    return { path, stat: { additions: 0, deletions: 0, isBinary: true } };
+  }
+  const additions = Number.parseInt(parts[0], 10);
+  const deletions = Number.parseInt(parts[1], 10);
+  const stat =
+    Number.isNaN(additions) || Number.isNaN(deletions)
+      ? null
+      : { additions, deletions, isBinary: false };
+  return { path, stat };
+}
+
 async function getTrackedNumstatByPath(
   cwd: string,
   refs: CheckoutDiffRefs,
@@ -713,39 +714,10 @@ async function getTrackedNumstatByPath(
   );
 
   const stats = new Map<string, FileStat>();
-  const records = result.stdout.split("\0");
-  for (let index = 0; index < records.length; index += 1) {
-    const parts = records[index].split("\t");
-    if (parts.length < 3) {
-      continue;
-    }
-
-    const additionsField = parts[0] ?? "";
-    const deletionsField = parts[1] ?? "";
-    let path = parts.slice(2).join("\t");
-    if (!path) {
-      // A rename has an empty path here, followed by separate old/new NUL fields.
-      path = records[index + 2];
-      index += 2;
-    }
-
-    if (!path) {
-      continue;
-    }
-
-    if (additionsField === "-" || deletionsField === "-") {
-      stats.set(path, { additions: 0, deletions: 0, isBinary: true });
-      continue;
-    }
-
-    const additions = Number.parseInt(additionsField, 10);
-    const deletions = Number.parseInt(deletionsField, 10);
-    if (Number.isNaN(additions) || Number.isNaN(deletions)) {
-      stats.set(path, null);
-      continue;
-    }
-
-    stats.set(path, { additions, deletions, isBinary: false });
+  const fields = result.stdout.split("\0").values();
+  for (const field of fields) {
+    const entry = readNumstatEntry(field, fields);
+    if (entry) stats.set(entry.path, entry.stat);
   }
 
   return stats;
@@ -2758,105 +2730,49 @@ function mapNameStatusLetter(letter: string): CheckoutCommitFileStatus | undefin
   }
 }
 
-// A `--raw` line: `:<srcmode> <dstmode> <srcsha> <dstsha> <STATUS>\t<path>`
-// (rename/copy add a second path: `R100\t<old>\t<new>`). The status token is the
-// last space-separated field before the first tab. Keyed on the destination path.
-function parseRawStatusLine(line: string, statuses: Map<string, CheckoutCommitFileStatus>): void {
-  const tabParts = line.split("\t");
-  const meta = tabParts[0] ?? "";
-  const statusToken = meta.slice(meta.lastIndexOf(" ") + 1);
-  const letter = statusToken.charAt(0);
-  const status = mapNameStatusLetter(letter);
-  if (!status) {
-    return;
-  }
-  const path =
-    letter === "R" || letter === "C" ? (tabParts[tabParts.length - 1] ?? "") : (tabParts[1] ?? "");
-  if (!path) {
-    return;
-  }
-  statuses.set(unquoteGitPath(path), status);
-}
-
-// A `--numstat` line: `<adds>\t<dels>\t<path>` (renames use `old => new`, binary
-// files report `-` for both counts). Keyed on the (normalized) destination path.
-function parseNumstatLine(
-  line: string,
-  stats: Map<string, { additions: number; deletions: number }>,
-): void {
-  const parts = line.split("\t");
-  if (parts.length < 3) {
-    return;
-  }
-  const additionsField = parts[0] ?? "";
-  const deletionsField = parts[1] ?? "";
-  const path = normalizeNumstatPath(parts.slice(2).join("\t"));
-  if (!path) {
-    return;
-  }
-  if (additionsField === "-" || deletionsField === "-") {
-    stats.set(path, { additions: 0, deletions: 0 });
-    return;
-  }
-  const additions = Number.parseInt(additionsField, 10);
-  const deletions = Number.parseInt(deletionsField, 10);
-  if (Number.isNaN(additions) || Number.isNaN(deletions)) {
-    return;
-  }
-  stats.set(path, { additions, deletions });
-}
-
-// Parses the single combined `git log ... --raw --numstat -M` stream. Each record
-// (split on the record separator) starts with the NUL-field-separated header line,
-// then a blank line, then the interleaved `--raw` (status) and `--numstat` (counts)
-// blocks. We merge both by destination path so each file carries counts + status.
+// Git writes the commit header, raw status records, then numstat records.
+// Consume path fields with their record so their contents cannot be mistaken
+// for a new commit header or Git's human-readable rename notation.
 function parseCheckoutCommitRecords(stdout: string): ParsedCheckoutCommit[] {
-  const records = stdout.split(COMMIT_RECORD_SEPARATOR).filter((record) => record.length > 0);
+  const fields = stdout.split(COMMIT_FIELD_SEPARATOR).values();
   const commits: ParsedCheckoutCommit[] = [];
-  for (const record of records) {
-    const lines = record.split("\n");
-    const fields = (lines[0] ?? "").split(COMMIT_FIELD_SEPARATOR);
-    if (fields.length < 5) {
+  const statuses = new Map<string, CheckoutCommitFileStatus>();
+  let commit: ParsedCheckoutCommit | undefined;
+  for (const field of fields) {
+    if (field.startsWith(COMMIT_RECORD_SEPARATOR)) {
+      commit = {
+        sha: field.slice(1),
+        shortSha: fields.next().value ?? "",
+        authorName: fields.next().value ?? "",
+        authorDate: fields.next().value ?? "",
+        subject: fields.next().value ?? "",
+        files: [],
+      };
+      commits.push(commit);
+      statuses.clear();
       continue;
     }
-    const sha = (fields[0] ?? "").trim();
-    if (!sha) {
+    if (!commit || !field) continue;
+    // Git separates the header from the first raw record with a newline.
+    if (field.startsWith(":") || field.startsWith("\n:")) {
+      const letter = field[field.lastIndexOf(" ") + 1];
+      if (letter === "R" || letter === "C") fields.next();
+      const path = fields.next().value;
+      const status = mapNameStatusLetter(letter);
+      if (path && status) statuses.set(path, status);
       continue;
     }
-
-    const stats = new Map<string, { additions: number; deletions: number }>();
-    const statuses = new Map<string, CheckoutCommitFileStatus>();
-    for (let index = 1; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      if (!line) {
-        continue;
-      }
-      if (line.startsWith(":")) {
-        parseRawStatusLine(line, statuses);
-      } else {
-        parseNumstatLine(line, stats);
-      }
-    }
-
-    const files: CheckoutCommitFile[] = [];
-    for (const [path, stat] of stats) {
+    const entry = readNumstatEntry(field, fields);
+    if (entry?.stat) {
+      const { path, stat } = entry;
       const status = statuses.get(path);
-      files.push({
+      commit.files.push({
         path,
         additions: stat.additions,
         deletions: stat.deletions,
         ...(status ? { status } : {}),
       });
     }
-
-    commits.push({
-      sha,
-      shortSha: (fields[1] ?? "").trim(),
-      authorName: fields[2] ?? "",
-      authorDate: (fields[3] ?? "").trim(),
-      subject: fields[4] ?? "",
-      files,
-    });
   }
   return commits;
 }
@@ -2885,6 +2801,9 @@ async function getCheckoutCommitRecords({
     "log",
     revision,
     "--diff-merges=first-parent",
+    // Signature diagnostics would prefix the NUL-delimited commit header.
+    "--no-show-signature",
+    "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",
     "--numstat",
@@ -4814,7 +4733,26 @@ function approvedPushConfigEnv(config: Array<[string, string]>): Record<string, 
   return env;
 }
 
-async function detachedSubmodulePushConfig(
+async function readPrRemoteConfig(cwd: string, remote: string): Promise<Array<[string, string]>> {
+  const prefix = `remote.${remote}.`;
+  const { stdout } = await runGitCommand(["config", "--null", "--get-regexp", "^remote\\."], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  return stdout
+    .split("\0")
+    .filter((entry) => entry.startsWith(prefix))
+    .map((entry): [string, string] => {
+      const separator = entry.indexOf("\n");
+      return [
+        entry.slice(prefix.length, separator < 0 ? undefined : separator),
+        separator < 0 ? "true" : entry.slice(separator + 1),
+      ];
+    })
+    .filter(([key]) => !key.includes("."));
+}
+
+async function submodulePrPushConfig(
   cwd: string,
   head: string,
   scratch: string,
@@ -4825,43 +4763,41 @@ async function detachedSubmodulePushConfig(
   );
   const config: Array<[string, string]> = [];
   const ref = `refs/heads/${head}`;
+  const alias = `paseo-submodule-${randomUUID()}`;
   for (const child of stdout.split("\0").filter(Boolean)) {
-    const { exitCode } = await runGitCommand(["symbolic-ref", "--quiet", "HEAD"], {
+    const attached = await runGitCommand(["symbolic-ref", "--quiet", "HEAD"], {
       cwd: child,
       acceptExitCodes: [0, 1],
     });
-    if (exitCode === 0) continue;
-    const branch = await runGitCommand(["show-ref", "--verify", "--quiet", ref], {
-      cwd: child,
-      acceptExitCodes: [0, 1],
-    });
-    if (branch.exitCode !== 0) continue;
-
     const remotes = (await runGitCommand(["remote"], { cwd: child })).stdout.trim().split("\n");
-    const remote =
-      (await getGitConfigValue(child, "remote.pushDefault")) ??
-      (remotes.length === 1 ? remotes[0] : "origin");
-    if (!remote || !remotes.includes(remote)) continue;
-    // Explicit refspecs and mirror mode already have their own detached-head
-    // behavior. An additional refspec would change what they publish.
-    const push = await runGitCommand(["config", "--get-all", `remote.${remote}.push`], {
-      cwd: child,
-      acceptExitCodes: [0, 1],
-    });
-    const mirror = await runGitCommand(["config", "--bool", "--get", `remote.${remote}.mirror`], {
-      cwd: child,
-      acceptExitCodes: [0, 1],
-    });
-    if (push.exitCode === 0 || mirror.stdout.trim() === "true") continue;
+    const remote = remotes.includes("origin")
+      ? "origin"
+      : ((await getGitConfigValue(child, "remote.pushDefault")) ??
+        (remotes.length === 1 ? remotes[0] : undefined));
 
     const gitDir = parseGitRevParsePath(
       (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd: child })).stdout,
     );
-    if (!gitDir) throw new Error("Unable to locate detached submodule Git directory");
+    if (!gitDir) throw new Error("Unable to locate submodule Git directory");
     const file = resolve(scratch, String(config.length));
-    await runGitCommand(["config", "--file", file, `remote.${remote}.push`, `${ref}:${ref}`], {
-      cwd: child,
-    });
+    // A private alias avoids appending to an existing push refspec or
+    // inheriting mirror mode, while preserving the selected remote's transport.
+    const settings: Array<[string, string]> = [
+      ["remote.pushDefault", alias],
+      [`remote.${alias}.push`, `${ref}:${ref}`],
+    ];
+    const attachedRef = attached.stdout.trim();
+    if (attachedRef.startsWith("refs/heads/")) {
+      settings.push([`branch.${branchNameFromRef(attachedRef)}.pushRemote`, alias]);
+    }
+    if (remote && remotes.includes(remote)) {
+      for (const [key, value] of await readPrRemoteConfig(child, remote)) {
+        if (key !== "push" && key !== "mirror") settings.push([`remote.${alias}.${key}`, value]);
+      }
+    }
+    for (const [key, value] of settings) {
+      await runGitCommand(["config", "--file", file, "--add", key, value], { cwd: child });
+    }
     const pattern = gitDir.replace(/[[?*]/g, "\\$&");
     config.push([`includeIf.gitdir:${pattern}.path`, file]);
   }
@@ -4893,14 +4829,14 @@ async function pushApprovedPullRequest(
     await push(config);
     return;
   }
-  // Git's URL push keeps the parent SHA out of child refspecs, but detached
-  // children have no default branch. Supply the matching named ref only for
-  // those children; Git still decides which submodule commits need a push.
+  // A URL push does not propagate its SHA refspec into children. Give Git
+  // the same named child ref regardless of the child checkout's HEAD.
   const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-submodule-"));
   try {
     await push([
       ...config,
-      ...(await detachedSubmodulePushConfig(cwd, approvedHeadBranch, scratch)),
+      ["push.default", "nothing"],
+      ...(await submodulePrPushConfig(cwd, approvedHeadBranch, scratch)),
     ]);
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -4924,18 +4860,9 @@ export async function capturePrCheckoutState(
   const base = resolveOperationBaseRef({ storedBaseRef, resolvedBaseRef, requestedBaseRef });
   if (!head || !base) throw new Error("Unable to determine PR head and base");
   const git = async (...args: string[]) => (await runGitCommand(args, { cwd })).stdout.trim();
-  const config = await runGitCommand(["config", "--null", "--get-regexp", "^remote\\.origin\\."], {
-    cwd,
-    acceptExitCodes: [0, 1],
-  });
-  const originConfig = config.stdout
-    .split("\0")
-    .filter(Boolean)
-    .map((entry): [string, string] => {
-      const separator = entry.indexOf("\n");
-      return [entry.slice("remote.origin.".length, separator), entry.slice(separator + 1)];
-    })
-    .filter(([key]) => key !== "url" && key !== "pushurl");
+  const originConfig = (await readPrRemoteConfig(cwd, "origin")).filter(
+    ([key]) => key !== "url" && key !== "pushurl",
+  );
   return {
     head,
     base,
@@ -5034,14 +4961,8 @@ export async function createPullRequest(
           `${options.approvedHeadSha}:refs/heads/${head}`,
         ]
       : ["push", "-u", "origin", head];
-    const recursivePushConfig: Array<[string, string]> = options.approvedHeadSha
-      ? [["push.default", "current"]]
-      : [];
     const pushConfig = [
       ...remoteConfig,
-      // Recursive URL pushes run the child's default push. A fresh matching
-      // branch must publish without requiring or writing upstream tracking.
-      ...recursivePushConfig,
       ...["proxy", "proxyauthmethod"].flatMap(
         (key): Array<[string, string]> =>
           originSettings.has(key) ? [[`http.${destination}.${key}`, originSettings.get(key)!]] : [],

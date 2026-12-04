@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { AgentManager } from "./agent/agent-manager.js";
 import {
   StructuredAgentFallbackError,
@@ -10,7 +9,10 @@ import {
   resolveStructuredGenerationProviders,
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
-import { buildAgentBranchNameSeed } from "./agent/prompt-attachments.js";
+import {
+  buildAgentBranchNameSeed,
+  type WorkspaceNamingContext,
+} from "./agent/prompt-attachments.js";
 import { buildMetadataPrompt } from "../utils/build-metadata-prompt.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
@@ -32,7 +34,7 @@ export interface GenerateBranchNameFromFirstAgentContextOptions {
     model?: string | null;
     thinkingOptionId?: string | null;
   };
-  firstAgentContext: FirstAgentContext | undefined;
+  firstAgentContext: WorkspaceNamingContext | undefined;
   logger: BranchNameGeneratorLogger;
   deps?: {
     generateStructuredAgentResponseWithFallback?: typeof generateStructuredAgentResponseWithFallback;

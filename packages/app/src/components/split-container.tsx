@@ -252,13 +252,7 @@ export function SplitContainer({
   const renderRoot = useMemo(() => wrapRootPaneForStableMount(splitRoot.root), [splitRoot.root]);
   const panesShareWorkspaceHeader = hasMultipleVisiblePanes(splitRoot.root);
   const sharedCompactHeader = useMemo(
-    () =>
-      panesShareWorkspaceHeader ? (
-        <WindowChromeSafeArea placement="inline">
-          <TitlebarDragRegion />
-          {renderCompactHeader(null)}
-        </WindowChromeSafeArea>
-      ) : null,
+    () => (panesShareWorkspaceHeader ? renderCompactHeader(null) : null),
     [panesShareWorkspaceHeader, renderCompactHeader],
   );
   return (
@@ -800,16 +794,13 @@ const SplitPaneView = memo(function SplitPaneView({
   });
   const compactHeader = useMemo(
     () =>
-      ownsWorkspaceHeader ? (
-        <WindowChromeSafeArea placement="inline">
-          <TitlebarDragRegion />
-          {renderCompactHeader({
+      ownsWorkspaceHeader
+        ? renderCompactHeader({
             tabs: paneTabs,
             activeTabKey: activeTabDescriptor?.key ?? "",
             actions: compactHeaderActions,
-          })}
-        </WindowChromeSafeArea>
-      ) : null,
+          })
+        : null,
     [
       ownsWorkspaceHeader,
       renderCompactHeader,

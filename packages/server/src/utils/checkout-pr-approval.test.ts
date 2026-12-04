@@ -115,7 +115,7 @@ it.each(["local", "symbolic"])(
   },
 );
 
-it.each(["tracked", "untracked", "detached"])(
+it.each(["tracked", "untracked", "detached", "other-branch"])(
   "pushes unpublished %s submodule branches on demand while pinning the parent",
   async (tracking) => {
     const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-[literal] "));
@@ -154,6 +154,15 @@ it.each(["tracked", "untracked", "detached"])(
       }
       git(repo, "add", "dependency");
       git(repo, "commit", "-m", "Use dependency change");
+      if (tracking === "other-branch") {
+        git(checkout, "switch", "-c", "private-wip");
+        git(checkout, "commit", "--allow-empty", "-m", "Unrelated child work");
+        // The default push must not pick up these unrelated configured refs.
+        git(checkout, "config", "remote.origin.push", "refs/heads/private-wip");
+      }
+      const childHead = git(checkout, "rev-parse", "--abbrev-ref", "HEAD");
+      const childHeadSha = git(checkout, "rev-parse", "HEAD");
+      const childRemotes = git(checkout, "config", "--get-regexp", "^remote\\.");
       git(repo, "config", "push.recurseSubmodules", "on-demand");
       const approved = await capturePrCheckoutState(repo, "main");
       git(repo, "commit", "--allow-empty", "-m", "Not approved");
@@ -184,12 +193,12 @@ it.each(["tracked", "untracked", "detached"])(
       );
       expect(git(repo, "rev-parse", "HEAD")).not.toBe(approved.headSha);
       expect(creations).toBe(1);
-      expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
-        tracking === "detached" ? "HEAD" : "feature",
-      );
-      expect(git(checkout, "config", "--get-regexp", "^remote\\.origin\\.")).not.toContain(
-        "remote.origin.push ",
-      );
+      expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(childHead);
+      expect(git(checkout, "rev-parse", "HEAD")).toBe(childHeadSha);
+      expect(
+        git(root, "--git-dir", sub.remote, "for-each-ref", "--format=%(refname)", "refs/heads"),
+      ).toBe("refs/heads/feature\nrefs/heads/main");
+      expect(git(checkout, "config", "--get-regexp", "^remote\\.")).toBe(childRemotes);
       expect(git(checkout, "for-each-ref", "--format=%(upstream)", "refs/heads/feature")).toBe(
         childUpstream,
       );

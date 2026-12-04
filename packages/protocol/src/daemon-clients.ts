@@ -18,6 +18,12 @@ export type HelloClientPlatform = z.infer<typeof HelloClientPlatformSchema>;
 export const HelloClientInfoSchema = z.object({
   name: z.string().max(128).optional(),
   platform: HelloClientPlatformSchema.optional(),
+  // Optional additive wire fields; older clients omit them and older daemons ignore unknown keys.
+  appKind: z.string().max(32).optional(),
+  osName: z.string().max(48).optional(),
+  osVersion: z.string().max(48).optional(),
+  deviceModel: z.string().max(96).optional(),
+  browserName: z.string().max(48).optional(),
 });
 export type HelloClientInfo = z.infer<typeof HelloClientInfoSchema>;
 
@@ -32,15 +38,27 @@ export const DaemonSessionTransportSchema = z.enum([
 ]);
 export type DaemonSessionTransport = z.infer<typeof DaemonSessionTransportSchema>;
 
+export const DaemonSessionIpSourceSchema = z.enum(["direct", "relay"]);
+export type DaemonSessionIpSource = z.infer<typeof DaemonSessionIpSourceSchema>;
+
 export const DaemonSessionSummarySchema = z.object({
   sessionId: z.string(),
+  deviceKey: z.string().optional(),
   principalId: z.string(),
   isCurrentSession: z.boolean(),
   name: z.string().nullable(),
   platform: z.string().nullable(),
   clientType: WSClientTypeSchema,
+  appKind: z.string().nullable().optional(),
+  osName: z.string().nullable().optional(),
+  osVersion: z.string().nullable().optional(),
+  deviceModel: z.string().nullable().optional(),
+  browserName: z.string().nullable().optional(),
   appVersion: z.string().nullable(),
   transport: DaemonSessionTransportSchema,
+  remoteIp: z.string().nullable().optional(),
+  ipSource: DaemonSessionIpSourceSchema.nullable().optional(),
+  authMethod: z.string().nullable().optional(),
   viaSessionId: z.string().optional(),
   servesHostLink: z.boolean().optional(),
   permissions: z.array(DaemonPermissionSchema),
