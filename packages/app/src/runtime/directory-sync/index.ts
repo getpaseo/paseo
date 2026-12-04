@@ -204,7 +204,7 @@ export class DirectorySync {
   private revision = 0;
   private workspaceRevision = 0;
   private readonly routeDemandIds = new Set<string>();
-  private readonly fullDemandSources = new Set<object>();
+  private readonly fullDemandSources = new Map<object, (() => void) | undefined>();
   private readonly scriptStatusDemand = new Map<object, string>();
   private demandRefresh: Promise<void> | null = null;
   private subscriptionGeneration = 0;
@@ -260,14 +260,14 @@ export class DirectorySync {
     return true;
   }
 
-  setDemand(source: object, demanded: boolean): void {
+  setDemand(source: object, demanded: boolean, onWorkspaceReadError?: () => void): void {
     const wasDemanded = this.fullDemandSources.size > 0;
-    if (demanded) this.fullDemandSources.add(source);
+    if (demanded) this.fullDemandSources.set(source, onWorkspaceReadError);
     else this.fullDemandSources.delete(source);
     if (!this.hasDemand()) this.releaseSubscriptions();
-    if (!wasDemanded && this.fullDemandSources.size > 0) {
-      void this.loadCachedDirectory().catch(() => undefined);
-      if (this.getOnlineConnection()) void this.requestDemandRefresh().catch(() => undefined);
+    if (demanded && !wasDemanded) void this.loadCachedDirectory().catch(() => undefined);
+    if (demanded && (!wasDemanded || onWorkspaceReadError) && this.getOnlineConnection()) {
+      void this.requestDemandRefresh().catch(() => undefined);
     }
   }
 
@@ -323,6 +323,7 @@ export class DirectorySync {
 
   private releaseSubscriptions(): void {
     this.subscriptionGeneration += 1;
+    useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, false);
     for (const subscription of [
       this.agentSubscription,
       this.workspaceSubscription,
@@ -497,16 +498,30 @@ export class DirectorySync {
     ) {
       return Promise.resolve();
     }
-    const refresh =
-      this.fullDemandSources.size > 0
-        ? this.refreshAll()
-        : Promise.all([
-            this.refreshAgentsInternal({ subscribe: {} }, false),
-            this.refreshWorkspacesInternal({ subscribe: true }, false),
-          ]).then(() => undefined);
+    const fullDemand = this.fullDemandSources.size > 0;
+    const agents = this.refreshAgentsInternal({ subscribe: {} }, fullDemand);
+    const workspaces = this.refreshWorkspacesInternal({ subscribe: true }, fullDemand).catch(
+      (error: unknown) => {
+        if (
+          !(error instanceof DirectoryRefreshSupersededError) &&
+          subscriptionGeneration === this.subscriptionGeneration
+        ) {
+          for (const onWorkspaceReadError of this.fullDemandSources.values()) {
+            onWorkspaceReadError?.();
+          }
+        }
+        throw error;
+      },
+    );
+    const refresh = fullDemand
+      ? this.completeFullRefresh(agents, workspaces)
+      : Promise.all([agents, workspaces]).then(() => undefined);
     this.demandRefresh = refresh
       .then(() => {
-        if (this.subscriptionGeneration === subscriptionGeneration) {
+        if (
+          this.subscriptionGeneration === subscriptionGeneration &&
+          useSessionStore.getState().sessions[this.serverId]?.hasLiveWorkspaceDirectory
+        ) {
           this.satisfiedDemandSource = source;
         }
         return undefined;
@@ -701,6 +716,8 @@ export class DirectorySync {
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
     const { client, source } = onlineConnection;
+    const subscribe = input?.subscribe === true;
+    const subscriptionGeneration = this.subscriptionGeneration;
     const transaction = this.workspaceTransactions.begin(source, () =>
       this.createWorkspaceRefreshSnapshot(),
     );
@@ -718,7 +735,7 @@ export class DirectorySync {
           client,
           source,
           transaction,
-          input?.subscribe === true,
+          subscribe,
           supportsDirectorySync,
           projectsReady,
         ),
@@ -729,10 +746,33 @@ export class DirectorySync {
           transaction.snapshot.syncModes?.workspaces;
       }
       this.completeWorkspaceRefresh(client, source, transaction);
+      if (subscribe && subscriptionGeneration === this.subscriptionGeneration) {
+        useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, true);
+      }
     } catch (error) {
-      const deltas = this.workspaceTransactions.fail(transaction);
-      if (deltas && deltas.length > 0) this.applyWorkspaceDeltaBatch(deltas);
+      this.failWorkspaceRefresh({ transaction, client, subscribe, subscriptionGeneration });
       throw error;
+    }
+  }
+
+  private failWorkspaceRefresh(input: {
+    transaction: DirectoryTransaction<WorkspaceRefreshSnapshot, WorkspaceDirectoryDelta>;
+    client: DaemonClient;
+    subscribe: boolean;
+    subscriptionGeneration: number;
+  }): void {
+    const deltas = this.workspaceTransactions.fail(input.transaction);
+    if (deltas && deltas.length > 0) this.applyWorkspaceDeltaBatch(deltas);
+    if (
+      input.subscribe &&
+      deltas !== null &&
+      input.subscriptionGeneration === this.subscriptionGeneration &&
+      this.isCurrent(input.client, input.transaction.source)
+    ) {
+      void this.workspaceSubscription?.release().catch(() => undefined);
+      this.workspaceSubscription = null;
+      this.satisfiedDemandSource = null;
+      useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, false);
     }
   }
 
@@ -790,10 +830,17 @@ export class DirectorySync {
   }
 
   async refreshAll(): Promise<void> {
-    await Promise.all([
+    await this.completeFullRefresh(
       this.refreshAgents({ subscribe: {} }),
       this.refreshWorkspaces({ subscribe: true }),
-    ]);
+    );
+  }
+
+  private async completeFullRefresh(
+    agents: Promise<RefreshAgentDirectoryResult>,
+    workspaces: Promise<void>,
+  ): Promise<void> {
+    await Promise.all([agents, workspaces]);
     this.flushPendingWorkspaceDeltas();
     this.checkpoints?.replaceDirectoryBaseline?.(this.serverId, {
       agents: this.agents.snapshot(),
