@@ -1329,6 +1329,52 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
+  test("shows a live OMP browser screenshot after its completed tool call", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    onTestFinished(() => omp.close());
+    omp.emit({
+      type: "tool_execution_start",
+      toolCallId: "shot-1",
+      toolName: "browser_screenshot",
+      args: {},
+    });
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_end",
+        toolCallId: "shot-1",
+        toolName: "browser_screenshot",
+        result: {
+          content: [
+            { type: "text", text: "Captured browser screenshot (1x1)." },
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+            },
+          ],
+        },
+      }),
+    );
+    await expect
+      .poll(() => omp.timeline().slice(-2), { timeout: 500 })
+      .toMatchObject([
+        {
+          type: "tool_call",
+          status: "completed",
+          detail: {
+            output: {
+              content: [
+                { type: "text", text: "Captured browser screenshot (1x1)." },
+                { type: "text", text: "[image]" },
+              ],
+            },
+          },
+        },
+        { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+      ]);
+  });
+
   test("preserves tool intent across live updates and completion", async () => {
     const omp = new OmpHarness();
     await omp.start();
