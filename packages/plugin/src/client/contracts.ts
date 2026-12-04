@@ -205,6 +205,8 @@ export interface PluginTab {
   readonly id: string;
   /** Shows the tab's unsaved dot and asks before closing. */
   setModified(modified: boolean): void;
+  /** Overrides this tab's title while mounted. Pass null or empty string to reset to the static panel title. */
+  setTitle(title: string | null): void;
   /** Opaque persisted JSON. Undefined until written; the panel validates it. */
   readonly state: unknown;
   setState(state: JsonValue): void;

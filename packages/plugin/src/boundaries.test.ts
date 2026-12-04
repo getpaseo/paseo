@@ -204,6 +204,12 @@ describe("plugin panel SDK boundary", () => {
       function FilePanel({ params, revision, tab, file, openScreen }: PluginFilePanelProps) {
         const [state, setState] = useTabState(tab, z.object({ view: z.enum(["preview", "source"]) }), { view: "preview" });
         setState({ view: "source" });
+        tab.setTitle("Custom file title");
+        tab.setTitle(null);
+        // @ts-expect-error title override must be a string or null
+        tab.setTitle(undefined);
+        // @ts-expect-error title override must be a string or null
+        tab.setTitle(123);
         tab.setState({ nested: [true, null, 3] });
         const input: PluginOpenScreenInput = { screenId: "details", params: { path: file.path } };
         openScreen(input);
