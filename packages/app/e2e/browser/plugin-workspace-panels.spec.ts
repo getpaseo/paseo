@@ -277,6 +277,34 @@ async function openCompactSidebar(page: Page): Promise<void> {
   await expect(page.getByTestId("sidebar-search")).toBeVisible();
 }
 
+async function openPluginScreenFromButton(
+  page: Page,
+  input: {
+    buttonName: string;
+    screenId: string;
+    params: Record<string, string>;
+    expectedText: string;
+  },
+): Promise<void> {
+  await page.getByRole("button", { name: input.buttonName, exact: true }).click();
+  const query = Object.entries(input.params)
+    .map(([key, value]) => `${encodeURIComponent(`param.${key}`)}=${encodeURIComponent(value)}`)
+    .join("&");
+  await expect(page).toHaveURL(
+    new RegExp(`/plugin/${PLUGIN_ID}/surface/${input.screenId}\\?${query.replaceAll(".", "\\.")}$`),
+  );
+  await expect(page.getByText(input.expectedText, { exact: true })).toBeVisible();
+}
+
+async function closeTopPluginScreen(
+  page: Page,
+  options: { compact?: boolean; expectedText: string },
+): Promise<void> {
+  const testId = options.compact ? "header-back-button" : "plugin-surface-close";
+  await page.getByTestId(testId).filter({ visible: true }).last().click();
+  await expect(page.getByText(options.expectedText, { exact: true })).toBeVisible();
+}
+
 async function capture(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   const screenshot = testInfo.outputPath(`${name}.png`);
   await page.screenshot({ path: screenshot });
@@ -363,34 +391,24 @@ test.describe("plugin workspace panels and Command Center", () => {
         await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
         await expect(page.getByText("Layout wide", { exact: true })).toBeVisible();
         await capture(page, testInfo, "plugin-workspace-panel-wide");
-        await page
-          .getByRole("button", { name: "Open screen from workspace panel", exact: true })
-          .click();
-        await expect(page).toHaveURL(
-          new RegExp(
-            `/plugin/${PLUGIN_ID}/surface/details\\?param\\.source=workspace-panel&param\\.item=${encodeURIComponent(primary.workspaceId)}$`,
-          ),
-        );
-        await expect(
-          page.getByText(`Details screen: workspace-panel / ${primary.workspaceId}`, {
-            exact: true,
-          }),
-        ).toBeVisible();
-        await page.getByRole("button", { name: "Open chained screen", exact: true }).click();
-        await expect(page).toHaveURL(
-          new RegExp(`/plugin/${PLUGIN_ID}/surface/chained\\?param\\.from=workspace-panel$`),
-        );
-        await expect(
-          page.getByText("Chained screen from workspace-panel", { exact: true }),
-        ).toBeVisible();
-        await page.locator('[data-testid="plugin-surface-close"]:visible').last().click();
-        await expect(
-          page.getByText(`Details screen: workspace-panel / ${primary.workspaceId}`, {
-            exact: true,
-          }),
-        ).toBeVisible();
-        await page.locator('[data-testid="plugin-surface-close"]:visible').last().click();
-        await expect(page.getByText(`Workspace bridge ${primary.workspaceId}`)).toBeVisible();
+        await openPluginScreenFromButton(page, {
+          buttonName: "Open screen from workspace panel",
+          screenId: "details",
+          params: { source: "workspace-panel", item: primary.workspaceId },
+          expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
+        });
+        await openPluginScreenFromButton(page, {
+          buttonName: "Open chained screen",
+          screenId: "chained",
+          params: { from: "workspace-panel" },
+          expectedText: "Chained screen from workspace-panel",
+        });
+        await closeTopPluginScreen(page, {
+          expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
+        });
+        await closeTopPluginScreen(page, {
+          expectedText: `Workspace bridge ${primary.workspaceId}`,
+        });
       });
 
       await test.step("plugin links open browser tabs and in-app browsing is unavailable", async () => {
@@ -528,19 +546,16 @@ test.describe("plugin workspace panels and Command Center", () => {
         ).toBeVisible();
         await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
         await expect(page.getByText("Layout compact", { exact: true })).toBeVisible();
-        await page
-          .getByRole("button", { name: "Open screen from agent panel", exact: true })
-          .click();
-        await expect(page).toHaveURL(
-          new RegExp(
-            `/plugin/${PLUGIN_ID}/surface/details\\?param\\.source=agent-panel&param\\.item=${encodeURIComponent(agent.id)}$`,
-          ),
-        );
-        await expect(
-          page.getByText(`Details screen: agent-panel / ${agent.id}`, { exact: true }),
-        ).toBeVisible();
-        await page.locator('[data-testid="header-back-button"]:visible').last().click();
-        await expect(page.getByText(`Agent bridge ${agent.id}`)).toBeVisible();
+        await openPluginScreenFromButton(page, {
+          buttonName: "Open screen from agent panel",
+          screenId: "details",
+          params: { source: "agent-panel", item: agent.id },
+          expectedText: `Details screen: agent-panel / ${agent.id}`,
+        });
+        await closeTopPluginScreen(page, {
+          compact: true,
+          expectedText: `Agent bridge ${agent.id}`,
+        });
       });
 
       await test.step("removing the active plugin renders the panel unavailable", async () => {

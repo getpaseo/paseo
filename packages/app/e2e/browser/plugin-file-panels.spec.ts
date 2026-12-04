@@ -99,6 +99,16 @@ async function associateMarkdownWithPlugin(page: Page) {
 async function editMarkdownThroughPlugin(page: Page) {
   await page.getByRole("button", { name: "Edit Markdown through plugin", exact: true }).click();
 }
+async function openFileDetailsScreenFromPanel(page: Page, name: string) {
+  await page.getByRole("button", { name: "Open screen from file panel", exact: true }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`/plugin/${PLUGIN_ID}/surface/details\\?param\\.file=${encodeURIComponent(name)}$`),
+  );
+  await expect(page.getByText(`File screen: ${name}`, { exact: true })).toBeVisible();
+  await page.getByTestId("plugin-surface-close").click();
+  await expect(page.getByText(`PDF plugin: ${name}`, { exact: true })).toBeVisible();
+}
+
 /** Opens the tab with Paseo's Markdown panel from "Open with…" and shows its Source view. */
 async function openBuiltinMarkdownSource(page: Page, name: string) {
   await page.getByTestId(`workspace-tab-file_${name}`).first().click({ button: "right" });
@@ -159,13 +169,7 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     const pdfScreenshot = testInfo.outputPath("plugin-pdf-web.png");
     await page.screenshot({ path: pdfScreenshot });
     await testInfo.attach("plugin-pdf-web", { path: pdfScreenshot, contentType: "image/png" });
-    await page.getByRole("button", { name: "Open screen from file panel", exact: true }).click();
-    await expect(page).toHaveURL(
-      new RegExp(`/plugin/${PLUGIN_ID}/surface/details\\?param\\.file=report\\.pdf$`),
-    );
-    await expect(page.getByText("File screen: report.pdf", { exact: true })).toBeVisible();
-    await page.getByTestId("plugin-surface-close").click();
-    await expect(page.getByText("PDF plugin: report.pdf", { exact: true })).toBeVisible();
+    await openFileDetailsScreenFromPanel(page, "report.pdf");
 
     // A plugin panel claiming a text file competes with Source, so Paseo asks over the plugin.
     await openWorkspaceFile(page, "bytes.txt");

@@ -14,35 +14,53 @@ import { parsePluginOpenScreenInput } from "./surface-contribution";
 import type { InstalledPlugin } from "./types";
 import type { PluginNavigation } from "./actions";
 
-function pushPluginScreenRoute(
-  serverId: string,
-  pluginId: string,
-  screenId: string,
-  params?: PluginScreenParams,
-): void {
-  rememberPluginContributionHost(pluginScreensHostKey(pluginId), serverId);
-  router.push(
-    buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: screenId }, params),
-  );
+function pushPluginScreenRoute(input: {
+  serverId: string;
+  pluginId: string;
+  screenId: string;
+  params?: PluginScreenParams;
+  navigate?: (route: string) => void;
+  rememberHost?: (contributionId: string, serverId: string) => void;
+}): void {
+  const {
+    serverId,
+    pluginId,
+    screenId,
+    params,
+    navigate = router.push,
+    rememberHost = rememberPluginContributionHost,
+  } = input;
+  rememberHost(pluginScreensHostKey(pluginId), serverId);
+  navigate(buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: screenId }, params));
 }
 
-export function openPluginScreen(
-  plugin: InstalledPlugin,
-  input: PluginOpenScreenInput,
-  options?: { beforeNavigate?: () => void },
-): void {
-  const { screenId, params } = parsePluginOpenScreenInput(plugin, input);
-  options?.beforeNavigate?.();
-  pushPluginScreenRoute(plugin.serverId, plugin.id, screenId, params);
+export function openPluginScreen(input: {
+  plugin: InstalledPlugin;
+  screen: PluginOpenScreenInput;
+  beforeNavigate?: () => void;
+  navigate?: (route: string) => void;
+  rememberHost?: (contributionId: string, serverId: string) => void;
+}): void {
+  const { plugin, screen, beforeNavigate, navigate, rememberHost } = input;
+  const { screenId, params } = parsePluginOpenScreenInput(plugin, screen);
+  beforeNavigate?.();
+  pushPluginScreenRoute({
+    serverId: plugin.serverId,
+    pluginId: plugin.id,
+    screenId,
+    params,
+    navigate,
+    rememberHost,
+  });
 }
 
 export function usePluginOpenScreen(
   plugin: InstalledPlugin | null,
 ): (input: PluginOpenScreenInput) => void {
   return useCallback(
-    (input: PluginOpenScreenInput) => {
+    (screen: PluginOpenScreenInput) => {
       if (!plugin) throw new Error("Plugin is unavailable");
-      openPluginScreen(plugin, input);
+      openPluginScreen({ plugin, screen });
     },
     [plugin],
   );
@@ -66,7 +84,7 @@ export function createPluginNavigation(input: {
       router.push(buildPluginSettingsRoute(serverId, pluginId, screenId));
     },
     openSurface(pluginId, surfaceId, params) {
-      pushPluginScreenRoute(serverId, pluginId, surfaceId, params);
+      pushPluginScreenRoute({ serverId, pluginId, screenId: surfaceId, params });
     },
     openWorkspacePanel(pluginId, panelId, location) {
       if (!workspaceId) throw new Error("No active workspace");

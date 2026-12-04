@@ -178,8 +178,10 @@ function SidebarItemContent({
     [compact, hostLabel, plugin.serverId, theme],
   );
   const openScreen = useCallback(
-    (input: PluginOpenScreenInput) => {
-      openPluginScreen(plugin, input, {
+    (screen: PluginOpenScreenInput) => {
+      openPluginScreen({
+        plugin,
+        screen,
         beforeNavigate() {
           showPopover(null);
           onBeforeNavigate?.();
