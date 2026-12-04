@@ -149,12 +149,10 @@ interface TeaStatusReadOptions extends TeaCommandRunnerOptions {
   statusRepositoryKey?: string;
 }
 
-interface CurrentPullRequestCheckRead {
-  cwd: string;
+interface CurrentPullRequestCheckRead extends TeaStatusReadOptions {
   repoOwner: string;
   repoName: string;
   sha: string;
-  statusHost?: string;
 }
 
 export interface TeaCommandResult {
@@ -1526,12 +1524,19 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     input: CurrentPullRequestLookup,
   ): Promise<CurrentPullRequestStatus | null> {
     const location = input.pollRemoteUrl ? parseGitRemoteLocation(input.pollRemoteUrl) : null;
-    const match = await findCurrentPullRequestForHeadRef(input, location);
+    const statusRead = {
+      cwd: input.cwd,
+      statusHost: location?.host,
+      statusRepositoryKey: location
+        ? JSON.stringify([location.host, location.port, location.path])
+        : undefined,
+    };
+    const match = await findCurrentPullRequestForHeadRef(input, location, statusRead);
     if (!match) {
       return null;
     }
     const status = toCurrentPullRequestStatus(match);
-    return loadCurrentPullRequestChecks(input.cwd, match, status, location?.host);
+    return loadCurrentPullRequestChecks(match, status, statusRead);
   }
 
   async function resolveCurrentRepoIdentity(
@@ -1562,19 +1567,13 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   async function findCurrentPullRequestForHeadRef(
     input: CurrentPullRequestLookup,
     location?: ReturnType<typeof parseGitRemoteLocation>,
+    statusRead: TeaStatusReadOptions = { cwd: input.cwd },
   ): Promise<GiteaPrListItem | null> {
     const repoIdentity = location
       ? parseGitHubRemoteIdentity(location.path)
       : await resolveCurrentRepoIdentity(input.cwd);
     const repoPath = repositoryApiPath(repoIdentity);
     const expectedHeadOwner = repoIdentity?.owner ?? null;
-    const statusRead = {
-      cwd: input.cwd,
-      statusHost: location?.host,
-      statusRepositoryKey: location
-        ? JSON.stringify([location.host, location.port, location.path])
-        : undefined,
-    };
     const openMatch = await findOpenPullRequestForHeadRef(
       input.headRef,
       expectedHeadOwner,
@@ -1675,10 +1674,9 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   }
 
   async function loadCurrentPullRequestChecks(
-    cwd: string,
     item: GiteaPrListItem,
     status: CurrentPullRequestStatus,
-    statusHost?: string,
+    statusRead: TeaStatusReadOptions,
   ): Promise<CurrentPullRequestStatus> {
     const number = parseGiteaInt(item.index);
     if (number === null || !status.repoOwner || !status.repoName) {
@@ -1686,11 +1684,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     }
     try {
       const sha =
-        (statusHost ? item.headSha : undefined) ??
+        (statusRead.statusHost ? item.headSha : undefined) ??
         (
           await runJson(
             ["pr", String(number), "-o", "json"],
-            { cwd, statusHost },
+            { cwd: statusRead.cwd, statusHost: statusRead.statusHost },
             GiteaPullRequestViewSchema,
           )
         ).headSha;
@@ -1698,11 +1696,10 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         return status;
       }
       const checksInput = {
-        cwd,
+        ...statusRead,
         repoOwner: status.repoOwner,
         repoName: status.repoName,
         sha,
-        statusHost,
       };
       const [combined, actionTasks] = await Promise.all([
         loadCombinedCommitStatusBestEffort(checksInput),
@@ -1848,7 +1845,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
           "api",
           `repos/${owner}/${repo}/actions/${endpoint}?${queryPrefix}limit=${GITEA_ACTION_PAGE_LIMIT}&page=${page}`,
         ],
-        { cwd: input.cwd, statusHost: input.statusHost },
+        {
+          cwd: input.cwd,
+          statusHost: input.statusHost,
+          statusRepositoryKey: endpoint === "tasks" ? input.statusRepositoryKey : undefined,
+        },
         GiteaActionsListResponseSchema,
       );
       if (response.workflow_runs.length === 0) break;

@@ -1375,8 +1375,11 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
             rejectionSent = true;
             if (scenario === "retry-after" && includesHeaders) {
               return {
-                stdout: "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 19\r\n\r\n{}",
-                stderr: "",
+                stdout: "{}",
+                stderr:
+                  "agent-vault: routing HTTP/HTTPS through MITM proxy (<agent-vault-proxy>:14322)\n" +
+                  "agent-vault: agent-vault connected. Starting /usr/bin/env...\n\n" +
+                  "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 19\r\n\r\n",
               };
             }
             throw new TeaCommandError({ args, cwd, exitCode: 1, stderr: "Too Many Requests" });

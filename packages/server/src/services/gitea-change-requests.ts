@@ -375,7 +375,9 @@ export function parseTeaHttpStreams(
   if (fromStdout.status !== null) {
     return fromStdout;
   }
-  const fromStderr = parseCliHttpResponse(stderr);
+  // Proxy startup diagnostics can precede Tea's HTTP headers on stderr.
+  const statusLine = stderr.search(/^HTTP\/\d(?:\.\d)?[ \t]+\d{3}\b/m);
+  const fromStderr = parseCliHttpResponse(statusLine === -1 ? stderr : stderr.slice(statusLine));
   if (fromStderr.status !== null) {
     return { status: fromStderr.status, headers: fromStderr.headers, body: stdout.trim() };
   }
