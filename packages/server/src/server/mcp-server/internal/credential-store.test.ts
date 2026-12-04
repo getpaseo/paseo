@@ -10,6 +10,13 @@ describe("CredentialStore", () => {
   let file: string;
   let nowMs: number;
   const now = () => new Date(nowMs);
+  const stores: CredentialStore[] = [];
+
+  function makeStore(filePath = file): CredentialStore {
+    const store = new CredentialStore(filePath, now);
+    stores.push(store);
+    return store;
+  }
 
   beforeEach(async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "paseo-credentials-"));
@@ -18,6 +25,7 @@ describe("CredentialStore", () => {
   });
 
   afterEach(async () => {
+    await Promise.all(stores.splice(0).map((store) => store.flush()));
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -35,7 +43,7 @@ describe("CredentialStore", () => {
   }
 
   test("every issued token authenticates, including secrets that contain underscores", async () => {
-    const store = new CredentialStore(file, now);
+    const store = makeStore();
     for (let index = 0; index < 50; index += 1) {
       const { credential, token } = await issue(store);
       expect(store.authenticate(token)?.id).toBe(credential.id);
@@ -43,20 +51,20 @@ describe("CredentialStore", () => {
   });
 
   test("keeps only hashes in a private file and survives a reload", async () => {
-    const store = new CredentialStore(file, now);
+    const store = makeStore();
     const { credential, token } = await issue(store);
     expect(credential.permissions).toEqual(["daemon.read", "workspace.read"]);
     await store.flush();
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(await readFile(file, "utf8")).not.toContain(token.slice(-43));
 
-    const reloaded = new CredentialStore(file, now);
+    const reloaded = makeStore();
     await reloaded.load();
     expect(reloaded.authenticate(token)).toMatchObject({ id: credential.id, label: "App" });
   });
 
   test("rejects tampered, revoked and expired tokens", async () => {
-    const store = new CredentialStore(file, now);
+    const store = makeStore();
     const { credential, token } = await issue(store);
     const tampered = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
     expect(store.authenticate(tampered)).toBeNull();
@@ -74,7 +82,7 @@ describe("CredentialStore", () => {
   });
 
   test("records last use", async () => {
-    const store = new CredentialStore(file, now);
+    const store = makeStore();
     const { token } = await issue(store);
     expect(store.list()[0]!.lastUsedAt).toBeNull();
     nowMs += 5_000;
@@ -83,7 +91,7 @@ describe("CredentialStore", () => {
   });
 
   test("enforces allowed auth kinds without recording rejected use", async () => {
-    const store = new CredentialStore(file, now);
+    const store = makeStore();
     const staticCred = await issue(store, { authKind: "token" });
     const oauthCred = await issue(store, { authKind: "oauth" });
 

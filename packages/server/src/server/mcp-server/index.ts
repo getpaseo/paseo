@@ -216,6 +216,7 @@ export class PaseoMcpServer {
   private readonly accessListeners = new Set<(access: McpServerAccess) => void>();
   private readonly cleanups: Array<() => void> = [];
   private applying: Promise<void> = Promise.resolve();
+  private configuring: Promise<void> = Promise.resolve();
   private stopped = false;
 
   constructor(private readonly options: McpServerOptions) {
@@ -277,11 +278,27 @@ export class PaseoMcpServer {
     patch: McpServerConfigPatch,
     grantor?: ReadonlySet<DaemonPermission>,
   ): Promise<McpServerStatus> {
-    if (grantor) assertCanConfigure(patch, grantor);
-    const next = mergeMcpServerConfig(this.options.config.read(), patch);
-    await this.options.config.write(next);
-    await this.apply();
-    return this.getStatus();
+    const previous = this.configuring;
+    let release!: () => void;
+    this.configuring = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      if (grantor) assertCanConfigure(patch, grantor);
+      const next = mergeMcpServerConfig(this.options.config.read(), patch);
+      if (grantor) {
+        const effectiveAuth = resolveAuth(next);
+        if (!effectiveAuth.oauth && !effectiveAuth.bearerTokens) {
+          assertSubset(effectiveAuth.defaultPermissions, grantor);
+        }
+      }
+      await this.options.config.write(next);
+      await this.apply();
+      return this.getStatus();
+    } finally {
+      release();
+    }
   }
 
   getAccess(): McpServerAccess {

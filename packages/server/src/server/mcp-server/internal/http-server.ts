@@ -309,7 +309,6 @@ export function createMcpServerRequestListener(deps: McpServerHttpDependencies):
       const code = formParams(req.body).get("code") ?? "";
       const redemption = deps.approvals.redeemCodeDirect(code, {
         requestId: unsealed.id,
-        clientIp: req.socket.remoteAddress ?? "unknown",
       });
       if (redemption.kind === "approved") {
         redirect(res, deps.oauth.approve(unsealed.request, redemption.permissions));

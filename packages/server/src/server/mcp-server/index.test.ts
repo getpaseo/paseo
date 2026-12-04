@@ -54,6 +54,7 @@ describe("PaseoMcpServer", () => {
       config: {
         read: () => config,
         write: async (next) => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
           config = next;
         },
       },
@@ -189,7 +190,27 @@ describe("PaseoMcpServer", () => {
     await expect(
       mcpServer.configure({ auth: { oauth: false } }, new Set<DaemonPermission>(["tunnel.manage"])),
     ).rejects.toMatchObject({ code: "permission_denied" });
+
+    // Saved defaultPermissions that exceed grantor cannot be activated by disabling auth without
+    // overriding defaultPermissions.
+    await mcpServer.configure({
+      auth: { oauth: true, bearerTokens: true, defaultPermissions: ["workspace.write"] },
+    });
+    await expect(
+      mcpServer.configure({ auth: { oauth: false, bearerTokens: false } }, grantor),
+    ).rejects.toMatchObject({ code: "permission_denied" });
     expect(mcpServer.getAccess().credentials).toEqual([]);
+  });
+
+  test("serializes overlapping configure calls so network and auth patches do not overwrite each other", async () => {
+    const [first, second] = await Promise.all([
+      mcpServer.configure({ enabled: true }),
+      mcpServer.configure({ auth: { oauth: false } }),
+    ]);
+    expect(first.enabled).toBe(true);
+    expect(second.enabled).toBe(true);
+    expect(second.auth.oauth).toBe(false);
+    expect(config).toMatchObject({ enabled: true, auth: { oauth: false } });
   });
 
   test("rejects a public URL with a path", async () => {

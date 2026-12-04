@@ -102,20 +102,17 @@ describe("Approvals", () => {
     expect(
       approvals.redeemCodeDirect("AAAAA-AAAAA", {
         requestId: "req_1",
-        clientIp: "198.51.100.200",
       }),
     ).toEqual({ kind: "invalid" });
     expect(
       approvals.redeemCodeDirect(code, {
         requestId: "req_1",
-        clientIp: "198.51.100.200",
       }),
     ).toEqual({ kind: "approved", permissions: ["daemon.read", "workspace.read"] });
     // Single-use.
     expect(
       approvals.redeemCodeDirect(code, {
         requestId: "req_2",
-        clientIp: "198.51.100.200",
       }),
     ).toEqual({ kind: "invalid" });
 
@@ -123,28 +120,31 @@ describe("Approvals", () => {
     expect(() => approvals.createCode(["daemon.read"])).toThrow(ApprovalLimitError);
   });
 
-  test("direct code redemption locks after five wrong attempts on a request", () => {
+  test("direct code redemption locks after five wrong attempts on a request without locking another request from the same IP", () => {
     const { code } = approvals.createCode(["daemon.read"]);
     for (let attempt = 0; attempt < 4; attempt += 1) {
       expect(
         approvals.redeemCodeDirect("AAAAA-AAAAA", {
           requestId: "req_lock",
-          clientIp: "198.51.100.50",
         }),
       ).toEqual({ kind: "invalid" });
     }
     expect(
       approvals.redeemCodeDirect("AAAAA-AAAAA", {
         requestId: "req_lock",
-        clientIp: "198.51.100.50",
       }),
     ).toEqual({ kind: "locked" });
     // Even the real code is rejected once this requestId is locked.
     expect(
       approvals.redeemCodeDirect(code, {
         requestId: "req_lock",
-        clientIp: "198.51.100.50",
       }),
     ).toEqual({ kind: "locked" });
+    // Another request (e.g., the owner behind the same tunnel IP) can still redeem the code.
+    expect(
+      approvals.redeemCodeDirect(code, {
+        requestId: "req_owner",
+      }),
+    ).toEqual({ kind: "approved", permissions: ["daemon.read"] });
   });
 });

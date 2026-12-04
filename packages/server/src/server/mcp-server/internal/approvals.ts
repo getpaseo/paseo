@@ -10,8 +10,6 @@ const MAX_TRACKED_IPS = 2_000;
 const APPROVAL_CODE_TTL_MS = 10 * 60_000;
 const MAX_APPROVAL_CODES = 10;
 const MAX_CODE_ATTEMPTS = 5;
-const MAX_DIRECT_IP_FAILURES = 20;
-const IP_FAILURE_WINDOW_MS = 5 * 60_000;
 const MAX_TRACKED_DIRECT_REQUESTS = 500;
 // Crockford base32 without I, L, O and U, so a code read aloud or retyped stays unambiguous.
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -112,7 +110,6 @@ export class Approvals {
   private readonly codes = new Map<string, ApprovalCode>();
   private readonly ipOpenTimestamps = new Map<string, number[]>();
   private readonly directRequestAttempts = new Map<string, AttemptBucket>();
-  private readonly directIpFailures = new Map<string, number[]>();
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly now: () => Date) {}
@@ -220,26 +217,14 @@ export class Approvals {
 
   /**
    * Redeems a one-time approval code directly without occupying a slot in the 20-entry pending
-   * approval queue. Enforces per-request and per-IP failure limits against brute-force guesses.
+   * approval queue. Enforces per-request failure limits against brute-force guesses without a
+   * shared IP lock so tunnel users cannot lock out the owner.
    */
-  redeemCodeDirect(
-    input: string,
-    context: { requestId: string; clientIp: string },
-  ): DirectCodeRedemption {
+  redeemCodeDirect(input: string, context: { requestId: string }): DirectCodeRedemption {
     const nowMs = this.now().getTime();
     this.pruneDirectAttempts(nowMs);
-    const ipFailures = pruneSlidingWindow(
-      this.directIpFailures,
-      context.clientIp,
-      nowMs,
-      IP_FAILURE_WINDOW_MS,
-      MAX_TRACKED_IPS,
-    );
     const requestAttempts = this.directRequestAttempts.get(context.requestId);
-    if (
-      ipFailures.length >= MAX_DIRECT_IP_FAILURES ||
-      (requestAttempts !== undefined && requestAttempts.count >= MAX_CODE_ATTEMPTS)
-    ) {
+    if (requestAttempts !== undefined && requestAttempts.count >= MAX_CODE_ATTEMPTS) {
       return { kind: "locked" };
     }
 
@@ -261,9 +246,8 @@ export class Approvals {
       count: nextCount,
       expiresAtMs: nowMs + APPROVAL_TTL_MS,
     });
-    this.directIpFailures.set(context.clientIp, [...ipFailures, nowMs]);
 
-    if (nextCount >= MAX_CODE_ATTEMPTS || ipFailures.length + 1 >= MAX_DIRECT_IP_FAILURES) {
+    if (nextCount >= MAX_CODE_ATTEMPTS) {
       return { kind: "locked" };
     }
     return { kind: "invalid" };
@@ -301,7 +285,6 @@ export class Approvals {
     this.codes.clear();
     this.ipOpenTimestamps.clear();
     this.directRequestAttempts.clear();
-    this.directIpFailures.clear();
   }
 
   private consumeCode(input: string): DaemonPermission[] | null {
