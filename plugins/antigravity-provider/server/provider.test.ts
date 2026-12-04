@@ -1801,3 +1801,195 @@ it("clears contextWindowUsedTokens on /compact until a later turn reports fresh 
     await connection.close();
   }
 });
+
+it("preserves pre-compaction contextWindowUsedTokens when /compact is cancelled, fails, or reports zero summarization tokens", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+    let turn = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") {
+        send({ id, result: { protocolVersion: 1 } });
+      } else if (method === "session/new") {
+        send({ id, result: { sessionId: "agy-session", modes: {
+          currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+        } } });
+        update({
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "compact", description: "Compact conversation" }],
+        });
+      } else if (method === "session/prompt") {
+        turn += 1;
+        if (turn === 1) {
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK" } });
+          update({ sessionUpdate: "usage_update", used: 48793, size: 1048576 });
+          send({
+            id,
+            result: {
+              stopReason: "end_turn",
+              usage: { inputTokens: 1200, outputTokens: 20, cachedReadTokens: 47573, totalTokens: 48793 },
+            },
+          });
+        } else if (turn === 2) {
+          update({ sessionUpdate: "usage_update", used: 50483, size: 1048576 });
+          send({ id, result: { stopReason: "cancelled" } });
+        } else if (turn === 3) {
+          update({ sessionUpdate: "usage_update", used: 50483, size: 1048576 });
+          update({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "\\n⚠ agent executor error: upstream timeout\\n" },
+          });
+          send({
+            id,
+            result: {
+              stopReason: "end_turn",
+              usage: { inputTokens: 2978, outputTokens: 0 },
+            },
+          });
+        } else {
+          send({
+            id,
+            result: {
+              stopReason: "end_turn",
+              usage: { inputTokens: 0, outputTokens: 0 },
+            },
+          });
+        }
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.command"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "compact-preserve",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.ready")).toBe(true);
+
+    // Turn 1: establish valid pre-compaction context window usage
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "compact-preserve",
+      prompt: {
+        clientMessageId: "turn-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-1" &&
+            event.state !== "started",
+        ),
+      )
+      .toMatchObject({ state: "completed" });
+    const afterTurn1 = events.length;
+    expect(events.findLast((event) => event.type === "session.usage")?.usage).toMatchObject({
+      contextWindowUsedTokens: 48793,
+      contextWindowMaxTokens: 1048576,
+    });
+
+    // Turn 2: /compact receives usage_update followed by cancelled
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "compact-preserve",
+      prompt: {
+        clientMessageId: "turn-2",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-2" &&
+            event.state !== "started",
+        ),
+      )
+      .toMatchObject({ state: "canceled" });
+    expect(events.slice(afterTurn1).filter((event) => event.type === "session.usage")).toEqual([]);
+    expect(events.findLast((event) => event.type === "session.usage")?.usage).toMatchObject({
+      contextWindowUsedTokens: 48793,
+      contextWindowMaxTokens: 1048576,
+    });
+    const afterTurn2 = events.length;
+
+    // Turn 3: /compact receives usage_update followed by agy executor error
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "compact-preserve",
+      prompt: {
+        clientMessageId: "turn-3",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-3" &&
+            event.state !== "started",
+        ),
+      )
+      .toMatchObject({ state: "failed" });
+    expect(events.slice(afterTurn2).filter((event) => event.type === "session.usage")).toEqual([]);
+    expect(events.findLast((event) => event.type === "session.usage")?.usage).toMatchObject({
+      contextWindowUsedTokens: 48793,
+      contextWindowMaxTokens: 1048576,
+    });
+    const afterTurn3 = events.length;
+
+    // Turn 4: /compact ends silently with zero summarization tokens (outputTokens: 0)
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "compact-preserve",
+      prompt: {
+        clientMessageId: "turn-4",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:turn-4" &&
+            event.state !== "started",
+        ),
+      )
+      .toMatchObject({ state: "completed" });
+    const turn4ClearedUsages = events
+      .slice(afterTurn3)
+      .filter(
+        (event) =>
+          event.type === "session.usage" && event.usage.contextWindowUsedTokens === undefined,
+      );
+    expect(turn4ClearedUsages).toEqual([]);
+    expect(events.findLast((event) => event.type === "session.usage")?.usage).toMatchObject({
+      contextWindowUsedTokens: 48793,
+    });
+  } finally {
+    await connection.close();
+  }
+});

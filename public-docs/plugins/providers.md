@@ -825,9 +825,11 @@ the agent lists for it. A model without a `thought_level` option gets no thinkin
 
 Set `acpOptions.clearStaleContextUsageAfterCompact` for an agent whose `/compact` command reports
 pre-compaction summarization tokens in `usage_update` or omits post-compaction context usage. It
-defaults to `false` and takes effect only while `/compact` has produced no visible output (assistant
-reply, thought, tool call, or plan), clearing `contextWindowUsedTokens` until a later turn reports
-fresh usage while keeping normal reply usage intact.
+defaults to `false`. When enabled, it buffers `usage_update` while `/compact` runs and preserves
+the existing count if the turn is canceled, fails, or ends without consuming summarization tokens;
+it clears `contextWindowUsedTokens` (until a later turn reports fresh usage) only when `/compact`
+succeeds with no visible output (assistant reply, thought, tool call, or plan) and confirmed
+summarization token usage, while keeping normal reply usage intact.
 
 ## Test and publish
 
