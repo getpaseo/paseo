@@ -13,6 +13,8 @@ import { panelTargetSupportsHost } from "@/plugins/workspace-panels/locations";
 import {
   buildPluginPanelTarget,
   describePluginPanelParams,
+  parseRegisteredPluginPanelParams,
+  resolvePluginWorkspacePanel,
 } from "@/plugins/workspace-panels/resolution";
 import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -46,11 +48,39 @@ export function resolvePanel(
   return { ...request, panelId };
 }
 
-export function describePanel(target: WorkspaceTabTarget): {
+export function describePanel(
+  serverId: string,
+  target: WorkspaceTabTarget,
+): {
   panelId: string;
   params: PluginPanelTargetParams;
 } {
   if (target.kind !== "plugin") return panelPublicReference(target);
+  const plugin =
+    pluginRegistry
+      .getSnapshot()
+      .find((candidate) => candidate.serverId === serverId && candidate.id === target.pluginId) ??
+    null;
+  const contribution = resolvePluginWorkspacePanel(plugin, target);
+  if (contribution) {
+    try {
+      const parsed = parseRegisteredPluginPanelParams(contribution, target);
+      if (parsed.ok) {
+        return {
+          panelId: `${target.pluginId}/${target.panelId}`,
+          params:
+            parsed.context === "agent"
+              ? { ...parsed.params, agentId: parsed.agentId }
+              : parsed.params,
+        };
+      }
+    } catch (error) {
+      console.warn(
+        `[WorkspaceLayout] Failed to parse params for "${target.pluginId}/${target.panelId}":`,
+        error,
+      );
+    }
+  }
   return {
     panelId: `${target.pluginId}/${target.panelId}`,
     params: describePluginPanelParams(target),

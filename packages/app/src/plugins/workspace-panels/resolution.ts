@@ -17,10 +17,16 @@ export function resolvePluginWorkspacePanel(
   );
 }
 
+export type ParsedPluginPanelParams =
+  | { ok: false }
+  | { ok: true; context: "workspace"; params: Record<string, string | number> }
+  | { ok: true; context: "agent"; agentId: string; params: Record<string, string | number> };
+
 /**
  * Validates `rawParams` against `panel`'s schema (plus required `agentId` for agent panels),
- * rejects non-flat or non-primitive values, and evaluates `panel.identity(params)` when defined.
- * Returns `null` when `rawParams` is rejected by the panel.
+ * rejects non-flat or non-primitive inputs and outputs, and evaluates `panel.identity(params)`
+ * on the parsed output. Stores caller's flat input params on the target so schemas and
+ * transforms evaluate once on render/read rather than twice. Returns `null` when rejected.
  */
 export function buildPluginPanelTarget(
   pluginId: string,
@@ -37,15 +43,17 @@ export function buildPluginPanelTarget(
     const parsedAgentId = AGENT_ID_SCHEMA.safeParse(input.agentId);
     if (!parsedAgentId.success) return null;
     const { agentId: _agentId, ...extraInput } = input;
+    const storedInput = extractFlatPrimitiveParams(extraInput, true);
+    if (!storedInput) return null;
     const parsed = schema.safeParse(extraInput);
     if (!parsed.success) return null;
-    const extraParams = extractFlatPrimitiveParams(parsed.data, true);
-    if (!extraParams) return null;
+    const parsedOutput = extractFlatPrimitiveParams(parsed.data, true);
+    if (!parsedOutput) return null;
     const agentId = parsedAgentId.data;
     const identityKey = evaluateIdentityKey(
       `${pluginId}/${panel.id}`,
       panel.identity,
-      Object.freeze({ ...extraParams, agentId }),
+      Object.freeze({ ...parsedOutput, agentId }),
     );
     return {
       kind: "plugin",
@@ -53,28 +61,56 @@ export function buildPluginPanelTarget(
       panelId: panel.id,
       context: "agent",
       agentId,
-      ...(Object.keys(extraParams).length > 0 ? { params: extraParams } : {}),
+      ...(Object.keys(storedInput).length > 0 ? { params: storedInput } : {}),
       ...(identityKey !== undefined ? { identityKey } : {}),
     };
   }
 
+  const storedInput = extractFlatPrimitiveParams(input, false);
+  if (!storedInput) return null;
   const parsed = schema.safeParse(input);
   if (!parsed.success) return null;
-  const params = extractFlatPrimitiveParams(parsed.data, false);
-  if (!params) return null;
+  const parsedOutput = extractFlatPrimitiveParams(parsed.data, false);
+  if (!parsedOutput) return null;
   const identityKey = evaluateIdentityKey(
     `${pluginId}/${panel.id}`,
     panel.identity,
-    Object.freeze({ ...params }),
+    Object.freeze({ ...parsedOutput }),
   );
   return {
     kind: "plugin",
     pluginId,
     panelId: panel.id,
     context: "workspace",
-    ...(Object.keys(params).length > 0 ? { params } : {}),
+    ...(Object.keys(storedInput).length > 0 ? { params: storedInput } : {}),
     ...(identityKey !== undefined ? { identityKey } : {}),
   };
+}
+
+/**
+ * Validates stored params on `target` against `panel`'s current schema once for rendering or
+ * layout inspection. Unexpected callback exceptions inside schema transforms are not swallowed.
+ */
+export function parseRegisteredPluginPanelParams(
+  panel: EvaluatedPluginWorkspacePanelContribution,
+  target: PluginWorkspaceTabTarget,
+): ParsedPluginPanelParams {
+  if (target.context !== panel.context) return { ok: false };
+  const schema = panel.paramsSchema ?? EMPTY_PARAMS_SCHEMA;
+  if (panel.context === "agent" && target.context === "agent") {
+    const parsedAgentId = AGENT_ID_SCHEMA.safeParse(target.agentId);
+    if (!parsedAgentId.success) return { ok: false };
+    const parsed = schema.safeParse(target.params ?? {});
+    if (!parsed.success) return { ok: false };
+    const params = extractFlatPrimitiveParams(parsed.data, true);
+    if (!params) return { ok: false };
+    return { ok: true, context: "agent", agentId: parsedAgentId.data, params };
+  }
+  const parsed = schema.safeParse(target.params ?? {});
+  if (!parsed.success) return { ok: false };
+  const params = extractFlatPrimitiveParams(parsed.data, false);
+  if (!params) return { ok: false };
+  return { ok: true, context: "workspace", params };
 }
 
 /**

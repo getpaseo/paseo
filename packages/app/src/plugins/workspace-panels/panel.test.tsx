@@ -378,4 +378,92 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
 
     expect(mounted.container.textContent).toBe("open");
   });
+
+  it("renders transforming params schemas once on open without rejecting output values", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      const { z } = require("zod");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "transform-pr",
+          title: "Transform PR",
+          icon: "File",
+          params: z.object({
+            prNumber: z.string().transform(Number),
+            label: z.string().transform((value) => value + "!"),
+          }),
+          identity: (p) => String(p.prNumber),
+          Component: ({ params, revision }) =>
+            React.createElement(Text, null, \`\${typeof params.prNumber}:\${params.prNumber}|\${params.label}|\${revision}\`),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({
+      panelId: "transform-pr",
+      params: { prNumber: "42", label: "hi" },
+    });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+    expect(mounted.container.textContent).toBe("number:42|hi!|1");
+    expect(layout.get().tabs.find((tab) => tab.id === opened.tabId)?.params).toEqual({
+      prNumber: 42,
+      label: "hi!",
+    });
+
+    await act(async () => {
+      layout.open({
+        panelId: "transform-pr",
+        params: { prNumber: "042", label: "yo" },
+      });
+    });
+    expect(mounted.container.textContent).toBe("number:42|yo!|2");
+  });
+
+  it("reports unexpected params transform errors through SurfaceErrorBoundary", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "v1-ok"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+    expect(mounted.container.textContent).toBe("v1-ok");
+
+    await act(async () => {
+      installPluginWithBundle(`(function(require) {
+        const React = require("react");
+        const { Text } = require("react-native");
+        const { z } = require("zod");
+        return { default: function(client) {
+          client.addWorkspacePanel({
+            id: "decision",
+            title: "Decision",
+            icon: "File",
+            params: z.object({}).transform(() => {
+              throw new Error("transform boom");
+            }),
+            Component: () => React.createElement(Text, null, "never"),
+          });
+          return function() {};
+        }};
+      })`);
+    });
+
+    expect(mounted.container.textContent).toBe("Plugin failed: transform boom");
+  });
 });
