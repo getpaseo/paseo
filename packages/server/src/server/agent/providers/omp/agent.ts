@@ -94,7 +94,7 @@ import {
   isOmpBackgroundJobKillOutput,
   ompBackgroundJobKillCommand,
   parseOmpBackgroundWorkStatus,
-} from "./background-work-extension.js";
+} from "./integration-extension.js";
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import { OmpMcpBridge, type OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import type {

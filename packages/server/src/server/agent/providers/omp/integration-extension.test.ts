@@ -3,11 +3,11 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from "vitest";
 
 import {
-  createOmpBackgroundWorkExtensionFile,
+  createOmpIntegrationExtensionFile,
   OMP_BACKGROUND_WORK_STATUS_KEY,
   parseOmpBackgroundWorkStatus,
-  type OmpBackgroundWorkExtensionFile,
-} from "./background-work-extension.js";
+  type OmpIntegrationExtensionFile,
+} from "./integration-extension.js";
 
 interface FakeJob {
   id: string;
@@ -40,7 +40,7 @@ const sleepJobStatus = JSON.stringify({
   jobs: [{ id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" }],
 });
 
-let extensionFile: OmpBackgroundWorkExtensionFile | undefined;
+let extensionFile: OmpIntegrationExtensionFile | undefined;
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -49,7 +49,7 @@ afterEach(async () => {
 });
 
 async function installExtension(): Promise<FakeHost> {
-  extensionFile = await createOmpBackgroundWorkExtensionFile();
+  extensionFile = await createOmpIntegrationExtensionFile();
   // The extension path is a runtime temp file, so it can only be loaded dynamically.
   const module = (await import(pathToFileURL(extensionFile.path).href)) as ExtensionModule;
   const handlers = new Map<string, FakeHandler>();
@@ -90,7 +90,7 @@ function publishedTexts(setStatus: Mock): string[] {
 
 describe("OMP background work extension file", () => {
   test("writes a module that exports the extension function", async () => {
-    const file = await createOmpBackgroundWorkExtensionFile();
+    const file = await createOmpIntegrationExtensionFile();
     try {
       // The generated module lives at a runtime temp path, so it can only be loaded dynamically.
       const module = (await import(pathToFileURL(file.path).href)) as ExtensionModule;
@@ -104,7 +104,7 @@ describe("OMP background work extension file", () => {
   test.skipIf(process.platform === "win32")(
     "writes the module readable by its owner only",
     async () => {
-      const file = await createOmpBackgroundWorkExtensionFile();
+      const file = await createOmpIntegrationExtensionFile();
       try {
         expect(statSync(file.path).mode & 0o777).toBe(0o600);
       } finally {
@@ -114,7 +114,7 @@ describe("OMP background work extension file", () => {
   );
 
   test("cleanup removes the private directory", async () => {
-    const file = await createOmpBackgroundWorkExtensionFile();
+    const file = await createOmpIntegrationExtensionFile();
     await file.cleanup();
     expect(existsSync(file.path)).toBe(false);
   });
