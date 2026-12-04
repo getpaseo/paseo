@@ -22,5 +22,10 @@ export async function validateOpenCodeResponse(
   }
 
   const url = request instanceof Request ? request.url : String(request);
-  throw new OpenCodeHttpError(new URL(url).pathname, response.status, html, errorTag);
+  throw new OpenCodeHttpError({
+    operation: new URL(url).pathname,
+    status: response.status,
+    html,
+    errorTag,
+  });
 }

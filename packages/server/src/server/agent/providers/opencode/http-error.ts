@@ -1,18 +1,32 @@
 export class OpenCodeHttpError extends Error {
   readonly name = "OpenCodeHttpError";
 
-  constructor(
-    readonly operation: string,
-    readonly status: number | undefined,
-    readonly html: boolean,
-    readonly errorTag?: string,
-  ) {
+  readonly operation: string;
+  readonly status: number | undefined;
+  readonly html: boolean;
+  readonly errorTag: string | undefined;
+
+  constructor({
+    operation,
+    status,
+    html,
+    errorTag,
+  }: {
+    operation: string;
+    status: number | undefined;
+    html: boolean;
+    errorTag?: string;
+  }) {
     const statusLabel = status === undefined ? "" : ` (HTTP ${status})`;
     super(
       html
         ? `OpenCode ${operation} returned HTML instead of JSON; incompatible OpenCode API${statusLabel}`
         : `OpenCode ${operation} failed${statusLabel}`,
     );
+    this.operation = operation;
+    this.status = status;
+    this.html = html;
+    this.errorTag = errorTag;
   }
 }
 
