@@ -1,3 +1,4 @@
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
@@ -424,6 +425,10 @@ export async function enqueueComposerAgentMessage(
         }),
       )
     : null;
+  // The draft has been cleared, and queued messages have no timeline row yet.
+  const releaseImages = wirePayload.images.map(({ id }) =>
+    retainAttachmentForGarbageCollection(id),
+  );
   try {
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
     const queued = {
@@ -447,6 +452,8 @@ export async function enqueueComposerAgentMessage(
   } catch (error) {
     optimistic?.rollback();
     throw error;
+  } finally {
+    for (const release of releaseImages) release();
   }
 }
 
