@@ -123,6 +123,12 @@ const patchWorkspaceMetadata = defineRpc({
   }),
 });
 
+const markRead = defineRpc({
+  name: "mark-read",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.object({}),
+});
+
 export default function contribute(server: PluginServerContext) {
   server.handle(create, async ({ path }, { paseo }) => {
     const workspace = await paseo.workspaces.create({
@@ -165,6 +171,10 @@ export default function contribute(server: PluginServerContext) {
       draft: null,
     });
     return { before, after: handle.metadata };
+  });
+  server.handle(markRead, async ({ workspaceId }, { paseo }) => {
+    await paseo.workspaces.ref(workspaceId).markRead();
+    return {};
   });
   return () => undefined;
 }`,
@@ -233,6 +243,12 @@ export default function contribute(server: PluginServerContext) {
         body: "Updated via plugin handle",
       },
     });
+    await client.waitForFinish(agentId, 10_000);
+    const requiresAttention = async () =>
+      (await client.fetchAgent({ agentId }))?.agent.requiresAttention;
+    await expect(requiresAttention()).resolves.toBe(true);
+    await client.invokePluginRpc("paseo-api", "mark-read", { workspaceId });
+    await expect(requiresAttention()).resolves.toBe(false);
     await client.removePlugin("paseo-api");
     const workspaces = await client.fetchWorkspaces();
     const agents = await client.fetchAgents();

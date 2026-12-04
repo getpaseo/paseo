@@ -238,6 +238,8 @@ export interface PaseoWorkspaceHandle {
   setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   setPinned(pinned: boolean): Promise<{ pinnedAt: string | null }>;
   setLabel(name: string, options: { assigned: boolean }): Promise<{ labels: string[] }>;
+  /** Marks the workspace's agents and terminals read. Agents waiting on a permission stay unread. */
+  markRead(): Promise<void>;
   setBaseBranch(options: {
     baseRef: string;
     requestId?: string;
@@ -1054,6 +1056,7 @@ function createWorkspaceHandleFactory(
           name,
           assigned: options.assigned,
         }),
+      markRead: () => daemonClient.clearWorkspaceAttention(id),
       setBaseBranch: (options) =>
         daemonClient.setWorkspaceBaseBranch({ ...options, workspaceId: id }),
       archive: async (requestId) => {

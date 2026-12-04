@@ -631,6 +631,34 @@ test("workspace handles keep identity and refresh snapshots through existing dri
   );
   await expect(basePromise).resolves.toEqual({ baseRef: "refs/heads/release" });
 
+  const readPromise = workspace.markRead();
+  const readRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(readRequest).toMatchObject({
+    type: "workspace.clear_attention.request",
+    workspaceId: "workspace_sdk",
+  });
+  ws.message(
+    sessionMessage({
+      type: "workspace.clear_attention.response",
+      payload: {
+        requestId: readRequest.requestId,
+        workspaceId: "workspace_sdk",
+        clearedAgentIds: ["agent_sdk"],
+        results: [
+          {
+            workspaceId: "workspace_sdk",
+            clearedAgentIds: ["agent_sdk"],
+            success: true,
+            error: null,
+          },
+        ],
+        success: true,
+        error: null,
+      },
+    }),
+  );
+  await expect(readPromise).resolves.toBeUndefined();
+
   unsubscribe();
   ws.message(
     sessionMessage({

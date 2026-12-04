@@ -147,7 +147,7 @@ See [events](./events.md#follow-provider-catalog-changes) for explicit event obs
 and `requestId`. Set `background` on the workspace options; `agent.background` is rejected.
 See the [combined creation example](./agents.md#run-work-in-a-background-workspace).
 
-A workspace handle exposes `id`, `projectId`, `directory`, `name`, `status`, `current()`, `refresh()`, `setTitle(title)`, `archive()`, and `subscribe()`. Pass `null` to `setTitle` to restore the derived workspace name. Use `workspace.agents.create(options)` to create an agent without repeating the workspace ID or directory.
+A workspace handle exposes `id`, `projectId`, `directory`, `name`, `status`, `current()`, `refresh()`, `setTitle(title)`, `markRead()`, `archive()`, and `subscribe()`. Pass `null` to `setTitle` to restore the derived workspace name. `markRead()` does what the sidebar's **Mark as read** does: it clears unread on the workspace's agents and terminals, and agents waiting on a permission stay unread. Use `workspace.agents.create(options)` to create an agent without repeating the workspace ID or directory.
 
 ## `client.terminals`
 

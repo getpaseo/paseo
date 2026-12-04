@@ -109,6 +109,7 @@ const paseo = usePaseo();
 await paseo.workspaces.ref(workspaceRef).setPinned(true);
 await paseo.workspaces.ref(workspaceRef).setLabel("Later", { assigned: true });
 await paseo.workspaces.ref(workspaceRef).setLabel("Inbox", { assigned: false });
+await paseo.workspaces.ref(workspaceRef).markRead();
 await paseo.workspaces
   .ref(workspaceRef)
   .setMetadata({ issues: ["https://github.com/org/repo/issues/1"] });
