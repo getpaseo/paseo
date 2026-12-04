@@ -9661,3 +9661,388 @@ lines.on("line", (line) => {
     }
   }, 15_000);
 });
+
+describe("toolCallTimeline", () => {
+  const notify = (instance: ConnectorInstance, update: unknown) =>
+    instance.notify("session/update", { sessionId: "connector-session", update });
+
+  async function runTimelineSession(options: {
+    acpOptions?: NonNullable<Parameters<typeof runAcpProvider>[0]["acpOptions"]>;
+    capabilities?: Record<string, unknown>;
+    handleMessage?: ConnectorHarnessOptions["handleMessage"];
+    handleRequest?(instance: ConnectorInstance, request: AcpRequestMessage): boolean;
+    transformer: AcpTransformer;
+  }) {
+    const turnEnds: AcpTurnEndContext[] = [];
+    const harness = connectorHarness({
+      capabilities: options.capabilities,
+      handleMessage: options.handleMessage,
+      handleRequest: options.handleRequest,
+    });
+    const connection = await runAcpProvider({
+      id: "tool-call-timeline",
+      label: "Tool Call Timeline",
+      connector: harness.connector,
+      acpOptions: options.acpOptions,
+      transformers: [
+        options.transformer,
+        {
+          turnEnd(context) {
+            turnEnds.push(context);
+            return null;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const timeline = () =>
+      events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+    const messages = () => {
+      const texts = new Map<string, string>();
+      for (const item of timeline())
+        if (item.type === "assistant_message") texts.set(item.id, item.text);
+      return [...texts.values()];
+    };
+    return { connection, events, turnEnds, timeline, messages };
+  }
+
+  const mapStepsTransformer: AcpTransformer = {
+    toolCallTimeline(toolCall) {
+      if (toolCall.name !== "update_steps" || toolCall.status === "failed") return undefined;
+      if (toolCall.status === "pending" || toolCall.status === "in_progress") return [];
+      const steps =
+        typeof toolCall.input === "object" &&
+        toolCall.input !== null &&
+        !Array.isArray(toolCall.input) &&
+        Array.isArray(toolCall.input.steps)
+          ? toolCall.input.steps
+          : null;
+      if (!steps) return undefined;
+      return {
+        type: "todo",
+        id: "acp-plan",
+        items: steps.map((step, index) => {
+          const entry = step as { title: string; status: string };
+          return {
+            id: String(index),
+            text: entry.title,
+            status: entry.status === "done" ? "completed" : "pending",
+            completed: entry.status === "done",
+          };
+        }),
+      };
+    },
+  };
+
+  it("replaces a tool call with emitted timeline items and suppresses intermediate updates", async () => {
+    const session = await runTimelineSession({
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 500 } },
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const promptText =
+          (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+        if (promptText === "first") {
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Before " },
+          });
+          notify(instance, {
+            sessionUpdate: "tool_call",
+            toolCallId: "steps-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { steps: [{ title: "One", status: "pending" }] },
+          });
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "middle" },
+          });
+          notify(instance, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "steps-1",
+            status: "completed",
+            rawInput: { steps: [{ title: "One", status: "done" }] },
+          });
+          notify(instance, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "After" },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        notify(instance, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Trailing" },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-2",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { steps: [{ title: "Two", status: "done" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "first" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-1" &&
+          event.state === "completed",
+      );
+
+      expect(session.messages()).toEqual(["Before middle", "After"]);
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([
+        {
+          type: "todo",
+          id: "acp-plan",
+          items: [{ id: "0", text: "One", status: "completed", completed: true }],
+        },
+      ]);
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "second" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-2" &&
+          event.state === "completed",
+      );
+      expect(session.turnEnds[1]?.lastAssistantMessage).toBeUndefined();
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("does not terminalize a suppressed tool call when a turn ends or cancels", async () => {
+    let promptRequest: AcpRequestMessage | null = null;
+    const session = await runTimelineSession({
+      transformer: mapStepsTransformer,
+      handleMessage(instance, message) {
+        if ("method" in message && message.method === "session/cancel") {
+          if (promptRequest) {
+            instance.respond(promptRequest, { stopReason: "cancelled" });
+            promptRequest = null;
+          }
+          return true;
+        }
+        return false;
+      },
+      handleRequest(instance, request) {
+        if (request.method === "session/prompt") {
+          const text =
+            (request.params as { prompt: Array<{ text?: string }> }).prompt[0]?.text ?? "";
+          notify(instance, {
+            sessionUpdate: "tool_call",
+            toolCallId: `steps-${text}`,
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: { steps: [{ title: "Step", status: "pending" }] },
+          });
+          if (text === "end") {
+            instance.respond(request, { stopReason: "end_turn" });
+          } else {
+            promptRequest = request;
+          }
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-end",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "end" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-end" &&
+          event.state === "completed",
+      );
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-cancel",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "cancel" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "started",
+      );
+      await session.connection.send({
+        type: "session.interrupt",
+        requestId: "interrupt-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-cancel" &&
+          event.state === "canceled",
+      );
+
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("falls back to normal tool_call rows when toolCallTimeline returns undefined", async () => {
+    const session = await runTimelineSession({
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-1",
+          name: "run_command",
+          title: "Run pwd",
+          kind: "execute",
+          status: "completed",
+          rawInput: { command: "pwd" },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-bad",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { bad: true },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-failed",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "failed",
+          rawInput: { steps: [{ title: "One", status: "pending" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+
+      expect(
+        session
+          .timeline()
+          .flatMap((item) => (item.type === "tool_call" ? [[item.id, item.status]] : [])),
+      ).toEqual([
+        ["cmd-1", "completed"],
+        ["steps-bad", "completed"],
+        ["steps-failed", "failed"],
+      ]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
+  it("runs toolCallTimeline during session/load replay", async () => {
+    const session = await runTimelineSession({
+      capabilities: { loadSession: true },
+      transformer: mapStepsTransformer,
+      handleRequest(instance, request) {
+        if (request.method !== "session/load") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-replay",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "completed",
+          rawInput: { steps: [{ title: "Saved step", status: "done" }] },
+        });
+        instance.respond(request, { modes: null, configOptions: [] });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send({
+        ...openInput(),
+        persistence: { version: 1, data: { sessionId: "connector-session" } },
+        history: "replay",
+      });
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+
+      expect(session.timeline().filter((item) => item.type === "tool_call")).toEqual([]);
+      expect(session.timeline().filter((item) => item.type === "todo")).toEqual([
+        {
+          type: "todo",
+          id: "acp-plan",
+          items: [{ id: "0", text: "Saved step", status: "completed", completed: true }],
+        },
+      ]);
+    } finally {
+      await session.connection.close();
+    }
+  });
+});
