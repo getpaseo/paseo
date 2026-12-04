@@ -690,16 +690,20 @@ async function updateGitPlugin(page: Page, repository: string) {
 async function failUpdateFromPluginPage(page: Page, repository: string) {
   await publishGitPluginChange(repository, "Git plugin v3");
   await page.reload();
-  const update = page.getByTestId("plugin-update").filter({ visible: true });
-  await expect(update).toHaveText("Update");
-  // Rewriting the commit the page checked leaves its update pointing at a commit the remote no
-  // longer serves. The next check offers the rewritten commit.
+  const update = page.getByRole("button", { name: "Update", exact: true });
+  await expect(update).toBeVisible();
+  // Remove the advertised commit from the fixture. A file:// remote can still serve an
+  // amended-away commit by SHA while its object remains in the repository.
   execFileSync("git", ["commit", "--amend", "-m", "Git plugin v3, amended"], {
     cwd: repository,
     stdio: "ignore",
   });
+  execFileSync("git", ["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"], {
+    cwd: repository,
+    stdio: "ignore",
+  });
   await update.click();
-  await expect(update).toHaveText("Retry");
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
   await expect(page.getByText(/Git command failed/)).toBeVisible();
 }
 
