@@ -320,6 +320,7 @@ test("PR routing declares stable behavior ownership", () => {
       "public-docs/**",
       "CHANGELOG.md",
       "CHANGELOG.zh-CN.md",
+      "README*.md",
       "assets/brand/**",
       "packages/app/assets/images/editor-apps/finder.png",
     ],
