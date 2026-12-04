@@ -218,8 +218,9 @@ the child has settled (see below); the parent decides whether its task is comple
 recovery is observed only after its resume was sent, so the parent never hears that it was closed
 in between. A subscription whose prompt is still queued stays pending until that prompt is
 dispatched, so a held follow-up reports nothing. Finish notifications wait for an archived parent to
-be restored. Deleting the parent ends the subscription. Parent-owned creation watches also stop
-reporting after detachment.
+be restored. If archive detaches a surviving child, its finish subscription can still report to the
+former parent. Deleting the parent ends the subscription. Manually detaching a child stops its
+parent-owned creation subscription from reporting.
 
 Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
 retries the captured notification; it does not change the child's reported outcome. Remote host loss

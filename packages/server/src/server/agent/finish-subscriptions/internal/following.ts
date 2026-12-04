@@ -1,5 +1,5 @@
 import { setTimeout as pause } from "node:timers/promises";
-import type { FinishSubscription, FinishSubscriptionStore, PendingWork } from "../index.js";
+import type { FinishSubscription, PendingWork } from "../index.js";
 import type { FinishObservationResult } from "./observation-buffer.js";
 import type { FinishNotificationReason } from "./notification.js";
 
@@ -28,7 +28,7 @@ const KEEP_WATCHING: Decision = { done: false };
 interface Options {
   /** The watch's coalesced records; any one already following makes the watch follow. */
   records: readonly FinishSubscription[];
-  store: Pick<FinishSubscriptionStore, "put">;
+  recordFollowing(followingSince: string): Promise<void>;
   limitMs: number;
   /** Work that will start the child's next turn by itself, read when a turn ends. */
   pendingWork(): readonly PendingWork[];
@@ -69,7 +69,7 @@ export function createFollowing(options: Options) {
   async function follow(): Promise<void> {
     const followingSince = new Date().toISOString();
     // A restart keeps following instead of waiting for another turn end.
-    for (const record of options.records) await options.store.put({ ...record, followingSince });
+    await options.recordFollowing(followingSince);
     since = followingSince;
   }
 

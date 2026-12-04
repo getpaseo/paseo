@@ -1640,6 +1640,7 @@ async function assemblePaseoDaemon({
       },
     }),
   });
+  agentManager.setAgentArchiveDetachCallback(finishSubscriptions.preserveOnArchiveDetach);
 
   /** A deleted agent's queue goes with it, and a withdrawn message has no completion to report. */
   function connectAgentMessageLifecycle(

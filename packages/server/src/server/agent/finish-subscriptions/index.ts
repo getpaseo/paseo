@@ -91,6 +91,8 @@ export interface FinishSubscriptions {
     input: Omit<FinishSubscription, "id">,
     pendingDispatch?: boolean,
   ): Promise<FinishRegistration>;
+  /** Let a child detached by its parent's archive still report to that parent. */
+  preserveOnArchiveDetach(callerAgentId: string, childAgentId: string): Promise<void>;
   /** The message was withdrawn before delivery, so there is no completion to report. */
   withdraw(messageId: string): Promise<void>;
   close(): Promise<void>;
@@ -199,6 +201,19 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     // Only IDs captured by this observer are eligible; newer registrations survive.
     for (const record of watch.records) await deps.store.remove(record.id);
   }
+  /** Called inside serialize so following, archive detach and removal share one write order. */
+  async function updateRecords(
+    watch: Watch,
+    update: (record: FinishSubscription) => FinishSubscription,
+  ): Promise<void> {
+    if (watch.controller.signal.aborted) return;
+    for (const record of watch.records) {
+      const updated = update(record);
+      if (updated === record) continue;
+      await deps.store.put(updated);
+      Object.assign(record, updated);
+    }
+  }
   /** A watch that supersedes its group's older ones once its prompt is dispatched. */
   function attachPending(record: FinishSubscription): FinishRegistration {
     const predecessors = [...(watches.get(key(record)) ?? [])];
@@ -274,8 +289,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       await Promise.all(pending.map((watch) => watch.decision));
     }
   }
-  function detached(record: FinishSubscription, result?: WaitForFinishResult): boolean {
-    if (!record.requireParentOwnership || !result?.final) return false;
+  function detached(watch: Watch, result?: WaitForFinishResult): boolean {
+    if (!result?.final || watch.records.some((record) => !record.requireParentOwnership))
+      return false;
+    const record = watch.records[0]!;
     const parent = getParentAddressFromLabels(
       result.final.labels,
       record.serverId ?? deps.serverId,
@@ -403,15 +420,11 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   async function run(watch: Watch, group: Set<Watch>): Promise<void> {
     const signal = watch.controller.signal;
     if (!(await watch.decision) || signal.aborted) return;
-    const record = {
-      ...watch.records[0]!,
-      requireParentOwnership: watch.records.every(
-        (intent) => intent.requireParentOwnership === true,
-      ),
-    };
+    const record = watch.records[0]!;
     const following = createFollowing({
       records: watch.records,
-      store: deps.store,
+      recordFollowing: (followingSince) =>
+        serialize(() => updateRecords(watch, (intent) => ({ ...intent, followingSince }))),
       limitMs: deps.followLimitMs ?? DEFAULT_FOLLOW_LIMIT_MS,
       pendingWork: () => pendingWork(record, watch),
       isTurnRunning: () => deps.isTurnRunning?.(record) ?? false,
@@ -451,8 +464,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       }
     }
     async function end(notified: boolean): Promise<true> {
-      await remove(watch);
-      stop(watch, group);
+      await serialize(async () => {
+        await remove(watch);
+        stop(watch, group);
+      });
       if (!notified) recheckCallerOf(watch);
       else if (watch.recheckOnStop?.size) {
         for (const watcher of watch.recheckOnStop) watcher.recheck?.();
@@ -465,7 +480,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       if (outcome === FOLLOW_LIMIT || outcome.status !== "permission" || watch.pending)
         await decisions(group);
       signal.throwIfAborted();
-      if (detached(record, outcome === FOLLOW_LIMIT ? undefined : outcome)) return "suppressed";
+      if (detached(watch, outcome === FOLLOW_LIMIT ? undefined : outcome)) return "suppressed";
       return following.decide(outcome);
     }
     /** Handles one outcome. Returns true once the subscription has ended. */
@@ -566,6 +581,16 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         else registering.delete(input.callerAgentId);
       });
     },
+    preserveOnArchiveDetach: (callerAgentId, childAgentId) =>
+      serialize(async () => {
+        const group = watches.get(key({ callerAgentId, childAgentId }));
+        if (!group) return;
+        for (const watch of group) {
+          await updateRecords(watch, (record) =>
+            record.requireParentOwnership ? { ...record, requireParentOwnership: false } : record,
+          );
+        }
+      }),
     withdraw: (messageId) =>
       serialize(async () => {
         for (const record of await deps.store.list())
