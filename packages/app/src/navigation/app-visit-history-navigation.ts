@@ -21,11 +21,30 @@ import {
   type WorkspaceVisit,
 } from "./app-visit-history";
 
+type TerminalVisitAvailability = "available" | "closed" | "unavailable";
+
+let currentPathname: string | undefined;
+let pendingTerminalReplay: AppVisitReplay | undefined;
+
+function observePathname(pathname: string): void {
+  if (currentPathname === pathname) return;
+  currentPathname = pathname;
+  if (pendingTerminalReplay) {
+    appVisitHistory.cancelReplay(pendingTerminalReplay);
+    pendingTerminalReplay = undefined;
+  }
+}
+
+export function useAppVisitHistoryPathname(pathname: string): void {
+  useLayoutEffect(() => observePathname(pathname), [pathname]);
+}
+
 export function navigateAppVisitHistory(
   direction: AppVisitDirection,
   pathname: string,
   activeWorkspace: ActiveWorkspaceSelection | null,
 ): void {
+  observePathname(pathname);
   appVisitHistory.enqueue(direction);
   replayNextVisit(activeWorkspace ?? parsePluginSurfaceRoute(pathname));
 }
@@ -88,7 +107,9 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
     });
     const key = buildWorkspaceTabPersistenceKey(candidate);
     if (!workspace || !key) return false;
-    if (!candidate.tabId) return layout.getWorkspaceTabs(key).length === 0;
+    if (!candidate.tabId) {
+      return !layout.getWorkspaceTabs(key).some(({ tabId }) => isMainPaneTab(layout, key, tabId));
+    }
 
     if (!isMainPaneTab(layout, key, candidate.tabId)) return false;
 
@@ -110,24 +131,29 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
     applyReplay(replay);
     return;
   }
+  pendingTerminalReplay = replay;
   void finishTerminalReplay(replay, confirmation, activeRoute, skippedVisits);
 }
 
 async function finishTerminalReplay(
   replay: AppVisitReplay,
-  confirmation: Promise<boolean>,
+  confirmation: Promise<TerminalVisitAvailability>,
   activeRoute: ActiveVisitRoute,
   skippedVisits: Set<AppVisit>,
 ): Promise<void> {
-  if (await confirmation) {
+  const availability = await confirmation;
+  if (pendingTerminalReplay !== replay) return;
+  pendingTerminalReplay = undefined;
+
+  if (availability === "available") {
     if (appVisitHistory.isCurrentReplay(replay)) applyReplay(replay);
-  } else if (appVisitHistory.retryReplay(replay)) {
-    skippedVisits.add(replay.visit);
+  } else if (appVisitHistory.retryReplay(replay, { discardVisit: availability === "closed" })) {
+    if (availability === "unavailable") skippedVisits.add(replay.visit);
     replayNextVisit(activeRoute, skippedVisits);
   }
 }
 
-function confirmTerminalVisit(visit: WorkspaceVisit): Promise<boolean> | null {
+function confirmTerminalVisit(visit: WorkspaceVisit): Promise<TerminalVisitAvailability> | null {
   const key = buildWorkspaceTabPersistenceKey(visit);
   const { tabId } = visit;
   if (!key || !tabId) return null;
@@ -144,14 +170,17 @@ function confirmTerminalVisit(visit: WorkspaceVisit): Promise<boolean> | null {
     workspaceId: visit.workspaceId,
   });
   const directory = workspaceKey ? session?.workspaces.get(workspaceKey)?.workspaceDirectory : null;
-  if (!session?.client || !directory) return Promise.resolve(false);
+  if (!session?.client || !directory) return Promise.resolve("unavailable");
   return session.client
     .listTerminals(directory, undefined, { workspaceId: visit.workspaceId })
-    .then(
-      ({ terminals }) =>
-        terminals.some(({ id }) => id === target.terminalId) &&
-        isMainPaneTab(useWorkspaceLayoutStore.getState(), key, tabId),
-      () => false,
+    .then<TerminalVisitAvailability, TerminalVisitAvailability>(
+      ({ terminals }) => {
+        if (!terminals.some(({ id }) => id === target.terminalId)) return "closed";
+        return isMainPaneTab(useWorkspaceLayoutStore.getState(), key, tabId)
+          ? "available"
+          : "unavailable";
+      },
+      () => "unavailable",
     );
 }
 

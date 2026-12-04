@@ -118,6 +118,50 @@ describe("app visit history", () => {
     expect(history.move(-1, fourth, available)?.visit).toEqual(second);
   });
 
+  it("cancels a pending terminal replay and its queue when leaving for a detour", () => {
+    const history = historyFromVisits(first, third, second);
+    const terminalReplay = history.move(-1, second, available)!;
+    expect(history.move(1, second, available)).toBeNull();
+    history.cancelReplay(terminalReplay);
+
+    expect(history.isCurrentReplay(terminalReplay)).toBe(false);
+    expect(history.retryReplay(terminalReplay, { discardVisit: true })).toBe(false);
+    expect(history.move(-1, null, available)?.visit).toEqual(second);
+    expect(history.record(second)).toBe(false);
+    expect(history.move(-1, second, available)?.visit).toEqual(third);
+  });
+
+  it("removes every visit to a closed terminal and preserves live visits in order", () => {
+    const otherTerminal = { ...third, serverId: first.serverId };
+    const history = historyFromVisits(first, third, second, { ...third }, fourth, otherTerminal);
+    expect(history.move(-1, otherTerminal, available)?.visit).toEqual(fourth);
+    history.record(fourth);
+    const terminalReplay = history.move(-1, fourth, available)!;
+    expect(terminalReplay.visit).toEqual(third);
+    expect(history.retryReplay(terminalReplay, { discardVisit: true })).toBe(true);
+
+    expect(history.takeNext(fourth, available)?.visit).toEqual(second);
+    history.record(second);
+    expect(history.move(-1, second, available)?.visit).toEqual(first);
+    history.record(first);
+    expect(history.move(1, first, available)?.visit).toEqual(second);
+    history.record(second);
+    expect(history.move(1, second, available)?.visit).toEqual(fourth);
+    history.record(fourth);
+    expect(history.move(1, fourth, available)?.visit).toEqual(otherTerminal);
+  });
+
+  it("retains Forward after the current terminal closes on a detour", () => {
+    const history = historyFromVisits(third, first);
+    expect(history.move(-1, first, available)?.visit).toEqual(third);
+    history.record(third);
+    const terminalReplay = history.move(-1, null, available)!;
+    expect(history.retryReplay(terminalReplay, { discardVisit: true })).toBe(true);
+
+    expect(history.takeNext(null, available)).toBeNull();
+    expect(history.move(1, null, available)?.visit).toEqual(first);
+  });
+
   it("returns to the last workspace visit from outside a workspace", () => {
     const history = historyFromVisits(first, second);
 

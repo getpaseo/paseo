@@ -1,4 +1,5 @@
 import { expect, test } from "../support/fixtures";
+import { openSettings as openGeneralSettings } from "../support/helpers/app";
 import {
   archiveAgentFromSessions,
   clickSessionRow,
@@ -8,17 +9,32 @@ import {
   openSessions,
   type ArchiveTabAgent,
 } from "../support/helpers/archive-tab";
+import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { clickNewTerminal } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
-import { dragTabIntoExplorer, ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
+import {
+  dragTabIntoExplorer,
+  ensureExplorerSidebar,
+  openFilesPanel,
+} from "../support/helpers/workspace-tabs";
 import {
   BOTS_PLUGIN_ID,
   approveSidebarPluginsInUi,
   headerRow,
   installSidebarPlugins,
 } from "../support/helpers/plugin-sidebar-items";
+
+function listsTerminal(message: string, terminalId: string): boolean {
+  const envelope = JSON.parse(message) as {
+    message?: { type: string; payload?: { terminals?: { id: string }[] } };
+  };
+  return (
+    envelope.message?.type === "list_terminals_response" &&
+    (envelope.message.payload?.terminals?.some(({ id }) => id === terminalId) ?? false)
+  );
+}
 
 test("replays tabs, workspaces and plugin screens in both directions", async ({ page }) => {
   test.setTimeout(120_000);
@@ -185,7 +201,25 @@ test("skips a terminal closed from another client without losing Forward history
   const workspace = (workspaceId: string) => ({ page, serverId: getServerId(), workspaceId });
   const agentTab = (id: string) =>
     page.getByTestId(`workspace-tab-agent_${id}`).filter({ visible: true });
+  let terminalIdToHold: string | undefined;
+  let releaseTerminalResponse: (() => void) | undefined;
   try {
+    await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+      const server = browser.connectToServer();
+      server.onMessage((message) => {
+        if (
+          terminalIdToHold &&
+          typeof message === "string" &&
+          listsTerminal(message, terminalIdToHold)
+        ) {
+          terminalIdToHold = undefined;
+          releaseTerminalResponse = () => browser.send(message);
+          return;
+        }
+        browser.send(message);
+      });
+    });
+
     const alpha = await createMockIdleAgent(first.client, {
       cwd: first.repoPath,
       workspaceId: first.workspaceId,
@@ -208,6 +242,18 @@ test("skips a terminal closed from another client without losing Forward history
     await switchWorkspaceViaSidebar(workspace(first.workspaceId));
     await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
 
+    await test.step("cancel a pending terminal replay when Settings opens", async () => {
+      terminalIdToHold = terminalId;
+      await page.keyboard.press("Alt+[");
+      await expect.poll(() => releaseTerminalResponse !== undefined).toBe(true);
+      await page.keyboard.press("Alt+]");
+      await openGeneralSettings(page);
+      releaseTerminalResponse?.();
+
+      await page.keyboard.press("Alt+[");
+      await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
+    });
+
     await page.keyboard.press("Alt+[");
     await expect(terminalTab).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Alt+]");
@@ -228,6 +274,33 @@ test("skips a terminal closed from another client without losing Forward history
     await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
   } finally {
     await second.cleanup();
+    await first.cleanup();
+  }
+});
+
+test("replays an empty workspace with Explorer tabs", async ({ page }) => {
+  const first = await seedWorkspace({ repoPrefix: "empty-history-first-" });
+  const empty = await seedWorkspace({ repoPrefix: "empty-history-second-" });
+  const workspace = (workspaceId: string) => ({ page, serverId: getServerId(), workspaceId });
+  try {
+    const agent = await createMockIdleAgent(first.client, {
+      cwd: first.repoPath,
+      workspaceId: first.workspaceId,
+      title: "Alpha",
+    });
+    await openWorkspaceWithAgents(page, [agent]);
+    const firstUrl = page.url();
+    await switchWorkspaceViaSidebar(workspace(empty.workspaceId));
+    const emptyUrl = page.url();
+    await openFilesPanel(page);
+    await switchWorkspaceViaSidebar(workspace(first.workspaceId));
+
+    await page.keyboard.press("Alt+[");
+    await expect(page).toHaveURL(emptyUrl);
+    await page.keyboard.press("Alt+]");
+    await expect(page).toHaveURL(firstUrl);
+  } finally {
+    await empty.cleanup();
     await first.cleanup();
   }
 });

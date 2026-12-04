@@ -90,10 +90,23 @@ export function createAppVisitHistory() {
       return replaying?.replay === replay;
     },
 
-    retryReplay(replay: AppVisitReplay): boolean {
+    cancelReplay(replay: AppVisitReplay): void {
+      if (replaying?.replay !== replay) return;
+      replaying = undefined;
+      queuedDirections.length = 0;
+    },
+
+    retryReplay(replay: AppVisitReplay, { discardVisit = false } = {}): boolean {
       if (replaying?.replay !== replay) return false;
       queuedDirections.unshift(replaying.direction);
       replaying = undefined;
+      if (discardVisit) {
+        for (let index = visits.length - 1; index >= 0; index -= 1) {
+          if (!sameVisit(visits[index], replay.visit)) continue;
+          visits.splice(index, 1);
+          if (index <= cursor) cursor -= 1;
+        }
+      }
       return true;
     },
 
@@ -104,7 +117,7 @@ export function createAppVisitHistory() {
       const current = visits[cursor];
       if (replaying && canRestore(replaying.replay.visit)) return null;
       replaying = undefined;
-      if (!current) {
+      if (visits.length === 0) {
         queuedDirections.length = 0;
         return null;
       }

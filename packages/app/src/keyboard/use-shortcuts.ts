@@ -26,7 +26,10 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
-import { navigateAppVisitHistory } from "@/navigation/app-visit-history-navigation";
+import {
+  navigateAppVisitHistory,
+  useAppVisitHistoryPathname,
+} from "@/navigation/app-visit-history-navigation";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import {
   type ActiveWorkspaceSelection,
@@ -54,6 +57,7 @@ export function useKeyboardShortcuts({
 }) {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const pathname = usePathname();
+  useAppVisitHistoryPathname(pathname);
   const router = useRouter();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
   const { overrides } = useKeyboardShortcutOverrides();
