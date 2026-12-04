@@ -69,6 +69,9 @@ $PASEO_HOME/
 ├── runtime/
 │   └── managed-processes/
 │       └── {recordId}.json              # Helper processes owned by Paseo; reconciled on daemon bootstrap
+├── mcp-server/
+│   ├── credentials.json                 # Apps and Bearer tokens: hashed secrets and permissions (mode 0600)
+│   └── oauth-signing-key                # Signs stateless OAuth client IDs (mode 0600)
 ├── plugins/
 │   ├── sources.json                      # Managed kind and Git acquisition remote
 │   └── {pluginId}/{uuid}/                # Git checkout or npm package/lockfile/dependency tree
@@ -264,7 +267,8 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     agentProfiles: AgentProfile[],        // named agent launch bundles; omitted means none
     cors: { allowedOrigins: string[] },
     relay: { enabled: boolean, endpoint: string, publicEndpoint: string, useTls: boolean, publicUseTls: boolean }, // new homes materialize enabled: false
-    auth: { password: string }    // bcrypt hash, optional
+    auth: { password: string },    // bcrypt hash, optional
+    mcpServer: { enabled: boolean, listenHost: string, port: number, tunnelProviderId: string, publicUrl: string, auth: { oauth: boolean, bearerTokens: boolean, defaultPermissions: string[] } }
   },
   app: {
     baseUrl: string

@@ -1,5 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -768,6 +768,7 @@ export function AdaptiveModalSheet({
       desktopHeight != null && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
       isWeb && WEB_ENTER_STYLE,
+      isWeb && { outlineWidth: 0 },
     ],
     [desktopMaxWidth, desktopHeight],
   );
@@ -812,6 +813,24 @@ export function AdaptiveModalSheet({
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
   });
+  const desktopCardRef = useRef<HTMLElement | null>(null);
+  const setDesktopCardRef = useCallback(
+    (node: unknown) => {
+      desktopCardRef.current =
+        isWeb && typeof HTMLElement !== "undefined" && node instanceof HTMLElement ? node : null;
+      setOverlayScope(node);
+    },
+    [setOverlayScope],
+  );
+
+  useLayoutEffect(() => {
+    if (!isWeb || isMobile || !visible) return;
+    const card = desktopCardRef.current;
+    if (!card || card.contains(document.activeElement)) return;
+    // Focus the dialog container when no child claims autofocus so opening a sheet does not land
+    // initial focus (and a visible focus ring) on the header close button.
+    card.focus({ preventScroll: true });
+  }, [isMobile, shouldRenderWeb, visible]);
 
   useEffect(() => {
     if (!isWeb || isMobile) return;
@@ -902,7 +921,7 @@ export function AdaptiveModalSheet({
   const desktopContent = (
     <View style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
-      <View ref={setOverlayScope} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
+      <View ref={setDesktopCardRef} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
         {cardInner}
       </View>
     </View>
