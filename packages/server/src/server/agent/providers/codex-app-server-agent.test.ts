@@ -5851,6 +5851,195 @@ describe("Codex app-server provider", () => {
     await session.close();
   });
 
+  test.each(["mode changed", "canceled"] as const)(
+    "never submits a Codex plan revision after startup is %s",
+    async (failure) => {
+      const threadStart = deferred<{ thread: { id: string } }>();
+      const appServer = createFakeCodexAppServer({
+        "thread/start": () => threadStart.promise,
+        "collaborationMode/list": async () => ({
+          data: [
+            { name: "Plan", mode: "plan" },
+            { name: "Code", mode: "default" },
+          ],
+        }),
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig({ cwd: "/workspace/project", providerOptions: { plan_mode: true } }),
+        null,
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      const internal = asInternals(session);
+      await internal.handleNotification("turn/started", { turn: { id: "planning" } });
+      await internal.handleNotification("turn/plan/updated", {
+        plan: [{ step: "Original plan", status: "pending" }],
+      });
+      await internal.handleNotification("turn/completed", {
+        turn: { status: "completed", error: null },
+      });
+      const proposal = session
+        .getPendingPermissions()
+        .find((permission) => permission.kind === "plan");
+      expect(proposal).toBeDefined();
+      const startup = new AbortController();
+      const start = session.startTurn("revise the plan", {
+        planReview: { mode: "plan", permissionRequestId: proposal!.id, signal: startup.signal },
+      });
+      const rejected = expect(start).rejects.toThrow(
+        failure === "canceled" ? "Review canceled" : "Codex changed modes",
+      );
+
+      try {
+        await appServer.waitForRequest("thread/start");
+        if (failure === "canceled") {
+          startup.abort(new Error("Review canceled"));
+        } else {
+          await session.applyOptions({ plan_mode: false });
+        }
+        threadStart.resolve({ thread: { id: "thread-1" } });
+        await rejected;
+        expect(appServer.requests()).not.toContainEqual(
+          expect.objectContaining({ method: "turn/start" }),
+        );
+        expect(session.getPendingPermissions()).toContainEqual(proposal);
+        appServer.assertNoErrors();
+      } finally {
+        threadStart.resolve({ thread: { id: "thread-1" } });
+        await start.catch(() => undefined);
+        await session.close();
+      }
+    },
+  );
+
+  test.each(["plan", "implement"] as const)(
+    "retains a Codex plan proposal until a %s review turn is admitted",
+    async (mode) => {
+      let rejectStart = true;
+      const appServer = createFakeCodexAppServer({
+        "collaborationMode/list": () => ({
+          data: [
+            { name: "Plan", mode: "plan" },
+            { name: "Code", mode: "default" },
+          ],
+        }),
+        "turn/start": () => {
+          if (rejectStart) throw new Error("Codex rejected review startup");
+          return {};
+        },
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig({ cwd: "/workspace/project", providerOptions: { plan_mode: true } }),
+        null,
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      try {
+        const internal = asInternals(session);
+        await internal.handleNotification("turn/started", { turn: { id: "planning" } });
+        await internal.handleNotification("turn/plan/updated", {
+          plan: [{ step: "Original plan", status: "pending" }],
+        });
+        await internal.handleNotification("turn/completed", {
+          turn: { status: "completed", error: null },
+        });
+        const [proposal] = session.getPendingPermissions();
+        expect(proposal).toMatchObject({ kind: "plan", input: { plan: "- Original plan" } });
+        if (mode === "implement") await session.applyOptions({ plan_mode: false });
+        const review = {
+          planReview: {
+            mode,
+            permissionRequestId: proposal!.id,
+            signal: new AbortController().signal,
+          },
+        };
+
+        await expect(session.startTurn("Follow the review feedback", review)).rejects.toThrow(
+          "Codex rejected review startup",
+        );
+        expect(session.getPendingPermissions()).toEqual([proposal]);
+        expect(events.filter((event) => event.type === "permission_resolved")).toEqual([]);
+
+        rejectStart = false;
+        await session.startTurn("Follow the review feedback", review);
+        expect(session.getPendingPermissions()).toEqual([]);
+        expect(events.filter((event) => event.type === "permission_resolved")).toEqual([
+          expect.objectContaining({
+            requestId: proposal!.id,
+            resolution:
+              mode === "plan"
+                ? { behavior: "deny", message: "Superseded by plan feedback" }
+                : { behavior: "allow", selectedActionId: "implement_with_notes" },
+          }),
+        ]);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("does not offer another implementation when the Codex plan start is unconfirmed", async () => {
+    const response = deferred<Record<string, never>>();
+    const appServer = createFakeCodexAppServer({
+      "collaborationMode/list": () => ({
+        data: [
+          { name: "Plan", mode: "plan" },
+          { name: "Code", mode: "default" },
+        ],
+      }),
+      "turn/start": () => response.promise,
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", providerOptions: { plan_mode: true } }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      const internal = asInternals(session);
+      await internal.handleNotification("turn/started", { turn: { id: "planning" } });
+      await internal.handleNotification("turn/plan/updated", {
+        plan: [{ step: "Original plan", status: "pending" }],
+      });
+      await internal.handleNotification("turn/completed", {
+        turn: { status: "completed", error: null },
+      });
+      const [proposal] = session.getPendingPermissions();
+      await session.applyOptions({ plan_mode: false });
+      const rejected = expect(
+        session.startTurn("Implement with notes", {
+          planReview: {
+            mode: "implement",
+            permissionRequestId: proposal!.id,
+            signal: new AbortController().signal,
+          },
+        }),
+      ).rejects.toThrow(/Codex app-server exited/);
+
+      await appServer.waitForRequest("turn/start");
+      appServer.disconnect();
+      await rejected;
+      expect(session.getPendingPermissions()).toEqual([]);
+      expect(events).not.toContainEqual(
+        expect.objectContaining({
+          type: "permission_resolved",
+          requestId: proposal!.id,
+          resolution: expect.objectContaining({ behavior: "allow" }),
+        }),
+      );
+    } finally {
+      response.resolve({});
+      await session.close();
+    }
+  });
+
   test("cancels a cold start before it can issue a native turn", async () => {
     const threadStart = deferred<{ thread: { id: string } }>();
     const appServer = createFakeCodexAppServer({

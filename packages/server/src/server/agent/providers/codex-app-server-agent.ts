@@ -24,6 +24,7 @@ import {
   type AgentPromptContentBlock,
   type AgentPromptInput,
   type AgentRunOptions,
+  type PlanReviewTurn,
   type AgentRunResult,
   type AgentRuntimeInfo,
   type AgentClientInstallation,
@@ -4944,9 +4945,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
     this.pendingForegroundStart = pendingStart;
 
-    this.dismissPendingPlanApprovals("Dismissed by a new prompt");
+    const review = options?.planReview;
+    if (!review) this.dismissPendingPlanApprovals("Dismissed by a new prompt");
 
     try {
+      review?.signal.throwIfAborted();
       await this.pendingNotifications;
       await this.connect();
       if (!this.client) {
@@ -4996,7 +4999,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
-      await this.client.request("turn/start", turnStart.params, TURN_START_TIMEOUT_MS);
+      await this.requestTurnStart(this.client, turnStart.params, review);
       return { turnId };
     } catch (error) {
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5010,6 +5013,63 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       pendingStart.resolve();
     }
+  }
+
+  private async requestTurnStart(
+    client: CodexAppServerClientLike,
+    params: Record<string, unknown>,
+    review?: PlanReviewTurn,
+  ): Promise<void> {
+    if (review) this.preparePlanReviewDispatch(review, params);
+    try {
+      await client.request("turn/start", params, TURN_START_TIMEOUT_MS);
+    } catch (error) {
+      // An RPC error rejects this turn. A lost acknowledgement can leave it running.
+      if (review && !(error instanceof CodexAppServerRpcError)) {
+        this.finishPlanReview(review, "unconfirmed");
+      }
+      throw error;
+    }
+    if (review) this.finishPlanReview(review, "accepted");
+  }
+
+  private preparePlanReviewDispatch(review: PlanReviewTurn, params: Record<string, unknown>): void {
+    review.signal.throwIfAborted();
+    const mode = this.resolvedCollaborationMode;
+    const requiresPlan = review.mode === "plan";
+    if (this.planModeEnabled !== requiresPlan || (mode?.mode === "plan") !== requiresPlan) {
+      throw new Error("Codex changed modes before the plan review could start.");
+    }
+    if (this.pendingPermissions.get(review.permissionRequestId)?.kind !== "plan") {
+      throw new Error("This plan is no longer awaiting review.");
+    }
+    if (mode) {
+      params.collaborationMode = { mode: mode.mode, settings: mode.settings };
+    } else {
+      delete params.collaborationMode;
+    }
+  }
+
+  private finishPlanReview(review: PlanReviewTurn, result: "accepted" | "unconfirmed"): void {
+    // A new proposal can arrive before the turn/start acknowledgement.
+    if (!this.pendingPermissions.has(review.permissionRequestId)) return;
+    if (result === "unconfirmed") {
+      this.resolvePlanPermission(
+        review.permissionRequestId,
+        {
+          behavior: "deny",
+          message: "Codex did not confirm whether the plan review started.",
+        },
+        "canceled",
+      );
+      return;
+    }
+    this.resolvePlanPermission(
+      review.permissionRequestId,
+      review.mode === "implement"
+        ? { behavior: "allow", selectedActionId: "implement_with_notes" }
+        : { behavior: "deny", message: "Superseded by plan feedback" },
+    );
   }
 
   async steerActiveTurn(
@@ -5314,7 +5374,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     const pendingRequest = this.pendingPermissions.get(requestId) ?? null;
 
     if (pending.kind === "plan") {
-      return this.handlePlanPermissionResponse({ requestId, response, pending, pendingRequest });
+      return this.handlePlanPermissionResponse({
+        requestId,
+        response,
+        pending,
+        pendingRequest,
+      });
     }
 
     this.pendingPermissionHandlers.delete(requestId);
@@ -5468,8 +5533,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private resolvePlanPermission(requestId: string, resolution: AgentPermissionResponse): void {
-    this.recordPlanOutcome(requestId, resolution.behavior === "allow" ? "approved" : "rejected");
+  private resolvePlanPermission(
+    requestId: string,
+    resolution: AgentPermissionResponse,
+    outcome: "approved" | "rejected" | "canceled" = resolution.behavior === "allow"
+      ? "approved"
+      : "rejected",
+  ): void {
+    this.recordPlanOutcome(requestId, outcome);
     this.pendingPermissionHandlers.delete(requestId);
     this.pendingPermissions.delete(requestId);
     this.resolvedPermissionRequests.add(requestId);
