@@ -199,6 +199,20 @@ Z.AI 通过兼容 Anthropic 的端点提供 GLM 模型。把 `ANTHROPIC_BASE_URL
 }
 ```
 
+## 按需刷新模型列表 {#refreshing-model-lists-on-demand}
+
+Paseo 大约每 30 分钟在后台刷新一次每个 Provider 的模型列表，即使该 Provider 没有任何 agent 在运行，也会启动它的运行时。要对某个 Provider 关闭这一行为，把 `catalogRefresh` 设为 `"on_demand"`。之后 Paseo 会保留上一次拿到的模型列表，只在你主动刷新时才重新获取。
+
+```json
+{
+  "agents": {
+    "providers": {
+      "opencode": { "catalogRefresh": "on_demand" }
+    }
+  }
+}
+```
+
 ## 完整参考 {#full-reference}
 
-完整的字段参考（`extends`、`label`、`command`、`env`、`options`、`models`、`additionalModels`、`disallowedTools`、`paseoTools`、`enabled`、`order`）、模型和思考选项的 schema，以及每种套餐更深入的示例，请参见 GitHub 上的 [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md)。`paseoTools` 的配置见[按 Provider 限制 Paseo 工具](/docs/mcp#limit-paseo-tools-by-provider)。
+完整的字段参考（`extends`、`label`、`command`、`env`、`options`、`models`、`additionalModels`、`disallowedTools`、`paseoTools`、`enabled`、`order`、`catalogRefresh`）、模型和思考选项的 schema，以及每种套餐更深入的示例，请参见 GitHub 上的 [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md)。`paseoTools` 的配置见[按 Provider 限制 Paseo 工具](/docs/mcp#limit-paseo-tools-by-provider)。

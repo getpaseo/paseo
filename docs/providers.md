@@ -232,7 +232,10 @@ abandoned request instead, and the provider stops that request's work
 
 Catalogue results stay cached by identity until a refresh or a change to that provider's configuration.
 Providers change their model lists on the server without a CLI update, so the daemon refreshes
-each enabled provider about every 30 minutes (`ProviderRefreshSchedule`). One timer ticks
+each enabled provider about every 30 minutes (`ProviderRefreshSchedule`). Providers whose
+`catalogRefresh` is `on_demand` skip the schedule. The registration or client sets the default and
+the user's `agents.providers.<id>.catalogRefresh` overrides it
+([custom providers](custom-providers.md)). One timer ticks
 `30 min / enabled providers` apart, and each tick starts at most one refresh: the provider refreshed
 longest ago, if that was a full interval ago. Ticks do not wait for refreshes, so a provider that
 probes many workspace targets does not delay the others, and provider CLIs never start in a burst.

@@ -363,6 +363,34 @@ describe("provider overrides (new format)", () => {
     expect(parsed.agents?.providers?.claude?.enabled).toBe(false);
   });
 
+  test("catalogRefresh accepted per provider", () => {
+    const parsed = PersistedConfigSchema.parse({
+      agents: {
+        providers: {
+          opencode: {
+            catalogRefresh: "on_demand",
+          },
+        },
+      },
+    });
+
+    expect(parsed.agents?.providers?.opencode?.catalogRefresh).toBe("on_demand");
+  });
+
+  test("unknown catalogRefresh mode → error", () => {
+    const result = PersistedConfigSchema.safeParse({
+      agents: {
+        providers: {
+          opencode: {
+            catalogRefresh: "never",
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(false);
+  });
+
   test("models array accepted", () => {
     const parsed = PersistedConfigSchema.parse({
       agents: {
