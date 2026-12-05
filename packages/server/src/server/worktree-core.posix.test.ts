@@ -148,6 +148,23 @@ function createGitRepoWithOriginMain(): { tempDir: string; repoDir: string; pase
   return { tempDir, repoDir, paseoHome };
 }
 
+function pullRefGitHubService(): ForgeService {
+  const github = createGitHubServiceStub();
+  return {
+    ...github,
+    getPullRequestCheckoutTarget: async ({ number }) => ({
+      number,
+      baseRefName: "main",
+      headRefName: `pr-${number}`,
+      headRefKind: "pull-ref",
+      headOwnerLogin: null,
+      headRepositorySshUrl: null,
+      headRepositoryUrl: null,
+      isCrossRepository: false,
+    }),
+  };
+}
+
 function createGitHubPrRemoteRepo(): { tempDir: string; repoDir: string; paseoHome: string } {
   const { tempDir, repoDir, paseoHome } = createGitRepo();
   const featureBranch = "feature/review-pr";
@@ -821,6 +838,71 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       });
       expect(git(repoDir, "rev-parse", "refs/remotes/origin/mirror/main")).toBe(remoteMainTip);
       expect(git(repoDir, "rev-parse", "refs/remotes/origin/main")).toBe(staleOriginMain);
+    });
+
+    test("branches off a pull request from the configured tracking ref of its base", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const remote = git(repoDir, "remote", "get-url", "origin");
+      const remoteMainTip = git(repoDir, `--git-dir=${remote}`, "rev-parse", "refs/heads/main");
+      git(
+        repoDir,
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/heads/main:refs/remotes/origin/mirror/main",
+      );
+      git(repoDir, "update-ref", "-d", "refs/remotes/origin/main");
+
+      const result = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          githubPrNumber: 123,
+          branchName: "follow-up",
+          paseoHome,
+        },
+        createCoreDeps({ github: pullRefGitHubService() }),
+      );
+
+      expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/origin/mirror/main");
+      expect(git(repoDir, "rev-parse", "refs/remotes/origin/mirror/main")).toBe(remoteMainTip);
+      expect(git(repoDir, "for-each-ref", "refs/remotes/origin/main")).toBe("");
+    });
+
+    test("branches off a pull request without writing a tracking ref that maps another branch", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const remote = git(repoDir, "remote", "get-url", "origin");
+      const remoteMainTip = git(repoDir, `--git-dir=${remote}`, "rev-parse", "refs/heads/main");
+      const releaseTip = git(repoDir, `--git-dir=${remote}`, "rev-parse", "refs/pull/123/head");
+      git(repoDir, `--git-dir=${remote}`, "update-ref", "refs/heads/release", releaseTip);
+      git(
+        repoDir,
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/heads/release:refs/remotes/origin/main",
+      );
+      git(repoDir, "fetch", "origin");
+      const trackingHistory = () =>
+        git(repoDir, "reflog", "--format=%H", "refs/remotes/origin/main").split("\n");
+      const entriesBefore = trackingHistory().length;
+
+      await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          githubPrNumber: 123,
+          branchName: "follow-up",
+          paseoHome,
+        },
+        createCoreDeps({ github: pullRefGitHubService() }),
+      );
+
+      const history = trackingHistory();
+      expect(history.slice(0, history.length - entriesBefore)).not.toContain(remoteMainTip);
+      expect(git(repoDir, "rev-parse", "refs/remotes/origin/main")).toBe(releaseTip);
     });
 
     test("fetches a change request base that is missing from a single-branch clone", async () => {

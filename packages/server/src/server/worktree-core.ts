@@ -1,4 +1,4 @@
-import { resolveBaseRefInput } from "../utils/worktree-base-ref.js";
+import { resolveBaseRefInput, resolveRemoteBranchBaseRef } from "../utils/worktree-base-ref.js";
 import type {
   PluginWorktreeCreateInput,
   PluginWorktreeCreateRequest,
@@ -131,6 +131,7 @@ async function createWorktreeAtRepositoryRoot(
     resolveDefaultBranch: (root) => resolveBaseRefInput(root),
     fetchRef: ({ repoRoot: cwd, sources, destination }) =>
       fetchFirstAvailableRef({ cwd, sources, destination }),
+    resolveRemoteBranchBaseRef,
   });
   intent = await normalizeIntentBase(repoRoot, intent);
   let normalizedSlug: string;

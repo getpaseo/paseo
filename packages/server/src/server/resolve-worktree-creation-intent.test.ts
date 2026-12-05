@@ -21,6 +21,7 @@ interface ResolverHarness {
   headRefLookups: GitHubHeadRefLookup[];
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
   fetchRef: ResolveWorktreeCreationIntentDeps["fetchRef"];
+  resolveRemoteBranchBaseRef: ResolveWorktreeCreationIntentDeps["resolveRemoteBranchBaseRef"];
 }
 
 function createResolverHarness(overrides?: {
@@ -89,6 +90,8 @@ function createResolverHarness(overrides?: {
     headRefLookups,
     resolveDefaultBranch: async () => "main",
     fetchRef: async () => "origin",
+    resolveRemoteBranchBaseRef: async (_repoRoot, { remote, branch }) =>
+      `refs/remotes/${remote}/${branch}`,
   };
 }
 

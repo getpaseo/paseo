@@ -1,5 +1,6 @@
 import type { ForgeService, PullRequestCheckoutTarget } from "../services/forge-service.js";
 import type { WorktreeCheckoutRef, WorktreeSource } from "../utils/worktree.js";
+import type { RemoteBranch } from "../utils/worktree-base-ref.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
 export type WorktreeCreationIntent = Exclude<
@@ -46,6 +47,7 @@ export interface ResolveWorktreeCreationIntentDeps {
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
   /** Fetches the first ref a remote serves into a local ref, and returns that remote's name. */
   fetchRef: (input: FetchRefInput) => Promise<string>;
+  resolveRemoteBranchBaseRef: (repoRoot: string, branch: RemoteBranch) => Promise<string | null>;
 }
 
 export interface FetchRefInput {
@@ -192,19 +194,11 @@ async function fetchChangeRequestHead(params: {
     destination: startPoint,
   });
   const baseName = checkout.trackOriginHead ? checkout.headRef : checkout.baseRefName;
-  const baseBranch = `refs/remotes/${remote}/${baseName}`;
-  try {
-    // Compared as the remote has it, not as a local branch last pulled.
-    await deps.fetchRef({
-      repoRoot,
-      sources: [{ remoteName: remote, remoteRef: `refs/heads/${baseName}` }],
-      destination: baseBranch,
-    });
-    return { baseBranch, startPoint, untrustedSource };
-  } catch {
-    // Without the remote's copy, the base resolves as any base branch name does.
-    return { baseBranch: baseName, startPoint, untrustedSource };
-  }
+  // Compared as the remote has it, not as a local branch last pulled. Without a tracking ref of
+  // its own on that remote, the base resolves as any base branch name does.
+  const baseBranch =
+    (await deps.resolveRemoteBranchBaseRef(repoRoot, { remote, branch: baseName })) ?? baseName;
+  return { baseBranch, startPoint, untrustedSource };
 }
 
 interface PrCheckoutIntentParams {
