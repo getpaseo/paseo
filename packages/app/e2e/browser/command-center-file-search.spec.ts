@@ -173,6 +173,26 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
       await expectCommandCenterTabs(panel, ["All", "Workspaces", "Files", "Actions"]);
     });
 
+    await test.step("overflowing filter tabs scroll horizontally on narrow viewports", async () => {
+      const originalViewport = page.viewportSize() ?? { width: 1280, height: 720 };
+      await page.setViewportSize({ width: 280, height: 640 });
+      try {
+        const tabsBar = panel.getByTestId("command-center-tabs");
+        const metrics = await tabsBar.evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        }));
+        expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+        const actionsTab = panel.getByTestId("command-center-tab-actions");
+        await actionsTab.scrollIntoViewIfNeeded();
+        const scrollLeft = await tabsBar.evaluate((el) => el.scrollLeft);
+        expect(scrollLeft).toBeGreaterThan(0);
+        await selectCommandCenterTab(panel, "Actions");
+      } finally {
+        await page.setViewportSize(originalViewport);
+      }
+    });
+
     await test.step("outside a workspace there is no Files tab, and Tab skips it", async () => {
       const outside = { workspaceOpen: false };
       await closeCommandCenter(page);

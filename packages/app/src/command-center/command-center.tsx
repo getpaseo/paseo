@@ -44,7 +44,8 @@ import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
-import { createControlGeometry } from "@/components/ui/control-geometry";
+import { Button } from "@/components/ui/button";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { Shortcut } from "@/components/ui/shortcut";
 import {
   IsolatedBottomSheetModal,
@@ -1140,34 +1141,20 @@ function CommandCenterTabPill({
   const handlePress = useCallback(() => {
     if (!selected) onSelect(option.value);
   }, [onSelect, option.value, selected]);
-  const pressableStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.tabPill,
-      selected && styles.tabPillSelected,
-      Boolean(hovered) && !selected && styles.tabPillHover,
-      pressed && !selected && styles.tabPillPressed,
-    ],
-    [selected],
-  );
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   return (
-    <Pressable
-      accessibilityRole="button"
+    <Button
+      variant={selected ? "secondary" : "ghost"}
+      size="sm"
+      numberOfLines={1}
       accessibilityState={accessibilityState}
       aria-selected={selected}
       testID={option.testID}
       onPress={handlePress}
-      style={pressableStyle}
+      style={styles.tabPill}
     >
-      {({ hovered }) => (
-        <Text
-          style={[styles.tabPillLabel, (selected || hovered) && styles.tabPillLabelActive]}
-          numberOfLines={1}
-        >
-          {option.label}
-        </Text>
-      )}
-    </Pressable>
+      {option.label}
+    </Button>
   );
 }
 
@@ -1181,7 +1168,14 @@ function CommandCenterTabPills({
   onValueChange(tab: CommandCenterTab): void;
 }) {
   return (
-    <View style={styles.tabList} testID="command-center-tabs">
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps={KEYBOARD_SHOULD_PERSIST_TAPS}
+      style={styles.tabScroll}
+      contentContainerStyle={styles.tabList}
+      testID="command-center-tabs"
+    >
       {options.map((option) => (
         <CommandCenterTabPill
           key={option.value}
@@ -1190,7 +1184,7 @@ function CommandCenterTabPills({
           onSelect={onValueChange}
         />
       ))}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -1210,182 +1204,162 @@ function FileSearchLoadingIndicator({ loading, label }: { loading: boolean; labe
   );
 }
 
-const styles = StyleSheet.create((theme) => {
-  const geometry = createControlGeometry(theme);
-  return {
-    overlay: {
-      flex: 1,
-      justifyContent: "flex-start",
-      alignItems: "center",
-      paddingTop: theme.spacing[12],
-    },
-    backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.5)" },
-    panel: {
-      width: 640,
-      height: 560,
-      maxWidth: "92%",
-      maxHeight: "80%",
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      borderRadius: theme.borderRadius.lg,
-      overflow: "hidden",
-      backgroundColor: theme.colors.surface0,
-      ...theme.shadow.lg,
-    },
-    header: {
-      paddingHorizontal: theme.spacing[4],
-      paddingVertical: theme.spacing[3],
-      borderBottomWidth: 1,
-      borderBottomColor: theme.colors.border,
-    },
-    // Below the divider, above the list. Adds subtle bottom room so pills never sit glued onto
-    // the first row or section header while keeping the bar fixed across tab switches.
-    tabBar: {
-      alignItems: "flex-start",
-      paddingHorizontal: theme.spacing[4],
-      paddingTop: COMMAND_CENTER_SECTION_GAP,
-      paddingBottom: theme.spacing[3],
-    },
-    tabList: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[1],
-    },
-    tabPill: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      ...geometry.buttonSm,
-    },
-    tabPillSelected: {
-      backgroundColor: theme.colors.surface3,
-    },
-    tabPillHover: {
-      backgroundColor: theme.colors.interactionHighlight,
-    },
-    tabPillPressed: {
-      backgroundColor: theme.colors.surface3,
-    },
-    tabPillLabel: {
-      ...geometry.buttonTextSm,
-      fontWeight: theme.fontWeight.medium,
-      color: theme.colors.foregroundMuted,
-    },
-    tabPillLabelActive: {
-      color: theme.colors.foreground,
-    },
-    input: {
-      fontSize: theme.fontSize.base,
-      paddingVertical: theme.spacing[1],
-      color: theme.colors.foreground,
-      outlineWidth: 0,
-    },
-    growingInput: { flex: 1, minWidth: 0 },
-    searchRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-    fileSearchStatus: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
-    results: { flex: 1 },
-    // Sections and rows take their height from list-metrics; these styles only place content in it.
-    section: { justifyContent: "flex-end" },
-    sectionLabel: {
-      paddingHorizontal: theme.spacing[4],
-      paddingBottom: COMMAND_CENTER_SECTION_GAP,
-      fontSize: theme.fontSize.sm,
-      lineHeight: COMMAND_CENTER_LINE_HEIGHT.sectionLabel,
-      color: theme.colors.foregroundMuted,
-    },
-    sectionDivider: {
-      height: 1,
-      marginVertical: COMMAND_CENTER_SECTION_GAP,
-      backgroundColor: theme.colors.border,
-    },
-    row: { paddingHorizontal: theme.spacing[4], justifyContent: "center" },
-    activeRow: { backgroundColor: theme.colors.surface1 },
-    rowContent: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: theme.spacing[3],
-    },
-    rowMain: {
-      flex: 1,
-      minWidth: 0,
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: theme.spacing[3],
-    },
-    textContent: { flex: 1, minWidth: 0 },
-    title: {
-      color: theme.colors.foreground,
-      fontSize: theme.fontSize.base,
-      lineHeight: COMMAND_CENTER_LINE_HEIGHT.title,
-      flexShrink: 1,
-    },
-    fileLine: {
-      flex: 1,
-      minWidth: 0,
-      fontSize: theme.fontSize.base,
-      lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
-    },
-    fileName: { color: theme.colors.foreground },
-    filePath: { color: theme.colors.foregroundMuted },
-    subtitle: {
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.sm,
-      lineHeight: COMMAND_CENTER_LINE_HEIGHT.subtitle,
-    },
-    subtitleLine: { flexDirection: "row", minWidth: 0 },
-    subtitleText: { flexShrink: 1, minWidth: 0 },
-    agentLine: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[1.5],
-      minWidth: 0,
-      height: COMMAND_CENTER_LINE_HEIGHT.agent,
-    },
-    agentLineIcon: { width: 12, alignItems: "center", justifyContent: "center" },
-    iconSlot: {
-      width: 16,
-      height: COMMAND_CENTER_LINE_HEIGHT.singleLine,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    projectIconFallbackText: { fontSize: 9 },
-    rowShortcut: { flexShrink: 0 },
-    breadcrumb: {
-      flex: 1,
-      minWidth: 0,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[1],
-    },
-    breadcrumbPart: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[1],
-      flexShrink: 1,
-    },
-    breadcrumbGroup: {
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.base,
-      lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
-      flexShrink: 0,
-    },
-    emptyText: {
-      paddingHorizontal: theme.spacing[4],
-      paddingVertical: theme.spacing[6],
-      textAlign: "center",
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.base,
-    },
-    errorText: {
-      paddingHorizontal: theme.spacing[4],
-      paddingVertical: theme.spacing[3],
-      borderBottomWidth: 1,
-      borderBottomColor: theme.colors.border,
-      color: theme.colors.statusDanger,
-      fontSize: theme.fontSize.base,
-    },
-    sheetBackground: { backgroundColor: theme.colors.surface0 },
-    sheetHandle: { backgroundColor: theme.colors.palette.zinc[600] },
-  };
-});
+const styles = StyleSheet.create((theme) => ({
+  overlay: {
+    flex: 1,
+    justifyContent: "flex-start",
+    alignItems: "center",
+    paddingTop: theme.spacing[12],
+  },
+  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0, 0, 0, 0.5)" },
+  panel: {
+    width: 640,
+    height: 560,
+    maxWidth: "92%",
+    maxHeight: "80%",
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.lg,
+    overflow: "hidden",
+    backgroundColor: theme.colors.surface0,
+    ...theme.shadow.lg,
+  },
+  header: {
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+  },
+  // Below the divider, above the list. Adds subtle bottom room so pills never sit glued onto
+  // the first row or section header while keeping the bar fixed across tab switches.
+  tabBar: {
+    paddingTop: COMMAND_CENTER_SECTION_GAP,
+    paddingBottom: theme.spacing[3],
+  },
+  tabScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  tabList: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[4],
+  },
+  tabPill: {
+    flexShrink: 0,
+  },
+  input: {
+    fontSize: theme.fontSize.base,
+    paddingVertical: theme.spacing[1],
+    color: theme.colors.foreground,
+    outlineWidth: 0,
+  },
+  growingInput: { flex: 1, minWidth: 0 },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  fileSearchStatus: { width: 14, height: 14, alignItems: "center", justifyContent: "center" },
+  results: { flex: 1 },
+  // Sections and rows take their height from list-metrics; these styles only place content in it.
+  section: { justifyContent: "flex-end" },
+  sectionLabel: {
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: COMMAND_CENTER_SECTION_GAP,
+    fontSize: theme.fontSize.sm,
+    lineHeight: COMMAND_CENTER_LINE_HEIGHT.sectionLabel,
+    color: theme.colors.foregroundMuted,
+  },
+  sectionDivider: {
+    height: 1,
+    marginVertical: COMMAND_CENTER_SECTION_GAP,
+    backgroundColor: theme.colors.border,
+  },
+  row: { paddingHorizontal: theme.spacing[4], justifyContent: "center" },
+  activeRow: { backgroundColor: theme.colors.surface1 },
+  rowContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[3],
+  },
+  rowMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: theme.spacing[3],
+  },
+  textContent: { flex: 1, minWidth: 0 },
+  title: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    lineHeight: COMMAND_CENTER_LINE_HEIGHT.title,
+    flexShrink: 1,
+  },
+  fileLine: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: theme.fontSize.base,
+    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+  },
+  fileName: { color: theme.colors.foreground },
+  filePath: { color: theme.colors.foregroundMuted },
+  subtitle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: COMMAND_CENTER_LINE_HEIGHT.subtitle,
+  },
+  subtitleLine: { flexDirection: "row", minWidth: 0 },
+  subtitleText: { flexShrink: 1, minWidth: 0 },
+  agentLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    minWidth: 0,
+    height: COMMAND_CENTER_LINE_HEIGHT.agent,
+  },
+  agentLineIcon: { width: 12, alignItems: "center", justifyContent: "center" },
+  iconSlot: {
+    width: 16,
+    height: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  projectIconFallbackText: { fontSize: 9 },
+  rowShortcut: { flexShrink: 0 },
+  breadcrumb: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  breadcrumbPart: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    flexShrink: 1,
+  },
+  breadcrumbGroup: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    flexShrink: 0,
+  },
+  emptyText: {
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[6],
+    textAlign: "center",
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+  errorText: {
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.base,
+  },
+  sheetBackground: { backgroundColor: theme.colors.surface0 },
+  sheetHandle: { backgroundColor: theme.colors.palette.zinc[600] },
+}));
