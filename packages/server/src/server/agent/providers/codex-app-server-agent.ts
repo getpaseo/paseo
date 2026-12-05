@@ -587,7 +587,7 @@ interface CodexThreadHistory {
 interface PersistedSubAgentRoute {
   childThreadId: string;
   entry: PersistedTimelineEntry;
-  legacyCollaboration: boolean;
+  nativeChildStatus: ToolCallTimelineItem["status"] | null;
 }
 
 interface CodexThreadHistoryProjection {
@@ -2020,7 +2020,7 @@ type CodexCollabAgentControl =
 interface HistoricalCodexSubAgent {
   timelineIndex: number;
   pendingFollowUp: boolean;
-  legacyCollaboration: boolean;
+  nativeChildStatus: ToolCallTimelineItem["status"] | null;
 }
 
 function readCodexCollabAgentControl(item: unknown): CodexCollabAgentControl | null {
@@ -2319,6 +2319,11 @@ function updateHistoricalCollabAgentCalls(
     const status = child.pendingFollowUp
       ? update.status
       : resolveCodexCollabAgentUpdate(existing.item.status, update);
+    if (child.nativeChildStatus !== null) {
+      child.nativeChildStatus = child.pendingFollowUp
+        ? update.status
+        : resolveCodexCollabAgentUpdate(child.nativeChildStatus, update);
+    }
     child.pendingFollowUp = false;
     const toolCall: ToolCallTimelineItem =
       status === "failed"
@@ -2362,7 +2367,7 @@ async function loadCodexThreadHistoryTimeline(params: {
     ([childThreadId, child]): PersistedSubAgentRoute[] => {
       const entry = timeline[child.timelineIndex];
       return entry?.item.type === "tool_call" && entry.item.detail.type === "sub_agent"
-        ? [{ childThreadId, entry, legacyCollaboration: child.legacyCollaboration }]
+        ? [{ childThreadId, entry, nativeChildStatus: child.nativeChildStatus }]
         : [];
     },
   );
@@ -2384,14 +2389,15 @@ async function projectCodexThreadHistory(
     }
     const historicalSubAgentActivity = readCodexSubAgentActivity(item);
     if (historicalSubAgentActivity) {
-      const existingIndex = subAgentsByThreadId.get(
-        historicalSubAgentActivity.agentThreadId,
-      )?.timelineIndex;
-      if (existingIndex !== undefined) {
+      const child = subAgentsByThreadId.get(historicalSubAgentActivity.agentThreadId);
+      if (child) {
+        if (child.nativeChildStatus !== null && historicalSubAgentActivity.kind === "interrupted") {
+          child.nativeChildStatus = "canceled";
+        }
         const activityTimelineItem = await threadItemToTimeline(item, { cwd: params.cwd });
         updateHistoricalSubAgentActivity(
           timeline,
-          existingIndex,
+          child.timelineIndex,
           historicalSubAgentActivity.kind,
           activityTimelineItem?.type === "tool_call" &&
             activityTimelineItem.detail.type === "sub_agent"
@@ -2420,7 +2426,8 @@ async function projectCodexThreadHistory(
         subAgentsByThreadId.set(childThreadId, {
           timelineIndex: timeline.length - 1,
           pendingFollowUp: false,
-          legacyCollaboration: historicalSubAgentActivity === null,
+          // A finished launch card only records that Codex started the child.
+          nativeChildStatus: historicalSubAgentActivity ? "running" : null,
         });
       }
     }
@@ -4553,6 +4560,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       visitedThreadIds.add(next.route.childThreadId);
       const toolCall = next.route.entry.item;
       if (toolCall.type !== "tool_call") continue;
+      const { nativeChildStatus } = next.route;
       this.registerSubAgentToolCall({
         timelineItem: toolCall,
         rawItem: { agentThreadId: next.route.childThreadId },
@@ -4569,10 +4577,9 @@ export class CodexAppServerAgentSession implements AgentSession {
           client,
           threadId: next.route.childThreadId,
           cwd: this.config.cwd ?? null,
-          readLatestTurn:
-            next.route.legacyCollaboration && !isTerminalSubAgentStatus(toolCall.status),
+          readLatestTurn: nativeChildStatus === null && !isTerminalSubAgentStatus(toolCall.status),
         });
-        if (next.route.legacyCollaboration) {
+        if (nativeChildStatus === null) {
           restoreCollabAgentCallFromChildHistory(state, toolCall, childHistory.status);
         }
         timeline = childHistory.timeline;
@@ -4593,10 +4600,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     // Settle nested cards before emitting the parent timelines that contain them.
     for (const { route, state } of replayed) {
-      if (route.legacyCollaboration) route.entry.item = state.toolCall;
+      if (route.nativeChildStatus === null) route.entry.item = state.toolCall;
     }
     for (const { route, state, timeline } of replayed) {
-      this.emitProviderSubagentUpsert(route.childThreadId, state, state.toolCall.status);
+      // A live update during the read supersedes the projected child status.
+      const status =
+        state.toolCall === route.entry.item
+          ? (route.nativeChildStatus ?? state.toolCall.status)
+          : state.toolCall.status;
+      this.emitProviderSubagentUpsert(route.childThreadId, state, status);
       for (const entry of timeline) {
         this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);
       }
