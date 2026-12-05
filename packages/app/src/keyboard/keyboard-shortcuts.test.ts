@@ -10,6 +10,8 @@ import {
   getBindingIdForAction,
   getDefaultKeysForAction,
   getWorkspaceIndexJumpModifierKey,
+  getWorkspaceSwitcherCycleKey,
+  getWorkspaceSwitcherReleaseModifier,
   parseBindingChord,
   resolveKeyboardShortcut,
   resolveShortcutKeysForAction,
@@ -1502,5 +1504,114 @@ describe("shortcut capture completion", () => {
     expect(isShortcutCaptureComplete("show-shortcuts", [])).toBe(false);
     expect(isShortcutCaptureComplete("show-shortcuts", ["Ctrl+K"])).toBe(true);
     expect(isShortcutCaptureComplete("show-shortcuts", ["Ctrl+0"])).toBe(true);
+  });
+});
+
+describe("fast workspace switcher shortcuts", () => {
+  it.each([
+    { name: "macOS desktop", context: { isMac: true, usesDesktopBindings: true } },
+    { name: "non-mac desktop", context: { isMac: false, usesDesktopBindings: true } },
+  ])("matches Ctrl+Tab and Ctrl+Shift+Tab across terminal focus on $name", ({ context }) => {
+    for (const focusScope of ["other", "terminal", "message-input", "browser"] as const) {
+      expectShortcutResolution({
+        event: { key: "Tab", code: "Tab", ctrlKey: true },
+        context: { ...context, focusScope },
+        action: "workspace.switcher.cycle",
+        payload: { delta: 1 },
+      });
+      expectShortcutResolution({
+        event: { key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true },
+        context: { ...context, focusScope },
+        action: "workspace.switcher.cycle",
+        payload: { delta: -1 },
+      });
+    }
+    expectNoShortcutResolution({
+      event: { key: "Tab", code: "Tab", metaKey: true },
+      context,
+    });
+    expectNoShortcutResolution({
+      event: { key: "Tab", code: "Tab", altKey: true },
+      context,
+    });
+  });
+
+  it.each([
+    { name: "macOS web", context: { isMac: true, usesDesktopBindings: false } },
+    { name: "non-mac web", context: { isMac: false, usesDesktopBindings: false } },
+  ])("matches Alt+Backquote and Alt+Shift+Backquote on $name", ({ context }) => {
+    expectShortcutResolution({
+      event: { key: "`", code: "Backquote", altKey: true },
+      context: { ...context, focusScope: "terminal" },
+      action: "workspace.switcher.cycle",
+      payload: { delta: 1 },
+    });
+    expectShortcutResolution({
+      event: { key: "~", code: "Backquote", altKey: true, shiftKey: true },
+      context: { ...context, focusScope: "other" },
+      action: "workspace.switcher.cycle",
+      payload: { delta: -1 },
+    });
+  });
+
+  it("derives the release-to-commit modifier dynamically from active bindings", () => {
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: 1,
+        isMac: true,
+        usesDesktopBindings: true,
+      }),
+    ).toBe("Control");
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: -1,
+        isMac: false,
+        usesDesktopBindings: false,
+      }),
+    ).toBe("Alt");
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: 1,
+        isMac: true,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "Cmd+J",
+        }),
+      }),
+    ).toBe("Meta");
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: 1,
+        isMac: false,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "F8",
+        }),
+      }),
+    ).toBeNull();
+  });
+
+  it("derives the cycle keycap label from the active binding for desktop, web, and rebinds", () => {
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: true,
+        usesDesktopBindings: true,
+      }),
+    ).toBe("Tab");
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: false,
+        usesDesktopBindings: false,
+      }),
+    ).toBe("`");
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: true,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "Cmd+J",
+        }),
+      }),
+    ).toBe("J");
   });
 });

@@ -3,6 +3,7 @@ import { Animated, StyleSheet, Text, View } from "react-native";
 import MaskedView from "@react-native-masked-view/masked-view";
 import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from "react-native-svg";
 import { useIndicatorMotion } from "@/components/indicator-motion";
+import { supportsMaskedEffects } from "@/constants/platform";
 import { sharedIndicatorClock, useRunningClock } from "@/components/indicator-motion/clock";
 import { type LabelShimmerProps, getRowSweep, getShimmerCycle } from "./sweep";
 
@@ -60,7 +61,8 @@ export const LabelShimmer = memo(function LabelShimmer({
   measurements,
 }: LabelShimmerProps) {
   const { rowSize } = measurements;
-  const measured = rowSize.width > 0 && rowSize.height > 0;
+  // Without an alpha-mask compositor the band would paint as a bare white bar.
+  const measured = supportsMaskedEffects && rowSize.width > 0 && rowSize.height > 0;
   const motion = useIndicatorMotion();
   // A held band stays on the clock, so it keeps its place and its pass.
   const sweeping = motion !== "resting" && measured;

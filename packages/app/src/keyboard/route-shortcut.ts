@@ -1,3 +1,4 @@
+import { COMMAND_CENTER_FILES_SUBLIST_ID } from "@/command-center/sublist";
 import type { KeyboardShortcutPayload, MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import { buildSettingsRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
@@ -26,13 +27,14 @@ export type ShortcutAction =
   | { kind: "none" }
   | { kind: "dispatch"; action: KeyboardActionDefinition }
   | { kind: "navigate-workspace"; serverId: string; workspaceId: string }
+  | { kind: "workspace-switcher-cycle"; delta: 1 | -1 }
   | { kind: "navigate-last-workspace" }
   | { kind: "router-replace"; route: string }
   | { kind: "router-back" }
   | { kind: "router-push"; route: string }
   | { kind: "open-project-picker" }
   | { kind: "callback"; name: ShortcutCallbackName }
-  | { kind: "command-center-toggle"; nextOpen: boolean; tab?: "files" }
+  | { kind: "command-center-toggle"; nextOpen: boolean; sublistId?: string }
   | { kind: "shortcuts-dialog-toggle"; nextOpen: boolean };
 
 const NONE: ShortcutAction = { kind: "none" };
@@ -204,6 +206,10 @@ export function routeKeyboardShortcut(
       return routeWorkspaceNavigateIndex(input.payload, ctx);
     case "workspace.navigate.relative":
       return routeWorkspaceNavigateRelative(input.payload, ctx);
+    case "workspace.switcher.cycle":
+      return hasPayloadKey(input.payload, "delta")
+        ? { kind: "workspace-switcher-cycle", delta: input.payload.delta }
+        : NONE;
     case "message-input.action":
       return routeMessageInputAction(input.payload);
     case "agent.new":
@@ -214,7 +220,11 @@ export function routeKeyboardShortcut(
       return { kind: "command-center-toggle", nextOpen: !ctx.commandCenterOpen };
     case "command-center.files":
       if (parseHostWorkspaceRouteFromPathname(ctx.pathname)) {
-        return { kind: "command-center-toggle", nextOpen: true, tab: "files" };
+        return {
+          kind: "command-center-toggle",
+          nextOpen: true,
+          sublistId: COMMAND_CENTER_FILES_SUBLIST_ID,
+        };
       }
       return dispatch({ id: "workspace.project.pick", scope: "workspace" });
     case "shortcuts.dialog.toggle":

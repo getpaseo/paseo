@@ -2,12 +2,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page, type TestInfo } from "@playwright/test";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { openAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { expectReconnectingToastVisible } from "./workspace-ui";
 import { userScrollsTimelineToHistoryStart } from "./timeline-pagination";
+import { createWsTextFrameDecoder } from "./ws-frames";
 
 const PLUGIN_ID = "timeline-transform-e2e";
 
@@ -18,13 +20,20 @@ export function trackPluginChatRecovery(page: Page) {
     payload?: { plugins?: { id: string; clientBundle?: string }[] };
   }[] = [];
   page.on("websocket", (socket) => {
-    const collect = ({ payload }: { payload: string | Buffer }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.type === "session") messages.push(frame.message);
+    const collectWith = (decode: (payload: string | Buffer) => string | null) => {
+      return ({ payload }: { payload: string | Buffer }) => {
+        const text = decode(payload);
+        if (text === null) return;
+        try {
+          const frame = JSON.parse(text);
+          if (frame.type === "session") messages.push(frame.message);
+        } catch {
+          // ignore non-JSON frames
+        }
+      };
     };
-    socket.on("framesent", collect);
-    socket.on("framereceived", collect);
+    socket.on("framesent", collectWith(createWsTextFrameDecoder()));
+    socket.on("framereceived", collectWith(createWsTextFrameDecoder()));
   });
   return {
     reset() {
@@ -110,7 +119,8 @@ export default function contribute(client) {
   return () => {};
 }`;
 
-const PROMPT_PLUGIN_ID = "timeline-prompt-e2e";
+export const PROMPT_PLUGIN_ID = "timeline-prompt-e2e";
+export const POPOVER_PLUGIN_ID = "timeline-popover-e2e";
 
 function promptClientSource(prompts?: readonly string[]): string {
   return `import React from "react";
@@ -201,6 +211,7 @@ export async function withTimelinePlugin(
       run: async () => {
         try {
           await openAgentRoute(page, agent);
+          await approveClientPluginsInUi(page, [PLUGIN_ID]);
           await expect(
             page.getByRole("textbox", { name: "Message agent..." }).first(),
           ).toBeVisible();
@@ -356,6 +367,7 @@ export async function viewInlineThinkingExample(page: Page, info: TestInfo): Pro
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(example.directory);
     await openAgentRoute(page, agent);
+    await approveClientPluginsInUi(page, ["inline-thinking"]);
     await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeVisible();
     await requestPluginTimeline(agent);
     const thought = page.getByText(/^Need to find the scroll container/);
@@ -423,6 +435,7 @@ export default function contribute(client) {
 }`,
       run: async () => {
         await openAgentRoute(page, agent);
+        await approveClientPluginsInUi(page, ["timeline-local-ids"]);
         await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeVisible();
         await run();
       },
