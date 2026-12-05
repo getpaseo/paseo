@@ -33,9 +33,11 @@ import {
   decodeFileTransferFrame,
   encodeFileTransferFrame,
   FileTransferOpcode,
+  TerminalStreamOpcode,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { Session } from "./session.js";
+import { InflightBudget } from "./session/inflight-budget.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
   createAgentMessageDelivery,
@@ -68,6 +70,7 @@ import {
   asDownloadTokenStore,
   asPushNotifications,
   asScheduleService,
+  asTerminalManager,
   asCheckoutDiffManager,
   asGitHubService,
   asWorkspaceGitService,
@@ -315,6 +318,8 @@ vi.mock("./worktree-bootstrap.js", async (importOriginal) => {
 });
 
 interface SessionForTestOptions {
+  logger?: SessionOptions["logger"];
+  maxInflightRequests?: number;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
@@ -337,7 +342,10 @@ interface SessionForTestOptions {
     getWorkspaceGitMetadata?: ReturnType<typeof vi.fn>;
     getProjectSlug?: ReturnType<typeof vi.fn>;
   };
-  workspaceRegistry?: { get: ReturnType<typeof vi.fn> };
+  workspaceRegistry?: {
+    get: ReturnType<typeof vi.fn>;
+    listActive?: ReturnType<typeof vi.fn>;
+  };
   projectRegistry?: Partial<SessionOptions["projectRegistry"]>;
   terminalManager?: SessionOptions["terminalManager"];
   scriptRuntimeStore?: SessionOptions["scriptRuntimeStore"];
@@ -366,7 +374,7 @@ interface SessionForTestOptions {
 }
 
 function createSessionForTest(options: SessionForTestOptions = {}): Session {
-  const logger = pino({ level: "silent" });
+  const logger = options.logger ?? pino({ level: "silent" });
   const github = options.github ?? {
     invalidate: vi.fn(),
     searchIssuesAndPrs: vi.fn(),
@@ -398,6 +406,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   const messages = options.messages ?? [];
 
   const sessionOptions: SessionOptions = {
+    maxInflightRequests: options.maxInflightRequests,
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: options.messageReceipts ?? createMessageReceiptsStub(),
     agentMessages: options.agentMessages ?? createAgentMessageDeliveryStub(),
@@ -4339,6 +4348,342 @@ describe("session checkout status handling", () => {
 });
 
 describe("session workspace descriptors", () => {
+  test("rejects workspace requests above the session inflight limit and recovers", async () => {
+    const firstWorkspaceList = deferred<[]>();
+    const pendingWorkspaces = deferred<[]>();
+    const listActive = vi.fn(() => pendingWorkspaces.promise);
+    listActive.mockImplementationOnce(() => firstWorkspaceList.promise);
+    const logs: Array<{ msg: string }> = [];
+    const logger = pino({}, { write: (line) => logs.push(JSON.parse(line)) });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      maxInflightRequests: 4,
+      logger,
+      messages,
+      workspaceRegistry: { get: vi.fn(), listActive },
+    });
+    const requestIds = Array.from({ length: 10 }, (_, index) => `workspace-${index}`);
+    const fetchWorkspaces = (requestId: string) =>
+      session.handleMessage({ type: "fetch_workspaces_request", requestId });
+    const requests = requestIds.slice(0, 5).map(fetchWorkspaces);
+    try {
+      firstWorkspaceList.resolve([]);
+      await requests[0];
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(3);
+      expect(logs.some((log) => log.msg === "Concurrent request burst ended")).toBe(false);
+
+      requests.push(fetchWorkspaces("workspace-refill"));
+      requests.push(...requestIds.slice(5).map(fetchWorkspaces));
+      const errors = messages.filter((message) => message.type === "rpc_error");
+      expect(errors).toHaveLength(6);
+      expect(errors.map(({ payload }) => payload)).toEqual(
+        requestIds.slice(4).map((requestId) => ({
+          requestId,
+          requestType: "fetch_workspaces_request",
+          error: "Too many concurrent requests",
+          code: "resource_limit",
+        })),
+      );
+      expect(listActive).toHaveBeenCalledTimes(5);
+      const warnings = logs.filter((log) => log.msg === "Too many concurrent requests");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({ level: 40, clientId: "test-client" });
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(4);
+
+      pendingWorkspaces.resolve([]);
+      await Promise.all(requests);
+      const summaries = logs.filter((log) => log.msg === "Concurrent request burst ended");
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toMatchObject({
+        level: 30,
+        clientId: "test-client",
+        rejectedInflightRequests: 6,
+      });
+      await fetchWorkspaces("workspace-next");
+      const responses = messages.filter((message) => message.type === "fetch_workspaces_response");
+      expect(responses.map(({ payload }) => payload.requestId)).toEqual([
+        ...requestIds.slice(0, 4),
+        "workspace-refill",
+        "workspace-next",
+      ]);
+      expect(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 0,
+        rejectedInflightRequests: 6,
+      });
+    } finally {
+      firstWorkspaceList.resolve([]);
+      pendingWorkspaces.resolve([]);
+      await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
+  test("bounds ID-less work and reserves inflight capacity for controls on a shared link", async () => {
+    const pending = deferred<void>();
+    const clearAgentAttention = vi.fn(() => pending.promise);
+    const cancelAgentRun = vi.fn(async () => {
+      await pending.promise;
+      return { status: "settled" };
+    });
+    const logs: Array<{ msg: string; clientId: string }> = [];
+    const logger = pino({}, { write: (line) => logs.push(JSON.parse(line)) });
+    const messages: SessionOutboundMessage[] = [];
+    const options = {
+      maxInflightRequests: 4,
+      logger,
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        hasInFlightRun: vi.fn(() => true),
+        clearAgentAttention,
+        cancelAgentRun,
+      },
+    };
+    const session = createSessionForTest(options);
+    const sibling = createSessionForTest({
+      ...options,
+      clientId: "sibling",
+      messages,
+      agentManager: { ...options.agentManager, getAgent: vi.fn() },
+      agentStorage: { get: vi.fn().mockResolvedValue({}) },
+    });
+    const budget = new InflightBudget(4);
+    session.setSharedInflightBudget(budget);
+    sibling.setSharedInflightBudget(budget);
+
+    const clearAttention = { type: "clear_agent_attention", agentId: "agent" } as const;
+    const cancel = { type: "cancel_agent_request", agentId: "agent" } as const;
+    const requests = Array.from({ length: 10 }, () => session.handleMessage(clearAttention));
+    try {
+      expect.soft(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 4,
+        rejectedInflightRequests: 6,
+      });
+      expect.soft(clearAgentAttention).toHaveBeenCalledTimes(4);
+      expect
+        .soft(logs.filter((log) => log.msg === "Too many concurrent requests"))
+        .toEqual([expect.objectContaining({ requestType: clearAttention.type, limit: "session" })]);
+
+      requests.push(sibling.handleMessage({ ...clearAttention, requestId: "link-soft-cap" }));
+      requests.push(...Array.from({ length: 5 }, () => session.handleMessage(cancel)));
+      expect.soft(cancelAgentRun).toHaveBeenCalledTimes(4);
+      expect.soft(session.getRuntimeMetrics()).toMatchObject({
+        inflightRequests: 8,
+        rejectedInflightRequests: 7,
+      });
+      requests.push(sibling.handleMessage({ ...cancel, requestId: "link-hard-cap" }));
+      expect.soft(messages).toEqual(
+        ["link-soft-cap", "link-hard-cap"].map((requestId) =>
+          expect.objectContaining({
+            type: "rpc_error",
+            payload: expect.objectContaining({ requestId, code: "resource_limit" }),
+          }),
+        ),
+      );
+      expect.soft(sibling.getRuntimeMetrics().rejectedInflightRequests).toBe(2);
+
+      pending.resolve(undefined);
+      await Promise.all(requests);
+      expect
+        .soft(logs)
+        .not.toContainEqual(
+          expect.objectContaining({ clientId: "sibling", msg: "Concurrent request burst ended" }),
+        );
+      requests.push(sibling.handleMessage(clearAttention));
+      expect
+        .soft(logs)
+        .toContainEqual(
+          expect.objectContaining({ clientId: "sibling", msg: "Concurrent request burst ended" }),
+        );
+    } finally {
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await Promise.all([session.cleanup(), sibling.cleanup()]);
+    }
+  });
+
+  test("signals rejected requestless audio and dictation once per burst", async () => {
+    const pending = deferred<void>();
+    const source = {};
+    const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+    const session = createSessionForTest({
+      maxInflightRequests: 4,
+      targetedMessages,
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        clearAgentAttention: vi.fn(() => pending.promise),
+      },
+    });
+    session.updateClientCapabilities({ owned_subscriptions: true }, source);
+    const requests = Array.from({ length: 4 }, () =>
+      session.handleMessage({ type: "clear_agent_attention", agentId: "agent" }),
+    );
+
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(4);
+      const audio = { audio: "AA==", format: "audio/pcm;rate=16000;bits=16" };
+      const voiceChunk = { type: "voice_audio_chunk", ...audio, isLast: false } as const;
+      for (const seq of [0, 1]) {
+        await session.handleMessage(voiceChunk, source);
+        await session.handleMessage(
+          { type: "dictation_stream_chunk", dictationId: "dictation", seq, ...audio },
+          source,
+        );
+      }
+
+      await session.handleMessage(
+        {
+          type: "terminal_input",
+          terminalId: "terminal",
+          message: { type: "input", data: "x" },
+        },
+        source,
+      );
+      const rpcErrors = () =>
+        targetedMessages.filter(({ message }) => message.type === "rpc_error");
+      const voiceNotice = {
+        source,
+        message: {
+          payload: {
+            requestId: "resource_limit:voice_audio_chunk",
+            requestType: "voice_audio_chunk",
+            code: "resource_limit",
+          },
+        },
+      };
+      const terminalNotice = {
+        source,
+        message: {
+          payload: {
+            requestId: "resource_limit:terminal_input",
+            requestType: "terminal_input",
+            code: "resource_limit",
+          },
+        },
+      };
+      expect.soft(rpcErrors()).toMatchObject([voiceNotice, terminalNotice]);
+      expect
+        .soft(targetedMessages.filter(({ message }) => message.type === "dictation_stream_error"))
+        .toMatchObject([
+          {
+            source,
+            message: {
+              payload: { dictationId: "dictation", reasonCode: "resource_limit", retryable: true },
+            },
+          },
+        ]);
+
+      vi.setSystemTime(Date.now() + 1001);
+      await session.handleMessage(voiceChunk, source);
+      expect(rpcErrors()).toMatchObject([voiceNotice, terminalNotice, voiceNotice]);
+    } finally {
+      vi.useRealTimers();
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
+  test("drops binary terminal input at the session cap and shares the JSON notice window", async () => {
+    const pending = deferred<void>();
+    const source = {};
+    const otherSource = {};
+    const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+    const send = vi.fn();
+    const getTerminal = vi.fn(() => ({
+      id: "terminal",
+      send,
+      subscribe: () => () => {},
+      onExit: () => () => {},
+    }));
+    const session = createSessionForTest({
+      maxInflightRequests: 1,
+      targetedMessages,
+      binaryMessages: [],
+      terminalManager: asTerminalManager({ getTerminal }),
+      agentManager: {
+        getAgent: vi.fn(() => ({ lifecycle: "running" })),
+        clearAgentAttention: vi.fn(() => pending.promise),
+      },
+    });
+    session.updateClientCapabilities({ owned_subscriptions: true }, source);
+    session.updateClientCapabilities({ owned_subscriptions: true }, otherSource);
+    const requests: Promise<void>[] = [];
+
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await session.handleMessage(
+        {
+          type: "subscribe_terminal_request",
+          terminalId: "terminal",
+          requestId: "terminal-subscribe",
+          restore: { mode: "live" },
+        },
+        source,
+      );
+      const subscription = targetedMessages.find(
+        ({ message }) => message.type === "subscribe_terminal_response",
+      )?.message;
+      if (
+        subscription?.type !== "subscribe_terminal_response" ||
+        subscription.payload.slot == null
+      ) {
+        throw new Error("Expected an active binary terminal stream");
+      }
+      const frame = {
+        kind: "terminal",
+        frame: {
+          opcode: TerminalStreamOpcode.Input,
+          slot: subscription.payload.slot,
+          payload: new TextEncoder().encode("x"),
+        },
+      } as const;
+      getTerminal.mockClear();
+      requests.push(session.handleMessage({ type: "clear_agent_attention", agentId: "agent" }));
+      expect(session.getRuntimeMetrics().inflightRequests).toBe(1);
+
+      await session.handleBinaryFrame(frame, source);
+      const notices = () => targetedMessages.filter(({ message }) => message.type === "rpc_error");
+      const notice = {
+        source,
+        message: {
+          type: "rpc_error",
+          payload: {
+            requestId: "resource_limit:terminal_input",
+            requestType: "terminal_input",
+            code: "resource_limit",
+          },
+        },
+      };
+      expect.soft(getTerminal).not.toHaveBeenCalled();
+      expect.soft(notices()).toMatchObject([notice]);
+      expect.soft(notices()[0]?.source).toBe(source);
+
+      const terminalInput = {
+        type: "terminal_input",
+        terminalId: "terminal",
+        message: { type: "input", data: "x" },
+      } as const;
+      await session.handleMessage(terminalInput, source);
+      await session.handleBinaryFrame(frame, source);
+      await session.handleMessage(terminalInput, otherSource);
+      await session.handleMessage(terminalInput, otherSource);
+      expect(notices()).toMatchObject([notice, { ...notice, source: otherSource }]);
+      expect(notices()[1]?.source).toBe(otherSource);
+
+      pending.resolve(undefined);
+      await Promise.all(requests);
+      send.mockClear();
+      await session.handleBinaryFrame(frame, source);
+      expect(send).toHaveBeenCalledExactlyOnceWith({ type: "input", data: "x" });
+    } finally {
+      vi.useRealTimers();
+      pending.resolve(undefined);
+      await Promise.allSettled(requests);
+      await session.cleanup();
+    }
+  });
+
   test("fetch_workspaces_request includes project placement for a GitHub-backed workspace", async () => {
     const messages: unknown[] = [];
     const workspace = {

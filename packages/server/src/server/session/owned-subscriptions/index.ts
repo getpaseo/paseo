@@ -122,6 +122,11 @@ export class SessionDelivery {
     return owner?.scope === this.scope ? owner : undefined;
   }
 
+  get currentRequestSource(): object | undefined {
+    const request = this.currentRequest;
+    return request?.active ? request.source.socket : undefined;
+  }
+
   get requestSignal(): AbortSignal {
     const request = this.currentRequest;
     if (!request) throw new Error("Operation has no requesting source");
@@ -238,6 +243,20 @@ export class SessionDelivery {
     const owner: DeliveryOwner = { source, active: true };
     try {
       this.sendOwned(owner, message);
+    } finally {
+      owner.active = false;
+    }
+  }
+
+  notice(message: SessionOutboundMessage, socket?: object): boolean {
+    const request = this.currentRequest;
+    const requestSource = request?.active ? request.source : undefined;
+    const source = socket ? this.sources.get(socket) : requestSource;
+    if (!source?.active) return false;
+    const owner: DeliveryOwner = { source, active: true };
+    try {
+      this.sendOwned(owner, message);
+      return true;
     } finally {
       owner.active = false;
     }

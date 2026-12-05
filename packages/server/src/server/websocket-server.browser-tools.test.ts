@@ -10,7 +10,7 @@ import type {
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
@@ -18,12 +18,17 @@ import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
+import { WSOutboundMessageSchema, type SessionOutboundMessage } from "./messages.js";
+import { createPluginClientId } from "./plugins/plugin-session-identity.js";
+import { PluginSessionSocket } from "./plugins/session-socket.js";
 import type { ScheduleService } from "./schedule/service.js";
-import { createStub } from "./test-utils/class-mocks.js";
+import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
+import type { WorkspaceRegistry } from "./workspace-registry.js";
+import type { InflightBudget } from "./session/inflight-budget.js";
 
 interface BrowserToolsDaemonHarness {
   broker: BrowserToolsBroker;
@@ -199,6 +204,95 @@ describe("WebSocketServer browser tools wiring", () => {
   });
 });
 
+it("shares an inflight budget across client IDs and keeps it until detached work drains", async () => {
+  const release = Promise.withResolvers<[]>();
+  const listActive = vi.fn(async () => []).mockImplementationOnce(() => release.promise);
+  const httpServer = createServer();
+  const wsServer = createVoiceAssistantWebSocketServer({
+    httpServer,
+    broker: createBroker(),
+    maxPrincipalInflightRequests: 1,
+    workspaceRegistry: createStub<WorkspaceRegistry>({
+      listActive,
+      subscribeToMutations: undefined,
+      subscribeBeforePublish: undefined,
+    }),
+  });
+  const { principalInflightBudgets } = asInternals<{
+    principalInflightBudgets: ReadonlyMap<
+      string,
+      { budget: InflightBudget; sessions: ReadonlySet<unknown> }
+    >;
+  }>(wsServer);
+
+  async function connectPlugin(pluginId: string) {
+    const frames: SessionOutboundMessage[] = [];
+    const socket = new PluginSessionSocket({
+      send(frame, callback) {
+        if (frame.type === "paseo_frame" && typeof frame.data === "string") {
+          const envelope = WSOutboundMessageSchema.parse(JSON.parse(frame.data));
+          if (envelope.type === "session") frames.push(envelope.message);
+        }
+        callback?.(null);
+        return true;
+      },
+    });
+    const { closed } = await wsServer.attachPluginSocket(pluginId, socket);
+    socket.receive(
+      JSON.stringify({
+        type: "hello",
+        protocolVersion: 1,
+        clientId: createPluginClientId(pluginId),
+        clientType: "cli",
+      }),
+      false,
+    );
+    return { socket, frames, closed };
+  }
+
+  try {
+    const first = await connectPlugin("principal-first");
+    const second = await connectPlugin("principal-second");
+    expect(principalInflightBudgets.get("owner")?.sessions.size).toBe(2);
+
+    first.socket.receive(workspaceListRequest("first"), false);
+    await vi.waitFor(() => expect(listActive).toHaveBeenCalledTimes(1));
+
+    second.socket.receive(workspaceListRequest("second"), false);
+    const response = await vi.waitFor(() => {
+      const result = second.frames.find(
+        (frame) =>
+          (frame.type === "rpc_error" || frame.type === "fetch_workspaces_response") &&
+          frame.payload.requestId === "second",
+      );
+      if (!result) throw new Error("Missing workspace list response");
+      return result;
+    });
+    expect(response).toMatchObject({ type: "rpc_error", payload: { code: "resource_limit" } });
+    expect(listActive).toHaveBeenCalledTimes(1);
+
+    first.socket.peerClosed();
+    second.socket.peerClosed();
+    await Promise.all([first.closed, second.closed]);
+    const ownerEntry = principalInflightBudgets.get("owner");
+    expect(ownerEntry?.sessions.size).toBe(0);
+    expect(ownerEntry?.budget.idle).toBe(false);
+
+    release.resolve([]);
+    await vi.waitFor(() => expect(principalInflightBudgets.size).toBe(0));
+  } finally {
+    release.resolve([]);
+    await wsServer.close();
+  }
+});
+
+function workspaceListRequest(requestId: string): string {
+  return JSON.stringify({
+    type: "session",
+    message: { type: "fetch_workspaces_request", requestId },
+  });
+}
+
 async function startBrowserToolsDaemonHarness(): Promise<BrowserToolsDaemonHarness> {
   const httpServer = createServer();
   const broker = createBroker();
@@ -278,6 +372,8 @@ function createRequestIdSequence(): () => string {
 function createVoiceAssistantWebSocketServer(params: {
   httpServer: HTTPServer;
   broker: BrowserToolsBroker;
+  maxPrincipalInflightRequests?: number;
+  workspaceRegistry?: WorkspaceRegistry;
 }): VoiceAssistantWebSocketServer {
   const { httpServer, broker } = params;
   const agentManager = {
@@ -306,7 +402,10 @@ function createVoiceAssistantWebSocketServer(params: {
     "/tmp/paseo-browser-tools-websocket-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(["*"]) },
+    {
+      allowedOrigins: new Set(["*"]),
+      maxPrincipalInflightRequests: params.maxPrincipalInflightRequests,
+    },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,
@@ -316,7 +415,7 @@ function createVoiceAssistantWebSocketServer(params: {
     "1.2.3-test",
     undefined,
     undefined,
-    undefined,
+    params.workspaceRegistry,
     createStub<ScheduleService>({}),
     createStub<CheckoutDiffManager>({
       subscribe: () => {},
