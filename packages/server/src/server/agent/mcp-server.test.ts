@@ -98,7 +98,11 @@ interface LooseSafeParseResult {
   success: boolean;
   data: unknown;
   error: {
-    issues: Array<{ path: Array<string | number>; message: string; code: string }>;
+    issues: Array<{
+      path: Array<string | number>;
+      message: string;
+      code: string;
+    }>;
   };
 }
 
@@ -195,7 +199,10 @@ async function sendMcpAndAwaitDispatch(
   server: object,
   input: Record<string, unknown>,
 ) {
-  const response = await client.callTool({ name: "send_agent_prompt", arguments: input });
+  const response = await client.callTool({
+    name: "send_agent_prompt",
+    arguments: input,
+  });
   await serverDeliveries
     .get(server)!
     .waitForDispatch(input.agentId as string, new AbortController().signal);
@@ -227,7 +234,12 @@ async function waitForWorkspaceTitle(
 }
 
 async function removeTempDir(path: string): Promise<void> {
-  await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  await rm(path, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
 }
 
 async function removeAgentStateDir(
@@ -293,7 +305,10 @@ function buildAgentManagerSpies() {
       (agentId: string, _prompt: unknown, _options: unknown, start?: ForegroundPromptStart) => {
         const runs = new AgentRunState();
         const run = runs.createPendingRun(agentId);
-        runs.settleForegroundStart(run, { status: "started", turnId: `${agentId}-turn` });
+        runs.settleForegroundStart(run, {
+          status: "started",
+          turnId: `${agentId}-turn`,
+        });
         start?.bind(run);
         return (async function* noop() {})();
       },
@@ -406,17 +421,31 @@ function configureOpenCodeProviderStub(
 ): void {
   const claudeModes: AgentMode[] = [
     { id: "default", label: "Default", description: "Ask first" },
-    { id: "bypassPermissions", label: "Bypass", description: "No prompts", isUnattended: true },
+    {
+      id: "bypassPermissions",
+      label: "Bypass",
+      description: "No prompts",
+      isUnattended: true,
+    },
   ];
   const codexModes: AgentMode[] = [
     { id: "default", label: "Default", description: "Default" },
     { id: "auto", label: "Auto", description: "Auto" },
-    { id: "full-access", label: "Full Access", description: "No prompts", isUnattended: true },
+    {
+      id: "full-access",
+      label: "Full Access",
+      description: "No prompts",
+      isUnattended: true,
+    },
   ];
   const opencodeModes: AgentMode[] = [
     { id: "build", label: "Build", description: "Can edit" },
     { id: "plan", label: "Plan", description: "Read-only" },
-    { id: "paseo-custom", label: "Paseo Custom", description: "Custom OpenCode agent" },
+    {
+      id: "paseo-custom",
+      label: "Paseo Custom",
+      description: "Custom OpenCode agent",
+    },
   ];
   const entries: ProviderSnapshotEntry[] = [
     buildSnapshotEntry({
@@ -496,7 +525,10 @@ function configureOpenCodeProviderStub(
       requestedMode: string | undefined;
       providerOptions: Record<string, unknown> | undefined;
     };
-    return { modeId: opts.requestedMode, providerOptions: opts.providerOptions };
+    return {
+      modeId: opts.requestedMode,
+      providerOptions: opts.providerOptions,
+    };
   });
 }
 
@@ -1030,6 +1062,18 @@ describe("bundled Paseo skill", () => {
       const copyClause = tool.description!.split("copy its")[1]!.split("into create_agent")[0]!;
       const advertised = [...fieldNames(copyClause)];
       expect([...fieldNames(bullets)].sort()).toEqual(advertised.sort());
+      // Every `settings.X` destination must be a setting create_agent accepts.
+      const createAgent = tools.find((entry) => entry.name === "create_agent")!;
+      const settingsSchema = (
+        createAgent.inputSchema.properties as Record<
+          string,
+          { properties?: Record<string, unknown> }
+        >
+      ).settings;
+      const accepted = Object.keys(settingsSchema?.properties ?? {});
+      const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
+      expect(destinations).toEqual(expect.arrayContaining(["systemPrompt", "features"]));
+      for (const destination of destinations) expect(accepted).toContain(destination);
     } finally {
       await client.close();
       await server.close();
@@ -1058,7 +1102,9 @@ describe("bundled Paseo skill", () => {
     try {
       const { tools } = await client.listTools();
       const tool = tools.find((entry) => entry.name === name)!;
-      expect(tool.inputSchema.properties!.background).toMatchObject({ description });
+      expect(tool.inputSchema.properties!.background).toMatchObject({
+        description,
+      });
     } finally {
       await client.close();
       await server.close();
@@ -1146,7 +1192,11 @@ describe("browser MCP tools", () => {
       expect(browserResult.structuredContent).toEqual({
         ok: true,
         result: { command: "list_tabs", tabs: [] },
-        context: { agentId: "agent-1", cwd: REPO_CWD, workspaceId: BROWSER_WORKSPACE_ID },
+        context: {
+          agentId: "agent-1",
+          cwd: REPO_CWD,
+          workspaceId: BROWSER_WORKSPACE_ID,
+        },
       });
       expect(listAgentsResult.isError).not.toBe(true);
       expect(listAgentsResult.structuredContent).toEqual({
@@ -1382,13 +1432,20 @@ describe("browser MCP tools", () => {
     expect(response.structuredContent).toEqual({
       ok: true,
       result: { command: "list_tabs", tabs: [] },
-      context: { agentId: "agent-1", cwd: REPO_CWD, workspaceId: BROWSER_WORKSPACE_ID },
+      context: {
+        agentId: "agent-1",
+        cwd: REPO_CWD,
+        workspaceId: BROWSER_WORKSPACE_ID,
+      },
     });
   });
 
   it("tells browser callers without a workspace how to proceed before broker execution", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.getAgent.mockReturnValue({ id: "agent-1", cwd: REPO_CWD });
+    spies.agentManager.getAgent.mockReturnValue({
+      id: "agent-1",
+      cwd: REPO_CWD,
+    });
     const execute = vi.fn().mockResolvedValue({
       requestId: "req-browser-tabs",
       ok: true,
@@ -1569,7 +1626,11 @@ describe("terminal MCP tools", () => {
           expect(capture.lines).toContain("READY");
         }, roundTrip);
         const tool = registeredTool(server, "send_terminal_keys");
-        await tool.handler({ terminalId: terminal.id, keys: "application", literal: true });
+        await tool.handler({
+          terminalId: terminal.id,
+          keys: "application",
+          literal: true,
+        });
         await vi.waitFor(() => expect(output).toContain("APPLICATION_READY"), roundTrip);
         for (const [keys, hex] of [
           ["Down", "1b4f42"],
@@ -1587,7 +1648,11 @@ describe("terminal MCP tools", () => {
             expect(capture.lines.join("\n")).toContain(`HEX:${hex}`);
           }, roundTrip);
         }
-        await tool.handler({ terminalId: terminal.id, keys: "normal", literal: true });
+        await tool.handler({
+          terminalId: terminal.id,
+          keys: "normal",
+          literal: true,
+        });
         await vi.waitFor(() => expect(output).toContain("NORMAL_READY"), roundTrip);
         await tool.handler({ terminalId: terminal.id, keys: "Down" });
         await vi.waitFor(async () => {
@@ -1653,7 +1718,10 @@ describe("create_agent MCP tool", () => {
   const existingCwd = process.cwd();
   const detachedDirectoryWorkspace = (path = existingCwd) => ({
     relationship: { kind: "detached" as const },
-    workspace: { kind: "create" as const, source: { kind: "directory" as const, path } },
+    workspace: {
+      kind: "create" as const,
+      source: { kind: "directory" as const, path },
+    },
   });
   const subagentCurrentWorkspace = (cwd?: string) => ({
     relationship: { kind: "subagent" as const },
@@ -1665,7 +1733,11 @@ describe("create_agent MCP tool", () => {
   });
   const detachedExistingWorkspace = (workspaceId: string, cwd?: string) => ({
     relationship: { kind: "detached" as const },
-    workspace: { kind: "existing" as const, workspaceId, ...(cwd ? { cwd } : {}) },
+    workspace: {
+      kind: "existing" as const,
+      workspaceId,
+      ...(cwd ? { cwd } : {}),
+    },
   });
   const ensureWorkspaceForCreate = async () => "workspace-created";
 
@@ -1789,7 +1861,11 @@ describe("create_agent MCP tool", () => {
         logger,
       });
       const tool = registeredTool(server, "create_agent");
-      const input = { title: "Helper", provider: "codex/gpt-5.4", initialPrompt: "Summarize" };
+      const input = {
+        title: "Helper",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Summarize",
+      };
       await expect(tool.handler({ ...input, internal: true })).rejects.toThrow(/Unrecognized key/);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -2359,15 +2435,27 @@ describe("create_agent MCP tool", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Test"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       execFileSync("git", ["config", "commit.gpgsign", "false"], {
         cwd: repoDir,
         stdio: "pipe",
       });
       await writeFile(join(repoDir, "README.md"), "hello\n");
-      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["add", "README.md"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["commit", "-m", "init"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["branch", "-M", "main"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       const workspaceGitService = {
         getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
@@ -2424,7 +2512,11 @@ describe("create_agent MCP tool", () => {
       receivedInputs.push(input);
       return {
         worktree: { branchName: "project-worktree", worktreePath: TARGET_CWD },
-        intent: { kind: "branch-off", branchName: "project-worktree", baseBranch: "main" },
+        intent: {
+          kind: "branch-off",
+          branchName: "project-worktree",
+          baseBranch: "main",
+        },
         workspace: createPersistedWorkspaceRecord({
           workspaceId: "ws-project-source",
           projectId: project.projectId,
@@ -2566,15 +2658,27 @@ describe("create_agent MCP tool", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Test"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       execFileSync("git", ["config", "commit.gpgsign", "false"], {
         cwd: repoDir,
         stdio: "pipe",
       });
       await writeFile(join(repoDir, "README.md"), "hello\n");
-      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["add", "README.md"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["commit", "-m", "init"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["branch", "-M", "main"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
 
       const workspaceGitService = {
         getSnapshot: vi.fn(async () => null),
@@ -2591,7 +2695,10 @@ describe("create_agent MCP tool", () => {
         agentStorage,
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
-        createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
+        createPaseoWorktree: createPaseoWorktreeForMcpTest({
+          paseoHome,
+          broadcasts: [],
+        }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
@@ -2617,7 +2724,11 @@ describe("create_agent MCP tool", () => {
       });
       const createdWorktreePath = z.string().parse(created.structuredContent.cwd);
       listActiveWorkspaces.mockImplementation(async () => [
-        { workspaceId: "ws-archive-tool-worktree", cwd: createdWorktreePath, kind: "worktree" },
+        {
+          workspaceId: "ws-archive-tool-worktree",
+          cwd: createdWorktreePath,
+          kind: "worktree",
+        },
       ]);
       archiveWorkspaceRecord.mockImplementation(async () => {
         listActiveWorkspaces.mockResolvedValueOnce([]);
@@ -2660,7 +2771,9 @@ describe("create_agent MCP tool", () => {
     });
 
     await expect(
-      registeredTool(server, "archive_workspace").handler({ workspaceId: "missing-workspace" }),
+      registeredTool(server, "archive_workspace").handler({
+        workspaceId: "missing-workspace",
+      }),
     ).rejects.toThrow("Workspace not found: missing-workspace");
   });
 
@@ -2678,15 +2791,27 @@ describe("create_agent MCP tool", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Test"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       execFileSync("git", ["config", "commit.gpgsign", "false"], {
         cwd: repoDir,
         stdio: "pipe",
       });
       await writeFile(join(repoDir, "README.md"), "hello\n");
-      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["add", "README.md"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["commit", "-m", "init"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["branch", "-M", "main"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
 
       const workspaceGitService = {
         getSnapshot: vi.fn(async () => null),
@@ -2709,7 +2834,10 @@ describe("create_agent MCP tool", () => {
         agentStorage,
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
-        createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
+        createPaseoWorktree: createPaseoWorktreeForMcpTest({
+          paseoHome,
+          broadcasts: [],
+        }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
@@ -2738,8 +2866,16 @@ describe("create_agent MCP tool", () => {
       // Populate the active workspaces with the real created path so archiveByScope
       // matches it against the worktree directory.
       activeWorkspaces = [
-        { workspaceId: "ws-mcp-A", cwd: worktreePath, kind: "worktree" as const },
-        { workspaceId: "ws-mcp-B", cwd: worktreePath, kind: "worktree" as const },
+        {
+          workspaceId: "ws-mcp-A",
+          cwd: worktreePath,
+          kind: "worktree" as const,
+        },
+        {
+          workspaceId: "ws-mcp-B",
+          cwd: worktreePath,
+          kind: "worktree" as const,
+        },
       ];
 
       await archiveTool.handler({
@@ -2770,7 +2906,10 @@ describe("create_agent MCP tool", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Test"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       execFileSync("git", ["config", "commit.gpgsign", "false"], {
         cwd: repoDir,
         stdio: "pipe",
@@ -2785,9 +2924,18 @@ describe("create_agent MCP tool", () => {
           },
         }),
       );
-      execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["add", "paseo.json"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["commit", "-m", "init"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["branch", "-M", "main"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
 
       const workspaceGitService = {
         getSnapshot: vi.fn(async () => null),
@@ -2812,7 +2960,10 @@ describe("create_agent MCP tool", () => {
         agentStorage,
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
-        createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
+        createPaseoWorktree: createPaseoWorktreeForMcpTest({
+          paseoHome,
+          broadcasts: [],
+        }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
@@ -2879,15 +3030,27 @@ describe("create_agent MCP tool", () => {
         cwd: repoDir,
         stdio: "pipe",
       });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["config", "user.name", "Test"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
       execFileSync("git", ["config", "commit.gpgsign", "false"], {
         cwd: repoDir,
         stdio: "pipe",
       });
       await writeFile(join(repoDir, "README.md"), "hello\n");
-      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
-      execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["add", "README.md"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["commit", "-m", "init"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["branch", "-M", "main"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
 
       const workspaceGitService = {
         getSnapshot: vi.fn(async () => null),
@@ -2899,7 +3062,10 @@ describe("create_agent MCP tool", () => {
         agentStorage,
         providerSnapshotManager: createOpenCodeManager().manager,
         paseoHome,
-        createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
+        createPaseoWorktree: createPaseoWorktreeForMcpTest({
+          paseoHome,
+          broadcasts: [],
+        }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
@@ -2996,7 +3162,11 @@ describe("create_agent MCP tool", () => {
         worktreeInputs.push(input);
         return {
           worktree: { branchName: "feat/meta", worktreePath: TARGET_CWD },
-          intent: { kind: "branch-off", branchName: "feat/meta", baseBranch: "main" },
+          intent: {
+            kind: "branch-off",
+            branchName: "feat/meta",
+            baseBranch: "main",
+          },
           workspace: createPersistedWorkspaceRecord({
             workspaceId: "ws-worktree-meta",
             projectId: "project-1",
@@ -3079,7 +3249,10 @@ describe("create_agent MCP tool", () => {
 
   it("creates an background local workspace and leaves it out of list_workspaces", async () => {
     const { agentManager, agentStorage } = createTestDeps();
-    const createCalls: Array<{ cwd: string; context: { background?: boolean } | undefined }> = [];
+    const createCalls: Array<{
+      cwd: string;
+      context: { background?: boolean } | undefined;
+    }> = [];
     const backgroundWorkspace = createPersistedWorkspaceRecord({
       workspaceId: "ws-background",
       projectId: "project-1",
@@ -3285,7 +3458,9 @@ describe("create_agent MCP tool", () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-create-fast-child-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const parentClient = new HeldTurnAgentClient("claude", false);
-    const childClient = new HeldTurnAgentClient("codex", false, { finishTurnsDuringStart: true });
+    const childClient = new HeldTurnAgentClient("codex", false, {
+      finishTurnsDuringStart: true,
+    });
     const agentManager = new AgentManager({
       clients: { claude: parentClient, codex: childClient },
       registry: storage,
@@ -3411,7 +3586,9 @@ describe("create_agent MCP tool", () => {
     } as ManagedAgent);
     const providerSnapshot = createOpenCodeManager();
     providerSnapshot.stub.resolveCreateConfig.mockImplementation(async (input) => {
-      const opts = input as { providerOptions: Record<string, unknown> | undefined };
+      const opts = input as {
+        providerOptions: Record<string, unknown> | undefined;
+      };
       return { modeId: undefined, providerOptions: opts.providerOptions };
     });
 
@@ -3492,7 +3669,9 @@ describe("create_agent MCP tool", () => {
       initialPrompt: "Do work",
     });
     expect(spies.agentManager.createAgent).toHaveBeenLastCalledWith(
-      expect.objectContaining({ providerOptions: parentAgent.config.providerOptions }),
+      expect.objectContaining({
+        providerOptions: parentAgent.config.providerOptions,
+      }),
       undefined,
       expect.any(Object),
     );
@@ -3634,7 +3813,11 @@ describe("create_agent MCP tool", () => {
     const provStub = createProviderSnapshotManagerStub();
     provStub.listRegisteredProviderIds.mockReturnValue(["codex"]);
     provStub.listProviders.mockResolvedValue([
-      buildSnapshotEntry({ provider: "codex", label: "Codex", modes: dynamicModes }),
+      buildSnapshotEntry({
+        provider: "codex",
+        label: "Codex",
+        modes: dynamicModes,
+      }),
     ]);
     provStub.getProvider.mockImplementation(async ({ provider }: { provider: AgentProvider }) =>
       buildSnapshotEntry({ provider, label: "Codex", modes: dynamicModes }),
@@ -3702,7 +3885,10 @@ describe("create_agent MCP tool", () => {
     });
 
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ modeId: "build", providerOptions: { auto_accept: true } }),
+      expect.objectContaining({
+        modeId: "build",
+        providerOptions: { auto_accept: true },
+      }),
       undefined,
       { workspaceId: "workspace-created", background: false },
     );
@@ -3839,7 +4025,10 @@ class HeldTurnAgentSession implements AgentSession {
   private turnStartGate: Promise<void> | null = null;
   private cancelHeldStart: (() => void) | null = null;
   private interruptGate: Promise<void> | null = null;
-  private closeGate?: { signalStart: () => void; waitForRelease: Promise<void> };
+  private closeGate?: {
+    signalStart: () => void;
+    waitForRelease: Promise<void>;
+  };
   private nextStartError: Error | null = null;
   /** Work this session started will start a turn by itself, as a Claude background task does. */
   pendingWakeup = false;
@@ -3935,7 +4124,11 @@ class HeldTurnAgentSession implements AgentSession {
       // The whole turn runs before the turn-start request returns, as a provider whose
       // start acknowledgment arrives together with the turn's completion does.
       this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId,
+      });
       return { turnId };
     }
     this.activeTurnId = turnId;
@@ -3979,7 +4172,12 @@ class HeldTurnAgentSession implements AgentSession {
     const turnId = this.activeTurnId;
     if (!turnId) throw new Error("No held turn to fail");
     this.activeTurnId = null;
-    this.pushEvent({ type: "turn_failed", provider: this.provider, error, turnId });
+    this.pushEvent({
+      type: "turn_failed",
+      provider: this.provider,
+      error,
+      turnId,
+    });
   }
 
   emitToolCall(
@@ -4018,7 +4216,12 @@ class HeldTurnAgentSession implements AgentSession {
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
 
   async getRuntimeInfo() {
-    return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
+    return {
+      provider: this.provider,
+      sessionId: this.id,
+      model: null,
+      modeId: null,
+    };
   }
 
   async getAvailableModes() {
@@ -4039,7 +4242,11 @@ class HeldTurnAgentSession implements AgentSession {
       input: { path: id },
     };
     this.permissions.set(id, request);
-    this.pushEvent({ type: "permission_requested", provider: this.provider, request });
+    this.pushEvent({
+      type: "permission_requested",
+      provider: this.provider,
+      request,
+    });
   }
 
   getPendingPermissions() {
@@ -4048,7 +4255,11 @@ class HeldTurnAgentSession implements AgentSession {
 
   async respondToPermission(requestId: string): Promise<void> {
     this.permissions.delete(requestId);
-    this.pushEvent({ type: "permission_resolved", provider: this.provider, requestId });
+    this.pushEvent({
+      type: "permission_resolved",
+      provider: this.provider,
+      requestId,
+    });
   }
 
   describePersistence() {
@@ -4076,7 +4287,10 @@ class HeldTurnAgentSession implements AgentSession {
   holdClose(): { started: Promise<void>; release: () => void } {
     const started = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
-    this.closeGate = { signalStart: started.resolve, waitForRelease: released.promise };
+    this.closeGate = {
+      signalStart: started.resolve,
+      waitForRelease: released.promise,
+    };
     return { started: started.promise, release: released.resolve };
   }
 
@@ -4185,8 +4399,18 @@ describe("send_agent_prompt MCP tool", () => {
       outcome: "replaced",
       guidance: "Interrupting the running turn.",
     },
-    { agentScoped: false, behavior: undefined, steering: "accepted", outcome: "replaced" },
-    { agentScoped: false, behavior: "steer", steering: "accepted", outcome: "steered" },
+    {
+      agentScoped: false,
+      behavior: undefined,
+      steering: "accepted",
+      outcome: "replaced",
+    },
+    {
+      agentScoped: false,
+      behavior: "steer",
+      steering: "accepted",
+      outcome: "steered",
+    },
   ] as const)(
     "$behavior from agent-scoped=$agentScoped to a working agent (steering: $steering) is $outcome",
     async (scenario) => {
@@ -4197,7 +4421,11 @@ describe("send_agent_prompt MCP tool", () => {
         steerResult: steering === "none" ? undefined : steering,
         noSteering: steering === "none",
       });
-      const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+      const manager = new AgentManager({
+        clients: { codex: client },
+        registry: storage,
+        logger,
+      });
       try {
         const parent = await manager.createAgent(
           { provider: "codex", cwd: existingCwd },
@@ -4273,7 +4501,11 @@ describe("send_agent_prompt MCP tool", () => {
       const workdir = await mkdtemp(join(tmpdir(), "mcp-send-archived-"));
       const storage = new AgentStorage(join(workdir, "agents"), logger);
       const client = new HeldTurnAgentClient("codex", true);
-      const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+      const manager = new AgentManager({
+        clients: { codex: client },
+        registry: storage,
+        logger,
+      });
       let mcpClient: Client | undefined;
       let restore: Promise<boolean> | undefined;
       let releaseHistoryClose: (() => void) | undefined;
@@ -4349,8 +4581,14 @@ describe("send_agent_prompt MCP tool", () => {
   it("tells an agent caller that an idle recipient starts a turn with its queued message", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-send-idle-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
-    const client = new HeldTurnAgentClient("codex", false, { steerResult: "accepted" });
-    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const client = new HeldTurnAgentClient("codex", false, {
+      steerResult: "accepted",
+    });
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+    });
     try {
       const parent = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
         workspaceId: "wks_parent",
@@ -4398,7 +4636,11 @@ describe("send_agent_prompt MCP tool", () => {
       const storage = new AgentStorage(join(workdir, "agents"), logger);
       const options: HeldTurnOptions = {};
       const client = new HeldTurnAgentClient("codex", true, options);
-      const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+      const manager = new AgentManager({
+        clients: { codex: client },
+        registry: storage,
+        logger,
+      });
       let mcpClient: Client | undefined;
       try {
         const parent = await manager.createAgent(
@@ -4469,7 +4711,11 @@ describe("send_agent_prompt MCP tool", () => {
           timeout: 5000,
         });
         expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
-          source: { kind: "agent-notification", agentId: child.id, event: "finished" },
+          source: {
+            kind: "agent-notification",
+            agentId: child.id,
+            event: "finished",
+          },
         });
       } finally {
         await mcpClient?.close();
@@ -4493,7 +4739,11 @@ describe("send_agent_prompt MCP tool", () => {
         finishDuringSteer: false,
         rejectSteer: true,
       });
-      const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+      const manager = new AgentManager({
+        clients: { codex: client },
+        registry: storage,
+        logger,
+      });
       let mcpClient: Client | undefined;
       try {
         const parent = await manager.createAgent(
@@ -4552,7 +4802,11 @@ describe("send_agent_prompt MCP tool", () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
         expect(client.sessions[0]!.prompts).toHaveLength(1);
         expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
-          source: { kind: "agent-notification", agentId: child.id, event: "finished" },
+          source: {
+            kind: "agent-notification",
+            agentId: child.id,
+            event: "finished",
+          },
         });
       } finally {
         await mcpClient?.close();
@@ -4611,7 +4865,9 @@ describe("send_agent_prompt MCP tool", () => {
 
     const response = await tool.handler(parsed.data as Record<string, unknown>);
 
-    expect(response.structuredContent).toMatchObject({ deliveryStatus: "queued" });
+    expect(response.structuredContent).toMatchObject({
+      deliveryStatus: "queued",
+    });
     expect(serverSubscriptionRecords.get(server)!.size).toBe(1);
     await serverDeliveries
       .get(server)!
@@ -4991,7 +5247,11 @@ describe("send_agent_prompt MCP tool", () => {
       expect(finishNotifications()).toHaveLength(1);
       expect(parentClient.sessions[0]!.prompts).toHaveLength(1);
       expect(parseAgentMessage(parentClient.sessions[0]!.prompts[0])).toMatchObject({
-        source: { kind: "agent-notification", agentId: childId, event: "finished" },
+        source: {
+          kind: "agent-notification",
+          agentId: childId,
+          event: "finished",
+        },
       });
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
@@ -5046,7 +5306,10 @@ describe("send_agent_prompt MCP tool", () => {
       acknowledgeTurnStart();
       const response = await pending;
 
-      expect(response.structuredContent).toMatchObject({ success: true, deliveryStatus: "queued" });
+      expect(response.structuredContent).toMatchObject({
+        success: true,
+        deliveryStatus: "queued",
+      });
       expect(agentManager.getAgent(child.id)?.lifecycle).toBe("running");
 
       childSession.finishTurn();
@@ -5220,7 +5483,12 @@ describe("message order for one recipient", () => {
     ) {
       return invokeToolWithParsedInput(
         agentSend,
-        { agentId: recipient.id, prompt, notifyOnFinish: false, activeTurnBehavior },
+        {
+          agentId: recipient.id,
+          prompt,
+          notifyOnFinish: false,
+          activeTurnBehavior,
+        },
         awaitDispatch,
       );
     }
@@ -5238,7 +5506,10 @@ describe("message order for one recipient", () => {
       settled,
       agentSends,
       personSends: (prompt: string) =>
-        invokeToolWithParsedInput(personSend, { agentId: recipient.id, prompt }),
+        invokeToolWithParsedInput(personSend, {
+          agentId: recipient.id,
+          prompt,
+        }),
       /** The person's prompts that have taken their place in the recipient's queue. */
       personPromptsAdmitted: () => personPromptsAdmitted,
       /** Stop reached the queue: what it holds waits for the recipient's next prompt. */
@@ -5599,7 +5870,11 @@ describe("finish notifications for a child that ends its turn with work pending"
       expect(parentPrompts()[1]).toContain("FINAL: done");
       expect(parentPrompts()[1]).not.toContain("It still has");
       expect(parseAgentMessage(parentPrompts()[1]!)).toMatchObject({
-        source: { kind: "agent-notification", agentId: child.id, event: "finished" },
+        source: {
+          kind: "agent-notification",
+          agentId: child.id,
+          event: "finished",
+        },
       });
 
       // A turn after the child settled, as a person starts in the app, reports nothing.
@@ -5917,7 +6192,9 @@ describe("send_agent_prompt MCP tool to an OMP child", () => {
           logger,
           runtime: omp,
           noTurnScheduler: { waitForSettle: async () => {} },
-          runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+          runtimeSettings: {
+            command: { mode: "replace", argv: [process.execPath] },
+          },
         }),
       },
       registry: storage,
@@ -6010,7 +6287,11 @@ describe("send_agent_prompt MCP tool to an OMP child", () => {
         flush();
         await vi.waitFor(() => {
           expect(ompSession.prompts).toEqual([
-            { message: "then summarize the logs", imageCount: 0, streamingBehavior },
+            {
+              message: "then summarize the logs",
+              imageCount: 0,
+              streamingBehavior,
+            },
           ]);
         });
         expect(ordinaryBeforeDispatch).toBe(0);
@@ -6049,7 +6330,10 @@ describe("send_agent_prompt MCP tool to an OMP child", () => {
           agentInvoked: false,
           status: "error",
           sessionSettled: true,
-          error: { message: "Provider rejected the follow-up", retryable: false },
+          error: {
+            message: "Provider rejected the follow-up",
+            retryable: false,
+          },
         } as const;
         const promptStarted = ompSession.nextPrompt();
         const response = invokeToolWithParsedInput(tool, {
@@ -6090,7 +6374,11 @@ describe("send_agent_prompt MCP tool to an OMP child", () => {
       });
       await vi.waitFor(() => {
         expect(ompSession.prompts).toEqual([
-          { message: "check the build", imageCount: 0, streamingBehavior: "followUp" },
+          {
+            message: "check the build",
+            imageCount: 0,
+            streamingBehavior: "followUp",
+          },
         ]);
       });
 
@@ -6149,7 +6437,9 @@ describe("update_agent MCP tool", () => {
     expect(spies.agentManager.setAgentMode).toHaveBeenCalledWith("agent-1", "full-access");
     expect(spies.agentManager.setAgentModel).toHaveBeenCalledWith("agent-1", "gpt-5.4");
     expect(spies.agentManager.setAgentThinkingOption).toHaveBeenCalledWith("agent-1", "high");
-    expect(spies.agentManager.setAgentOptions).toHaveBeenCalledWith("agent-1", { fast_mode: true });
+    expect(spies.agentManager.setAgentOptions).toHaveBeenCalledWith("agent-1", {
+      fast_mode: true,
+    });
     expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith("agent-1", {
       title: "Updated agent",
       labels: { role: "worker" },
@@ -6578,11 +6868,17 @@ describe("update_workspace MCP tool", () => {
     );
 
     await expect(
-      invokeToolWithParsedInput(tool, { workspaceId: "wks_missing", metadata: { body: "x" } }),
+      invokeToolWithParsedInput(tool, {
+        workspaceId: "wks_missing",
+        metadata: { body: "x" },
+      }),
     ).rejects.toThrow("Workspace wks_missing not found");
 
     await expect(
-      invokeToolWithParsedInput(tool, { workspaceId: "wks_archived", metadata: { body: "x" } }),
+      invokeToolWithParsedInput(tool, {
+        workspaceId: "wks_archived",
+        metadata: { body: "x" },
+      }),
     ).rejects.toThrow("Workspace wks_archived is archived");
 
     await expect(
@@ -6930,7 +7226,9 @@ describe("heartbeat ownership MCP tools", () => {
       logger,
     });
 
-    await registeredTool(server, "delete_heartbeat").handler({ id: heartbeat.id });
+    await registeredTool(server, "delete_heartbeat").handler({
+      id: heartbeat.id,
+    });
 
     expect(deleteSchedule).toHaveBeenCalledWith(heartbeat.id);
   });
@@ -6955,7 +7253,9 @@ describe("heartbeat ownership MCP tools", () => {
     });
 
     await expect(
-      registeredTool(server, "delete_heartbeat").handler({ id: foreignHeartbeat.id }),
+      registeredTool(server, "delete_heartbeat").handler({
+        id: foreignHeartbeat.id,
+      }),
     ).rejects.toThrow("does not belong to caller");
   });
 });
@@ -6969,7 +7269,10 @@ describe("update_schedule MCP tool", () => {
       name: "test schedule",
       prompt: "say hello",
       cadence: { type: "every", everyMs: 300000 },
-      target: { type: "new-agent", config: { provider: "claude", cwd: "/tmp" } },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: "/tmp" },
+      },
       status: "active",
       createdAt: "2026-04-11T00:00:00.000Z",
       updatedAt: "2026-04-11T00:00:00.000Z",
@@ -7547,7 +7850,10 @@ describe("agent profile listing MCP tool", () => {
       lifecycle: "idle",
       currentModeId: null,
       availableModes: [],
-      config: { title: "UI worker", systemPrompt: "Focus on layout and tokens." },
+      config: {
+        title: "UI worker",
+        systemPrompt: "Focus on layout and tokens.",
+      },
     } as ManagedAgent);
     const server = await createAgentMcpServer({
       agentManager,
@@ -7637,7 +7943,13 @@ describe("provider MCP tools", () => {
       provider: "codex",
       label: "Codex",
       description: "OpenAI coding agent",
-      modes: [{ id: "full-access", label: "Full Access", description: "Can edit files" }],
+      modes: [
+        {
+          id: "full-access",
+          label: "Full Access",
+          description: "Can edit files",
+        },
+      ],
     });
     provStub.listProviders.mockResolvedValue([codexEntry]);
     provStub.getProvider.mockResolvedValue(codexEntry);
@@ -7677,7 +7989,13 @@ describe("provider MCP tools", () => {
       description: "OpenAI coding agent",
       enabled: true,
       status: "available",
-      modes: [{ id: "full-access", label: "Full Access", description: "Can edit files" }],
+      modes: [
+        {
+          id: "full-access",
+          label: "Full Access",
+          description: "Can edit files",
+        },
+      ],
       selectedModel: "gpt-5.4",
       features: [
         {
@@ -7798,7 +8116,11 @@ describe("agent snapshot MCP serialization", () => {
         provider: "codex",
         cwd: REPO_CWD,
         config: { model: "gpt-5.4", thinkingOptionId: "high" },
-        runtimeInfo: { provider: "codex", sessionId: "session-123", model: "gpt-5.4" },
+        runtimeInfo: {
+          provider: "codex",
+          sessionId: "session-123",
+          model: "gpt-5.4",
+        },
         labels: { role: "researcher" },
       }),
     ]);
@@ -7850,7 +8172,10 @@ describe("agent snapshot MCP serialization", () => {
     "reports background work for a %s agent from get_agent_status and list_agents",
     async (source) => {
       const { agentManager, agentStorage, spies } = createTestDeps();
-      const agent = createManagedAgent({ id: "agent-with-shell", cwd: REPO_CWD });
+      const agent = createManagedAgent({
+        id: "agent-with-shell",
+        cwd: REPO_CWD,
+      });
       if (source === "stored") {
         const record = createStoredRecord({
           id: agent.id,
@@ -7865,7 +8190,9 @@ describe("agent snapshot MCP serialization", () => {
         spies.agentManager.getAgent.mockReturnValue(agent);
         spies.agentManager.listAgents.mockReturnValue([agent]);
       }
-      spies.agentManager.getAgentBackgroundWorkSummary.mockReturnValue({ count: 1 });
+      spies.agentManager.getAgentBackgroundWorkSummary.mockReturnValue({
+        count: 1,
+      });
 
       const server = await createAgentMcpServer({
         agentManager,
@@ -7880,10 +8207,18 @@ describe("agent snapshot MCP serialization", () => {
 
       expect(status.structuredContent).toEqual({
         status: "idle",
-        snapshot: expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } }),
+        snapshot: expect.objectContaining({
+          status: "idle",
+          backgroundWork: { count: 1 },
+        }),
       });
       expect(list.structuredContent).toEqual({
-        agents: [expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } })],
+        agents: [
+          expect.objectContaining({
+            status: "idle",
+            backgroundWork: { count: 1 },
+          }),
+        ],
       });
       expect(spies.agentManager.getAgentBackgroundWorkSummary).toHaveBeenCalledWith(
         "agent-with-shell",
@@ -7978,7 +8313,11 @@ describe("agent snapshot MCP serialization", () => {
     const parsed = AgentSnapshotPayloadSchema.safeParse(snapshot);
     if (!parsed.success) {
       throw new Error(
-        `get_agent_status response failed AgentSnapshotPayloadSchema: ${JSON.stringify(parsed.error.issues, null, 2)}`,
+        `get_agent_status response failed AgentSnapshotPayloadSchema: ${JSON.stringify(
+          parsed.error.issues,
+          null,
+          2,
+        )}`,
       );
     }
     expect(response.structuredContent.status).toBe("idle");
@@ -8059,7 +8398,10 @@ describe("agent snapshot MCP serialization", () => {
     );
     spies.agentManager.listAgents.mockReturnValue([
       createManagedAgent({ id: "in-cwd", cwd: "/tmp/workspace" }),
-      createManagedAgent({ id: "in-child-cwd", cwd: "/tmp/workspace/packages/server" }),
+      createManagedAgent({
+        id: "in-child-cwd",
+        cwd: "/tmp/workspace/packages/server",
+      }),
       createManagedAgent({ id: "other-cwd", cwd: "/tmp/other" }),
     ]);
     spies.agentStorage.listActive.mockResolvedValue([
@@ -8077,7 +8419,11 @@ describe("agent snapshot MCP serialization", () => {
         lastActivityAt: now,
         archivedAt: now,
       }),
-      createStoredRecord({ id: "internal-agent", archivedAt: null, internal: true }),
+      createStoredRecord({
+        id: "internal-agent",
+        archivedAt: null,
+        internal: true,
+      }),
     ]);
 
     const server = await createAgentMcpServer({
@@ -8122,8 +8468,16 @@ describe("agent snapshot MCP serialization", () => {
       }),
     ]);
     spies.agentStorage.listActive.mockResolvedValue([
-      createStoredRecord({ id: "recent-archived", cwd: TARGET_CWD, archivedAt: recent }),
-      createStoredRecord({ id: "old-archived", cwd: TARGET_CWD, archivedAt: old }),
+      createStoredRecord({
+        id: "recent-archived",
+        cwd: TARGET_CWD,
+        archivedAt: recent,
+      }),
+      createStoredRecord({
+        id: "old-archived",
+        cwd: TARGET_CWD,
+        archivedAt: old,
+      }),
       createStoredRecord({
         id: "recent-other-cwd",
         cwd: resolvePath("/tmp/other"),
@@ -8218,7 +8572,10 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({ cwd: REPO_CWD, includeArchived: true });
+    const response = await tool.handler({
+      cwd: REPO_CWD,
+      includeArchived: true,
+    });
     const item = agentsOf(response)[0];
 
     expect(item).toEqual({
@@ -8334,7 +8691,11 @@ describe("agent snapshot MCP serialization", () => {
     const parsed = z.array(AgentListItemPayloadSchema).safeParse(response.structuredContent.agents);
     if (!parsed.success) {
       throw new Error(
-        `list_agents response failed AgentListItemPayloadSchema: ${JSON.stringify(parsed.error.issues, null, 2)}`,
+        `list_agents response failed AgentListItemPayloadSchema: ${JSON.stringify(
+          parsed.error.issues,
+          null,
+          2,
+        )}`,
       );
     }
   });
@@ -8441,7 +8802,10 @@ describe("agent snapshot MCP serialization", () => {
 
   it("reads get_agent_activity from stored history without resuming the provider", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const record = createStoredRecord({ id: "stored-activity-agent", lastModeId: "plan" });
+    const record = createStoredRecord({
+      id: "stored-activity-agent",
+      lastModeId: "plan",
+    });
     spies.agentManager.getAgent.mockReturnValue(null);
     spies.agentStorage.get.mockResolvedValue(record);
     spies.agentManager.hasStoredHistory.mockResolvedValue(true);
@@ -8470,7 +8834,10 @@ describe("agent snapshot MCP serialization", () => {
 
   it("get_agent_activity limit counts projected messages, not raw deltas", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const snapshot = createManagedAgent({ id: "live-activity-agent", currentModeId: "default" });
+    const snapshot = createManagedAgent({
+      id: "live-activity-agent",
+      currentModeId: "default",
+    });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
     spies.agentManager.getTimeline.mockReturnValue([
       { type: "user_message", text: "Say hi" },
@@ -8489,7 +8856,10 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "get_agent_activity");
-    const response = await tool.handler({ agentId: "live-activity-agent", limit: 1 });
+    const response = await tool.handler({
+      agentId: "live-activity-agent",
+      limit: 1,
+    });
 
     const content = String(response.structuredContent.content);
     expect(content).toContain("Hello world. How are you?");
@@ -8497,7 +8867,10 @@ describe("agent snapshot MCP serialization", () => {
 
   it("get_agent_activity limit=2 returns the last two projected entries whole", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const snapshot = createManagedAgent({ id: "live-activity-agent-2", currentModeId: "default" });
+    const snapshot = createManagedAgent({
+      id: "live-activity-agent-2",
+      currentModeId: "default",
+    });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
     spies.agentManager.getTimeline.mockReturnValue([
       { type: "user_message", text: "u1" },
@@ -8518,7 +8891,10 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "get_agent_activity");
-    const response = await tool.handler({ agentId: "live-activity-agent-2", limit: 2 });
+    const response = await tool.handler({
+      agentId: "live-activity-agent-2",
+      limit: 2,
+    });
 
     const content = String(response.structuredContent.content);
     expect(content).toContain("[User] u3");
@@ -8591,7 +8967,10 @@ describe("local durable finish subscription MCP wiring", () => {
         const child = await manager.createAgent(
           { provider: "codex", cwd: existingCwd },
           undefined,
-          { workspaceId: "wks_parent", labels: { [PARENT_AGENT_ID_LABEL]: parent.id } },
+          {
+            workspaceId: "wks_parent",
+            labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+          },
         );
         const server = await createAgentMcpServer({
           agentManager: manager,
@@ -8616,7 +8995,11 @@ describe("local durable finish subscription MCP wiring", () => {
         const respond = async (requestId: string) => {
           const result = await mcp!.callTool({
             name: "respond_to_permission",
-            arguments: { agentId: child.id, requestId, response: { behavior: "allow" } },
+            arguments: {
+              agentId: child.id,
+              requestId,
+              response: { behavior: "allow" },
+            },
           });
           expect(result.isError).not.toBe(true);
         };
@@ -8651,7 +9034,11 @@ describe("local durable finish subscription MCP wiring", () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-registration-failure-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const client = new HeldTurnAgentClient("codex", true);
-    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+    });
     const subscriptions = createJsonFinishSubscriptionStore(workdir);
     let mcp: Client | undefined;
     try {
@@ -8711,7 +9098,10 @@ describe("modern MCP protocol (2026-07-28)", () => {
           _meta: {
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "1.0.0" },
+            "io.modelcontextprotocol/clientInfo": {
+              name: "test-client",
+              version: "1.0.0",
+            },
           },
         },
       }),
@@ -8796,12 +9186,16 @@ describe("agent tool shortId prefix resolution (#8556)", () => {
       const statusLower = await registeredTool(server, "get_agent_status").handler({
         agentId: childShortId,
       });
-      expect(statusLower.structuredContent.snapshot).toMatchObject({ id: childId });
+      expect(statusLower.structuredContent.snapshot).toMatchObject({
+        id: childId,
+      });
 
       const statusUpper = await registeredTool(server, "get_agent_status").handler({
         agentId: childShortId.toUpperCase(),
       });
-      expect(statusUpper.structuredContent.snapshot).toMatchObject({ id: childId });
+      expect(statusUpper.structuredContent.snapshot).toMatchObject({
+        id: childId,
+      });
 
       const storedStatus = await registeredTool(server, "get_agent_status").handler({
         agentId: storedShortId,
@@ -8845,7 +9239,10 @@ describe("agent tool shortId prefix resolution (#8556)", () => {
         agentId: childShortId,
         modeId: "full-access",
       });
-      expect(modeResult.structuredContent).toEqual({ success: true, newMode: "full-access" });
+      expect(modeResult.structuredContent).toEqual({
+        success: true,
+        newMode: "full-access",
+      });
 
       function readParentNotificationText(): string {
         return parentClient.sessions[0]!.prompts.flatMap(
