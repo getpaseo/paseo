@@ -457,7 +457,8 @@ export function InlineReviewEditor({
         multiline
         initialValue={body}
         onChangeText={onChangeBody}
-        style={styles.editorInput}
+        frameStyle={styles.editorFrame}
+        inputStyle={styles.editorInput}
       />
       <View style={styles.editorActions}>
         <Button
@@ -581,10 +582,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     gap: theme.spacing[3],
   },
-  editorInput: {
+  editorFrame: {
     flex: 1,
     minHeight: 0,
     backgroundColor: theme.colors.surface1,
+  },
+  editorInput: {
     fontSize: theme.fontSize.content,
     lineHeight: theme.fontSize.content * 1.4,
   },

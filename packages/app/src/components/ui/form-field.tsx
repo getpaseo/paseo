@@ -14,6 +14,8 @@ import {
   Text,
   View,
   type GestureResponderEvent,
+  type PressableStateCallbackType,
+  type StyleProp,
   type TextStyle,
   type ViewStyle,
 } from "react-native";
@@ -131,6 +133,15 @@ export interface FormTextInputProps extends EditingTextInputProps {
   revealAccessibilityLabel?: string;
   hideAccessibilityLabel?: string;
   revealTestID?: string;
+  /**
+   * Optional Unistyles-tracked frame style applied directly to the outer field container without
+   * flattening. Prefer this (with `inputStyle`) over `style` when overriding theme-dependent colors.
+   */
+  frameStyle?: StyleProp<ViewStyle>;
+  /**
+   * Optional Unistyles-tracked text style applied directly to the inner editor without flattening.
+   */
+  inputStyle?: EditingTextInputProps["style"];
   /** The value is rejected; the border and focus ring turn to the danger color. */
   invalid?: boolean;
 }
@@ -227,13 +238,21 @@ function InlineActionButton({
   testID,
   children,
 }: InlineActionButtonProps) {
+  const buttonStyle = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      formInputStyles.inlineAction,
+      formInputStyles[FIELD_INLINE_ACTION[size]],
+      !disabled && (hovered || pressed) ? formInputStyles.inlineActionHighlight : null,
+    ],
+    [disabled, size],
+  );
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      style={[formInputStyles.inlineAction, formInputStyles[FIELD_INLINE_ACTION[size]]]}
+      style={buttonStyle}
       testID={testID}
     >
       {children}
@@ -370,8 +389,9 @@ function buildChromeStyle(options: {
   disabled: boolean;
   invalid: boolean;
   override?: ViewStyle;
+  frameStyle?: StyleProp<ViewStyle>;
 }) {
-  const { appearance, size, multiline, multilineLines, override } = options;
+  const { appearance, size, multiline, multilineLines, override, frameStyle } = options;
   const chromeSizeStyle =
     appearance === "flush" ? formInputStyles.chromeFlush : formInputStyles[FIELD_CHROME[size]];
   const chromeMultilineStyle = multiline
@@ -385,6 +405,7 @@ function buildChromeStyle(options: {
     multiline ? formInputStyles.chromeMultilineLayout : null,
     ...resolveInteractionChromeStyle(options),
     override,
+    frameStyle,
   ];
 }
 
@@ -406,6 +427,8 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
       revealAccessibilityLabel = "Show password",
       hideAccessibilityLabel = "Hide password",
       revealTestID,
+      frameStyle,
+      inputStyle: inputStyleProp,
       invalid = false,
       style,
       initialValue,
@@ -526,8 +549,9 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
         isMultiline ? formInputStyles.inputMultiline : null,
         monospace ? formInputStyles.inputMonospace : null,
         splitStyle.inputStyle,
+        inputStyleProp,
       ],
-      [inputSizeStyle, isMultiline, monospace, splitStyle.inputStyle],
+      [inputSizeStyle, inputStyleProp, isMultiline, monospace, splitStyle.inputStyle],
     ) as EditingTextInputProps["style"];
 
     const chromeStyle = useMemo(
@@ -542,10 +566,12 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
           disabled: isDisabled,
           invalid,
           override: splitStyle.chromeStyle,
+          frameStyle,
         }),
       [
         appearance,
         focused,
+        frameStyle,
         hovered,
         invalid,
         isDisabled,
@@ -701,6 +727,10 @@ const formInputStyles = StyleSheet.create((theme) => {
       alignItems: "center",
       justifyContent: "center",
       flexShrink: 0,
+      borderRadius: theme.borderRadius.md,
+    },
+    inlineActionHighlight: {
+      backgroundColor: theme.colors.interactionHighlight,
     },
     inlineActionSm: {
       ...geometry.fieldInlineActionSm,

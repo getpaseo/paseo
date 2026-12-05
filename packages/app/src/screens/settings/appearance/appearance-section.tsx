@@ -107,7 +107,8 @@ function FontFamilyRow({
         autoCapitalize="none"
         autoCorrect={false}
         spellCheck={false}
-        style={styles.fontFamilyInput}
+        frameStyle={styles.fontFamilyFrame}
+        inputStyle={styles.fontFamilyInput}
         accessibilityLabel={accessibilityLabel}
       />
     </View>
@@ -155,7 +156,8 @@ function FontSizeRow({
           keyboardType="number-pad"
           inputMode="numeric"
           selectTextOnFocus
-          style={styles.sizeInput}
+          frameStyle={styles.sizeFrame}
+          inputStyle={styles.sizeInput}
           accessibilityLabel={accessibilityLabel}
         />
         <Text style={styles.unit}>px</Text>
@@ -495,10 +497,12 @@ const styles = StyleSheet.create((theme) => ({
   themeCard: {
     padding: theme.spacing[3],
   },
-  fontFamilyInput: {
+  fontFamilyFrame: {
     flexGrow: 1,
     flexShrink: 1,
     maxWidth: 280,
+  },
+  fontFamilyInput: {
     textAlign: "left",
   },
   sizeField: {
@@ -506,8 +510,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  sizeInput: {
+  sizeFrame: {
     width: 64,
+  },
+  sizeInput: {
     textAlign: "right",
   },
   contentWidthRow: {

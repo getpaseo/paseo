@@ -278,7 +278,8 @@ function PairingOffer(props: PairDeviceBodyProps & { offer: { url: string } }) {
       <View style={styles.linkRow}>
         <FormTextInput
           ref={inputRef}
-          style={styles.linkInput}
+          frameStyle={styles.linkFrame}
+          inputStyle={styles.linkInput}
           initialValue={props.offer.url}
           readOnly
           monospace
@@ -425,9 +426,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  linkInput: {
+  linkFrame: {
     flex: 1,
     minWidth: 0,
+  },
+  linkInput: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },

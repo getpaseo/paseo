@@ -103,7 +103,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         clearable
         clearAccessibilityLabel={clearAccessibilityLabel}
         clearTestID={clearTestID}
-        style={fieldStyle}
+        frameStyle={fieldStyle}
       />
     );
   },
