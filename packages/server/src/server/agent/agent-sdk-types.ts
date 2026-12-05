@@ -247,6 +247,14 @@ export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
 }
 
+/**
+ * Why the manager interrupts. A replace starts a new run right after, so a provider can carry
+ * the messages its turn had not started yet into that run instead of dropping them.
+ */
+export interface AgentInterruptOptions {
+  cause?: "reload" | "replace" | "rewind" | "stop" | "switch";
+}
+
 export interface AgentUsage {
   inputTokens?: number;
   cachedInputTokens?: number;
@@ -875,7 +883,7 @@ export interface AgentSession {
    * Calling while already idle is a successful no-op. Reject only when foreground ownership is
    * still uncertain.
    */
-  interrupt(): Promise<void>;
+  interrupt(options?: AgentInterruptOptions): Promise<void>;
   /** Stop one currently owned background item and wait for provider confirmation. */
   stopBackgroundWork?(id: string): Promise<void>;
   /** True only when releasing this runtime loses no background work or pending replies.

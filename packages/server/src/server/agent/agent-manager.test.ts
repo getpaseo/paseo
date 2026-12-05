@@ -9282,6 +9282,7 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
 test("onStop hears a stop before the agent settles and ignores a replacing prompt", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-on-stop-"));
   onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const interruptCauses: Array<string | undefined> = [];
 
   class HeldTurnSession extends TestAgentSession {
     private turns = 0;
@@ -9297,7 +9298,8 @@ test("onStop hears a stop before the agent settles and ignores a replacing promp
       return { turnId };
     }
 
-    override async interrupt(): Promise<void> {
+    override async interrupt(options?: { cause?: string }): Promise<void> {
+      interruptCauses.push(options?.cause);
       const turnId = this.activeTurnId;
       if (!turnId) return;
       this.activeTurnId = null;
@@ -9339,6 +9341,8 @@ test("onStop hears a stop before the agent settles and ignores a replacing promp
   await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
   expect(stops).toEqual([{ agentId: agent.id, lifecycle: "running" }]);
   expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  // The provider learns which interrupt is a replace, so it can carry queued messages over.
+  expect(interruptCauses).toEqual(["replace", "stop"]);
 
   // Nothing is running, so there is no turn to stop.
   await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "not_running" });

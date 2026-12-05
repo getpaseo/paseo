@@ -22,6 +22,7 @@ interface QueryMock {
 interface PromptRecord {
   text: string;
   uuid: string | null;
+  priority?: unknown;
 }
 
 interface AsyncQueue<T> {
@@ -172,6 +173,7 @@ function createScriptedQuery(params: {
       const promptRecord = {
         text: extractPromptText(promptMessage),
         uuid: typeof promptMessage.uuid === "string" ? promptMessage.uuid : null,
+        ...(promptMessage.priority !== undefined ? { priority: promptMessage.priority } : {}),
       };
       prompts.push(promptRecord);
       await params.handlePrompt?.({
@@ -424,6 +426,139 @@ test("a steer Claude cancelled is no longer withdrawn on interrupt", async () =>
 
   expect(query()?.cancelAsyncMessage).not.toHaveBeenCalled();
   await collectUntilTerminal(turn);
+  await session.close();
+});
+
+test("a replace sends a queued steer again after the replacing prompt", async () => {
+  const { session, query, turn } = await startSteeredTurn("queued-steer-replace-session");
+  const steerUuid = query()?.prompts[1]?.uuid;
+  query()?.emit(buildCommandLifecycle(query()?.prompts[0]?.uuid, "started"));
+  query()?.emit({ type: "assistant", message: { content: "MID_TOOL" } });
+  await consumeUntil(turn, (event) => collectAssistantText([event]).includes("MID_TOOL"));
+
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  await session.interrupt({ cause: "replace" });
+  expect(await collectUntilTerminal(turn)).toContainEqual(
+    expect.objectContaining({ type: "turn_canceled" }),
+  );
+  await waitFor(() => query()?.interrupt.mock.calls.length === 1);
+  expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(steerUuid);
+
+  const replacing = streamSession(session, "replacing prompt");
+  await replacing.next();
+  await waitFor(() => query()?.prompts.length === 4);
+  expect(query()?.prompts.slice(2)).toEqual([
+    expect.objectContaining({ text: "replacing prompt" }),
+    { text: "queued steer", uuid: expect.any(String), priority: "next" },
+  ]);
+  // Claude Code skips a uuid it has already seen, so the steer goes under a new one.
+  const resentUuid = query()?.prompts[3]?.uuid;
+  expect(resentUuid).not.toBe(steerUuid);
+  // Its echo carries the steer's client id, so the manager points its record at the new uuid.
+  await waitFor(() =>
+    events.some(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "user_message" &&
+        event.item.clientMessageId === "steer-client" &&
+        event.item.messageId === resentUuid,
+    ),
+  );
+
+  await session.close();
+});
+
+test("a resent steer's record moves to its new uuid even when the replacing turn ends at once", async () => {
+  const { session, query, turn } = await startSteeredTurn("queued-steer-replace-ended-session");
+  const steerUuid = query()?.prompts[1]?.uuid;
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  await session.interrupt({ cause: "replace" });
+  await collectUntilTerminal(turn);
+  await waitFor(() => query()?.interrupt.mock.calls.length === 1);
+
+  // Ended before the echo's timer runs.
+  await session.startTurn("replacing prompt");
+  await session.interrupt({ cause: "stop" });
+
+  // Only the resend echoes with the steer's client id: the first send was recorded by the manager.
+  await waitFor(() =>
+    events.some(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "user_message" &&
+        event.item.clientMessageId === "steer-client" &&
+        typeof event.item.messageId === "string" &&
+        event.item.messageId !== steerUuid,
+    ),
+  );
+
+  await session.close();
+});
+
+test("a Stop after a replace drops what the replace carried", async () => {
+  const { session, query, turn } = await startSteeredTurn("queued-steer-replace-then-stop-session");
+
+  await session.interrupt({ cause: "replace" });
+  await collectUntilTerminal(turn);
+  await waitFor(() => query()?.interrupt.mock.calls.length === 1);
+  await session.interrupt({ cause: "stop" });
+
+  const next = streamSession(session, "next prompt");
+  await next.next();
+  await waitFor(() => query()?.prompts.length === 3);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(query()?.prompts.map((prompt) => prompt.text)).toEqual([
+    "original running prompt",
+    "queued steer",
+    "next prompt",
+  ]);
+
+  await session.close();
+});
+
+test("a replace whose withdrawal Claude declines sends nothing again", async () => {
+  const { session, query, turn } = await startSteeredTurn("queued-steer-replace-declined-session");
+  query()?.cancelAsyncMessage.mockResolvedValue(false);
+
+  await session.interrupt({ cause: "replace" });
+  await collectUntilTerminal(turn);
+  await waitFor(() => query()?.interrupt.mock.calls.length === 1);
+
+  const replacing = streamSession(session, "replacing prompt");
+  await replacing.next();
+  await waitFor(() => query()?.prompts.length === 3);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(query()?.prompts.map((prompt) => prompt.text)).toEqual([
+    "original running prompt",
+    "queued steer",
+    "replacing prompt",
+  ]);
+
+  await session.close();
+});
+
+test("Stop discards a queued steer for good: the next turn does not send it again", async () => {
+  const { session, query, turn } = await startSteeredTurn("queued-steer-stop-next-turn-session");
+
+  await session.interrupt({ cause: "stop" });
+  await collectUntilTerminal(turn);
+  await waitFor(() => query()?.interrupt.mock.calls.length === 1);
+  expect(query()?.cancelAsyncMessage).toHaveBeenCalledWith(query()?.prompts[1]?.uuid);
+
+  const next = streamSession(session, "next prompt");
+  await next.next();
+  await waitFor(() => query()?.prompts.length === 3);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(query()?.prompts.map((prompt) => prompt.text)).toEqual([
+    "original running prompt",
+    "queued steer",
+    "next prompt",
+  ]);
+
   await session.close();
 });
 

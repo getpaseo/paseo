@@ -156,6 +156,7 @@ import {
   type AgentUsage,
   type AgentRuntimeInfo,
   type AgentClientInstallation,
+  type AgentInterruptOptions,
   type ConversationRewindCut,
   type FetchCatalogOptions,
   type ImportableProviderSession,
@@ -367,6 +368,14 @@ interface EventIdentifiers {
 
 interface AutonomousTurnState {
   id: string;
+}
+
+/** A message pushed into Claude's input that Claude has not started, kept whole for a replace. */
+interface UnstartedMessage {
+  kind: "prompt" | "steer";
+  message: SDKUserMessage;
+  /** The manager's id for it, so a resend under a new uuid can point its record there. */
+  clientMessageId?: string;
 }
 
 interface AsyncMessageInput<T> {
@@ -2624,7 +2633,14 @@ class ClaudeAgentSession implements AgentSession {
    * dequeues one and resumes the turn we just stopped. SDK user UUIDs are provider-private; never
    * let them escape the adapter boundary.
    */
-  private readonly unstartedMessages = new Map<string, "prompt" | "steer">();
+  private readonly unstartedMessages = new Map<string, UnstartedMessage>();
+  /**
+   * The messages a replace withdrew from Claude's queue, resolved once Claude answered every
+   * withdrawal. The replacing turn sends them again after its prompt, so a replace never drops
+   * a message its sender was told is delivered; the replaced turn's own unstarted prompt is one
+   * of them, read after the replacing one. Any other interrupt drops it, as Stop discards.
+   */
+  private replaceCarry: Promise<UnstartedMessage[]> | null = null;
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
   private readonly permissionClearingSteerUuids = new Set<string>();
   private claudeSessionId: string | null;
@@ -2697,7 +2713,7 @@ class ClaudeAgentSession implements AgentSession {
   private turnState: TurnState = "idle";
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
-  private cancelCurrentTurn: (() => void) | null = null;
+  private cancelCurrentTurn: ((carryUnstarted: boolean) => void) | null = null;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
@@ -2870,6 +2886,7 @@ class ClaudeAgentSession implements AgentSession {
 
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (slashCommand?.commandName === REWIND_COMMAND_NAME) {
+      // A replace's carry is left for the next prompt: a rewind sends nothing to Claude's input.
       const turnId = this.createTurnId("foreground");
       this.activeForegroundTurnId = turnId;
       this.transitionTurnState("foreground", "rewind command");
@@ -2894,10 +2911,16 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
     this.clearRecentStderr();
-    if (sdkUserMessageId) this.unstartedMessages.set(sdkUserMessageId, "prompt");
+    if (sdkUserMessageId) {
+      this.unstartedMessages.set(sdkUserMessageId, {
+        kind: "prompt",
+        message: sdkMessage,
+        ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      });
+    }
 
     let cancelIssued = false;
-    const requestCancel = () => {
+    const requestCancel = (carryUnstarted: boolean) => {
       if (cancelIssued) {
         return;
       }
@@ -2916,7 +2939,7 @@ class ClaudeAgentSession implements AgentSession {
         provider: "claude",
         reason: "Interrupted",
       });
-      void this.interruptActiveTurn(claudeStartedTurn).catch((error) => {
+      void this.interruptActiveTurn(claudeStartedTurn, carryUnstarted).catch((error) => {
         this.logger.warn({ err: error }, "Failed to interrupt during cancel");
       });
     };
@@ -2924,8 +2947,10 @@ class ClaudeAgentSession implements AgentSession {
 
     this.notifySubscribers({ type: "turn_started", provider: "claude" });
 
+    let carried: UnstartedMessage[] = [];
     try {
       await this.ensureQuery();
+      carried = await this.takeReplaceCarry();
       if (cancelIssued) {
         // Stopped while Claude was still starting up: withdrawn by never sending it.
         if (sdkUserMessageId) this.unstartedMessages.delete(sdkUserMessageId);
@@ -2938,17 +2963,30 @@ class ClaudeAgentSession implements AgentSession {
       this.activeForegroundInput = this.input;
       this.runtimeSafety.notePromptSent();
       this.input.push(sdkMessage);
+      // Claude Code skips a user message whose uuid it has seen, a cancelled one too, so each
+      // goes again under a new uuid. Shifted once sent: a failure below keeps only the rest.
+      const resent: UnstartedMessage[] = [];
+      for (let entry = carried[0]; entry; entry = carried[0]) {
+        const message: SDKUserMessage = { ...entry.message, uuid: randomUUID(), priority: "next" };
+        this.enqueueSteer(this.input, message, false, entry.clientMessageId);
+        resent.push({ ...entry, message });
+        carried.shift();
+      }
       setTimeout(() => {
-        if (this.activeForegroundTurnId === turnId) {
-          void this.emitSubmittedUserMessage(sdkMessage, turnId, options?.clientMessageId).catch(
-            (error: unknown) => {
-              this.logger.warn({ err: error }, "Failed to emit submitted Claude message");
-            },
-          );
-        }
+        const promptEcho =
+          this.activeForegroundTurnId === turnId
+            ? this.emitSubmittedUserMessage(sdkMessage, turnId, options?.clientMessageId)
+            : Promise.resolve();
+        void promptEcho
+          .then(() => this.emitResentMessages(resent, turnId))
+          .catch((error: unknown) => {
+            this.logger.warn({ err: error }, "Failed to emit submitted Claude message");
+          });
       }, 0);
     } catch (error) {
       if (sdkUserMessageId) this.unstartedMessages.delete(sdkUserMessageId);
+      // The replacing prompt failed before Claude had it: what it carried waits for the next turn.
+      if (carried.length > 0 && !cancelIssued) this.replaceCarry = Promise.resolve(carried);
       this.finishForegroundTurn(
         this.buildTurnFailedEvent(error instanceof Error ? error.message : "Claude stream failed"),
       );
@@ -2990,7 +3028,12 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       return { status: "unavailable" };
     }
-    this.enqueueSteer(input, message, options.clearPendingPermissions === true);
+    this.enqueueSteer(
+      input,
+      message,
+      options.clearPendingPermissions === true,
+      options.clientMessageId,
+    );
     return { status: "accepted", ...(message.uuid ? { providerMessageId: message.uuid } : {}) };
   }
 
@@ -2998,9 +3041,16 @@ class ClaudeAgentSession implements AgentSession {
     input: AsyncMessageInput<SDKUserMessage>,
     message: SDKUserMessage,
     clearPendingPermissions: boolean,
+    clientMessageId?: string,
   ): void {
     const uuid = message.uuid;
-    if (uuid) this.unstartedMessages.set(uuid, "steer");
+    if (uuid) {
+      this.unstartedMessages.set(uuid, {
+        kind: "steer",
+        message,
+        ...(clientMessageId ? { clientMessageId } : {}),
+      });
+    }
     if (uuid && clearPendingPermissions) {
       this.permissionClearingSteerUuids.add(uuid);
     }
@@ -3052,14 +3102,17 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt(options?: AgentInterruptOptions): Promise<void> {
+    // Stop discards what Claude has not started; a replace carries it into the next turn.
+    const carryUnstarted = options?.cause === "replace";
+    if (!carryUnstarted) this.replaceCarry = null;
     if (this.cancelCurrentTurn) {
-      this.cancelCurrentTurn();
+      this.cancelCurrentTurn(carryUnstarted);
       return;
     }
 
     // Withdraw queued steers before announcing that the autonomous turn settled.
-    const interrupt = this.interruptActiveTurn();
+    const interrupt = this.interruptActiveTurn(this.mainTurnInFlight, carryUnstarted);
     if (this.autonomousTurn) {
       this.flushPendingToolCalls();
       this.completeAutonomousTurn();
@@ -3471,7 +3524,7 @@ class ClaudeAgentSession implements AgentSession {
     // A steer queued in Claude can open a new turn after this one settles.
     // A delivered task notification also waits for the next init.
     return (
-      [...this.unstartedMessages.values()].includes("steer") ||
+      [...this.unstartedMessages.values()].some((entry) => entry.kind === "steer") ||
       this.notificationTurnId !== null ||
       this.runtimeSafety.hasPendingWakeup()
     );
@@ -4015,8 +4068,8 @@ class ClaudeAgentSession implements AgentSession {
     this.input = null;
     // A steer belongs to the query that accepted it. A foreground prompt can
     // already be waiting for a replacement query in startTurn().
-    for (const [uuid, kind] of this.unstartedMessages) {
-      if (kind === "steer") this.unstartedMessages.delete(uuid);
+    for (const [uuid, entry] of this.unstartedMessages) {
+      if (entry.kind === "steer") this.unstartedMessages.delete(uuid);
     }
     this.permissionClearingSteerUuids.clear();
   }
@@ -5153,7 +5206,10 @@ class ClaudeAgentSession implements AgentSession {
    * would reach only background helpers (and kill them on a CLI that ignores
    * perTaskStopAffordance), and no result would follow to consume pendingInterruptAbort.
    */
-  private async interruptActiveTurn(claudeStartedTurn = this.mainTurnInFlight): Promise<void> {
+  private async interruptActiveTurn(
+    claudeStartedTurn = this.mainTurnInFlight,
+    carryUnstarted = false,
+  ): Promise<void> {
     const queryToInterrupt = this.query;
     if (!queryToInterrupt || typeof queryToInterrupt.interrupt !== "function") {
       this.logger.trace(
@@ -5169,12 +5225,12 @@ class ClaudeAgentSession implements AgentSession {
     }
     if (claudeStartedTurn) {
       this.pendingInterruptAbort = true;
-      await this.withdrawUnstartedMessages(queryToInterrupt);
+      await this.withdrawUnstartedMessages(queryToInterrupt, carryUnstarted);
     } else {
       // Claude can dequeue a message for its next turn before announcing it started; withdrawing
       // it is then a no-op, and only an interrupt stops it. Withdraw once: a prompt sent while
       // this withdrawal was in flight belongs to the next turn.
-      const withdrawal = await this.withdrawUnstartedMessages(queryToInterrupt);
+      const withdrawal = await this.withdrawUnstartedMessages(queryToInterrupt, carryUnstarted);
       if (withdrawal.withdrewAll) {
         // Claude took none of the queued prompts, so the turn this process was sent a prompt
         // for never started. Clear turnSeen only if at least one prompt was actually withdrawn
@@ -5204,15 +5260,18 @@ class ClaudeAgentSession implements AgentSession {
   /**
    * Interrupt means interrupt: a message Claude never started dies with the turn instead of
    * resuming it. One already dequeued cannot be recalled, and does not need to be, since the
-   * interrupt kills it. Returns whether Claude confirmed every message withdrawn and how many.
+   * interrupt kills it. On a replace (`carry`) the withdrawn messages are kept for the replacing
+   * turn instead (replaceCarry). Returns whether Claude confirmed every message
+   * withdrawn and how many.
    */
   private async withdrawUnstartedMessages(
     query: Query,
+    carry = false,
   ): Promise<{ withdrewAll: boolean; withdrewCount: number }> {
-    const uuids = [...this.unstartedMessages.keys()];
+    const pending = [...this.unstartedMessages];
     this.unstartedMessages.clear();
     this.permissionClearingSteerUuids.clear();
-    if (uuids.length === 0) return { withdrewAll: true, withdrewCount: 0 };
+    if (pending.length === 0) return { withdrewAll: true, withdrewCount: 0 };
     // The SDK runtime supports this, but its public Query type has not caught up. Keep the
     // compatibility escape hatch inside the Claude adapter.
     const cancelAsyncMessage = (
@@ -5221,21 +5280,69 @@ class ClaudeAgentSession implements AgentSession {
       }
     ).cancelAsyncMessage;
     if (!cancelAsyncMessage) return { withdrewAll: false, withdrewCount: 0 };
-    let withdrewAll = true;
-    let withdrewCount = 0;
-    for (const uuid of uuids) {
-      try {
-        if (await cancelAsyncMessage.call(query, uuid)) {
-          withdrewCount += 1;
-        } else {
+    const withdrawn: UnstartedMessage[] = [];
+    const withdrawal = (async () => {
+      let withdrewAll = true;
+      for (const [uuid, entry] of pending) {
+        try {
+          if (await cancelAsyncMessage.call(query, uuid)) {
+            withdrawn.push(entry);
+          } else {
+            withdrewAll = false;
+          }
+        } catch (error) {
           withdrewAll = false;
+          this.logger.warn({ err: error }, "Failed to withdraw a queued Claude message");
         }
-      } catch (error) {
-        withdrewAll = false;
-        this.logger.warn({ err: error }, "Failed to withdraw a queued Claude message");
+      }
+      return { withdrewAll, withdrewCount: withdrawn.length };
+    })();
+    // Set before the first await, so a replacing startTurn that runs meanwhile waits for it.
+    if (carry) {
+      const earlier = this.replaceCarry;
+      this.replaceCarry = withdrawal.then(async () => [...((await earlier) ?? []), ...withdrawn]);
+    }
+    return withdrawal;
+  }
+
+  /**
+   * The messages the last replace withdrew, once Claude has answered for each. A withdrawal that
+   * does not settle in time is logged and its messages are left out, so a hung control request
+   * never holds the replacing turn.
+   */
+  private async takeReplaceCarry(): Promise<UnstartedMessage[]> {
+    const carry = this.replaceCarry;
+    this.replaceCarry = null;
+    if (!carry) return [];
+    try {
+      return await withTimeout(carry, 3_000, "timeout");
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: this.agentId },
+        "Claude did not settle a replace's withdrawals; their messages are not sent again",
+      );
+      return [];
+    }
+  }
+
+  /**
+   * Points the manager's record of each resent message at its new uuid, through the same echo a
+   * submitted prompt makes, so a rewind to it and the history match still find it. It goes even
+   * when the replacing turn has already ended, since Claude may still read the message. One with
+   * no client id has no record, and an echo would only add a second row.
+   */
+  private async emitResentMessages(resent: UnstartedMessage[], turnId: string): Promise<void> {
+    for (const entry of resent) {
+      const { clientMessageId } = entry;
+      if (!clientMessageId) continue;
+      const events: AgentStreamEvent[] = [];
+      await this.appendUserMessageEvents(entry.message, events);
+      for (const event of events) {
+        if (event.type === "timeline" && event.item.type === "user_message") {
+          this.notifySubscribers({ ...event, item: { ...event.item, clientMessageId }, turnId });
+        }
       }
     }
-    return { withdrewAll, withdrewCount };
   }
 
   private async translateMessageToEvents(

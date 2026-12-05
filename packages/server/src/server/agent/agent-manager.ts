@@ -57,6 +57,7 @@ import {
   type AgentRunOptions,
   type AgentSteerOptions,
   type AgentRunResult,
+  type AgentInterruptOptions,
   type AgentSession,
   type AgentSessionConfig,
   type SteerResult,
@@ -282,7 +283,7 @@ export interface SwitchAgentProviderResult {
   context: ProviderSwitchContextSummary;
 }
 
-type RunCancellationCause = "reload" | "replace" | "rewind" | "stop" | "switch";
+type RunCancellationCause = NonNullable<AgentInterruptOptions["cause"]>;
 
 export class AgentRunCancellationError extends Error {
   constructor(agentId: string, action: RunCancellationCause) {
@@ -5624,7 +5625,7 @@ export class AgentManager {
       for (const listener of this.stopListeners) listener(agentId);
     }
 
-    const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
+    const interruptAcknowledged = await this.interruptSession(agent.session, agentId, cause);
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
@@ -5688,10 +5689,14 @@ export class AgentManager {
     }
   }
 
-  private async interruptSession(session: AgentSession, agentId: string): Promise<boolean> {
+  private async interruptSession(
+    session: AgentSession,
+    agentId: string,
+    cause?: RunCancellationCause,
+  ): Promise<boolean> {
     try {
       const result = await this.waitWithTimeout({
-        operation: session.interrupt(),
+        operation: session.interrupt(cause ? { cause } : undefined),
         timeoutMs: this.rescueTimeouts.interruptSessionMs,
         onLateError: (error) => {
           this.logger.warn(
