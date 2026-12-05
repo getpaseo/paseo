@@ -108,6 +108,37 @@ describe("collapseTurns", () => {
     },
   );
 
+  it("keeps a plugin row that asks to stay visible outside the folded turn, and shows it once when expanded", () => {
+    const page = {
+      ...pluginReply("page"),
+      source: shell("render"),
+      staysVisibleWhenCollapsed: true as const,
+    };
+    const items = [user("prompt"), shell("call"), page, reply("final")];
+    const result = collapse(items);
+    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "math/page/0", "final"]);
+    expect(result.hostIdByHiddenRowId.has("math/page/0")).toBe(false);
+    expect(result.hostIdByHiddenRowId.get("call")).toBe("prompt");
+    const expanded = collapse(items, { expandedHostIds: new Set(["prompt"]) });
+    expect(ids(expanded.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "call",
+      "math/page/0",
+      "final",
+    ]);
+    expect(expanded.nestedItemIds.has("math/page/0")).toBe(false);
+  });
+
+  it("still folds a plugin row that does not ask to stay visible", () => {
+    const step = { ...pluginReply("step"), source: shell("render") };
+    expect(ids(collapse([user("prompt"), shell("call"), step, reply("final")]).tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "final",
+    ]);
+  });
+
   it("keeps a plugin-rendered reply and its work unfolded while the turn is open", () => {
     const items = [user("prompt"), shell("call"), pluginReply("final")];
     expect(collapse(items, { isLatestTurnOpen: true }).tail).toEqual(items);

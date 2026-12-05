@@ -285,6 +285,31 @@ describe("plugin timeline projection", () => {
     expect(filtered).toEqual([]);
   });
 
+  it("carries a row's request to stay visible in a folded turn only when it is set", () => {
+    const source = thought("Page", "ready");
+    const [kept, plain] = projectPluginTimelineItems([source], ({ sourceId }) => [
+      {
+        type: "plugin",
+        id: `${sourceId}/page`,
+        pluginId: "pages",
+        kind: "page",
+        version: 1,
+        data: {},
+        staysVisibleWhenCollapsed: true,
+      },
+      {
+        type: "plugin",
+        id: `${sourceId}/step`,
+        pluginId: "pages",
+        kind: "step",
+        version: 1,
+        data: {},
+      },
+    ]);
+    expect(kept).toMatchObject({ kind: "plugin", staysVisibleWhenCollapsed: true });
+    expect(plain).not.toHaveProperty("staysVisibleWhenCollapsed");
+  });
+
   it("keeps the replaced reply on every card it was split into", () => {
     const source: StreamItem = {
       kind: "assistant_message",

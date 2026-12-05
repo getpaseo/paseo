@@ -129,6 +129,12 @@ export interface PluginTimelineItem {
   kind: string;
   version: number;
   data: PluginTimelineData;
+  /**
+   * Keeps this row in the chat when "Collapse turns" folds a finished turn, beside the summary row
+   * instead of inside it. For a result the reader came for, such as a page or a report; working
+   * steps should fold.
+   */
+  staysVisibleWhenCollapsed?: boolean;
 }
 
 export interface PluginTimelineTransformResult {
