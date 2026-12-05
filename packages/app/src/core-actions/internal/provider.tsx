@@ -10,7 +10,6 @@ import {
   ActionRegistryProvider,
   createActionRegistry,
   createActionScopeStore,
-  type ActionHandler,
   type ActionRegistry,
   type ActionScopeStore,
 } from "@/actions";
@@ -21,13 +20,18 @@ import {
 } from "@/keyboard";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { CORE_ACTIONS } from "./actions";
+import { APP_SHELL_ACTION_IDS, type AppShellActionId, type AppShellRuns } from "./app-shell-runs";
 import { CORE_BINDINGS } from "./bindings";
 
-/** The app shell's implementation of core actions that no mounted surface owns. */
-export type CoreActionRuns = Readonly<Partial<Record<string, ActionHandler>>>;
-
+/** The app shell's runs; empty until the shell mounts. */
 interface RunsSlot {
-  current: CoreActionRuns;
+  current: Partial<AppShellRuns>;
+}
+
+const APP_SHELL_ACTIONS: ReadonlySet<string> = new Set(APP_SHELL_ACTION_IDS);
+
+function isAppShellAction(actionId: string): actionId is AppShellActionId {
+  return APP_SHELL_ACTIONS.has(actionId);
 }
 
 const DECLINED = { handled: false } as const;
@@ -44,11 +48,19 @@ function registerCore(runs: RunsSlot): CoreRegistries {
   const scopes = createActionScopeStore();
   const actions = createActionRegistry({ scopes });
   const keybindings = createKeybindingRegistry({ actions, scopes });
+  // Only the app shell's actions get a `run`. An action a mounted surface runs
+  // must stay unavailable while no surface handles it, so its chords do not
+  // reserve a prefix another shortcut uses.
   for (const definition of CORE_ACTIONS) {
+    const actionId = definition.id;
+    if (!isAppShellAction(actionId)) {
+      actions.registerAction(definition);
+      continue;
+    }
     actions.registerAction({
       ...definition,
       run: (invocation) => {
-        const run = runs.current[definition.id];
+        const run = runs.current[actionId];
         return run ? run(invocation) : DECLINED;
       },
     });
@@ -62,7 +74,7 @@ function registerCore(runs: RunsSlot): CoreRegistries {
  * code that runs outside `CoreActionsProvider`. A core action with no entry in
  * `runs` and no mounted handler is declined.
  */
-export function createCoreRegistries(runs: CoreActionRuns = {}): CoreRegistries {
+export function createCoreRegistries(runs: Partial<AppShellRuns> = {}): CoreRegistries {
   return registerCore({ current: runs });
 }
 
@@ -97,7 +109,7 @@ export function CoreActionsProvider({ children }: { children: ReactNode }) {
  * Supplies the `run` of core actions from the app shell. Each one runs after
  * every mounted handler declines, and reads the latest closure.
  */
-export function useCoreActionRuns(runs: CoreActionRuns): void {
+export function useCoreActionRuns(runs: AppShellRuns): void {
   const slot = useContext(RunsSlotContext);
   if (!slot) {
     throw new Error("useCoreActionRuns must be used within CoreActionsProvider");

@@ -554,19 +554,27 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     };
   }
 
+  /**
+   * A binding declared with `Digit` passes the pressed digit as `index`, also
+   * when an override narrows it to one literal digit: Settings saved captured
+   * digits literally before it captured number groups as `Digit`.
+   */
+  function suppliesIndex(binding: EffectiveKeybinding): boolean {
+    const declared = registrationsById.get(binding.id)?.[0]?.defaultChord ?? binding.parsedChord;
+    return declared.some((combo) => combo.code === "Digit");
+  }
+
   /** Tries each candidate by rank until one's action takes the key. */
   function dispatchFirst(
     candidates: ReadonlyArray<{ binding: EffectiveKeybinding; rank: number }>,
     event: KeyboardShortcutInput,
-    step: number,
   ): EffectiveKeybinding | null {
     const ordered = [...candidates].sort(
       (left, right) =>
         right.rank - left.rank || left.binding.registeredAt - right.binding.registeredAt,
     );
     for (const { binding } of ordered) {
-      const index =
-        binding.parsedChord[step]?.code === "Digit" ? (parseDigit(event) ?? undefined) : undefined;
+      const index = suppliesIndex(binding) ? (parseDigit(event) ?? undefined) : undefined;
       const handled = actions.dispatch(
         binding.actionId,
         index !== undefined ? { index } : undefined,
@@ -657,7 +665,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
         setChord(1, advancing);
         return CHORD_PENDING;
       }
-      const matched = dispatchFirst(completing, event, step);
+      const matched = dispatchFirst(completing, event);
       if (matched) {
         if (clearChord()) notify();
         return handledBy(matched);

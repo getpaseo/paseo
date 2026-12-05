@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import type { KeyboardShortcutContext, KeyboardShortcutInput } from "@/keyboard";
+import type { ShortcutOverrides } from "@/keyboard/shortcut-override-store";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import type { SidebarShortcutWorkspaceTarget } from "@/utils/sidebar-shortcuts";
 import { createAppShellRuns, type AppShell } from "./app-shell-runs";
@@ -27,6 +29,7 @@ interface ShellState {
   hasLastWorkspace?: boolean;
   switcherTakesStep?: boolean;
   projectPickerHost?: boolean;
+  overrides?: ShortcutOverrides;
 }
 
 /** The core registries with the app shell's runs behind them, recording what the shell did. */
@@ -59,12 +62,43 @@ function createShell(state: ShellState = {}) {
     dispatch: (actionId) => core.actions.dispatch(actionId),
   };
   const core = createCoreRegistries(createAppShellRuns(shell));
+  core.keybindings.setOverrides(state.overrides ?? {});
   if (state.projectPickerHost) {
     core.actions.registerHandler("paseo/workspace.project.pick", () => {
       did.push(["project-pick"]);
     });
   }
-  return { actions: core.actions, did };
+  return {
+    actions: core.actions,
+    did,
+    press: (event: Partial<KeyboardShortcutInput>) => pressKey(core, event),
+  };
+}
+
+const NON_MAC_DESKTOP: KeyboardShortcutContext = {
+  isMac: false,
+  usesDesktopBindings: true,
+  focusScope: "other",
+  commandCenterOpen: false,
+};
+
+function pressKey(
+  core: ReturnType<typeof createCoreRegistries>,
+  event: Partial<KeyboardShortcutInput>,
+) {
+  return core.keybindings.dispatchKeyDown(
+    {
+      key: "",
+      code: "",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+      ...event,
+    },
+    NON_MAC_DESKTOP,
+  );
 }
 
 beforeEach(() => {
@@ -86,6 +120,25 @@ describe("workspace.navigate.index", () => {
     const { actions, did } = createShell();
     expect(actions.dispatch("paseo/workspace.navigate.index", { index: 99 })).toBe(false);
     expect(did).toEqual([]);
+  });
+
+  // Settings saved a captured digit literally before number groups were
+  // captured as `Digit`; those overrides still jump to the pressed number.
+  it.each([
+    { saved: "Ctrl+3", keys: [{ key: "3", code: "Digit3", ctrlKey: true }] },
+    {
+      saved: "Ctrl+G 3",
+      keys: [
+        { key: "g", code: "KeyG", ctrlKey: true },
+        { key: "3", code: "Digit3" },
+      ],
+    },
+  ])("jumps to the pressed number with a saved literal override $saved", ({ saved, keys }) => {
+    const { press, did } = createShell({
+      overrides: { "workspace-navigate-index-ctrl-digit-non-mac": saved },
+    });
+    for (const key of keys) press(key);
+    expect(did).toEqual([["navigate-workspace", { serverId: "srv", workspaceId: "ws-3" }]]);
   });
 
   it("declines when no index arrives", () => {
@@ -267,5 +320,18 @@ describe("unknown actions", () => {
     const { actions, did } = createShell();
     expect(actions.dispatch("totally.made.up")).toBe(false);
     expect(did).toEqual([]);
+  });
+});
+
+describe("chords on actions only a mounted surface runs", () => {
+  it("leave the shared prefix to Command Center while no surface can run them", () => {
+    const { press } = createShell({
+      overrides: { "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+K J" },
+    });
+
+    const result = press({ key: "k", code: "KeyK", ctrlKey: true });
+
+    expect(result.chordPending).toBe(false);
+    expect(useKeyboardShortcutsStore.getState().commandCenterOpen).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import type { ActionDeclined } from "@/actions";
+import type { ActionDeclined, ActionHandler } from "@/actions";
 import { COMMAND_CENTER_FILES_SUBLIST_ID } from "@/command-center/sublist";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import {
@@ -10,9 +10,30 @@ import {
   getRelativeSidebarShortcutTarget,
   type SidebarShortcutWorkspaceTarget,
 } from "@/utils/sidebar-shortcuts";
-import type { CoreActionRuns } from "./provider";
 
 const DECLINED: ActionDeclined = { handled: false };
+
+/** The core actions the app shell runs. Every other core action runs only in a mounted surface. */
+export const APP_SHELL_ACTION_IDS = [
+  "paseo/project.open",
+  "paseo/settings.toggle",
+  "paseo/command-center.toggle",
+  "paseo/command-center.files",
+  "paseo/shortcuts-dialog.toggle",
+  "paseo/theme.cycle",
+  "paseo/sidebar.toggle.left",
+  "paseo/sidebar.toggle.both",
+  "paseo/workspace.navigate.index",
+  "paseo/workspace.previous",
+  "paseo/workspace.next",
+  "paseo/workspace.switcher.next",
+  "paseo/workspace.switcher.previous",
+] as const;
+
+export type AppShellActionId = (typeof APP_SHELL_ACTION_IDS)[number];
+
+/** The app shell's `run` for each action it owns. */
+export type AppShellRuns = Readonly<Record<AppShellActionId, ActionHandler>>;
 
 /** What the app shell's actions act on: the route, navigation, and the shell's own toggles. */
 export interface AppShell {
@@ -40,7 +61,7 @@ export interface AppShell {
  * The app shell's `run` for the core actions no screen owns: navigation,
  * global toggles, and the fallbacks a focused workspace declines.
  */
-export function createAppShellRuns(shell: AppShell): CoreActionRuns {
+export function createAppShellRuns(shell: AppShell): AppShellRuns {
   function sidebarTargets(): readonly SidebarShortcutWorkspaceTarget[] {
     return useKeyboardShortcutsStore.getState().sidebarShortcutWorkspaceTargets;
   }
