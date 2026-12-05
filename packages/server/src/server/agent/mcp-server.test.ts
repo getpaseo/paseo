@@ -1018,7 +1018,7 @@ describe("bundled Paseo skill", () => {
         "utf8",
       );
       const section = skill.split("Materialize the selected profile into the call:")[1]!;
-      const bullets = section.split("\n\n")[1]!;
+      const bullets = section.split(/\r?\n\r?\n/)[1]!;
       const fieldNames = (text: string) =>
         new Set([...text.matchAll(/`([a-zA-Z]+)`/g)].map((match) => match[1]!));
       const { tools } = await client.listTools();
