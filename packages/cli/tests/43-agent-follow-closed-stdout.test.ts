@@ -16,6 +16,7 @@ console.log("=== Follow Commands With Closed Stdout Tests ===\n");
 
 const daemon = await startTestDaemon();
 const host = `127.0.0.1:${daemon.port}`;
+let daemonStopped = false;
 
 try {
   // An agent created without a prompt stays idle, so no provider is called.
@@ -42,8 +43,36 @@ try {
     assert.strictEqual(result.exitCode, 0, `${label} should exit with code 0`);
     console.log(`✓ ${label} exits when its stdout reader is gone\n`);
   }
-} finally {
+
+  let markFollowing!: () => void;
+  const following = new Promise<void>((resolve) => {
+    markFollowing = resolve;
+  });
+  const result = runPaseoCli(
+    daemon,
+    ["logs", agent.id, "--follow", "--json", "--tail", "0", "--host", host],
+    {
+      timeout: 30_000,
+      onStderr(output) {
+        if (output.includes("Following logs")) markFollowing();
+      },
+    },
+  );
+  await Promise.race([
+    following,
+    result.then(({ stderr }) => {
+      throw new Error(`Follower exited before subscribing: ${stderr}`);
+    }),
+  ]);
   await daemon.stop();
+  daemonStopped = true;
+  const { exitCode, stdout, stderr } = await result;
+  assert.strictEqual(exitCode, 1);
+  assert.strictEqual(stdout, "", "no diagnostic should enter the NDJSON stream");
+  assert.match(stderr, /DAEMON_CONNECTION_LOST/);
+  console.log("✓ the follower reports a lost daemon connection and exits");
+} finally {
+  if (!daemonStopped) await daemon.stop();
 }
 
 console.log("=== All follow commands with closed stdout tests passed ===");
