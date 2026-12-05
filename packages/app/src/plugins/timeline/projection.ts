@@ -1,5 +1,15 @@
-import type { AgentTimelineItem, ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
-import type { AgentToolCallData, PluginTimelineStreamItem, StreamItem } from "@/types/stream";
+import type {
+  AgentTimelineItem,
+  ToolCallTimelineItem,
+  UploadedImage,
+} from "@getpaseo/protocol/agent-types";
+import type {
+  AgentToolCallData,
+  DaemonUploadedImageAttachment,
+  PluginTimelineStreamItem,
+  StreamItem,
+  UserMessageItem,
+} from "@/types/stream";
 import { cloneAndFreeze } from "../freeze";
 import type { TimelineItemTransform } from "./model";
 
@@ -30,15 +40,40 @@ function sourceToolCallTimelineItem(data: AgentToolCallData): ToolCallTimelineIt
   }
 }
 
+function isDaemonUploadedImage(image: unknown): image is DaemonUploadedImageAttachment {
+  return (
+    typeof image === "object" &&
+    image !== null &&
+    "storageType" in image &&
+    image.storageType === "daemon-upload"
+  );
+}
+
+function toUploadedImage(image: DaemonUploadedImageAttachment): UploadedImage {
+  const { id, fileName, mimeType, size, path } = image;
+  return { id, fileName, mimeType, size, path };
+}
+
+function sourceUserMessageTimelineItem(item: UserMessageItem): AgentTimelineItem {
+  // Expose canonical daemon-uploaded image refs without leaking client-local
+  // storage keys (desktop-file, web-indexeddb, native-file). The presence flag
+  // lets transformers defer attachment-bearing messages to native rendering.
+  const uploadedImages = item.images?.filter(isDaemonUploadedImage).map(toUploadedImage);
+  const hasAttachments = Boolean(item.images?.length || item.attachments?.length);
+  return {
+    type: "user_message",
+    text: item.text,
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(uploadedImages && uploadedImages.length > 0 ? { images: uploadedImages } : {}),
+    ...(hasAttachments ? { hasAttachments: true } : {}),
+  };
+}
+
 function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
   switch (item.kind) {
     case "user_message":
-      return {
-        type: "user_message",
-        text: item.text,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
-      };
+      return sourceUserMessageTimelineItem(item);
     case "assistant_message":
       return {
         type: "assistant_message",
