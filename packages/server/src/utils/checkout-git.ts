@@ -1,3 +1,4 @@
+import { resolveBaseRefInput } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { resolve, dirname, basename } from "path";
 import {
@@ -1356,24 +1357,11 @@ export async function setCheckoutBaseBranch(input: {
   await requireGitRepo(input.cwd);
   const ownership = await getPaseoWorktreeForCwd(input.cwd, { context: input.context });
   if (!ownership.isPaseoOwnedWorktree) throw new Error("Workspace is not a Paseo worktree");
-  const requested = input.baseRef.trim();
-  const qualified = requested.startsWith("refs/");
-  const candidates = qualified
-    ? [requested]
-    : [`refs/heads/${requested}`, `refs/remotes/${requested}`, `refs/remotes/origin/${requested}`];
-  for (const candidate of candidates) {
-    if (!isQualifiedBranchRef(candidate) || candidate.endsWith("/HEAD")) continue;
-    const valid = await runGitCommand(["check-ref-format", candidate], {
-      cwd: input.cwd,
-      acceptExitCodes: [0, 1],
-    });
-    if (valid.exitCode !== 0 || !(await doesGitRefExist(input.cwd, candidate))) continue;
-    const worktreeRoot = await getWorktreeRoot(input.cwd);
-    if (!worktreeRoot) throw new NotGitRepoError(input.cwd);
-    await setPaseoWorktreeBaseRef({ worktreeRoot, baseRef: candidate });
-    return candidate;
-  }
-  throw new Error(`Base branch not found: ${requested}`);
+  const candidate = await resolveBaseRefInput(input.cwd, input.baseRef);
+  const worktreeRoot = await getWorktreeRoot(input.cwd);
+  if (!worktreeRoot) throw new NotGitRepoError(input.cwd);
+  await setPaseoWorktreeBaseRef({ worktreeRoot, baseRef: candidate });
+  return candidate;
 }
 
 async function getResolvedBaseRefForCwd(

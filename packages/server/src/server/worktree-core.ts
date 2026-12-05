@@ -1,3 +1,4 @@
+import { resolveBaseRefInput } from "../utils/worktree-base-ref.js";
 import type {
   PluginWorktreeCreateInput,
   PluginWorktreeCreateRequest,
@@ -53,11 +54,7 @@ export interface CreateWorktreeCoreDeps {
     "hasWorktreeManager" | "createWorktree" | "removeWorktree"
   >;
   github: ForgeService;
-  workspaceGitService?: Pick<
-    WorkspaceGitService,
-    "resolveRepoRoot" | "resolveDefaultBranch" | "resolveForge"
-  >;
-  resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
+  workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot" | "resolveForge">;
 }
 
 export interface CreateWorktreeCoreResult {
@@ -131,10 +128,11 @@ async function createWorktreeAtRepositoryRoot(
   let intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
     forge: forge.forge,
     forgeService: forge.service,
-    resolveDefaultBranch: (root) => resolveDefaultBranch(root, deps),
+    resolveDefaultBranch: (root) => resolveBaseRefInput(root),
     fetchRef: ({ repoRoot: cwd, sources, destination }) =>
       fetchFirstAvailableRef({ cwd, sources, destination }),
   });
+  intent = await normalizeIntentBase(repoRoot, intent);
   let normalizedSlug: string;
 
   switch (intent.kind) {
@@ -207,6 +205,15 @@ async function createWorktreeAtRepositoryRoot(
     repoRoot,
     created: true,
   };
+}
+
+async function normalizeIntentBase(
+  repoRoot: string,
+  intent: WorktreeCreationIntent,
+): Promise<WorktreeCreationIntent> {
+  return intent.kind === "branch-off"
+    ? { ...intent, baseBranch: await resolveBaseRefInput(repoRoot, intent.baseBranch) }
+    : intent;
 }
 
 async function tryCreateWithWorktreeManager(options: {
@@ -320,19 +327,6 @@ async function resolveForge(
     return { forge: "github", service: deps.github };
   }
   return { forge: resolution.forge, service: resolution.service };
-}
-
-async function resolveDefaultBranch(
-  repoRoot: string,
-  deps: CreateWorktreeCoreDeps,
-): Promise<string> {
-  const baseBranch = deps.resolveDefaultBranch
-    ? await deps.resolveDefaultBranch(repoRoot)
-    : await deps.workspaceGitService?.resolveDefaultBranch(repoRoot);
-  if (!baseBranch) {
-    throw new Error("Unable to resolve repository default branch");
-  }
-  return baseBranch;
 }
 
 export async function resolveWorktreeRepoRoot(

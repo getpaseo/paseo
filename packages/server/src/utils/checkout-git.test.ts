@@ -321,6 +321,31 @@ describe("checkout git utilities", () => {
     });
   });
 
+  it("resolves bare base changes to the remote and preserves explicit local choices", async () => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/change-base",
+      baseBranch: "refs/heads/main",
+      worktreeSlug: "change-base",
+      paseoHome,
+      runSetup: false,
+    });
+    const context = { paseoHome };
+    await expect(
+      setCheckoutBaseBranch({ cwd: worktree.worktreePath, baseRef: "main", context }),
+    ).resolves.toBe("refs/remotes/origin/main");
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/remotes/origin/main",
+    });
+    await expect(
+      setCheckoutBaseBranch({ cwd: worktree.worktreePath, baseRef: "refs/heads/main", context }),
+    ).resolves.toBe("refs/heads/main");
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/heads/main",
+    });
+  });
+
   it("lists exact local and all remote refs separately for the base picker", async () => {
     execFileSync("git", ["branch", "release"], { cwd: repoDir });
     execFileSync("git", ["update-ref", "refs/remotes/origin/release", "HEAD"], { cwd: repoDir });

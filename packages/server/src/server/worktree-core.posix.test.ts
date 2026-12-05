@@ -21,7 +21,6 @@ import {
   getCheckoutStatus,
   getMainRepoRoot,
   pushCurrentBranch,
-  resolveRepositoryDefaultBranch,
 } from "../utils/checkout-git.js";
 import {
   getPaseoWorktreeMetadataPath,
@@ -92,7 +91,6 @@ function createGitHubServiceStub(): ForgeService {
 function createCoreDeps(options?: {
   github?: ForgeService;
   forge?: { forge: string; service: ForgeService };
-  resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
   resolveRepoRoot?: (cwd: string) => Promise<string>;
 }) {
   return {
@@ -108,7 +106,6 @@ function createCoreDeps(options?: {
             }
           : null,
     },
-    resolveDefaultBranch: options?.resolveDefaultBranch ?? (async () => "main"),
   };
 }
 
@@ -428,7 +425,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
 
       expect(result.intent).toEqual({
         kind: "branch-off",
-        baseBranch: "main",
+        baseBranch: "refs/heads/main",
         branchName: "legacy-rpc",
       });
       expect(result.created).toBe(true);
@@ -468,15 +465,13 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
         { cwd: first.worktreePath, worktreeSlug: "second", paseoHome },
         createCoreDeps({
           resolveRepoRoot: (cwd) => getMainRepoRoot(cwd, { paseoHome }),
-          resolveDefaultBranch: async (root) =>
-            (await resolveRepositoryDefaultBranch(root)) ?? "unresolved",
         }),
       );
 
       expect(result.repoRoot).toBe(bareRepo);
       expect(result.intent).toEqual({
         kind: "branch-off",
-        baseBranch: "main",
+        baseBranch: "refs/heads/main",
         branchName: "second",
       });
       expect(readFileSync(path.join(result.worktree.worktreePath, "README.md"), "utf8")).toBe(
@@ -501,7 +496,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
 
       expect(result.intent).toEqual({
         kind: "branch-off",
-        baseBranch: "main",
+        baseBranch: "refs/remotes/origin/main",
         branchName: "no-upstream-feature",
       });
       expect(getBranchUpstream(result.worktree.worktreePath)).toBeNull();
@@ -622,7 +617,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
 
       expect(result.intent).toEqual({
         kind: "branch-off",
-        baseBranch: "main",
+        baseBranch: "refs/heads/main",
         branchName: "mcp-standalone",
       });
       expect(result.worktree.branchName).toBe("mcp-standalone");
@@ -654,7 +649,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
         .trim();
       expect(result.intent).toEqual({
         kind: "branch-off",
-        baseBranch: "dev",
+        baseBranch: "refs/heads/dev",
         branchName: "from-dev",
       });
       expect(mergeBase).toBe(devTip);
@@ -2394,6 +2389,43 @@ exit 1
       expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/upstream/main");
     });
 
+    test("pins a checked-out change request to the remote that served it", async () => {
+      const { tempDir, repoDir, headRemoteDir, paseoHome } = createForkGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      git(repoDir, "remote", "rename", "origin", "upstream");
+      git(repoDir, "remote", "add", "origin", headRemoteDir);
+      git(repoDir, "fetch", "origin");
+      const github = {
+        ...createGitHubServiceStub(),
+        getPullRequestCheckoutTarget: async () => ({
+          number: 526,
+          baseRefName: "main",
+          headRefName: "main",
+          headOwnerLogin: "therainisme",
+          headRepositorySshUrl: headRemoteDir,
+          headRepositoryUrl: headRemoteDir,
+          isCrossRepository: true,
+          checkoutRefs: [
+            { remoteName: "origin", remoteRef: "refs/pull/526/head" },
+            { remoteName: "upstream", remoteRef: "refs/pull/526/head" },
+          ],
+        }),
+      };
+      const result = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          checkoutSource: { kind: "change_request", forge: "github", number: 526 },
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/upstream/main");
+      expect(await readPaseoWorktreeMetadata(result.worktree.worktreePath)).toMatchObject({
+        baseRef: "refs/remotes/upstream/main",
+      });
+    });
+
     test("creates the agent-create worktree input shape", async () => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
@@ -2409,7 +2441,7 @@ exit 1
 
       expect(result.intent).toEqual({
         kind: "branch-off",
-        baseBranch: "main",
+        baseBranch: "refs/heads/main",
         branchName: "agent-worktree",
       });
       expect(result.worktree.branchName).toBe("agent-worktree");
