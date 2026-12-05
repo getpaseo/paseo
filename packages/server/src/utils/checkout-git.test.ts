@@ -1365,6 +1365,19 @@ const x = 1;
       execFileSync("git", ["push"], { cwd: cloneDir });
     }
 
+    it("compares a feature branch against the remote default when no local default exists", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+      execFileSync("git", ["branch", "-D", "main"], { cwd: repoDir });
+      commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        aheadBehind: { ahead: 1, behind: 0 },
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).toContain("feature.txt");
+    });
+
     it("pushes a branch that is ahead to its upstream", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
       commitFile(repoDir, "local.txt", "local\n", "local commit");
