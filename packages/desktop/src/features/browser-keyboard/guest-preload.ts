@@ -95,9 +95,12 @@ function stageShortcutForward(event: KeyboardEvent): void {
         return;
       }
       completedEvent.preventDefault();
-      awaitingKeyUp =
+      if (
         tracksHoldRelease &&
-        (completedEvent.ctrlKey || completedEvent.altKey || completedEvent.metaKey);
+        (completedEvent.ctrlKey || completedEvent.altKey || completedEvent.metaKey)
+      ) {
+        awaitingKeyUp = true;
+      }
       ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
         alt: completedEvent.altKey,
         browserId: shortcutBrowserId,
