@@ -1,3 +1,4 @@
+import { isWeb } from "@/constants/platform";
 import { usesDesktopBindings } from "./internal/conventions";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
@@ -234,8 +235,13 @@ export function useKeyboardShortcuts({
   const chordChanged = useStableEvent(
     (previous: ChordState, next: ChordState, input: KeyboardSourceInput | null) => {
       const isBrowserInput = input !== null && "browserId" in input.event;
+      const nativeChordChanged =
+        !isWeb &&
+        (previous.step !== next.step ||
+          previous.candidateIndices.length !== next.candidateIndices.length);
       if (
         !input ||
+        nativeChordChanged ||
         shouldPublishBrowserShortcutPolicy({
           isBrowserInput,
           previousChordState: previous,
