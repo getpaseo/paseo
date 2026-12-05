@@ -866,6 +866,17 @@ function TabChip({
     [onCloseTab, tab.tabId],
   );
 
+  // A menu or dialog that opens over the chip moves the pointer off it without a pointer-leave,
+  // so the chip would keep looking hovered (and keep its close control) after the menu closes.
+  const handleTabMenuOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) return;
+      setHovered(false);
+      setHoveredCloseTabKey((current) => (current === tab.key ? null : current));
+    },
+    [setHoveredCloseTabKey, tab.key],
+  );
+
   const tabAccessibilityState = useMemo(() => ({ selected: isActive }), [isActive]);
   const testIdentity =
     tab.target.kind === "new_tab" ? tab.tabId : buildDeterministicWorkspaceTabId(tab.target);
@@ -882,7 +893,7 @@ function TabChip({
       onPointerEnter={handleTabPointerEnter}
       onPointerLeave={handleTabPointerLeave}
     >
-      <ContextMenu key={tab.key}>
+      <ContextMenu key={tab.key} onOpenChange={handleTabMenuOpenChange}>
         <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
           <TooltipTrigger asChild triggerRefProp="triggerRef">
             <ContextMenuTrigger
