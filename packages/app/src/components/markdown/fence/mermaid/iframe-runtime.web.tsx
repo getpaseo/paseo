@@ -43,7 +43,6 @@ export function MermaidIframeRuntime({
   onRenderFailed,
 }: MermaidIframeRuntimeProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [runtimeHtml, setRuntimeHtml] = useState<string | null>();
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
   const [runtimeHtml, setRuntimeHtml] = useState(loadedRuntimeHtml);
@@ -90,26 +89,6 @@ export function MermaidIframeRuntime({
   }, [request, sendRequest]);
 
   useEffect(() => {
-    let mounted = true;
-    async function loadRuntime() {
-      try {
-        const { mermaidRuntimeHtml } = await import("./runtime/html.gen");
-        if (mounted) setRuntimeHtml(mermaidRuntimeHtml);
-      } catch {
-        if (mounted) setRuntimeHtml(null);
-      }
-    }
-    void loadRuntime();
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (runtimeHtml === null && request) onRenderFailed(request.revision);
-  }, [runtimeHtml, request, onRenderFailed]);
-
-  useEffect(() => {
     function receiveMessage(event: MessageEvent): void {
       if (event.source !== iframeRef.current?.contentWindow) return;
       const message = parseMermaidRuntimeMessage(event.data);
@@ -130,11 +109,10 @@ export function MermaidIframeRuntime({
     return () => window.removeEventListener("message", receiveMessage);
   }, [onRenderFailed, onRendered, sendRequest]);
 
-  if (!runtimeHtml) return null;
+  if (runtimeHtml === null) return null;
 
   // `inert` (not just tabIndex) because the Modal focus trap focuses descendants
   // programmatically; a focused iframe swallows every keystroke, including Escape.
-  if (runtimeHtml === null) return null;
   return (
     <iframe
       ref={iframeRef}
