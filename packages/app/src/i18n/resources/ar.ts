@@ -2899,6 +2899,9 @@ export const ar: TranslationResources = {
         missingKey: "مفتاح API مفقود",
         baseUrl: "عنوان URL الأساسي",
         baseUrlHint: "للخوادم المتوافقة مع OpenAI. اتركه فارغًا لاستخدام OpenAI.",
+        modelPlaceholder: "ابحث عن معرّف النموذج أو أدخله...",
+        voicePlaceholder: "ابحث عن معرّف الصوت أو أدخله...",
+        useCustomPrefix: "استخدام",
       },
       models: {
         loading: "جارٍ تحميل النماذج...",

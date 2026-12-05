@@ -2834,6 +2834,9 @@ export const zhCN: TranslationResources = {
         missingKey: "缺少 API 密钥",
         baseUrl: "基础 URL",
         baseUrlHint: "用于兼容 OpenAI 的服务器。留空则使用 OpenAI。",
+        modelPlaceholder: "搜索或输入模型 ID...",
+        voicePlaceholder: "搜索或输入音色 ID...",
+        useCustomPrefix: "使用",
       },
       models: {
         loading: "正在加载模型...",
