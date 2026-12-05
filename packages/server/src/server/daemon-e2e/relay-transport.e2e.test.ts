@@ -114,6 +114,8 @@ async function openUpdatedRelayClient(args: {
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
   messages: unknown[];
+  wireOutbound: Array<{ isBinary: boolean; byteLength: number }>;
+  wireInbound: Array<{ isBinary: boolean; byteLength: number }>;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
 }> {
@@ -125,8 +127,16 @@ async function openUpdatedRelayClient(args: {
       role: "client",
     }),
   );
+  const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
+  const wireInbound: Array<{ isBinary: boolean; byteLength: number }> = [];
   const transport: Transport = {
-    send: (data) => ws.send(data),
+    send: (data) => {
+      wireOutbound.push({
+        isBinary: typeof data !== "string",
+        byteLength: typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength,
+      });
+      ws.send(data);
+    },
     close: (code?: number, reason?: string) => ws.close(code, reason),
     onmessage: null,
     onclose: null,
@@ -134,6 +144,7 @@ async function openUpdatedRelayClient(args: {
   };
   ws.on("message", (data, isBinary) => {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
+    wireInbound.push({ isBinary, byteLength: buffer.byteLength });
     transport.onmessage?.({
       data: isBinary
         ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
@@ -202,6 +213,8 @@ async function openUpdatedRelayClient(args: {
     channel,
     serverInfo: serverInfoMessage.message.payload,
     messages,
+    wireOutbound,
+    wireInbound,
     waitFor,
     close: () => ws.close(),
   };
@@ -987,11 +1000,27 @@ async function waitForCapturedLog(
         expect(client.channel.securityMode()).toBe("protected");
         expect(client.serverInfo.features?.relayProtectedSecurity).toBe(true);
 
-        await client.channel.send(JSON.stringify({ type: "ping" }));
+        const pingPayload = JSON.stringify({ type: "ping" });
+        const outboundBeforePing = client.wireOutbound.length;
+        const inboundBeforePing = client.wireInbound.length;
+        await client.channel.send(pingPayload);
         const pong = await client.waitFor(
           (message) => (message as { type?: string }).type === "pong",
         );
         expect(pong).toEqual({ type: "pong" });
+        // Handshake frames (e2ee_hello / e2ee_ready) are text; every protected
+        // application JSON frame (hello, server_info, ping, pong) crosses as binary.
+        expect(client.wireOutbound[0]?.isBinary).toBe(false);
+        expect(client.wireInbound[0]?.isBinary).toBe(false);
+        const pingWire = client.wireOutbound[outboundBeforePing];
+        expect(pingWire?.isBinary).toBe(true);
+        expect(pingWire?.byteLength).toBe(client.channel.outboundWireByteLength(pingPayload));
+        const postHandshakeInbound = client.wireInbound.slice(1);
+        expect(postHandshakeInbound.length).toBeGreaterThanOrEqual(2);
+        expect(postHandshakeInbound.every((frame) => frame.isBinary)).toBe(true);
+        expect(client.wireInbound.slice(inboundBeforePing).every((frame) => frame.isBinary)).toBe(
+          true,
+        );
         await waitForCapturedLog(
           lines,
           (line) => line.includes('"securityMode":"protected"'),
