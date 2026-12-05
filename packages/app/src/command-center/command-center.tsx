@@ -56,6 +56,7 @@ import {
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
+import { usesCompactBottomSheet } from "@/constants/presentation";
 import { useAggregatedAgents, type AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { useProjects } from "@/hooks/use-projects";
 import { useTimeAgo } from "@/hooks/use-time-ago";
@@ -991,7 +992,7 @@ export function CommandCenter() {
   const bottomSheetListRef = useRef<BottomSheetFlatListMethods>(null);
   const inputRef = useRef<EditingTextInputHandle>(null);
   const bottomSheetInputRef = useRef<EditingTextInputHandle>(null);
-  const showBottomSheet = isCompact && isNative;
+  const showBottomSheet = isCompact && usesCompactBottomSheet;
   const getInputHandle = useCallback(
     () => (showBottomSheet ? bottomSheetInputRef.current : inputRef.current),
     [showBottomSheet],
