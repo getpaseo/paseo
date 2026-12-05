@@ -3,6 +3,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+import { insertAtSelection } from "../insert-text";
+import type { ComposerInputSnapshot } from "./input";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
@@ -61,12 +63,12 @@ interface SendActionContext {
 }
 
 interface DictationTranscriptContext {
-  value: string;
+  input: ComposerInputSnapshot;
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   onSubmit: (payload: MessagePayload) => void;
-  replaceText: (text: string) => void;
+  replaceText: (text: string, selection?: ComposerInputSnapshot["selection"]) => void;
   attachments: MessagePayload["attachments"];
   cwd: string;
   autoSend: boolean;
@@ -74,24 +76,27 @@ interface DictationTranscriptContext {
 
 export function applyDictationTranscript(text: string, ctx: DictationTranscriptContext): void {
   if (!text) return;
-  const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
-  const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
+  const selection = resolveRetainedSelection(ctx.input.selection, ctx.input.text.length);
+  const before = ctx.input.text.slice(0, selection.start);
+  const after = ctx.input.text.slice(selection.end);
+  const leadingSpace = /\S$/.test(before) ? " " : "";
+  const trailingSpace = /^[\p{L}\p{N}]/u.test(after) ? " " : "";
+  const next = insertAtSelection(
+    { text: ctx.input.text, selection },
+    `${leadingSpace}${text}${trailingSpace}`,
+  );
 
-  if (!ctx.autoSend) {
-    ctx.replaceText(nextValue);
-    return;
-  }
-
-  ctx.replaceText(nextValue);
+  ctx.replaceText(next.text, next.selection);
+  if (!ctx.autoSend) return;
 
   if (ctx.defaultSendBehavior === "queue" && ctx.isAgentRunning && ctx.onQueue) {
-    ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd });
+    ctx.onQueue({ text: next.text, attachments: ctx.attachments, cwd: ctx.cwd });
     ctx.replaceText("");
     return;
   }
 
   ctx.onSubmit({
-    text: nextValue,
+    text: next.text,
     attachments: ctx.attachments,
     cwd: ctx.cwd,
     forceSend: ctx.isAgentRunning || undefined,
