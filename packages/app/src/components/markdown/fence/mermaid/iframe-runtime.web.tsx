@@ -17,6 +17,25 @@ interface MermaidIframeRuntimeProps {
   onRenderFailed: (revision: number) => void;
 }
 
+// The embedded runtime is ~3.4 MiB. Loading it through `import()` keeps it out of the web entry
+// chunk (Cloudflare Pages rejects files over 25 MiB); Metro emits it as its own async chunk.
+let loadedRuntimeHtml: string | null = null;
+let runtimeHtmlLoad: Promise<string> | null = null;
+
+function loadMermaidRuntimeHtml(): Promise<string> {
+  runtimeHtmlLoad ??= import("./runtime/html.gen").then(
+    ({ mermaidRuntimeHtml }) => {
+      loadedRuntimeHtml = mermaidRuntimeHtml;
+      return mermaidRuntimeHtml;
+    },
+    (error: unknown) => {
+      runtimeHtmlLoad = null;
+      throw error;
+    },
+  );
+  return runtimeHtmlLoad;
+}
+
 /** Sandboxed Mermaid renderer. Sizing and gestures belong to the surrounding viewport. */
 export function MermaidIframeRuntime({
   request,
@@ -24,9 +43,33 @@ export function MermaidIframeRuntime({
   onRenderFailed,
 }: MermaidIframeRuntimeProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [runtimeHtml, setRuntimeHtml] = useState<string | null>();
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
+  const [runtimeHtml, setRuntimeHtml] = useState(loadedRuntimeHtml);
+  const [runtimeLoadFailed, setRuntimeLoadFailed] = useState(false);
+
+  useEffect(() => {
+    if (runtimeHtml !== null) return;
+    let cancelled = false;
+    async function load() {
+      try {
+        const html = await loadMermaidRuntimeHtml();
+        if (!cancelled) setRuntimeHtml(html);
+      } catch {
+        if (!cancelled) setRuntimeLoadFailed(true);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [runtimeHtml]);
+
+  // Without the runtime nothing can render, so each revision fails and the host shows the source.
+  const revision = request?.revision;
+  useEffect(() => {
+    if (runtimeLoadFailed && revision !== undefined) onRenderFailed(revision);
+  }, [onRenderFailed, revision, runtimeLoadFailed]);
 
   const sendRequest = useCallback((current: MermaidRenderRequest | null) => {
     const target = iframeRef.current?.contentWindow;
@@ -44,26 +87,6 @@ export function MermaidIframeRuntime({
   useEffect(() => {
     sendRequest(driverRef.current?.update(request) ?? null);
   }, [request, sendRequest]);
-
-  useEffect(() => {
-    let mounted = true;
-    async function loadRuntime() {
-      try {
-        const { mermaidRuntimeHtml } = await import("./runtime/html.gen");
-        if (mounted) setRuntimeHtml(mermaidRuntimeHtml);
-      } catch {
-        if (mounted) setRuntimeHtml(null);
-      }
-    }
-    void loadRuntime();
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (runtimeHtml === null && request) onRenderFailed(request.revision);
-  }, [runtimeHtml, request, onRenderFailed]);
 
   useEffect(() => {
     function receiveMessage(event: MessageEvent): void {
@@ -86,7 +109,7 @@ export function MermaidIframeRuntime({
     return () => window.removeEventListener("message", receiveMessage);
   }, [onRenderFailed, onRendered, sendRequest]);
 
-  if (!runtimeHtml) return null;
+  if (runtimeHtml === null) return null;
 
   // `inert` (not just tabIndex) because the Modal focus trap focuses descendants
   // programmatically; a focused iframe swallows every keystroke, including Escape.
