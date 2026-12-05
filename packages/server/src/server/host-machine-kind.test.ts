@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyLinuxMachine,
   classifyMacModel,
+  detectHostMachineKind,
   parseMacIoregProductName,
   type LinuxMachineProbeInput,
 } from "./host-machine-kind";
@@ -90,5 +91,62 @@ describe("classifyLinuxMachine", () => {
 
   it("returns null when no marker matches", () => {
     expect(classifyLinuxMachine(linuxProbe())).toBeNull();
+  });
+});
+
+describe("Apple Silicon host icon (issue #10997)", () => {
+  const expertCommand = "/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice";
+  const productCommand = "/usr/sbin/ioreg -r -c IOPlatformDevice -k product-name -d 1";
+  const sysctlCommand = "/usr/sbin/sysctl -n hw.model";
+  const expertDeviceOutput = `
+    "compatible" = <"J516sAP","Mac15,7","AppleARM">
+    "model" = <"Mac15,7">
+  `;
+  const platformDeviceOutput = `
+    +-o product  <class IOPlatformDevice>
+      "product-name" = <"MacBook Pro (16-inch, Nov 2023)">
+  `;
+
+  function macProbe(outputs: Map<string, string>) {
+    const calls: string[] = [];
+    async function run(file: string, args: string[]): Promise<{ stdout: string }> {
+      const command = [file, ...args].join(" ");
+      calls.push(command);
+      const stdout = outputs.get(command);
+      if (stdout === undefined) throw new Error(`No fixture for ${command}`);
+      return { stdout };
+    }
+    return { calls, run };
+  }
+
+  it("detects a laptop using IOPlatformDevice when the expert node gives a generic ID", async () => {
+    const probe = macProbe(
+      new Map([
+        [expertCommand, expertDeviceOutput],
+        [productCommand, platformDeviceOutput],
+        [sysctlCommand, "Mac15,7\n"],
+      ]),
+    );
+    expect(await detectHostMachineKind("darwin", probe.run)).toBe("laptop");
+    expect(probe.calls).toEqual([expertCommand, productCommand]);
+  });
+
+  it("stops probing when the expert node identifies the Mac", async () => {
+    const intel = `"model" = <"MacBookPro16,1">
+"product-name" = <"MacBook Pro">`;
+    const probe = macProbe(new Map([[expertCommand, intel]]));
+    expect(await detectHostMachineKind("darwin", probe.run)).toBe("laptop");
+    expect(probe.calls).toEqual([expertCommand]);
+  });
+
+  it("uses sysctl when the expert node is generic and the product probe fails", async () => {
+    const probe = macProbe(
+      new Map([
+        [expertCommand, expertDeviceOutput],
+        [sysctlCommand, "Macmini8,1\n"],
+      ]),
+    );
+    expect(await detectHostMachineKind("darwin", probe.run)).toBe("mini");
+    expect(probe.calls).toEqual([expertCommand, productCommand, sysctlCommand]);
   });
 });
