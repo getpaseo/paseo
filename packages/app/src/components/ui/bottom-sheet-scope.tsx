@@ -1,6 +1,8 @@
 import React, {
   createContext,
+  useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   type MutableRefObject,
   type ReactNode,
@@ -22,17 +24,28 @@ export type SheetContentDragGesture = MutableRefObject<GestureType | undefined>;
  */
 export type AttachSheetContentDrag = (gesture: SheetContentDragGesture) => () => void;
 
+export interface SheetScrollMetricsReporter {
+  registerScroll: () => () => void;
+  reportLayoutHeight: (height: number) => void;
+  reportContentHeight: (height: number) => void;
+}
+
 interface BottomSheetScopeValue {
   attachContentDrag: AttachSheetContentDrag;
+  reportScrollMetrics?: SheetScrollMetricsReporter;
 }
 
 const BottomSheetScopeContext = createContext<BottomSheetScopeValue | null>(null);
 
 export function BottomSheetScope({
   attachContentDrag,
+  reportScrollMetrics,
   children,
 }: BottomSheetScopeValue & { children: ReactNode }) {
-  const value = useMemo(() => ({ attachContentDrag }), [attachContentDrag]);
+  const value = useMemo(
+    () => ({ attachContentDrag, reportScrollMetrics }),
+    [attachContentDrag, reportScrollMetrics],
+  );
   return (
     <BottomSheetScopeContext.Provider value={value}>{children}</BottomSheetScopeContext.Provider>
   );
@@ -44,4 +57,43 @@ export function useIsInsideBottomSheet(): boolean {
 
 export function useAttachSheetContentDrag(): AttachSheetContentDrag | undefined {
   return useContext(BottomSheetScopeContext)?.attachContentDrag;
+}
+
+export function useSheetScrollMetricsProps<
+  L extends { nativeEvent: { layout: { height: number } } },
+>(
+  enabled: boolean,
+  onLayout: ((event: L) => void) | undefined,
+  onContentSizeChange: ((width: number, height: number) => void) | undefined,
+): {
+  onLayout: ((event: L) => void) | undefined;
+  onContentSizeChange: ((width: number, height: number) => void) | undefined;
+} {
+  const reporter = useContext(BottomSheetScopeContext)?.reportScrollMetrics;
+  const active = enabled && reporter !== undefined;
+  useLayoutEffect(() => {
+    if (!active || !reporter) return undefined;
+    return reporter.registerScroll();
+  }, [active, reporter]);
+  const handleLayout = useCallback(
+    (event: L) => {
+      if (active && reporter) {
+        reporter.reportLayoutHeight(event.nativeEvent.layout.height);
+      }
+      onLayout?.(event);
+    },
+    [active, onLayout, reporter],
+  );
+  const handleContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      if (active && reporter) {
+        reporter.reportContentHeight(height);
+      }
+      onContentSizeChange?.(width, height);
+    },
+    [active, onContentSizeChange, reporter],
+  );
+  return active
+    ? { onLayout: handleLayout, onContentSizeChange: handleContentSizeChange }
+    : { onLayout, onContentSizeChange };
 }

@@ -72,10 +72,19 @@ export type ActionStatus = "idle" | "pending" | "success";
  *
  * It also carries the page's depth, so the two presentations cannot disagree about what a page is.
  */
-export function MenuPage({ depth, children }: PropsWithChildren<{ depth: number }>): ReactElement {
+function resolveMenuPageStyle(raw: boolean | "fill") {
+  if (raw === "fill") return styles.rawFillPage;
+  return raw ? styles.rawPage : styles.page;
+}
+
+export function MenuPage({
+  depth,
+  raw = false,
+  children,
+}: PropsWithChildren<{ depth: number; raw?: boolean | "fill" }>): ReactElement {
   return (
     <MenuDepthProvider value={depth}>
-      <View style={styles.page}>{children}</View>
+      <View style={resolveMenuPageStyle(raw)}>{children}</View>
     </MenuDepthProvider>
   );
 }
@@ -450,6 +459,15 @@ const styles = StyleSheet.create((theme) => ({
   page: {
     paddingVertical: theme.spacing[1],
     gap: MENU_ROW_GAP,
+  },
+  rawPage: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  rawFillPage: {
+    flex: 1,
+    minHeight: 0,
   },
   labelContainer: {
     paddingHorizontal: theme.spacing[3],

@@ -19,7 +19,7 @@ function pluginSource(workspaceId: string, agentId: string): string {
   return `import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { useWorkspace } from "@getpaseo/plugin/client";
-import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 
 function InboxScreen({ theme, params }) {
   return (
@@ -32,7 +32,7 @@ function InboxScreen({ theme, params }) {
 function InboxPopover({ theme, layout, close, openScreen }) {
   const workspaceName = useWorkspace(${JSON.stringify(workspaceId)}, (w) => w.name);
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ padding: 12, gap: 10 }}>
       <Text style={{ color: theme.colors.foreground, fontSize: 16 }}>Inbox decisions</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Workspace: {workspaceName}</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>
@@ -56,9 +56,76 @@ function InboxPopover({ theme, layout, close, openScreen }) {
   );
 }
 
+function TallDecisionsPopover({ theme, close }) {
+  return (
+    <View style={{ flex: 1, minHeight: 0 }}>
+      <View
+        testID="tall-popover-header"
+        style={{
+          paddingHorizontal: 14,
+          paddingVertical: 12,
+          borderBottomWidth: 1,
+          borderBottomColor: theme.colors.border,
+        }}
+      >
+        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Open decisions</Text>
+      </View>
+      <ScrollView testID="tall-popover-scroll" style={{ flex: 1 }}>
+        {Array.from({ length: 24 }, (_, index) => (
+          <View
+            key={index}
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 10,
+              borderBottomWidth: 1,
+              borderBottomColor: theme.colors.border,
+            }}
+          >
+            <Text style={{ color: theme.colors.foreground }}>{"Decision item " + index}</Text>
+          </View>
+        ))}
+      </ScrollView>
+      <View
+        testID="tall-popover-footer"
+        style={{
+          paddingHorizontal: 14,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderTopColor: theme.colors.border,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Submit decisions"
+          onPress={close}
+          style={{
+            paddingVertical: 8,
+            paddingHorizontal: 12,
+            borderRadius: 6,
+            backgroundColor: theme.colors.surface2,
+            alignItems: "center",
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground }}>Submit</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function TallDecisionsPill({ openPopover }) {
+  return (
+    <ComposerPill
+      icon="ListChecks"
+      label="All decisions"
+      onPress={() => openPopover(TallDecisionsPopover)}
+    />
+  );
+}
+
 function LivePopover({ theme, close }) {
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Live popover content</Text>
       <Pressable
         accessibilityRole="button"
@@ -125,6 +192,7 @@ export default function contribute(client) {
   const removeQuiet = client.addComposerPillItem({ id: "quiet", title: "Quiet", Component: QuietPill });
   const removeAction = client.addComposerPillItem({ id: "action", title: "Run check", Component: ActionPill });
   const removeInbox = client.addComposerPillItem({ id: "inbox", title: "Inbox decisions", Component: InboxPill });
+  const removeTall = client.addComposerPillItem({ id: "tall", title: "All decisions", Component: TallDecisionsPill });
 
   const live = client.addComposerPill({
     id: "live-popover",
@@ -183,6 +251,7 @@ export default function contribute(client) {
     removeQuiet();
     removeAction();
     removeInbox();
+    removeTall();
     live.remove();
     dynamicMenu.remove();
   };
@@ -339,6 +408,78 @@ test("declarative addComposerPillItem + ComposerPill and imperative pill fixes w
       await qaScreenshot(page, "04-compact-sheet");
       await page.getByRole("button", { name: "Close inbox popover", exact: true }).click();
       await expect(compactLabel).toHaveCount(0);
+    });
+
+    await test.step("tall raw-canvas popover caps at <= 440px on desktop and <= 80% on compact sheet with pinned header/footer and scrolling body", async () => {
+      const tallPill = page.getByRole("button", { name: "All decisions", exact: true });
+      await page.setViewportSize(WIDE);
+      await expect(tallPill).toBeVisible();
+      await tallPill.click();
+
+      const desktopSurface = page.getByTestId(`plugin-composer-pill-${PLUGIN_ID}-tall-popover`);
+      const desktopHeader = page.getByTestId("tall-popover-header");
+      const desktopFooter = page.getByTestId("tall-popover-footer");
+      const desktopScroll = page.getByTestId("tall-popover-scroll");
+      await expect(desktopHeader).toBeVisible();
+      await expect(desktopFooter).toBeVisible();
+      await expectStill(desktopHeader);
+
+      const desktopSurfaceBox = (await desktopSurface.boundingBox())!;
+      const desktopHeaderBox = (await desktopHeader.boundingBox())!;
+      const desktopFooterBox = (await desktopFooter.boundingBox())!;
+      expect(desktopSurfaceBox.height).toBeLessThanOrEqual(441);
+      // 0px outer padding (1px surface border only).
+      expect(Math.abs(desktopHeaderBox.y - desktopSurfaceBox.y - 1)).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(
+          desktopSurfaceBox.y +
+            desktopSurfaceBox.height -
+            (desktopFooterBox.y + desktopFooterBox.height) -
+            1,
+        ),
+      ).toBeLessThanOrEqual(1);
+
+      const desktopCanScroll = await desktopScroll.evaluate(
+        (node) => node.scrollHeight > node.clientHeight + 1,
+      );
+      expect(desktopCanScroll).toBe(true);
+      await desktopScroll.evaluate((node) => {
+        node.scrollTop = node.scrollHeight;
+      });
+      await expect(page.getByText("Decision item 23", { exact: true })).toBeVisible();
+      expect((await desktopHeader.boundingBox())!.y).toBe(desktopHeaderBox.y);
+      expect((await desktopFooter.boundingBox())!.y).toBe(desktopFooterBox.y);
+      await qaScreenshot(page, "05-desktop-tall-popover");
+
+      await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
+      await expect(desktopHeader).toHaveCount(0);
+
+      await page.setViewportSize(COMPACT);
+      await tallPill.click();
+      const sheetContent = page.getByTestId(
+        `plugin-composer-pill-${PLUGIN_ID}-tall-popover-content`,
+      );
+      await expect(sheetContent).toBeVisible();
+      await expectStill(sheetContent);
+
+      const compactBox = (await sheetContent.boundingBox())!;
+      const compactHeaderBox = (await desktopHeader.boundingBox())!;
+      const compactFooterBox = (await desktopFooter.boundingBox())!;
+      expect(compactBox.height).toBeLessThanOrEqual(COMPACT.height * 0.8 + 1);
+      expect(compactFooterBox.y + compactFooterBox.height).toBeLessThanOrEqual(COMPACT.height + 1);
+      const compactCanScroll = await desktopScroll.evaluate(
+        (node) => node.scrollHeight > node.clientHeight + 1,
+      );
+      expect(compactCanScroll).toBe(true);
+      await desktopScroll.evaluate((node) => {
+        node.scrollTop = node.scrollHeight;
+      });
+      await expect(page.getByText("Decision item 23", { exact: true })).toBeVisible();
+      expect((await desktopHeader.boundingBox())!.y).toBe(compactHeaderBox.y);
+      expect((await desktopFooter.boundingBox())!.y).toBe(compactFooterBox.y);
+      await qaScreenshot(page, "06-compact-tall-sheet");
+      await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
+      await expect(desktopHeader).toHaveCount(0);
     });
   } finally {
     await client.removePlugin(PLUGIN_ID).catch(() => undefined);

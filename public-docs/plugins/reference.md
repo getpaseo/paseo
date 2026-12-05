@@ -1228,6 +1228,13 @@ of its items, else the first host.
 `Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
 closes the popover.
 
+Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
+(`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
+80% screen height with host bottom safe-area clearance on compact layouts). Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from
+`@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`)
+so one layout works identically in desktop popovers and mobile bottom sheets.
+
 Render the item with the sidebar kit from `@getpaseo/plugin/client/ui`:
 
 | Component          | Props and behavior                                                                                                                                                                                                                                                                                 |
@@ -1245,7 +1252,7 @@ import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
   return (
-    <Pressable onPress={() => openScreen({ screenId: "sync" })}>
+    <Pressable style={{ padding: 12 }} onPress={() => openScreen({ screenId: "sync" })}>
       <Text style={{ color: theme.colors.foreground }}>Open sync history</Text>
     </Pressable>
   );
@@ -1579,10 +1586,12 @@ would fight Paseo's gestures. They accept React Native props and refs.
   a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
   the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
   can lose the swipe to a panel on iOS and Android.
-- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
-  below.
+- **Every scroller in a modal or popover.** In a compact sheet, the list shares the sheet's drag, as described
+  below. Popovers have no host scroll wrapper, so wrap scrollable popover bodies in `<ScrollView>` or
+  `<FlatList>` (`style={{ flex: 1 }}` inside a `<View style={{ flex: 1, minHeight: 0 }}>` container);
+  they render ordinary scrollers in desktop popovers and sheet-aware scrollers in compact bottom sheets.
 
-A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+A vertical scroller outside a modal or popover behaves the same from either import. Do not import bottom-sheet
 or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
@@ -3143,7 +3152,7 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover.
+`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
@@ -3166,7 +3175,7 @@ import { Text, View } from "react-native";
 
 function ReviewSummary({ theme }: PluginPopoverProps) {
   return (
-    <View>
+    <View style={{ padding: 12 }}>
       <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
     </View>
   );
@@ -3317,8 +3326,13 @@ Render a React Native icon or indicator within the supplied size. Paseo bounds t
 owns all pointer interaction. The icon component can use plugin hooks.
 
 `PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
-Render the body only; Paseo owns anchoring, scrolling, padding, and sheet presentation. Content can
-use `usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
+Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
+sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
+your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui`
+(`Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer` inside `<View style={{ flex: 1, minHeight: 0 }}>`)
+so one layout works identically in desktop popovers and mobile bottom sheets. Content can use
+`usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
 
 The target context is one of:
 
