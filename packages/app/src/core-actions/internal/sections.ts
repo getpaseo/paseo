@@ -195,11 +195,14 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
 ];
 
 export interface ShortcutRow {
-  /** The action id. */
+  /**
+   * The action id for the action's first binding on this platform; the binding
+   * id for any further one, so every row has its own id.
+   */
   id: string;
   label: string;
   note?: string;
-  /** The binding a rebind edits: the action's first binding on this platform. */
+  /** The binding a rebind edits. An action with several bindings here has a row for each. */
   binding: EffectiveKeybinding;
   /** The keys that fire it, or `null` when the user unassigned it. */
   chord: ShortcutKey[][] | null;
@@ -218,25 +221,26 @@ export interface ShortcutSectionInput {
   rows: readonly { actionId: string; label: string }[];
 }
 
-function rowFor(
+function rowsFor(
   definition: { actionId: string; label: string; note?: string },
   bindings: readonly EffectiveKeybinding[],
   platform: DisplayPlatform,
-): ShortcutRow | null {
-  const binding = bindings.find(
-    (candidate) =>
-      candidate.actionId === definition.actionId && whenMatchesPlatform(candidate.when, platform),
-  );
-  if (!binding) {
-    return null;
+): ShortcutRow[] {
+  const rows: ShortcutRow[] = [];
+  for (const binding of bindings) {
+    if (binding.actionId !== definition.actionId || !whenMatchesPlatform(binding.when, platform)) {
+      continue;
+    }
+    const row: ShortcutRow = {
+      id: rows.length === 0 ? definition.actionId : binding.id,
+      label: definition.label,
+      binding,
+      chord: binding.parsedChord.length === 0 ? null : chordStringToShortcutKeys(binding.combo),
+    };
+    if (definition.note) row.note = definition.note;
+    rows.push(row);
   }
-  return {
-    id: definition.actionId,
-    label: definition.label,
-    ...(definition.note ? { note: definition.note } : {}),
-    binding,
-    chord: binding.parsedChord.length === 0 ? null : chordStringToShortcutKeys(binding.combo),
-  };
+  return rows;
 }
 
 /**
@@ -260,7 +264,7 @@ export function buildShortcutSections(input: {
     })),
   }));
   return [...core, ...(input.sections ?? [])].flatMap((section) => {
-    const rows = section.rows.flatMap((row) => rowFor(row, bindings, platform) ?? []);
+    const rows = section.rows.flatMap((row) => rowsFor(row, bindings, platform));
     return rows.length > 0 ? [{ id: section.id, title: section.title, rows }] : [];
   });
 }

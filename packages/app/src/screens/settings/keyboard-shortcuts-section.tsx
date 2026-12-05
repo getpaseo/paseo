@@ -21,11 +21,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { usePluginShortcutSections } from "@/plugins/shortcuts";
 import { useInstalledPlugins } from "@/plugins/registry";
-import {
-  buildShortcutSections,
-  type ShortcutRow as ShortcutRowModel,
-  type ShortcutSection,
-} from "@/core-actions";
+import { buildShortcutSections, type ShortcutRow as ShortcutRowModel } from "@/core-actions";
 import {
   getDisplayPlatform,
   isCaptureComplete,
@@ -34,10 +30,7 @@ import {
   useKeybindingRegistry,
   useKeybindings,
   useOverlayRegistration,
-  type CaptureCheck,
   type EffectiveKeybinding,
-  type KeybindingConflict,
-  type KeybindingRegistry,
 } from "@/keyboard";
 import {
   comboStringToShortcutKeys,
@@ -47,77 +40,19 @@ import {
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getDesktopHost } from "@/desktop/host";
+import { useActionRegistry } from "@/actions";
+import {
+  actionLabeler,
+  captureNoticeFor,
+  collisionNoticesFor,
+  type ShortcutNotice,
+} from "./shortcut-notices";
 
 const EMPTY_CAPTURED_COMBOS: string[] = [];
-
-/** What a row says about its keys beyond showing them. */
-type ShortcutNotice = { kind: "refused" } | { kind: "collision"; actionLabels: readonly string[] };
 
 function conflictQueryOptions() {
   const platform = getDisplayPlatform();
   return { mac: platform.isMac, desktop: platform.usesDesktopBindings };
-}
-
-function collisionNoticeFor(
-  conflicts: readonly KeybindingConflict[],
-  actionId: string,
-  labelForAction: ReadonlyMap<string, string>,
-): ShortcutNotice | null {
-  const actionLabels = [
-    ...new Set(
-      conflicts
-        .map((conflict) => conflict.conflictingBinding.actionId)
-        .filter((other) => other !== actionId)
-        .map((other) => labelForAction.get(other) ?? other),
-    ),
-  ];
-  return actionLabels.length > 0 ? { kind: "collision", actionLabels } : null;
-}
-
-function labelsByAction(sections: readonly ShortcutSection[]): ReadonlyMap<string, string> {
-  const labels = new Map<string, string>();
-  for (const section of sections) {
-    for (const row of section.rows) labels.set(row.id, row.label);
-  }
-  return labels;
-}
-
-/** The collision notice each row shows for the bindings as they stand, by action id. */
-function collisionNoticesFor(
-  registry: KeybindingRegistry,
-  labelForAction: ReadonlyMap<string, string>,
-): ReadonlyMap<string, ShortcutNotice> {
-  // A pair names both bindings, so each action hears about the other, whichever
-  // of its bindings is the one that collides.
-  const conflictsByAction = new Map<string, KeybindingConflict[]>();
-  function add(actionId: string, conflict: KeybindingConflict): void {
-    conflictsByAction.set(actionId, [...(conflictsByAction.get(actionId) ?? []), conflict]);
-  }
-  for (const conflict of registry.getConflicts(conflictQueryOptions())) {
-    add(conflict.binding.actionId, conflict);
-    add(conflict.conflictingBinding.actionId, {
-      ...conflict,
-      binding: conflict.conflictingBinding,
-      conflictingBinding: conflict.binding,
-    });
-  }
-  const notices = new Map<string, ShortcutNotice>();
-  for (const [actionId, conflicts] of conflictsByAction) {
-    const notice = collisionNoticeFor(conflicts, actionId, labelForAction);
-    if (notice !== null) notices.set(actionId, notice);
-  }
-  return notices;
-}
-
-/** What the row being captured says about the keys pressed so far. */
-function captureNoticeFor(
-  check: CaptureCheck,
-  actionId: string,
-  labelForAction: ReadonlyMap<string, string>,
-): ShortcutNotice | null {
-  return check.canFire
-    ? collisionNoticeFor(check.conflicts, actionId, labelForAction)
-    : { kind: "refused" };
 }
 
 function ShortcutNoticeText({ rowId, notice }: { rowId: string; notice: ShortcutNotice }) {
@@ -441,6 +376,7 @@ export function KeyboardShortcutsSection() {
 
   const isFocused = useIsFocused();
   const registry = useKeybindingRegistry();
+  const actions = useActionRegistry();
   const bindings = useKeybindings();
   const pluginSections = usePluginShortcutSections(useInstalledPlugins());
   const sections = useMemo(
@@ -454,9 +390,9 @@ export function KeyboardShortcutsSection() {
     [bindings, pluginSections, t],
   );
   const capturingBinding = findBinding(bindings, capturingBindingId);
-  const labelForAction = useMemo(() => labelsByAction(sections), [sections]);
+  const labelForAction = useMemo(() => actionLabeler(sections, actions), [sections, actions]);
   const collisionNotices = useMemo(
-    () => collisionNoticesFor(registry, labelForAction),
+    () => collisionNoticesFor(registry, conflictQueryOptions(), labelForAction),
     // Rebuilt with `sections`, which follow `bindings`, so it tracks the registry's conflicts.
     [registry, labelForAction],
   );
@@ -584,7 +520,7 @@ export function KeyboardShortcutsSection() {
                 const captureNotice =
                   captureCheck === null
                     ? null
-                    : captureNoticeFor(captureCheck, row.id, labelForAction);
+                    : captureNoticeFor(captureCheck, row.binding.actionId, labelForAction);
 
                 return (
                   <View key={row.id}>
@@ -599,7 +535,7 @@ export function KeyboardShortcutsSection() {
                       notice={
                         capturingBindingId === bindingId
                           ? captureNotice
-                          : (collisionNotices.get(row.id) ?? null)
+                          : (collisionNotices.get(bindingId) ?? null)
                       }
                       canSave={capturingBindingId !== bindingId || captureCheck?.canFire === true}
                       onStartCapture={startCapture}

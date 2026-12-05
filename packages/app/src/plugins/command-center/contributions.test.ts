@@ -194,6 +194,7 @@ describe("plugin Command Center contributions", () => {
       },
       reportError() {},
       shortcutKeys: () => null,
+      pluginName: (pluginId: string) => pluginId,
       canDispatch: () => true,
       dispatch() {},
     };
@@ -254,6 +255,7 @@ describe("plugin Command Center contributions", () => {
         throw error;
       },
       shortcutKeys: () => null,
+      pluginName: (pluginId: string) => pluginId,
       canDispatch: () => true,
       dispatch() {},
     });
@@ -281,6 +283,7 @@ describe("plugin Command Center contributions", () => {
         openAgentPanel() {},
       },
       reportError() {},
+      pluginName: (pluginId: string) => pluginId,
       shortcutKeys: (actionId) =>
         actionId === "plugin-review/open" ? [["mod", "shift", "r"]] : null,
       dispatch(actionId) {
@@ -299,6 +302,31 @@ describe("plugin Command Center contributions", () => {
     expect(dispatched).toEqual(["plugin-review/open"]);
   });
 
+  it("titles a plugin's group with its display name, not its install id", () => {
+    const rows = buildPluginCommandCenterContributions({
+      canDispatch: () => true,
+      plugins: [plugin(() => undefined)],
+      state: stateSource(),
+      workspaceId: workspace.id,
+      agentId: agent.id,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      pluginName: (pluginId) => (pluginId === "review" ? "Code review" : pluginId),
+      shortcutKeys: () => null,
+      dispatch() {},
+    });
+
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.map((row) => row.presentation)).toEqual(
+      rows.map(() => expect.objectContaining({ sectionTitle: "Code review" })),
+    );
+  });
+
   it("leaves out an action row while nothing can run its action", () => {
     const rows = buildPluginCommandCenterContributions({
       plugins: [plugin(() => undefined)],
@@ -313,6 +341,7 @@ describe("plugin Command Center contributions", () => {
       },
       reportError() {},
       shortcutKeys: () => null,
+      pluginName: (pluginId: string) => pluginId,
       canDispatch: (actionId) => actionId !== "plugin-review/open",
       dispatch() {},
     });
@@ -335,6 +364,7 @@ describe("plugin Command Center contributions", () => {
         },
         reportError() {},
         shortcutKeys: () => null,
+        pluginName: (pluginId: string) => pluginId,
         canDispatch: () => true,
         dispatch() {},
       }),

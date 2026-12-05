@@ -12,6 +12,7 @@ import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import { createPluginClientStateSource } from "../client-state/source";
 import { publishPluginLocation } from "../location";
 import { hostIdFromPathname } from "../routes";
+import { pluginDisplayName, usePluginList } from "../plugin-list";
 import { useInstalledPlugins } from "../registry";
 import { buildPluginCommandCenterContributions } from "./contributions";
 import { getFocusedAgentId } from "./context";
@@ -61,6 +62,11 @@ export function PluginCommandCenterActions() {
     () => (serverId ? createPluginClientStateSource(serverId) : null),
     [serverId],
   );
+  const configured = usePluginList(serverId ?? "", { enabled: serverId !== null });
+  const pluginNames = useMemo(
+    () => new Map((configured.data ?? []).map((item) => [item.id, pluginDisplayName(item)])),
+    [configured.data],
+  );
   const toast = useToast();
   const actionRunner = useCommandCenterActionRunner();
   const bindings = useKeybindings();
@@ -75,6 +81,7 @@ export function PluginCommandCenterActions() {
       reportError(error) {
         toast.error(error instanceof Error ? error.message : String(error));
       },
+      pluginName: (pluginId) => pluginNames.get(pluginId) ?? pluginId,
       shortcutKeys: (actionId) => displayKeysFor(bindings, actionId, getDisplayPlatform()),
       canDispatch: actionRunner.canDispatch,
       dispatch: actionRunner.dispatch,
@@ -84,6 +91,7 @@ export function PluginCommandCenterActions() {
     bindings,
     client,
     handedAgentId,
+    pluginNames,
     plugins,
     serverId,
     stateSource,

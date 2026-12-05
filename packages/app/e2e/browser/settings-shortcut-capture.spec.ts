@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
   cancelRebinding,
@@ -9,11 +10,14 @@ import {
 } from "../support/helpers/shortcut-settings";
 
 // Linux Chromium is not mac: Toggle command center is Ctrl+K, and Toggle
-// Explorer sidebar shows Ctrl+E while also answering to Ctrl+` (an alternate
-// binding its row does not display).
+// Explorer sidebar has a row for Ctrl+E and another for its alternate, Ctrl+`.
 const COMMAND_CENTER = "Toggle command center";
 const EXPLORER_SIDEBAR = "Toggle Explorer sidebar";
 const MODE_CYCLE = "Cycle agent mode";
+
+function explorerBackquoteRow(page: Page) {
+  return shortcutRow(page, EXPLORER_SIDEBAR).filter({ hasText: "`" });
+}
 
 test.describe("Settings → Shortcuts capture", () => {
   test("refuses a key that can never fire, warns on a collision and lets the user's choice win", async ({
@@ -51,9 +55,11 @@ test.describe("Settings → Shortcuts capture", () => {
       await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(
         `Also used by ${EXPLORER_SIDEBAR}`,
       );
-      await expect(shortcutRow(page, EXPLORER_SIDEBAR)).toContainText(
-        `Also used by ${COMMAND_CENTER}`,
-      );
+      await expect(shortcutRow(page, EXPLORER_SIDEBAR)).toHaveCount(2);
+      await expect(explorerBackquoteRow(page)).toContainText(`Also used by ${COMMAND_CENTER}`);
+      await expect(
+        shortcutRow(page, EXPLORER_SIDEBAR).filter({ hasNotText: "`" }),
+      ).not.toContainText("Also used by");
     });
 
     await test.step("runs the user's shortcut, not the default it shares keys with", async () => {

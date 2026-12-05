@@ -19,6 +19,8 @@ export interface PluginCommandCenterSource {
   agentId: string | null;
   navigation: PluginNavigation;
   reportError(error: unknown): void;
+  /** The plugin's display name, the title of its group. */
+  pluginName(pluginId: string): string;
   /** The keys a row shows for a registry action id, if it has any. */
   shortcutKeys(actionId: string): ShortcutKey[][] | null;
   /** Whether a registry action can run now; a row for one that cannot is left out. */
@@ -54,7 +56,7 @@ export function buildPluginCommandCenterContributions(
           presentation: {
             kind: "action",
             title: plugin.i18n.resolve(action.title, plugin.locale),
-            sectionTitle: plugin.id,
+            sectionTitle: source.pluginName(plugin.id),
             ...(action.icon !== undefined
               ? { icon: getCommandCenterIcon(pluginIconComponent(action.icon)) }
               : {}),
@@ -127,7 +129,7 @@ export function buildPluginCommandCenterContributions(
         presentation: {
           kind: "action",
           title: plugin.i18n.resolve(item.title, plugin.locale),
-          sectionTitle: plugin.id,
+          sectionTitle: source.pluginName(plugin.id),
           icon: getCommandCenterIcon(pluginIconComponent(item.icon)),
         },
         run,

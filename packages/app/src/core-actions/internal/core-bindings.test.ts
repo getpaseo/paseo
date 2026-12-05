@@ -1059,6 +1059,62 @@ describe("shortcut sections", () => {
     });
   });
 
+  // A row edits one binding, so an action with two keys needs two rows or the
+  // second key is invisible and cannot be rebound.
+  it("lists a row for each binding of a core action with several, the first under the action id", () => {
+    const rows = sectionsFor({ isMac: true, usesDesktopBindings: true })
+      .flatMap((section) => section.rows)
+      .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
+
+    expect(rows.map((row) => row.binding.id)).toEqual([
+      "sidebar-toggle-right-cmd-e-mac",
+      "sidebar-toggle-right-ctrl-backquote",
+    ]);
+    expect(rows.map((row) => row.id)).toEqual([
+      "paseo/sidebar.toggle.right",
+      "sidebar-toggle-right-ctrl-backquote",
+    ]);
+    expect(new Set(rows.map((row) => row.label)).size).toBe(1);
+  });
+
+  it("lists a row for each binding of a plugin action", () => {
+    const core = createRecordingCoreRegistries();
+    core.actions.registerAction({ id: "plugin-inbox/answer", title: "Answer decision" });
+    core.keybindings.registerBinding({
+      id: "plugin-inbox/answer",
+      actionId: "plugin-inbox/answer",
+      combo: "L",
+    });
+    core.keybindings.registerBinding({
+      id: "plugin-inbox/answer-enter",
+      actionId: "plugin-inbox/answer",
+      combo: "Enter",
+    });
+    const sections = buildShortcutSections({
+      bindings: core.keybindings.getBindings(),
+      platform: { isMac: true, usesDesktopBindings: true },
+      translate,
+      sections: [
+        {
+          id: "plugin:inbox",
+          title: "Inbox",
+          rows: [{ actionId: "plugin-inbox/answer", label: "Answer decision" }],
+        },
+      ],
+    });
+
+    expect(
+      sections.at(-1)?.rows.map((row) => ({ id: row.id, key: row.binding.id, label: row.label })),
+    ).toEqual([
+      { id: "plugin-inbox/answer", key: "plugin-inbox/answer", label: "Answer decision" },
+      {
+        id: "plugin-inbox/answer-enter",
+        key: "plugin-inbox/answer-enter",
+        label: "Answer decision",
+      },
+    ]);
+  });
+
   function listedRowIds(platform: Parameters<typeof sectionsFor>[0]): string[] {
     return sectionsFor(platform).flatMap((section) => section.rows.map((row) => row.id));
   }
