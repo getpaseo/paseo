@@ -201,6 +201,64 @@ describe("translation resources", () => {
     expect(countMatchingEnglishStrings(zhCN)).toBeLessThan(maxFallbackStrings);
   });
 
+  it("limits Chinese English matches to names, identifiers, and command examples", () => {
+    const englishStrings = flattenStrings(en);
+    const chineseStrings = flattenStrings(zhCN);
+    const matchingKeys = Object.entries(englishStrings)
+      .filter(([key, value]) => chineseStrings[key] === value)
+      .map(([key]) => key)
+      .sort();
+
+    expect(matchingKeys).toEqual(
+      [
+        "desktop.daemon.status.pid",
+        "devices.auth.hub",
+        "devices.kind.hub",
+        "devices.transport.hub",
+        "devices.transport.tailscale",
+        "message.backgroundWork.shell",
+        "onboarding.setup.steps.phone.appStore",
+        "onboarding.setup.steps.phone.googlePlay",
+        "onboarding.setup.title",
+        "pairing.direct.modes.uri",
+        "panels.file.filePanels.builtin.html",
+        "panels.file.filePanels.builtin.markdown",
+        "panels.file.filePanels.builtin.owner",
+        "panels.file.filePanels.option",
+        "providerCatalog.types.acp",
+        "providerUsage.timing.resetsAtWeekday",
+        "settings.appearance.theme.options.claude",
+        "settings.appearance.theme.options.ghostty",
+        "settings.appearance.theme.options.midnight",
+        "settings.appearance.theme.options.zinc",
+        "settings.general.language.options.en",
+        "settings.general.sendShortcut.options.enter",
+        "settings.general.sendShortcut.options.mod-enter",
+        "settings.host.appearance.preview.workspaceName",
+        "settings.host.connectionKinds.ssh",
+        "settings.host.connectionKinds.tailscale",
+        "settings.host.terminalProfiles.argsPlaceholder",
+        "settings.host.terminalProfiles.commandPlaceholder",
+        "settings.host.terminalProfiles.namePlaceholder",
+        "settings.plugins.gallery.actions.sponsorPlatforms.buymeacoffee",
+        "settings.plugins.gallery.details.platformNames.android",
+        "settings.plugins.gallery.details.platformNames.ios",
+        "settings.plugins.logs.action",
+        "settings.plugins.logs.empty",
+        "settings.plugins.logs.errorTitle",
+        "settings.plugins.logs.loading",
+        "settings.plugins.logs.refresh",
+        "settings.plugins.logs.refreshing",
+        "settings.plugins.logs.title",
+        "settings.voice.openai.keyPlaceholder",
+        "settings.voice.providers.openai",
+        "sidebar.help.appName",
+        "sidebar.help.discord",
+        "workspaceSwitcher.hints.cycleKey",
+      ].sort(),
+    );
+  });
+
   it("localizes the pull request empty state in every supported language", () => {
     for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.panels.pullRequest.emptyTitle).not.toBe(en.panels.pullRequest.emptyTitle);

@@ -1449,6 +1449,7 @@ export const fr: TranslationResources = {
       sessions: "Historique",
       search: "Recherche",
       schedules: "Planifications",
+      workspaces: "Espaces de travail",
     },
     worktreeSetup: {
       title: "Configurer les scripts de worktree",

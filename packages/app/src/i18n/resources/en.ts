@@ -1430,6 +1430,7 @@ export const en = {
       sessions: "History",
       search: "Search",
       schedules: "Schedules",
+      workspaces: "Workspaces",
     },
     worktreeSetup: {
       title: "Set up worktree scripts",
