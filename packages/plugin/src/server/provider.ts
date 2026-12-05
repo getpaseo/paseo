@@ -1,4 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { ProviderCatalogRefreshMode } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 
@@ -30,9 +31,10 @@ export const PROVIDER_CAPABILITIES = [
 
 export type ProviderCapability = (typeof PROVIDER_CAPABILITIES)[number];
 
-export const ProviderCatalogRefreshModeSchema = z.enum(["background", "on_demand"]);
-
-export type ProviderCatalogRefreshMode = z.infer<typeof ProviderCatalogRefreshModeSchema>;
+export {
+  ProviderCatalogRefreshModeSchema,
+  type ProviderCatalogRefreshMode,
+} from "@getpaseo/protocol/provider-config";
 
 export const ProviderClientInfoSchema = z
   .object({

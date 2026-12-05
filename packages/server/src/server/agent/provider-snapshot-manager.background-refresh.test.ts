@@ -457,6 +457,45 @@ describe("ProviderSnapshotManager background refresh", () => {
     }
   });
 
+  test("configured on_demand keeps a provider out of the sweep even when its client asks for background", async () => {
+    const timers = new FakeRefreshTimers();
+    const probes: Probe[] = [];
+    const createTaggedClient = (provider: AgentProvider): AgentClient => {
+      const state: TestProvider = {
+        models: [model(provider, `${provider}-1`)],
+        available: true,
+        forces: [],
+        shutdowns: 0,
+      };
+      return {
+        ...createClient(provider, state, () => probes.push({ minute: timers.minute, provider })),
+        catalogRefresh: "background",
+      };
+    };
+    const enabled = new Set<AgentProvider>(["codex", "opencode"]);
+    const providerOverrides = {
+      ...Object.fromEntries(
+        BUILTIN_PROVIDER_IDS.filter((id) => !enabled.has(id)).map((id) => [id, { enabled: false }]),
+      ),
+      opencode: { catalogRefresh: "on_demand" as const },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides,
+      extraClients: {
+        codex: createTaggedClient("codex"),
+        opencode: createTaggedClient("opencode"),
+      },
+      backgroundRefresh: { intervalMs: INTERVAL_MS, timers },
+    });
+    try {
+      await timers.advanceMinutes(75);
+      expect(probes.map((probe) => probe.provider)).toEqual(["codex", "codex"]);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("destroy and shutdown cancel the scheduled refresh", async () => {
     const destroyed = createHarness({ enabled: ["codex"] });
     expect(destroyed.timers.pendingCount).toBe(1);

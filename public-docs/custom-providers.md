@@ -206,6 +206,20 @@ Any agent that speaks [ACP](https://agentclientprotocol.com) over stdio can be a
 }
 ```
 
+## Refreshing model lists on demand
+
+Paseo refreshes each provider's model list in the background about every 30 minutes, which starts the provider's runtime even when none of its agents is running. To stop that for a provider, set `catalogRefresh` to `"on_demand"`. Paseo then keeps the last model list it saw and refreshes it only when you ask for a refresh.
+
+```json
+{
+  "agents": {
+    "providers": {
+      "opencode": { "catalogRefresh": "on_demand" }
+    }
+  }
+}
+```
+
 ## Full reference
 
-For the complete field reference (`extends`, `label`, `command`, `env`, `options`, `models`, `additionalModels`, `disallowedTools`, `paseoTools`, `enabled`, `order`), model and thinking-option schemas, and deeper examples for each plan, see [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md) on GitHub. See [Limit Paseo tools by provider](/docs/mcp#limit-paseo-tools-by-provider) for `paseoTools` configuration.
+For the complete field reference (`extends`, `label`, `command`, `env`, `options`, `models`, `additionalModels`, `disallowedTools`, `paseoTools`, `enabled`, `order`, `catalogRefresh`), model and thinking-option schemas, and deeper examples for each plan, see [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md) on GitHub. See [Limit Paseo tools by provider](/docs/mcp#limit-paseo-tools-by-provider) for `paseoTools` configuration.

@@ -1014,6 +1014,49 @@ test("enabled: false keeps provider metadata in registry", () => {
   expect(registry.codex.enabled).toBe(true);
 });
 
+test("catalogRefresh override moves a built-in provider to on-demand catalog discovery", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      opencode: { catalogRefresh: "on_demand" },
+    },
+  });
+
+  expect(registry.opencode.catalogRefresh).toBe("on_demand");
+  expect(registry.codex.catalogRefresh).toBe("background");
+});
+
+test("derived provider inherits catalogRefresh from its base and can set its own", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      opencode: { catalogRefresh: "on_demand" },
+      "my-opencode": { extends: "opencode", label: "My OpenCode" },
+      "eager-opencode": {
+        extends: "opencode",
+        label: "Eager OpenCode",
+        catalogRefresh: "background",
+      },
+    },
+  });
+
+  expect(registry["my-opencode"].catalogRefresh).toBe("on_demand");
+  expect(registry["eager-opencode"].catalogRefresh).toBe("background");
+});
+
+test("catalogRefresh override applies to custom ACP providers", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      "quiet-acp": {
+        extends: "acp",
+        label: "Quiet ACP",
+        command: ["quiet-acp"],
+        catalogRefresh: "on_demand",
+      },
+    },
+  });
+
+  expect(registry["quiet-acp"].catalogRefresh).toBe("on_demand");
+});
+
 test("enabled: false still produces a client (enabled gate is enforced elsewhere)", () => {
   const clients = createAllClients(logger, {
     providerOverrides: {
