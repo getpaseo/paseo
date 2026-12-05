@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computePosition,
+  displayAreaBesideObstacles,
   fitSurfaceWidth,
   getTransformOrigin,
   holdSurfaceEdge,
@@ -100,6 +101,66 @@ function edgesBeforeReplacement(placedHeight: number, paintedHeight: number) {
       : Number(surface.top) + paintedHeight;
   return { top: bottom - paintedHeight, bottom };
 }
+
+describe("displayAreaBesideObstacles", () => {
+  const WINDOW: Rect = { x: 0, y: 0, width: 2000, height: 1300 };
+  // A composer control near the right edge of a chat pane, with a browser pane beside it.
+  const NEAR_RIGHT_EDGE: Rect = { x: 760, y: 1280, width: 20, height: 20 };
+  const BROWSER_RIGHT: Rect = { x: 850, y: 0, width: 1150, height: 1300 };
+
+  it("ends the area where a browser pane to the right of the trigger starts", () => {
+    expect(
+      displayAreaBesideObstacles({
+        displayArea: WINDOW,
+        triggerRect: NEAR_RIGHT_EDGE,
+        obstacles: [BROWSER_RIGHT],
+      }),
+    ).toEqual({ x: 0, y: 0, width: 850, height: 1300 });
+  });
+
+  it("starts the area where a browser pane to the left of the trigger ends", () => {
+    expect(
+      displayAreaBesideObstacles({
+        displayArea: WINDOW,
+        triggerRect: { x: 1200, y: 1280, width: 20, height: 20 },
+        obstacles: [{ x: 0, y: 0, width: 850, height: 1300 }],
+      }),
+    ).toEqual({ x: 850, y: 0, width: 1150, height: 1300 });
+  });
+
+  it("ignores an obstacle the trigger sits inside, and keeps the area without obstacles", () => {
+    expect(
+      displayAreaBesideObstacles({
+        displayArea: WINDOW,
+        triggerRect: { x: 900, y: 10, width: 20, height: 20 },
+        obstacles: [BROWSER_RIGHT],
+      }),
+    ).toEqual(WINDOW);
+    expect(
+      displayAreaBesideObstacles({
+        displayArea: WINDOW,
+        triggerRect: NEAR_RIGHT_EDGE,
+        obstacles: [],
+      }),
+    ).toEqual(WINDOW);
+  });
+
+  it("keeps a centered card that would cross into the browser pane on the trigger's side", () => {
+    const placed = computePosition({
+      triggerRect: NEAR_RIGHT_EDGE,
+      contentSize: { width: 340, height: 300 },
+      displayArea: displayAreaBesideObstacles({
+        displayArea: WINDOW,
+        triggerRect: NEAR_RIGHT_EDGE,
+        obstacles: [BROWSER_RIGHT],
+      }),
+      placement: "top",
+      alignment: "center",
+      offset: 8,
+    });
+    expect(placed.x + 340).toBeLessThanOrEqual(BROWSER_RIGHT.x);
+  });
+});
 
 describe("surfaceFrameStyles", () => {
   it("keeps a surface above its trigger off the trigger when its content grows", () => {
