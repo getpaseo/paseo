@@ -153,8 +153,7 @@ test("constrained callers create Antigravity agents only within their mode ceili
     expect.objectContaining({ type: "antigravity", currentModeId: modeId });
 
   try {
-    await ctx.client.refreshProvidersSnapshot({ cwd: root, providers: ["antigravity"] });
-
+    // Nothing has loaded the Antigravity catalog for this directory when the first caller asks.
     // agy's plan mode can still edit and run commands once approved, so it ranks with default.
     const readOnly = await createAntigravityChildAs("plan");
     expect(await readOnly("plan")).toEqual(refusal("plan"));

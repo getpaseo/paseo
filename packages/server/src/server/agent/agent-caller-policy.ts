@@ -61,7 +61,10 @@ export interface CreateAgentCallerPolicyInput {
   serverId?: string;
   agentManager: Pick<AgentManager, "getAgent" | "effectiveOptionsFor">;
   agentStorage: Pick<AgentStorage, "get">;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode" | "resolveCreateConfig">;
+  providerSnapshotManager: Pick<
+    ProviderSnapshotManager,
+    "classifyMode" | "listModes" | "resolveCreateConfig"
+  >;
 }
 
 export interface AgentCallerPolicy {
@@ -381,16 +384,30 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
         ? effectiveOptions(target.provider, providerOptions)
         : providerOptions;
 
-    assertAllowed(
-      callerPrivilege,
-      providerSnapshotManager.classifyMode({
-        provider: target.provider,
-        cwd,
-        modeId: modeId ?? null,
-        providerOptions: resolvedOptions,
-        availableModes: target.availableModes,
-      }),
-    );
+    const targetConfig = {
+      provider: target.provider,
+      cwd,
+      modeId: modeId ?? null,
+      providerOptions: resolvedOptions,
+      availableModes: target.availableModes,
+    };
+    let targetPrivilege = providerSnapshotManager.classifyMode(targetConfig);
+    // classifyMode reads only catalogs already loaded for this cwd, and plugin providers define no
+    // static modes, so load the catalog before refusing a mode as unclassified.
+    if (
+      targetPrivilege.rank === null &&
+      !checkModeCeiling(callerPrivilege, targetPrivilege).allowed
+    ) {
+      targetPrivilege = providerSnapshotManager.classifyMode({
+        ...targetConfig,
+        availableModes: await providerSnapshotManager.listModes({
+          provider: target.provider,
+          cwd,
+          wait: true,
+        }),
+      });
+    }
+    assertAllowed(callerPrivilege, targetPrivilege);
   }
 
   return { assertMutableLabels, isDescendant, assertLineage, assertWithinCeiling };

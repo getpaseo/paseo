@@ -943,6 +943,24 @@ describe("agent MCP caller authorization policy", () => {
     );
   });
 
+  it("allows a same-mode child without loading the provider catalog", async () => {
+    const h = await createHarness();
+    const parent = await h.spawn("custom-acp", { modeId: "review" });
+    const stub = createProviderSnapshotManagerStub();
+    stub.classifyMode.mockImplementation((input) => h.providerSnapshotManager.classifyMode(input));
+    stub.listModes.mockRejectedValue(new Error("catalog unavailable"));
+    const policy = createAgentCallerPolicy({
+      callerAgentId: parent.id,
+      agentManager: h.agentManager,
+      agentStorage: h.agentStorage,
+      providerSnapshotManager: stub.manager,
+    });
+
+    await expect(
+      policy.assertWithinCeiling({ provider: "custom-acp", cwd: h.workdir, modeId: "review" }),
+    ).resolves.toBeUndefined();
+  });
+
   it("preserves unattended parent orchestration, owner calls, and provider-owned classifyMode semantics", async () => {
     const h = await createHarness();
     const codexParent = await h.spawn("codex", { modeId: "full-access" });
