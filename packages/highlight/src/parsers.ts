@@ -39,6 +39,7 @@ import { nixLanguage } from "./nix/language.js";
 import { hclLanguage } from "./hcl/language.js";
 import { parser as svelteBaseParser } from "./svelte/parser.js";
 import { configureNesting, defaultNesting } from "./svelte/nesting.js";
+import { createLanguageRegistry, once } from "./language-registry.js";
 
 /**
  * Every grammar is built on first use. The imports above stay static, but nothing at module scope
@@ -46,64 +47,43 @@ import { configureNesting, defaultNesting } from "./svelte/nesting.js";
  * grammar package only when a file of that language is first highlighted. Node evaluates all of
  * them at import, as before.
  */
-interface LazyLanguage {
-  readonly name: string;
-  get(): Language;
+type LazyLanguage = () => Language;
+
+function lezer(parser: () => Parser): LazyLanguage {
+  return once(() => new Language(defineLanguageFacet(), parser()));
 }
 
-const initializedNames = new Set<string>();
-
-function lazyLanguage(name: string, create: () => Language): LazyLanguage {
-  let instance: Language | undefined;
-  return {
-    name,
-    get() {
-      if (!instance) {
-        instance = create();
-        initializedNames.add(name);
-      }
-      return instance;
-    },
-  };
+function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
+  return once(() => StreamLanguage.define(mode()));
 }
 
-function lezer(name: string, parser: () => Parser): LazyLanguage {
-  return lazyLanguage(name, () => new Language(defineLanguageFacet(), parser()));
-}
+const javascript = lezer(() => jsParser);
+const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }));
+const typescript = lezer(() => jsParser.configure({ dialect: "ts" }));
+const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }));
+const cpp = lezer(() => cppParser);
+const json = lezer(() => jsonParser);
+const css = lezer(() => cssParser);
+const html = lezer(() => htmlParser);
+const svelte = lezer(() => svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }));
+const astro = lezer(() => astroParser);
+const vue = lezer(() => vueParser);
+const xml = lezer(() => xmlParser);
+const java = lezer(() => javaParser);
+const python = lezer(() => pythonParser);
+const go = lezer(() => goParser);
+const php = lezer(() => phpParser);
+const yaml = lezer(() => yamlParser);
+const rust = lezer(() => rustParser);
+const elixir = lezer(() => elixirParser);
+const markdown = lezer(() => markdownParser);
+const csharp = once(() => csharpLanguage);
+const nix = once(() => nixLanguage);
+const hcl = once(() => hclLanguage);
 
-function legacy(name: string, mode: () => StreamParser<unknown>): LazyLanguage {
-  return lazyLanguage(name, () => StreamLanguage.define(mode()));
-}
-
-const javascript = lezer("javascript", () => jsParser);
-const jsx = lezer("javascript-jsx", () => jsParser.configure({ dialect: "jsx" }));
-const typescript = lezer("javascript-ts", () => jsParser.configure({ dialect: "ts" }));
-const tsx = lezer("javascript-tsx", () => jsParser.configure({ dialect: "ts jsx" }));
-const cpp = lezer("cpp", () => cppParser);
-const json = lezer("json", () => jsonParser);
-const css = lezer("css", () => cssParser);
-const html = lezer("html", () => htmlParser);
-const svelte = lezer("svelte", () =>
-  svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }),
-);
-const astro = lezer("astro", () => astroParser);
-const vue = lezer("vue", () => vueParser);
-const xml = lezer("xml", () => xmlParser);
-const java = lezer("java", () => javaParser);
-const python = lezer("python", () => pythonParser);
-const go = lezer("go", () => goParser);
-const php = lezer("php", () => phpParser);
-const yaml = lezer("yaml", () => yamlParser);
-const rust = lezer("rust", () => rustParser);
-const elixir = lezer("elixir", () => elixirParser);
-const markdown = lezer("markdown", () => markdownParser);
-const csharp = lazyLanguage("csharp", () => csharpLanguage);
-const nix = lazyLanguage("nix", () => nixLanguage);
-const hcl = lazyLanguage("hcl", () => hclLanguage);
-
-const shellLanguage = legacy("shell", () => shell);
-const dockerfileLanguage = legacy("dockerfile", () => dockerFile);
-const diffLanguage = legacy("diff", () => ({
+const shellLanguage = legacy(() => shell);
+const dockerfileLanguage = legacy(() => dockerFile);
+const diffLanguage = legacy(() => ({
   ...diff,
   token(stream, state) {
     const token = diff.token?.(stream, state) ?? null;
@@ -113,24 +93,24 @@ const diffLanguage = legacy("diff", () => ({
     return token.startsWith("error ") ? token.slice("error ".length) : token;
   },
 }));
-const rubyLanguage = legacy("ruby", () => ruby);
-const kotlinLanguage = legacy("kotlin", () => kotlin);
-const scalaLanguage = legacy("scala", () => scala);
-const powerShellLanguage = legacy("powershell", () => powerShell);
-const groovyLanguage = legacy("groovy", () => groovy);
-const cmakeLanguage = legacy("cmake", () => cmake);
-const propertiesLanguage = legacy("properties", () => properties);
-const perlLanguage = legacy("perl", () => perl);
-const stexLanguage = legacy("stex", () => stex);
-const swiftLanguage = legacy("swift", () => swift);
-const dartLanguage = legacy("dart", () => dart);
-const tomlLanguage = legacy("toml", () => toml);
-const sqlLanguage = legacy("sql", () => standardSQL);
-const luaLanguage = legacy("lua", () => lua);
-const protobufLanguage = legacy("protobuf", () => protobuf);
-const rLanguage = legacy("r", () => r);
+const rubyLanguage = legacy(() => ruby);
+const kotlinLanguage = legacy(() => kotlin);
+const scalaLanguage = legacy(() => scala);
+const powerShellLanguage = legacy(() => powerShell);
+const groovyLanguage = legacy(() => groovy);
+const cmakeLanguage = legacy(() => cmake);
+const propertiesLanguage = legacy(() => properties);
+const perlLanguage = legacy(() => perl);
+const stexLanguage = legacy(() => stex);
+const swiftLanguage = legacy(() => swift);
+const dartLanguage = legacy(() => dart);
+const tomlLanguage = legacy(() => toml);
+const sqlLanguage = legacy(() => standardSQL);
+const luaLanguage = legacy(() => lua);
+const protobufLanguage = legacy(() => protobuf);
+const rLanguage = legacy(() => r);
 
-const languagesByExtension: Record<string, LazyLanguage> = {
+const byExtension: Record<string, LazyLanguage> = {
   // JavaScript/TypeScript
   js: javascript,
   jsx: jsx,
@@ -251,44 +231,30 @@ const languagesByExtension: Record<string, LazyLanguage> = {
   mdx: markdown,
 };
 
-/** Exact-basename files whose whole name identifies the language, matched case-sensitively. */
-const languagesByFilename = new Map<string, LazyLanguage>([
-  // Ruby
-  ["Gemfile", rubyLanguage],
-  ["Rakefile", rubyLanguage],
-  ["Guardfile", rubyLanguage],
-  ["Capfile", rubyLanguage],
-  ["Podfile", rubyLanguage],
-  ["Vagrantfile", rubyLanguage],
-  ["Brewfile", rubyLanguage],
-  ["Berksfile", rubyLanguage],
-  ["Thorfile", rubyLanguage],
-  ["Fastfile", rubyLanguage],
-  ["Appfile", rubyLanguage],
-  ["Dangerfile", rubyLanguage],
-  // CMake
-  ["CMakeLists.txt", cmakeLanguage],
-]);
-
-function lookupLanguage(filename: string): LazyLanguage | null {
-  const basename = filename.slice(
-    Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\")) + 1,
-  );
-  if (basename.toLowerCase() === "dockerfile") return dockerfileLanguage;
-  const byFilename = languagesByFilename.get(basename);
-  if (byFilename) return byFilename;
-
-  const dot = basename.lastIndexOf(".");
-  // Callers also pass bare language keys for code fences.
-  if (dot === -1 && basename !== filename) return null;
-
-  const ext = basename.slice(dot + 1).toLowerCase();
-  if (!ext) return null;
-  return languagesByExtension[ext] ?? null;
-}
+const registry = createLanguageRegistry({
+  byExtension,
+  byFilename: {
+    // Ruby
+    Gemfile: rubyLanguage,
+    Rakefile: rubyLanguage,
+    Guardfile: rubyLanguage,
+    Capfile: rubyLanguage,
+    Podfile: rubyLanguage,
+    Vagrantfile: rubyLanguage,
+    Brewfile: rubyLanguage,
+    Berksfile: rubyLanguage,
+    Thorfile: rubyLanguage,
+    Fastfile: rubyLanguage,
+    Appfile: rubyLanguage,
+    Dangerfile: rubyLanguage,
+    // CMake
+    "CMakeLists.txt": cmakeLanguage,
+  },
+  byFilenameIgnoringCase: { dockerfile: dockerfileLanguage },
+});
 
 export function getLanguageForFile(filename: string): Language | null {
-  return lookupLanguage(filename)?.get() ?? null;
+  return registry.find(filename);
 }
 
 export function getParserForFile(filename: string): Parser | null {
@@ -296,14 +262,9 @@ export function getParserForFile(filename: string): Parser | null {
 }
 
 export function isLanguageSupported(filename: string): boolean {
-  return lookupLanguage(filename) !== null;
-}
-
-/** Names of the grammars built so far. Package-internal, for tests; not exported from the index. */
-export function initializedGrammarNames(): string[] {
-  return [...initializedNames];
+  return registry.supports(filename);
 }
 
 export function getSupportedExtensions(): string[] {
-  return Object.keys(languagesByExtension);
+  return registry.extensions();
 }
