@@ -1,4 +1,4 @@
-import { runGitCommand } from "./run-git-command.js";
+import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { buildBackgroundFetchEnvOverlay } from "../server/workspace-git-fetch.js";
 import { branchNameFromRef } from "./worktree-metadata.js";
 
@@ -11,17 +11,17 @@ interface Snapshot {
 }
 
 // Longest names first, so `team/company` claims `refs/remotes/team/company/main` before `team`.
-async function readRemotes(cwd: string): Promise<string[]> {
-  const { stdout } = await runGitCommand(["remote"], { cwd });
+async function readRemotes(cwd: string, git: RunGitCommand): Promise<string[]> {
+  const { stdout } = await git(["remote"], { cwd });
   return stdout
     .split("\n")
     .filter(Boolean)
     .sort((a, b) => b.length - a.length || a.localeCompare(b));
 }
 
-async function readRefs(cwd: string): Promise<Snapshot> {
+async function readRefs(cwd: string, git: RunGitCommand): Promise<Snapshot> {
   const [refsResult, remotes] = await Promise.all([
-    runGitCommand(
+    git(
       [
         "for-each-ref",
         "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)",
@@ -30,7 +30,7 @@ async function readRefs(cwd: string): Promise<Snapshot> {
       ],
       { cwd },
     ),
-    readRemotes(cwd),
+    readRemotes(cwd, git),
   ]);
   const refs = new Set<string>();
   const upstreams = new Map<string, string>();
@@ -68,19 +68,19 @@ function remoteForBranch(s: Snapshot, branch: string): string | undefined {
   const matches = s.remotes.map(cached).filter((ref): ref is string => !!ref);
   return matches.length === 1 ? matches[0] : undefined;
 }
-async function currentBranch(cwd: string): Promise<string | null> {
-  const result = await runGitCommand(["symbolic-ref", "--quiet", "--short", "HEAD"], {
+async function currentBranch(cwd: string, git: RunGitCommand): Promise<string | null> {
+  const result = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], {
     cwd,
     acceptExitCodes: [0, 1, 128],
   });
   return result.exitCode === 0 ? result.stdout.trim() : null;
 }
-async function defaultRef(cwd: string, s: Snapshot): Promise<string | null> {
+async function defaultRef(cwd: string, s: Snapshot, git: RunGitCommand): Promise<string | null> {
   const origin = s.heads.get("origin");
   if (origin) return tracked(s, origin.slice("refs/remotes/origin/".length)) ?? origin;
   if (s.heads.size === 1) return [...s.heads.values()][0];
   if (s.heads.size > 1) {
-    const current = await currentBranch(cwd);
+    const current = await currentBranch(cwd, git);
     const preferred = new Set(
       [...conventional, ...(current ? [current] : [])]
         .map((branch) => tracked(s, branch))
@@ -107,13 +107,17 @@ async function defaultRef(cwd: string, s: Snapshot): Promise<string | null> {
   if (conventionalLocal) selected = `refs/heads/${conventionalLocal}`;
   else if (locals.length === 1) selected = locals[0];
   else {
-    const current = await currentBranch(cwd);
+    const current = await currentBranch(cwd, git);
     if (current && s.refs.has(`refs/heads/${current}`)) selected = `refs/heads/${current}`;
   }
   return selected ? (tracked(s, selected.slice("refs/heads/".length)) ?? selected) : null;
 }
-export async function resolveRepositoryDefaultBaseRef(cwd: string): Promise<string | null> {
-  return defaultRef(cwd, await readRefs(cwd));
+/** `git` runs the reads, so a caller in a background lane keeps them there. */
+export async function resolveRepositoryDefaultBaseRef(
+  cwd: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string | null> {
+  return defaultRef(cwd, await readRefs(cwd, git), git);
 }
 function isInvalidBaseInput(input: string): boolean {
   return (
@@ -131,17 +135,21 @@ function baseNotFound(requested: string): Error {
  * IDs are accepted after branch lookup misses. Other ref expressions (`@`, `origin`, `main~1`) are
  * refused, so a base is never frozen to whatever commit an expression happened to name.
  */
-export async function resolveBaseRefInput(cwd: string, input: string): Promise<string> {
+export async function resolveBaseRefInput(
+  cwd: string,
+  input: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string> {
   const requested = input.trim();
   if (!requested) throw new Error("Base branch is required");
   if (isInvalidBaseInput(requested)) throw baseNotFound(requested);
-  const s = await readRefs(cwd);
+  const s = await readRefs(cwd, git);
   if (requested.startsWith("refs/heads/") || requested.startsWith("refs/remotes/")) {
     if (s.refs.has(requested)) return requested;
     throw baseNotFound(requested);
   }
   if (requested.startsWith("refs/tags/")) {
-    if (await isCommit(cwd, requested)) return requested;
+    if (await isCommit(cwd, requested, git)) return requested;
     throw baseNotFound(requested);
   }
   if (requested.startsWith("refs/")) throw baseNotFound(requested);
@@ -156,24 +164,24 @@ export async function resolveBaseRefInput(cwd: string, input: string): Promise<s
     (s.refs.has(`refs/heads/${requested}`) ? `refs/heads/${requested}` : undefined);
   if (ref) return ref;
   const tag = `refs/tags/${requested}`;
-  if (await isCommit(cwd, tag)) return tag;
+  if (await isCommit(cwd, tag, git)) return tag;
   if (/^[0-9a-f]{4,64}$/i.test(requested)) {
-    const commit = await readCommit(cwd, requested);
+    const commit = await readCommit(cwd, requested, git);
     if (commit) return commit;
   }
   throw baseNotFound(requested);
 }
 
-async function readCommit(cwd: string, ref: string): Promise<string | null> {
-  const result = await runGitCommand(
+async function readCommit(cwd: string, ref: string, git: RunGitCommand): Promise<string | null> {
+  const result = await git(
     ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`],
     { cwd, acceptExitCodes: [0, 1, 128] },
   );
   return result.exitCode === 0 ? result.stdout.trim() : null;
 }
 
-async function isCommit(cwd: string, ref: string): Promise<boolean> {
-  return (await readCommit(cwd, ref)) !== null;
+async function isCommit(cwd: string, ref: string, git: RunGitCommand): Promise<boolean> {
+  return (await readCommit(cwd, ref, git)) !== null;
 }
 
 export interface RemoteBranch {
@@ -195,12 +203,13 @@ export interface BaseBranch {
 export async function resolveBaseRefBranch(
   cwd: string,
   baseRef: string,
+  git: RunGitCommand = runGitCommand,
 ): Promise<BaseBranch | null> {
   if (baseRef.startsWith("refs/heads/")) {
     return { remote: null, branch: baseRef.slice("refs/heads/".length) };
   }
   if (!baseRef.startsWith("refs/remotes/")) return null;
-  const remote = (await readRemotes(cwd)).find((name) =>
+  const remote = (await readRemotes(cwd, git)).find((name) =>
     baseRef.startsWith(`refs/remotes/${name}/`),
   );
   return remote ? { remote, branch: baseRef.slice(`refs/remotes/${remote}/`.length) } : null;
@@ -210,10 +219,13 @@ export async function resolveBaseRefBranch(
  * The name of the branch the repository's default base ref stands for. A cached tracking ref whose
  * remote is no longer configured still names its branch after the remote's segment.
  */
-export async function resolveRepositoryDefaultBranch(cwd: string): Promise<string | null> {
-  const ref = await resolveRepositoryDefaultBaseRef(cwd);
+export async function resolveRepositoryDefaultBranch(
+  cwd: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string | null> {
+  const ref = await resolveRepositoryDefaultBaseRef(cwd, git);
   if (!ref) return null;
-  return (await resolveBaseRefBranch(cwd, ref))?.branch ?? branchNameFromRef(ref);
+  return (await resolveBaseRefBranch(cwd, ref, git))?.branch ?? branchNameFromRef(ref);
 }
 
 /**

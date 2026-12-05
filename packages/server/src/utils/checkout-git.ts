@@ -1398,7 +1398,8 @@ async function resolveBaseRefForCwd(
   const storedBaseRef = await getStoredBaseRefForCwd(cwd, context);
   return {
     storedBaseRef,
-    resolvedBaseRef: storedBaseRef ?? (await resolveRepositoryDefaultBranch(cwd)),
+    resolvedBaseRef:
+      storedBaseRef ?? (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
   };
 }
 
@@ -1771,7 +1772,11 @@ async function resolveUnmatchedBareBaseRef(
   baseRef: string,
   context?: CheckoutContext,
 ): Promise<string> {
-  return resolveCommitComparisonRef(cwd, await resolveBaseRefInput(cwd, baseRef), context);
+  return resolveCommitComparisonRef(
+    cwd,
+    await resolveBaseRefInput(cwd, baseRef, getRunGitCommand(context)),
+    context,
+  );
 }
 
 async function resolveQualifiedComparisonBaseRef(
@@ -2274,7 +2279,8 @@ async function collectCheckoutSnapshotFacts(
   const storedBaseRef = storedBaseRefFromMetadata(paseoWorktreeMetadata);
   // Without a stored base, the checkout compares against the repository default by its branch
   // name, so a checkout on that branch is recognized as on base.
-  const resolvedBaseRef = storedBaseRef ?? (await resolveRepositoryDefaultBranch(cwd));
+  const resolvedBaseRef =
+    storedBaseRef ?? (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context)));
   const mainRepoRoot = await getMainRepoRootFromCommonDir(
     cwd,
     inspected.gitCommonDir,
@@ -2535,7 +2541,7 @@ export async function getCheckoutIdentity(
     paseoWorktree.isPaseoOwnedWorktree &&
     Boolean(
       storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot)) ??
-      (await resolveRepositoryDefaultBranch(cwd)),
+      (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
     );
   const isLinkedCheckout = mainRepoRoot !== null && !areEquivalentPaths(mainRepoRoot, worktreeRoot);
   let reportedMainRepoRoot: string | null = null;
@@ -2822,7 +2828,7 @@ export async function listCheckoutCommits({
     // Saved worktree metadata can outlive a renamed or deleted base branch.
     comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
       cwd,
-      await resolveRepositoryDefaultBranch(cwd),
+      await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context)),
       currentBranch,
     );
   }
