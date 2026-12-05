@@ -3370,8 +3370,10 @@ export async function getCheckoutRefDerivedState(
   if (upstreamMoved && currentBranch && upstreamRef) {
     const normalizedUpstream = normalizeRemoteTrackingRef(upstreamRef);
     const normalizedComparison = comparisonRef ? normalizeRemoteTrackingRef(comparisonRef) : null;
+    // The base count is null on the base branch itself, so it can only stand in for the
+    // upstream count when the refresh produced one.
     const upstreamAheadBehind =
-      baseMoved && normalizedComparison === normalizedUpstream
+      baseMoved && aheadBehind && normalizedComparison === normalizedUpstream
         ? aheadBehind
         : await getAheadBehindForComparisonRef(cwd, upstreamRef, currentBranch, context);
     upstreamStatus = upstreamAheadBehind
