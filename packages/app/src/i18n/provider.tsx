@@ -3,9 +3,14 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
-import { i18n } from "./i18next";
+import { i18n, loadLocale } from "./i18next";
 import { resolveSupportedLocale } from "./locales";
-import { applyI18nLanguage } from "./sync-language";
+import { createLanguageSwitcher } from "./sync-language";
+
+const switchLanguage = createLanguageSwitcher({
+  loadLocale,
+  changeLanguage: (locale) => i18n.changeLanguage(locale),
+});
 
 interface I18nProviderProps {
   children: ReactNode;
@@ -30,7 +35,7 @@ export function I18nProvider({ children }: I18nProviderProps) {
     if (isSettingsLoading) {
       return;
     }
-    void applyI18nLanguage(locale, i18n).then(() => setIsInitialLocaleReady(true));
+    void switchLanguage(locale).then(() => setIsInitialLocaleReady(true));
   }, [isSettingsLoading, locale]);
 
   // Hold the first render until the saved locale is loaded so a non-English user never

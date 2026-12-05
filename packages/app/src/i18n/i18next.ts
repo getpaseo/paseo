@@ -54,4 +54,16 @@ observeI18nInit(
     }),
 );
 
+// The app loads a locale itself before selecting it. i18next remembers a failed backend read for
+// the life of the page, so going through it would make one dropped download permanent. A bundle
+// already in the store is never read through the backend. The backend still serves callers that
+// select a language directly, such as tests.
+export async function loadLocale(locale: SupportedLocale): Promise<void> {
+  if (locale === "en" || i18n.hasResourceBundle(locale, "translation")) {
+    return;
+  }
+  const resources = await localeLoaders[locale]();
+  i18n.addResourceBundle(locale, "translation", resources, true, true);
+}
+
 export { i18n };

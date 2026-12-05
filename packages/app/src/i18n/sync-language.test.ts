@@ -1,50 +1,85 @@
 import { describe, expect, it } from "vitest";
-import { applyI18nLanguage } from "./sync-language";
+import { createLanguageSwitcher } from "./sync-language";
+import type { SupportedLocale } from "./locales";
 
-function createController(options: { failToLoad?: boolean } = {}) {
-  const calls: string[] = [];
-  const bundles = new Set(["en"]);
+function createController(downloads: Partial<Record<SupportedLocale, () => Promise<void>>> = {}) {
+  const changed: string[] = [];
   return {
-    calls,
+    changed,
+    loadLocale: async (locale: SupportedLocale) => downloads[locale]?.(),
     changeLanguage: async (locale: string) => {
-      calls.push(locale);
-      await Promise.resolve();
-      if (!options.failToLoad || locale === "en") {
-        bundles.add(locale);
-      }
+      changed.push(locale);
     },
-    hasResourceBundle: (locale: string) => bundles.has(locale),
   };
 }
 
-describe("applyI18nLanguage", () => {
-  it("resolves once the locale has loaded", async () => {
-    const i18n = createController();
+describe("createLanguageSwitcher", () => {
+  it("changes the language once its locale has downloaded", async () => {
+    const controller = createController();
 
-    await applyI18nLanguage("zh-CN", i18n);
+    await createLanguageSwitcher(controller)("zh-CN");
 
-    expect(i18n.calls).toEqual(["zh-CN"]);
+    expect(controller.changed).toEqual(["zh-CN"]);
   });
 
-  it("sends English too, so it supersedes a locale that is still loading", async () => {
-    const i18n = createController();
+  it("lets the latest selection win while an earlier locale is still downloading", async () => {
+    let finishRussian!: () => void;
+    const controller = createController({
+      ru: () =>
+        new Promise<void>((resolve) => {
+          finishRussian = resolve;
+        }),
+    });
+    const switchLanguage = createLanguageSwitcher(controller);
 
-    await applyI18nLanguage("en", i18n);
+    const russian = switchLanguage("ru");
+    await switchLanguage("en");
+    finishRussian();
+    await russian;
 
-    expect(i18n.calls).toEqual(["en"]);
+    expect(controller.changed).toEqual(["en"]);
   });
 
-  it("reports a locale that loaded no translations and returns to English", async () => {
+  it("ignores a superseded download that fails, and keeps the newer language", async () => {
+    let failRussian!: () => void;
     const reported: string[] = [];
-    const i18n = createController({ failToLoad: true });
+    const controller = createController({
+      ru: () =>
+        new Promise<void>((_resolve, reject) => {
+          failRussian = () => reject(new Error("network down"));
+        }),
+    });
+    const switchLanguage = createLanguageSwitcher(controller, (message) => reported.push(message));
 
-    await applyI18nLanguage("ja", i18n, (message, error) =>
+    const russian = switchLanguage("ru");
+    await switchLanguage("ja");
+    failRussian();
+    await russian;
+
+    expect(controller.changed).toEqual(["ja"]);
+    expect(reported).toEqual([]);
+  });
+
+  it("reports a failed download, keeps the language, and downloads again on the next selection", async () => {
+    let attempts = 0;
+    const reported: string[] = [];
+    const controller = createController({
+      ja: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("network down");
+        }
+      },
+    });
+    const switchLanguage = createLanguageSwitcher(controller, (message, error) =>
       reported.push(`${message}: ${(error as Error).message}`),
     );
 
-    expect(reported).toEqual([
-      '[i18n] Failed to change language: Translations for "ja" did not load',
-    ]);
-    expect(i18n.calls).toEqual(["ja", "en"]);
+    await switchLanguage("ja");
+    expect(controller.changed).toEqual([]);
+    expect(reported).toEqual(["[i18n] Failed to change language: network down"]);
+
+    await switchLanguage("ja");
+    expect(controller.changed).toEqual(["ja"]);
   });
 });

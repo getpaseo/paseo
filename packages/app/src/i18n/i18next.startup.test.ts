@@ -41,7 +41,7 @@ function runStartupProbe(actions = "") {
       encoding: "utf8",
       input: `globalThis.evaluatedLocales = [];
          (function () { ${bundle} })();
-         const { i18n } = module.exports;
+         const { i18n, loadLocale } = module.exports;
          (async () => {
            ${actions}
            console.log(JSON.stringify({
@@ -74,6 +74,19 @@ describe("bundled translation startup", () => {
       if (globalThis.duringLoad !== "en") throw new Error("Language changed before locale loaded");
     `);
     expect(result).toMatchObject({ language: "ja", cancel: "キャンセル" });
+  });
+
+  it("loads a locale ahead of selecting it, then selects it without a second read", () => {
+    const result = runStartupProbe(`
+      await loadLocale("ja");
+      if (i18n.language !== "en") throw new Error("Downloading a locale changed the language");
+      await i18n.changeLanguage("ja");
+    `);
+    expect(result).toMatchObject({
+      evaluated: ["en", "ja"],
+      language: "ja",
+      cancel: "キャンセル",
+    });
   });
 
   it.each([
