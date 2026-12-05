@@ -233,16 +233,20 @@ async function runCustomProtocolConsentChecks({
     await expect(page).toHaveURL(/\/settings\/general$/);
     expect(await page.evaluate(() => window.location.origin)).toBe(appOrigin);
 
-    await page.locator('[data-testid="settings-back-to-workspace"]:visible').click();
-    await pluginEntry.click();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/plugin\/link-check\//);
     await clickPluginLink(page, "Open internal sessions via window.open");
     await expect(page).toHaveURL(/\/sessions$/);
     expect(await page.evaluate(() => window.location.origin)).toBe(appOrigin);
 
-    await pluginEntry.click();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/plugin\/link-check\//);
     await clickPluginLink(page, "Open internal schedules via location");
     await expect(page).toHaveURL(/\/schedules$/);
     expect(await page.evaluate(() => window.location.origin)).toBe(appOrigin);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/plugin\/link-check\//);
 
     expect(await evaluateMain("return globalThis.__paseoTestExternalPrompts.length;")).toBe(2);
     await expectExternalLinkHandoffs({
