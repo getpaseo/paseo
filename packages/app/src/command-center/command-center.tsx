@@ -1110,13 +1110,13 @@ export function CommandCenter() {
   const submit = useCallback(() => state.key({ key: "Enter" }), [state]);
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
-      // Let a focused button inside the overlay (such as the sub-list Back button reached via Tab)
-      // handle Enter natively instead of confirming the active list row.
+      // Only let the sub-list Back button handle Enter natively when reached via Tab; result rows
+      // also use role="button", and Enter must always confirm the highlighted activeId row.
       if (
         isWeb &&
         event.key === "Enter" &&
         typeof document !== "undefined" &&
-        document.activeElement?.getAttribute("role") === "button"
+        document.activeElement?.getAttribute("data-testid") === "command-center-sublist-back"
       ) {
         return false;
       }

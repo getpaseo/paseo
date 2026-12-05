@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { openWorkspaceFileFromExplorer } from "@/screens/workspace/workspace-file-open-command";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
@@ -63,6 +64,7 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   const hasHydratedWorkspaces = useSessionStore((state) =>
     serverId ? state.sessions[serverId]?.hasHydratedWorkspaces === true : false,
   );
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId ?? "");
   const [state, setState] = useState<WorkspaceFileSearchState>(EMPTY_STATE);
   const sourceKey = useMemo(
     () => (serverId && workspaceId && cwd && client ? `${serverId}\0${workspaceId}\0${cwd}` : null),
@@ -73,7 +75,12 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
     [input.enabled, input.query, sourceKey],
   );
   const waitingForDirectory = Boolean(
-    input.enabled && serverId && workspaceId && !cwd && !hasHydratedWorkspaces,
+    input.enabled &&
+    serverId &&
+    workspaceId &&
+    !cwd &&
+    !hasHydratedWorkspaces &&
+    (connectionStatus === "connecting" || connectionStatus === "online"),
   );
 
   useEffect(() => {
