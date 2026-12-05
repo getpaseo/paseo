@@ -15,30 +15,30 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { shouldPublishBrowserShortcutPolicy } from "@/keyboard/internal/sources/electron-browser";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { getWorkspaceIndexJumpModifierKey } from "@/core-actions";
-import {
-  cancelWorkspaceSwitcherIfPending,
-  handleWorkspaceSwitcherBlur,
-  handleWorkspaceSwitcherKeyUp,
-} from "@/workspace-switcher";
 
-const SIDEBAR_ACTION_PREFIX = "paseo/sidebar.";
+export interface KeyboardShortcutsOptions {
+  enabled: boolean;
+  isMobile: boolean;
+  /**
+   * The `KeyboardEvent.key` whose hold reveals the sidebar's workspace number
+   * badges, or `null` when no badges should appear.
+   */
+  badgeModifierKey: string | null;
+  /** Sees each key down before the bindings do. `true` consumes the key. */
+  claimKeyDown: (event: KeyboardInputEvent) => boolean;
+  keyUp: (event: KeyboardInputEvent) => void;
+  /** The window lost focus, so no key is held anymore. */
+  blur: () => void;
+  /** A binding ran for the key. */
+  handled: (result: KeybindingDispatchResult) => void;
+}
 
 /**
  * Feeds every key source into the keybinding registry, and keeps the native
  * and browser-pane key policies in step with the effective bindings.
  */
-export function useKeyboardShortcuts({
-  enabled,
-  isMobile,
-  isWorkspaceFocusModeEnabled,
-  exitFocusMode,
-}: {
-  enabled: boolean;
-  isMobile: boolean;
-  isWorkspaceFocusModeEnabled: boolean;
-  exitFocusMode: () => void;
-}) {
+export function useKeyboardShortcuts(options: KeyboardShortcutsOptions) {
+  const { enabled, isMobile, badgeModifierKey } = options;
   const keybindings = useKeybindingRegistry();
   const bindings = useKeybindings();
   const pathname = usePathname();
@@ -68,14 +68,6 @@ export function useKeyboardShortcuts({
       if (shouldPublish) publish(next);
     });
   }, [bindings, enabled, isMac, keybindings]);
-
-  // Only the modifier that performs the workspace-index jump on this runtime
-  // reveals the sidebar number badges. `null` when the user unassigned or
-  // rebound the jump, so the badges never appear.
-  const badgeModifierKey = getWorkspaceIndexJumpModifierKey(
-    { isMac, usesDesktopBindings },
-    bindings,
-  );
 
   // A modifier held while the jump binding changes could never be released,
   // so clear the badges when it changes.
@@ -115,11 +107,7 @@ export function useKeyboardShortcuts({
     }
     return true;
   });
-  const handled = useStableEvent((result: KeybindingDispatchResult) => {
-    if (isWorkspaceFocusModeEnabled && result.binding?.actionId.startsWith(SIDEBAR_ACTION_PREFIX)) {
-      exitFocusMode();
-    }
-  });
+  const handled = useStableEvent((result: KeybindingDispatchResult) => options.handled(result));
 
   const pipeline = useMemo(
     () =>
@@ -137,10 +125,7 @@ export function useKeyboardShortcuts({
   const handleKeyDown = useStableEvent((input: KeyboardSourceInput) => {
     heldModifiers.handleKeyDown(input.event);
     lastInputWasBrowserRef.current = "browserId" in input.event;
-    if (
-      (input.event.key === "Escape" || input.event.code === "Escape") &&
-      cancelWorkspaceSwitcherIfPending()
-    ) {
+    if (options.claimKeyDown(input.event)) {
       input.event.preventDefault();
       input.event.stopPropagation();
       return true;
@@ -160,7 +145,7 @@ export function useKeyboardShortcuts({
 
   const handleKeyUp = useStableEvent((event: KeyboardInputEvent) => {
     heldModifiers.handleKeyUp(event);
-    handleWorkspaceSwitcherKeyUp(event);
+    options.keyUp(event);
     const key = event.key ?? "";
     if (key === badgeModifierKey) {
       setBadgeModifierDown(false);
@@ -169,7 +154,7 @@ export function useKeyboardShortcuts({
 
   const handleBlur = useStableEvent(() => {
     heldModifiers.reset();
-    handleWorkspaceSwitcherBlur();
+    options.blur();
     resetModifiers();
   });
 

@@ -112,7 +112,6 @@ import { UpdateCalloutSource } from "@/desktop/updates/update-callout-source";
 import { useGlobalNewWorkspaceAction } from "@/hooks/use-global-new-workspace-action";
 import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useFaviconStatus } from "@/hooks/use-favicon-status";
-import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
@@ -120,7 +119,7 @@ import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider, useIsMobilePanelActive } from "@/mobile-panels/provider";
-import { CoreActionsProvider, useAppShellActions } from "@/core-actions";
+import { CoreActionsProvider, useAppShellActions, useCoreKeyboardShortcuts } from "@/core-actions";
 import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
@@ -422,7 +421,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const keyboardShortcutsEnabled = chromeEnabled || pathname.startsWith("/settings");
 
   useAppShellActions({ isMobile: isCompactLayout, toggleAgentList, cycleTheme });
-  useKeyboardShortcuts({
+  useCoreKeyboardShortcuts({
     enabled: keyboardShortcutsEnabled,
     isMobile: isCompactLayout,
     isWorkspaceFocusModeEnabled,

@@ -146,18 +146,17 @@ import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/inp
 import { useIsInputLive } from "./input/use-input-live";
 import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
-import {
-  type ActionDeclined,
-  type ActionInvocation,
-  ActionScope,
-  useActionHandler,
-  useActionScope,
-} from "@/actions";
+import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
-import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import {
+  ComposerKeyboardScopeProvider,
+  useComposerKeyboardActions,
+  useComposerKeyboardScope,
+} from "@/composer/keyboard-scope";
 import { usePaneHost } from "@/panels/pane-context";
+import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import { OverlayDismissalScope, useDismissOverlays } from "@/components/ui/overlay-dismissal";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -641,11 +640,8 @@ function runComposerKeyboardAction(
 
 /** Runs the composer's keyboard actions; it sits inside the composer's action scope. */
 function ComposerKeyboardRegistration(props: ComposerKeyboardActionArgs) {
-  const { isActiveComposer } = useComposerKeyboardScope();
-  useActionHandler(
-    COMPOSER_KEYBOARD_ACTIONS,
-    (invocation) => runComposerKeyboardAction(invocation, props),
-    { enabled: isActiveComposer },
+  useComposerKeyboardActions(COMPOSER_KEYBOARD_ACTIONS, (invocation) =>
+    runComposerKeyboardAction(invocation, props),
   );
   return null;
 }
@@ -1196,23 +1192,20 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   const commandCenterPanel = mobilePanelTarget === "agent-list" ? "agent" : mobilePanelTarget;
   const coveredForCommandCenter =
     isCompact && isMobilePanelCoveringHost(commandCenterPanel, paneHost);
-  const isActiveComposer = isPaneFocused && !coveredByOverlayPanel;
-  // Every active composer activates its own scope. The newest one, such as a
-  // New workspace draft over a running agent, is innermost and takes the keys.
-  const actionScope = useActionScope("paseo/composer", { active: isActiveComposer });
+  // Desktop Settings covers the workspace, which stays mounted beneath it.
+  const coveredBySettings = useSettingsCoversWorkspace();
+  const isActiveComposer = isPaneFocused && !coveredByOverlayPanel && !coveredBySettings;
   return (
     <ComposerKeyboardScopeProvider
       isPaneFocused={isPaneFocused}
       isActiveComposer={isActiveComposer}
       isCommandCenterTarget={isPaneFocused && !coveredForCommandCenter}
     >
-      <ActionScope activation={actionScope}>
-        <OverlayDismissalScope>
-          <RenderProfile id="ComposerContent">
-            <ComposerContent {...props} />
-          </RenderProfile>
-        </OverlayDismissalScope>
-      </ActionScope>
+      <OverlayDismissalScope>
+        <RenderProfile id="ComposerContent">
+          <ComposerContent {...props} />
+        </RenderProfile>
+      </OverlayDismissalScope>
     </ComposerKeyboardScopeProvider>
   );
 }
@@ -1461,7 +1454,7 @@ function ComposerContentImpl({
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
-  const { isActiveComposer } = useComposerKeyboardScope();
+  const { isActiveComposer, reportInputFocus } = useComposerKeyboardScope();
   const inputRevealed = isPanelActive && isActiveComposer;
   const isActiveComposerRef = useRef(isActiveComposer);
   isActiveComposerRef.current = isActiveComposer;
@@ -2435,11 +2428,12 @@ function ComposerContentImpl({
 
   const handleFocusChange = useCallback(
     (focused: boolean) => {
+      reportInputFocus(focused);
       if (focused) {
         onAttentionInputFocus?.();
       }
     },
-    [onAttentionInputFocus],
+    [onAttentionInputFocus, reportInputFocus],
   );
 
   const handleLightboxClose = useCallback(() => {

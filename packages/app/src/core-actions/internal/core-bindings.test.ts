@@ -897,6 +897,8 @@ describe("shortcut sections", () => {
       name: "uses non-mac desktop defaults for tab jump and close tab",
       context: { isMac: false, usesDesktopBindings: true },
       expectedKeys: {
+        // Formats as Ctrl+1-9, like the `mod` token it replaced.
+        "paseo/workspace.navigate.index": ["ctrl", "1-9"],
         "paseo/workspace.tab.navigate.index": ["alt", "1-9"],
         "paseo/workspace.tab.close-current": ["ctrl", "W"],
       },

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
-import { useActionHandler, useActionRegistry, useActionScope } from "@/actions";
+import { useActionHandler, useActionRegistry } from "@/actions";
 import { getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
+import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import {
   type ActiveWorkspaceSelection,
   getLastWorkspaceSelection,
@@ -79,12 +80,10 @@ export function useAppShellActions({
 
   useCoreActionRuns(createAppShellRuns(shell));
 
-  // Escape on desktop Settings goes back to the workspace. The workspace's
-  // composer stays mounted and active under Settings, so Settings activates
-  // the innermost scope while it shows.
-  const isDesktopSettings = pathname.startsWith("/settings") && !isMobile;
-  const settingsScope = useActionScope("paseo/settings", { active: isDesktopSettings });
+  // Escape on desktop Settings goes back to the workspace. The composers that
+  // stay mounted under it take no keys, so this is the only handler left.
+  const settingsCoversWorkspace = useSettingsCoversWorkspace();
   useActionHandler("paseo/agent.interrupt", () => returnFromSettings(shell), {
-    scope: settingsScope,
+    enabled: settingsCoversWorkspace,
   });
 }

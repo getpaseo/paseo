@@ -11,9 +11,8 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import { getAgentControlHintKey } from "@/composer/agent-controls/utils";
 import { useShortcutKeys } from "@/keyboard";
-import { useActionHandler } from "@/actions";
 import { resolveNextAgentModeId } from "@/composer/agent-controls/mode";
-import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import { useComposerKeyboardActions, useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { useComposerControlLayout } from "@/composer/agent-controls/layout-context";
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
 import { setLiveAgentMode } from "@/composer/agent-mutations";
@@ -219,12 +218,10 @@ const EMPTY_MODES: AgentMode[] = [];
  * narrow window can still have a keyboard.
  */
 export function useAgentModeCycleShortcut(modeControl: AgentModeControlValue | null | undefined) {
-  const { isActiveComposer } = useComposerKeyboardScope();
   const modeOptions = modeControl?.modeOptions ?? EMPTY_MODES;
-  const enabled =
-    isActiveComposer && modeControl != null && !modeControl.disabled && modeOptions.length > 1;
+  const enabled = modeControl != null && !modeControl.disabled && modeOptions.length > 1;
 
-  useActionHandler(
+  useComposerKeyboardActions(
     "paseo/message-input.mode-cycle",
     () => {
       if (!modeControl) return { handled: false };
