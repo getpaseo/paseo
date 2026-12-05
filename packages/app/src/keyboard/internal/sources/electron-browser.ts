@@ -241,9 +241,10 @@ function canCrossBrowserChord(
   parsedChord: readonly KeyCombo[],
   isMac: boolean,
   editable: false | undefined,
+  holdRelease: boolean,
 ): boolean {
   return parsedChord.every((combo) => {
-    const prefix = prefixFromCombo(combo, isMac, editable);
+    const prefix = prefixFromCombo(combo, isMac, editable, holdRelease);
     return prefix !== null && !isBrowserNativeNavigationPrefix(prefix, isMac);
   });
 }
@@ -309,14 +310,20 @@ export function buildBrowserKeyboardPolicyFromRegistry(input: {
       )
         ? false
         : undefined;
-      if (!canCrossBrowserChord(binding.parsedChord, input.isMac, editableGuard)) {
+      const holdRelease = binding.actionId === "workspace.switcher.cycle";
+      if (!canCrossBrowserChord(binding.parsedChord, input.isMac, editableGuard, holdRelease)) {
         continue;
       }
       const combo = binding.parsedChord[step];
       if (!combo) continue;
-      const prefix = prefixFromCombo(combo, input.isMac, editableGuard);
+      const prefix = prefixFromCombo(combo, input.isMac, editableGuard, holdRelease);
       if (!prefix) continue;
-      prefixes.set(prefixKey(prefix), prefix);
+      const key = prefixKey(prefix);
+      const existing = prefixes.get(key);
+      if (existing?.holdRelease) {
+        prefix.holdRelease = true;
+      }
+      prefixes.set(key, prefix);
     }
     return [...prefixes.values()];
   }

@@ -557,4 +557,42 @@ describe("buildBrowserKeyboardPolicyFromRegistry", () => {
     releaseScope();
     registry.dispose();
   });
+
+  it("sets holdRelease on workspace.switcher.cycle prefixes from the registry", async () => {
+    const { buildBrowserKeyboardPolicyFromRegistry } = await import("./electron-browser");
+    const { createActionScopeStore } = await import("../action-scope-store");
+    const { createActionRegistry } = await import("../action-registry");
+    const { createKeybindingRegistry } = await import("../keybinding-registry");
+
+    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    registry.registerBindings([
+      {
+        id: "workspace-switcher-cycle",
+        actionId: "workspace.switcher.cycle",
+        combo: "Ctrl+Tab",
+        when: { mac: true },
+      },
+    ]);
+
+    const policy = buildBrowserKeyboardPolicyFromRegistry({
+      registry,
+      scopeStore,
+      isMac: true,
+      desktop: true,
+    });
+
+    expect(policy.prefixes).toContainEqual({
+      alt: false,
+      code: "Tab",
+      control: true,
+      holdRelease: true,
+      meta: false,
+      shift: false,
+    });
+
+    registry.dispose();
+  });
 });
