@@ -264,6 +264,12 @@ function shouldEmitPlanApprovalPrompt(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+plan\s+approval/i.test(promptToText(prompt));
 }
 
+function shouldEmitLongOptionsPermission(prompt: AgentPromptInput): boolean {
+  return /emit\s+(?:a\s+)?synthetic\s+permission\s+with\s+long\s+options/i.test(
+    promptToText(prompt),
+  );
+}
+
 function shouldEmitTurnFailure(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+turn\s+failure/i.test(promptToText(prompt));
 }
@@ -980,6 +986,8 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.scheduleSettledAssistantTurn(turn, settledAssistantImageMarkdown);
       } else if (shouldEmitPlanApprovalPrompt(prompt)) {
         this.schedulePlanApprovalTurn(turn);
+      } else if (shouldEmitLongOptionsPermission(prompt)) {
+        this.scheduleLongOptionsPermissionTurn(turn);
       } else if (questionPrompt) {
         this.scheduleQuestionPromptTurn(turn, questionPrompt);
       } else if (largePayload) {
@@ -1408,6 +1416,68 @@ export class MockLoadTestAgentSession implements AgentSession {
       this.emitPlanApprovalTurn(turn);
     }, 0);
     turn.timer.unref?.();
+  }
+
+  private scheduleLongOptionsPermissionTurn(turn: ActiveTurn): void {
+    turn.timer = setTimeout(() => {
+      this.emitLongOptionsPermissionTurn(turn);
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  // A tool permission whose choices carry a label and a long description in one action label,
+  // the way ACP providers forward an agent's multiple-choice question.
+  private emitLongOptionsPermissionTurn(turn: ActiveTurn): void {
+    if (this.activeTurn !== turn) {
+      return;
+    }
+
+    this.clearTurnTimer(turn);
+    this.emitTurnStarted(turn);
+
+    const request: AgentPermissionRequest = {
+      id: `mock-long-options-${turn.turnId}`,
+      provider: this.provider,
+      name: "MockLongOptions",
+      kind: "tool",
+      title: "How should I fix the footer so the widget renders again?",
+      description: "Footer fix",
+      input: {},
+      actions: [
+        {
+          id: "relative-date",
+          label:
+            "Use built-in relative date (recommended) - Delete WidgetUpdateAgeFormatStyle and its tests; the footer uses Text(date, style: .relative). Smallest change, proven to archive. Wording becomes system style, e.g. '5 min ago'; seconds are possible on macOS 14.",
+          behavior: "allow",
+          variant: "secondary",
+        },
+        {
+          id: "exact-wording",
+          label:
+            "Keep exact '1min ago' wording - Use static Text strings and add one timeline entry per minute for the next 15 min. No custom type in the archive, wording preserved. About 20 min.",
+          behavior: "allow",
+          variant: "secondary",
+        },
+        {
+          id: "no-change",
+          label: "No code change yet - Stop at the diagnosis; leave the branch untouched.",
+          behavior: "allow",
+          variant: "secondary",
+        },
+        { id: "cancel", label: "Cancel", behavior: "deny", variant: "secondary" },
+      ],
+      metadata: {
+        source: "mock_long_options",
+      },
+    };
+
+    this.pendingPermissions.set(request.id, request);
+    this.emit({
+      type: "permission_requested",
+      provider: this.provider,
+      request,
+      turnId: turn.turnId,
+    });
   }
 
   private scheduleQuestionPromptTurn(
