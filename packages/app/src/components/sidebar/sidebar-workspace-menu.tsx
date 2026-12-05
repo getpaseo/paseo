@@ -539,7 +539,7 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: bySizing({ touch: -14, pointer: -7 }),
   },
   triggerHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
   },
   // The kebab's box without its offsets: the archive glyph fills its view box, so it needs
   // none of the nudging the three dots do.

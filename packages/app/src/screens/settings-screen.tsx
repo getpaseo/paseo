@@ -1011,7 +1011,7 @@ function HostPicker({
     ({ hovered, pressed }: ComboboxTriggerState) => {
       let backdrop: SurfaceBackdrop;
       if (pressed) {
-        backdrop = "surface2";
+        backdrop = "surfaceSidebarSelected";
       } else if (hovered) {
         backdrop = "surfaceSidebarHover";
       } else {
@@ -1940,11 +1940,11 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   itemSelected: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // The workspace rows' pressed fill.
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   label: {
     fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },
