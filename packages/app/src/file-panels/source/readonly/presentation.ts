@@ -1,4 +1,5 @@
-import { resolveResourceBudgets, sourceFileBudgets } from "@/constants/resource-budget";
+import { sourceFileBudgets } from "@/constants/resource-budget";
+import { resolveResourceBudgets } from "@/constants/resource-budget-tables";
 
 export const SOURCE_PRESENTATION_BUDGETS = {
   web: resolveResourceBudgets({ isNative: false }).sourceFileBudgets,

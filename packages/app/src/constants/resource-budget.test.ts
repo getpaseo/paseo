@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveResourceBudgets } from "./resource-budget";
+import { resolveResourceBudgets } from "./resource-budget-tables";
 
 describe("resource budget per target", () => {
   it("resolves mobile and desktop resource budget limits for iOS, Android, web, and Electron", () => {
