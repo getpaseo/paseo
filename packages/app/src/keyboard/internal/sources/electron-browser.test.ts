@@ -452,3 +452,109 @@ describe("Electron guest source through shared resolution", () => {
     detach();
   });
 });
+
+describe("buildBrowserKeyboardPolicyFromRegistry", () => {
+  it("builds guest prefixes from KeybindingRegistry + ActionScopeStore including chord steps and editable guards", async () => {
+    const { buildBrowserKeyboardPolicyFromRegistry } = await import("./electron-browser");
+    const { createActionScopeStore } = await import("../action-scope-store");
+    const { createActionRegistry } = await import("../action-registry");
+    const { createKeybindingRegistry } = await import("../keybinding-registry");
+
+    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    actionRegistry.registerAction({
+      id: "paseo/chord.test",
+      title: "Chord Test",
+      run: () => {},
+    });
+
+    registry.registerBindings([
+      {
+        id: "pane-focus-left",
+        actionId: "paseo/pane.focus.left",
+        combo: "Cmd+Shift+ArrowLeft",
+        when: { mac: true, editable: false },
+      },
+      {
+        id: "scoped-action",
+        actionId: "inbox/refresh",
+        combo: "Cmd+R",
+        when: { scope: "inbox/list1" },
+      },
+      {
+        id: "chord-action",
+        actionId: "paseo/chord.test",
+        combo: "Cmd+F12 Cmd+F11",
+      },
+    ]);
+
+    const idlePolicy = buildBrowserKeyboardPolicyFromRegistry({
+      registry,
+      scopeStore,
+      isMac: true,
+      desktop: true,
+    });
+    expect(idlePolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "ArrowLeft",
+      control: false,
+      editable: false,
+      meta: true,
+      shift: true,
+    });
+    expect(idlePolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "F12",
+      control: false,
+      meta: true,
+      shift: false,
+    });
+    expect(idlePolicy.prefixes.some((p) => p.code === "KeyR")).toBe(false);
+
+    const releaseScope = scopeStore.activate("inbox/list1");
+    const scopedPolicy = buildBrowserKeyboardPolicyFromRegistry({
+      registry,
+      scopeStore,
+      isMac: true,
+      desktop: true,
+    });
+    expect(scopedPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "KeyR",
+      control: false,
+      key: "r",
+      meta: true,
+      shift: false,
+    });
+
+    registry.dispatchKeyDown({
+      key: "F12",
+      code: "F12",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      repeat: false,
+    });
+    const chordPolicy = buildBrowserKeyboardPolicyFromRegistry({
+      registry,
+      scopeStore,
+      isMac: true,
+      desktop: true,
+    });
+    expect(chordPolicy.prefixes).toEqual([
+      {
+        alt: false,
+        code: "F11",
+        control: false,
+        meta: true,
+        shift: false,
+      },
+    ]);
+
+    releaseScope();
+    registry.dispose();
+  });
+});

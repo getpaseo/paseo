@@ -8,6 +8,7 @@ import type {
 import {
   chordStringToShortcutKeys,
   isModifierKeyCode,
+  isPrintableKeyCombo,
   type KeyCombo,
   parseChordString,
 } from "@/keyboard/shortcut-string";
@@ -1366,7 +1367,22 @@ function parseBinding(binding: ShortcutBinding): ParsedShortcutBinding {
   if (binding.repeat === false && lastCombo) {
     lastCombo.repeat = false;
   }
-  return { ...binding, parsedChord };
+  const when = enforcePrintableEditableGuard(binding.when, parsedChord);
+  return { ...binding, when, parsedChord };
+}
+
+function enforcePrintableEditableGuard(
+  when: ShortcutWhen | undefined,
+  parsedChord: readonly KeyCombo[],
+): ShortcutWhen | undefined {
+  const firstCombo = parsedChord[0];
+  if (!firstCombo || !isPrintableKeyCombo(firstCombo)) {
+    return when;
+  }
+  if (when?.editable === false) {
+    return when;
+  }
+  return { ...when, editable: false };
 }
 
 export const DEFAULT_BINDINGS: readonly ParsedShortcutBinding[] =
@@ -1409,7 +1425,7 @@ export function buildEffectiveBindings(overrides: ShortcutOverrides): ParsedShor
     if (binding.repeat === false && lastCombo) {
       lastCombo.repeat = false;
     }
-    const when = withoutDefaultComboGuard(binding.when);
+    const when = withoutDefaultComboGuard(binding.when, parsedChord);
     if (!binding.help?.defaultDisplayKeys) {
       return { ...binding, combo: override, parsedChord, when };
     }
@@ -1419,18 +1435,23 @@ export function buildEffectiveBindings(overrides: ShortcutOverrides): ParsedShor
 }
 
 /**
- * `editable: false` is a statement about a binding's *default* combo, not
- * about its action: the pane-focus defaults carry it so that Cmd+Shift+Arrow
- * keeps selecting text in a field instead of moving pane focus. An override
- * replaces that combo, so the guard no longer describes anything and has to
- * go, the same way `defaultDisplayKeys` does — otherwise the combo the user
- * picked in Settings silently refuses to fire wherever they are typing.
- *
- * The other guards stay. Platform, command center, terminal and focus scope
- * are properties of the action and of where it makes sense, and none of them
- * change because the keys did.
+ * `editable: false` on a default binding usually describes its shipped combo
+ * (such as Cmd+Shift+Arrow for pane focus), so rebinding to a non-printable
+ * combo drops that guard and lets the new shortcut work while typing. Rebinding
+ * to an unmodified or Shift-only printable key keeps/enforces `editable: false`
+ * so plain typing never triggers the shortcut.
  */
-function withoutDefaultComboGuard(when: ShortcutWhen | undefined): ShortcutWhen | undefined {
+function withoutDefaultComboGuard(
+  when: ShortcutWhen | undefined,
+  parsedChord: readonly KeyCombo[] = [],
+): ShortcutWhen | undefined {
+  const firstCombo = parsedChord[0];
+  if (firstCombo && isPrintableKeyCombo(firstCombo)) {
+    if (when?.editable === false) {
+      return when;
+    }
+    return { ...when, editable: false };
+  }
   if (when?.editable !== false) return when;
   const { editable: _editable, ...rest } = when;
   return rest;
@@ -1438,7 +1459,7 @@ function withoutDefaultComboGuard(when: ShortcutWhen | undefined): ShortcutWhen 
 
 // --- Matching engine ---
 
-function parseDigit(event: KeyboardShortcutInput): number | null {
+export function parseDigit(event: KeyboardShortcutInput): number | null {
   const code = event.code;
   if (code.startsWith("Digit")) {
     const value = Number(code.slice("Digit".length));
@@ -1479,7 +1500,11 @@ function matchesKeyOrCode(combo: KeyCombo, event: KeyboardShortcutInput): boolea
   return combo.codeFallback === true && event.code === combo.code;
 }
 
-function matchesCombo(combo: KeyCombo, event: KeyboardShortcutInput, isMac: boolean): boolean {
+export function matchesCombo(
+  combo: KeyCombo,
+  event: KeyboardShortcutInput,
+  isMac: boolean,
+): boolean {
   if (combo.mod) {
     if (isMac) {
       if (!event.metaKey) return false;

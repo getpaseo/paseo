@@ -257,6 +257,22 @@ export function isModifierKeyCode(code: string): boolean {
   return MODIFIER_CODES.has(code);
 }
 
+/**
+ * Unmodified or Shift-only combos on character/digit/space keys would type
+ * into a focused text control, so bindings using them require `editable: false`.
+ * Non-printable keys (`Enter`, `Tab`, `Escape`, `Backspace`, arrows, `F1`-`F12`)
+ * and modified combos (`Cmd`, `Ctrl`, `Alt`, `Mod`) are excluded.
+ */
+export function isPrintableKeyCombo(combo: KeyCombo): boolean {
+  if (combo.mod || combo.meta || combo.ctrl || combo.alt) {
+    return false;
+  }
+  if (combo.code === "Digit") {
+    return true;
+  }
+  return combo.key !== undefined && combo.key.length === 1;
+}
+
 export function keyboardEventToComboString(
   event: Pick<KeyboardEvent, "key" | "code" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">,
 ): string | null {
