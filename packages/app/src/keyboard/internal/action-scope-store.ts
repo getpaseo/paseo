@@ -177,7 +177,9 @@ function whenClausesPairOverlaps(left: WhenClause, right: WhenClause): boolean {
 /**
  * Determines whether two `When` predicates can be satisfied at the same time.
  * Distinct named `scope` values (such as `"inbox/list1"` and `"inbox/list2"`)
- * are treated as mutually exclusive UI scopes unless a binding is unscoped.
+ * are intentionally treated as disjoint UI contexts for static Settings
+ * conflict warnings, while runtime specificity/precedence resolves any
+ * simultaneous scope activations.
  */
 export function whenClausesOverlap(left: When | undefined, right: When | undefined): boolean {
   const leftClauses = toWhenClauses(left);

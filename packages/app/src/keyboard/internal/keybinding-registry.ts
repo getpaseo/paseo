@@ -133,6 +133,18 @@ interface StoredKeybinding {
 const DEFAULT_CHORD_TIMEOUT_MS = 1500;
 const EMPTY_CHORD_STATE: RegistryChordState = { step: 0, candidateIds: [] };
 
+function applyPrintableGuardsToClause(clause: WhenClause): WhenClause {
+  if (clause.editable === false && clause.terminal === false && clause.commandCenter === false) {
+    return clause;
+  }
+  return {
+    ...clause,
+    editable: false,
+    terminal: false,
+    commandCenter: false,
+  };
+}
+
 function withEditableFalseForPrintable(
   when: When | undefined,
   parsedChord: readonly KeyCombo[],
@@ -142,14 +154,26 @@ function withEditableFalseForPrintable(
     return when;
   }
   if (when === undefined) {
-    return { editable: false };
+    return { editable: false, terminal: false, commandCenter: false };
   }
   if (isWhenArray(when)) {
-    return when.map((clause) =>
-      clause.editable === false ? clause : { ...clause, editable: false },
-    );
+    return when.map(applyPrintableGuardsToClause);
   }
-  return when.editable === false ? when : { ...when, editable: false };
+  return applyPrintableGuardsToClause(when);
+}
+
+function combosMatchExactly(left: KeyCombo, right: KeyCombo): boolean {
+  return (
+    left.code === right.code &&
+    left.key === right.key &&
+    left.shiftedKey === right.shiftedKey &&
+    Boolean(left.codeFallback) === Boolean(right.codeFallback) &&
+    Boolean(left.meta) === Boolean(right.meta) &&
+    Boolean(left.ctrl) === Boolean(right.ctrl) &&
+    Boolean(left.alt) === Boolean(right.alt) &&
+    Boolean(left.shift) === Boolean(right.shift) &&
+    Boolean(left.mod) === Boolean(right.mod)
+  );
 }
 
 function stripEditableFalse(clause: WhenClause): WhenClause {
@@ -462,7 +486,33 @@ export function createKeybindingRegistry(
     }
   }
 
+  function isPendingChordCandidateValid(
+    prevEffectiveById: ReadonlyMap<string, EffectiveKeybinding>,
+    id: string,
+  ): boolean {
+    const prev = prevEffectiveById.get(id);
+    const next = effectiveById.get(id);
+    if (!prev || !next) {
+      return false;
+    }
+    if (prev.registeredAt !== next.registeredAt) {
+      return false;
+    }
+    if (next.parsedChord.length <= chordState.step) {
+      return false;
+    }
+    for (let i = 0; i < chordState.step; i += 1) {
+      const prevCombo = prev.parsedChord[i];
+      const nextCombo = next.parsedChord[i];
+      if (!prevCombo || !nextCombo || !combosMatchExactly(prevCombo, nextCombo)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function rebuildEffectiveBindings(): void {
+    const prevEffectiveById = new Map(effectiveById);
     effectiveById.clear();
     const next: EffectiveKeybinding[] = [];
     for (const stored of storedById.values()) {
@@ -473,10 +523,9 @@ export function createKeybindingRegistry(
     effectiveList = next;
 
     if (chordState.step > 0) {
-      const remainingIds = chordState.candidateIds.filter((id) => {
-        const candidate = effectiveById.get(id);
-        return candidate !== undefined && candidate.parsedChord.length > chordState.step;
-      });
+      const remainingIds = chordState.candidateIds.filter((id) =>
+        isPendingChordCandidateValid(prevEffectiveById, id),
+      );
       if (remainingIds.length === 0) {
         resetChordInternal(false);
       } else if (remainingIds.length !== chordState.candidateIds.length) {
@@ -546,9 +595,6 @@ export function createKeybindingRegistry(
     binding: EffectiveKeybinding,
     dispatchOptions?: { hostId?: string | null; surfaceId?: string | null },
   ): boolean {
-    if (actions.getAction(binding.actionId) === null) {
-      return true;
-    }
     return actions.canDispatch(binding.actionId, {
       hostId: dispatchOptions?.hostId,
       surfaceId: dispatchOptions?.surfaceId,
@@ -582,7 +628,20 @@ export function createKeybindingRegistry(
       if (bindings.length === 0) {
         return () => {};
       }
-      const entries = bindings.map(storeBindingEntry);
+      // Parse every chord before mutating storedById so an invalid binding
+      // cannot leave partial orphan entries in the registry.
+      const parsedChords = bindings.map((binding) =>
+        parseChordWithRepeat(binding.combo, binding.repeat),
+      );
+      const entries = bindings.map((binding, index) => {
+        const entry: StoredKeybinding = {
+          input: binding,
+          defaultChord: parsedChords[index],
+          registeredAt: nextRegistrationOrder++,
+        };
+        storedById.set(binding.id, entry);
+        return entry;
+      });
       rebuildEffectiveBindings();
       notify();
 

@@ -311,13 +311,28 @@ describe("KeybindingRegistry", () => {
     ).toBe(true);
     expect(calls).toEqual(["tab-next"]);
 
-    // Outside editable focusScope, default printable keys fire.
-    scopeStore.setContext({ focusScope: "other" });
+    // Printable keys are also blocked in terminal and command-center focus scopes.
+    scopeStore.setContext({ focusScope: "terminal" });
+    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(false);
+    scopeStore.setContext({ focusScope: "command-center", commandCenter: true });
+    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(false);
+
+    // Outside editable/terminal/command-center scopes, default printable keys fire.
+    scopeStore.setContext({ focusScope: "other", commandCenter: false });
     expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(true);
     expect(
       registry.dispatchKeyDown(keyEvent({ key: "?", code: "Slash", shiftKey: true })).handled,
     ).toBe(true);
     expect(calls).toEqual(["tab-next", "archive", "help"]);
+
+    // Rebinding a default printable binding to a non-printable combo must use
+    // the original input.when without synthetic terminal/commandCenter guards.
+    registry.setOverrides({ "default-printable": "Mod+1" });
+    expect(registry.getBinding("default-printable")?.when).toBeUndefined();
+    scopeStore.setContext({ focusScope: "terminal" });
+    expect(
+      registry.dispatchKeyDown(keyEvent({ key: "1", code: "Digit1", metaKey: true })).handled,
+    ).toBe(true);
 
     registry.dispose();
   });
@@ -510,13 +525,18 @@ describe("KeybindingRegistry", () => {
         .map((c) => c.conflictingBinding.id),
     ).toEqual(["editable-only-digit"]);
 
-    // Previewing a printable rebind preserves editable: false on the candidate's effective when.
+    // Previewing a printable rebind preserves editable: false, terminal: false, and commandCenter: false.
     const printableConflicts = registry.findConflictsForBinding(
       { id: "pane-focus-left", combo: "J" },
       { mac: true },
     );
     expect(printableConflicts.map((c) => c.conflictingBinding.id)).toEqual(["other-j"]);
-    expect(printableConflicts[0]?.binding.when).toEqual({ mac: true, editable: false });
+    expect(printableConflicts[0]?.binding.when).toEqual({
+      mac: true,
+      editable: false,
+      terminal: false,
+      commandCenter: false,
+    });
 
     registry.dispose();
   });
@@ -612,6 +632,113 @@ describe("KeybindingRegistry", () => {
     unregisterBatch(); // Idempotent second call must not notify again.
     expect(notifications).toBe(2);
     expect(registry.getBindings()).toHaveLength(0);
+
+    registry.dispose();
+  });
+
+  it("drops pending chord candidates when overridden or replaced with a different prefix", () => {
+    const scopeStore = createActionScopeStore({ mac: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let runs = 0;
+    actionRegistry.registerAction({
+      id: "inbox/chord.run",
+      title: "Chord Run",
+      run: () => {
+        runs += 1;
+      },
+    });
+    registry.registerBinding({
+      id: "chord-main",
+      actionId: "inbox/chord.run",
+      combo: "Cmd+K J",
+    });
+
+    // Enter step 1 on Cmd+K.
+    const step1 = registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
+    expect(step1.chordPending).toBe(true);
+    expect(registry.getChordState()).toEqual({ step: 1, candidateIds: ["chord-main"] });
+
+    // Override to a different prefix (Cmd+X L) while mid-chord: pending chord must reset.
+    registry.setOverrides({ "chord-main": "Cmd+X L" });
+    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
+    expect(registry.dispatchKeyDown(keyEvent({ key: "l", code: "KeyL" })).handled).toBe(false);
+    expect(runs).toBe(0);
+
+    // Re-enter step 1 on Cmd+X, then re-register the same id: replaced entry must reset chord.
+    registry.setOverrides({});
+    registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
+    expect(registry.getChordState().step).toBe(1);
+    registry.registerBinding({
+      id: "chord-main",
+      actionId: "inbox/chord.run",
+      combo: "Cmd+K L",
+    });
+    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
+    expect(registry.dispatchKeyDown(keyEvent({ key: "l", code: "KeyL" })).handled).toBe(false);
+    expect(runs).toBe(0);
+
+    registry.dispose();
+  });
+
+  it("does not reserve a chord prefix when the chord action is absent from ActionRegistry", () => {
+    const scopeStore = createActionScopeStore({ mac: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let singleRuns = 0;
+    actionRegistry.registerAction({
+      id: "paseo/command-center.toggle",
+      title: "Toggle Command Center",
+      run: () => {
+        singleRuns += 1;
+      },
+    });
+
+    registry.registerBindings([
+      {
+        id: "single-cmd-k",
+        actionId: "paseo/command-center.toggle",
+        combo: "Cmd+K",
+      },
+      {
+        id: "chord-unregistered-action",
+        actionId: "inbox/missing.action",
+        combo: "Cmd+K J",
+      },
+    ]);
+
+    const result = registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
+    expect(result.handled).toBe(true);
+    expect(result.chordPending).toBe(false);
+    expect(result.binding?.id).toBe("single-cmd-k");
+    expect(singleRuns).toBe(1);
+    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
+
+    registry.dispose();
+  });
+
+  it("commits registerBindings atomically without leaving partial entries on parse error", () => {
+    const scopeStore = createActionScopeStore({ mac: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let notifications = 0;
+    registry.subscribe(() => {
+      notifications += 1;
+    });
+
+    expect(() =>
+      registry.registerBindings([
+        { id: "valid-first", actionId: "paseo/a1", combo: "Cmd+1" },
+        { id: "invalid-second", actionId: "paseo/a2", combo: "Cmd+NotARealKey" },
+      ]),
+    ).toThrow();
+
+    expect(registry.getBindings()).toEqual([]);
+    expect(registry.getBinding("valid-first")).toBeNull();
+    expect(notifications).toBe(0);
 
     registry.dispose();
   });

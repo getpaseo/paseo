@@ -319,5 +319,101 @@ describe("ActionRegistry", () => {
       expect(registry.dispatch("paseo/agent.interrupt")).toBe(false);
       expect(registry.dispatch("inbox/triage.open")).toBe(false);
     });
+
+    it("enforces per-candidate scope even when another host registered the same action as global", () => {
+      const scopeStore = createActionScopeStore();
+      let activeHostId: string | null = "host-a";
+      const registry = createActionRegistry({
+        scopeStore,
+        hosts: {
+          getActiveHostId: () => activeHostId,
+          getPreferredHostId: () => "host-b",
+          getOnlineHostIds: () => ["host-a", "host-b"],
+        },
+      });
+
+      const calls: string[] = [];
+      registry.registerAction({
+        id: "shared/mixed.action",
+        title: "Mixed Scope Action",
+        scope: "global",
+        hostId: "host-a",
+        run: () => {
+          calls.push("host-a-declined");
+          return false;
+        },
+      });
+      registry.registerAction({
+        id: "shared/mixed.action",
+        title: "Mixed Scope Action",
+        scope: "workspace",
+        hostId: "host-b",
+        run: () => {
+          calls.push("host-b-workspace");
+        },
+      });
+
+      // host-a (global) declines; host-b (workspace) must NOT execute while host-a is active.
+      expect(registry.dispatch("shared/mixed.action")).toBe(false);
+      expect(calls).toEqual(["host-a-declined"]);
+
+      // When host-b becomes active, its workspace-scoped runner runs.
+      activeHostId = "host-b";
+      expect(registry.dispatch("shared/mixed.action")).toBe(true);
+      expect(calls).toEqual(["host-a-declined", "host-b-workspace"]);
+    });
+
+    it("claims synchronously on async runners and routes rejections to onError", async () => {
+      const scopeStore = createActionScopeStore({ hostId: "host-a", surfaceId: "panel-1" });
+      const recordedErrors: Array<{
+        error: unknown;
+        actionId: string;
+        hostId: string | null;
+        surfaceId: string | null;
+      }> = [];
+      const registry = createActionRegistry({
+        scopeStore,
+        onError: (error, context) => {
+          recordedErrors.push({ error, ...context });
+        },
+      });
+
+      const boom = new Error("async runner failure");
+      let fallbackRan = false;
+
+      registry.registerAction({
+        id: "inbox/async.action",
+        title: "Async Action",
+        hostId: "host-a",
+        run: async () => {
+          await Promise.resolve();
+          throw boom;
+        },
+      });
+      registry.registerAction({
+        id: "inbox/async.action",
+        title: "Async Action Fallback",
+        hostId: null,
+        run: () => {
+          fallbackRan = true;
+        },
+      });
+
+      // Async runner claims synchronously and does not fall through.
+      expect(registry.dispatch("inbox/async.action")).toBe(true);
+      expect(fallbackRan).toBe(false);
+
+      // Rejection is caught and forwarded to onError without an unhandled rejection.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(recordedErrors).toEqual([
+        {
+          error: boom,
+          actionId: "inbox/async.action",
+          hostId: "host-a",
+          surfaceId: "panel-1",
+        },
+      ]);
+    });
   });
 });
