@@ -1308,6 +1308,20 @@ async function copyResult() {
 
 可运行的[弹窗 UI 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/modal-ui)包含一个带内边距的表单、全宽的行、一个虚拟化列表、水平标签页和一个支持复制/粘贴的输入框。
 
+### 发送快捷键 {#send-shortcut}
+
+`useSendShortcut()` 返回应用的“发送快捷键”设置，让插件中用于发送文本的输入框与输入栏使用相同的按键。它返回 `"enter"`（Enter 发送，Shift+Enter 换行）或 `"mod-enter"`（Cmd/Ctrl+Enter 发送，Enter 换行），并在用户更改设置时重新渲染。早于此功能的应用中它为 `undefined`；此时请回退为 Enter。
+
+```tsx
+import { useSendShortcut } from "@getpaseo/plugin/client";
+
+const useShortcut = useSendShortcut ?? (() => "enter" as const);
+
+// Inside your component:
+const sendShortcut = useShortcut();
+const hint = sendShortcut === "mod-enter" ? "Cmd+Enter to send" : "Enter to send";
+```
+
 ### Toast {#toasts}
 
 `useToast()` 返回两个方法：
