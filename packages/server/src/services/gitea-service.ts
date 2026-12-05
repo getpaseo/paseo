@@ -288,6 +288,7 @@ const GiteaCurrentPullRequestApiSchema = z
         label: z.string().optional(),
         ref: z.string(),
         sha: z.string(),
+        repo_id: z.number().optional(),
         repo: GiteaPullRequestRepoSchema.nullable().optional(),
       })
       .passthrough(),
@@ -1525,13 +1526,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       GiteaCurrentPullRequestApiSchema,
     );
     const candidates = recentItems.filter((item) => {
-      if (
-        matchesCurrentHeadRef(
-          currentPullRequestApiToListItem(item),
-          input.headRef,
-          expectedHeadOwner,
-        )
-      ) {
+      const pr = currentPullRequestApiToListItem(item);
+      // Gitea uses repo_id -1 when the head repo is gone. A bare label
+      // then gives us no owner and could collide with a branch in the base repo.
+      const headOwnerUnknown = item.head.repo_id === -1 && !headHasOwner(pr.head);
+      if (!headOwnerUnknown && matchesCurrentHeadRef(pr, input.headRef, expectedHeadOwner)) {
         return true;
       }
       // A cross-fork PR carries the fork owner in its head, so the checkout-owner

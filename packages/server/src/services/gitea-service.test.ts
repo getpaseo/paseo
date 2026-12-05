@@ -3519,7 +3519,10 @@ describe("merged pull request head resolution", () => {
     });
   });
 
-  it("preserves the label owner when a deleted fork shares a branch name with the base repo", async () => {
+  it.each([
+    { label: "fork-user:feat/shared-name", description: "an owner-prefixed label" },
+    { label: "feat/shared-name", description: "a bare label" },
+  ])("rejects a same-named branch from a deleted fork with $description", async ({ label }) => {
     const deletedForkPrApi = {
       number: 81,
       html_url: "https://gitea.com/example-user/sample-repo/pulls/81",
@@ -3531,9 +3534,10 @@ describe("merged pull request head resolution", () => {
       updated_at: "2026-09-25T10:00:00Z",
       labels: [],
       head: {
-        label: "fork-user:feat/shared-name",
+        label,
         ref: "refs/pull/81/head",
         sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        repo_id: -1,
         repo: null,
       },
       base: {
@@ -3555,13 +3559,14 @@ describe("merged pull request head resolution", () => {
       throw new Error(`unexpected call: ${args.join(" ")}`);
     });
 
-    const status = await service.getCurrentPullRequestStatus({
-      cwd: "/repo",
-      headRef: "feat/shared-name",
-      headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    });
-
-    expect(status).toBeNull();
+    const lookup = { cwd: "/repo", headRef: "feat/shared-name" };
+    expect(await service.getCurrentPullRequestStatus(lookup)).toBeNull();
+    expect(
+      await service.getCurrentPullRequestStatus({
+        ...lookup,
+        headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      }),
+    ).toBeNull();
   });
 });
 
