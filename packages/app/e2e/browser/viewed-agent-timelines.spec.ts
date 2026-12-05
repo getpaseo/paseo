@@ -212,19 +212,11 @@ async function expectAgentConsistentlyIdle(page: Page, title: string): Promise<v
   await expectTurnCopyButton(page);
 }
 
-async function withViewedTimelineScenario(
-  run: (scenario: ViewedTimelineScenario) => Promise<void>,
+async function openFiveMoreChats(
+  page: Page,
+  scenario: ViewedTimelineScenario,
+  subscriptions: ReturnType<typeof observeTimelineSubscriptions>,
 ) {
-  const scenario = await seedViewedTimelineScenario();
-  try {
-    await run(scenario);
-  } finally {
-    await scenario.cleanup();
-  }
-}
-
-async function openSevenChats(page: Page, scenario: ViewedTimelineScenario) {
-  const subscriptions = observeTimelineSubscriptions(page);
   const additional = [];
   for (let index = 0; index < 5; index += 1) {
     additional.push(
@@ -238,8 +230,6 @@ async function openSevenChats(page: Page, scenario: ViewedTimelineScenario) {
       }),
     );
   }
-  await openAgent(page, scenario, scenario.firstAgentId);
-  await selectAgent(page, "Second viewed chat");
   for (let index = 0; index < additional.length; index += 1) {
     await selectAgent(page, `Additional chat ${index + 1}`);
   }
@@ -512,15 +502,6 @@ test.describe("Viewed agent timelines", () => {
     }
   });
 
-  test("open chats stay current after switching beyond five agents", async ({ page }) => {
-    await withViewedTimelineScenario(async (scenario) => {
-      await openSevenChats(page, scenario);
-      await commitMessage(scenario, scenario.firstAgentId, "Current after seven open chats.");
-      await selectAgent(page, "First viewed chat");
-      await expectCurrentChatWithoutCatchUp(page, "Current after seven open chats.");
-    });
-  });
-
   test("a turn that finishes while hidden reopens with consistently idle chrome", async ({
     page,
   }) => {
@@ -542,35 +523,49 @@ test.describe("Viewed agent timelines", () => {
     }
   });
 
-  test("a hidden retained chat stays current without rendering", async ({ page }) => {
+  test("a retained chat stays current while hidden and after opening seven chats", async ({
+    page,
+  }) => {
     test.setTimeout(60_000);
     const subscriptions = observeTimelineSubscriptions(page);
     const scenario = await seedViewedTimelineScenario();
     try {
       await openAgent(page, scenario, scenario.firstAgentId, { recordRenders: true });
-      const composer = page.getByRole("textbox", { name: "Message agent..." });
-      await composer.fill("Unsent draft survives hidden streaming");
-      await selectAgent(page, "Second viewed chat");
-      await subscriptions.waitForSubscribedAgents([scenario.firstAgentId, scenario.secondAgentId]);
-      const hiddenCommits = await countChatCommits(page, scenario.firstAgentId);
-      expect(hiddenCommits).toBeGreaterThan(0);
-      await commitMessage(
-        scenario,
-        scenario.firstAgentId,
-        "Committed while the first chat is hidden.",
-      );
-      await expect(
-        page.getByText("Committed while the first chat is hidden.", { exact: true }),
-      ).toHaveCount(0);
-      expect(await countChatCommits(page, scenario.firstAgentId)).toBe(hiddenCommits);
-      await selectAgent(page, "First viewed chat");
-      await expect(
-        page.getByText("Committed while the first chat is hidden.", { exact: true }),
-      ).toBeVisible();
-      await expect(page.getByText("(end of synthetic stream)", { exact: true })).toBeVisible();
-      await expect(composer).toHaveValue("Unsent draft survives hidden streaming");
-      await composer.fill("Draft edited after returning");
-      await expect(composer).toHaveValue("Draft edited after returning");
+      await test.step("Keep a hidden chat current without rendering or losing its draft", async () => {
+        const composer = page.getByRole("textbox", { name: "Message agent..." });
+        await composer.fill("Unsent draft survives hidden streaming");
+        await selectAgent(page, "Second viewed chat");
+        await subscriptions.waitForSubscribedAgents([
+          scenario.firstAgentId,
+          scenario.secondAgentId,
+        ]);
+        const hiddenCommits = await countChatCommits(page, scenario.firstAgentId);
+        expect(hiddenCommits).toBeGreaterThan(0);
+        await commitMessage(
+          scenario,
+          scenario.firstAgentId,
+          "Committed while the first chat is hidden.",
+        );
+        await expect(
+          page.getByText("Committed while the first chat is hidden.", { exact: true }),
+        ).toHaveCount(0);
+        expect(await countChatCommits(page, scenario.firstAgentId)).toBe(hiddenCommits);
+        await selectAgent(page, "First viewed chat");
+        await expect(
+          page.getByText("Committed while the first chat is hidden.", { exact: true }),
+        ).toBeVisible();
+        await expect(page.getByText("(end of synthetic stream)", { exact: true })).toBeVisible();
+        await expect(composer).toHaveValue("Unsent draft survives hidden streaming");
+        await composer.fill("Draft edited after returning");
+        await expect(composer).toHaveValue("Draft edited after returning");
+      });
+
+      await test.step("Keep the first chat current after opening seven chats", async () => {
+        await openFiveMoreChats(page, scenario, subscriptions);
+        await commitMessage(scenario, scenario.firstAgentId, "Current after seven open chats.");
+        await selectAgent(page, "First viewed chat");
+        await expectCurrentChatWithoutCatchUp(page, "Current after seven open chats.");
+      });
     } finally {
       await scenario.cleanup();
     }

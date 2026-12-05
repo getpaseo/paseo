@@ -357,21 +357,23 @@ export async function openDocumentation() {
 
 Call the function directly from a user interaction so the browser permits a new tab.
 
-| Platform      | External links                     | `navigation.openBrowser`                         |
-| ------------- | ---------------------------------- | ------------------------------------------------ |
-| Electron      | System browser                     | Available; creates a local workspace browser tab |
-| Browser web   | New tab with `noopener,noreferrer` | `undefined`                                      |
-| iOS / Android | OS URL handler                     | `undefined`                                      |
+| Platform      | External links                                                     | `navigation.openBrowser`                         |
+| ------------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| Electron      | System browser for HTTP(S); consent prompt for custom app schemes  | Available; creates a local workspace browser tab |
+| Browser web   | New tab with `noopener,noreferrer`; browser handles custom schemes | `undefined`                                      |
+| iOS / Android | OS URL handler for HTTP(S); consent sheet for custom app schemes   | `undefined`                                      |
+
+Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navigate inside Paseo on every platform instead of bouncing out to the OS.
 
 #### ExternalLink props
 
-| Prop                            | Required | Behavior / default                                     |
-| ------------------------------- | -------- | ------------------------------------------------------ |
-| `href: string`                  | Yes      | Absolute HTTP(S) destination                           |
-| `children: ReactNode`           | Yes      | Link text or inline React Native content               |
-| `accessibilityLabel: string`    | No       | Overrides the accessible name derived from the content |
-| `testID: string`                | No       | Test identifier; unset by default                      |
-| `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them      |
+| Prop                            | Required | Behavior / default                                                         |
+| ------------------------------- | -------- | -------------------------------------------------------------------------- |
+| `href: string`                  | Yes      | Destination URL (HTTP(S), custom app scheme, or navigable `paseo://` link) |
+| `children: ReactNode`           | Yes      | Link text or inline React Native content                                   |
+| `accessibilityLabel: string`    | No       | Overrides the accessible name derived from the content                     |
+| `testID: string`                | No       | Test identifier; unset by default                                          |
+| `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them                          |
 
 #### Open a workspace browser
 
@@ -419,14 +421,14 @@ for remote workspaces; `localhost` URLs refer to that desktop.
 
 #### Errors and refusal
 
-| Condition                                                             | Result                                                                         |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| External URL is malformed or uses a non-HTTP(S) scheme                | Ignored; `openExternalUrl` resolves without opening anything                   |
-| OS opener fails                                                       | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
-| Browser blocks a new external tab                                     | Cannot be distinguished from a successful `noopener` open                      |
-| In-app browser URL is malformed or uses a non-HTTP(S) scheme          | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
-| In-app browser workspace ID is empty                                  | Throws `workspaceId is required.` before creating a tab                        |
-| Target host/workspace is unknown or its workspace list has not loaded | Throws `Workspace is unavailable on the requested host.` before creating a tab |
+| Condition                                                                 | Result                                                                         |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| External URL is malformed, uses a blocked scheme, or user cancels consent | Ignored; `openExternalUrl` resolves without opening anything                   |
+| OS opener fails                                                           | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
+| Browser blocks a new external tab                                         | Cannot be distinguished from a successful `noopener` open                      |
+| In-app browser URL is malformed or uses a non-HTTP(S) scheme              | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
+| In-app browser workspace ID is empty                                      | Throws `workspaceId is required.` before creating a tab                        |
+| Target host/workspace is unknown or its workspace list has not loaded     | Throws `Workspace is unavailable on the requested host.` before creating a tab |
 
 Use the [settings API](#settings-screens) for typed host-scoped persistence across clients.
 Use `openSettings` and `openScreen` for your own registered contributions, and the
@@ -1177,6 +1179,7 @@ export default function contribute(client: PluginClientContext) {
 | `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
 | `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
 | `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
+| `openScreen` | Opens one of this plugin's screens on the screen's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.                                                                            |
 | `navigation` | Optional client navigation. `openAgent({ agentId, serverId? })` and `openWorkspace({ workspaceId, serverId? })` open targets on `serverId`, or on the selected host when omitted. `openBrowser({ url, workspaceId, serverId? })` is available only on Electron; see [links and browsers](#external-links-and-workspace-browsers). |
 
 If `navigation?.supportsFocusHost` is true, pass `focusHost: true` to `openAgent` or `openWorkspace`.
@@ -1227,6 +1230,13 @@ of its items, else the first host.
 `Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
 closes the popover.
 
+Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
+(`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
+80% screen height with host bottom safe-area clearance on compact layouts). Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from
+`@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`)
+so one layout works identically in desktop popovers and mobile bottom sheets.
+
 Render the item with the sidebar kit from `@getpaseo/plugin/client/ui`:
 
 | Component          | Props and behavior                                                                                                                                                                                                                                                                                 |
@@ -1244,7 +1254,7 @@ import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
   return (
-    <Pressable onPress={() => openScreen({ screenId: "sync" })}>
+    <Pressable style={{ padding: 12 }} onPress={() => openScreen({ screenId: "sync" })}>
       <Text style={{ color: theme.colors.foreground }}>Open sync history</Text>
     </Pressable>
   );
@@ -1452,6 +1462,85 @@ The component adds no page padding or scroll container. Use a surrounding layout
 scroll view when needed. Fetching content and showing loading or error states belong
 to your plugin.
 
+### Agent chat
+
+Import `AgentChat` from `@getpaseo/plugin/client/ui` to show an agent's conversation the way its
+tab shows it, inside a screen, panel, or modal, without the tab's header. This screen lists agents
+on the left and talks to the selected one on the right through a plain message box:
+
+```tsx
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { View } from "react-native";
+import { AgentList } from "./agent-list";
+
+export function Overseer() {
+  const [agentId, setAgentId] = useState<string | null>(null);
+  return (
+    <View style={{ flex: 1, flexDirection: "row" }}>
+      <AgentList selected={agentId} onSelect={setAgentId} />
+      {agentId ? <AgentChat agentId={agentId} composer={{ controls: "none" }} /> : null}
+    </View>
+  );
+}
+```
+
+| Prop       | Default                        | Meaning                                                                     |
+| ---------- | ------------------------------ | --------------------------------------------------------------------------- |
+| `agentId`  | Required                       | The agent to show.                                                          |
+| `hostId`   | The plugin installation's host | The host the agent runs on.                                                 |
+| `composer` | The agent tab's composer       | `false` shows the conversation without a composer; an object configures it. |
+| `testID`   | None                           | Test identifier for the chat's root.                                        |
+
+`composer` takes:
+
+| Field         | Values                        | Meaning                                                                                                                                                                                                      |
+| ------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `controls`    | `"all"` (default) or `"none"` | `"all"` is the agent tab's composer. `"none"` leaves a text box and Send: no model, mode, or thinking controls, no way to attach files (button, paste, or drop), and no voice, autocomplete, or usage meter. |
+| `placeholder` | A string                      | Replaces the text box's placeholder.                                                                                                                                                                         |
+
+The conversation is the host's own: [timeline items](#timeline-items) your plugin and others
+contribute, older history as the user scrolls up, streaming, permissions, rewind, and the loading,
+error, and archived states. The component fills its parent and adds no header; the composer sits at
+its bottom and moves above the on-screen keyboard. On compact layouts give it the whole screen, as
+the example's list and chat take turns doing.
+
+Behavior that differs from the agent's tab:
+
+- **Permissions and questions.** The user answers them in the chat, with or without a composer.
+- **Needs attention.** A chat with a composer clears the agent's attention while it is shown, like
+  a focused tab. A chat without one never clears it, so a page of previews doesn't hide agents that
+  need the user.
+- **Keyboard.** With several chats on one screen, the one the user last pressed or typed in owns
+  Escape (interrupt) and send, as a focused pane does in a workspace.
+- **Slash text.** With `controls: "none"` everything the user types, including `/exit` and
+  `/clear`, is sent to the agent as written. With the tab's composer, `/exit` archives the agent
+  and `/clear` archives it and opens a fresh draft in its workspace, which leaves your screen.
+- **Draft.** The chat edits the agent's own draft, the same one its tab shows. Files the user
+  attached in the tab stay in that draft: with `controls: "none"` they show above the text box,
+  can be removed there, and are sent with the message.
+- **No pill track.** Tasks, subagents, and [composer pills](#composer-pills) open tabs and sheets
+  of a workspace, so the chat does not show them.
+
+Showing an agent that is also open in a tab, or in several chats, adds no work: Paseo keeps one
+live subscription per agent.
+
+Apps older than this API have no `AgentChat`; the export is undefined there. Check for it and fall
+back to the agent's tab:
+
+```tsx
+{
+  typeof AgentChat === "function" ? (
+    <AgentChat agentId={agentId} composer={{ controls: "none" }} />
+  ) : (
+    <Button title="Open agent" onPress={() => navigation?.openAgent({ agentId })} />
+  );
+}
+```
+
+The runnable [agent chat example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
+switches between the message box, the tab's composer, and no composer.
+
 ### Modal
 
 `Modal` uses a bottom sheet on compact layouts and a centered dialog otherwise. The plugin owns
@@ -1499,10 +1588,12 @@ would fight Paseo's gestures. They accept React Native props and refs.
   a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
   the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
   can lose the swipe to a panel on iOS and Android.
-- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
-  below.
+- **Every scroller in a modal or popover.** In a compact sheet, the list shares the sheet's drag, as described
+  below. Popovers have no host scroll wrapper, so wrap scrollable popover bodies in `<ScrollView>` or
+  `<FlatList>` (`style={{ flex: 1 }}` inside a `<View style={{ flex: 1, minHeight: 0 }}>` container);
+  they render ordinary scrollers in desktop popovers and sheet-aware scrollers in compact bottom sheets.
 
-A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+A vertical scroller outside a modal or popover behaves the same from either import. Do not import bottom-sheet
 or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
@@ -2097,22 +2188,48 @@ export default function contribute(client: PluginClientContext) {
 
 `addWorkspacePanel` and `addAgentPanel` fields:
 
-| Field       | Required | Meaning                                                       |
-| ----------- | -------- | ------------------------------------------------------------- |
-| `id`        | Yes      | Plugin-local panel ID.                                        |
-| `title`     | Yes      | Workspace-tab title.                                          |
-| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).    |
-| `locations` | No       | `workspace` and/or `explorer`. Defaults to `workspace`.       |
-| `Component` | Yes      | React Native component matching the selected context's props. |
+| Field       | Required | Meaning                                                                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Yes      | Plugin-local panel ID.                                                                                                                          |
+| `title`     | Yes      | Workspace-tab title.                                                                                                                            |
+| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                                      |
+| `locations` | No       | `workspace` and/or `explorer`. Defaults to `workspace`.                                                                                         |
+| `minWidth`  | No       | Positive finite minimum width in px when shown in desktop Explorer. Ignored on mobile overlays and capped so the main workspace keeps >= 360px. |
+| `params`    | No       | Zod schema validating flat `string \| number \| undefined` caller inputs (`agentId` is added by the host for `addAgentPanel`).                  |
+| `identity`  | No       | `(params) => string` coalescing key. Tabs with the same key reuse one tab; omit for one tab per workspace (or per `agentId`).                   |
+| `Component` | Yes      | React Native component receiving `PluginWorkspacePanelProps<Params>` or `PluginAgentPanelProps<ExtraParams>`.                                   |
 
 Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, `navigation`,
-`workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
-`PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
-`revision` increments whenever params are re-sent to the same tab, including an identical request.
-`tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or
-later.
+`openScreen`, `workspaceId`, read-only `params`, `revision`, and `tab`:
 
-`tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.state` is opaque
+- **`params`** are caller-sent, read-only inputs and retargeting hints validated by the panel's `params` schema. Workspace panels default to `{}`; agent panels always include required `agentId: string` alongside any schema fields. Panels whose `params` schema rejects `{}` are omitted from parameterless UI tab launchers.
+- **`identity(params)`** controls tab coalescing. When omitted, a workspace panel keeps one tab per workspace and an agent panel keeps one tab per `agentId`. When provided, tabs with the same key coalesce and different keys open separate tabs; any param excluded from `identity(params)` acts as a retargeting hint.
+- **`revision`** increments every time `workspaceLayout.open` delivers or re-sends `params` to the same tab (with `"reveal"` or `"background"`), including an identical request.
+- **`tab.state`** is panel-owned, opaque persisted JSON (never passed to `workspaceLayout.open`), preserved across in-place `params` updates, `revision` bumps, and app reloads. `tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or later.
+- **`openScreen({ screenId, params })`** opens one of this plugin's screens on the panel's host; unknown screen IDs throw. `openScreen` on panels requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.
+
+```tsx
+const prParams = z.object({
+  prNumber: z.number(),
+  commentId: z.string().optional(), // excluded from identity -> retargeting hint
+});
+
+client.addWorkspacePanel({
+  id: "pr",
+  title: "Pull Request",
+  icon: "GitPullRequest",
+  params: prParams,
+  identity: (p) => String(p.prNumber),
+  Component({ params, revision, tab }) {
+    // params is Readonly<{ prNumber: number; commentId?: string }>
+    return null;
+  },
+});
+```
+
+`tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.setTitle(title)` overrides
+this tab's title while the panel is mounted; pass `null` or `""` to reset to the panel's static
+`title` (use `tab.setTitle?.(title)` when supporting older apps). `tab.state` is opaque
 persisted JSON, initially `undefined`; `tab.setState(value)` replaces it. Each tab owns its state.
 Paseo stores it without interpreting it. Validate it with `useTabState(tab, schema, defaultState)`:
 
@@ -2260,9 +2377,12 @@ has this command, a `/aside` slash command, and an outline panel that follows th
 For example, closing a terminal tab kills the terminal. `focus`, `close`, and `closePane` do nothing
 when no tab or pane has the id.
 
-A `target` is `{ panelId, params? }`. By default, `open` reveals: if a tab of the same panel and
-identity is open, Paseo focuses it where it is and sends it the params again with a new `revision`.
-`placement` only decides where a tab that is not open yet goes. To move an open tab, call `move`.
+A `target` is `{ panelId, params? }`. `params` must be a flat record of `string`, finite `number`,
+or `undefined` values (validated against the panel's registered Zod schema; invalid params throw
+`Panel "<id>" does not accept these params`). By default, `open` reveals: if a tab of the same panel
+and `identity` key is open, Paseo focuses it where it is, updates its `params` in place, preserves
+`tab.state`, and increments `revision`. `placement` only decides where a tab that is not open yet
+goes. To move an open tab, call `move`.
 
 | `placement`                              | Where the tab goes                                                                                                                                                                      |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2290,7 +2410,9 @@ have loaded.
 ### Panel IDs
 
 A panel ID is `<pluginId>/<panelId>`. A bare ID means your own panel. Reads always return the
-qualified form. A workspace panel takes no params, and an agent panel takes `{ agentId }`.
+qualified form. Without a `params` schema, a workspace panel accepts `{}` and an agent panel accepts
+`{ agentId }`; with `params`, the panel accepts the schema's flat fields (plus `agentId` for agent
+panels).
 
 Paseo's own panels use the `paseo` namespace:
 
@@ -2411,13 +2533,14 @@ export default function contribute(client: PluginClientContext) {
 `addFilePanel` takes a `PluginFilePanelContribution` and returns an idempotent cleanup function.
 Paseo also removes the registration when the client entry is unloaded.
 
-| Field       | Required | Meaning                                                                                 |
-| ----------- | -------- | --------------------------------------------------------------------------------------- |
-| `id`        | Yes      | Plugin-local ID matching `^[a-z][a-z0-9-]*$`.                                           |
-| `title`     | Yes      | Non-empty label in the picker, the Open with menu, and Settings → Chat & panes → Files. |
-| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                              |
-| `files`     | Yes      | `{ extensions: readonly string[]; filenames?: readonly string[] }`.                     |
-| `Component` | Yes      | Component receiving `PluginFilePanelProps`.                                             |
+| Field       | Required | Meaning                                                                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Yes      | Plugin-local ID matching `^[a-z][a-z0-9-]*$`.                                                                                                   |
+| `title`     | Yes      | Non-empty label in the picker, the Open with menu, and Settings → Chat & panes → Files.                                                         |
+| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                                      |
+| `files`     | Yes      | `{ extensions: readonly string[]; filenames?: readonly string[] }`.                                                                             |
+| `minWidth`  | No       | Positive finite minimum width in px when shown in desktop Explorer. Ignored on mobile overlays and capped so the main workspace keeps >= 360px. |
+| `Component` | Yes      | Component receiving `PluginFilePanelProps`.                                                                                                     |
 
 Extensions have no leading dot and match without case sensitivity. Filenames match the exact
 basename, including case. Selectors contain no paths, globs, or wildcards. Use `extensions: []`
@@ -2428,13 +2551,14 @@ for a filename-only selector. At least one extension or filename is required.
 `PluginFilePanelProps` includes the common `theme`, `host`, `layout`, and optional `navigation`
 props described under [Theme and layout](#theme-and-layout), plus:
 
-| Prop          | Type                    | Meaning                                                                                             |
-| ------------- | ----------------------- | --------------------------------------------------------------------------------------------------- |
-| `workspaceId` | `string`                | Workspace containing the file tab.                                                                  |
-| `params`      | `PluginFilePanelParams` | Read-only `path`, `lineStart?`, and `lineEnd?` from the opener.                                     |
-| `revision`    | `number`                | Increments each time params are re-sent to this tab, even for the same line.                        |
-| `file`        | `PluginFile`            | File capability resolved from `params.path`, stable while the tab shows this file.                  |
-| `tab`         | `PluginTab`             | `setModified`, opaque persisted `state`, and `setState`. See [Workspace panels](#workspace-panels). |
+| Prop          | Type                                     | Meaning                                                                                                                                                                                                                                               |
+| ------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaceId` | `string`                                 | Workspace containing the file tab.                                                                                                                                                                                                                    |
+| `params`      | `PluginFilePanelParams`                  | Read-only `path`, `lineStart?`, and `lineEnd?` from the opener.                                                                                                                                                                                       |
+| `revision`    | `number`                                 | Increments each time params are re-sent to this tab, even for the same line.                                                                                                                                                                          |
+| `file`        | `PluginFile`                             | File capability resolved from `params.path`, stable while the tab shows this file.                                                                                                                                                                    |
+| `tab`         | `PluginTab`                              | `setModified`, `setTitle`, opaque persisted `state`, and `setState`. See [Workspace panels](#workspace-panels).                                                                                                                                       |
+| `openScreen`  | `(input: PluginOpenScreenInput) => void` | Opens one of this plugin's screens on the panel's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps. |
 
 Paseo mounts your panel once it knows the file exists and its size, without reading it. The
 `file` object is stable, and its stat fields hold the latest version Paseo knows. Read them while
@@ -2572,6 +2696,55 @@ Complete directory examples:
 
 - [PDF panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/pdf-panel): `useFileUrl` with `Loading` and `DocumentFrame`.
 - [Markdown panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-panel): a bundled CodeMirror editor that reads once, saves with `writeText`, and resolves conflicts, with read-only native text.
+
+## HtmlFrame {#htmlframe}
+
+Import `HtmlFrame` from `@getpaseo/plugin/client/ui` to run agent-written or third-party HTML in an
+isolated frame on every platform. It is for any surface, not only file panels.
+
+```tsx
+import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
+
+const ref = useRef<HtmlFrameHandle>(null);
+<HtmlFrame
+  ref={ref}
+  html={html}
+  csp={{ resourceDomains: ["https://cdn.jsdelivr.net/npm/"] }}
+  onMessage={(message) => console.log(message)}
+/>;
+```
+
+| Prop                  | Meaning                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | A document or a fragment. Paseo puts a doctype, the policy, a viewport and a bootstrap script before it.                                 |
+| `csp.resourceDomains` | Origins for scripts, styles, images, fonts and media: `https://host[:port][/path/]`, optional leading `*.`.                              |
+| `csp.connectDomains`  | Origins for fetch, XHR, WebSocket and EventSource: `https://…` or `wss://…`. Default none.                                               |
+| `autoHeight`          | `{ min, max }` in px (default `{ min: 80, max: 1400 }`), or `false` to use `height`. Use `fill` or a fixed `height` for `100vh` layouts. |
+| `height`, `fill`      | A fixed height (when `autoHeight` is omitted or `false`, or starting height with `autoHeight`), or fill the parent (`flex: 1`).          |
+| `scrollEnabled`       | Scroll inside the frame. Default off when auto-sizing (on if the content outgrows `max`), on otherwise.                                  |
+| `active`              | `false` unmounts the frame on web and native and keeps a placeholder of the last height.                                                 |
+| `onContentHeight`     | Receives `{ height }` in px, before clamping.                                                                                            |
+| `onMessage`           | Every JSON value the page posts with `window.parent.postMessage(value, "*")`.                                                            |
+| `onError`             | Receives a discriminated `HtmlFrameErrorEvent` (`type`: `"csp"`, `"script"`, `"message"`, `"navigation"`, or `"load"`) with `message`.   |
+| `onLoad`, `testID`    | Load callback and test identifier.                                                                                                       |
+
+`ref.postMessage(value)` delivers a JSON value to the page as a `message` event whose `source` is
+`window.parent`. Both directions allow 4 MB per message. A message posted before the page loads is
+held until it has, but the page may register its listener later, so have the page announce itself
+first.
+
+The page cannot use storage, cookies, popups, forms, downloads or navigation, and has no network
+beyond the `csp` origins. It sees `document.documentElement.dataset.paseoPlatform` set to `"ios"`,
+`"android"` or `"web"`. Only `https` and `wss` origins are accepted; wildcard-only, scheme-only,
+`http`, IP-address and quoted entries are dropped and reported through `onError` (`type: "csp"`). A
+page that navigates itself cannot be stopped before the request on web: on web the frame is replaced
+with an empty page, queued messages are dropped, and `onError` reports `type: "navigation"`; on
+native the navigation is refused. Anything the page can read inside the frame, it can send to an
+origin in `connectDomains`, so list only origins the user approved.
+
+**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
+(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
 
 ## Command Center items
 
@@ -2968,13 +3141,78 @@ searches a fixed issue list from a daemon handler and sets the branch and metada
 
 ## Composer pills
 
-`client.addComposerPill({ id, workspaceId, agentId, button })` uses the same [button descriptor](#button-descriptor)
-and returns the same registration. It targets one agent's composer track alongside Tasks and
+The track above the composer shows pills alongside Tasks and Subagents and keeps its space whether or not it has pills, so adding and removing pills does not move the transcript.
+
+### Declarative composer pills {#declarative-composer-pills}
+
+`client.addComposerPillItem({ id, title, Component })` mounts `Component` for each visible agent tab on the plugin's host and returns a cleanup function. Use it when a pill derives from reactive plugin state or per-agent queries without registering per agent ahead of time.
+
+`Component` receives `PluginComposerPillItemProps`:
+
+| Field                     | Meaning                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                        |
+| `workspaceId`, `agentId`  | The tab's workspace and agent IDs.                                                                |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
+| `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
+
+`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
+
+Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
+
+| Prop       | Meaning                                                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `icon`     | Required. Any [icon](#icons) form, drawn at the pill's glyph size.                                                                                            |
+| `label`    | Required. Display text shown inside the pill.                                                                                                                 |
+| `title`    | Optional. Tooltip and accessible label; defaults to `label`.                                                                                                  |
+| `disabled` | Optional. Prevents presses when `true`.                                                                                                                       |
+| `onPress`  | Required. `() => void \| Promise<void>`. While a returned promise is pending, the pill shows a spinner and blocks repeat presses; rejections show in a toast. |
+
+```tsx
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginPopoverProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
+
+function ReviewSummary({ theme }: PluginPopoverProps) {
+  return (
+    <View style={{ padding: 12 }}>
+      <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
+    </View>
+  );
+}
+
+function ReviewPill({ workspaceId, agentId, openPopover }: PluginComposerPillItemProps) {
+  if (!workspaceId || !agentId) return null;
+  return (
+    <ComposerPill
+      icon="Scan"
+      label="Review"
+      title="Open review summary"
+      onPress={() => openPopover(ReviewSummary)}
+    />
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  return client.addComposerPillItem({
+    id: "review",
+    title: "Review summary",
+    Component: ReviewPill,
+  });
+}
+```
+
+### Imperative composer pills {#imperative-composer-pills}
+
+`client.addComposerPill({ id, workspaceId, agentId, button })` uses the [button descriptor](#button-descriptor)
+and returns `{ update, remove }`. It targets one agent's composer track alongside Tasks and
 Subagents. Composer pills always show the icon and `label` (or `title` when `label` is omitted).
 Menus and popovers add an upward chevron on every layout, because their surface opens above the
 pill; actions show none, so a pill that runs on tap reads differently from one that opens something.
-The track keeps its space above the composer whether or not it has pills, so adding and removing
-pills does not move the transcript.
 
 ```tsx
 const pill = client.addComposerPill({
@@ -3053,8 +3291,7 @@ The whole trigger opens the surface; there is no split-button behavior.
 
 ### Menu entries
 
-A menu contains items and separators. IDs use lowercase letters, digits, and hyphens, start with
-a letter, and are unique within that menu.
+A menu contains items and separators. Entry IDs can be any non-empty trimmed string (such as `"D42"` or a UUID) and must be unique within that menu.
 
 ```tsx
 const behavior: PluginButtonBehavior = {
@@ -3093,8 +3330,13 @@ Render a React Native icon or indicator within the supplied size. Paseo bounds t
 owns all pointer interaction. The icon component can use plugin hooks.
 
 `PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
-Render the body only; Paseo owns anchoring, scrolling, padding, and sheet presentation. Content can
-use `usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
+Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
+sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
+your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui`
+(`Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer` inside `<View style={{ flex: 1, minHeight: 0 }}>`)
+so one layout works identically in desktop popovers and mobile bottom sheets. Content can use
+`usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
 
 The target context is one of:
 
@@ -3106,17 +3348,19 @@ The target context is one of:
 ### Updates and lifecycle
 
 Each registration belongs to one plugin installation, placement, workspace, and (for pills) agent.
-`id` is plugin-local within that target and uses the same format as menu IDs. The same ID may be
-used in different targets or placements. Duplicate registration in the same target throws.
+`id` is plugin-local within that target and uses lowercase letters, digits, and hyphens, starting
+with a letter. The same ID may be used in different targets or placements. Duplicate registration in
+the same target throws.
 
 `update(patch: Partial<PluginButton>)` changes the descriptor in place, preserving identity and
 order. When changing `behavior`, supply the complete new behavior object. Invalid updates throw
 without changing the existing button. Subscribe to your own model or the client API and call
 `update` to publish reactive changes; mutating the original descriptor does not update the UI.
 
-Hiding or disabling a button closes its surface. Updating its behavior also closes the surface.
-Hiding preserves the registration, so showing it again restores its position. It does not cancel
-an action already in progress.
+Hiding or disabling a button closes its surface. Updating its behavior also closes the surface,
+except when an already-open popover is updated with `kind: "popover"` and the same `Content`
+component reference. Hiding preserves the registration, so showing it again restores its position.
+It does not cancel an action already in progress.
 
 `remove()` is idempotent. Updates after removal do nothing. Paseo removes outstanding buttons when
 the plugin installation is disposed (see [Hosts and lifecycle](#hosts-and-lifecycle)). Return cleanup from the client entry for

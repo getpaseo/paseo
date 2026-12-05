@@ -26,7 +26,7 @@ import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PageLayout } from "@/components/page-layout";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -931,10 +931,12 @@ function AppendSystemPromptRow({ serverId }: { serverId: string }) {
           testID="host-page-append-system-prompt-sheet"
           desktopMaxWidth={560}
         >
-          <SettingsTextAreaCard
+          <FormTextInput
+            multiline
+            numberOfLines={4}
             testID="host-page-append-system-prompt-input"
             accessibilityLabel={t("settings.host.orchestration.systemPrompt.accessibilityLabel")}
-            value={draft}
+            initialValue={draft}
             onChangeText={setDraft}
             placeholder={t("settings.host.orchestration.systemPrompt.placeholder")}
           />

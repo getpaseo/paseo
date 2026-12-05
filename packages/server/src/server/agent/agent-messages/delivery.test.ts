@@ -3860,3 +3860,27 @@ test("finish notices under a waiting human message still honor the 10-second col
 
   await delivery.close();
 });
+
+test("hasPending excludes agent-notification items only when includeNotifications is false", async () => {
+  const recipient = createRecipient({ running: true });
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "notice-1",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" },
+    text: "Child finished.",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.settle();
+
+  expect(recipient.delivery.hasPending("recipient")).toBe(true);
+  expect(recipient.delivery.hasPending("recipient", { includeNotifications: true })).toBe(true);
+  expect(recipient.delivery.hasPending("recipient", { includeNotifications: false })).toBe(false);
+
+  // Adding a real prompt alongside the notification makes includeNotifications: false true.
+  await recipient.send("queue", "Real work");
+  await recipient.settle();
+  expect(recipient.delivery.hasPending("recipient")).toBe(true);
+  expect(recipient.delivery.hasPending("recipient", { includeNotifications: false })).toBe(true);
+
+  await recipient.delivery.close();
+});

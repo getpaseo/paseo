@@ -10,7 +10,7 @@ import {
   type ClientForgeViewModule,
   type PaneChecksSlotContext,
 } from "@/git/client-forge-module";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { formatDuration } from "@/utils/time";
 import { COUNTED_CHECK_PRESENTATIONS } from "@/git/check-presentation";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
@@ -136,7 +136,7 @@ function GitLabPipelineSection({
 
   const handleOpenPipeline = useCallback(() => {
     if (summary.url) {
-      void openExternalUrl(summary.url);
+      void openForgeUrl(summary.url);
     }
   }, [summary.url]);
 
@@ -222,7 +222,7 @@ function PipelineJobRow({ job }: { job: CheckoutPipelineJob }) {
   const { t } = useTranslation();
   const handlePress = useCallback(() => {
     if (job.url) {
-      void openExternalUrl(job.url);
+      void openForgeUrl(job.url);
     }
   }, [job.url]);
   const duration = formatPipelineDuration(job.durationSeconds);
@@ -281,7 +281,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
   },
   hoverable: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   pipelineStageHeader: {
     flexDirection: "row",

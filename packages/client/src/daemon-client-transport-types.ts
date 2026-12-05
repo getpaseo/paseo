@@ -2,6 +2,8 @@ export interface DaemonTransport {
   /** False when the underlying socket cannot report write drain. */
   supportsDrain?: boolean;
   maxFrameBytes?: number;
+  /** True when bytes never leave this machine (loopback TCP, Unix socket, named pipe). */
+  local?: boolean;
   /** True when send forwards the callback through another transport queue. */
   ownsWriteStart?: boolean;
   send: (
