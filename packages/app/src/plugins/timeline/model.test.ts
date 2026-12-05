@@ -96,6 +96,25 @@ describe("plugin timeline transforms", () => {
     ]);
   });
 
+  it("passes the activity index only when supplied by todo projection", () => {
+    const installed = plugin({ id: "todos", transform: () => undefined });
+    const transform = vi.fn(() => ({ items: [] }));
+    installed.timelineTransformers = [{ id: "todos", query: { itemType: "todo" }, transform }];
+    const input = {
+      item: { type: "todo" as const, items: [] },
+      phase: "complete" as const,
+      sourceId: "todo-1",
+      plugins: [installed],
+    };
+
+    expect(transformTimelineItem({ ...input, todoActivityIndex: 1 })).toEqual([]);
+    expect(transformTimelineItem(input)).toEqual([]);
+    expect(transform.mock.calls).toEqual([
+      [{ item: input.item, phase: "complete", todoActivityIndex: 1 }],
+      [{ item: input.item, phase: "complete" }],
+    ]);
+  });
+
   it("keeps the source item when no transformer returns a result", () => {
     expect(
       transformTimelineItem({
