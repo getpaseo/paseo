@@ -1392,7 +1392,10 @@ async function getResolvedBaseRefForCwd(
 
 interface BaseRefResolution {
   storedBaseRef: string | null;
+  /** The base's name: the stored base, or the default branch's name when none is stored. */
   resolvedBaseRef: string | null;
+  /** The exact ref the default branch name stands for, when no base is stored. */
+  defaultBaseRef: string | null;
 }
 
 async function resolveBaseRefForCwd(
@@ -1403,14 +1406,30 @@ async function resolveBaseRefForCwd(
     return {
       storedBaseRef: context.facts.storedBaseRef,
       resolvedBaseRef: context.facts.resolvedBaseRef,
+      defaultBaseRef: context.facts.defaultBaseRef,
     };
   }
   const storedBaseRef = await getStoredBaseRefForCwd(cwd, context);
-  return {
-    storedBaseRef,
-    resolvedBaseRef:
-      storedBaseRef ?? (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
-  };
+  if (storedBaseRef) {
+    return { storedBaseRef, resolvedBaseRef: storedBaseRef, defaultBaseRef: null };
+  }
+  const { defaultBaseRef, baseRef } = await resolveCheckoutBase(
+    cwd,
+    { storedBaseRef: null, currentBranch: null },
+    getRunGitCommand(context),
+  );
+  return { storedBaseRef: null, resolvedBaseRef: baseRef, defaultBaseRef };
+}
+
+// With no stored base, the base is the default ref the checkout selected, and callers echo it by
+// its display name. Resolving that name again can pick another remote, so comparisons and
+// updates use the selected ref. Merging into the base and opening a PR target the branch name.
+function exactComparisonBaseRef(resolution: BaseRefResolution, baseRef: string): string {
+  return resolution.storedBaseRef === null &&
+    resolution.defaultBaseRef !== null &&
+    baseRef === resolution.resolvedBaseRef
+    ? resolution.defaultBaseRef
+    : baseRef;
 }
 
 // The worktree stores the exact ref it was cut from ("refs/remotes/upstream/main") while
@@ -1442,6 +1461,13 @@ function resolveOperationBaseRef(input: {
     });
   }
   return input.storedBaseRef ?? input.requestedBaseRef ?? input.resolvedBaseRef;
+}
+
+// Updating from origin's default keeps merging whichever of local and origin's branch is further
+// ahead. A default on another remote is the branch the comparison measures, so it merges that.
+function updateBaseRef(resolution: BaseRefResolution, baseRef: string): string {
+  const exact = exactComparisonBaseRef(resolution, baseRef);
+  return exact === `refs/remotes/origin/${branchNameFromRef(exact)}` ? baseRef : exact;
 }
 
 // Untracked files count whatever `status.showUntrackedFiles` says: archive warns from this before
@@ -2330,9 +2356,11 @@ async function collectCheckoutSnapshotFacts(
     (isQualifiedBranchRef(resolvedBaseRef) ||
       branchNameFromRef(resolvedBaseRef) !== inspected.currentBranch)
   ) {
-    comparisonBaseRef = await resolveBestComparisonBaseRef(cwd, resolvedBaseRef, context).catch(
-      () => null,
-    );
+    comparisonBaseRef = await resolveBestComparisonBaseRef(
+      cwd,
+      exactComparisonBaseRef({ storedBaseRef, resolvedBaseRef, defaultBaseRef }, resolvedBaseRef),
+      context,
+    ).catch(() => null);
   }
 
   let branchRemoteName: string | null = null;
@@ -3766,16 +3794,16 @@ export async function resolveCheckoutDiffBase(
   context?: CheckoutContext,
 ): Promise<string | null> {
   if (compare.mode === "uncommitted") return "HEAD";
-  const { storedBaseRef, resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
+  const resolution = await resolveBaseRefForCwd(cwd, context);
   const baseRef = resolveOperationBaseRef({
-    storedBaseRef,
-    resolvedBaseRef,
+    storedBaseRef: resolution.storedBaseRef,
+    resolvedBaseRef: resolution.resolvedBaseRef,
     requestedBaseRef: compare.baseRef,
   });
   if (!baseRef) {
     return null;
   }
-  return resolveBestComparisonBaseRef(cwd, baseRef);
+  return resolveBestComparisonBaseRef(cwd, exactComparisonBaseRef(resolution, baseRef));
 }
 
 // Git's working-tree diff ignores files absent from the index, even when they
@@ -4222,10 +4250,10 @@ export async function mergeFromBase(
     throw new Error("Unable to determine current branch for merge");
   }
 
-  const { storedBaseRef, resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
+  const resolution = await resolveBaseRefForCwd(cwd, context);
   const baseRef = resolveOperationBaseRef({
-    storedBaseRef,
-    resolvedBaseRef,
+    storedBaseRef: resolution.storedBaseRef,
+    resolvedBaseRef: resolution.resolvedBaseRef,
     requestedBaseRef: options.baseRef,
   });
   if (!baseRef) {
@@ -4243,7 +4271,7 @@ export async function mergeFromBase(
     }
   }
 
-  const bestBaseRef = await resolveMostAheadBaseRef(cwd, baseRef);
+  const bestBaseRef = await resolveMostAheadBaseRef(cwd, updateBaseRef(resolution, baseRef));
   if (bestBaseRef === currentBranch) {
     return;
   }

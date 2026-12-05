@@ -4765,6 +4765,27 @@ const x = 1;
       });
     });
 
+    it("compares and updates against the default it selected when main tracks another remote", async () => {
+      setupForkOnFeatureBranch();
+      // Only upstream advertises a default branch, while local main tracks origin.
+      execFileSync("git", ["remote", "set-head", "upstream", "main"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 1, behind: 1 },
+      });
+
+      await mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: true });
+
+      expect(existsSync(join(repoDir, "upstream.txt"))).toBe(true);
+      const diff = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+      expect(diff.diff).not.toContain("upstream.txt");
+      expect(diff.diff).toContain("feature.txt");
+    });
+
     it("keeps origin when a fork's diff names origin/main", async () => {
       setupForkOnFeatureBranch();
       execFileSync("git", ["merge", "--no-edit", "upstream/main"], { cwd: repoDir });
