@@ -93,6 +93,8 @@ Provider checks follow the signals their runtimes expose:
 - ACP checks adapter-owned foreground turns, permissions, buffered user messages, and running
   ACP terminals, including quiet terminals. Exited or failed-to-spawn terminal records do not
   prevent collection. This does not inspect processes launched internally by the provider.
+- The plugin ACP shim vetoes during a prompt and while a call matched by `remainsPendingAfterTurn`,
+  such as an Antigravity one-shot timer, is still running.
 
 These checks do not discover arbitrary detached processes or work hidden by third-party
 extensions. A provider plugin adds its own veto through the [runtime safety contract](../public-docs/plugins/providers.md#permit-idle-runtime-cleanup).

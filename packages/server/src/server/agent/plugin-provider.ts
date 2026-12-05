@@ -814,6 +814,7 @@ class ProviderRuntimeSession {
     Deferred<Extract<ProviderEvent, { type: "session.prompt_result" }>>
   >();
   private readonly activeTurnIds = new Set<string>();
+  private deferredPromptTurnId: string | null = null;
   private terminal = false;
   private runtimeFailure: Error | null = null;
   // The provider ended this session with session.closed, so it has nothing left to close.
@@ -830,6 +831,10 @@ class ProviderRuntimeSession {
     private readonly providerSessionId: string,
     readonly restoration: "core" | "parent",
   ) {}
+
+  canSteerDeferredTurn(turnId: string): boolean {
+    return !this.terminal && this.deferredPromptTurnId === turnId;
+  }
 
   get providerId(): string {
     return this.providerSessionId;
@@ -997,6 +1002,10 @@ class ProviderRuntimeSession {
       openRequest.deferred.resolve();
       return;
     }
+    if (event.type === "session.deferred_prompt") {
+      this.acceptDeferredPromptReadiness(event);
+      return;
+    }
     if (event.type === "session.prompt_result") {
       if (event.result.type === "turn") this.activeTurnIds.add(event.result.turnId);
       this.prompts.get(event.clientMessageId)?.resolve(event);
@@ -1043,6 +1052,14 @@ class ProviderRuntimeSession {
     this.runtime.discardPendingOpenDescendants(this);
     for (const prompt of this.prompts.values()) prompt.reject(error);
     this.prompts.clear();
+  }
+
+  private acceptDeferredPromptReadiness(
+    event: Extract<ProviderEvent, { type: "session.deferred_prompt" }>,
+  ): void {
+    if (this.terminal || !this.capabilities.includes("prompt.steer_if_deferred")) return;
+    if (event.ready) this.deferredPromptTurnId = event.turnId;
+    else if (this.deferredPromptTurnId === event.turnId) this.deferredPromptTurnId = null;
   }
 
   private normalizeSessionCapabilities(capabilities: readonly string[]): ProviderCapability[] {
@@ -1502,6 +1519,9 @@ class PluginAgentSession implements AgentSession {
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
   private currentTurnId: string | null = null;
+  // The turn of each tool call's first report. A provider can update a call after that turn, and
+  // the timeline merges a call's rows only within one turn.
+  private readonly toolCallTurns = new Map<string, { turnId?: string; running: boolean }>();
   private closed = false;
   private replay: {
     persistence: ProviderPersistence;
@@ -1609,6 +1629,10 @@ class PluginAgentSession implements AgentSession {
     return (prompt, options) => this.steer(prompt, options);
   }
 
+  canSteerDeferredTurn(turnId: string): boolean {
+    return !this.closed && this.bridge.canSteerDeferredTurn(turnId);
+  }
+
   private async steer(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
@@ -1616,8 +1640,10 @@ class PluginAgentSession implements AgentSession {
     this.assertReplayComplete();
     const result = await this.bridge.prompt({
       clientMessageId: options.clientMessageId ?? randomUUID(),
-      delivery: "steer",
-      input: { type: "message", content: mapPromptContent(prompt) },
+      delivery: options.deferredOnly ? "steer_if_deferred" : "steer",
+      input: options.deferredOnly
+        ? mapPromptInput(prompt, this.bridge.commands)
+        : { type: "message", content: mapPromptContent(prompt) },
       ...(options.outputSchema === undefined
         ? {}
         : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
@@ -1917,11 +1943,22 @@ class PluginAgentSession implements AgentSession {
             type: "timeline",
             provider: this.provider,
             item,
-            turnId: this.currentTurnId ?? undefined,
+            turnId: this.timelineTurnId(item),
             timestamp: event.timestamp,
           },
         ]
       : [];
+  }
+
+  private timelineTurnId(item: AgentTimelineItem): string | undefined {
+    const currentTurnId = this.currentTurnId ?? undefined;
+    if (item.type !== "tool_call") return currentTurnId;
+    const known = this.toolCallTurns.get(item.callId);
+    const running = item.status === "running";
+    // A running report after the call ended is a new call that reuses its id.
+    const turnId = known && (known.running || !running) ? known.turnId : currentTurnId;
+    this.toolCallTurns.set(item.callId, { turnId, running });
+    return turnId;
   }
 
   private translatePermission(
@@ -2130,6 +2167,7 @@ class PluginAgentSession implements AgentSession {
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
+    this.toolCallTurns.clear();
     this.childSnapshots.clear();
     this.childTurnOutcomes.clear();
     this.revertTokens.clear();
