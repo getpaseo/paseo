@@ -7,7 +7,7 @@ import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 
 export const OMP_BACKGROUND_WORK_STATUS_KEY = "paseo:background-work";
 
-export interface OmpBackgroundWorkExtensionFile {
+export interface OmpIntegrationExtensionFile {
   path: string;
   cleanup(): Promise<void>;
 }
@@ -29,10 +29,11 @@ const statusSchema = z.object({
 
 type OmpBackgroundJob = z.infer<typeof jobSchema>;
 
-const EXTENSION_SOURCE = `const STATUS_KEY = ${JSON.stringify(OMP_BACKGROUND_WORK_STATUS_KEY)};
+function renderExtension(systemPrompt: string | undefined): string {
+  return `const STATUS_KEY = ${JSON.stringify(OMP_BACKGROUND_WORK_STATUS_KEY)};
 const POLL_INTERVAL_MS = 250;
 
-export default function paseoBackgroundWork(pi) {
+export default function paseoIntegration(pi) {
   let ctx;
   let timer;
   let lastText;
@@ -72,18 +73,34 @@ export default function paseoBackgroundWork(pi) {
     timer.unref?.();
   }
 
+  ${
+    systemPrompt
+      ? `// Let OMP discover its own APPEND_SYSTEM.md before adding Paseo's instructions.
+  pi.on("before_agent_start", (event) => {
+    const append = ${JSON.stringify(systemPrompt)};
+    return {
+      systemPrompt: Array.isArray(event.systemPrompt)
+        ? [...event.systemPrompt, append]
+        : event.systemPrompt + "\\n\\n" + append,
+    };
+  });`
+      : ""
+  }
   pi.on("session_start", (_event, sessionCtx) => start(sessionCtx));
   pi.on("session_switch", (_event, sessionCtx) => start(sessionCtx));
   pi.on("session_shutdown", () => stop());
 }
 `;
+}
 
-export async function createOmpBackgroundWorkExtensionFile(): Promise<OmpBackgroundWorkExtensionFile> {
-  const dir = await mkdtemp(join(tmpdir(), "paseo-omp-background-work-"));
-  const path = join(dir, "paseo-background-work.mjs");
+export async function createOmpIntegrationExtensionFile(
+  systemPrompt?: string,
+): Promise<OmpIntegrationExtensionFile> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-omp-integration-"));
+  const path = join(dir, "paseo-integration.mjs");
   const cleanup = () => rm(dir, { recursive: true, force: true });
   try {
-    await writeFile(path, EXTENSION_SOURCE, { mode: 0o600 });
+    await writeFile(path, renderExtension(systemPrompt), { mode: 0o600 });
   } catch (error) {
     await cleanup();
     throw error;
