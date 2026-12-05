@@ -10807,7 +10807,75 @@ test("malformed chunk metadata still closes the client transport", async () => {
   mock.triggerOpen({ features: { binaryChunkingV1: true } });
   await connecting;
   mock.triggerMessage(new Uint8Array([0x31, 2, 0, 3, 65]));
-  expect(closed).toHaveBeenCalledWith(4003, "Invalid chunked transport");
+  expect(closed).toHaveBeenCalledWith(4003, "Invalid frame transport");
+});
+
+test("advertises host-supplied frameCodecs in hello and omits frame_codecs on explicit opt-out", async () => {
+  const { createNodeDeflateRawCodec } = await import("@getpaseo/protocol/node-frame-codec");
+  const mockWithCodec = createMockTransport();
+  const clientWithCodec = new DaemonClient({
+    url: "ws://test",
+    clientId: "codec-advertised",
+    frameCodecs: [createNodeDeflateRawCodec()],
+    transportFactory: () => mockWithCodec.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(clientWithCodec);
+  const c1 = clientWithCodec.connect();
+  mockWithCodec.triggerOpen({
+    preserveSent: true,
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await c1;
+  const hello1 = JSON.parse(assertStr(mockWithCodec.sent[0]));
+  expect(hello1.capabilities.frame_codecs).toEqual(["deflate-raw"]);
+
+  const mockOptOut = createMockTransport();
+  const clientOptOut = new DaemonClient({
+    url: "ws://test",
+    clientId: "codec-opt-out",
+    frameCodecs: [createNodeDeflateRawCodec()],
+    capabilities: { frame_codecs: false },
+    transportFactory: () => mockOptOut.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(clientOptOut);
+  const c2 = clientOptOut.connect();
+  mockOptOut.triggerOpen({
+    preserveSent: true,
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await c2;
+  const hello2 = JSON.parse(assertStr(mockOptOut.sent[0]));
+  expect(hello2.capabilities).not.toHaveProperty("frame_codecs");
+});
+
+test("async codec protocol error closes the client transport with 4003", async () => {
+  const mock = createMockTransport();
+  const closed = vi.fn();
+  mock.transport.close = closed;
+  const failingAsyncCodec = {
+    id: "deflate-raw",
+    encode: async (input: Uint8Array) => input,
+    decode: async () => {
+      throw new Error("corrupt async payload");
+    },
+  };
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "async-codec-error",
+    frameCodecs: [failingAsyncCodec],
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await connecting;
+  mock.triggerMessage(new Uint8Array([0x31, 1, 0, 0x07, 1, 2, 3]));
+  await expect.poll(() => closed.mock.calls[0]).toEqual([4003, "Invalid frame transport"]);
 });
 
 test.each([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk, FileTransferOpcode.FileEnd])(
