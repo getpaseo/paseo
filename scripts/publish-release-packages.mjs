@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +43,12 @@ function parseArgs(argv) {
     } else if (arg === "--tag") {
       args.tag = argv[++index] ?? "";
       if (!args.tag) usageAndExit(1);
+    } else if (arg === "--canary-suffix" || arg === "--package") {
+      const value = argv[++index];
+      if (value === undefined) usageAndExit(1);
+      args[arg === "--package" ? "package" : "canarySuffix"] = value;
+    } else if (arg === "--prepare-canary") {
+      args.prepareCanary = true;
     } else if (arg === "--otp") {
       args.otp = argv[index + 1] ?? "";
       if (!args.otp) {
@@ -160,16 +166,17 @@ async function waitForPackageVisibility(pkg, version, { runNpm, sleep }) {
   throw new Error(`${spec} did not become visible on npm after ${VISIBILITY_ATTEMPTS} checks.`);
 }
 
-async function publishOnePackage(pkg, version, { beta, dryRun, otp }, { runNpm, sleep }) {
+async function publishOnePackage(pkg, version, { beta, canary, dryRun, otp }, { runNpm, sleep }) {
   const spec = `${pkg}@${version}`;
   if (!dryRun && (await isPackageVersionPublished(pkg, version, { runNpm, sleep }))) {
+    if (canary) throw new Error(`Canary ${spec} is already published; choose a fresh suffix.`);
     console.log(`Already published ${spec}; skipping.`);
     return;
   }
 
   const args = ["publish", `--workspace=${pkg}`, "--access", "public"];
-  if (beta) {
-    args.push("--tag", "beta");
+  if (canary || beta) {
+    args.push("--tag", canary ? "canary" : "beta");
   }
   if (dryRun) {
     // npm 11 rejects already published versions even in dry runs unless forced.
@@ -192,7 +199,7 @@ async function publishOnePackage(pkg, version, { beta, dryRun, otp }, { runNpm, 
     }
 
     const combined = outputOf(result);
-    if (!dryRun && isAlreadyPublishedConflict(combined)) {
+    if (!dryRun && !canary && isAlreadyPublishedConflict(combined)) {
       await waitForPackageVisibility(pkg, version, { runNpm, sleep });
       console.log(`Confirmed ${spec} is published after conflict response.`);
       return;
@@ -274,7 +281,69 @@ async function assertBetaNotSuperseded(version, { runNpm, sleep }) {
   }
 }
 
+function validateCanary(suffix, target) {
+  if (
+    typeof suffix !== "string" ||
+    !/^canary\.[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/.test(suffix) ||
+    suffix.split(".").some((part) => /^0[0-9]+$/.test(part))
+  ) {
+    throw new Error("Invalid canary suffix.");
+  }
+  if (target !== "all" && target !== "@getpaseo/highlight") {
+    throw new Error("Invalid canary package target.");
+  }
+}
+
+export function prepareCanary(suffix, target, directory = rootDir) {
+  validateCanary(suffix, target);
+  const packagePath = path.join(directory, "package.json");
+  const rootPackage = JSON.parse(readFileSync(packagePath, "utf8"));
+  const base = parseReleaseVersion(rootPackage.version).version.split("-")[0];
+  const version = `${base}-${suffix}`;
+  rootPackage.version = version;
+  writeFileSync(packagePath, `${JSON.stringify(rootPackage, null, 2)}\n`);
+  for (const workspace of rootPackage.workspaces) {
+    const workspacePath = path.join(directory, workspace, "package.json");
+    const pkg = JSON.parse(readFileSync(workspacePath, "utf8"));
+    if (!PUBLISH_WORKSPACES.includes(pkg.name)) continue;
+    pkg.version = version;
+    for (const section of [
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ]) {
+      for (const name of Object.keys(pkg[section] ?? {})) {
+        if (PUBLISH_WORKSPACES.includes(name)) pkg[section][name] = version;
+      }
+    }
+    writeFileSync(workspacePath, `${JSON.stringify(pkg, null, 2)}\n`);
+  }
+}
+
+async function publishCanary(options, version, { dryRun, otp }, { runNpm, sleep }) {
+  validateCanary(options.canarySuffix, options.package);
+  if (
+    options.beta ||
+    (options.tag !== undefined && options.tag !== "" && options.tag !== "canary") ||
+    !new RegExp(`^\\d+\\.\\d+\\.\\d+-${options.canarySuffix.replaceAll(".", "\\.")}$`).test(version)
+  ) {
+    throw new Error("Canary version or options do not match the requested canary.");
+  }
+  const packages = options.package === "all" ? PUBLISH_WORKSPACES : [options.package];
+  for (const pkg of packages) {
+    await publishOnePackage(pkg, version, { canary: true, dryRun, otp }, { runNpm, sleep });
+  }
+}
+
+function validatePublishOptions(options) {
+  if (options.package !== undefined && options.canarySuffix === undefined) {
+    throw new Error("A package selector requires a canary suffix.");
+  }
+}
+
 export async function publishReleasePackages(options = {}, deps = {}) {
+  validatePublishOptions(options);
   const runNpm = deps.runNpm ?? defaultRunNpm;
   const sleep = deps.sleep ?? defaultSleep;
   let beta = Boolean(options.beta);
@@ -282,6 +351,10 @@ export async function publishReleasePackages(options = {}, deps = {}) {
   const otp = typeof options.otp === "string" ? options.otp.trim() : "";
   const version =
     options.version ?? JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
+
+  if (options.canarySuffix !== undefined) {
+    return publishCanary(options, version, { dryRun, otp }, { runNpm, sleep });
+  }
 
   const parsed = parseReleaseVersion(version);
   if (options.tag) {
@@ -313,5 +386,6 @@ export async function publishReleasePackages(options = {}, deps = {}) {
 
 if (isMainModule(import.meta.url)) {
   const args = parseArgs(process.argv.slice(2));
-  await publishReleasePackages(args);
+  if (args.prepareCanary) prepareCanary(args.canarySuffix, args.package);
+  else await publishReleasePackages(args);
 }

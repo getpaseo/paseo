@@ -63,6 +63,16 @@ The tag push starts `NPM Release`. Rerun the failed workflow from GitHub Actions
 
 For manual Desktop or Android release runs, select the release tag as the workflow ref. The checked-out commit must match the workflow commit for the GitHub attestation. The Android attestation records the workflow that requested and downloaded the EAS build; it does not independently attest the EAS builder.
 
+### Test Trusted Publishing with a canary
+
+In GitHub Actions, open **NPM Release** and select **Run workflow** on `main`.
+Choose `@getpaseo/highlight` or `all`, then run the workflow. The default suffix uses the run ID and attempt.
+Set `dry_run` to preview publication without publishing. For a live run, verify provenance on npmjs.com.
+
+To clean up, run `npm dist-tag rm <pkg> canary` for each published package.
+Check [npm's unpublish policy](https://docs.npmjs.com/policies/unpublish/) before running `npm unpublish <pkg>@<version>`.
+If npm does not permit removal, run `npm deprecate <pkg>@<version> "Canary test"` instead.
+
 ## Main stays open
 
 Merge normal PRs into `main` at any time, including while a beta soaks or a release is being

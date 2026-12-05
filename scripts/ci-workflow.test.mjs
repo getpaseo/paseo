@@ -1209,3 +1209,22 @@ test("desktop attestation runs after release asset upload", () => {
     assert.match(source, /SOURCE_TAG#refs\/tags\//);
   }
 });
+
+test("npm release offers a main-only canary with trusted publishing", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(
+    workflow,
+    /if: github\.event_name == 'workflow_dispatch'[\s\S]*?REF: \${{ github\.ref }}[\s\S]*?run: test "\$REF" = refs\/heads\/main/,
+  );
+  assert.match(workflow, /default: "@getpaseo\/highlight"/);
+  assert.match(workflow, /dry_run:[\s\S]*?default: false/);
+  assert.match(workflow, /--tag canary/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /contents: read/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN/);
+  const actions = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)];
+  assert.ok(actions.length > 0);
+  for (const [, action] of actions) assert.match(action, /@[a-f0-9]{40}$/);
+});
