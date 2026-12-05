@@ -676,7 +676,7 @@ const ResultRow = memo(function ResultRow({
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
       aria-pressed={isWeb ? choice?.selected : undefined}
-      tabIndex={-1}
+      tabIndex={isWeb ? -1 : undefined}
       testID={
         result.kind === "file" ? `command-center-file-row-${result.filePath}` : presentation?.testId
       }
