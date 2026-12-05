@@ -2684,6 +2684,55 @@ Complete directory examples:
 - [PDF panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/pdf-panel): `useFileUrl` with `Loading` and `DocumentFrame`.
 - [Markdown panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-panel): a bundled CodeMirror editor that reads once, saves with `writeText`, and resolves conflicts, with read-only native text.
 
+## HtmlFrame {#htmlframe}
+
+Import `HtmlFrame` from `@getpaseo/plugin/client/ui` to run agent-written or third-party HTML in an
+isolated frame on every platform. It is for any surface, not only file panels.
+
+```tsx
+import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
+
+const ref = useRef<HtmlFrameHandle>(null);
+<HtmlFrame
+  ref={ref}
+  html={html}
+  csp={{ resourceDomains: ["https://cdn.jsdelivr.net/npm/"] }}
+  onMessage={(message) => console.log(message)}
+/>;
+```
+
+| Prop                  | Meaning                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | A document or a fragment. Paseo puts a doctype, the policy, a viewport and a bootstrap script before it.                                 |
+| `csp.resourceDomains` | Origins for scripts, styles, images, fonts and media: `https://host[:port][/path/]`, optional leading `*.`.                              |
+| `csp.connectDomains`  | Origins for fetch, XHR, WebSocket and EventSource: `https://…` or `wss://…`. Default none.                                               |
+| `autoHeight`          | `{ min, max }` in px (default `{ min: 80, max: 1400 }`), or `false` to use `height`. Use `fill` or a fixed `height` for `100vh` layouts. |
+| `height`, `fill`      | A fixed height (when `autoHeight` is omitted or `false`, or starting height with `autoHeight`), or fill the parent (`flex: 1`).          |
+| `scrollEnabled`       | Scroll inside the frame. Default off when auto-sizing (on if the content outgrows `max`), on otherwise.                                  |
+| `active`              | `false` unmounts the frame on web and native and keeps a placeholder of the last height.                                                 |
+| `onContentHeight`     | Receives `{ height }` in px, before clamping.                                                                                            |
+| `onMessage`           | Every JSON value the page posts with `window.parent.postMessage(value, "*")`.                                                            |
+| `onError`             | Receives a discriminated `HtmlFrameErrorEvent` (`type`: `"csp"`, `"script"`, `"message"`, `"navigation"`, or `"load"`) with `message`.   |
+| `onLoad`, `testID`    | Load callback and test identifier.                                                                                                       |
+
+`ref.postMessage(value)` delivers a JSON value to the page as a `message` event whose `source` is
+`window.parent`. Both directions allow 4 MB per message. A message posted before the page loads is
+held until it has, but the page may register its listener later, so have the page announce itself
+first.
+
+The page cannot use storage, cookies, popups, forms, downloads or navigation, and has no network
+beyond the `csp` origins. It sees `document.documentElement.dataset.paseoPlatform` set to `"ios"`,
+`"android"` or `"web"`. Only `https` and `wss` origins are accepted; wildcard-only, scheme-only,
+`http`, IP-address and quoted entries are dropped and reported through `onError` (`type: "csp"`). A
+page that navigates itself cannot be stopped before the request on web: on web the frame is replaced
+with an empty page, queued messages are dropped, and `onError` reports `type: "navigation"`; on
+native the navigation is refused. Anything the page can read inside the frame, it can send to an
+origin in `connectDomains`, so list only origins the user approved.
+
+**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
+(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
+
 ## Command Center items
 
 Open the Command Center with **⌘K** on macOS or **Ctrl+K** on Windows and Linux, then search for the item title.
