@@ -44,7 +44,7 @@
     "ws": "^8.14.2"
   },
   "devDependencies": {
-    "@types/node": "^20.9.0",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.5.8",
     "typescript": "^5.2.2",
     "vitest": "^4.1.6"

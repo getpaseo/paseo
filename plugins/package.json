@@ -12,7 +12,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@types/node": "^20.9.0",
+    "@types/node": "^26.6.11",
     "vitest": "^4.1.6"
   }
 }

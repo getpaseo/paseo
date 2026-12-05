@@ -39,7 +39,7 @@
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
-    "@types/node": "24.6.0",
+    "@types/node": "26.6.11",
     "@types/ws": "^8.5.14",
     "electron": "44.2.0",
     "typescript": "5.9.3",
