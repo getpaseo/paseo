@@ -1,5 +1,5 @@
-import { ipcRenderer } from "electron";
-import type { BrowserKeyboardPolicy, BrowserShortcutPrefix } from "./policy.js";
+import { contextBridge, ipcRenderer } from "electron";
+import type { BrowserKeyboardPolicy, BrowserShortcutPrefix } from "../browser-keyboard/policy.js";
 
 const POLICY_CHANNEL = "paseo:browser-keyboard-policy";
 const POLICY_REQUEST_CHANNEL = "paseo:browser-keyboard-policy-request";
@@ -151,3 +151,34 @@ ipcRenderer.on(POLICY_CHANNEL, (_event, value: BrowserKeyboardPolicyPayload) => 
 });
 
 ipcRenderer.send(POLICY_REQUEST_CHANNEL);
+
+// Register before scripts on the page can add their own window capture listeners.
+if (process.isMainFrame) {
+  contextBridge.executeInMainWorld({
+    func: () => {
+      const guest = window as Window & {
+        __paseoSelector?: { select: (event: Event) => void };
+      };
+      const interceptPickerInput = (event: Event) => {
+        const selector = guest.__paseoSelector;
+        if (typeof selector?.select !== "function") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.type === "click") selector.select(event);
+      };
+      for (const event of [
+        "click",
+        "mousedown",
+        "mouseup",
+        "pointerdown",
+        "pointerup",
+        "touchstart",
+        "touchend",
+        "focus",
+        "submit",
+      ]) {
+        guest.addEventListener(event, interceptPickerInput, { capture: true, passive: false });
+      }
+    },
+  });
+}

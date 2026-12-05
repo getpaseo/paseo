@@ -179,7 +179,7 @@ buildNpmPackage {
       for runtime_path in \
         packages/desktop/dist/main.js \
         packages/desktop/dist/preload.js \
-        packages/desktop/dist/features/browser-keyboard/guest-preload.js \
+        packages/desktop/dist/features/browser-webviews/guest-preload.js \
         packages/desktop/package.json; do
         if [ ! -e "$out/share/paseo-desktop/$runtime_path" ]; then
           echo "desktop runtime trace omitted $runtime_path" >&2

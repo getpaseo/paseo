@@ -734,8 +734,8 @@ function getPreloadPath(): string {
   return path.join(__dirname, "preload.js");
 }
 
-function getBrowserKeyboardPreloadPath(): string {
-  return path.join(__dirname, "features", "browser-keyboard", "guest-preload.js");
+function getBrowserGuestPreloadPath(): string {
+  return path.join(__dirname, "features", "browser-webviews", "guest-preload.js");
 }
 
 function getAppDistDir(): string {
@@ -1014,7 +1014,7 @@ async function createWindow(
     delete params.preload;
     delete (webPreferences as { preloadURL?: string }).preloadURL;
     delete (params as { preloadURL?: string }).preloadURL;
-    webPreferences.preload = getBrowserKeyboardPreloadPath();
+    webPreferences.preload = getBrowserGuestPreloadPath();
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
     applyProxiedWebContentsPolicy(contents, browserProxy.manager);

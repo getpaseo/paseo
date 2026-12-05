@@ -329,6 +329,11 @@ async function startTargetPage() {
             <p id="disabled-group-status">Address validation pending</p>
           </fieldset>
           <script>
+            window.addEventListener('click', (event) => {
+              if (event.target.matches('#selector-target, #covered-target')) {
+                event.target.textContent = 'Clicked by window';
+              }
+            }, true);
             document.addEventListener('click', (event) => {
               if (event.target.matches('#selector-target, #covered-target')) {
                 event.target.textContent = 'Clicked by document';
@@ -791,6 +796,24 @@ async function clickGuestElement(page, client, browserId, selector) {
   });
 }
 
+async function assertGuestElementText(client, browserId, selector, expected) {
+  const guestText = await callBrowserTool(client, "browser_evaluate", {
+    browserId,
+    function: `() => document.querySelector(${JSON.stringify(selector)}).textContent`,
+  });
+  const elementText = JSON.parse(guestText.resultJson);
+  assert(elementText === expected, `Picking ${expected} changed its text to ${elementText}`);
+}
+
+async function copyGuestElementScreenshot({ page, client, browserId, selector, name }) {
+  await clickGuestElement(page, client, browserId, selector);
+  await page.getByText("Copied screenshot to clipboard", { exact: true }).waitFor({
+    state: "visible",
+    timeout: timeoutMs,
+  });
+  await assertGuestElementText(client, browserId, selector, name);
+}
+
 async function annotateGuestElement({
   page,
   client,
@@ -811,12 +834,7 @@ async function annotateGuestElement({
   if (!(await page.getByText(`${tag} · ${name}`, { exact: true }).isVisible())) {
     failures.push(`annotating ${name} identifies the element under the pointer`);
   }
-  const guestText = await callBrowserTool(client, "browser_evaluate", {
-    browserId,
-    function: `() => document.querySelector(${JSON.stringify(selector)}).textContent`,
-  });
-  const elementText = JSON.parse(guestText.resultJson);
-  assert(elementText === name, `Annotating ${name} changed its text to ${elementText}`);
+  await assertGuestElementText(client, browserId, selector, name);
   await page.keyboard.press("Escape");
   await annotation.waitFor({ state: "hidden", timeout: timeoutMs });
 }
@@ -1495,7 +1513,13 @@ async function runRegression({
     failures.push("a previous selector timeout does not destroy the current selector session");
   }
   await page.screenshot({ path: path.join(artifactDir, "local-page-screenshot-selector.png") });
-  await originalDeck.getByRole("button", { name: "Cancel element selector" }).click();
+  await copyGuestElementScreenshot({
+    page,
+    client,
+    browserId,
+    selector: "#covered-target",
+    name: "Covered target",
+  });
 
   const annotationContext = { page, client, browserId, deck: originalDeck, failures };
   await annotateGuestElement({
