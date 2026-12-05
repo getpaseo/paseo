@@ -88,6 +88,12 @@ export interface AcpOptions {
     quietLimitMs?: number;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Also steer while the turn's own `session/prompt` is pending, for an agent that takes a second
+     * `session/prompt` into its running turn. Without it, only a deferred turn takes a steer: an
+     * earlier steer is refused, and Paseo replaces the turn instead.
+     */
+    steerPendingPrompt?: boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {
