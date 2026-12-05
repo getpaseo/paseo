@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createExternalProtocolPolicy } from "./external-protocol-policy.js";
 import { createExternalUrlOpener } from "./opener.js";
@@ -36,43 +37,83 @@ function windowOpenDetails(
   };
 }
 
-describe("desktop opener", () => {
-  it("passes a canonical web URL to its external owner", async () => {
-    const opened: string[] = [];
-    const { policy } = await createTempPolicy();
-    const { open } = createExternalUrlOpener({
-      open: async (url) => {
-        opened.push(url);
+describe("desktop unified opener", () => {
+  it("opens web URLs, routes custom protocols through consent, routes internal paseo:// in-app, and ignores blocked URLs", async () => {
+    const openedExternal: string[] = [];
+    const openedInternal: Array<{ target: PaseoInternalLinkTarget; parentWindow: unknown }> = [];
+    const prompt = vi
+      .fn()
+      .mockResolvedValueOnce({ allowed: true, alwaysAllow: true })
+      .mockResolvedValueOnce({ allowed: false, alwaysAllow: false });
+    const { policy } = await createTempPolicy(prompt);
+    const parentWindow = { id: "win-a" } as never;
+
+    const opener = createExternalUrlOpener({
+      openExternal: async (url) => {
+        openedExternal.push(url);
+      },
+      openInternal: async (target, options) => {
+        openedInternal.push({ target, parentWindow: options?.parentWindow ?? null });
       },
       policy,
+      trustedOrigin: "paseo://app",
     });
 
-    await open("https://example.com/docs#install");
+    // Web URL opens externally without prompting.
+    expect(await opener.open("https://example.com/docs#install")).toBe(true);
+    expect(openedExternal).toEqual(["https://example.com/docs#install"]);
+    expect(prompt).not.toHaveBeenCalled();
 
-    expect(opened).toEqual(["https://example.com/docs#install"]);
-  });
+    // Custom scheme prompts once, remembers vscode:, and opens externally.
+    expect(await opener.open("vscode://vscode-remote/ssh-remote+box/repo", { parentWindow })).toBe(
+      true,
+    );
+    expect(await opener.open("vscode://file/tmp/a.ts", { parentWindow })).toBe(true);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(openedExternal).toEqual([
+      "https://example.com/docs#install",
+      "vscode://vscode-remote/ssh-remote+box/repo",
+      "vscode://file/tmp/a.ts",
+    ]);
 
-  it("does not hand non-web or relative URLs to the external owner", async () => {
-    const opened: string[] = [];
-    const { policy } = await createTempPolicy();
-    const { open } = createExternalUrlOpener({
-      open: async (url) => {
-        opened.push(url);
+    // Cancelled custom scheme resolves false without throwing or calling openExternal.
+    expect(await opener.open("cursor://file/tmp/b.ts", { parentWindow })).toBe(false);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(openedExternal).toHaveLength(3);
+
+    // Navigable paseo:// URLs route internally to the sender window without prompting or touching OS.
+    expect(await opener.open("paseo://h/srv-1/agent/agent-2", { parentWindow })).toBe(true);
+    expect(await opener.open("paseo://settings/general", { parentWindow })).toBe(true);
+    expect(openedInternal).toEqual([
+      {
+        target: { kind: "agent", serverId: "srv-1", agentId: "agent-2" },
+        parentWindow,
       },
-      policy,
-    });
+      {
+        target: { kind: "route", route: "/settings/general" },
+        parentWindow,
+      },
+    ]);
+    expect(openedExternal).toHaveLength(3);
 
+    // Hard-blocked, invalid, and unroutable paseo:// URLs resolve false cleanly.
     for (const input of [
       "file:///private/data",
       "javascript:alert(1)",
-      "paseo://settings",
+      "paseo://pair#offer=secret",
+      "paseo://app/chat",
+      "paseo://unknown",
+      "ms-msdt:/id%20PCWDiagnostic",
+      "intent://scan",
       "/docs",
       null,
     ]) {
-      await expect(open(input)).rejects.toThrow("Only HTTP(S) URLs can open externally.");
+      expect(await opener.open(input), `expected false for ${String(input)}`).toBe(false);
     }
 
-    expect(opened).toEqual([]);
+    expect(openedExternal).toHaveLength(3);
+    expect(openedInternal).toHaveLength(2);
+    expect(prompt).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -84,18 +125,20 @@ describe("desktop opener", () => {
         data: [{ type: "rawData" as const, bytes: Buffer.from("name=Paseo") }],
       },
     },
-    { scenario: "a non-web popup", url: "about:blank" },
+    { scenario: "an about:blank popup", url: "about:blank" },
   ])("keeps $scenario in Electron", async ({ url, postBody }) => {
     const opened: string[] = [];
     const { policy, prompt } = await createTempPolicy();
-    const { handleWindowOpen } = createExternalUrlOpener({
-      open: async (externalUrl) => {
+    const opener = createExternalUrlOpener({
+      openExternal: async (externalUrl) => {
         opened.push(externalUrl);
       },
+      openInternal: async () => {},
       policy,
+      trustedOrigin: "paseo://app",
     });
 
-    const result = handleWindowOpen(windowOpenDetails(url, postBody), (error) => {
+    const result = opener.handleWindowOpen(windowOpenDetails(url, postBody), (error) => {
       throw error;
     });
 
@@ -104,96 +147,97 @@ describe("desktop opener", () => {
     expect(prompt).not.toHaveBeenCalled();
   });
 
-  it("denies child window creation and routes custom app schemes through the consent policy", async () => {
-    const opened: string[] = [];
-    const prompt = vi
-      .fn()
-      .mockResolvedValueOnce({ allowed: true, alwaysAllow: true })
-      .mockResolvedValueOnce({ allowed: false, alwaysAllow: false });
+  it("handles window.open for custom schemes and internal paseo:// links without creating popups", async () => {
+    const openedExternal: string[] = [];
+    const openedInternal: PaseoInternalLinkTarget[] = [];
+    const prompt = vi.fn().mockResolvedValueOnce({ allowed: true, alwaysAllow: true });
     const { policy } = await createTempPolicy(prompt);
-    const { handleWindowOpen } = createExternalUrlOpener({
-      open: async (externalUrl) => {
-        opened.push(externalUrl);
+    const opener = createExternalUrlOpener({
+      openExternal: async (url) => {
+        openedExternal.push(url);
+      },
+      openInternal: async (target) => {
+        openedInternal.push(target);
       },
       policy,
+      trustedOrigin: "paseo://app",
     });
 
-    // Approved custom scheme opens externally with no Electron popup window.
-    const first = handleWindowOpen(
-      windowOpenDetails("vscode://vscode-remote/ssh-remote+box/home/user/repo"),
-      (error) => {
+    expect(
+      opener.handleWindowOpen(windowOpenDetails("vscode://file/a.ts"), (error) => {
         throw error;
-      },
-    );
-    expect(first).toEqual({ action: "deny" });
-    await vi.waitFor(() =>
-      expect(opened).toEqual(["vscode://vscode-remote/ssh-remote+box/home/user/repo"]),
-    );
-    expect(prompt).toHaveBeenCalledTimes(1);
+      }),
+    ).toEqual({ action: "deny" });
+    await vi.waitFor(() => expect(openedExternal).toEqual(["vscode://file/a.ts"]));
 
-    // Second open for remembered scheme succeeds without prompting again.
-    const second = handleWindowOpen(windowOpenDetails("vscode://file/tmp/a.ts"), (error) => {
-      throw error;
-    });
-    expect(second).toEqual({ action: "deny" });
+    expect(
+      opener.handleWindowOpen(windowOpenDetails("paseo://h/s1/workspace/w1"), (error) => {
+        throw error;
+      }),
+    ).toEqual({ action: "deny" });
     await vi.waitFor(() =>
-      expect(opened).toEqual([
-        "vscode://vscode-remote/ssh-remote+box/home/user/repo",
-        "vscode://file/tmp/a.ts",
-      ]),
+      expect(openedInternal).toEqual([{ kind: "workspace", serverId: "s1", workspaceId: "w1" }]),
     );
-    expect(prompt).toHaveBeenCalledTimes(1);
-
-    // Denied custom scheme neither spawns a popup nor calls owner.open.
-    const third = handleWindowOpen(windowOpenDetails("cursor://file/tmp/b.ts"), (error) => {
-      throw error;
-    });
-    expect(third).toEqual({ action: "deny" });
-    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
-    expect(opened).toHaveLength(2);
   });
 
-  it("denies hard-blocked schemes without spawning a popup, prompting, or opening externally", async () => {
-    const opened: string[] = [];
-    const { policy, prompt } = await createTempPolicy();
-    const { handleWindowOpen } = createExternalUrlOpener({
-      open: async (externalUrl) => {
-        opened.push(externalUrl);
+  it("allows same-origin main-window navigations and intercepts cross-origin, custom, internal, and file navigations", async () => {
+    const openedExternal: string[] = [];
+    const openedInternal: PaseoInternalLinkTarget[] = [];
+    const prompt = vi.fn().mockResolvedValueOnce({ allowed: true, alwaysAllow: false });
+    const { policy } = await createTempPolicy(prompt);
+    const opener = createExternalUrlOpener({
+      openExternal: async (url) => {
+        openedExternal.push(url);
+      },
+      openInternal: async (target) => {
+        openedInternal.push(target);
       },
       policy,
+      trustedOrigin: "paseo://app",
     });
 
-    const postBody = {
-      contentType: "application/x-www-form-urlencoded",
-      data: [{ type: "rawData" as const, bytes: Buffer.from("a=1") }],
-    };
+    // Same-origin navigation (e.g. reload) is allowed untouched.
+    const sameOriginEvent = { preventDefault: vi.fn() };
+    opener.handleWillNavigate(sameOriginEvent, "paseo://app/settings", (error) => {
+      throw error;
+    });
+    expect(sameOriginEvent.preventDefault).not.toHaveBeenCalled();
 
-    for (const url of [
-      "file:///etc/passwd",
-      "ms-msdt:/id%20PCWDiagnostic",
-      "search-ms:query=test",
-      "ms-appinstaller:?source=https://evil.example/a.msix",
-      "smb://attacker/share/a.exe",
-      "afp://attacker/share",
-      "nfs://attacker/export",
-      "javascript:alert(1)",
-      "data:text/html,<script>alert(1)</script>",
-      "blob:https://example.com/123",
-      "about:srcdoc",
-      "vbscript:msgbox(1)",
-      "paseo://settings",
-    ]) {
-      expect(
-        handleWindowOpen(windowOpenDetails(url), () => {}),
-        `expected deny for ${url}`,
-      ).toEqual({ action: "deny" });
-      expect(
-        handleWindowOpen(windowOpenDetails(url, postBody), () => {}),
-        `expected deny with postBody for ${url}`,
-      ).toEqual({ action: "deny" });
-    }
+    // Cross-origin https navigation is prevented and sent to system browser.
+    const webEvent = { preventDefault: vi.fn() };
+    opener.handleWillNavigate(webEvent, "https://example.com/docs", (error) => {
+      throw error;
+    });
+    expect(webEvent.preventDefault).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(openedExternal).toEqual(["https://example.com/docs"]));
 
-    expect(prompt).not.toHaveBeenCalled();
-    expect(opened).toEqual([]);
+    // Internal paseo://h/... navigation is prevented (so origin stays paseo://app) and routed in-app.
+    const internalEvent = { preventDefault: vi.fn() };
+    opener.handleWillNavigate(internalEvent, "paseo://h/s1/agent/a1", (error) => {
+      throw error;
+    });
+    expect(internalEvent.preventDefault).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(openedInternal).toEqual([{ kind: "agent", serverId: "s1", agentId: "a1" }]),
+    );
+
+    // Custom scheme navigation is prevented and goes through consent policy.
+    const customEvent = { preventDefault: vi.fn() };
+    opener.handleWillNavigate(customEvent, "vscode://file/a.ts", (error) => {
+      throw error;
+    });
+    expect(customEvent.preventDefault).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(openedExternal).toEqual(["https://example.com/docs", "vscode://file/a.ts"]),
+    );
+
+    // Dropped file:// URL is prevented and never opens externally.
+    const fileEvent = { preventDefault: vi.fn() };
+    opener.handleWillNavigate(fileEvent, "file:///etc/passwd", (error) => {
+      throw error;
+    });
+    expect(fileEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(openedExternal).toHaveLength(2);
+    expect(prompt).toHaveBeenCalledTimes(1);
   });
 });

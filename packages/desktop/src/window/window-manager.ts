@@ -7,8 +7,8 @@ import {
   clipboard,
   ipcMain,
   nativeTheme,
-  shell,
 } from "electron";
+import { classifyLink } from "@getpaseo/protocol/link-classification";
 
 import type { WindowState, WindowStateStore } from "../settings/window-state.js";
 import type { DesktopWindowChromeMode } from "./chrome.js";
@@ -320,9 +320,16 @@ export function setupWindowStatePersistence(win: BrowserWindow, store: WindowSta
   });
 }
 
+export interface StandardContextMenuOptions {
+  onOpenLink?: (url: string) => void;
+  /** Restrict context-menu link actions to HTTP(S) only (used for untrusted browser webviews). */
+  httpOnlyLinks?: boolean;
+}
+
 export function buildStandardContextMenuItems(
   contents: WebContents,
   params: Electron.ContextMenuParams,
+  options: StandardContextMenuOptions = {},
 ): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -345,18 +352,35 @@ export function buildStandardContextMenuItems(
     items.push({ type: "separator" });
   }
 
-  if (params.linkURL && /^https?:/i.test(params.linkURL)) {
-    items.push({
-      label: "Open Link in Browser",
-      click: () => {
-        void shell.openExternal(params.linkURL);
-      },
-    });
-    items.push({
-      label: "Copy Link Address",
-      click: () => clipboard.writeText(params.linkURL),
-    });
-    items.push({ type: "separator" });
+  if (params.linkURL) {
+    const classified = classifyLink(params.linkURL);
+    const allowedLink =
+      classified.kind === "web" ||
+      (!options.httpOnlyLinks &&
+        (classified.kind === "external-protocol" || classified.kind === "internal"));
+    if (allowedLink) {
+      const openLabel =
+        classified.kind === "internal"
+          ? "Open Link in Paseo"
+          : classified.kind === "external-protocol"
+            ? "Open Link in External App"
+            : "Open Link in Browser";
+      if (options.onOpenLink) {
+        const targetUrl = classified.url;
+        const onOpenLink = options.onOpenLink;
+        items.push({
+          label: openLabel,
+          click: () => {
+            onOpenLink(targetUrl);
+          },
+        });
+      }
+      items.push({
+        label: "Copy Link Address",
+        click: () => clipboard.writeText(classified.url),
+      });
+      items.push({ type: "separator" });
+    }
   }
 
   if (params.hasImageContents && params.srcURL) {
@@ -387,23 +411,14 @@ export function buildStandardContextMenuItems(
   return items;
 }
 
-export function setupDefaultContextMenu(win: BrowserWindow): void {
+export function setupDefaultContextMenu(
+  win: BrowserWindow,
+  options: StandardContextMenuOptions = {},
+): void {
   win.webContents.on("context-menu", (_event, params) => {
-    const menu = Menu.buildFromTemplate(buildStandardContextMenuItems(win.webContents, params));
+    const menu = Menu.buildFromTemplate(
+      buildStandardContextMenuItems(win.webContents, params, options),
+    );
     menu.popup({ window: win });
-  });
-}
-
-/**
- * Prevent Electron from navigating to files dragged onto the window.
- * The renderer handles drag-drop via standard HTML5 APIs instead.
- */
-export function setupDragDropPrevention(win: BrowserWindow): void {
-  win.webContents.on("will-navigate", (event, url) => {
-    // Allow normal navigation (e.g. dev server hot-reload) but block file:// URLs
-    // that result from dropping files onto the window.
-    if (url.startsWith("file://")) {
-      event.preventDefault();
-    }
   });
 }
