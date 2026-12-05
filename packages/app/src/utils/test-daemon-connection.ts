@@ -9,6 +9,7 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
 import type { HostConnection } from "@/types/host-connection";
+import { createAppFrameCodecs } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
 import { getOrCreateClientId } from "./client-id";
@@ -194,6 +195,7 @@ export async function buildClientConfig(
     appVersion: deps.resolveAppVersion() ?? undefined,
     suppressSendErrors: true,
     webSocketFactory: createAppWebSocketFactory(),
+    frameCodecs: createAppFrameCodecs(),
     reconnect: { enabled: false },
     ...resolveConnectionCredentials(connection, options),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
