@@ -152,8 +152,15 @@ export default defineConfig({
           browser: {
             enabled: true,
             provider: playwright({
-              // Exercise real WebGL glyph rendering on GPU-less CI runners.
-              launchOptions: { args: ["--enable-unsafe-swiftshader"] },
+              launchOptions: {
+                args: [
+                  // Exercise real WebGL glyph rendering on GPU-less CI runners.
+                  "--enable-unsafe-swiftshader",
+                  // A runner has no pointing device, so Chromium reports no pointer and hover cards
+                  // never open. Tests of hover behavior run as on a desktop with a mouse.
+                  "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
+                ],
+              },
             }),
             headless: true,
             connectTimeout: 180_000,
