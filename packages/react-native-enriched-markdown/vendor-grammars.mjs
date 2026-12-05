@@ -392,11 +392,19 @@ function npmTarballUrl(pkg, version) {
   return `https://registry.npmjs.org/${pkg}/-/${pkg}-${version}.tgz`;
 }
 
+export function verifyGrammarTarball(buf, sha256) {
+  if (!sha256) throw new Error('grammar sha256 missing');
+  const actual = crypto.createHash('sha256').update(buf).digest('hex');
+  if (actual !== sha256) throw new Error(`grammar sha256 mismatch: expected ${sha256}, got ${actual}`);
+}
+
 async function downloadNpmTarballs(grammars, ids) {
   const byPkg = new Map();
   for (const id of ids) {
     const spec = grammars[id];
     const key = `${spec.package}@${spec.version}`;
+    if (!spec.sha256) fail(`${id}: grammar sha256 missing`);
+    if (byPkg.has(key) && byPkg.get(key).spec.sha256 !== spec.sha256) fail(`${id}: conflicting grammar sha256`);
     if (!byPkg.has(key)) byPkg.set(key, { spec, ids: [] });
     byPkg.get(key).ids.push(id);
   }
@@ -414,6 +422,7 @@ async function downloadNpmTarballs(grammars, ids) {
       } catch (err) {
         fail(`${key}: download failed: ${err.message}`);
       }
+      verifyGrammarTarball(buf, spec.sha256);
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-npm-'));
       const tgz = path.join(tmp, 'pkg.tar.gz');
       fs.writeFileSync(tgz, buf);
@@ -435,7 +444,7 @@ async function downloadNpmTarballs(grammars, ids) {
 function npmGrammarStampKey(manifest, ids) {
   const parts = ids.map((id) => {
     const spec = manifest.grammars[id];
-    return `${id}|${spec.package}@${spec.version}|scanner:${!!spec.scanner}|sub:${spec.subPath ?? ''}|shared:${(spec.sharedSrc ?? []).join('+')}`;
+    return `${id}|${spec.package}@${spec.version}|${spec.sha256}|scanner:${!!spec.scanner}|sub:${spec.subPath ?? ''}|shared:${(spec.sharedSrc ?? []).join('+')}`;
   });
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -508,4 +517,6 @@ async function main() {
   log('done.');
 }
 
-main().catch((err) => fail(err && err.stack ? err.stack : String(err)));
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => fail(err && err.stack ? err.stack : String(err)));
+}
