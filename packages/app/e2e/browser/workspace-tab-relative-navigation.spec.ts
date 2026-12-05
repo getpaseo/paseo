@@ -8,6 +8,10 @@ import {
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
+function visibleTerminalTabs(page: Page) {
+  return page.locator('[data-testid^="workspace-tab-terminal_"]').filter({ visible: true });
+}
+
 // The browser owns Cmd+Shift+brackets for its own tabs, so web keeps
 // Alt+Shift+brackets on every OS. Desktop bindings live in the desktop suite.
 test("web switches to the previous and next tab with Alt+Shift+[ and ]", async ({ page }) => {
@@ -15,9 +19,7 @@ test("web switches to the previous and next tab with Alt+Shift+[ and ]", async (
   try {
     await gotoWorkspace(page, workspace.workspaceId);
     await waitForWorkspaceTabsVisible(page);
-    const terminalTabs = page
-      .locator('[data-testid^="workspace-tab-terminal_"]')
-      .filter({ visible: true });
+    const terminalTabs = visibleTerminalTabs(page);
     await clickNewTerminal(page);
     await expect(terminalTabs).toHaveCount(1, { timeout: 30_000 });
     await clickNewTerminal(page);
@@ -38,7 +40,8 @@ test("web switches to the previous and next tab with Alt+Shift+[ and ]", async (
 
 async function openBlankTabAfterTerminal(page: Page) {
   await clickNewTerminal(page);
-  await page.getByRole("button", { name: "Terminal 1", exact: true }).focus();
+  // The shell can set its own tab title before the terminal is ready for input.
+  await visibleTerminalTabs(page).and(page.locator('[aria-selected="true"]')).focus();
   await openNewTabMenuWithShortcut(page);
   return page
     .getByRole("button", { name: "New tab", exact: true })
