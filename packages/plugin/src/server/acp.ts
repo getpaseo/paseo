@@ -239,3 +239,8 @@ export function runAcpProvider(options: RunAcpProviderOptions): ProviderRegistra
     },
   };
 }
+
+// Shared by the plugin ACP runtime and the daemon's built-in ACP provider so both render
+// `elicitation/create` forms through one parser instead of keeping divergent copies.
+export { AcpFormElicitation } from "./acp-internal/elicitation.js";
+export type { AcpFormElicitationResolution } from "./acp-internal/elicitation.js";

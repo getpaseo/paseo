@@ -16,6 +16,9 @@ import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 
 import type { ProviderCatalogRefreshMode } from "@getpaseo/plugin/server/provider";
+// The plugin ACP runtime already parses `elicitation/create` forms into question permissions.
+// The built-in provider reuses it so both paths render forms identically.
+import { AcpFormElicitation } from "@getpaseo/plugin/server/acp";
 import { resolveDaemonVersion } from "../../daemon-version.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
@@ -26,6 +29,7 @@ import type {
 import {
   ClientSideConnection,
   PROTOCOL_VERSION,
+  RequestError,
   type AgentCapabilities as ACPAgentCapabilities,
   type Error as ACPError,
   type AnyMessage,
@@ -327,6 +331,10 @@ const BASE_ACP_CLIENT_CAPABILITIES: ACPClientCapabilities = {
     writeTextFile: false,
   },
   terminal: true,
+  // Agents that ask the user through form elicitation (Factory Droid's AskUser, MiniMax Code's
+  // ask_user, …) only send `elicitation/create` when the client advertises this. Without it they
+  // cancel the question and the user never sees it.
+  elicitation: { form: {} },
 };
 
 export type ACPClientCapabilityMeta = Record<string, unknown>;
@@ -652,14 +660,37 @@ export interface ACPToolSnapshot {
   rawOutput?: unknown;
 }
 
-interface PendingPermission {
-  request: AgentPermissionRequest;
-  options: PermissionOption[];
-  resolve: (response: RequestPermissionResponse) => void;
-  reject: (error: Error) => void;
-  turnId: string | null;
-  toolCallId: string;
-}
+// The plugin ACP runtime owns the form parser; these aliases keep its SDK 1.x elicitation types
+// out of this file, which builds against the 0.17 SDK that does not export them.
+type ACPElicitationRequest = Parameters<typeof AcpFormElicitation.parse>[0];
+type ACPElicitationResponse = ReturnType<AcpFormElicitation["respond"]>;
+type ACPElicitationAnswer = Parameters<AcpFormElicitation["resolve"]>[0];
+
+// ACP 1.x names the request `elicitation/create`. The pinned 0.17 SDK draft named it
+// `session/elicitation` and dispatches neither, so both arrive through `extMethod`.
+const ACP_ELICITATION_METHODS: ReadonlySet<string> = new Set([
+  "elicitation/create",
+  "session/elicitation",
+]);
+
+type PendingPermission =
+  | {
+      kind: "permission";
+      request: AgentPermissionRequest;
+      options: PermissionOption[];
+      resolve: (response: RequestPermissionResponse) => void;
+      reject: (error: Error) => void;
+      turnId: string | null;
+      toolCallId: string;
+    }
+  | {
+      kind: "elicitation";
+      request: AgentPermissionRequest;
+      form: AcpFormElicitation;
+      resolve: (response: ACPElicitationResponse) => void;
+      turnId: string | null;
+      toolCallId?: string;
+    };
 
 interface PendingUserMessage {
   text: string;
@@ -2984,24 +3015,36 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
 
-    const selectedOption = selectPermissionOption(pending.options, response);
-    if (response.selectedActionId !== undefined && !selectedOption) {
-      throw new Error(
-        `ACP permission action '${response.selectedActionId}' does not exist or does not match '${response.behavior}' behavior`,
+    if (pending.kind === "elicitation") {
+      const resolution = pending.form.resolve(response as ACPElicitationAnswer);
+      if (!resolution.ok) {
+        // Keep the question open so the user can finish it instead of losing the whole form.
+        throw new Error(
+          `${resolution.missing.map((header) => `"${header}"`).join(", ")} needs an answer`,
+        );
+      }
+      this.pendingPermissions.delete(requestId);
+      pending.resolve(resolution.response);
+    } else {
+      const selectedOption = selectPermissionOption(pending.options, response);
+      if (response.selectedActionId !== undefined && !selectedOption) {
+        throw new Error(
+          `ACP permission action '${response.selectedActionId}' does not exist or does not match '${response.behavior}' behavior`,
+        );
+      }
+
+      this.pendingPermissions.delete(requestId);
+      pending.resolve(
+        selectedOption
+          ? {
+              outcome: {
+                outcome: "selected",
+                optionId: selectedOption.optionId,
+              },
+            }
+          : { outcome: { outcome: "cancelled" } },
       );
     }
-
-    this.pendingPermissions.delete(requestId);
-    pending.resolve(
-      selectedOption
-        ? {
-            outcome: {
-              outcome: "selected",
-              optionId: selectedOption.optionId,
-            },
-          }
-        : { outcome: { outcome: "cancelled" } },
-    );
 
     this.pushEvent({
       type: "permission_resolved",
@@ -3265,12 +3308,60 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
       this.pendingPermissions.set(requestId, {
+        kind: "permission",
         request,
         options: params.options,
         resolve,
         reject,
         turnId: this.activeForegroundTurnId,
         toolCallId: params.toolCall.toolCallId,
+      });
+    });
+
+    this.pushEvent({
+      type: "permission_requested",
+      provider: this.provider,
+      request,
+      turnId: this.activeForegroundTurnId ?? undefined,
+    });
+    return promise;
+  }
+
+  async extMethod(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!ACP_ELICITATION_METHODS.has(method)) {
+      throw RequestError.methodNotFound(method);
+    }
+    // Elicitations are questions for the user, so auto-accept never answers them.
+    return this.requestElicitation(params) as Promise<Record<string, unknown>>;
+  }
+
+  private requestElicitation(params: Record<string, unknown>): Promise<ACPElicitationResponse> {
+    const form = AcpFormElicitation.parse(params as unknown as ACPElicitationRequest, {
+      toolName: "Question",
+    });
+    if (!form) {
+      this.logger.warn({ params }, "Declining unsupported ACP elicitation request");
+      return Promise.resolve({ action: "decline" });
+    }
+
+    const requestId = randomUUID();
+    const request: AgentPermissionRequest = {
+      ...form.request,
+      id: requestId,
+      provider: this.provider,
+    };
+    const toolCallId = typeof params.toolCallId === "string" ? params.toolCallId : undefined;
+    const promise = new Promise<ACPElicitationResponse>((resolve) => {
+      this.pendingPermissions.set(requestId, {
+        kind: "elicitation",
+        request,
+        form,
+        resolve,
+        turnId: this.activeForegroundTurnId,
+        ...(toolCallId ? { toolCallId } : {}),
       });
     });
 
@@ -3924,7 +4015,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     this.toolCalls.set(toolCallId, snapshot);
     if (update.status === "completed" || update.status === "failed") {
-      this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
+      // A question can outlive the tool call that raised it: agents may return from the tool and
+      // keep the elicitation open until the user answers, so only tool permissions settle here.
+      this.cancelPendingPermissions(
+        (pending) => pending.kind === "permission" && pending.toolCallId === toolCallId,
+      );
     }
     return [this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries))];
   }
@@ -4165,8 +4260,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
     // Failed and canceled turns clear every request in the manager. Answer the
     // same set here so an outside-turn request cannot keep the provider blocked.
+    // A completed turn keeps an open question alive: agents may end the turn and resume
+    // once the user answers.
     this.cancelPendingPermissions(
-      (pending) => event.type !== "turn_completed" || pending.turnId === event.turnId,
+      (pending) =>
+        pending.kind === "elicitation"
+          ? event.type !== "turn_completed"
+          : event.type !== "turn_completed" || pending.turnId === event.turnId,
     );
     const settledTurn =
       this.activeTurn && (!event.turnId || this.activeTurn.turnId === event.turnId)
@@ -4190,7 +4290,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     for (const [requestId, pending] of this.pendingPermissions) {
       if (!matches(pending)) continue;
       this.pendingPermissions.delete(requestId);
-      pending.resolve({ outcome: { outcome: "cancelled" } });
+      if (pending.kind === "elicitation") {
+        pending.resolve({ action: "cancel" });
+      } else {
+        pending.resolve({ outcome: { outcome: "cancelled" } });
+      }
       this.pushEvent({
         type: "permission_resolved",
         provider: this.provider,

@@ -68,13 +68,14 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import * as spawnUtils from "../../../utils/spawn.js";
 
 describe("buildACPClientCapabilities", () => {
-  test("enables terminal execution on the host while keeping filesystem operations with the agent by default", () => {
+  test("enables terminal execution and form elicitation on the host while keeping filesystem operations with the agent by default", () => {
     expect(buildACPClientCapabilities()).toEqual({
       fs: {
         readTextFile: false,
         writeTextFile: false,
       },
       terminal: true,
+      elicitation: { form: {} },
     });
   });
 
@@ -95,6 +96,7 @@ describe("buildACPClientCapabilities", () => {
         writeTextFile: false,
       },
       terminal: false,
+      elicitation: { form: {} },
       _meta: { source: "provider" },
     });
   });
@@ -6607,5 +6609,252 @@ lines.on("line", (line) => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// Shape of the `elicitation/create` form `mcode acp` sends for ask_user: one choice field per
+// step plus a `<step>__other` free-text sibling, and no `required` because a typed answer is
+// always possible.
+const MCODE_ASK_USER_ELICITATION = {
+  mode: "form",
+  sessionId: "session-1",
+  message: "Clone to the external drive",
+  requestedSchema: {
+    type: "object",
+    properties: {
+      "step-0": {
+        type: "string",
+        title: "How should the clone proceed?",
+        oneOf: [
+          { const: "opt-0", title: "Grant access", description: "Then I clone" },
+          { const: "opt-1", title: "Clone into the workspace" },
+        ],
+      },
+      "step-0__other": {
+        type: "string",
+        title: "How should the clone proceed? — Other",
+        description: "Others...",
+      },
+    },
+  },
+};
+
+// Built the way Factory Droid builds the form for its AskUser tool.
+const DROID_ASK_USER_ELICITATION = {
+  mode: "form",
+  sessionId: "session-1",
+  toolCallId: "call-ask-user",
+  message: "Droid needs your answers to continue.",
+  requestedSchema: {
+    type: "object",
+    properties: {
+      question_0: {
+        type: "string",
+        title: "Approach",
+        description: "How should the theme be added?",
+        oneOf: [
+          { const: "option_0", title: "Extend the palette" },
+          { const: "option_1", title: "New theme file" },
+        ],
+      },
+      question_1: {
+        type: "string",
+        title: "Name",
+        description: "What should the theme be called?",
+        minLength: 1,
+      },
+    },
+    required: ["question_0", "question_1"],
+  },
+};
+
+function nextPermissionRequest(session: ACPAgentSession) {
+  return new Promise<Extract<AgentStreamEvent, { type: "permission_requested" }>>((resolve) => {
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "permission_requested") {
+        unsubscribe();
+        resolve(event);
+      }
+    });
+  });
+}
+
+describe("ACPAgentSession form elicitation", () => {
+  test("answers a MiniMax Code ask_user form through the question card", async () => {
+    const session = createSessionWithConfig({ provider: "mcode" });
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    const requested = nextPermissionRequest(session);
+
+    const result = session.extMethod("elicitation/create", MCODE_ASK_USER_ELICITATION);
+    const { request } = await requested;
+
+    expect(request).toMatchObject({
+      provider: "mcode",
+      kind: "question",
+      // A single-question form titles itself with the question, not the message.
+      title: "How should the clone proceed?",
+      input: {
+        questions: [
+          {
+            id: "step-0",
+            header: "Question",
+            question: "How should the clone proceed?",
+            options: [
+              { label: "Grant access", description: "Then I clone" },
+              { label: "Clone into the workspace" },
+            ],
+            multiSelect: false,
+            allowOther: true,
+          },
+        ],
+      },
+    });
+
+    await session.respondToPermission(request.id, {
+      behavior: "allow",
+      updatedInput: { answers: { Question: "Clone into the workspace" } },
+    });
+
+    await expect(result).resolves.toEqual({
+      action: "accept",
+      content: { "step-0": "opt-1" },
+    });
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("sends a typed answer as the paired other field", async () => {
+    const session = createSessionWithConfig({ provider: "mcode" });
+    const requested = nextPermissionRequest(session);
+
+    const result = session.extMethod("elicitation/create", MCODE_ASK_USER_ELICITATION);
+    const { request } = await requested;
+
+    await session.respondToPermission(request.id, {
+      behavior: "allow",
+      updatedInput: { answers: { Question: "Give me the command" } },
+    });
+
+    await expect(result).resolves.toEqual({
+      action: "accept",
+      content: { "step-0__other": "Give me the command" },
+    });
+  });
+
+  test("keeps the question pending when a required answer is missing, even with auto-accept on", async () => {
+    const session = createSessionWithConfig({
+      provider: "factory-droid",
+      providerOptions: { auto_accept: true },
+    });
+    const requested = nextPermissionRequest(session);
+
+    const result = session.extMethod("elicitation/create", DROID_ASK_USER_ELICITATION);
+    const { request } = await requested;
+
+    await expect(
+      session.respondToPermission(request.id, {
+        behavior: "allow",
+        updatedInput: { answers: { Approach: "New theme file" } },
+      }),
+    ).rejects.toThrow('"Name" needs an answer');
+    expect(session.getPendingPermissions()).toEqual([request]);
+
+    await session.respondToPermission(request.id, { behavior: "deny" });
+    await expect(result).resolves.toEqual({ action: "decline" });
+  });
+
+  test("declines URL elicitation and rejects unknown extension methods", async () => {
+    const session = createSessionWithConfig({ provider: "mcode" });
+
+    await expect(
+      session.extMethod("elicitation/create", {
+        mode: "url",
+        sessionId: "session-1",
+        elicitationId: "e-1",
+        url: "https://example.com/auth",
+        message: "Sign in",
+      }),
+    ).resolves.toEqual({ action: "decline" });
+    await expect(session.extMethod("cursor/list_available_models", {})).rejects.toBeInstanceOf(
+      RequestError,
+    );
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("cancels a pending elicitation when the session closes", async () => {
+    const session = createSessionWithConfig({ provider: "mcode" });
+    const requested = nextPermissionRequest(session);
+
+    const result = session.extMethod("session/elicitation", MCODE_ASK_USER_ELICITATION);
+    await requested;
+    await session.close();
+
+    await expect(result).resolves.toEqual({ action: "cancel" });
+  });
+
+  test("keeps an open question alive when the turn that raised it completes", async () => {
+    const session = createSessionWithConfig({ provider: "mcode" });
+    const internals = asInternals<
+      ACPSessionInternals & { finishTurn(event: AgentStreamEvent): void }
+    >(session);
+    internals.sessionId = "session-1";
+    internals.activeForegroundTurnId = "turn-1";
+    const requested = nextPermissionRequest(session);
+
+    const result = session.extMethod("elicitation/create", MCODE_ASK_USER_ELICITATION);
+    const { request } = await requested;
+
+    internals.finishTurn({ type: "turn_completed", turnId: "turn-1" } as AgentStreamEvent);
+    expect(session.getPendingPermissions()).toEqual([request]);
+
+    await session.respondToPermission(request.id, {
+      behavior: "allow",
+      updatedInput: { answers: { Question: "Grant access" } },
+    });
+    await expect(result).resolves.toEqual({
+      action: "accept",
+      content: { "step-0": "opt-0" },
+    });
+  });
+
+  test("receives elicitation/create through the SDK's extension-method fallback", async () => {
+    const session = createSessionWithConfig({ provider: "mcode" });
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    const clientToAgent = new TransformStream();
+    const agentToClient = new TransformStream();
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        return { sessionId: "session-1" };
+      },
+      async prompt() {
+        return { stopReason: "end_turn" };
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+    const client = new ClientSideConnection(
+      () => session,
+      ndJsonStream(clientToAgent.writable, agentToClient.readable),
+    );
+    const agentSide = new AgentSideConnection(
+      () => agent,
+      ndJsonStream(agentToClient.writable, clientToAgent.readable),
+    );
+    expect(client).toBeDefined();
+    const requested = nextPermissionRequest(session);
+
+    const result = agentSide.extMethod("elicitation/create", MCODE_ASK_USER_ELICITATION);
+    const { request } = await requested;
+
+    await session.respondToPermission(request.id, {
+      behavior: "allow",
+      updatedInput: { answers: { Question: "Grant access" } },
+    });
+    await expect(result).resolves.toEqual({
+      action: "accept",
+      content: { "step-0": "opt-0" },
+    });
   });
 });

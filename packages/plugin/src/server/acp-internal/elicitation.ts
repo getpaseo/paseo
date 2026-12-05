@@ -6,7 +6,9 @@ import type {
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ProviderPermissionRequest, ProviderPermissionResponse } from "../provider.js";
 
-const OTHER_SUFFIX = "_other";
+// A free-text companion field is named after the choice field it belongs to. Factory Droid and
+// agy use `<key>_other`; MiniMax Code uses `<key>__other`.
+const OTHER_SUFFIXES = ["_other", "__other"] as const;
 const OTHER_SENTINEL = "other";
 const YES = "Yes";
 const NO = "No";
@@ -162,12 +164,14 @@ function pairOtherFields(
   for (const [key, schema] of entries) {
     const options = readChoiceOptions(schema);
     if (!options || !isPlainRecord(schema)) continue;
-    const otherKey = `${key}${OTHER_SUFFIX}`;
-    if (!Object.hasOwn(properties, otherKey) || requiredSet.has(otherKey)) continue;
+    const otherKey = OTHER_SUFFIXES.map((suffix) => `${key}${suffix}`).find((candidate) =>
+      Object.hasOwn(properties, candidate),
+    );
+    if (!otherKey || requiredSet.has(otherKey)) continue;
     const otherSchema = properties[otherKey];
     if (!isPlainStringProperty(otherSchema)) continue;
-    // Only fold `<key>_other` as a replacement Other input when the primary field can be
-    // omitted or declares an explicit `"other"` sentinel; otherwise keep `_other` as its own
+    // Only fold the companion field as a replacement Other input when the primary field can be
+    // omitted or declares an explicit `"other"` sentinel; otherwise keep it as its own
     // optional follow-up field so `required` / `minItems` on `<key>` are always satisfied.
     const mustSelectPrimary =
       requiredSet.has(key) || (schema.type === "array" && readMinItems(schema) > 0);
@@ -611,6 +615,10 @@ function resolveFormTitle(
   return message?.slice(0, MAX_TITLE_LENGTH) ?? `Questions (${questions.length})`;
 }
 
+export type AcpFormElicitationResolution =
+  | { ok: true; response: CreateElicitationResponse }
+  | { ok: false; missing: string[] };
+
 /**
  * Translates an ACP 1.x form elicitation request (`elicitation/create`, mode `"form"`)
  * into a Paseo `kind: "question"` permission request and maps the user's answer back to
@@ -689,19 +697,34 @@ export class AcpFormElicitation {
     );
   }
 
-  respond(response: ProviderPermissionResponse): CreateElicitationResponse {
-    if (response.behavior === "deny") return { action: "decline" };
+  /**
+   * Same mapping as {@link respond}, but reports which questions still need an answer instead of
+   * silently declining. Hosts that keep a question pending after an incomplete submission use
+   * this; `respond` stays the non-throwing shorthand.
+   */
+  resolve(response: ProviderPermissionResponse): AcpFormElicitationResolution {
+    if (response.behavior === "deny") return { ok: true, response: { action: "decline" } };
     const answers = readAnswers(response);
     const entries: Array<[string, ElicitationContentValue]> = [];
+    const missing: string[] = [];
     for (const field of this.fields) {
       const header = field.question.header;
       const raw = Object.hasOwn(answers, header) ? answers[header] : undefined;
       const outcome = field.resolve(typeof raw === "string" ? raw : undefined);
-      if (!outcome.ok) return { action: "decline" };
+      if (!outcome.ok) {
+        missing.push(header);
+        continue;
+      }
       entries.push(...outcome.entries);
     }
+    if (missing.length > 0) return { ok: false, missing };
     // Object.fromEntries defines own data properties, keeping keys like "__proto__" safe.
     const content: Record<string, ElicitationContentValue> = Object.fromEntries(entries);
-    return { action: "accept", content };
+    return { ok: true, response: { action: "accept", content } };
+  }
+
+  respond(response: ProviderPermissionResponse): CreateElicitationResponse {
+    const resolution = this.resolve(response);
+    return resolution.ok ? resolution.response : { action: "decline" };
   }
 }

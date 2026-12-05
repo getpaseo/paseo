@@ -111,6 +111,8 @@ Copilot custom agents are exposed through ACP session config, not the slash-comm
 
 ACP permission options are rendered as ordered actions and Paseo returns the selected option's exact `optionId`. Agents can therefore encode a single-choice question as multiple options of the same allow kind. Auto-accept does not resolve those chooser requests; they always wait for the user.
 
+Paseo advertises `clientCapabilities.elicitation.form` to every ACP agent and renders a form elicitation as a question permission, using the same parser as the plugin ACP runtime (`AcpFormElicitation` in `@getpaseo/plugin/server/acp`). Agents that ask only through form elicitation — Factory Droid's AskUser, MiniMax Code's `ask_user` — therefore reach the user instead of cancelling. Paseo accepts both `elicitation/create` and the 0.17 SDK draft name `session/elicitation`, and answers with the spec's flat `{ action, content }` result. A `<field>_other` or `<field>__other` text field paired with a choice field becomes that question's free-text input. URL elicitation is declined, auto-accept never answers an elicitation, a question stays open across the end of the turn that raised it, and an incomplete submission keeps the question pending instead of declining the whole form.
+
 ACP shims can own model discovery through `catalogModelResolver`; the shared client owns the probe
 process and refresh deadline. Keep vendor RPCs in the shim. Cursor uses
 `cursor/list_available_models` because switching models during discovery writes its saved CLI

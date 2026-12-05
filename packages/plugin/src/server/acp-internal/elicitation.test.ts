@@ -713,4 +713,84 @@ describe("AcpFormElicitation.parse and respond", () => {
       }),
     ).toEqual({ action: "decline" });
   });
+
+  it("folds MiniMax Code's `<key>__other` companion field into the question's Other input", () => {
+    // Shape of the `elicitation/create` form `mcode acp` sends for ask_user: one choice field per
+    // step plus a `<step>__other` free-text sibling, with `required` omitted because a typed
+    // answer is always possible.
+    const parsed = AcpFormElicitation.parse(
+      formRequest({
+        "step-0": {
+          type: "string",
+          title: "How should the clone proceed?",
+          oneOf: [
+            { const: "opt-0", title: "Grant access", description: "Then I clone" },
+            { const: "opt-1", title: "Clone into the workspace" },
+          ],
+        },
+        "step-0__other": {
+          type: "string",
+          title: "How should the clone proceed? — Other",
+          description: "Others...",
+        },
+      }),
+    )!;
+
+    expect(parsed.request.input).toEqual({
+      questions: [
+        {
+          id: "step-0",
+          header: "Question",
+          question: "How should the clone proceed?",
+          options: [
+            { label: "Grant access", description: "Then I clone" },
+            { label: "Clone into the workspace" },
+          ],
+          multiSelect: false,
+          allowOther: true,
+          allowEmpty: false,
+          placeholder: "Others...",
+        },
+      ],
+    });
+
+    expect(
+      parsed.respond({
+        behavior: "allow",
+        updatedInput: { answers: { Question: "Clone into the workspace" } },
+      }),
+    ).toEqual({ action: "accept", content: { "step-0": "opt-1" } });
+
+    expect(
+      parsed.respond({
+        behavior: "allow",
+        updatedInput: { answers: { Question: "Give me the command" } },
+      }),
+    ).toEqual({ action: "accept", content: { "step-0__other": "Give me the command" } });
+  });
+
+  it("resolve reports the questions that still need an answer instead of declining", () => {
+    const parsed = AcpFormElicitation.parse(
+      formRequest(
+        {
+          name: { type: "string", title: "Name", description: "Project name" },
+          note: { type: "string", title: "Note", description: "Optional note" },
+        },
+        { required: ["name"] },
+      ),
+    )!;
+
+    expect(
+      parsed.resolve({ behavior: "allow", updatedInput: { answers: { Name: "" } } }),
+    ).toEqual({ ok: false, missing: ["Name"] });
+    expect(
+      parsed.resolve({ behavior: "allow", updatedInput: { answers: { Name: "demo" } } }),
+    ).toEqual({ ok: true, response: { action: "accept", content: { name: "demo" } } });
+    expect(parsed.resolve({ behavior: "deny" })).toEqual({
+      ok: true,
+      response: { action: "decline" },
+    });
+    // respond keeps its non-throwing contract.
+    expect(parsed.respond({ behavior: "allow" })).toEqual({ action: "decline" });
+  });
 });
