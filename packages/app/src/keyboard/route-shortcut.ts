@@ -29,6 +29,7 @@ export type ShortcutAction =
   | { kind: "navigate-workspace"; serverId: string; workspaceId: string }
   | { kind: "workspace-switcher-cycle"; delta: 1 | -1 }
   | { kind: "navigate-last-workspace" }
+  | { kind: "navigate-workspace-history"; direction: -1 | 1 }
   | { kind: "router-replace"; route: string }
   | { kind: "router-back" }
   | { kind: "router-push"; route: string }
@@ -176,6 +177,12 @@ function routeSettingsToggle(ctx: ShortcutRoutingContext): ShortcutAction {
   return { kind: "router-back" };
 }
 
+function routeWorkspaceSwitcherCycle(payload: KeyboardShortcutPayload): ShortcutAction {
+  return hasPayloadKey(payload, "delta")
+    ? { kind: "workspace-switcher-cycle", delta: payload.delta }
+    : NONE;
+}
+
 export function routeKeyboardShortcut(
   input: ShortcutRoutingInput,
   ctx: ShortcutRoutingContext,
@@ -206,10 +213,12 @@ export function routeKeyboardShortcut(
       return routeWorkspaceNavigateIndex(input.payload, ctx);
     case "workspace.navigate.relative":
       return routeWorkspaceNavigateRelative(input.payload, ctx);
+    case "workspace.history.back":
+      return { kind: "navigate-workspace-history", direction: -1 };
+    case "workspace.history.forward":
+      return { kind: "navigate-workspace-history", direction: 1 };
     case "workspace.switcher.cycle":
-      return hasPayloadKey(input.payload, "delta")
-        ? { kind: "workspace-switcher-cycle", delta: input.payload.delta }
-        : NONE;
+      return routeWorkspaceSwitcherCycle(input.payload);
     case "message-input.action":
       return routeMessageInputAction(input.payload);
     case "agent.new":

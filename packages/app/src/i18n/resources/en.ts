@@ -3360,6 +3360,8 @@ export const en = {
         switchRecentWorkspace: "Switch recent workspace",
         switchRecentWorkspaceReverse: "Switch recent workspace (reverse)",
         jumpToTab: "Jump to tab",
+        goBack: "Go back",
+        goForward: "Go forward",
         previousWorkspace: "Previous workspace",
         nextWorkspace: "Next workspace",
         previousTab: "Previous tab",

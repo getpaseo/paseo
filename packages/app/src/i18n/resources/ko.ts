@@ -3226,6 +3226,8 @@ export const ko: TranslationResources = {
         switchRecentWorkspace: "최근 워크스페이스 전환",
         switchRecentWorkspaceReverse: "최근 워크스페이스 전환(역순)",
         jumpToTab: "탭으로 이동",
+        goBack: "뒤로 이동",
+        goForward: "앞으로 이동",
         previousWorkspace: "이전 워크스페이스",
         nextWorkspace: "다음 워크스페이스",
         previousTab: "이전 탭",
