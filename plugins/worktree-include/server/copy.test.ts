@@ -58,6 +58,38 @@ afterEach(async () => {
 });
 
 describe("copyWorktreeIncludes", () => {
+  it("skips missing literal and glob entries while copying available ignored files", async () => {
+    await writeSource({
+      ".gitignore": ".env\n.env.keys\nconfig/\nmissing/\n",
+      ".worktreeinclude":
+        "# Optional local files\n.env\n.env.keys\nconfig/*.env\nconfig/missing/*.env\nmissing/**/*.env\n",
+      ".env": "SECRET=present",
+      "config/runtime.env": "RUNTIME=present",
+    });
+
+    expect(await copied()).toEqual([".env", "config/runtime.env"]);
+    expect(await readFile(join(worktree, ".env"), "utf8")).toBe("SECRET=present");
+    expect(await readFile(join(worktree, "config/runtime.env"), "utf8")).toBe("RUNTIME=present");
+    expect(existsSync(join(worktree, ".env.keys"))).toBe(false);
+    expect(existsSync(join(worktree, "config/missing"))).toBe(false);
+    expect(existsSync(join(worktree, "missing"))).toBe(false);
+  });
+
+  it("succeeds when every include entry is missing", async () => {
+    await writeSource({
+      ".gitignore": ".env.keys\nmissing/\n",
+      ".worktreeinclude": ".env.keys\nmissing/**/*.env\n",
+    });
+
+    expect(await copyWorktreeIncludes(worktree, source)).toEqual({
+      kind: "copied",
+      copied: [],
+      skipped: [],
+    });
+    expect(existsSync(join(worktree, ".env.keys"))).toBe(false);
+    expect(existsSync(join(worktree, "missing"))).toBe(false);
+  });
+
   it("does not run a command the source repository configures as its fsmonitor", async () => {
     const marker = join(root, "fsmonitor.marker");
     const hook = join(root, "fsmonitor-hook.sh");
