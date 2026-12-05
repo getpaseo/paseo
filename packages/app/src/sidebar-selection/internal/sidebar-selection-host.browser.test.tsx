@@ -27,6 +27,7 @@ import {
   useSidebarSelectionStore,
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
+import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -126,7 +127,10 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
   );
 }
 
-function mountHost(entries: readonly SidebarWorkspaceEntry[]) {
+function mountHost(
+  entries: readonly SidebarWorkspaceEntry[],
+  sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
+) {
   const entriesByKey = new Map(entries.map((entry) => [entry.workspaceKey, entry]));
   releaseVisibleKeys = registerSidebarVisibleWorkspaceKeysReader(() =>
     entries.map((entry) => entry.workspaceKey),
@@ -134,7 +138,7 @@ function mountHost(entries: readonly SidebarWorkspaceEntry[]) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement("div");
   // Give the sidebar room so the floating selection bar sits below the rows instead of on them.
-  container.style.cssText = "display:flex;flex-direction:column;width:320px;height:640px;";
+  container.style.cssText = `display:flex;flex-direction:column;width:${sidebarWidth}px;height:640px;`;
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
@@ -184,6 +188,12 @@ function row(id: string): HTMLElement {
   );
   if (!element) throw new Error(`Row ${id} is not mounted`);
   return element;
+}
+
+function rectOf(testID: string): DOMRect {
+  const element = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+  if (!element) throw new Error(`${testID} is not mounted`);
+  return element.getBoundingClientRect();
 }
 
 function selectedIds(): string[] {
@@ -488,4 +498,36 @@ describe("SidebarSelectionHost", () => {
       "1 selected",
     );
   });
+});
+
+describe("WorkspaceSelectionToast layout", () => {
+  it.each([MIN_SIDEBAR_WIDTH, DEFAULT_SIDEBAR_WIDTH])(
+    "keeps the count, Archive and Exit on one line with Exit in the trailing corner (%i px sidebar)",
+    (width) => {
+      mountHost([makeEntry("a")], width);
+      act(() => {
+        useSidebarSelectionStore.getState().enter("srv:a");
+      });
+
+      const count = rectOf("workspace-selection-count");
+      const archive = rectOf("workspace-selection-archive");
+      const exit = rectOf("workspace-selection-exit");
+      const card = document
+        .querySelector('[data-testid="workspace-selection-exit"]')
+        ?.closest('[data-testid="app-toast-message"]')?.parentElement;
+      if (!card) throw new Error("Selection toast card is not mounted");
+      const cardStyle = getComputedStyle(card);
+      const cardContentRight =
+        card.getBoundingClientRect().right -
+        Number.parseFloat(cardStyle.borderRightWidth) -
+        Number.parseFloat(cardStyle.paddingRight);
+
+      const middle = (rect: DOMRect) => rect.top + rect.height / 2;
+      expect(Math.abs(middle(count) - middle(exit))).toBeLessThan(1);
+      expect(Math.abs(middle(archive) - middle(exit))).toBeLessThan(1);
+      expect(count.right).toBeLessThanOrEqual(archive.left);
+      expect(archive.right).toBeLessThanOrEqual(exit.left);
+      expect(Math.abs(exit.right - cardContentRight)).toBeLessThan(1);
+    },
+  );
 });
