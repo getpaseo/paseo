@@ -2349,19 +2349,13 @@ async function collectCheckoutSnapshotFacts(
     inspected.gitCommonDir,
     context,
   ).catch(() => null);
-  let comparisonBaseRef: string | null = null;
-  if (
-    resolvedBaseRef &&
-    inspected.currentBranch &&
-    (isQualifiedBranchRef(resolvedBaseRef) ||
-      branchNameFromRef(resolvedBaseRef) !== inspected.currentBranch)
-  ) {
-    comparisonBaseRef = await resolveBestComparisonBaseRef(
-      cwd,
-      exactComparisonBaseRef({ storedBaseRef, resolvedBaseRef, defaultBaseRef }, resolvedBaseRef),
-      context,
-    ).catch(() => null);
-  }
+  const comparisonBaseRef = resolvedBaseRef
+    ? await resolveBestComparisonBaseRef(
+        cwd,
+        exactComparisonBaseRef({ storedBaseRef, resolvedBaseRef, defaultBaseRef }, resolvedBaseRef),
+        context,
+      ).catch(() => null)
+    : null;
 
   let branchRemoteName: string | null = null;
   let branchMergeRef: string | null = null;

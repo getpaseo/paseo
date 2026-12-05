@@ -4786,6 +4786,28 @@ const x = 1;
       expect(diff.diff).toContain("feature.txt");
     });
 
+    it("compares the default branch and a detached checkout against the default it selected", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync("git", ["remote", "set-head", "upstream", "main"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+      execFileSync("git", ["merge", "--ff-only", "upstream/main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+
+      execFileSync("git", ["checkout", "--detach"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+    });
+
     it("keeps origin when a fork's diff names origin/main", async () => {
       setupForkOnFeatureBranch();
       execFileSync("git", ["merge", "--no-edit", "upstream/main"], { cwd: repoDir });
