@@ -20,16 +20,20 @@ function getSystemLocales(): string[] {
 }
 
 export function I18nProvider({ children }: I18nProviderProps) {
-  const { settings } = useAppSettings();
+  const { settings, isLoading: isSettingsLoading } = useAppSettings();
   const systemLocales = useMemo(() => getSystemLocales(), []);
   const locale = resolveSupportedLocale(settings.language, systemLocales);
-  const [isInitialLocaleReady, setIsInitialLocaleReady] = useState(i18n.language === locale);
+  const [isInitialLocaleReady, setIsInitialLocaleReady] = useState(false);
 
   useEffect(() => {
+    // Until storage answers, the locale is only the default setting, not the saved choice.
+    if (isSettingsLoading) {
+      return;
+    }
     void applyI18nLanguage(locale, i18n).then(() => setIsInitialLocaleReady(true));
-  }, [locale]);
+  }, [isSettingsLoading, locale]);
 
-  // Hold the first render until the starting locale is loaded so a non-English user never
+  // Hold the first render until the saved locale is loaded so a non-English user never
   // sees English first. Later language changes keep the tree mounted and swap in place.
   if (!isInitialLocaleReady) {
     return null;

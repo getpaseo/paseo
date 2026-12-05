@@ -1,53 +1,50 @@
 import { describe, expect, it } from "vitest";
 import { applyI18nLanguage } from "./sync-language";
 
-function createController(language: string) {
+function createController(options: { failToLoad?: boolean } = {}) {
   const calls: string[] = [];
-  const controller = {
-    language,
+  const bundles = new Set(["en"]);
+  return {
     calls,
     changeLanguage: async (locale: string) => {
       calls.push(locale);
       await Promise.resolve();
-      controller.language = locale;
+      if (!options.failToLoad || locale === "en") {
+        bundles.add(locale);
+      }
     },
+    hasResourceBundle: (locale: string) => bundles.has(locale),
   };
-  return controller;
 }
 
 describe("applyI18nLanguage", () => {
-  it("resolves once the language has changed", async () => {
-    const i18n = createController("en");
+  it("resolves once the locale has loaded", async () => {
+    const i18n = createController();
 
     await applyI18nLanguage("zh-CN", i18n);
 
-    expect(i18n.language).toBe("zh-CN");
     expect(i18n.calls).toEqual(["zh-CN"]);
   });
 
-  it("does not call changeLanguage when the current language already matches", async () => {
-    const i18n = createController("en");
+  it("sends English too, so it supersedes a locale that is still loading", async () => {
+    const i18n = createController();
 
     await applyI18nLanguage("en", i18n);
 
-    expect(i18n.calls).toEqual([]);
+    expect(i18n.calls).toEqual(["en"]);
   });
 
-  it("reports a failed change and still resolves", async () => {
+  it("reports a locale that loaded no translations and returns to English", async () => {
     const reported: string[] = [];
-    const failure = new Error("chunk failed to load");
+    const i18n = createController({ failToLoad: true });
 
-    await applyI18nLanguage(
-      "ja",
-      {
-        language: "en",
-        changeLanguage: async () => {
-          throw failure;
-        },
-      },
-      (message, error) => reported.push(`${message}: ${(error as Error).message}`),
+    await applyI18nLanguage("ja", i18n, (message, error) =>
+      reported.push(`${message}: ${(error as Error).message}`),
     );
 
-    expect(reported).toEqual(["[i18n] Failed to change language: chunk failed to load"]);
+    expect(reported).toEqual([
+      '[i18n] Failed to change language: Translations for "ja" did not load',
+    ]);
+    expect(i18n.calls).toEqual(["ja", "en"]);
   });
 });

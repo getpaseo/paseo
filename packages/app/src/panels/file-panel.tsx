@@ -1,24 +1,24 @@
 import { Text, View } from "react-native";
-import { lazy, Suspense, useMemo } from "react";
+import { useMemo } from "react";
 import invariant from "tiny-invariant";
 import { useTranslation } from "react-i18next";
 import { FilePanelLoading } from "@/file-panels/loading";
+import { createLazyPanel } from "@/panels/lazy-panel";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel } from "@/panels/panel-registry";
 import { fileTabLabel } from "@/panels/tab-labels";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { createMaterialFileIcon } from "@/components/material-file-icon";
 
-// The pane pulls in CodeMirror, so it loads the first time a file tab renders instead of
-// shipping in the entry bundle.
-const FilePane = lazy(async () => ({ default: (await import("@/file-pane/pane")).FilePane }));
-
 const LOADING_STYLE = { flex: 1, minHeight: 0 } as const;
 
-const LOADING = (
+// The pane pulls in CodeMirror, so it loads the first time a file tab renders instead of
+// shipping in the entry bundle.
+const FilePane = createLazyPanel(
+  async () => (await import("@/file-pane/pane")).FilePane,
   <View style={LOADING_STYLE}>
     <FilePanelLoading />
-  </View>
+  </View>,
 );
 
 const CENTERED_PADDED_STYLE = {
@@ -54,15 +54,13 @@ function FilePanel() {
     );
   }
   return (
-    <Suspense fallback={LOADING}>
-      <FilePane
-        serverId={serverId}
-        workspaceId={workspaceId}
-        workspaceRoot={workspaceDirectory}
-        location={target}
-        navigationRevision={panelRevision ?? 0}
-      />
-    </Suspense>
+    <FilePane
+      serverId={serverId}
+      workspaceId={workspaceId}
+      workspaceRoot={workspaceDirectory}
+      location={target}
+      navigationRevision={panelRevision ?? 0}
+    />
   );
 }
 
