@@ -4798,6 +4798,8 @@ const x = 1;
         comparisonBaseRef: "refs/remotes/upstream/main",
       });
       expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+      const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
+      expect(await getCheckoutShortstat(repoDir, { paseoHome, facts }, { force: true })).toBeNull();
 
       execFileSync("git", ["checkout", "--detach"], { cwd: repoDir });
 
