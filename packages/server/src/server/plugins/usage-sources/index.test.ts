@@ -22,6 +22,11 @@ import {
   fetchUsage as fetchCursorUsage,
 } from "../../../../../../plugins/cursor-usage-source/server/usage.js";
 import { inputSchema as cursorInputSchema } from "../../../../../../plugins/cursor-usage-source/shared/input.js";
+import {
+  discover as discoverGrok,
+  fetchUsage as fetchGrokUsage,
+} from "../../../../../../plugins/grok-usage-source/server/usage.js";
+import { inputSchema as grokInputSchema } from "../../../../../../plugins/grok-usage-source/shared/input.js";
 
 test("switching a shared Claude home replaces the account without borrowing its usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "claude-accounts-"));
@@ -1240,6 +1245,107 @@ test("Cursor macOS discovery recovers from a stale desktop 401 via Keychain fall
     });
     expect(reports[0]?.loginErrors).toBeUndefined();
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Cursor switched to Grok Build resolves via ~/.grok/auth.json without creating a 401 Grok card", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cursor-grok-switch-"));
+  const previousHome = process.env["HOME"];
+  const previousUserProfile = process.env["USERPROFILE"];
+  const previousGrokApiKey = process.env["GROK_API_KEY"];
+  const previousGrokToken = process.env["GROK_TOKEN"];
+  try {
+    process.env["HOME"] = root;
+    process.env["USERPROFILE"] = root;
+    delete process.env["GROK_API_KEY"];
+    delete process.env["GROK_TOKEN"];
+
+    const staleKeychainToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-switched", nonce: "stale-keychain" })).toString("base64url")}.sig`;
+    const freshGrokCursorToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-switched", nonce: "grok-cursor" })).toString("base64url")}.sig`;
+
+    await mkdir(join(root, ".grok"), { recursive: true });
+    await writeFile(
+      join(root, ".grok", "auth.json"),
+      JSON.stringify({
+        "cursor::session": {
+          key: freshGrokCursorToken,
+          auth_mode: "oidc",
+          user_id: "user-switched",
+          oidc_issuer: "https://cursor.com",
+        },
+      }),
+    );
+
+    const readKeychain = async () => staleKeychainToken;
+    const grokRequests: string[] = [];
+    const cursorAuths: string[] = [];
+    const cursorFetchApi: typeof fetch = async (_url, init) => {
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      cursorAuths.push(auth);
+      if (auth === `Bearer ${staleKeychainToken}`) return new Response(null, { status: 401 });
+      if (auth === `Bearer ${freshGrokCursorToken}`) {
+        return Response.json({
+          planUsage: { totalPercentUsed: 12.5, autoPercentUsed: 10, apiPercentUsed: 15 },
+        });
+      }
+      throw new Error(`Unexpected cursor token: ${auth}`);
+    };
+    const grokFetchApi: typeof fetch = async (url) => {
+      grokRequests.push(url.toString());
+      return new Response(null, { status: 401 });
+    };
+
+    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+      hasAgent: () => false,
+      usageSession: () => null,
+      isProviderActive: async (provider) => provider === "grok",
+    });
+    registry.register({
+      id: "cursor",
+      label: "Cursor",
+      providers: ["cursor", "grok"],
+      discover: async (scope) =>
+        scope.kind === "global"
+          ? discoverCursor({ platform: "darwin", home: root, env: {}, readKeychain })
+          : [],
+      fetch: (input) =>
+        fetchCursorUsage(cursorInputSchema.parse(input), cursorFetchApi, {
+          platform: "darwin",
+          readKeychain,
+        }),
+    });
+    registry.register({
+      id: "grok",
+      label: "Grok",
+      discover: async (scope) => (scope.kind === "global" ? discoverGrok() : []),
+      fetch: (input) => fetchGrokUsage(grokInputSchema.parse(input), grokFetchApi),
+    });
+
+    const reports = await registry.listReports();
+    expect(grokRequests).toEqual([]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.sourceId).toBe("cursor");
+    expect(reports[0]?.defaultEnabled).toBeUndefined();
+    expect(reports[0]?.loginErrors).toBeUndefined();
+    expect(reports[0]?.report).toMatchObject({
+      status: "available",
+      windows: [
+        expect.objectContaining({ id: "plan_usage", usedPct: 12.5 }),
+        expect.objectContaining({ id: "cursor_usage", usedPct: 10 }),
+        expect.objectContaining({ id: "third_party_usage", usedPct: 15 }),
+      ],
+    });
+    expect(cursorAuths).toContain(`Bearer ${freshGrokCursorToken}`);
+  } finally {
+    if (previousHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previousHome;
+    if (previousUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = previousUserProfile;
+    if (previousGrokApiKey === undefined) delete process.env["GROK_API_KEY"];
+    else process.env["GROK_API_KEY"] = previousGrokApiKey;
+    if (previousGrokToken === undefined) delete process.env["GROK_TOKEN"];
+    else process.env["GROK_TOKEN"] = previousGrokToken;
     await rm(root, { recursive: true, force: true });
   }
 });
