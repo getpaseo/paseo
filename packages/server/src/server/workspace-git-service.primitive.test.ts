@@ -329,7 +329,6 @@ interface CreateServiceOptions {
   getPullRequestStatus?: ReturnType<typeof vi.fn>;
   getCheckoutDiff?: ReturnType<typeof vi.fn>;
   resolveBranchCheckout?: ReturnType<typeof vi.fn>;
-  resolveRepositoryDefaultBranch?: ReturnType<typeof vi.fn>;
   listBranchSuggestions?: ReturnType<typeof vi.fn>;
   listPaseoWorktrees?: ReturnType<typeof vi.fn>;
   github?: ForgeService;
@@ -361,7 +360,6 @@ function buildDefaultServiceDeps() {
     getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult()),
     getCheckoutDiff: vi.fn(async () => ({ diff: "", structured: [] })),
     resolveBranchCheckout: vi.fn(async () => ({ kind: "not-found" })),
-    resolveRepositoryDefaultBranch: vi.fn(async () => "main"),
     listBranchSuggestions: vi.fn(async () => []),
     listPaseoWorktrees: vi.fn(async () => []),
     forgeOverrides: { github: createGitHubServiceStub() },
@@ -2070,36 +2068,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       service.dispose();
       rmSync(tempDir, { recursive: true, force: true });
     }
-  });
-
-  test("resolveDefaultBranch cold-loads, warms, forces, and coalesces per cwd", async () => {
-    let nowMs = 0;
-    const defaultBranch = createDeferred<string | null>();
-    const resolveRepositoryDefaultBranch = vi
-      .fn()
-      .mockImplementationOnce(async () => defaultBranch.promise)
-      .mockResolvedValue("trunk");
-    const service = createService({
-      resolveRepositoryDefaultBranch,
-      now: () => new Date(nowMs),
-    });
-
-    const first = service.resolveDefaultBranch(REPO_CWD);
-    const second = service.resolveDefaultBranch(join(REPO_CWD, "."));
-    await flushPromises();
-
-    expect(resolveRepositoryDefaultBranch).toHaveBeenCalledTimes(1);
-    defaultBranch.resolve("main");
-    await expect(Promise.all([first, second])).resolves.toEqual(["main", "main"]);
-
-    nowMs = 1_000;
-    await service.resolveDefaultBranch(REPO_CWD);
-    expect(resolveRepositoryDefaultBranch).toHaveBeenCalledTimes(1);
-
-    await service.resolveDefaultBranch(REPO_CWD, { force: true, reason: "test" });
-    expect(resolveRepositoryDefaultBranch).toHaveBeenCalledTimes(2);
-
-    service.dispose();
   });
 
   test("resolveRepoRoot cold-loads, warms, forces, and coalesces through snapshots", async () => {

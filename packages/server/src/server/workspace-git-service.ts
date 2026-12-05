@@ -28,7 +28,6 @@ import {
   projectUpstreamStatus,
   hasOriginRemote,
   listBranchSuggestions,
-  resolveRepositoryDefaultBranch,
   resolveBranchCheckout,
   resolveAbsoluteGitDir,
 } from "../utils/checkout-git.js";
@@ -290,7 +289,6 @@ export interface WorkspaceGitService {
   invalidateWorktrees(): void;
   getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
-  resolveDefaultBranch(cwdOrRepoRoot: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRemoteUrl(cwd: string, options?: WorkspaceGitReadOptions): Promise<string | null>;
   refresh(cwd: string, options?: { priority?: "normal" | "high" }): Promise<void>;
   requestWorkingTreeWatch(
@@ -442,7 +440,6 @@ interface WorkspaceGitServiceDependencies {
   getCheckoutDiff: typeof getCheckoutDiff;
   getPullRequestStatus: typeof getPullRequestStatus;
   resolveBranchCheckout: typeof resolveBranchCheckout;
-  resolveRepositoryDefaultBranch: typeof resolveRepositoryDefaultBranch;
   listBranchSuggestions: typeof listBranchSuggestions;
   listPaseoWorktrees: typeof listPaseoWorktrees;
   /**
@@ -686,7 +683,6 @@ function buildDefaultWorkspaceGitServiceDeps(
     getCheckoutDiff,
     getPullRequestStatus,
     resolveBranchCheckout,
-    resolveRepositoryDefaultBranch,
     listBranchSuggestions,
     listPaseoWorktrees,
     resolveAbsoluteGitDir,
@@ -769,10 +765,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly worktreeListCache = new LRUCache<
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitWorktreeInfo[]>
-  >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
-  private readonly defaultBranchCache = new LRUCache<
-    string,
-    WorkspaceGitAuxiliaryReadCacheEntry<string>
   >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
   private readonly retainedSnapshots = new LRUCache<string, RetainedWorkspaceSnapshot>({
     max: WORKSPACE_GIT_RETAINED_SNAPSHOT_MAX,
@@ -1125,22 +1117,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // Checkout paths can cache the same list under different roots, including bare repos.
     // Detach in-flight reads too, so a pre-mutation result cannot refill the cache.
     this.worktreeListCache.clear();
-  }
-
-  async resolveDefaultBranch(
-    cwdOrRepoRoot: string,
-    options?: WorkspaceGitReadOptions,
-  ): Promise<string> {
-    this.assertNotDisposed();
-    const cwd = resolve(cwdOrRepoRoot);
-    const key = JSON.stringify(["default-branch", cwd]);
-    return this.readAuxiliaryCache(this.defaultBranchCache, key, options, async () => {
-      const defaultBranch = await this.deps.resolveRepositoryDefaultBranch(cwd);
-      if (!defaultBranch) {
-        throw new Error("Unable to resolve repository default branch");
-      }
-      return defaultBranch;
-    });
   }
 
   async getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
