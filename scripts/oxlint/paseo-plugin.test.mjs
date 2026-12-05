@@ -69,13 +69,20 @@ test("raw EditingTextInput value imports are reported", () => {
   assert.match(result.output, /FormTextInput/);
 });
 
-test("aliased EditingTextInput and SheetAwareTextInput imports are reported", () => {
+test("aliased, namespace, and SheetAwareTextInput imports are reported", () => {
   const aliased = lint(
     'import { EditingTextInput as TextInput } from "@/components/ui/text-input";\nexport { TextInput };\n',
     "paseo/no-raw-text-input",
   );
   assert.equal(aliased.failed, true);
   assert.match(aliased.output, /no-raw-text-input/);
+
+  const namespace = lint(
+    'import * as Inputs from "@/components/ui/text-input";\nexport { Inputs };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(namespace.failed, true);
+  assert.match(namespace.output, /no-raw-text-input/);
 
   const sheetAware = lint(
     'import { SheetAwareTextInput } from "@/components/ui/text-input/sheet-aware";\nexport { SheetAwareTextInput };\n',

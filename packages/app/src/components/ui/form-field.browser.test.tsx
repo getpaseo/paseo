@@ -49,17 +49,28 @@ afterEach(() => {
 });
 
 describe("FormTextInput", () => {
-  it("focuses the inner input when the outer frame is pressed and suppresses inner outline", () => {
-    const container = mount(<FormTextInput testID="model-id" placeholder="Model ID" />);
-    const frame = container.querySelector('[data-testid="model-id-container"]');
-    const input = container.querySelector<HTMLInputElement>('[data-testid="model-id"]');
-    if (!frame || !input) throw new Error("Expected frame and input");
+  it("focuses the inner input when the outer frame is pressed, skips the frame in tab order, and suppresses inner outline", () => {
+    const container = mount(
+      <>
+        <FormTextInput testID="host" placeholder="Host" />
+        <FormTextInput testID="port" placeholder="Port" />
+      </>,
+    );
+    const frame = container.querySelector<HTMLElement>('[data-testid="host-container"]');
+    const hostInput = container.querySelector<HTMLInputElement>('[data-testid="host"]');
+    const portInput = container.querySelector<HTMLInputElement>('[data-testid="port"]');
+    if (!frame || !hostInput || !portInput) throw new Error("Expected frame and inputs");
 
-    expect(getComputedStyle(input).outlineWidth).toBe("0px");
-    expect(document.activeElement).not.toBe(input);
+    expect(frame.tabIndex).toBe(-1);
+    const sequentialTabStops = Array.from(
+      container.querySelectorAll<HTMLElement>('input, [tabindex="0"]'),
+    );
+    expect(sequentialTabStops).toEqual([hostInput, portInput]);
+    expect(getComputedStyle(hostInput).outlineWidth).toBe("0px");
+    expect(document.activeElement).not.toBe(hostInput);
 
     clickElement(frame);
-    expect(document.activeElement).toBe(input);
+    expect(document.activeElement).toBe(hostInput);
   });
 
   it("supports inline clearable affordance and stays synced with imperative replaceText", () => {

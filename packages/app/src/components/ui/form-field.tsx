@@ -37,9 +37,12 @@ const FIELD_CHROME = { sm: "chromeSm", md: "chromeMd" } as const satisfies Recor
   ControlSize,
   string
 >;
+const FIELD_INLINE_ACTION = {
+  sm: "inlineActionSm",
+  md: "inlineActionMd",
+} as const satisfies Record<ControlSize, string>;
 const FIELD_TEXT = { sm: "inputSm", md: "inputMd" } as const satisfies Record<ControlSize, string>;
 const DEFAULT_MULTILINE_LINES = 3;
-const ACTION_HIT_SLOP = 8;
 
 const ThemedX = withUnistyles(X);
 const ThemedEye = withUnistyles(Eye);
@@ -73,7 +76,7 @@ export function Field({
   const subtext = useMemo(() => {
     if (error) {
       return (
-        <Text numberOfLines={1} style={styles.errorText} testID={errorTestID}>
+        <Text style={styles.errorText} testID={errorTestID}>
           {error}
         </Text>
       );
@@ -208,6 +211,7 @@ function stripUnistylesMetadata<TStyle extends object>(style: TStyle): TStyle {
 }
 
 interface InlineActionButtonProps {
+  size: ControlSize;
   onPress: (event: GestureResponderEvent) => void;
   disabled: boolean;
   accessibilityLabel: string;
@@ -216,6 +220,7 @@ interface InlineActionButtonProps {
 }
 
 function InlineActionButton({
+  size,
   onPress,
   disabled,
   accessibilityLabel,
@@ -228,8 +233,7 @@ function InlineActionButton({
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      hitSlop={ACTION_HIT_SLOP}
-      style={formInputStyles.inlineAction}
+      style={[formInputStyles.inlineAction, formInputStyles[FIELD_INLINE_ACTION[size]]]}
       testID={testID}
     >
       {children}
@@ -282,6 +286,7 @@ function resolveInteractionChromeStyle(options: {
 }
 
 interface TrailingActionsProps {
+  size: ControlSize;
   showClear: boolean;
   revealable: boolean;
   isRevealed: boolean;
@@ -298,6 +303,7 @@ interface TrailingActionsProps {
 }
 
 function FormInputTrailingActions({
+  size,
   showClear,
   revealable,
   isRevealed,
@@ -316,6 +322,7 @@ function FormInputTrailingActions({
     <>
       {showClear ? (
         <InlineActionButton
+          size={size}
           onPress={onClear}
           disabled={isDisabled}
           accessibilityLabel={clearAccessibilityLabel}
@@ -326,6 +333,7 @@ function FormInputTrailingActions({
       ) : null}
       {revealable ? (
         <InlineActionButton
+          size={size}
           onPress={onToggleReveal}
           disabled={isDisabled}
           accessibilityLabel={isRevealed ? hideAccessibilityLabel : revealAccessibilityLabel}
@@ -552,6 +560,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
       <Pressable
         accessible={false}
         focusable={false}
+        tabIndex={-1}
         disabled={isDisabled}
         onPress={handleFramePress}
         onPointerEnter={isDisabled ? undefined : handlePointerEnter}
@@ -577,6 +586,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
           style={inputStyle}
         />
         <FormInputTrailingActions
+          size={size}
           showClear={clearable && hasText && !isDisabled}
           revealable={revealable}
           isRevealed={isRevealed}
@@ -691,6 +701,12 @@ const formInputStyles = StyleSheet.create((theme) => {
       alignItems: "center",
       justifyContent: "center",
       flexShrink: 0,
+    },
+    inlineActionSm: {
+      ...geometry.fieldInlineActionSm,
+    },
+    inlineActionMd: {
+      ...geometry.fieldInlineActionMd,
     },
     input: {
       flex: 1,

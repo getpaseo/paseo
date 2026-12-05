@@ -32,7 +32,9 @@ const noRawTextInput = {
           return;
         }
         for (const specifier of node.specifiers) {
-          if (
+          if (specifier.type === "ImportNamespaceSpecifier") {
+            context.report({ node: specifier, message: NO_RAW_TEXT_INPUT_MESSAGE });
+          } else if (
             specifier.type === "ImportSpecifier" &&
             specifier.importKind !== "type" &&
             RAW_TEXT_INPUT_NAMES.has(specifier.imported.name)
