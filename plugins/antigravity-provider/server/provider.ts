@@ -4,6 +4,7 @@ import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp
 import type {
   ProviderInstallationLaunch,
   ProviderLaunch,
+  ProviderMode,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
@@ -38,7 +39,30 @@ const builtInCommands = new Set([
   "boost",
 ]);
 
+// ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
+// As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
+// default does and runs them once approved, so it is "safe" rather than the read-only "planning".
+const modeColorTiers = new Map([
+  ["default", "safe"],
+  ["plan", "safe"],
+  ["accept-edits", "moderate"],
+  ["auto", "moderate"],
+]);
+
+function classifyModes(modes: readonly ProviderMode[]): ProviderMode[] {
+  return modes.map((mode) => {
+    const colorTier = modeColorTiers.get(mode.id);
+    return colorTier ? { ...mode, colorTier } : mode;
+  });
+}
+
 const antigravity: AcpTransformer = {
+  discover(catalog) {
+    return { ...catalog, modes: classifyModes(catalog.modes) };
+  },
+  config(state) {
+    return { ...state, modes: classifyModes(state.modes) };
+  },
   command(command) {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
