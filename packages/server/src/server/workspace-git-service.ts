@@ -32,6 +32,7 @@ import {
   getCheckoutWorktreeState,
   getPullRequestStatus,
   forgeAuthStateFromError,
+  isCheckoutPrLookupUnavailable,
   isForgeAuthError,
   projectUpstreamStatus,
   hasOriginRemote,
@@ -589,6 +590,7 @@ interface RetainedWorkspaceSnapshot {
   snapshot: WorkspaceGitRuntimeSnapshot | null;
   publishedForgeStatus: PublishedForgeStatus | null;
   explicitPrRefreshError: string | null;
+  folderMissing: boolean;
 }
 
 type RepoFetchState =
@@ -867,8 +869,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.listeners.add(listener);
     if (target.folderMissing) {
       void this.resumeWorkspaceIfFolderRestored(target);
-    }
-    if (target.listeners.size === 1) {
+    } else if (target.listeners.size === 1) {
       this.startWorkspaceSubscriptionTimers(target);
     }
     if (!target.latestSnapshot) {
@@ -957,7 +958,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const published = cached.publishedForgeStatus;
     const forge = published?.forge ?? null;
     const updatedAtMs = published?.updatedAtMs ?? null;
-    const error = getWorkspacePrStatusReadError(cached, target);
+    const error = getWorkspacePrStatusReadError(cached);
     const authState = published?.authState ?? null;
     return {
       state: getWorkspacePrStatusState(error, updatedAtMs, authState),
@@ -1606,7 +1607,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       repoGitRoot: null,
       observationSetupPromise: null,
       observationSetupComplete: false,
-      folderMissing: false,
+      folderMissing: retained?.folderMissing ?? false,
       folderRestorePromise: null,
       closed: false,
       generation: this.nextWorkspaceTargetGeneration++,
@@ -2171,7 +2172,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       force: false,
       refreshStructure: true,
       refreshWorktree: true,
-      includeForge: false,
+      includeForge: target.latestSnapshot === null && target.listeners.size > 0,
       reason: "workspace-folder-restored",
       queueIfBusy: true,
       movedRemoteRefs: new Set(),
@@ -4213,7 +4214,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // out by a cloud-only identity check.
     if (!resolution || !remoteUrl) {
       target.latestForgeFallbackError = null;
-      target.latestForge = buildUnresolvedRemoteForgeSnapshot(remoteUrl);
+      target.latestForge = isCheckoutPrLookupUnavailable(facts)
+        ? buildForgeUnavailableSnapshot()
+        : buildUnresolvedRemoteForgeSnapshot(remoteUrl);
       target.latestForgeWeb = null;
       target.latestForgeLoadedAtMs = this.deps.now().getTime();
       return;
@@ -4458,7 +4461,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     snapshot: WorkspaceGitRuntimeSnapshot | null,
   ): void {
-    if (this.disposed || target.folderMissing) {
+    if (this.disposed) {
       return;
     }
     const liveTarget = this.workspaceTargets.get(target.cwd);
@@ -4469,14 +4472,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     ) {
       return;
     }
-    if (snapshot && snapshot !== target.latestSnapshot) {
+    if (!target.folderMissing && snapshot && snapshot !== target.latestSnapshot) {
       this.publishForgeStatus(target, snapshot);
     }
     this.retainedSnapshots.set(target.cwd, {
       generation: target.generation,
-      snapshot: snapshot ?? retained?.snapshot ?? null,
+      snapshot: target.folderMissing ? null : (snapshot ?? retained?.snapshot ?? null),
       publishedForgeStatus: target.publishedForgeStatus,
       explicitPrRefreshError: target.explicitPrRefreshError,
+      folderMissing: target.folderMissing,
     });
   }
 
@@ -4906,7 +4910,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private removeWorkspaceTarget(target: WorkspaceGitTarget): void {
-    if (target.latestSnapshot || target.explicitPrRefreshError !== null) {
+    if (target.folderMissing || target.latestSnapshot || target.explicitPrRefreshError !== null) {
       this.retainSnapshot(target, target.latestSnapshot);
     }
     this.detachWorkspaceFromRepoTarget(target);
@@ -5068,8 +5072,8 @@ async function loadForgeSnapshot(options: {
   fallbackError?: string;
 }> {
   const forgeService = options.forgeService;
-  if (!forgeService) {
-    return { forge: buildForgeSnapshot("no_remote", null, null) };
+  if (!forgeService || isCheckoutPrLookupUnavailable(options.facts)) {
+    return { forge: buildForgeUnavailableSnapshot() };
   }
 
   // GitHub's isAuthenticated throws the precise CLI-missing / auth error; GitLab's
@@ -5121,10 +5125,12 @@ function getWorkspacePrStatusState(
 }
 
 function getWorkspacePrStatusReadError(
-  cached: Pick<WorkspaceGitTarget, "explicitPrRefreshError" | "publishedForgeStatus">,
-  target: WorkspaceGitTarget | undefined,
+  cached: Pick<
+    WorkspaceGitTarget,
+    "explicitPrRefreshError" | "publishedForgeStatus" | "folderMissing"
+  >,
 ): string | null {
-  if (target?.folderMissing) return "Workspace directory is unavailable.";
+  if (cached.folderMissing) return "Workspace directory is unavailable.";
   return cached.explicitPrRefreshError ?? cached.publishedForgeStatus?.error ?? null;
 }
 

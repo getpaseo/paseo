@@ -3070,6 +3070,55 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     await service.dispose();
   });
 
+  test("directory-unavailability stays cached after target release and clears when the folder returns", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    const service = createService(git.deps);
+    try {
+      const observation = service.registerWorkspace({ cwd: workspace }, vi.fn());
+      await waitForObservationToSettle(service, 1);
+      const previous = service.readPrStatus(workspace);
+      expect(previous).toMatchObject({ state: "ready", status: { state: "open" } });
+
+      await rm(workspace, { recursive: true, force: true });
+      await advanceThroughDegradedPolls(service);
+      const unavailable = {
+        ...previous,
+        state: "error",
+        stale: true,
+        error: "Workspace directory is unavailable.",
+      };
+      expect(service.readPrStatus(workspace)).toEqual(unavailable);
+
+      observation.unsubscribe();
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      const commandsWhileMissing = git.gitCommandsIn(workspace);
+      expect(service.readPrStatus(workspace)).toEqual(unavailable);
+      await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+        outcome: "failed",
+        error: unavailable.error,
+      });
+      expect(git.gitCommandsIn(workspace)).toBe(commandsWhileMissing);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      expect(service.readPrStatus(workspace)).toEqual(unavailable);
+
+      await mkdir(workspace);
+      const restored = service.registerWorkspace({ cwd: workspace }, vi.fn());
+      await waitForObservationToSettle(service, 1);
+      expect(service.readPrStatus(workspace)).toMatchObject({
+        state: "ready",
+        status: { state: "open" },
+        stale: false,
+        error: null,
+      });
+      restored.unsubscribe();
+    } finally {
+      await service.dispose();
+    }
+  });
+
   test.each([0, 250])(
     "a deleted worktree leaves its shared repository polling and fetch to the surviving worktree (watch delay: %ims)",
     async (watchDelayMs) => {

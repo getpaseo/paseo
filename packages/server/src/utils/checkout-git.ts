@@ -4857,6 +4857,9 @@ export async function getPullRequestStatus(
   options?: CheckoutReadCacheOptions,
   context?: CheckoutContext,
 ): Promise<PullRequestStatusResult> {
+  if (isCheckoutPrLookupUnavailable(context?.facts)) {
+    return buildPullRequestStatusResult(null, "no_remote");
+  }
   const [headSha, head] = await Promise.all([
     getCurrentHeadSha(cwd, context),
     context?.facts?.isGit ? context.facts.currentBranch : getCurrentBranch(cwd, context),
@@ -4907,8 +4910,6 @@ async function getPullRequestStatusUncached(
   context?: CheckoutContext,
   headSha?: string | null,
 ): Promise<PullRequestStatusResult> {
-  const unavailable = getUnavailablePullRequestStatus(context?.facts);
-  if (unavailable) return unavailable;
   if (!context?.facts?.isGit) {
     await requireGitRepo(cwd, context);
   }
@@ -4950,18 +4951,10 @@ async function getPullRequestStatusUncached(
   }
 }
 
-function getUnavailablePullRequestStatus(
+export function isCheckoutPrLookupUnavailable(
   facts: CheckoutSnapshotFacts | null | undefined,
-): PullRequestStatusResult | null {
-  if (facts?.isGit === false) {
-    return buildPullRequestStatusResult(null, "no_remote");
-  }
-  if (
-    facts?.isGit === true &&
-    facts.paseoWorktree.isPaseoOwnedWorktree &&
-    facts.pullRequestLookupTarget === null
-  ) {
-    return buildPullRequestStatusResult(null, "authenticated");
-  }
-  return null;
+): boolean {
+  if (!facts) return false;
+  if (!facts.isGit) return true;
+  return facts.paseoWorktree.isPaseoOwnedWorktree && facts.pullRequestLookupTarget === null;
 }
