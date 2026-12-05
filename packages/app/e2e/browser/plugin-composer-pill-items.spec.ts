@@ -196,13 +196,14 @@ function RevealResultsPill({ openPopover }) {
 function FixedScrollPopover({ theme, close }) {
   const [expanded, setExpanded] = React.useState(false);
   const [extraFooterAction, setExtraFooterAction] = React.useState(false);
+  const [filtered, setFiltered] = React.useState(false);
   return (
     <View style={expanded ? { flex: 1, minHeight: 0 } : undefined}>
       <View testID="fixed-scroll-header" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
         <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Fixed viewport</Text>
       </View>
       <ScrollView testID="fixed-scroll-body" style={expanded ? { flex: 1 } : { height: 120 }}>
-        {Array.from({ length: 16 }, (_, index) => (
+        {Array.from({ length: filtered ? 1 : 16 }, (_, index) => (
           <View key={index} style={{ height: 28, justifyContent: "center", paddingHorizontal: 14 }}>
             <Text style={{ color: theme.colors.foreground }}>{"Fixed row " + index}</Text>
           </View>
@@ -212,7 +213,14 @@ function FixedScrollPopover({ theme, close }) {
         testID="fixed-scroll-footer"
         style={{ gap: 8, paddingHorizontal: 14, paddingVertical: 10 }}
       >
-        <View style={{ flexDirection: "row", gap: 12 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Filter fixed rows"
+            onPress={() => setFiltered((value) => !value)}
+          >
+            <Text style={{ color: theme.colors.foreground }}>Filter rows</Text>
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Add footer action"
@@ -496,6 +504,7 @@ async function expectPinnedScrollableCompactSheet(page: Page, pluginId: string) 
   const scroll = page.getByTestId("tall-popover-scroll");
 
   await expect(sheetContent).toBeVisible();
+  await expect(footer).toBeInViewport();
   await expectStill(sheetContent);
 
   const sheetBox = (await sheetContent.boundingBox())!;
@@ -519,6 +528,7 @@ async function expectRevealedScrollerPreservesCompactState(page: Page, pluginId:
 
   const sheetContent = page.getByTestId(`plugin-composer-pill-${pluginId}-reveal-popover-content`);
   await expect(sheetContent).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reveal count: 0", exact: true })).toBeInViewport();
   await expectStill(sheetContent);
 
   await page.getByRole("button", { name: "Reveal count: 0", exact: true }).click();
@@ -548,6 +558,7 @@ async function expectCompactSheetHugsFixedScrollPopover(page: Page, pluginId: st
   const sheetContent = page.getByTestId(`plugin-composer-pill-${pluginId}-fixed-popover-content`);
   const scroll = page.getByTestId("fixed-scroll-body");
   await expect(sheetContent).toBeVisible();
+  await expect(page.getByTestId("fixed-scroll-footer")).toBeInViewport();
   await expectStill(sheetContent);
 
   const sheetBox = (await sheetContent.boundingBox())!;
@@ -573,6 +584,18 @@ async function expectCompactSheetHugsFixedScrollPopover(page: Page, pluginId: st
   );
 
   await page.getByRole("button", { name: "Add footer action", exact: true }).click();
+  await expectStill(sheetContent);
+
+  await page.getByRole("button", { name: "Filter fixed rows", exact: true }).click();
+  await expectStill(sheetContent);
+  const filteredBox = (await sheetContent.boundingBox())!;
+  const filteredFooterBox = (await page.getByTestId("fixed-scroll-footer").boundingBox())!;
+  expect(Math.abs(filteredBox.height - sheetBox.height)).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(filteredBox.y + filteredBox.height - (filteredFooterBox.y + filteredFooterBox.height)),
+  ).toBeLessThanOrEqual(2);
+
+  await page.getByRole("button", { name: "Filter fixed rows", exact: true }).click();
   await expectStill(sheetContent);
 
   await page.getByRole("button", { name: "Expand fixed viewport", exact: true }).click();

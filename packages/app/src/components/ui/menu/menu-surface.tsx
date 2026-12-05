@@ -24,7 +24,11 @@ import {
   KEYBOARD_STATUS,
   useBottomSheetInternal,
 } from "@gorhom/bottom-sheet";
-import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import Animated, {
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useSharedValue,
+} from "react-native-reanimated";
 import { ChevronLeft } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -578,9 +582,12 @@ function MenuSheetCanvasBody({
     }
   }, [hasHeader]);
 
+  const canvasContentHeight = useSharedValue(0);
+
   const commitContentHeight = useCallback(
     (height: number) => {
       if (!enableDynamicSizing || !(height > 0)) return;
+      canvasContentHeight.value = height;
       animatedLayoutState.modify((state) => {
         "worklet";
         state.contentHeight = height;
@@ -589,8 +596,47 @@ function MenuSheetCanvasBody({
       metricsRef.current.measuring = false;
       scrollMeasuring.value = false;
     },
-    [animatedLayoutState, enableDynamicSizing, scrollMeasuring],
+    [animatedLayoutState, canvasContentHeight, enableDynamicSizing, scrollMeasuring],
   );
+
+  // MenuSheetCanvasBody owns animatedLayoutState.contentHeight for both static and scrollable
+  // raw-canvas sheets. Guard against Gorhom BottomSheetScrollView's internal onContentSizeChange
+  // setter writing raw row height without header/footer/viewport framing.
+  useAnimatedReaction(
+    () => animatedLayoutState.get().contentHeight,
+    (layoutHeight) => {
+      const owned = canvasContentHeight.value;
+      if (enableDynamicSizing && owned > 0 && layoutHeight !== owned) {
+        animatedLayoutState.modify((state) => {
+          "worklet";
+          state.contentHeight = owned;
+          return state;
+        });
+      }
+    },
+    [animatedLayoutState, canvasContentHeight, enableDynamicSizing],
+  );
+
+  const tryCommitStatic = useCallback(() => {
+    if (
+      scrollCountRef.current > 0 &&
+      (!metricsRef.current.intrinsicScrollHeight || metricsRef.current.measuring)
+    ) {
+      return;
+    }
+    const { headerHeight, staticHeight } = metricsRef.current;
+    if (headerHeight === null || staticHeight === null) return;
+    commitContentHeight(
+      Math.min(
+        maxHeight,
+        resolveSheetCanvasStaticContentHeight({
+          headerHeight,
+          staticHeight,
+          safeAreaBottom: safeAreaInsets.bottom,
+        }),
+      ),
+    );
+  }, [commitContentHeight, maxHeight, safeAreaInsets.bottom]);
 
   const tryCommitScroll = useCallback(() => {
     const {
@@ -603,8 +649,10 @@ function MenuSheetCanvasBody({
       measuring,
     } = metricsRef.current;
     // Once intrinsic mode settles, handleStaticLayout owns size changes (such as a growing
-    // footer beside a fixed-height scroller) until the next remeasure pass.
+    // footer beside a fixed-height scroller) until the next remeasure pass. Re-assert canvas
+    // height on scroller callbacks so Gorhom's content-size setter never takes over the sheet.
     if (intrinsicScrollHeight && !measuring) {
+      tryCommitStatic();
       return;
     }
     if (
@@ -631,28 +679,7 @@ function MenuSheetCanvasBody({
     metricsRef.current.intrinsicScrollHeight = resolved.intrinsicScrollHeight;
     setIntrinsicScrollMode(resolved.intrinsicScrollHeight);
     commitContentHeight(resolved.height);
-  }, [commitContentHeight]);
-
-  const tryCommitStatic = useCallback(() => {
-    if (
-      scrollCountRef.current > 0 &&
-      (!metricsRef.current.intrinsicScrollHeight || metricsRef.current.measuring)
-    ) {
-      return;
-    }
-    const { headerHeight, staticHeight } = metricsRef.current;
-    if (headerHeight === null || staticHeight === null) return;
-    commitContentHeight(
-      Math.min(
-        maxHeight,
-        resolveSheetCanvasStaticContentHeight({
-          headerHeight,
-          staticHeight,
-          safeAreaBottom: safeAreaInsets.bottom,
-        }),
-      ),
-    );
-  }, [commitContentHeight, maxHeight, safeAreaInsets.bottom]);
+  }, [commitContentHeight, tryCommitStatic]);
 
   const measureEpochRef = useRef(0);
   const bodyRef = useRef<View | null>(null);
@@ -730,7 +757,7 @@ function MenuSheetCanvasBody({
   );
 
   useEffect(() => {
-    if (!hasScrollView) {
+    if (!hasScrollView && scrollCountRef.current === 0) {
       metricsRef.current.intrinsicScrollHeight = false;
       metricsRef.current.measuring = false;
       metricsRef.current.scrollLayoutHeight = null;
@@ -784,7 +811,7 @@ function MenuSheetCanvasBody({
   );
 
   const scrollFrameAnimatedStyle = useAnimatedStyle(() => {
-    if (!hasScrollView) return {};
+    if (!hasScrollView) return { height: undefined };
     const { containerHeight, handleHeight } = animatedLayoutState.get();
     const lowestDetentPosition = animatedDetentsState.get().detents?.[0];
     if (
@@ -816,13 +843,14 @@ function MenuSheetCanvasBody({
     scrollMeasuring,
   ]);
 
-  const initialScrollFrameStyle = useMemo(() => ({ height: maxHeight }), [maxHeight]);
   const frameStyle = useMemo(
-    () =>
-      hasScrollView
-        ? [styles.rawSheetScrollFrame, initialScrollFrameStyle, scrollFrameAnimatedStyle]
-        : styles.rawSheetFrameAuto,
-    [hasScrollView, initialScrollFrameStyle, scrollFrameAnimatedStyle],
+    () => [
+      hasScrollView ? styles.rawSheetScrollFrame : styles.rawSheetFrameAuto,
+      { maxHeight },
+      hasScrollView ? { height: maxHeight } : undefined,
+      scrollFrameAnimatedStyle,
+    ],
+    [hasScrollView, maxHeight, scrollFrameAnimatedStyle],
   );
   const useIntrinsicMeasure = !hasScrollView || intrinsicScrollMode;
   const insetStyle = hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto;
