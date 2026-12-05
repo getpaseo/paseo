@@ -306,10 +306,7 @@ function buildElementSelectorScript(sessionToken: string): string {
         });
         return out;
       }
-      function onClick(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
+      function select(e) {
         var el = e.target;
         if (last) last.classList.remove('__paseo-hover');
         hoverLabel.style.display = 'none';
@@ -341,23 +338,9 @@ function buildElementSelectorScript(sessionToken: string): string {
           window.__paseoSelectorResult = { __cancelled: true, __paseoSessionToken: sessionToken };
         }
       }
-      function blockEvent(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-      }
       function destroy() {
         document.removeEventListener('mousemove', onMove, true);
-        window.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKey, true);
-        window.removeEventListener('mousedown', blockEvent, true);
-        window.removeEventListener('mouseup', blockEvent, true);
-        window.removeEventListener('pointerdown', blockEvent, true);
-        window.removeEventListener('pointerup', blockEvent, true);
-        window.removeEventListener('touchstart', blockEvent, true);
-        window.removeEventListener('touchend', blockEvent, true);
-        window.removeEventListener('focus', blockEvent, true);
-        window.removeEventListener('submit', blockEvent, true);
         document.documentElement.classList.remove('__paseo-select-mode');
         if (last) last.classList.remove('__paseo-hover');
         if (hoverLabel.parentNode) hoverLabel.parentNode.removeChild(hoverLabel);
@@ -365,18 +348,8 @@ function buildElementSelectorScript(sessionToken: string): string {
         window.__paseoSelector = null;
       }
       document.addEventListener('mousemove', onMove, true);
-      // Intercept the selection before the page document can handle the click.
-      window.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKey, true);
-      window.addEventListener('mousedown', blockEvent, true);
-      window.addEventListener('mouseup', blockEvent, true);
-      window.addEventListener('pointerdown', blockEvent, true);
-      window.addEventListener('pointerup', blockEvent, true);
-      window.addEventListener('touchstart', blockEvent, true);
-      window.addEventListener('touchend', blockEvent, true);
-      window.addEventListener('focus', blockEvent, true);
-      window.addEventListener('submit', blockEvent, true);
-      window.__paseoSelector = { destroy: destroy, sessionToken: sessionToken };
+      window.__paseoSelector = { destroy: destroy, select: select, sessionToken: sessionToken };
       return { installed: true, sessionToken: sessionToken };
     })()
   `;

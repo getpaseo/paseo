@@ -194,7 +194,7 @@ async function main() {
       ? [
           "packages/desktop/dist/main.js",
           "packages/desktop/dist/preload.js",
-          "packages/desktop/dist/features/browser-keyboard/guest-preload.js",
+          "packages/desktop/dist/features/browser-webviews/guest-preload.js",
         ]
       : []),
   ];
