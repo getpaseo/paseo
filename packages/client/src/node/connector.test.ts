@@ -33,6 +33,14 @@ test("connector retains per-attempt headers and WebSocket subprotocols", async (
   expect(request.headers.authorization).toBe("Bearer example");
   expect(socket.protocol).toBe("paseo-test");
 });
+test("connector reports a loopback daemon connection as local", async () => {
+  const server = await endpoint();
+  const connected = once(server.wss, "connection");
+  const transport = createHostTransportFactory(server.url)({ url: server.url });
+  cleanup.push(async () => transport.close());
+  await connected;
+  expect(transport.local).toBe(true);
+});
 test("a slow consumer cannot exceed the shared byte budget and close releases reserved bytes", async () => {
   const server = await endpoint();
   const budget = new HostTransportBudget(4 * 1024 * 1024);

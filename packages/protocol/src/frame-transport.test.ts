@@ -14,6 +14,7 @@ import {
   createNodeDeflateRawCodec,
 } from "./node-frame-codec.js";
 import { createWebDeflateRawCodec } from "./web-frame-codec.js";
+import { encodeHostRouteFrame } from "./binary-frames/host-route.js";
 
 function createDelayedCodec(
   base: FrameCodec,
@@ -31,6 +32,14 @@ function createDelayedCodec(
       return await base.decode(input, maxOutputBytes);
     },
   };
+}
+
+function encodedTextFrame(text: string): Uint8Array {
+  const encoded = deflateRawSync(new TextEncoder().encode(text));
+  const wire = new Uint8Array(4 + encoded.byteLength);
+  wire.set([0x31, 1, 0, 0x07]);
+  wire.set(encoded, 4);
+  return wire;
 }
 
 describe("selectFrameCodec", () => {
@@ -195,6 +204,43 @@ describe("FrameTransport compression and framing", () => {
     expect(delivered).toEqual([randomPayload]);
   });
 
+  it("forwards a routed frame that already carries a compressed frame without compressing it again", async () => {
+    const base = createNodeDeflateRawCodec();
+    const encodedInputs: Uint8Array[] = [];
+    const spyCodec: FrameCodec = {
+      id: base.id,
+      encode(input) {
+        encodedInputs.push(input);
+        return base.encode(input);
+      },
+      decode: (input, max) => base.decode(input, max),
+    };
+    const wireFrames: (string | Uint8Array)[] = [];
+    const sender = new FrameTransport({
+      frameBytes: 64 * 1024,
+      send: (frame) => {
+        wireFrames.push(frame);
+      },
+      deliver: () => {},
+    });
+    sender.enabled = true;
+    sender.codec = spyCodec;
+    const text = Array.from(
+      { length: 2000 },
+      (_, i) => `row-${i}:${((i * 2654435761) >>> 0).toString(36)}`,
+    ).join("\n");
+    const compressedRoute = encodeHostRouteFrame("route-1", encodedTextFrame(text));
+    const rawRoute = encodeHostRouteFrame("route-1", new TextEncoder().encode(text));
+
+    expect(compressedRoute.byteLength).toBeGreaterThan(DEFAULT_FRAME_COMPRESSION_MIN_BYTES);
+    await sender.send(compressedRoute);
+    await sender.send(rawRoute);
+
+    expect(wireFrames[0]).toEqual(compressedRoute);
+    expect(encodedInputs).toEqual([rawRoute]);
+    expect((wireFrames[1] as Uint8Array)[0]).toBe(0x31);
+  });
+
   it("is stateless per frame (no cross-frame dictionary leakage)", async () => {
     const codec = createNodeDeflateRawCodec();
     const wireFrames: Uint8Array[] = [];
@@ -320,6 +366,57 @@ describe("FrameTransport compression and framing", () => {
     expect(delivered).toEqual([large1, small2, large3, small4]);
   });
 
+  it("flushInbound waits for every received frame, and close drops frames still decoding", async () => {
+    const asyncCodec = createDelayedCodec(createNodeDeflateRawCodec(), 0, 15);
+    const delivered: (string | Uint8Array)[] = [];
+    const receiver = new FrameTransport({
+      frameBytes: 64 * 1024,
+      send: () => {},
+      deliver: (frame) => delivered.push(frame),
+    });
+    receiver.enabled = true;
+    receiver.codec = asyncCodec;
+    const large = "received-before-flush ".repeat(100);
+
+    receiver.receive(encodedTextFrame(large));
+    receiver.receive("small-after-large");
+    await receiver.flushInbound();
+    expect(delivered).toEqual([large, "small-after-large"]);
+
+    // A disposed connection must not deliver stale frames after its owner moved on.
+    receiver.receive(encodedTextFrame(large));
+    receiver.close();
+    receiver.receive("after-close");
+    await receiver.flushInbound();
+    expect(delivered).toEqual([large, "small-after-large"]);
+  });
+
+  it("rejects the receive completion when deliver throws and keeps delivering later frames", async () => {
+    const asyncCodec = createDelayedCodec(createNodeDeflateRawCodec(), 0, 15);
+    const delivered: (string | Uint8Array)[] = [];
+    const consumerError = new Error("consumer failed");
+    const receiver = new FrameTransport({
+      frameBytes: 64 * 1024,
+      send: () => {},
+      deliver: (frame) => {
+        if (frame === "throws") throw consumerError;
+        delivered.push(frame);
+      },
+    });
+    receiver.enabled = true;
+    receiver.codec = asyncCodec;
+    const large = "queued-ahead ".repeat(100);
+
+    const first = receiver.receive(encodedTextFrame(large));
+    const failing = receiver.receive("throws");
+    const after = receiver.receive("after-failure");
+
+    await expect(first).resolves.toBeUndefined();
+    await expect(failing).rejects.toBe(consumerError);
+    await expect(after).resolves.toBeUndefined();
+    expect(delivered).toEqual([large, "after-failure"]);
+  });
+
   it("rejects decompression bombs strictly at maxOutputBytes for both sync (Node) and async (Web) codecs", async () => {
     // 10 MiB of zeros compresses to ~10 KB
     const bombDeflated = new Uint8Array(
@@ -439,7 +536,7 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
 
     const codec = createNodeDeflateRawCodec({ asyncThresholdBytes: 4096 });
 
-    // Below threshold: encode returns Uint8Array synchronously, and decode is sync only when maxOutputBytes < threshold
+    // Below threshold: encode and decode return Uint8Array synchronously
     const smallRaw = new TextEncoder().encode("small-sync-payload ".repeat(100)); // ~1900 B < 4096
     const smallEncoded = codec.encode(smallRaw);
     expect(smallEncoded).toBeInstanceOf(Uint8Array);
@@ -447,11 +544,37 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
     expect(smallDecoded).toBeInstanceOf(Uint8Array);
     expect(smallDecoded).toEqual(smallRaw);
 
-    // Small compressed payload with unbounded/large maxOutputBytes (>= threshold) must decode asynchronously
-    // so a small high-ratio frame cannot expand to 100 MiB on the main thread.
-    const smallInputLargeCapPromise = codec.decode(smallEncoded as Uint8Array, 100 * 1024 * 1024);
-    expect(smallInputLargeCapPromise).toBeInstanceOf(Promise);
-    expect(await smallInputLargeCapPromise).toEqual(smallRaw);
+    // Callers pass the 100 MiB message cap. Output that fits the threshold still decodes
+    // synchronously; only the threshold's worth of output can be produced on the main thread.
+    const smallInputLargeCap = codec.decode(smallEncoded as Uint8Array, 100 * 1024 * 1024);
+    expect(smallInputLargeCap).toBeInstanceOf(Uint8Array);
+    expect(smallInputLargeCap).toEqual(smallRaw);
+
+    // Output beyond the threshold moves to the libuv threadpool under the full cap.
+    const highRatioRaw = new Uint8Array(64 * 1024);
+    const highRatioEncoded = deflateRawSync(highRatioRaw);
+    expect(highRatioEncoded.byteLength).toBeLessThan(4096);
+    const highRatioPromise = codec.decode(highRatioEncoded, 100 * 1024 * 1024);
+    expect(highRatioPromise).toBeInstanceOf(Promise);
+    expect(await highRatioPromise).toEqual(highRatioRaw);
+    await expect(codec.decode(highRatioEncoded, 32 * 1024)).rejects.toThrow();
+
+    // Input beyond the threshold also moves off the main thread, even when it inflates to
+    // almost nothing: a peer can pad a valid stream with empty stored blocks.
+    const emptyStoredBlock = [0x00, 0x00, 0x00, 0xff, 0xff];
+    const paddedEncoded = new Uint8Array([
+      ...Array.from({ length: 1000 }, () => emptyStoredBlock).flat(),
+      0x01,
+      0x01,
+      0x00,
+      0xfe,
+      0xff,
+      0x41,
+    ]);
+    expect(paddedEncoded.byteLength).toBeGreaterThan(4096);
+    const paddedPromise = codec.decode(paddedEncoded, 100 * 1024 * 1024);
+    expect(paddedPromise).toBeInstanceOf(Promise);
+    expect(new TextDecoder().decode(await paddedPromise)).toBe("A");
 
     // At/above threshold for encode: returns a Promise<Uint8Array>
     const largeRaw = new Uint8Array(randomBytes(8192)); // incompressible -> compressed >= 8192 >= 4096
