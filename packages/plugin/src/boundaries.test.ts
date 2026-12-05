@@ -245,8 +245,15 @@ describe("plugin panel SDK boundary", () => {
         client.addScreen({ id: "details", title: "Details", Component: Screen });
         client.addWorkspacePanel({ id: "old-workspace", title: "Old", icon: "File", context: "workspace", Component: OldWorkspace });
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
-        client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", Component: OldWorkspace });
-        client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", Component: Agent });
+        client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", locations: ["explorer"], minWidth: 480, Component: OldWorkspace });
+        client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", locations: ["explorer"], minWidth: 520, Component: Agent });
+        client.addFilePanel({ id: "pdf", title: "PDF", icon: "File", files: { extensions: ["pdf"] }, minWidth: 480, Component: () => null });
+        // @ts-expect-error minWidth must be a number
+        client.addWorkspacePanel({ id: "bad-width-ws", title: "Bad", icon: "File", minWidth: "480", Component: OldWorkspace });
+        // @ts-expect-error minWidth must be a number
+        client.addAgentPanel({ id: "bad-width-agent", title: "Bad", icon: "File", minWidth: "520", Component: Agent });
+        // @ts-expect-error minWidth must be a number
+        client.addFilePanel({ id: "bad-width-file", title: "Bad", icon: "File", files: { extensions: ["pdf"] }, minWidth: "480", Component: () => null });
       }
     `),
     ).toEqual([]);
