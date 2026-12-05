@@ -195,6 +195,7 @@ function RevealResultsPill({ openPopover }) {
 
 function FixedScrollPopover({ theme, close }) {
   const [expanded, setExpanded] = React.useState(false);
+  const [extraFooterAction, setExtraFooterAction] = React.useState(false);
   return (
     <View style={expanded ? { flex: 1, minHeight: 0 } : undefined}>
       <View testID="fixed-scroll-header" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
@@ -209,24 +210,38 @@ function FixedScrollPopover({ theme, close }) {
       </ScrollView>
       <View
         testID="fixed-scroll-footer"
-        style={{ flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingVertical: 10 }}
+        style={{ gap: 8, paddingHorizontal: 14, paddingVertical: 10 }}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Expand fixed viewport"
-          onPress={() => setExpanded((value) => !value)}
-        >
-          <Text style={{ color: theme.colors.foreground }}>
-            {expanded ? "Collapse fixed" : "Expand fixed"}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close fixed viewport"
-          onPress={close}
-        >
-          <Text style={{ color: theme.colors.foreground }}>Close fixed</Text>
-        </Pressable>
+        <View style={{ flexDirection: "row", gap: 12 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Add footer action"
+            onPress={() => setExtraFooterAction((value) => !value)}
+          >
+            <Text style={{ color: theme.colors.foreground }}>Add footer action</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Expand fixed viewport"
+            onPress={() => setExpanded((value) => !value)}
+          >
+            <Text style={{ color: theme.colors.foreground }}>
+              {expanded ? "Collapse fixed" : "Expand fixed"}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close fixed viewport"
+            onPress={close}
+          >
+            <Text style={{ color: theme.colors.foreground }}>Close fixed</Text>
+          </Pressable>
+        </View>
+        {extraFooterAction ? (
+          <View testID="fixed-scroll-extra-action" style={{ height: 48, justifyContent: "center" }}>
+            <Text style={{ color: theme.colors.foreground }}>Secondary footer action</Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -533,6 +548,18 @@ async function expectCompactSheetHugsFixedScrollPopover(page: Page, pluginId: st
     node.scrollTop = node.scrollHeight;
   });
   await expect(page.getByText("Fixed row 15", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Add footer action", exact: true }).click();
+  await expectStill(sheetContent);
+  const grownSheetBox = (await sheetContent.boundingBox())!;
+  const extraActionBox = (await page.getByTestId("fixed-scroll-extra-action").boundingBox())!;
+  expect(grownSheetBox.height).toBeGreaterThanOrEqual(sheetBox.height + 40);
+  expect(extraActionBox.y + extraActionBox.height).toBeLessThanOrEqual(
+    grownSheetBox.y + grownSheetBox.height + 2,
+  );
+
+  await page.getByRole("button", { name: "Add footer action", exact: true }).click();
+  await expectStill(sheetContent);
 
   await page.getByRole("button", { name: "Expand fixed viewport", exact: true }).click();
   await expectStill(sheetContent);

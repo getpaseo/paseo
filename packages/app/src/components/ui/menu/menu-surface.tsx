@@ -553,6 +553,7 @@ function MenuSheetCanvasBody({
   const attachContentDrag = useAttachSheetContentDrag();
   const safeAreaInsets = useSafeAreaInsets();
   const [scrollCount, setScrollCount] = useState(0);
+  const [intrinsicScrollMode, setIntrinsicScrollMode] = useState(false);
   const scrollCountRef = useRef(0);
   const scrollMeasuring = useSharedValue(false);
   const hasScrollView = scrollCount > 0;
@@ -601,6 +602,11 @@ function MenuSheetCanvasBody({
       intrinsicScrollHeight,
       measuring,
     } = metricsRef.current;
+    // Once intrinsic mode settles, handleStaticLayout owns size changes (such as a growing
+    // footer beside a fixed-height scroller) until the next remeasure pass.
+    if (intrinsicScrollHeight && !measuring) {
+      return;
+    }
     if (
       frameHeight === null ||
       bodyHeight === null ||
@@ -619,22 +625,34 @@ function MenuSheetCanvasBody({
       intrinsicScrollHeight,
       measuring,
     });
+    if (resolved.intrinsicScrollHeight && !metricsRef.current.intrinsicScrollHeight) {
+      metricsRef.current.staticHeight = null;
+    }
     metricsRef.current.intrinsicScrollHeight = resolved.intrinsicScrollHeight;
+    setIntrinsicScrollMode(resolved.intrinsicScrollHeight);
     commitContentHeight(resolved.height);
   }, [commitContentHeight]);
 
   const tryCommitStatic = useCallback(() => {
-    if (scrollCountRef.current > 0) return;
+    if (
+      scrollCountRef.current > 0 &&
+      (!metricsRef.current.intrinsicScrollHeight || metricsRef.current.measuring)
+    ) {
+      return;
+    }
     const { headerHeight, staticHeight } = metricsRef.current;
     if (headerHeight === null || staticHeight === null) return;
     commitContentHeight(
-      resolveSheetCanvasStaticContentHeight({
-        headerHeight,
-        staticHeight,
-        safeAreaBottom: safeAreaInsets.bottom,
-      }),
+      Math.min(
+        maxHeight,
+        resolveSheetCanvasStaticContentHeight({
+          headerHeight,
+          staticHeight,
+          safeAreaBottom: safeAreaInsets.bottom,
+        }),
+      ),
     );
-  }, [commitContentHeight, safeAreaInsets.bottom]);
+  }, [commitContentHeight, maxHeight, safeAreaInsets.bottom]);
 
   const measureEpochRef = useRef(0);
   const bodyRef = useRef<View | null>(null);
@@ -642,6 +660,7 @@ function MenuSheetCanvasBody({
 
   const measureContentEnd = useCallback(() => {
     if (scrollCountRef.current === 0) return;
+    if (metricsRef.current.intrinsicScrollHeight && !metricsRef.current.measuring) return;
     const body = bodyRef.current;
     const marker = contentEndRef.current;
     if (!body || !marker) return;
@@ -660,8 +679,10 @@ function MenuSheetCanvasBody({
         if (scrollCountRef.current === 1) {
           measureEpochRef.current += 1;
           metricsRef.current.intrinsicScrollHeight = false;
+          metricsRef.current.staticHeight = null;
           metricsRef.current.measuring = true;
           scrollMeasuring.value = true;
+          setIntrinsicScrollMode(false);
         }
         setScrollCount(scrollCountRef.current);
         return () => {
@@ -671,6 +692,7 @@ function MenuSheetCanvasBody({
             metricsRef.current.intrinsicScrollHeight = false;
             metricsRef.current.measuring = false;
             scrollMeasuring.value = false;
+            setIntrinsicScrollMode(false);
           }
           setScrollCount(scrollCountRef.current);
         };
@@ -688,7 +710,9 @@ function MenuSheetCanvasBody({
         if (scrollCountRef.current === 0) return;
         measureEpochRef.current += 1;
         metricsRef.current.intrinsicScrollHeight = false;
+        metricsRef.current.staticHeight = null;
         metricsRef.current.measuring = true;
+        setIntrinsicScrollMode(false);
         if ((metricsRef.current.frameHeight ?? 0) < maxHeight - 1) {
           metricsRef.current.frameHeight = null;
           metricsRef.current.bodyHeight = null;
@@ -710,6 +734,7 @@ function MenuSheetCanvasBody({
       metricsRef.current.measuring = false;
       metricsRef.current.scrollLayoutHeight = null;
       metricsRef.current.scrollContentHeight = null;
+      setIntrinsicScrollMode(false);
       tryCommitStatic();
     }
   }, [hasScrollView, tryCommitStatic]);
@@ -798,9 +823,12 @@ function MenuSheetCanvasBody({
         : styles.rawSheetFrameAuto,
     [hasScrollView, initialScrollFrameStyle, scrollFrameAnimatedStyle],
   );
+  const useIntrinsicMeasure = !hasScrollView || intrinsicScrollMode;
   const insetStyle = hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto;
   const bodyContainerStyle = hasScrollView ? styles.rawSheetBodyFilled : styles.rawSheetBodyClipped;
-  const staticMeasureStyle = hasScrollView ? styles.rawSheetBodyFilled : styles.rawStaticMeasure;
+  const staticMeasureStyle = useIntrinsicMeasure
+    ? styles.rawStaticMeasure
+    : styles.rawSheetBodyFilled;
 
   // Keep the same React element tree mounted across !hasScrollView <-> hasScrollView so lazily
   // revealing a ScrollView/FlatList inside an open popover never remounts plugin state.
@@ -819,12 +847,12 @@ function MenuSheetCanvasBody({
         ) : null}
         <View ref={bodyRef} onLayout={handleBodyLayout} style={bodyContainerStyle}>
           <View
-            onLayout={hasScrollView ? undefined : handleStaticLayout}
+            onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
             style={staticMeasureStyle}
           >
             <MenuPage
               depth={depth}
-              raw={hasScrollView ? "fill" : true}
+              raw={useIntrinsicMeasure ? true : "fill"}
               contentEndRef={contentEndRef}
               onContentEndLayout={handleContentEndLayout}
             >
