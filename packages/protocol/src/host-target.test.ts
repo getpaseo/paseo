@@ -23,6 +23,18 @@ test("SSH daemon credentials are separate from SSH authentication and excluded f
     description: "ssh://build-box:2222 (daemon port 7777)",
   });
 });
+
+test("a pinned direct target keeps its key out of the socket URL and display", () => {
+  expect(
+    parseHostTarget("tcp://100.101.102.103:6767?key=cHVibGljLWtleQ&security=protected"),
+  ).toEqual({
+    kind: "socket",
+    url: "ws://100.101.102.103:6767/ws",
+    directDaemonPublicKeyB64: "cHVibGljLWtleQ",
+    password: undefined,
+    description: "tcp://100.101.102.103:6767",
+  });
+});
 test.each([
   "",
   "ssh://-bad",
