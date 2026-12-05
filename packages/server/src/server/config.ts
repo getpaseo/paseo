@@ -658,6 +658,20 @@ export function resolveConfigFromPersisted(
     pluginRegistries: persisted.pluginRegistries,
     pluginRegistryUrl: env.PASEO_PLUGIN_REGISTRY,
     mcpDebug: env.MCP_DEBUG === "1",
+    maxInflightRequests: parsePositiveIntegerEnv(env.PASEO_MAX_SESSION_INFLIGHT_REQUESTS),
+    maxPrincipalInflightRequests: parsePositiveIntegerEnv(
+      env.PASEO_MAX_PRINCIPAL_INFLIGHT_REQUESTS,
+    ),
+    uploadLimits: {
+      session: {
+        maxUploads: parsePositiveIntegerEnv(env.PASEO_MAX_SESSION_UPLOADS),
+        maxBufferBytes: parsePositiveIntegerEnv(env.PASEO_MAX_SESSION_UPLOAD_BUFFER_BYTES),
+      },
+      principal: {
+        maxUploads: parsePositiveIntegerEnv(env.PASEO_MAX_PRINCIPAL_UPLOADS),
+        maxBufferBytes: parsePositiveIntegerEnv(env.PASEO_MAX_PRINCIPAL_UPLOAD_BUFFER_BYTES),
+      },
+    },
     isDev: resolvePaseoNodeEnv(env) === "development",
     agentStoragePath: path.join(paseoHome, "agents"),
     staticDir: "public",
