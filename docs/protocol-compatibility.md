@@ -78,7 +78,14 @@ negotiate connection-scoped framing. Optional `frame_codecs` in `hello` and opti
 client's local codec list, so selection is deterministic regardless of client list order.
 Application serializers and routed envelopes use the same boundary. Handshakes (`hello`
 and `server_info`), frames below 1024 bytes, and incompressible frames keep their
-existing uncompressed representation. Older peers that omit `frame_codecs` or
+existing uncompressed representation. The daemon sends `server_info` before it applies the
+negotiated codec, because the client selects its codec from it. A routed envelope whose
+enclosed frame is already compressed is forwarded as it is.
+
+A client omits `frame_codecs` when its transport reports `local` (loopback TCP, Unix
+socket, named pipe), unless the caller lists codecs explicitly in `capabilities`. Hosts
+routed through that client still use its installed codecs, so a routed host behind a
+loopback origin compresses end to end while the origin socket carries the frames as they are. Older peers that omit `frame_codecs` or
 `features.frameCodecs` exchange uncompressed frames and retain existing frame limits.
 
 The reserved binary opcode `0x31` is followed by version `1`, original kind
@@ -96,12 +103,16 @@ decodes UTF-8 only after END and decode complete. Transfers cannot interleave.
 Disconnect clears partial state and negotiation.
 
 Codecs are host-supplied (`DaemonClientConfig.frameCodecs`), not sniffed in client core:
-Node entry points supply `node:zlib` (sync fast path only when work is bounded below
-256 KiB, libuv async otherwise so high-ratio inbound frames never stall the event loop),
+Node entry points supply `node:zlib` (sync up to 256 KiB: encode when the raw frame is at
+most that, decode when its output stays under it; libuv async past it, so high-ratio inbound
+frames never stall the event loop),
 web/Electron supplies `CompressionStream("deflate-raw")`, and native iOS/Android
 supplies the `paseo-compression` Expo module. Async codecs preserve strict FIFO order on
 both send and receive; a protocol error during async decode closes the socket via
-`onProtocolError` without delivering queued frames.
+`onProtocolError` without delivering queued frames. `close()` drops frames still decoding,
+so a client that disposes a connection never sees its stale frames. When a peer disconnects,
+the daemon awaits `flushInbound()` before `close()`, so a request the peer sent just before
+dropping applies as it would uncompressed.
 
 The lower transport supplies its plaintext frame budget, including encryption
 overhead. The sender waits for drain between chunks while ordinary messages keep

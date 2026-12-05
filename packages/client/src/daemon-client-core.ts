@@ -8863,11 +8863,8 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
-  getAdvertisedFrameCodecs(): readonly FrameCodec[] {
-    return this.advertisedFrameCodecs();
-  }
-
-  private advertisedFrameCodecs(): readonly FrameCodec[] {
+  /** Codecs this client may use on any connection, including hosts routed through it. */
+  getFrameCodecs(): readonly FrameCodec[] {
     const installed = this.config.frameCodecs;
     if (!installed?.length) return [];
     const override = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
@@ -8877,6 +8874,13 @@ export class DaemonClientCore {
       return installed.filter((codec) => allowed.has(codec.id));
     }
     return installed;
+  }
+
+  /** Compression costs CPU and saves no bandwidth when bytes never leave this machine. */
+  private advertisedFrameCodecs(): readonly FrameCodec[] {
+    const explicit = Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]);
+    if (this.transport?.local === true && !explicit) return [];
+    return this.getFrameCodecs();
   }
 
   private applyServerFrameNegotiation(serverInfo: ServerInfoStatusPayload): void {

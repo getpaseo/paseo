@@ -10878,6 +10878,49 @@ test("advertises host-supplied frameCodecs in hello and omits frame_codecs on ex
   ).toBe(false);
 });
 
+test("a local transport advertises no frame codecs unless the caller lists them explicitly", async () => {
+  const { createNodeDeflateRawCodec } = await import("@getpaseo/protocol/node-frame-codec");
+  const codec = createNodeDeflateRawCodec();
+  const connectLocal = async (capabilities?: Record<string, unknown>) => {
+    const mock = createMockTransport();
+    mock.transport.local = true;
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "codec-local",
+      frameCodecs: [codec],
+      ...(capabilities ? { capabilities } : {}),
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({
+      preserveSent: true,
+      features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+    });
+    await connecting;
+    const hello = JSON.parse(assertStr(mock.sent[0]));
+    mock.sent.length = 0;
+    await client.sendHostFrame("route-1", "a".repeat(4096));
+    const sent = mock.sent[0];
+    return {
+      client,
+      advertised: hello.capabilities.frame_codecs,
+      compressed: sent instanceof Uint8Array && sent[0] === 0x31 && (sent[3]! & 0x04) !== 0,
+    };
+  };
+
+  const local = await connectLocal();
+  expect(local.advertised).toBeUndefined();
+  expect(local.compressed).toBe(false);
+  // Routed hosts reached through this client still get the installed codecs.
+  expect(local.client.getFrameCodecs()).toEqual([codec]);
+
+  const explicit = await connectLocal({ frame_codecs: ["deflate-raw"] });
+  expect(explicit.advertised).toEqual(["deflate-raw"]);
+  expect(explicit.compressed).toBe(true);
+});
+
 test("async codec protocol error closes the client transport with 4003", async () => {
   const mock = createMockTransport();
   const closed = vi.fn();

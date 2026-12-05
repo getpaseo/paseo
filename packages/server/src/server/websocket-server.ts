@@ -1582,7 +1582,9 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     hello: WSHelloMessage,
   ): void {
-    // The peer learns our support from this ordinary response before receiving chunks or encoded frames.
+    // server_info goes out before chunking or a codec applies, as a plain text frame. The client
+    // learns our support from it, so it cannot decode an encoded server_info, and the relay E2EE
+    // downgrade check reads it as text. frame-compression.e2e.test.ts guards this.
     this.sendToClient(ws, this.createServerInfoMessage(connection));
     const transport = this.frameSocket(ws);
     transport.enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
@@ -2941,7 +2943,11 @@ export class VoiceAssistantWebSocketServer {
 
     ws.on("close", async (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
-      this.frameSockets.get(ws)?.close();
+      // Requests that arrived before the peer vanished still apply, as they do uncompressed.
+      // Responses to them stop at the closed socket.
+      const transport = this.frameSockets.get(ws);
+      await transport?.flushInbound();
+      transport?.close();
       const code = args[0];
       const reason = args[1];
       await this.detachSocket(ws, {
