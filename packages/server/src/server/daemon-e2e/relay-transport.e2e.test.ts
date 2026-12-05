@@ -115,7 +115,8 @@ async function openUpdatedRelayClient(args: {
   serverInfo: { features?: Record<string, unknown> };
   messages: unknown[];
   wireOutbound: Array<{ isBinary: boolean; byteLength: number }>;
-  wireInbound: Array<{ isBinary: boolean; byteLength: number }>;
+  wireInbound: Array<{ isBinary: boolean; text: string | null }>;
+  retryHello: () => void;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
 }> {
@@ -128,9 +129,11 @@ async function openUpdatedRelayClient(args: {
     }),
   );
   const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
-  const wireInbound: Array<{ isBinary: boolean; byteLength: number }> = [];
+  const wireInbound: Array<{ isBinary: boolean; text: string | null }> = [];
+  let helloText: string | undefined;
   const transport: Transport = {
     send: (data) => {
+      if (typeof data === "string") helloText ??= data;
       wireOutbound.push({
         isBinary: typeof data !== "string",
         byteLength: typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength,
@@ -144,11 +147,10 @@ async function openUpdatedRelayClient(args: {
   };
   ws.on("message", (data, isBinary) => {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
-    wireInbound.push({ isBinary, byteLength: buffer.byteLength });
+    const text = isBinary ? null : buffer.toString("utf8");
+    wireInbound.push({ isBinary, text });
     transport.onmessage?.({
-      data: isBinary
-        ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
-        : buffer.toString("utf8"),
+      data: text ?? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       isBinary,
     });
   });
@@ -215,6 +217,10 @@ async function openUpdatedRelayClient(args: {
     messages,
     wireOutbound,
     wireInbound,
+    retryHello: () => {
+      if (helloText === undefined) throw new Error("Missing relay handshake hello");
+      transport.send(helloText);
+    },
     waitFor,
     close: () => ws.close(),
   };
@@ -1001,8 +1007,9 @@ async function waitForCapturedLog(
         expect(client.serverInfo.features?.relayProtectedSecurity).toBe(true);
 
         const pingPayload = JSON.stringify({ type: "ping" });
+        const inboundBeforeRetry = client.wireInbound.length;
+        client.retryHello();
         const outboundBeforePing = client.wireOutbound.length;
-        const inboundBeforePing = client.wireInbound.length;
         await client.channel.send(pingPayload);
         const pong = await client.waitFor(
           (message) => (message as { type?: string }).type === "pong",
@@ -1011,16 +1018,19 @@ async function waitForCapturedLog(
         // Handshake frames (e2ee_hello / e2ee_ready) are text; every protected
         // application JSON frame (hello, server_info, ping, pong) crosses as binary.
         expect(client.wireOutbound[0]?.isBinary).toBe(false);
-        expect(client.wireInbound[0]?.isBinary).toBe(false);
+        const readyText = client.wireInbound[0]?.text;
+        if (readyText == null) throw new Error("Missing text relay handshake ready");
+        expect(JSON.parse(readyText)).toMatchObject({ type: "e2ee_ready" });
+        expect(client.wireInbound.slice(inboundBeforeRetry)).toContainEqual({
+          isBinary: false,
+          text: readyText,
+        });
         const pingWire = client.wireOutbound[outboundBeforePing];
         expect(pingWire?.isBinary).toBe(true);
         expect(pingWire?.byteLength).toBe(client.channel.outboundWireByteLength(pingPayload));
-        const postHandshakeInbound = client.wireInbound.slice(1);
-        expect(postHandshakeInbound.length).toBeGreaterThanOrEqual(2);
-        expect(postHandshakeInbound.every((frame) => frame.isBinary)).toBe(true);
-        expect(client.wireInbound.slice(inboundBeforePing).every((frame) => frame.isBinary)).toBe(
-          true,
-        );
+        const applicationFrames = client.wireInbound.filter((frame) => frame.text !== readyText);
+        expect(applicationFrames.length).toBeGreaterThanOrEqual(2);
+        expect(applicationFrames.every((frame) => frame.isBinary)).toBe(true);
         await waitForCapturedLog(
           lines,
           (line) => line.includes('"securityMode":"protected"'),
