@@ -46,6 +46,22 @@ function fitsViewportWidth(element: HTMLElement): boolean {
   return element.scrollWidth === element.clientWidth;
 }
 
+async function expectSourceLineHighlighted(page: Page, text: string): Promise<void> {
+  const source = page.getByTestId("file-source-editor").filter({ visible: true });
+  const line = source.getByText(text, { exact: true });
+  await expect(line).toBeInViewport();
+
+  // CodeMirror draws selection behind the text in a separate layer.
+  const highlight = source.locator(".cm-selectionBackground");
+  await expect(highlight, "The cited source line shows a visible selection").toBeVisible();
+  const [lineBounds, highlightBounds] = await Promise.all([
+    line.boundingBox(),
+    highlight.boundingBox(),
+  ]);
+  expect(highlightBounds!.y + highlightBounds!.height).toBeGreaterThan(lineBounds!.y);
+  expect(highlightBounds!.y).toBeLessThan(lineBounds!.y + lineBounds!.height);
+}
+
 async function replaceEditorText(page: Page, content: string): Promise<void> {
   await editor(page).fill(content);
 }
@@ -416,9 +432,7 @@ test.describe("CodeMirror workspace file editing", () => {
       await expectFileTabOpen(page, "target.ts");
       await expect(page.getByTestId("file-source-editor")).toBeVisible();
       await expect(page.getByLabel("Line 42, column 1")).toBeVisible();
-      await expect(
-        page.getByTestId("file-source-editor").locator(".cm-line", { hasText: "line42 = 42" }),
-      ).toBeVisible();
+      await expectSourceLineHighlighted(page, "export const line42 = 42;");
 
       const sourceEditor = editor(page);
       await sourceEditor.click();
@@ -433,9 +447,7 @@ test.describe("CodeMirror workspace file editing", () => {
       await fileLink.click();
 
       await expect(page.getByLabel("Line 42, column 1")).toBeVisible();
-      await expect(
-        page.getByTestId("file-source-editor").locator(".cm-line", { hasText: "line42 = 42" }),
-      ).toBeVisible();
+      await expectSourceLineHighlighted(page, "export const line42 = 42;");
     } finally {
       await session.cleanup();
     }
