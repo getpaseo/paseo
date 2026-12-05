@@ -85,4 +85,21 @@ describe("built-in file panels", () => {
       ).toBeNull();
     },
   );
+
+  it.each(["mp4", "m4v", "webm", "mov", "ogv"])("registers the video extension %s", (extension) => {
+    expect(
+      resolveFilePanel({
+        file: { path: `/capture.${extension.toUpperCase()}`, kind: "binary" },
+        candidates: builtins,
+        associations: { [`ext:${extension}`]: "builtin:source" },
+      }).panel?.id,
+    ).toBe("builtin:video");
+    expect(
+      resolveFilePanel({
+        file: { path: `capture.${extension}`, kind: "text" },
+        candidates: builtins,
+        associations: {},
+      }).panel?.id,
+    ).toBe("builtin:source");
+  });
 });

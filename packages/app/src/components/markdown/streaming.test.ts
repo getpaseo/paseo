@@ -458,6 +458,11 @@ describe("stabilizeStreamingMarkdown — fences, tables, HTML, and full prefix s
     expect(stabilizeStreamingMarkdown("List<string")).toBe("List<string");
   });
 
+  it("keeps complete video tags stable while they stream", () => {
+    const source = '<video controls src="https://example.com/demo.mp4"></video>';
+    expect(stabilizeStreamingMarkdown(source)).toBe(source);
+  });
+
   it("stays idempotent and produces jump-free MD4C ASTs across every character prefix", async () => {
     const sample = [
       "## Summary of `MarkdownRenderer`",

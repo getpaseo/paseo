@@ -201,7 +201,7 @@
       "ruby",
       "c-sharp"
     ],
-    "enableVideo": false
+    "enableVideo": true
   },
   "expo": {
     "install": {

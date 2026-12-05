@@ -7,8 +7,9 @@ import type { Nodes } from "mdast";
 
 const ATTRIBUTE = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
 const TAG = String.raw`<(?:[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*\s*\/?|\/[A-Za-z][A-Za-z0-9-]*\s*)>`;
+const VIDEO = String.raw`<video\b[^>]*>[\s\S]*?<\/video\s*>`;
 const HTML = new RegExp(
-  String.raw`(?<!\\)(?:<!--[\s\S]*?-->|<code\b[^>]*>[\s\S]*?<\/code\s*>|<summary\b[^>]*>[\s\S]*?<\/summary\s*>|${TAG})`,
+  String.raw`(?<!\\)(?:<!--[\s\S]*?-->|<code\b[^>]*>[\s\S]*?<\/code\s*>|<summary\b[^>]*>[\s\S]*?<\/summary\s*>|${VIDEO}|${TAG})`,
   "gi",
 );
 const BLOCK_TAGS = new Set([
@@ -81,6 +82,7 @@ export function normalizeMarkdownHtml(source: string): string {
       );
     const closing = raw.startsWith("</");
     const name = /^<\/?([\w-]+)/.exec(raw)?.[1].toLowerCase() ?? "";
+    if (name === "video") return raw;
     // Each gap is inspected once, rather than searching the complete prefix
     // for a preceding tag on every table row or nested block.
     const startsAfterBoundary = previousTag

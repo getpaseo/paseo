@@ -2474,6 +2474,7 @@ export const ja: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "画像",
+          video: "ビデオ",
           source: "ソース",
         },
       },
