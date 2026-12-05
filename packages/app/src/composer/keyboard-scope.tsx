@@ -43,18 +43,21 @@ const ComposerKeyboardScopeContext = createContext<ComposerKeyboardScopeContextV
 });
 
 /**
- * The active composer whose message input has keyboard focus. Only one input
- * holds focus at a time, so one record serves every composer on screen.
+ * The active composer whose message input had keyboard focus last. Only one
+ * input holds focus at a time, so one record serves every composer on screen.
+ * It survives a blur, such as a click on the agent's timeline, and clears when
+ * that composer deactivates or unmounts.
  */
-let focusedComposer: object | null = null;
+let lastFocusedComposer: object | null = null;
 
 /**
  * Every active composer activates its own `paseo/composer` scope, and the
  * composer's handlers below it belong to that activation.
  *
  * Several composers can be active at once, such as the main pane's and an
- * Explorer dock agent tab's. When one of them has its input focused, only that
- * one takes the composer keys. With no input focused, the innermost scope wins.
+ * Explorer dock agent tab's. The one whose input had focus last takes the
+ * composer keys. Until an active composer's input has had focus, the innermost
+ * scope wins.
  */
 export function ComposerKeyboardScopeProvider({
   isPaneFocused,
@@ -64,16 +67,17 @@ export function ComposerKeyboardScopeProvider({
 }: PropsWithChildren<ComposerKeyboardScopeValue>): ReactElement {
   const [composer] = useState(() => ({}));
   const [isInputFocused, setInputFocused] = useState(false);
-  const holdsFocus = isActiveComposer && isInputFocused;
   useEffect(() => {
-    if (!holdsFocus) return;
-    focusedComposer = composer;
+    if (isActiveComposer && isInputFocused) lastFocusedComposer = composer;
+  }, [composer, isActiveComposer, isInputFocused]);
+  useEffect(() => {
+    if (!isActiveComposer) return;
     return () => {
-      if (focusedComposer === composer) focusedComposer = null;
+      if (lastFocusedComposer === composer) lastFocusedComposer = null;
     };
-  }, [composer, holdsFocus]);
+  }, [composer, isActiveComposer]);
   const takesKeys = useCallback(
-    () => isActiveComposer && (focusedComposer === null || focusedComposer === composer),
+    () => isActiveComposer && (lastFocusedComposer === null || lastFocusedComposer === composer),
     [composer, isActiveComposer],
   );
   const value = useMemo(

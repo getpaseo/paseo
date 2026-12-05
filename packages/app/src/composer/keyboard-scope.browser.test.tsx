@@ -138,7 +138,49 @@ describe("composer keyboard actions", () => {
     expect(ran).toEqual(["explorer dock paseo/agent.interrupt"]);
   });
 
-  it("go to the innermost composer while no composer input has focus", () => {
+  it("stay with the last-focused composer after its input blurs", () => {
+    const ran: string[] = [];
+    const rerender = renderApp(<Composer name="main pane" ran={ran} isInputFocused />);
+    rerender(
+      <>
+        <Composer name="main pane" ran={ran} isInputFocused />
+        <Composer name="explorer dock" ran={ran} />
+      </>,
+    );
+    // Clicking the main pane's timeline blurs its input.
+    rerender(
+      <>
+        <Composer name="main pane" ran={ran} />
+        <Composer name="explorer dock" ran={ran} />
+      </>,
+    );
+
+    press("Escape");
+
+    expect(ran).toEqual(["main pane paseo/agent.interrupt"]);
+  });
+
+  it("go to the innermost composer once the last-focused composer deactivates", () => {
+    const ran: string[] = [];
+    const rerender = renderApp(
+      <>
+        <Composer name="explorer dock" ran={ran} />
+        <Composer name="main pane" ran={ran} isInputFocused />
+      </>,
+    );
+    rerender(
+      <>
+        <Composer name="explorer dock" ran={ran} />
+        <Composer name="main pane" ran={ran} isActive={false} />
+      </>,
+    );
+
+    press("Escape");
+
+    expect(ran).toEqual(["explorer dock paseo/agent.interrupt"]);
+  });
+
+  it("go to the innermost composer while no composer input has had focus", () => {
     const ran: string[] = [];
     renderApp(
       <>
