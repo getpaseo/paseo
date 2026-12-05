@@ -126,6 +126,21 @@ retain their legacy event delivery. A new app makes no setup event demand on old
 requires a host update to view details. Subscription-capable older hosts honor that absence of
 demand; broadcast-era hosts require an update before wire silence is guaranteed.
 
+## Record-only workspace archive
+
+Call `workspace.archive.record.request` on a host advertising
+`server_info.features.workspaceArchiveRecord`. A separate request type protects older hosts that
+would ignore an optional preservation flag on the ordinary archive request. The daemon settles the
+workspace's agents, terminals, and setup, then archives the workspace record without invoking the
+worktree removal or teardown hooks.
+
+After a lost response, call `workspace.archive.get_record_receipt.request` on a host advertising
+`server_info.features.workspaceArchiveRecordReceipt`. Pass the original workspace ID and archive
+request ID. The lookup has its own correlation ID and returns the persisted `archivedAt` and
+`removedDirectory: false` for a matching receipt. An unavailable receipt leaves the outcome unknown,
+including whether the archive is still running. The receipt describes the archive operation.
+Check the path independently to establish whether the checkout still exists.
+
 ## Every shim is tagged and dated
 
 A shim that exists for old-app or old-daemon support carries a comment naming it, the version it arrived in, and when it can go:

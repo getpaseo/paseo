@@ -3746,6 +3746,40 @@ export class DaemonClientCore {
     });
   }
 
+  /** Archive a workspace record and preserve its checkout. */
+  async archiveWorkspaceRecord(
+    workspaceId: string,
+    requestId: string,
+  ): Promise<CorrelatedResponsePayload<"workspace.archive.record.response">> {
+    if (this.lastServerInfoMessage?.features?.workspaceArchiveRecord !== true) {
+      throw new Error("Update the host to archive a workspace without removing its checkout.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.record.response">({
+      requestId,
+      message: { type: "workspace.archive.record.request", workspaceId },
+      timeout: 0,
+    });
+  }
+
+  /** Read an archive receipt without retrying the archive. */
+  async getWorkspaceArchiveRecordReceipt(
+    workspaceId: string,
+    archiveRequestId: string,
+  ): Promise<CorrelatedResponsePayload<"workspace.archive.get_record_receipt.response">> {
+    if (this.lastServerInfoMessage?.features?.workspaceArchiveRecordReceipt !== true) {
+      throw new Error("Update the host to read record-only archive receipts.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.get_record_receipt.response">(
+      {
+        message: {
+          type: "workspace.archive.get_record_receipt.request",
+          workspaceId,
+          archiveRequestId,
+        },
+      },
+    );
+  }
+
   observeWorkspaceSetup(
     workspaceId: string,
     options?: { signal?: AbortSignal },

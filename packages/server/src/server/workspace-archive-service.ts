@@ -62,11 +62,15 @@ export interface ArchiveDependencies {
   // break a same-cwd tie in favor of the worktree-kind record when archiving by
   // path (no explicit workspaceId).
   listActiveWorkspaces: () => Promise<ActiveWorkspaceRef[]>;
-  archiveWorkspaceRecord: (workspaceId: string, archivedAt: string) => Promise<void>;
+  archiveWorkspaceRecord: (
+    workspaceId: string,
+    archivedAt: string,
+    recordArchiveRequestId?: string,
+  ) => Promise<void>;
   emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
-  killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
+  killTerminalsForWorkspace: (workspaceId: string, strict?: boolean) => Promise<void>;
   stopWorkspaceSetup?: (workspaceId: string) => Promise<void>;
   assertWorkspaceAutomationAllowed: (workspaceId: string) => Promise<void>;
   isCheckoutUntrusted: (checkoutPath: string) => Promise<boolean>;
@@ -89,6 +93,7 @@ export interface ArchiveResult {
   archivedAgentIds: string[];
   archivedWorkspaceIds: string[];
   removedDirectory: boolean;
+  recordArchivedAt?: string;
   // The path and reason when archive could not safely remove the worktree.
   directoryLeftBehind?: { path: string; reason: string };
 }
@@ -96,6 +101,7 @@ export interface ArchiveResult {
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   force?: boolean;
+  recordOnly?: boolean;
   requestId: string;
   // Aborting cancels the archive at its next checkpoint. Removing the worktree directory is the
   // point of no return: once it starts the archive completes.
@@ -195,13 +201,27 @@ async function archiveByScopeWithPriority(
     }
   };
 
+  const recordOnlyScope =
+    request.recordOnly && request.scope.kind === "workspace" ? request.scope : null;
+  if (request.recordOnly && !recordOnlyScope) {
+    throw new Error("Record-only archive requires a workspace ID.");
+  }
+
   checkpoint();
   const runArchive = async (): Promise<ArchiveResult> => {
     checkpoint();
     const target = await resolveArchiveTarget(dependencies, request.scope);
     const targetWorkspaceIds = target.workspaceIds;
-
-    await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
+    if (recordOnlyScope) {
+      const existing = await prepareRecordOnlyArchive(
+        dependencies,
+        recordOnlyScope.workspaceId,
+        request.requestId,
+      );
+      if (existing) return existing;
+    } else {
+      await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
+    }
     checkpoint();
 
     if (targetWorkspaceIds.length > 0) {
@@ -220,8 +240,19 @@ async function archiveByScopeWithPriority(
       const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
         dependencies,
         targetWorkspaceIds,
-        { requestId: request.requestId, checkpoint, archivedAt },
+        { requestId: request.requestId, checkpoint, archivedAt, recordOnly: request.recordOnly },
       );
+      if (recordOnlyScope) {
+        return {
+          archivedAgentIds: Array.from(archivedAgents),
+          archivedWorkspaceIds,
+          removedDirectory: false,
+          recordArchivedAt: requireRecordArchiveReceipt(
+            await dependencies.getWorkspace?.(recordOnlyScope.workspaceId),
+            request.requestId,
+          ),
+        };
+      }
       checkpoint();
 
       if (target.backing?.mainRepoRoot) {
@@ -270,6 +301,46 @@ async function archiveByScopeWithPriority(
     return dependencies.workspaceArchiveOperations.withCheckout(checkoutPath, runArchive);
   }
   return runArchive();
+}
+
+async function prepareRecordOnlyArchive(
+  dependencies: ArchiveDependencies,
+  workspaceId: string,
+  requestId: string,
+): Promise<ArchiveResult | null> {
+  const record = await dependencies.getWorkspace?.(workspaceId);
+  if (!record) throw new Error(`Workspace not found: ${workspaceId}`);
+  if (record.archivedAt) {
+    return {
+      archivedAgentIds: [],
+      archivedWorkspaceIds: [workspaceId],
+      removedDirectory: false,
+      recordArchivedAt: requireRecordArchiveReceipt(record, requestId),
+    };
+  }
+  if (record.recordArchiveRequestId === requestId) {
+    throw new Error("The workspace has been restored since this archive.");
+  }
+  await dependencies.stopWorkspaceSetup?.(workspaceId);
+  return null;
+}
+
+function requireRecordArchiveReceipt(
+  record: PersistedWorkspaceRecord | null | undefined,
+  requestId: string,
+): string {
+  const archivedAt = getRecordArchiveReceipt(record, requestId);
+  if (!archivedAt) {
+    throw new Error("No record-only archive completed for this request.");
+  }
+  return archivedAt;
+}
+
+export function getRecordArchiveReceipt(
+  record: PersistedWorkspaceRecord | null | undefined,
+  requestId: string,
+): string | null {
+  return record?.recordArchiveRequestId === requestId ? (record.archivedAt ?? null) : null;
 }
 
 async function resolveArchiveCheckoutPath(
@@ -508,6 +579,7 @@ async function archiveTargetRecords(
     requestId: string;
     checkpoint: () => void;
     archivedAt: string;
+    recordOnly?: boolean;
   },
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();
@@ -519,11 +591,20 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
+        options.recordOnly,
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.
       options.checkpoint();
-      await dependencies.archiveWorkspaceRecord(workspaceId, options.archivedAt);
+      if (options.recordOnly) {
+        await dependencies.archiveWorkspaceRecord(
+          workspaceId,
+          options.archivedAt,
+          options.requestId,
+        );
+      } else {
+        await dependencies.archiveWorkspaceRecord(workspaceId, options.archivedAt);
+      }
       return { workspaceId, agents: contents };
     }),
   );
@@ -534,7 +615,7 @@ async function archiveTargetRecords(
       for (const agentId of result.value.agents) {
         archivedAgents.add(agentId);
       }
-    } else if (result.reason instanceof WorkspaceArchiveCanceledError) {
+    } else if (options.recordOnly || result.reason instanceof WorkspaceArchiveCanceledError) {
       throw result.reason;
     } else {
       dependencies.sessionLogger?.warn(
@@ -747,6 +828,7 @@ export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
   archivedAt = new Date().toISOString(),
+  strict = false,
 ): Promise<Set<string>> {
   const archivedAgents = new Set<string>();
 
@@ -761,6 +843,7 @@ export async function archiveWorkspaceContents(
   try {
     storedRecords = await dependencies.agentStorage.listByWorkspace(workspaceId);
   } catch (error) {
+    if (strict) throw error;
     dependencies.sessionLogger?.warn(
       { err: error, workspaceId },
       "Failed to list stored agents during workspace archive; continuing",
@@ -785,12 +868,17 @@ export async function archiveWorkspaceContents(
           : dependencies.agentManager.archiveSnapshot(agentId, archivedAt),
       ),
     ),
-    Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),
+    Promise.allSettled([
+      strict
+        ? dependencies.killTerminalsForWorkspace(workspaceId, true)
+        : dependencies.killTerminalsForWorkspace(workspaceId),
+    ]),
   ]);
 
   for (const [index, result] of agentResults.entries()) {
     const agentId = agentIdsToArchive[index]!;
     if (result.status === "rejected") {
+      if (strict) throw result.reason;
       dependencies.sessionLogger?.warn(
         { err: result.reason, workspaceId, agentId },
         "Workspace archive teardown step failed; continuing",
@@ -798,6 +886,7 @@ export async function archiveWorkspaceContents(
     }
   }
   if (terminalResult?.status === "rejected") {
+    if (strict) throw terminalResult.reason;
     dependencies.sessionLogger?.warn(
       { err: terminalResult.reason, workspaceId },
       "Workspace archive teardown step failed; continuing",
@@ -836,6 +925,7 @@ async function isDirectoryUnreferenced(
 export async function killTerminalsForWorkspace(
   dependencies: KillTerminalsForWorkspaceDependencies,
   workspaceId: string,
+  strict = false,
 ): Promise<void> {
   const terminalManager = dependencies.terminalManager;
   if (!terminalManager) {
@@ -848,6 +938,7 @@ export async function killTerminalsForWorkspace(
       try {
         return await terminalManager.getTerminals(terminalCwd, { workspaceId });
       } catch (error) {
+        if (strict) throw error;
         dependencies.sessionLogger.warn(
           { err: error, cwd: terminalCwd },
           "Failed to enumerate workspace terminals during archive",
@@ -868,7 +959,7 @@ export async function killTerminalsForWorkspace(
     return;
   }
 
-  await Promise.allSettled(
+  const results = await Promise.allSettled(
     terminalIds.map(async (terminalId) => {
       try {
         dependencies.detachTerminalStream?.(terminalId, { emitExit: true });
@@ -877,6 +968,7 @@ export async function killTerminalsForWorkspace(
           forceTimeoutMs: 1500,
         });
       } catch (error) {
+        if (strict) throw error;
         dependencies.sessionLogger.warn(
           { err: error, terminalId },
           "Terminal kill escalation failed during archive; proceeding anyway",
@@ -884,6 +976,9 @@ export async function killTerminalsForWorkspace(
       }
     }),
   );
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
 }
 
 // Archiving the last workspace of a project leaves the project record active.

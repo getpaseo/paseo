@@ -3206,6 +3206,19 @@ export const ProjectGithubCloneRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceArchiveRecordRequestSchema = z.object({
+  type: z.literal("workspace.archive.record.request"),
+  workspaceId: z.string().min(1),
+  requestId: z.string().min(1),
+});
+
+export const WorkspaceGetArchiveRecordReceiptRequestSchema = z.object({
+  type: z.literal("workspace.archive.get_record_receipt.request"),
+  workspaceId: z.string().min(1),
+  archiveRequestId: z.string().min(1),
+  requestId: z.string().min(1),
+});
+
 export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
@@ -4026,6 +4039,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceGithubSearchRepositoriesRequestSchema,
   ProjectGithubCloneRequestSchema,
   ArchiveWorkspaceRequestSchema,
+  WorkspaceArchiveRecordRequestSchema,
+  WorkspaceGetArchiveRecordReceiptRequestSchema,
   WorkspaceCreateRequestSchema,
   AgentCreateRequestSchema,
   CreationSubscribeRequestSchema,
@@ -4424,6 +4439,10 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceRecovery: z.boolean().optional(),
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: z.boolean().optional(),
+        // COMPAT(workspaceArchiveRecord): remove the gate once all supported hosts implement it.
+        workspaceArchiveRecord: z.boolean().optional(),
+        // COMPAT(workspaceArchiveRecordReceipt): remove the gate once all supported hosts implement it.
+        workspaceArchiveRecordReceipt: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
@@ -5470,6 +5489,22 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
     // An undo stopped this archive before it finished; `error` carries the reason.
     canceled: z.boolean().optional(),
+  }),
+});
+
+export const WorkspaceArchiveRecordResponseSchema = ArchiveWorkspaceResponseMessageSchema.extend({
+  type: z.literal("workspace.archive.record.response"),
+});
+
+export const WorkspaceGetArchiveRecordReceiptResponseSchema = z.object({
+  type: z.literal("workspace.archive.get_record_receipt.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaceId: z.string(),
+    archiveRequestId: z.string(),
+    archivedAt: z.string().nullable(),
+    error: z.string().nullable(),
+    removedDirectory: z.literal(false).optional(),
   }),
 });
 
@@ -8319,6 +8354,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
+  WorkspaceArchiveRecordResponseSchema,
+  WorkspaceGetArchiveRecordReceiptResponseSchema,
   FetchAgentResponseMessageSchema,
   FetchAgentTimelineResponseMessageSchema,
   AgentTimelineReplacementMessageSchema,

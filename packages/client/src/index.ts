@@ -212,6 +212,11 @@ export interface PaseoWorkspaceArchiveResult {
   error: string | null;
 }
 
+export type PaseoWorkspaceArchiveRecordReceiptResult = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.archive.get_record_receipt.response" }
+>["payload"];
+
 export type PaseoWorkspaceUpdate = Extract<
   SessionOutboundMessage,
   { type: "workspace_update" }
@@ -275,6 +280,16 @@ export interface PaseoWorkspaceActions {
     workspace: string | PaseoWorkspaceHandle,
     requestId?: string,
   ): Promise<PaseoWorkspaceArchiveResult>;
+  /** Archives the record and leaves its checkout in place. */
+  archiveRecord(
+    workspace: string | PaseoWorkspaceHandle,
+    requestId: string,
+  ): Promise<PaseoWorkspaceArchiveResult>;
+  /** Reads a persisted receipt without retrying the archive. */
+  getArchiveRecordReceipt(
+    workspace: string | PaseoWorkspaceHandle,
+    archiveRequestId: string,
+  ): Promise<PaseoWorkspaceArchiveRecordReceiptResult>;
   /**
    * Local event subscription over the low-level driver's workspace_update stream.
    * The returned function only removes this SDK listener.
@@ -940,6 +955,13 @@ export function createPaseoApi(
       },
       archive: (workspace, requestId) =>
         daemonClient.archiveWorkspace(resolveWorkspaceId(workspace), requestId),
+      archiveRecord: (workspace, requestId) =>
+        daemonClient.archiveWorkspaceRecord(resolveWorkspaceId(workspace), requestId),
+      getArchiveRecordReceipt: (workspace, archiveRequestId) =>
+        daemonClient.getWorkspaceArchiveRecordReceipt(
+          resolveWorkspaceId(workspace),
+          archiveRequestId,
+        ),
       subscribe: listenWorkspaces,
     },
     agents: {
