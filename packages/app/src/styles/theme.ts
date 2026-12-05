@@ -305,6 +305,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
       tint.borderAccent,
       tint.foreground,
       paintHexOver(tint.surface0, tint.surface1),
+      paintHexOver(tint.surface0, tint.surface2),
     ),
 
     accent: tint.accent,
@@ -448,6 +449,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
       tint.borderAccent,
       foreground,
       paintHexOver(tint.surface0, tint.surface1),
+      paintHexOver(tint.surface0, tint.surface2),
     ),
 
     accent: tint.accent,

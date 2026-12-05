@@ -115,6 +115,21 @@ const TRANSLUCENT_HIGH_CONTRAST_CONTROL: PluginThemeContribution = {
   },
 };
 
+const OPAQUE_HIGH_CONTRAST_CONTROL: PluginThemeContribution = {
+  id: "opaque-high-contrast-control",
+  name: "Opaque High-Contrast Control",
+  appearance: "dark",
+  colors: {
+    background: "#101010",
+    foreground: "#fafafa",
+    raised: "#161616",
+    control: "#444444",
+    border: "#333333",
+    mutedForeground: "#a1a1aa",
+    ring: "#52525b",
+  },
+};
+
 const themes: Array<{ name: string; theme: Theme }> = [
   ...THEME_OPTIONS.flatMap((option) =>
     "theme" in option ? [{ name: option.name, theme: option.theme as Theme }] : [],
@@ -127,6 +142,7 @@ const themes: Array<{ name: string; theme: Theme }> = [
     TRANSLUCENT_DARK,
     TRANSLUCENT_LIGHT,
     TRANSLUCENT_HIGH_CONTRAST_CONTROL,
+    OPAQUE_HIGH_CONTRAST_CONTROL,
   ].map((contribution) => ({
     name: `plugin ${contribution.name}`,
     theme: buildPluginTheme(contribution),

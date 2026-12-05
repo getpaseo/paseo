@@ -145,19 +145,32 @@ export function deriveSidebarStateText(
   return stepContrast(surface, foreground, TERTIARY_TEXT_FLOOR);
 }
 
+function closestToForeground(candidates: readonly string[], foreground: string): string {
+  return candidates.reduce((best, candidate) =>
+    contrastRatio(candidate, foreground) < contrastRatio(best, foreground) ? candidate : best,
+  );
+}
+
 /**
  * Neutral focus border stepped from `borderAccent` toward `foreground`.
  *
  * When `borderAccent` is translucent, the focus border stays translucent (calibrated against
- * `surface`) so it also scales cleanly over independently coloured control surfaces (`surface2`).
+ * `surface1`) so it scales cleanly over both `surface1` (composer) and `surface2` (`SearchField`,
+ * `MenuTextField`). When `borderAccent` is opaque, stepping starts from whichever of
+ * `[borderAccent, surface1, surface2]` already sits closest to `foreground` so focus never lands
+ * on `surface2`.
  */
 export function deriveBorderFocus(
   borderAccent: string,
   foreground: string,
-  surface: string,
+  surface1: string,
+  surface2: string,
 ): string {
-  const painted = paintHexOver(surface, borderAccent);
-  const target = stepContrast(painted, foreground, BORDER_FOCUS_STEP);
-  if (!isTranslucentHexColor(borderAccent)) return target;
-  return translucentStep(surface, foreground, contrastRatio(surface, target));
+  if (isTranslucentHexColor(borderAccent)) {
+    const painted = paintHexOver(surface1, borderAccent);
+    const target = stepContrast(painted, foreground, BORDER_FOCUS_STEP);
+    return translucentStep(surface1, foreground, contrastRatio(surface1, target));
+  }
+  const base = closestToForeground([borderAccent, surface1, surface2], foreground);
+  return stepContrast(base, foreground, BORDER_FOCUS_STEP);
 }
