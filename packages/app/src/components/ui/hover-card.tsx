@@ -22,7 +22,15 @@ import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-p
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
-import { computePosition, type Alignment, type Placement, type Rect } from "./anchor";
+import {
+  computePosition,
+  displayAreaBesideObstacles,
+  fitSurfaceWidth,
+  type Alignment,
+  type Placement,
+  type Rect,
+} from "./anchor";
+import { readPresentedBrowserRects } from "@/desktop/browser/resident-webviews";
 
 const CLOSE_GRACE_MS = 100;
 
@@ -368,6 +376,9 @@ function HoverCardSurface({
 }): ReactElement {
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
+  // Width left beside a presented browser. Moving the card cannot make it fit a pane narrower
+  // than the card, so the card is capped to this and wraps; the next layout places it again.
+  const [maxWidth, setMaxWidth] = useState<number | undefined>(undefined);
 
   const place = useCallback(() => {
     const triggerRect = readDomRect(triggerRef.current);
@@ -375,10 +386,18 @@ function HoverCardSurface({
     const content = contentRef.current as unknown as HTMLElement | null;
     if (!triggerRect || !overlayRect || !content) return;
     const { width, height } = Dimensions.get("window");
+    // A presented desktop browser paints above this card, so keep the card out of it.
+    const displayArea = displayAreaBesideObstacles({
+      displayArea: { x: 0, y: 0, width, height },
+      triggerRect,
+      obstacles: readPresentedBrowserRects(),
+    });
+    const fittedMaxWidth = fitSurfaceWidth({}, displayArea.width).maxWidth;
+    setMaxWidth((current) => (current === fittedMaxWidth ? current : fittedMaxWidth));
     const { x, y, actualPlacement } = computePosition({
       triggerRect,
       contentSize: { width: content.offsetWidth, height: content.offsetHeight },
-      displayArea: { x: 0, y: 0, width, height },
+      displayArea,
       placement,
       flipHorizontal: true,
       alignment,
@@ -398,7 +417,7 @@ function HoverCardSurface({
     () => ({ position: "absolute" as const, ...(position ?? { top: -9999, left: -9999 }) }),
     [position],
   );
-  const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
+  const surfaceStyle = useMemo(() => [styles.surface, style, { maxWidth }], [style, maxWidth]);
 
   return (
     <View
