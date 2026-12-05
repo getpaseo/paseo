@@ -56,11 +56,7 @@ export function createLinkOpener(deps: LinkOpenerDeps): (url: string) => Promise
       }
     }
 
-    try {
-      await deps.openNativeUrl(classified.url);
-    } catch (error) {
-      console.warn("[openExternalUrl] Failed to open external URL", error);
-    }
+    await deps.openNativeUrl(classified.url);
   };
 }
 

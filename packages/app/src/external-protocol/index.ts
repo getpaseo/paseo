@@ -16,6 +16,18 @@ export function authorizeMobileExternalProtocol(url: string): Promise<boolean> {
   return getMobileExternalProtocolRuntime().policy.authorize(url);
 }
 
+const MOBILE_APPROVALS_HANDLE: ExternalProtocolApprovalsHandle = {
+  listAllowedProtocols: () => getMobileExternalProtocolRuntime().policy.listAllowedProtocols(),
+  resetAllowedProtocols: () => getMobileExternalProtocolRuntime().policy.resetAllowedProtocols(),
+};
+
+/**
+ * Returns the mobile remembered-protocol management handle with stable method references.
+ */
+export function getMobileExternalProtocolApprovalsHandle(): ExternalProtocolApprovalsHandle {
+  return MOBILE_APPROVALS_HANDLE;
+}
+
 /**
  * Returns the platform's remembered-protocol management handle on Desktop and Mobile,
  * or `null` on plain browser web (where the browser owns external protocol approvals).
@@ -29,11 +41,7 @@ export function getExternalProtocolApprovalsHandle(): ExternalProtocolApprovalsH
     };
   }
   if (isNative) {
-    const policy = getMobileExternalProtocolRuntime().policy;
-    return {
-      listAllowedProtocols: () => policy.listAllowedProtocols(),
-      resetAllowedProtocols: () => policy.resetAllowedProtocols(),
-    };
+    return MOBILE_APPROVALS_HANDLE;
   }
   return null;
 }

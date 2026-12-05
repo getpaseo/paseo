@@ -6,6 +6,11 @@ import { I18nextProvider } from "react-i18next";
 import { SettingsCard } from "@/components/settings";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
+import {
+  type ExternalProtocolApprovalsHandle,
+  getMobileExternalProtocolApprovalsHandle,
+} from "@/external-protocol";
+import { getMobileExternalProtocolRuntime } from "@/external-protocol/internal/mobile-policy";
 import { ExternalAppLinksRow } from "./external-app-links-row";
 
 function createTestNavigation() {
@@ -55,7 +60,10 @@ afterEach(() => {
   delete window.paseoDesktop;
 });
 
-function mount(navigation: ReturnType<typeof createTestNavigation>["navigation"]) {
+function mount(
+  navigation: ReturnType<typeof createTestNavigation>["navigation"],
+  getApprovalsHandle?: () => ExternalProtocolApprovalsHandle | null,
+) {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -65,7 +73,7 @@ function mount(navigation: ReturnType<typeof createTestNavigation>["navigation"]
         <I18nextProvider i18n={i18n}>
           <ToastProvider>
             <SettingsCard>
-              <ExternalAppLinksRow />
+              <ExternalAppLinksRow getApprovalsHandle={getApprovalsHandle} />
             </SettingsCard>
           </ToastProvider>
         </I18nextProvider>
@@ -127,5 +135,39 @@ describe("ExternalAppLinksRow", () => {
     });
     expect(resetButton?.getAttribute("aria-disabled")).not.toBe("true");
     expect(listAllowedProtocols).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads once while focused through the mobile approvals handle without looping", async () => {
+    const mobileRuntime = getMobileExternalProtocolRuntime();
+    await mobileRuntime.policy.resetAllowedProtocols();
+    const listSpy = vi.spyOn(mobileRuntime.policy, "listAllowedProtocols");
+
+    try {
+      const nav = createTestNavigation();
+      mount(nav.navigation, getMobileExternalProtocolApprovalsHandle);
+
+      await vi.waitFor(() => {
+        expect(container?.textContent).toContain("Ask before opening custom app links");
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        nav.blur();
+      });
+      act(() => {
+        nav.focus();
+      });
+
+      await vi.waitFor(() => {
+        expect(listSpy).toHaveBeenCalledTimes(2);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(listSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      listSpy.mockRestore();
+      await mobileRuntime.policy.resetAllowedProtocols();
+    }
   });
 });

@@ -462,7 +462,11 @@ async function dispatchExternalUrl(input: {
     current.onOpenBrowserUrl(input.url);
     return;
   }
-  await openExternalUrl(input.url);
+  try {
+    await openExternalUrl(input.url);
+  } catch (error) {
+    console.warn("[AssistantFileLink] Failed to open external URL", error);
+  }
 }
 
 async function dispatchUnresolvedError(input: {

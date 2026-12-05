@@ -50,7 +50,11 @@ function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }):
     if (linkKind !== "web" || !getIsElectron() || !workspace || !workspaceId) return null;
     return () => openUrlInWorkspaceBrowser({ serverId: workspace.serverId, workspaceId, url });
   }, [linkKind, url, workspace]);
-  const openLink = useCallback(() => void openExternalUrl(url), [url]);
+  const openLink = useCallback(() => {
+    void openExternalUrl(url).catch((error) => {
+      console.warn("[LinkMenu] Failed to open external URL", error);
+    });
+  }, [url]);
   const copy = useCallback(() => {
     void Clipboard.setStringAsync(url).then(
       () => toast.copied(t("workspace.linkActions.linkCopiedLabel")),

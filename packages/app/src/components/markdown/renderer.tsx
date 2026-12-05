@@ -222,7 +222,9 @@ const MarkdownPart = memo(function MarkdownPart({
   const pressLink = useStableEvent((event: LinkPressEvent) => {
     const link = readLink(event);
     if (link.kind === "web") {
-      void openExternalUrl(link.url);
+      void openExternalUrl(link.url).catch((error) => {
+        console.warn("[MarkdownRenderer] Failed to open external URL", error);
+      });
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);
     } else if (link.kind === "source") {
