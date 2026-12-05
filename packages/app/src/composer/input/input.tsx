@@ -572,6 +572,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
         }
         return;
       }
+      if (event.clipboardData?.getData("text/plain")) return;
       if (!isConnected || !onAddImages) return;
 
       event.preventDefault();
