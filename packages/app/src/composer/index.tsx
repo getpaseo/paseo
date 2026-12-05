@@ -1046,7 +1046,13 @@ function ComposerAutocompleteBinding({
   ]);
   const selectOption = autocomplete.onSelectOption;
   const onSelect = useCallback(
-    (option: AutocompleteOption) => selectOption(option, inputRef.current?.getInputSnapshot()),
+    (option: AutocompleteOption) => {
+      const input = inputRef.current;
+      const snapshot = input?.getInputSnapshot();
+      // The clicked suggestion takes focus. Restore it before applying the edit.
+      input?.focus();
+      selectOption(option, snapshot);
+    },
     [selectOption, inputRef],
   );
   return (
