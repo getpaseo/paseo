@@ -8,6 +8,8 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { buildShortcutSections, filterShortcutHelpSections } from "@/core-actions";
 import { getDisplayPlatform, useKeybindings } from "@/keyboard";
+import { usePluginShortcutSections } from "@/plugins/shortcuts";
+import { useInstalledPlugins } from "@/plugins/registry";
 
 const SNAP_POINTS: string[] = ["70%", "92%"];
 
@@ -16,16 +18,6 @@ export function KeyboardShortcutsDialog() {
   const open = useKeyboardShortcutsStore((s) => s.shortcutsDialogOpen);
   const setOpen = useKeyboardShortcutsStore((s) => s.setShortcutsDialogOpen);
   const [query, setQuery] = useState("");
-
-  const shortcutOs = getShortcutOs();
-  // Effective bindings, so a shortcut the user unassigned lists no keys here
-  // instead of advertising a default that no longer fires.
-  const bindings = useKeybindings();
-  const sections = useMemo(() => buildShortcutSections(bindings, getDisplayPlatform()), [bindings]);
-  const visibleSections = useMemo(
-    () => filterShortcutHelpSections({ sections, query, translate: t, shortcutOs }),
-    [query, sections, shortcutOs, t],
-  );
 
   useEffect(() => {
     if (!open) setQuery("");
@@ -53,32 +45,59 @@ export function KeyboardShortcutsDialog() {
       testID="keyboard-shortcuts-dialog"
       snapPoints={SNAP_POINTS}
     >
-      <View testID="keyboard-shortcuts-dialog-content" style={styles.content}>
-        {visibleSections.map((section) => (
-          <View key={section.id} style={styles.section}>
-            <Text style={styles.sectionTitle}>{t(section.titleKey)}</Text>
-            <View style={styles.rows}>
-              {section.rows.map((row) => (
-                <View key={row.id} style={styles.row} testID={`shortcut-help-row-${row.id}`}>
-                  <View style={styles.rowText}>
-                    <Text style={styles.rowLabel}>{t(row.labelKey)}</Text>
-                    {row.noteKey ? <Text style={styles.rowNote}>{t(row.noteKey)}</Text> : null}
-                  </View>
-                  {row.chord === null ? (
-                    <Text style={styles.rowUnassigned}>{t("settings.shortcuts.unassigned")}</Text>
-                  ) : (
-                    <Shortcut chord={row.chord} style={styles.rowShortcut} />
-                  )}
-                </View>
-              ))}
-            </View>
-          </View>
-        ))}
-        {visibleSections.length === 0 ? (
-          <Text style={styles.empty}>{t("common.empty.noResults")}</Text>
-        ) : null}
-      </View>
+      <ShortcutsDialogContent query={query} />
     </AdaptiveModalSheet>
+  );
+}
+
+function ShortcutsDialogContent({ query }: { query: string }) {
+  const { t } = useTranslation();
+  const shortcutOs = getShortcutOs();
+  // Effective bindings, so a shortcut the user unassigned lists no keys here
+  // instead of advertising a default that no longer fires.
+  const bindings = useKeybindings();
+  const pluginSections = usePluginShortcutSections(useInstalledPlugins());
+  const sections = useMemo(
+    () =>
+      buildShortcutSections({
+        bindings,
+        platform: getDisplayPlatform(),
+        translate: t,
+        sections: pluginSections,
+      }),
+    [bindings, pluginSections, t],
+  );
+  const visibleSections = useMemo(
+    () => filterShortcutHelpSections({ sections, query, shortcutOs }),
+    [query, sections, shortcutOs],
+  );
+
+  return (
+    <View testID="keyboard-shortcuts-dialog-content" style={styles.content}>
+      {visibleSections.map((section) => (
+        <View key={section.id} style={styles.section}>
+          <Text style={styles.sectionTitle}>{section.title}</Text>
+          <View style={styles.rows}>
+            {section.rows.map((row) => (
+              <View key={row.id} style={styles.row} testID={`shortcut-help-row-${row.id}`}>
+                <View style={styles.rowText}>
+                  <Text style={styles.rowLabel}>{row.label}</Text>
+                  {row.note ? <Text style={styles.rowNote}>{row.note}</Text> : null}
+                </View>
+                {row.chord === null ? (
+                  <Text style={styles.rowUnassigned}>{t("settings.shortcuts.unassigned")}</Text>
+                ) : (
+                  <Shortcut chord={row.chord} style={styles.rowShortcut} />
+                )}
+              </View>
+            ))}
+          </View>
+        </View>
+      ))}
+      {visibleSections.length === 0 ? (
+        <Text style={styles.empty}>{t("common.empty.noResults")}</Text>
+      ) : null}
+    </View>
   );
 }
 

@@ -197,8 +197,8 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
 export interface ShortcutRow {
   /** The action id. */
   id: string;
-  labelKey: string;
-  noteKey?: string;
+  label: string;
+  note?: string;
   /** The binding a rebind edits: the action's first binding on this platform. */
   binding: EffectiveKeybinding;
   /** The keys that fire it, or `null` when the user unassigned it. */
@@ -207,12 +207,19 @@ export interface ShortcutRow {
 
 export interface ShortcutSection {
   id: string;
-  titleKey: string;
+  title: string;
   rows: ShortcutRow[];
 }
 
+/** A section listed after core's, such as one per plugin, with its text resolved. */
+export interface ShortcutSectionInput {
+  id: string;
+  title: string;
+  rows: readonly { actionId: string; label: string }[];
+}
+
 function rowFor(
-  definition: ShortcutRowDefinition,
+  definition: { actionId: string; label: string; note?: string },
   bindings: readonly EffectiveKeybinding[],
   platform: DisplayPlatform,
 ): ShortcutRow | null {
@@ -225,20 +232,35 @@ function rowFor(
   }
   return {
     id: definition.actionId,
-    labelKey: definition.labelKey,
-    ...(definition.noteKey ? { noteKey: definition.noteKey } : {}),
+    label: definition.label,
+    ...(definition.note ? { note: definition.note } : {}),
     binding,
     chord: binding.parsedChord.length === 0 ? null : chordStringToShortcutKeys(binding.combo),
   };
 }
 
-/** The shortcut sections for this platform. A row with no binding here is left out. */
-export function buildShortcutSections(
-  bindings: readonly EffectiveKeybinding[],
-  platform: DisplayPlatform,
-): ShortcutSection[] {
-  return SHORTCUT_SECTIONS.flatMap((section) => {
+/**
+ * The shortcut sections for this platform: core's, then `sections` in order. A
+ * row with no binding here is left out, and so is a section left empty.
+ */
+export function buildShortcutSections(input: {
+  bindings: readonly EffectiveKeybinding[];
+  platform: DisplayPlatform;
+  translate: (key: string) => string;
+  sections?: readonly ShortcutSectionInput[];
+}): ShortcutSection[] {
+  const { bindings, platform, translate } = input;
+  const core: ShortcutSectionInput[] = SHORTCUT_SECTIONS.map((section) => ({
+    id: section.id,
+    title: translate(section.titleKey),
+    rows: section.rows.map((row) => ({
+      actionId: row.actionId,
+      label: translate(row.labelKey),
+      ...(row.noteKey ? { note: translate(row.noteKey) } : {}),
+    })),
+  }));
+  return [...core, ...(input.sections ?? [])].flatMap((section) => {
     const rows = section.rows.flatMap((row) => rowFor(row, bindings, platform) ?? []);
-    return rows.length > 0 ? [{ id: section.id, titleKey: section.titleKey, rows }] : [];
+    return rows.length > 0 ? [{ id: section.id, title: section.title, rows }] : [];
   });
 }

@@ -1,3 +1,4 @@
+import { ActionCover } from "@/actions";
 import {
   createContext,
   useCallback,
@@ -447,7 +448,9 @@ function MenuSheetSurface({
   const contextBridge = useCallback<ContextBridge>(
     (content) => (
       <MenuContextProvider value={menu}>
-        <MenuSurfaceContext.Provider value={surfaceValue}>{content}</MenuSurfaceContext.Provider>
+        <MenuSurfaceContext.Provider value={surfaceValue}>
+          <ActionCover name="paseo/menu">{content}</ActionCover>
+        </MenuSurfaceContext.Provider>
       </MenuContextProvider>
     ),
     [menu, surfaceValue],

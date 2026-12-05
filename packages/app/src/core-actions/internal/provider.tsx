@@ -12,6 +12,7 @@ import {
   createActionScopeStore,
   type ActionRegistry,
   type ActionScopeStore,
+  type OrderOwners,
 } from "@/actions";
 import {
   createKeybindingRegistry,
@@ -44,9 +45,9 @@ export interface CoreRegistries {
   keybindings: KeybindingRegistry;
 }
 
-function registerCore(runs: RunsSlot): CoreRegistries {
+function registerCore(runs: RunsSlot, orderOwners?: OrderOwners): CoreRegistries {
   const scopes = createActionScopeStore();
-  const actions = createActionRegistry({ scopes });
+  const actions = createActionRegistry({ scopes, ...(orderOwners ? { orderOwners } : {}) });
   const keybindings = createKeybindingRegistry({ actions, scopes });
   // Only the app shell's actions get a `run`. An action a mounted surface runs
   // must stay unavailable while no surface handles it, so its chords do not
@@ -81,12 +82,19 @@ export function createCoreRegistries(runs: Partial<AppShellRuns> = {}): CoreRegi
 /**
  * Creates the app's action and keybinding registries and registers every
  * `paseo/*` action and default shortcut, so Settings and badges see them
- * before any surface mounts. Mount it once, at the app root.
+ * before any surface mounts. Mount it once, at the app root. `orderOwners`
+ * picks which owner's `run` an action with several owners tries first.
  */
-export function CoreActionsProvider({ children }: { children: ReactNode }) {
+export function CoreActionsProvider({
+  orderOwners,
+  children,
+}: {
+  orderOwners?: OrderOwners;
+  children: ReactNode;
+}) {
   const [core] = useState(() => {
     const runs: RunsSlot = { current: {} };
-    return { runs, ...registerCore(runs) };
+    return { runs, ...registerCore(runs, orderOwners) };
   });
   const { overrides } = useKeyboardShortcutOverrides();
 

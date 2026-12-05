@@ -39,24 +39,41 @@ export function useActionRegistry(): ActionRegistry {
   return useActionRegistries().actions;
 }
 
+export interface UseActionScopeOptions {
+  active: boolean;
+  /**
+   * For an overlay, such as a dialog, menu or the Command Center: while open,
+   * it hides every scope not mounted inside it. Wrap its content in
+   * `ActionScope` so the scopes inside stay active.
+   */
+  covers?: boolean;
+}
+
 /**
- * Activates `name` while `active` holds, as the innermost scope. Returns the
- * activation, or `null` while inactive. Pass it to `ActionScope` or to
- * `useActionHandler`'s `scope` option.
+ * Activates `name` while `active` holds, as the innermost scope, inside the
+ * enclosing `ActionScope`. Returns the activation, or `null` while inactive.
+ * A scope inside an inactive surface stays inactive; an overlay opens anyway.
+ * Pass the activation to `ActionScope` or to `useActionHandler`'s `scope`.
  */
-export function useActionScope(name: string, options: { active: boolean }): ScopeActivation | null {
+export function useActionScope(
+  name: string,
+  options: UseActionScopeOptions,
+): ScopeActivation | null {
   const { scopes } = useActionRegistries();
+  const enclosingScope = useContext(EnclosingScopeContext);
   const [activation, setActivation] = useState<ScopeActivation | null>(null);
-  const { active } = options;
+  const covers = options.covers ?? false;
+  const parent = enclosingScope ?? null;
+  const active = options.active && (covers || enclosingScope !== null);
   useEffect(() => {
     if (!active) return;
-    const next = scopes.activate(name);
+    const next = scopes.activate(name, { parent, covers });
     setActivation(next);
     return () => {
       next.release();
       setActivation((current) => (current === next ? null : current));
     };
-  }, [scopes, name, active]);
+  }, [scopes, name, active, parent, covers]);
   return active ? activation : null;
 }
 
@@ -71,6 +88,16 @@ export function ActionScope({
   return (
     <EnclosingScopeContext.Provider value={activation}>{children}</EnclosingScopeContext.Provider>
   );
+}
+
+/**
+ * The content of an open overlay, such as a dialog, menu or the Command
+ * Center. While mounted it hides every scope that is not mounted inside it,
+ * so a key the surface beneath binds does nothing until the overlay closes.
+ */
+export function ActionCover({ name, children }: { name: string; children: ReactNode }) {
+  const activation = useActionScope(name, { active: true, covers: true });
+  return <ActionScope activation={activation}>{children}</ActionScope>;
 }
 
 export interface UseActionHandlerOptions {

@@ -1,3 +1,4 @@
+import type { PluginActionContribution, PluginKeybindingContribution } from "./actions.js";
 import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
 import type { PluginText } from "../text.js";
 import type { ComponentType } from "react";
@@ -351,6 +352,10 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
    * Registers a workspace-scoped panel receiving `{}` in `params`.
    */
   addWorkspacePanel(contribution: PluginWorkspacePanelContribution<PluginText>): PluginCleanup;
+  /** Adds an action the user can run by keybinding or Command Center; see `useActionHandler`. */
+  addAction(contribution: PluginActionContribution<PluginText>): PluginCleanup;
+  /** Adds keys that run one of this plugin's actions. Users can change them in Settings. */
+  addKeybinding(contribution: PluginKeybindingContribution): PluginCleanup;
   addCommandCenterItem(
     contribution: PluginCommandCenterItemContribution<PluginText>,
   ): PluginCleanup;
@@ -581,7 +586,19 @@ interface PluginCommandCenterItemBase<Text extends PluginText = string> {
   keywords?: readonly string[];
 }
 
+/**
+ * A Command Center row that runs one of the plugin's actions. It shows the action's title, icon and
+ * keys, and appears where the action's `context` can run.
+ */
+export interface PluginCommandCenterActionItem {
+  id: string;
+  /** The id of an action this plugin added. */
+  action: string;
+  keywords?: readonly string[];
+}
+
 export type PluginCommandCenterItemContribution<Text extends PluginText = string> =
+  | PluginCommandCenterActionItem
   | (PluginCommandCenterItemBase<Text> & {
       context: "global";
       onSelect(context: PluginGlobalCommandContext): void | Promise<void>;

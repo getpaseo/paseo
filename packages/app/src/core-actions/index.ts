@@ -4,7 +4,7 @@ export { useAppShellActions } from "./internal/app-shell-actions";
 export { useCoreKeyboardShortcuts } from "./internal/keyboard-shortcuts";
 export { buildShortcutSections } from "./internal/sections";
 export { filterShortcutHelpSections } from "./internal/help-search";
-export type { ShortcutRow, ShortcutSection } from "./internal/sections";
+export type { ShortcutRow, ShortcutSection, ShortcutSectionInput } from "./internal/sections";
 export {
   getWorkspaceSwitcherCycleKey,
   getWorkspaceSwitcherReleaseModifier,

@@ -121,8 +121,12 @@ function expectNoShortcutResolution(input: {
   expect(result.chordPending).toBe(false);
 }
 
+function translate(key: string): string {
+  return `t:${key}`;
+}
+
 function sectionsFor(platform: DisplayPlatform, overrides: ShortcutOverrides = {}) {
-  return buildShortcutSections(effectiveBindings(overrides), platform);
+  return buildShortcutSections({ bindings: effectiveBindings(overrides), platform, translate });
 }
 
 function findRow(sections: readonly ShortcutSection[], actionId: string) {
@@ -1008,7 +1012,7 @@ describe("shortcut sections", () => {
     });
   });
 
-  it("returns stable i18n keys for section titles and rows", () => {
+  it("resolves section titles, row labels and notes through the caller's translate", () => {
     const sections = sectionsFor({ isMac: true, usesDesktopBindings: true });
     const workspaces = sections.find((section) => section.id === "workspaces");
     const layout = sections.find((section) => section.id === "layout");
@@ -1016,11 +1020,43 @@ describe("shortcut sections", () => {
     const cycleAgentMode = findRow(sections, "paseo/message-input.mode-cycle");
     const showShortcuts = findRow(sections, "paseo/shortcuts-dialog.toggle");
 
-    expect(workspaces?.titleKey).toBe("settings.shortcuts.sections.workspaces");
-    expect(layout?.titleKey).toBe("settings.shortcuts.sections.layout");
-    expect(openProject?.labelKey).toBe("settings.shortcuts.help.openProject");
-    expect(cycleAgentMode?.labelKey).toBe("settings.shortcuts.help.cycleAgentMode");
-    expect(showShortcuts?.noteKey).toBe("settings.shortcuts.helpNotes.showKeyboardShortcuts");
+    expect(workspaces?.title).toBe("t:settings.shortcuts.sections.workspaces");
+    expect(layout?.title).toBe("t:settings.shortcuts.sections.layout");
+    expect(openProject?.label).toBe("t:settings.shortcuts.help.openProject");
+    expect(cycleAgentMode?.label).toBe("t:settings.shortcuts.help.cycleAgentMode");
+    expect(showShortcuts?.note).toBe("t:settings.shortcuts.helpNotes.showKeyboardShortcuts");
+  });
+
+  it("lists given sections after core's, without rows that have no binding", () => {
+    const core = createRecordingCoreRegistries();
+    core.actions.registerAction({ id: "plugin-inbox/open", title: "Open Inbox" });
+    core.actions.registerAction({ id: "plugin-inbox/refresh", title: "Refresh" });
+    core.keybindings.registerBinding({
+      id: "plugin-inbox/open",
+      actionId: "plugin-inbox/open",
+      combo: "Mod+Shift+I",
+    });
+    const sections = buildShortcutSections({
+      bindings: core.keybindings.getBindings(),
+      platform: { isMac: true, usesDesktopBindings: true },
+      translate,
+      sections: [
+        {
+          id: "plugin:inbox",
+          title: "Inbox",
+          rows: [
+            { actionId: "plugin-inbox/open", label: "Open Inbox" },
+            { actionId: "plugin-inbox/refresh", label: "Refresh" },
+          ],
+        },
+      ],
+    });
+
+    expect(sections.at(-1)).toMatchObject({
+      id: "plugin:inbox",
+      title: "Inbox",
+      rows: [{ id: "plugin-inbox/open", label: "Open Inbox" }],
+    });
   });
 
   function listedRowIds(platform: Parameters<typeof sectionsFor>[0]): string[] {
@@ -1413,7 +1449,11 @@ describe("unassigned shortcuts", () => {
     // this to hide Reset, which would otherwise be a dead button landing on the
     // same "Not set" state Clear already produced.
     it("reports no default and lists no keys for a binding that ships without a combo", () => {
-      const sections = buildShortcutSections(withoutDefaultCombo(TAB_NEW_BINDING), desktopNonMac);
+      const sections = buildShortcutSections({
+        bindings: withoutDefaultCombo(TAB_NEW_BINDING),
+        platform: desktopNonMac,
+        translate,
+      });
       const row = findRow(sections, TAB_MENU);
 
       expect(row?.binding.defaultCombo).toBe("");

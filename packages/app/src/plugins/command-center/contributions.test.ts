@@ -122,7 +122,10 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
         Component: () => null,
       },
     ],
+    actions: [{ id: "open", title: "Open review", icon: "Scan", context: "workspace" }],
+    keybindings: [],
     commandCenterItems: [
+      { id: "open-review", action: "open", keywords: ["inspect"] },
       {
         id: "global",
         title: "Global review",
@@ -190,6 +193,8 @@ describe("plugin Command Center contributions", () => {
         openAgentPanel() {},
       },
       reportError() {},
+      shortcutKeys: () => null,
+      dispatch() {},
     };
 
     expect(
@@ -205,14 +210,14 @@ describe("plugin Command Center contributions", () => {
         workspaceId: workspace.id,
         agentId: null,
       }).map((item) => item.id),
-    ).toEqual(["review:global", "review:workspace"]);
+    ).toEqual(["review:open-review", "review:global", "review:workspace"]);
     expect(
       buildPluginCommandCenterContributions({
         ...common,
         workspaceId: workspace.id,
         agentId: agent.id,
       }).map((item) => item.id),
-    ).toEqual(["review:global", "review:workspace", "review:agent"]);
+    ).toEqual(["review:open-review", "review:global", "review:workspace", "review:agent"]);
   });
 
   it("supplies the direct API, typed RPC, snapshots, and narrow navigation", async () => {
@@ -247,6 +252,8 @@ describe("plugin Command Center contributions", () => {
       reportError(error) {
         throw error;
       },
+      shortcutKeys: () => null,
+      dispatch() {},
     });
 
     await actions.find((action) => action.id === "review:agent")?.run?.();
@@ -255,6 +262,38 @@ describe("plugin Command Center contributions", () => {
     // Commands use the plugin's one client.
     expect(receivedPaseo).toBe(installed.paseo);
     expect(opened).toEqual(["review/surface/main", "review/agent/details/agent-1/explorer"]);
+  });
+
+  it("runs an action row through the action, with the action's title and keys", () => {
+    const dispatched: string[] = [];
+    const rows = buildPluginCommandCenterContributions({
+      plugins: [plugin(() => undefined)],
+      state: stateSource(),
+      workspaceId: workspace.id,
+      agentId: null,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      shortcutKeys: (actionId) =>
+        actionId === "plugin-review/open" ? [["mod", "shift", "r"]] : null,
+      dispatch(actionId) {
+        dispatched.push(actionId);
+      },
+    });
+    const row = rows.find((candidate) => candidate.id === "review:open-review");
+
+    expect(row?.presentation).toMatchObject({
+      kind: "action",
+      title: "Open review",
+      shortcutKeys: [["mod", "shift", "r"]],
+    });
+    expect(row?.keywords).toEqual(["inspect"]);
+    void row?.run?.();
+    expect(dispatched).toEqual(["plugin-review/open"]);
   });
 
   it("removes every contribution when its installation disappears", () => {
@@ -271,6 +310,8 @@ describe("plugin Command Center contributions", () => {
           openAgentPanel() {},
         },
         reportError() {},
+        shortcutKeys: () => null,
+        dispatch() {},
       }),
     ).toEqual([]);
   });

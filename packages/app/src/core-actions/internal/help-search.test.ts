@@ -26,14 +26,17 @@ function translate(key: string): string {
 function sections(overrides: ShortcutOverrides = {}) {
   const { keybindings } = createCoreRegistries();
   keybindings.setOverrides(overrides);
-  return buildShortcutSections(keybindings.getBindings(), MAC_DESKTOP);
+  return buildShortcutSections({
+    bindings: keybindings.getBindings(),
+    platform: MAC_DESKTOP,
+    translate,
+  });
 }
 
 function filter(query: string, overrides: ShortcutOverrides = {}) {
   return filterShortcutHelpSections({
     sections: sections(overrides),
     query,
-    translate,
     shortcutOs: "mac",
   });
 }

@@ -94,6 +94,79 @@ describe("ActionScopeStore", () => {
   });
 });
 
+describe("ActionScopeStore overlays", () => {
+  it("hides the scopes beneath an open overlay and keeps the scopes inside it", () => {
+    const scopes = createActionScopeStore();
+    const list = scopes.activate("inbox/list");
+    const dialog = scopes.activate("paseo/dialog", { covers: true });
+    const field = scopes.activate("inbox/field", { parent: dialog });
+
+    expect(scopes.getActiveScopes()).toEqual(["paseo/dialog", "inbox/field"]);
+    expect(scopes.depthOf(list)).toBeNull();
+    expect([scopes.depthOf(dialog), scopes.depthOf(field)]).toEqual([1, 2]);
+
+    field.release();
+    dialog.release();
+    expect(scopes.getActiveScopes()).toEqual(["inbox/list"]);
+    expect(scopes.depthOf(list)).toBe(1);
+    list.release();
+  });
+
+  it("keeps a scope that activates beneath an open overlay hidden until the overlay closes", () => {
+    const scopes = createActionScopeStore();
+    const dialog = scopes.activate("paseo/dialog", { covers: true });
+    const list = scopes.activate("inbox/list");
+
+    expect(scopes.getActiveScopes()).toEqual(["paseo/dialog"]);
+    expect(scopes.depthOf(list)).toBeNull();
+
+    dialog.release();
+    expect(scopes.getActiveScopes()).toEqual(["inbox/list"]);
+    list.release();
+  });
+
+  it("lets an overlay opened from inside another overlay hide the outer one's scopes", () => {
+    const scopes = createActionScopeStore();
+    const dialog = scopes.activate("paseo/dialog", { covers: true });
+    const list = scopes.activate("inbox/list", { parent: dialog });
+    const menu = scopes.activate("paseo/menu", { covers: true, parent: list });
+    const popoverList = scopes.activate("inbox/list", { parent: menu });
+
+    expect(scopes.getActiveScopes()).toEqual(["paseo/menu", "inbox/list"]);
+    expect(scopes.depthOf(list)).toBeNull();
+    expect(scopes.depthOf(popoverList)).toBe(2);
+
+    popoverList.release();
+    menu.release();
+    expect(scopes.getActiveScopes()).toEqual(["paseo/dialog", "inbox/list"]);
+    expect(scopes.depthOf(list)).toBe(2);
+    list.release();
+    dialog.release();
+  });
+
+  it("does not run a handler whose scope an overlay hides, and runs it again once it closes", () => {
+    const { registry, scopes } = createHarness();
+    const calls: string[] = [];
+    const list = scopes.activate("inbox/list");
+    registry.registerHandler(
+      "inbox/item.next",
+      () => {
+        calls.push("list");
+      },
+      { scope: list },
+    );
+
+    const dialog = scopes.activate("paseo/dialog", { covers: true });
+    expect(registry.canDispatch("inbox/item.next")).toBe(false);
+    expect(registry.dispatch("inbox/item.next")).toBe(false);
+
+    dialog.release();
+    expect(registry.dispatch("inbox/item.next")).toBe(true);
+    expect(calls).toEqual(["list"]);
+    list.release();
+  });
+});
+
 describe("ActionRegistry", () => {
   it("validates namespaced action ids", () => {
     const { registry } = createHarness();

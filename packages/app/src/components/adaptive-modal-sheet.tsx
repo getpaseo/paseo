@@ -1,3 +1,4 @@
+import { ActionCover } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
@@ -872,18 +873,20 @@ function AdaptiveModalSheetPresentation({
         presentation={presentation}
       >
         <OverlayLayerProvider layer={modalLayer}>
-          <CompactSheetBody
-            header={header}
-            showCloseButton={showCloseButton}
-            onClose={onClose}
-            testID={testID}
-            footer={footerView}
-            scrollable={scrollable}
-            bodyStyle={bodyStyle}
-            contentStyle={contentStyle}
-          >
-            {children}
-          </CompactSheetBody>
+          <ActionCover name="paseo/dialog">
+            <CompactSheetBody
+              header={header}
+              showCloseButton={showCloseButton}
+              onClose={onClose}
+              testID={testID}
+              footer={footerView}
+              scrollable={scrollable}
+              bodyStyle={bodyStyle}
+              contentStyle={contentStyle}
+            >
+              {children}
+            </CompactSheetBody>
+          </ActionCover>
         </OverlayLayerProvider>
       </IsolatedBottomSheetModal>
     );
@@ -925,7 +928,7 @@ function AdaptiveModalSheetPresentation({
     <View style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
       <View ref={setOverlayScope} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
-        {cardInner}
+        <ActionCover name="paseo/dialog">{cardInner}</ActionCover>
       </View>
     </View>
   );

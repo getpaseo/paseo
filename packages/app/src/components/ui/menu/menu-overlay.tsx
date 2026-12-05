@@ -1,3 +1,4 @@
+import { ActionCover } from "@/actions";
 import { navigateMenuKeyboard } from "./keyboard-navigation";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
@@ -544,7 +545,7 @@ export function MenuOverlay({
           isWeb ? { zIndex: floatingLayer } : null,
         ]}
       >
-        {children}
+        <ActionCover name="paseo/menu">{children}</ActionCover>
       </View>
     </OverlayLayerProvider>
   );

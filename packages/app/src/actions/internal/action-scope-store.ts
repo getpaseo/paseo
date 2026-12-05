@@ -12,22 +12,38 @@ export interface ScopeActivation {
   release(): void;
 }
 
+export interface ScopeActivationOptions {
+  /** The activation of the surface this one is mounted in. */
+  parent?: ScopeActivation | null;
+  /**
+   * An overlay, such as a dialog, menu or the Command Center. While it is the
+   * latest open overlay, it hides every scope that is not mounted inside it.
+   */
+  covers?: boolean;
+}
+
 /**
  * The stack of named action scopes that mounted surfaces activate, such as
  * `"inbox/list"` under `"inbox/popover"`. The innermost active scope wins; no
- * weights or priorities.
+ * weights or priorities. The latest open overlay hides the scopes beneath it.
  */
 export interface ActionScopeStore {
   /** Pushes `scope` as the innermost scope. */
-  activate(scope: string): ScopeActivation;
+  activate(scope: string, options?: ScopeActivationOptions): ScopeActivation;
   /** Stable between changes, so it can back `useSyncExternalStore`. */
   getActiveScopes(): ActiveScopes;
   /**
    * How deep `activation` sits in the stack: 1 for the outermost, higher for
-   * inner ones, `null` once released.
+   * inner ones, `null` once released or while an overlay hides it.
    */
   depthOf(activation: ScopeActivation): number | null;
   subscribe(listener: () => void): () => void;
+}
+
+interface ActivationEntry {
+  readonly activation: ScopeActivation;
+  readonly parent: ScopeActivation | null;
+  readonly covers: boolean;
 }
 
 function sameScopes(left: ActiveScopes, right: ActiveScopes): boolean {
@@ -48,13 +64,33 @@ function orderActiveScopes(activations: readonly ScopeActivation[]): ActiveScope
     .map(([scope]) => scope);
 }
 
+/** The activations no overlay hides: all of them, or the latest overlay and what it holds. */
+function visibleActivations(entries: readonly ActivationEntry[]): ScopeActivation[] {
+  const top = entries.findLast((entry) => entry.covers);
+  if (!top) {
+    return entries.map((entry) => entry.activation);
+  }
+  const byActivation = new Map(entries.map((entry) => [entry.activation, entry]));
+  const isInsideTop = (entry: ActivationEntry): boolean => {
+    let current: ActivationEntry | undefined = entry;
+    while (current) {
+      if (current === top) return true;
+      current = current.parent ? byActivation.get(current.parent) : undefined;
+    }
+    return false;
+  };
+  return entries.filter(isInsideTop).map((entry) => entry.activation);
+}
+
 export function createActionScopeStore(): ActionScopeStore {
-  const activations: ScopeActivation[] = [];
+  const entries: ActivationEntry[] = [];
   const listeners = new Set<() => void>();
+  let visible: ScopeActivation[] = [];
   let activeScopes: ActiveScopes = [];
 
   function commit(): void {
-    const next = orderActiveScopes(activations);
+    visible = visibleActivations(entries);
+    const next = orderActiveScopes(visible);
     if (sameScopes(activeScopes, next)) {
       return;
     }
@@ -65,22 +101,26 @@ export function createActionScopeStore(): ActionScopeStore {
   }
 
   return {
-    activate(scope) {
+    activate(scope, options = {}) {
       if (scope.trim().length === 0) {
         throw new Error("Action scope name must be non-empty");
       }
       const activation: ScopeActivation = {
         scope,
         release() {
-          const index = activations.indexOf(activation);
+          const index = entries.findIndex((entry) => entry.activation === activation);
           if (index === -1) {
             return;
           }
-          activations.splice(index, 1);
+          entries.splice(index, 1);
           commit();
         },
       };
-      activations.push(activation);
+      entries.push({
+        activation,
+        parent: options.parent ?? null,
+        covers: options.covers ?? false,
+      });
       commit();
       return activation;
     },
@@ -90,7 +130,7 @@ export function createActionScopeStore(): ActionScopeStore {
     },
 
     depthOf(activation) {
-      const index = activations.indexOf(activation);
+      const index = visible.indexOf(activation);
       return index === -1 ? null : index + 1;
     },
 

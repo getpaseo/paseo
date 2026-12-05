@@ -22,12 +22,14 @@ export type {
   ActionScopeStore,
   ActiveScopes,
   ScopeActivation,
+  ScopeActivationOptions,
 } from "./internal/action-scope-store";
 export {
+  ActionCover,
   ActionRegistryProvider,
   ActionScope,
   useActionHandler,
   useActionRegistry,
   useActionScope,
 } from "./internal/react";
-export type { UseActionHandlerOptions } from "./internal/react";
+export type { UseActionHandlerOptions, UseActionScopeOptions } from "./internal/react";

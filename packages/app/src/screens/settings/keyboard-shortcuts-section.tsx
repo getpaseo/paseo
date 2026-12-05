@@ -19,6 +19,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
+import { usePluginShortcutSections } from "@/plugins/shortcuts";
+import { useInstalledPlugins } from "@/plugins/registry";
 import {
   buildShortcutSections,
   type ShortcutRow as ShortcutRowModel,
@@ -72,13 +74,10 @@ function collisionNoticeFor(
   return actionLabels.length > 0 ? { kind: "collision", actionLabels } : null;
 }
 
-function labelsByAction(
-  sections: readonly ShortcutSection[],
-  t: (key: string) => string,
-): ReadonlyMap<string, string> {
+function labelsByAction(sections: readonly ShortcutSection[]): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
   for (const section of sections) {
-    for (const row of section.rows) labels.set(row.id, t(row.labelKey));
+    for (const row of section.rows) labels.set(row.id, row.label);
   }
   return labels;
 }
@@ -296,7 +295,7 @@ function ShortcutActionsMenu({
         hitSlop={8}
         style={triggerStyle}
         accessibilityRole="button"
-        accessibilityLabel={t("settings.shortcuts.actions.menu", { name: t(row.labelKey) })}
+        accessibilityLabel={t("settings.shortcuts.actions.menu", { name: row.label })}
         testID={`shortcut-actions-${row.id}`}
       >
         {({ hovered, open }) => (
@@ -383,7 +382,7 @@ function ShortcutRow({
   return (
     <View style={rowStyle} testID={`shortcut-row-${row.id}`}>
       <View style={styles.rowMain}>
-        <Text style={styles.rowLabel}>{t(row.labelKey)}</Text>
+        <Text style={styles.rowLabel}>{row.label}</Text>
         <View style={styles.rowActions}>
           <View style={styles.rowKeys}>
             <ShortcutRowKeys
@@ -443,9 +442,19 @@ export function KeyboardShortcutsSection() {
   const isFocused = useIsFocused();
   const registry = useKeybindingRegistry();
   const bindings = useKeybindings();
-  const sections = useMemo(() => buildShortcutSections(bindings, getDisplayPlatform()), [bindings]);
+  const pluginSections = usePluginShortcutSections(useInstalledPlugins());
+  const sections = useMemo(
+    () =>
+      buildShortcutSections({
+        bindings,
+        platform: getDisplayPlatform(),
+        translate: t,
+        sections: pluginSections,
+      }),
+    [bindings, pluginSections, t],
+  );
   const capturingBinding = findBinding(bindings, capturingBindingId);
-  const labelForAction = useMemo(() => labelsByAction(sections, t), [sections, t]);
+  const labelForAction = useMemo(() => labelsByAction(sections), [sections]);
   const collisionNotices = useMemo(
     () => collisionNoticesFor(registry, labelForAction),
     // Rebuilt with `sections`, which follow `bindings`, so it tracks the registry's conflicts.
@@ -563,7 +572,7 @@ export function KeyboardShortcutsSection() {
         return (
           <SettingsSection
             key={section.id}
-            title={t(section.titleKey)}
+            title={section.title}
             trailing={sectionIndex === 0 ? resetAllButton : undefined}
           >
             <View style={settingsStyles.card}>

@@ -1,9 +1,6 @@
 import type { ShortcutSection } from "./sections";
 import { formatShortcut, type ShortcutKey, type ShortcutOs } from "@/utils/format-shortcut";
 
-/** Resolves an i18n key to display text. The caller's `t`, injected. */
-export type TranslateHelpKey = (key: string) => string;
-
 /**
  * Alternative spellings for one combo, so searching "cmd k" and "command+k" both
  * find ⌘K. The modifier a user types rarely matches the token the binding
@@ -57,26 +54,24 @@ export function shortcutSearchText(chord: ShortcutKey[][], shortcutOs: ShortcutO
 export function filterShortcutHelpSections({
   sections,
   query,
-  translate,
   shortcutOs,
 }: {
   sections: readonly ShortcutSection[];
   query: string;
-  translate: TranslateHelpKey;
   shortcutOs: ShortcutOs;
 }): ShortcutSection[] {
   const normalizedQuery = query.trim().toLocaleLowerCase();
   if (!normalizedQuery) return [...sections];
 
   return sections.flatMap((section) => {
-    if (translate(section.titleKey).toLocaleLowerCase().includes(normalizedQuery)) {
+    if (section.title.toLocaleLowerCase().includes(normalizedQuery)) {
       return [section];
     }
 
     const rows = section.rows.filter((row) => {
       const searchText = [
-        translate(row.labelKey),
-        row.noteKey ? translate(row.noteKey) : null,
+        row.label,
+        row.note ?? null,
         row.chord ? shortcutSearchText(row.chord, shortcutOs) : null,
       ]
         .filter(Boolean)

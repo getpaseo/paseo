@@ -10,6 +10,7 @@ import { i18n } from "@/i18n/i18next";
 import { getFilePanelChoice } from "@/file-panels/choice/registry";
 import { filePanelRegistration } from "@/panels/file-panel";
 import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { registerPanel } from "@/panels/panel-registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
@@ -388,11 +389,13 @@ describe("PluginTab.setTitle browser integration", () => {
         <PortalProvider>
           <PresentationProbe tab={WORKSPACE_TAB} />
           {mountPanel ? (
-            <PaneProvider value={paneContext}>
-              <PaneFocusProvider value={FOCUS_VALUE}>
-                <PluginPanel />
-              </PaneFocusProvider>
-            </PaneProvider>
+            <CoreRegistriesProvider>
+              <PaneProvider value={paneContext}>
+                <PaneFocusProvider value={FOCUS_VALUE}>
+                  <PluginPanel />
+                </PaneFocusProvider>
+              </PaneProvider>
+            </CoreRegistriesProvider>
           ) : null}
         </PortalProvider>,
       );
@@ -448,11 +451,13 @@ describe("PluginTab.setTitle browser integration", () => {
     root.render(
       <PortalProvider>
         <PresentationProbe tab={AGENT_TAB} />
-        <PaneProvider value={paneContext}>
-          <PaneFocusProvider value={FOCUS_VALUE}>
-            <PluginPanel />
-          </PaneFocusProvider>
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       </PortalProvider>,
     );
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Inspector");
@@ -482,13 +487,15 @@ describe("PluginTab.setTitle browser integration", () => {
           <PortalProvider>
             <PresentationProbe tab={FILE_TAB} />
             {mountPanel ? (
-              <PaneProvider value={paneContext}>
-                <PaneFocusProvider value={FOCUS_VALUE}>
-                  <RetainedPanelActivity active>
-                    <FilePanel />
-                  </RetainedPanelActivity>
-                </PaneFocusProvider>
-              </PaneProvider>
+              <CoreRegistriesProvider>
+                <PaneProvider value={paneContext}>
+                  <PaneFocusProvider value={FOCUS_VALUE}>
+                    <RetainedPanelActivity active>
+                      <FilePanel />
+                    </RetainedPanelActivity>
+                  </PaneFocusProvider>
+                </PaneProvider>
+              </CoreRegistriesProvider>
             ) : null}
           </PortalProvider>
         </QueryClientProvider>,
@@ -552,11 +559,13 @@ describe("PluginTab.setTitle browser integration", () => {
     root.render(
       <PortalProvider>
         <PresentationProbe tab={MOUNT_TAB} />
-        <PaneProvider value={paneContext}>
-          <PaneFocusProvider value={FOCUS_VALUE}>
-            <PluginPanel />
-          </PaneFocusProvider>
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       </PortalProvider>,
     );
 

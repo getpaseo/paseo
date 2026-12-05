@@ -38,6 +38,8 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],

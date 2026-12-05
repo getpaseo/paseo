@@ -9,6 +9,8 @@ import {
   type PluginNavigation,
 } from "../actions";
 import { pluginWorkspaceLayoutSource } from "../workspace-layout";
+import { pluginRegistryId } from "../shortcuts";
+import type { ShortcutKey } from "@/utils/format-shortcut";
 
 export interface PluginCommandCenterSource {
   plugins: readonly InstalledPlugin[];
@@ -17,6 +19,14 @@ export interface PluginCommandCenterSource {
   agentId: string | null;
   navigation: PluginNavigation;
   reportError(error: unknown): void;
+  /** The keys a row shows for a registry action id, if it has any. */
+  shortcutKeys(actionId: string): ShortcutKey[][] | null;
+  /** Runs a registry action the way its keys do. */
+  dispatch(actionId: string): void;
+}
+
+function shortcutKeysOrNothing(keys: ShortcutKey[][] | null): { shortcutKeys?: ShortcutKey[][] } {
+  return keys ? { shortcutKeys: keys } : {};
 }
 
 export function buildPluginCommandCenterContributions(
@@ -25,6 +35,32 @@ export function buildPluginCommandCenterContributions(
   const contributions: CommandCenterContribution[] = [];
   for (const plugin of source.plugins) {
     for (const [rank, item] of plugin.commandCenterItems.entries()) {
+      if ("action" in item) {
+        const action = plugin.actions.find((candidate) => candidate.id === item.action);
+        if (!action) continue;
+        if (action.context === "workspace" && !source.workspaceId) continue;
+        if (action.context === "agent" && (!source.workspaceId || !source.agentId)) continue;
+        const actionId = pluginRegistryId(plugin.id, action.id);
+        contributions.push({
+          id: `${plugin.id}:${item.id}`,
+          group: `plugin:${plugin.id}`,
+          groupRank: 5,
+          rank,
+          keywords: item.keywords ?? [],
+          visibility: "always",
+          presentation: {
+            kind: "action",
+            title: plugin.i18n.resolve(action.title, plugin.locale),
+            sectionTitle: plugin.id,
+            ...(action.icon !== undefined
+              ? { icon: getCommandCenterIcon(pluginIconComponent(action.icon)) }
+              : {}),
+            ...shortcutKeysOrNothing(source.shortcutKeys(actionId)),
+          },
+          run: () => source.dispatch(actionId),
+        });
+        continue;
+      }
       if (item.context === "workspace" && !source.workspaceId) continue;
       if (item.context === "agent" && (!source.workspaceId || !source.agentId)) continue;
       const run = async () => {

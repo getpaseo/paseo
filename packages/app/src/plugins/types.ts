@@ -27,6 +27,7 @@ import type {
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
   PluginIcon,
+  PluginActionContribution,
   PluginPanelLocation,
   PluginPanelParamsSchema,
   PluginPanelTargetParams,
@@ -77,6 +78,18 @@ export type EvaluatedPluginWorkspacePanelContribution = PluginWorkspacePanelCont
   locations: readonly PluginPanelLocation[];
 };
 
+/** An `addAction` registration, with a bare id and a validated icon. */
+export type PluginActionEntry = PluginActionContribution<PluginText>;
+
+/** An `addKeybinding` registration, with bare ids and its default id filled in. */
+export interface PluginKeybindingEntry {
+  id: string;
+  action: string;
+  combo: string;
+  /** A bare scope name from `when: { scope }`. */
+  scope?: string;
+}
+
 export interface EvaluatedPlugin {
   id: string;
   cleanup: PluginCleanup;
@@ -93,6 +106,8 @@ export interface EvaluatedPlugin {
   composerPillItems: PluginComposerPillItemContribution[];
   newWorkspaceItems: PluginNewWorkspaceItemContribution[];
   workspacePanels: EvaluatedPluginWorkspacePanelContribution[];
+  actions: PluginActionEntry[];
+  keybindings: PluginKeybindingEntry[];
   commandCenterItems: PluginCommandCenterItemContribution[];
   clientSlashCommands: PluginClientSlashCommandContribution[];
   attachmentSources: PluginAttachmentSourceContribution[];
