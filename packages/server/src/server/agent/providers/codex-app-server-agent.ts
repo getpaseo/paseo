@@ -3950,6 +3950,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     name: string;
   } | null = null;
   private cachedSkills: Array<{ name: string; description: string; path: string }> | null = null;
+  private pendingLiteralFollowUpPrompt: string | null = null;
 
   private readonly usageSessionKey = randomUUID();
   private readonly harnessEnvironment: Record<string, string>;
@@ -4727,12 +4728,24 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async buildCommandPromptInput(commandName: string, args?: string): Promise<string> {
+  private async buildCommandPromptInput(
+    commandName: string,
+    args?: string,
+  ): Promise<CodexPromptInput> {
     const promptName = commandName.slice("prompts:".length);
     const promptPath = path.join(this.codexHome, "prompts", `${promptName}.md`);
     const raw = await fs.readFile(promptPath, "utf8");
     const parsed = parseFrontMatter(raw);
-    return expandCodexCustomPrompt(parsed.body, args);
+    const resolvedArgs = args ? await this.resolveMentionedSkills(args) : null;
+    const expandedArgs =
+      resolvedArgs && resolvedArgs.skills.length > 0 && Array.isArray(resolvedArgs.prompt)
+        ? (resolvedArgs.prompt.find((block) => block.type === "text")?.text ?? args)
+        : args;
+    const expandedBody = expandCodexCustomPrompt(parsed.body, expandedArgs);
+    if (!resolvedArgs || resolvedArgs.skills.length === 0) {
+      return expandedBody;
+    }
+    return [...resolvedArgs.skills, { type: "text", text: expandedBody }];
   }
 
   private async resolveMentionedSkills(
@@ -4938,11 +4951,19 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Codex client not initialized");
       }
 
-      const slashCommand = await this.resolveSlashCommandInvocation(prompt);
-      const expandedPrompt = slashCommand
-        ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-        : prompt;
-      const effectivePrompt = (await this.resolveMentionedSkills(expandedPrompt)).prompt;
+      const isLiteralFollowUp =
+        typeof prompt === "string" &&
+        this.pendingLiteralFollowUpPrompt !== null &&
+        prompt === this.pendingLiteralFollowUpPrompt;
+      this.pendingLiteralFollowUpPrompt = null;
+
+      let effectivePrompt: CodexPromptInput = prompt;
+      if (!isLiteralFollowUp) {
+        const slashCommand = await this.resolveSlashCommandInvocation(prompt);
+        effectivePrompt = slashCommand
+          ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
+          : (await this.resolveMentionedSkills(prompt)).prompt;
+      }
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
@@ -5461,7 +5482,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       requestId,
       resolution: response,
     });
-    return followUpPrompt ? { followUpPrompt } : undefined;
+    if (followUpPrompt) {
+      this.pendingLiteralFollowUpPrompt = followUpPrompt;
+      return { followUpPrompt };
+    }
+    return undefined;
   }
 
   private handlePlanPermissionResponse(params: {
@@ -5480,6 +5505,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     this.resolvePlanPermission(requestId, response);
     if (followUpPrompt) {
+      this.pendingLiteralFollowUpPrompt = followUpPrompt;
       return { followUpPrompt };
     }
   }

@@ -4546,12 +4546,12 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("resolves Codex skill mentions inside expanded /prompts:* custom prompts", async () => {
+  test("resolves Codex skill mentions in /prompts:* arguments while keeping saved template text literal", async () => {
     const codexHome = await mkdtemp(path.join(tmpdir(), "codex-custom-prompt-skill-"));
     mkdirSync(path.join(codexHome, "prompts"), { recursive: true });
     writeFileSync(
       path.join(codexHome, "prompts", "review.md"),
-      "---\ndescription: Review with args\n---\n\nReview carefully: $ARGUMENTS\n",
+      "---\ndescription: Review with args\n---\n\nKeep /docs literal and review: $ARGUMENTS\n",
       "utf8",
     );
     const appServer = createFakeCodexAppServer({
@@ -4564,6 +4564,11 @@ describe("Codex app-server provider", () => {
                 name: "marker-skill",
                 description: "Marker skill.",
                 path: "/workspace/skills/marker-skill/SKILL.md",
+              },
+              {
+                name: "docs",
+                description: "Docs skill.",
+                path: "/workspace/skills/docs/SKILL.md",
               },
             ],
             errors: [],
@@ -4592,7 +4597,7 @@ describe("Codex app-server provider", () => {
             },
             {
               type: "text",
-              text: expect.stringContaining("Review carefully: Use $marker-skill."),
+              text: expect.stringContaining("Keep /docs literal and review: Use $marker-skill."),
               text_elements: [],
             },
           ],
