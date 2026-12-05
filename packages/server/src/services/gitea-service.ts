@@ -299,6 +299,7 @@ const GiteaCurrentPullRequestApiSchema = z
       .default([]),
     head: z
       .object({
+        label: z.string().optional(),
         ref: z.string(),
         sha: z.string(),
         repo: GiteaPullRequestRepoSchema.nullable().optional(),
@@ -866,11 +867,44 @@ function parseGiteaRepoFromUrl(url: string): { owner?: string; name?: string } {
   return {};
 }
 
+function splitOwnerPrefix(value: string | undefined): { owner?: string; ref: string } {
+  if (!value) {
+    return { ref: "" };
+  }
+  const colon = value.indexOf(":");
+  if (colon > 0) {
+    return { owner: value.slice(0, colon), ref: value.slice(colon + 1) };
+  }
+  return { ref: value };
+}
+
+function resolveGiteaHeadRef(options: {
+  head: GiteaCurrentPullRequestApi["head"];
+  baseOwner?: string;
+}): string {
+  const { head, baseOwner } = options;
+  const labelParts = splitOwnerPrefix(head.label);
+  const headOwner = head.repo?.owner?.login ?? labelParts.owner;
+  const isFork =
+    headOwner !== undefined &&
+    (baseOwner !== undefined ? headOwner !== baseOwner : labelParts.owner !== undefined);
+
+  // Gitea overwrites head.ref to `refs/pull/<n>/head` after merging while keeping
+  // the original branch (optionally prefixed with `owner:`) in head.label.
+  let bareRef = head.ref;
+  if (bareRef.startsWith("refs/pull/") && head.label) {
+    bareRef = labelParts.ref;
+  }
+  if (bareRef.startsWith("refs/heads/")) {
+    bareRef = bareRef.slice("refs/heads/".length);
+  }
+
+  return isFork ? `${headOwner}:${bareRef}` : bareRef;
+}
+
 function currentPullRequestApiToListItem(item: GiteaCurrentPullRequestApi): GiteaPrListItem {
-  const headOwner = item.head.repo?.owner?.login;
   const baseOwner = item.base.repo?.owner?.login;
-  const head =
-    headOwner && headOwner !== baseOwner ? `${headOwner}:${item.head.ref}` : item.head.ref;
+  const head = resolveGiteaHeadRef({ head: item.head, baseOwner });
   return {
     index: String(item.number),
     state: item.merged ? "merged" : item.state,
@@ -1614,12 +1648,19 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     });
     const match =
       candidates.find((item) => mapGiteaState(item.state) === "open") ??
-      candidates.find(
-        (item) =>
-          mapGiteaState(item.state) !== "open" &&
-          input.headSha !== undefined &&
-          item.head.sha === input.headSha,
-      ) ??
+      candidates.find((item) => {
+        if (mapGiteaState(item.state) === "open") {
+          return false;
+        }
+        if (input.headSha !== undefined) {
+          return item.head.sha === input.headSha;
+        }
+        return matchesCurrentHeadRef(
+          currentPullRequestApiToListItem(item),
+          input.headRef,
+          expectedHeadOwner,
+        );
+      }) ??
       candidates[0] ??
       null;
     if (match && mapGiteaState(match.state) !== "open") {

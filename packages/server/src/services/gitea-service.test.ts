@@ -3456,6 +3456,169 @@ describe("createGiteaService", () => {
   });
 });
 
+describe("merged pull request head resolution", () => {
+  it("resolves head branch from head.label when head.ref is refs/pull/<index>/head", async () => {
+    const mergedPrApi = {
+      number: 79,
+      html_url: "https://gitea.com/example-user/sample-repo/pulls/79",
+      title: "Fix issue 78",
+      body: "Resolves #78",
+      state: "closed",
+      merged: true,
+      mergeable: true,
+      updated_at: "2026-09-23T13:14:52Z",
+      labels: [],
+      head: {
+        label: "feat/fix-issue-78",
+        ref: "refs/pull/79/head",
+        sha: "12c46a31dcbe9ecd0274fb6e0687fc200fd74649",
+        repo: {
+          owner: { login: "example-user" },
+          name: "sample-repo",
+        },
+      },
+      base: {
+        ref: "develop",
+        repo: {
+          owner: { login: "example-user" },
+          name: "sample-repo",
+        },
+      },
+    };
+
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        return ok("[]");
+      }
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([mergedPrApi]));
+      }
+      if (args[0] === "api" && args[1].includes("/commits/")) {
+        return ok(JSON.stringify({ state: "success", statuses: [], total_count: 0 }));
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/fix-issue-78",
+    });
+
+    expect(status).not.toBeNull();
+    expect(status).toMatchObject({
+      number: 79,
+      title: "Fix issue 78",
+      state: "merged",
+      isMerged: true,
+      headRefName: "feat/fix-issue-78",
+      baseRefName: "develop",
+    });
+  });
+
+  it("strips the fork owner from head.label for merged cross-fork pull requests", async () => {
+    const headSha = "9876543210fedcba9876543210fedcba98765432";
+    const mergedForkPrApi = {
+      number: 80,
+      html_url: "https://gitea.com/example-user/sample-repo/pulls/80",
+      title: "Fix fork issue",
+      body: "",
+      state: "closed",
+      merged: true,
+      mergeable: true,
+      updated_at: "2026-09-24T10:00:00Z",
+      labels: [],
+      head: {
+        label: "fork-user:feat/fork-fix",
+        ref: "refs/pull/80/head",
+        sha: headSha,
+        repo: {
+          owner: { login: "fork-user" },
+          name: "sample-repo",
+        },
+      },
+      base: {
+        ref: "main",
+        repo: {
+          owner: { login: "example-user" },
+          name: "sample-repo",
+        },
+      },
+    };
+
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        return ok("[]");
+      }
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([mergedForkPrApi]));
+      }
+      if (args[0] === "api" && args[1].includes("/commits/")) {
+        return ok(JSON.stringify({ state: "success", statuses: [], total_count: 0 }));
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/fork-fix",
+      headSha,
+    });
+
+    expect(status).toMatchObject({
+      number: 80,
+      state: "merged",
+      isMerged: true,
+      headRefName: "feat/fork-fix",
+      baseRefName: "main",
+    });
+  });
+
+  it("preserves the label owner when a deleted fork shares a branch name with the base repo", async () => {
+    const deletedForkPrApi = {
+      number: 81,
+      html_url: "https://gitea.com/example-user/sample-repo/pulls/81",
+      title: "Deleted fork PR",
+      body: "",
+      state: "closed",
+      merged: true,
+      mergeable: true,
+      updated_at: "2026-09-25T10:00:00Z",
+      labels: [],
+      head: {
+        label: "fork-user:feat/shared-name",
+        ref: "refs/pull/81/head",
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        repo: null,
+      },
+      base: {
+        ref: "main",
+        repo: {
+          owner: { login: "example-user" },
+          name: "sample-repo",
+        },
+      },
+    };
+
+    const { service } = makeService((args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        return ok("[]");
+      }
+      if (args[0] === "api" && args[1].includes("/pulls?state=all")) {
+        return ok(JSON.stringify([deletedForkPrApi]));
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/shared-name",
+      headSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    });
+
+    expect(status).toBeNull();
+  });
+});
+
 describe("detectGiteaFamilySoftware", () => {
   it("classifies a 404 Forgejo namespace from authenticated tea as gitea", async () => {
     const runTea = async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
