@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { readDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
+import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
@@ -29,6 +29,25 @@ function lockFor(pid: number, startedAt: Date): PidLockInfo {
     heartbeat: true,
   };
 }
+
+test("concurrent start waits for the existing supervisor to publish its endpoint", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-start-readiness-"));
+  const lock = lockFor(process.pid, new Date());
+  try {
+    await writeLock(home, { ...lock, listen: null });
+    const input = { home, command: process.execPath, args: [], env: {}, mode: "managed" as const };
+    await expect(startDaemonInstance({ ...input, timeoutMs: 0 })).rejects.toMatchObject({
+      code: "DAEMON_NOT_READY",
+    });
+    const pending = startDaemonInstance({ ...input, timeoutMs: 3_000 });
+    const published = join(home, "ready.pid");
+    await writeFile(published, JSON.stringify(lock));
+    await rename(published, join(home, "paseo.pid"));
+    await expect(pending).resolves.toMatchObject({ spawned: false, instance: lock });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 describe("daemon instance identity across a reboot", () => {
   let paseoHome: string;
