@@ -4,9 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { writeUploadedImage } from "../../file-upload/index.js";
+import { openDaemonDatabase } from "../../database/index.js";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
+  agentMessageQueueSchema,
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
   parseAgentMessages,
   type AgentMessageQueueStore,
 } from "./index.js";
@@ -1089,6 +1093,7 @@ function createRecipient(
     canSteer?: boolean;
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
+    recipientStatus?: Parameters<typeof createAgentMessageDelivery>[0]["recipientStatus"];
   } = {},
 ) {
   const clock = createClock();
@@ -1104,6 +1109,7 @@ function createRecipient(
   const outOfBand = options.outOfBand;
   const delivery = createAgentMessageDelivery({
     store: options.store ?? createMemoryAgentMessageQueueStore(),
+    recipientStatus: options.recipientStatus,
     schedule: clock.schedule,
     isRunning: () => running,
     canSteer: () => options.canSteer ?? true,
@@ -3103,6 +3109,164 @@ test("lazy direct-send attachments resolve only when queued behind a switch targ
     { ids: ["later-1"], mode: "default", switchTo: undefined },
   ]);
   await recipient.delivery.close();
+});
+
+test("SQLite recovery keeps a lazy human prompt ahead of an unverified peer write", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agent-inbox-order-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const databaseOptions = {
+    path: join(root, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  };
+  const database = openDaemonDatabase(databaseOptions);
+  const store = createSqliteAgentMessageQueueStore(database);
+  const resolvingAttachments = Promise.withResolvers<void>();
+  const releaseAttachments = Promise.withResolvers<void>();
+  const checkingSavedPeer = Promise.withResolvers<void>();
+  const releasePeerCheck = Promise.withResolvers<void>();
+  const recipient = createRecipient({
+    store,
+    recipientStatus: async (id) => {
+      const items = await store.listByRecipient(id);
+      if (items.some((item) => item.id === "peer")) {
+        checkingSavedPeer.resolve();
+        await releasePeerCheck.promise;
+      }
+      return "active";
+    },
+  });
+
+  try {
+    const planned = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "plan-first",
+      text: "Plan first",
+      sessionMode: "plan",
+    });
+    await recipient.tick();
+
+    const earlier = recipient.delivery.sendDirect(
+      {
+        recipientId: "recipient",
+        messageId: "earlier",
+        prompt: "Continue",
+        text: "Continue",
+        sessionMode: "bypassPermissions",
+        providerSwitch: { provider: "codex", modeId: "bypassPermissions" },
+        resolveAttachments: async () => {
+          resolvingAttachments.resolve();
+          await releaseAttachments.promise;
+          return [];
+        },
+      },
+      async () => {
+        throw new Error("The earlier prompt must queue behind the plan");
+      },
+    );
+    await Promise.race([
+      resolvingAttachments.promise,
+      earlier.then(() => {
+        throw new Error("The earlier prompt finished before resolving attachments");
+      }),
+    ]);
+
+    const later = recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "peer",
+      text: "Peer follow-up",
+      source: { kind: "agent-message", agentId: "sender" },
+      sessionMode: "default",
+      unarchive: false,
+    });
+    await Promise.race([
+      checkingSavedPeer.promise,
+      later.then(() => {
+        throw new Error("The peer acknowledgment preceded the post-write check");
+      }),
+    ]);
+    const written = await store.listByRecipient("recipient");
+    expect(written.filter(({ id }) => id !== "plan-first").map(({ id }) => id)).toEqual(["peer"]);
+
+    releaseAttachments.resolve();
+    await expect(earlier).resolves.toMatchObject({ disposition: "queued" });
+    await recipient.endTurn();
+    await expect(planned.dispatched).resolves.toBe("turn_started");
+    releasePeerCheck.resolve();
+    await expect(later).resolves.toMatchObject({ status: "queued", messageId: "peer" });
+  } finally {
+    releaseAttachments.resolve();
+    releasePeerCheck.resolve();
+    await recipient.delivery.close();
+    database.close();
+  }
+
+  const reopened = openDaemonDatabase(databaseOptions);
+  const recovered = createRecipient({
+    store: createSqliteAgentMessageQueueStore(reopened),
+    running: false,
+  });
+  try {
+    await recovered.delivery.start();
+    await expect.poll(() => recovered.ids()).toEqual(["earlier"]);
+    await recovered.endTurn();
+    await expect.poll(() => recovered.ids()).toEqual(["earlier", "peer"]);
+  } finally {
+    await recovered.delivery.close();
+    reopened.close();
+  }
+});
+
+test("clearing the inbox rejects a direct send waiting on lazy attachments", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const recipient = createRecipient({ store });
+  const resolving = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-first",
+    text: "Plan first",
+    sessionMode: "plan",
+  });
+  await recipient.tick();
+
+  const send = recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "withdrawn-direct",
+      prompt: "Continue",
+      text: "Continue",
+      sessionMode: "bypassPermissions",
+      providerSwitch: { provider: "codex", modeId: "bypassPermissions" },
+      resolveAttachments: async () => {
+        resolving.resolve();
+        await release.promise;
+        return [];
+      },
+    },
+    async () => {
+      throw new Error("Withdrawn direct send must not dispatch");
+    },
+  );
+  try {
+    await Promise.race([
+      resolving.promise,
+      send.then(() => {
+        throw new Error("Direct send finished before resolving attachments");
+      }),
+    ]);
+    await recipient.delivery.clearRecipient("recipient");
+    release.resolve();
+    await expect(send).rejects.toMatchObject({
+      name: "AbortError",
+      message: "Agent message withdrawn",
+    });
+    expect(await store.listByRecipient("recipient")).toEqual([]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([send]);
+    await recipient.delivery.close();
+  }
 });
 
 test("a direct provider switch does not coalesce a queued or Stop-held plan-mode message onto the target provider", async () => {

@@ -99,6 +99,7 @@ import {
   toScheduleSummary,
 } from "../mcp-shared.js";
 import {
+  ArchivedAgentMessageError,
   type PromptDispatchDisposition,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -2193,6 +2194,16 @@ function createToolCatalog(
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
     "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
 
+  async function requirePeerPromptRecipient(agentId: string): Promise<void> {
+    const storedRecipient = await agentStorage.get(agentId);
+    if (!agentManager.getAgent(agentId) && !storedRecipient) {
+      throw new PaseoToolInputError(`Agent ${agentId} not found`);
+    }
+    if (storedRecipient?.archivedAt || agentManager.hasPendingSendRestore?.(agentId)) {
+      throw new PaseoToolInputError(`Agent ${agentId} is archived`);
+    }
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -2220,9 +2231,7 @@ function createToolCatalog(
       activeTurnBehavior,
     }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
-        throw new PaseoToolInputError(`Agent ${agentId} not found`);
-      }
+      if (callerAgentId) await requirePeerPromptRecipient(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
         await callerPolicy.assertWithinCeiling({ agentId, modeId: sessionMode });
@@ -2243,8 +2252,8 @@ function createToolCatalog(
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
         notification?.accept();
       }
-      function rejectNotification(): void {
-        void notification
+      function rejectNotification(): Promise<void> | undefined {
+        return notification
           ?.reject()
           .catch((error) =>
             childLogger.error(
@@ -2255,7 +2264,7 @@ function createToolCatalog(
       }
       function formatQueuedResponse(receipt: AgentMessageReceipt) {
         void receipt.dispatched.catch(() => {
-          rejectNotification();
+          void rejectNotification();
         });
         return {
           content: [],
@@ -2286,9 +2295,13 @@ function createToolCatalog(
             sessionMode,
             activeTurnBehavior: activeTurnBehavior ?? "steer",
             onDispatch: confirmDispatch,
+            unarchive: false,
           })
-          .catch((error) => {
-            rejectNotification();
+          .catch(async (error) => {
+            await rejectNotification();
+            if (error instanceof ArchivedAgentMessageError) {
+              throw new PaseoToolInputError(error.message);
+            }
             throw error;
           });
         return formatQueuedResponse(receipt);
@@ -2321,7 +2334,7 @@ function createToolCatalog(
       if (dispatch.disposition === "turn_started") {
         await waitForAgentRunStartWithTimeout(agentManager, agentId, dispatch.started).catch(
           (error) => {
-            rejectNotification();
+            void rejectNotification();
             throw error;
           },
         );

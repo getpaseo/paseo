@@ -38,9 +38,12 @@ import {
 import { Session } from "./session.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import {
+  agentMessageQueueSchema,
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
+import { openDaemonDatabase } from "./database/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import {
   terminalCleanupRecordPath,
@@ -50,8 +53,12 @@ import {
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
-import type { StoredAgentRecord } from "./agent/agent-storage.js";
-import type { AgentManagerEvent } from "./agent/agent-manager.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { AgentManager, type AgentManagerEvent } from "./agent/agent-manager.js";
+import type { AgentPromptInput } from "./agent/agent-sdk-types.js";
+import { createTestAgentMessages } from "./test-utils/agent-messages.js";
+import { createTestAgentClient } from "./test-utils/fake-agent-client.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
@@ -321,6 +328,7 @@ interface SessionForTestOptions {
   permissions?: readonly DaemonPermission[];
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
+  agentRuntime?: Pick<SessionOptions, "agentManager" | "agentStorage">;
   github?: Partial<ForgeService & GitHubService>;
   checkoutDiffManager?: { scheduleRefreshForCwd: ReturnType<typeof vi.fn> };
   workspaceGitService?: {
@@ -424,6 +432,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
+      prepareInteractiveSession: async () => {},
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),
@@ -432,6 +441,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       list: vi.fn().mockResolvedValue([]),
       ...options.agentStorage,
     }),
+    ...options.agentRuntime,
     projectRegistry: {
       list: vi.fn().mockResolvedValue([]),
       get: vi.fn(),
@@ -6965,6 +6975,347 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
       rmSync(receiptDir, { recursive: true, force: true });
     }
   });
+});
+
+test("agent-originated messages reject an archived recipient that a human message can restore", async () => {
+  const paseoHome = mkdtempSync(join(tmpdir(), "paseo-send-archived-"));
+  const logger = pino({ level: "silent" });
+  const prompts: AgentPromptInput[] = [];
+  const agentStorage = new AgentStorage(join(paseoHome, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: {
+      codex: createTestAgentClient("codex", {
+        onStartTurn: (prompt) => prompts.push(prompt),
+      }),
+    },
+    registry: agentStorage,
+    logger,
+  });
+  const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger });
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentRuntime: { agentManager, agentStorage },
+    agentMessages,
+    paseoHome,
+  });
+
+  try {
+    const sender = await agentManager.createAgent(
+      { provider: "codex", cwd: paseoHome },
+      undefined,
+      {
+        workspaceId: undefined,
+      },
+    );
+    const recipient = await agentManager.createAgent(
+      { provider: "codex", cwd: paseoHome, title: "Recipient" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const { archivedAt } = await agentManager.archiveAgent(recipient.id);
+    const request = { type: "send_agent_message_request", agentId: recipient.id } as const;
+
+    await session.handleMessage({
+      ...request,
+      requestId: "from-agent",
+      text: "Peer follow-up",
+      sourceAgentId: sender.id,
+    });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "from-agent",
+      agentId: recipient.id,
+      accepted: false,
+      error: `Agent ${recipient.id} is archived`,
+    });
+    expect(agentMessages.hasPending(recipient.id)).toBe(false);
+    expect((await agentStorage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+    expect(prompts).toEqual([]);
+
+    messages.length = 0;
+    await session.handleMessage({ ...request, requestId: "from-human", text: "Please continue" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "from-human",
+      agentId: recipient.id,
+      accepted: true,
+      error: null,
+    });
+    expect((await agentStorage.get(recipient.id))?.archivedAt).toBeNull();
+    expect(prompts).toEqual(["Please continue"]);
+  } finally {
+    await agentMessages.close();
+    await agentManager.flush();
+    await agentStorage.flush();
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("peer sends wait for a manual restore to acquire an interactive session", async () => {
+  const paseoHome = mkdtempSync(join(tmpdir(), "paseo-provisional-restore-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(join(paseoHome, "agents"), logger);
+  const database = openDaemonDatabase({
+    path: join(paseoHome, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger,
+  });
+  const store = createSqliteAgentMessageQueueStore(database);
+  const agentMessages = createAgentMessageDelivery({
+    store,
+    schedule: () => () => {},
+    dispatch: async () => {
+      throw new Error("Unexpected dispatch during inbox inspection");
+    },
+    onError(error) {
+      throw error;
+    },
+  });
+  const client = createTestAgentClient("codex");
+  const opening = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentRuntime: { agentManager: manager, agentStorage: storage },
+    agentMessages,
+    messageReceipts: new MessageReceipts(join(paseoHome, "receipts")),
+    paseoHome,
+  });
+
+  let manualSend: Promise<void> | undefined;
+  try {
+    const sender = await manager.createAgent({ provider: "codex", cwd: paseoHome }, undefined, {
+      workspaceId: undefined,
+    });
+    const recipient = await manager.createAgent(
+      { provider: "codex", cwd: paseoHome, title: "Recipient" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const { archivedAt } = await manager.archiveAgent(recipient.id);
+    await ensureAgentLoaded(recipient.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      purpose: "history",
+      logger,
+    });
+    vi.spyOn(client, "resumeSession").mockImplementationOnce(async () => {
+      opening.resolve();
+      await release.promise;
+      throw new Error("Interactive session refused");
+    });
+    const request = { type: "send_agent_message_request", agentId: recipient.id } as const;
+    const peer = {
+      ...request,
+      sourceAgentId: sender.id,
+      messageId: "peer-follow-up",
+      text: "Peer follow-up",
+      activeTurnBehavior: "queue",
+    } as const;
+
+    manualSend = session.handleMessage({ ...request, requestId: "manual-pending", text: "Resume" });
+    await Promise.race([
+      opening.promise,
+      manualSend.then(() => {
+        throw new Error("Manual send finished before opening the provider session");
+      }),
+    ]);
+    expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+    expect(manager.hasPendingSendRestore(recipient.id)).toBe(true);
+
+    await session.handleMessage({ ...peer, requestId: "peer-during-restore" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "peer-during-restore",
+      accepted: false,
+      error: `Agent ${recipient.id} is archived`,
+    });
+    expect(await store.listByRecipient(recipient.id)).toEqual([]);
+
+    messages.length = 0;
+    release.resolve();
+    await manualSend;
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "manual-pending",
+      accepted: false,
+      error: "Interactive session refused",
+    });
+    expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+    expect(await store.listByRecipient(recipient.id)).toEqual([]);
+
+    messages.length = 0;
+    await session.handleMessage({ ...request, requestId: "manual-success", text: "Resume" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "manual-success",
+      accepted: true,
+      error: null,
+    });
+    expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
+    expect(manager.hasPendingSendRestore(recipient.id)).toBe(false);
+
+    messages.length = 0;
+    await session.handleMessage({ ...peer, requestId: "peer-after-restore" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "peer-after-restore",
+      accepted: true,
+      deliveryStatus: "queued",
+    });
+    expect(await store.listByRecipient(recipient.id)).toMatchObject([
+      { id: peer.messageId, text: peer.text },
+    ]);
+  } finally {
+    release.resolve();
+    await manualSend;
+    await agentMessages.close();
+    await manager.flush();
+    await storage.flush();
+    database.close();
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("archival preserves delivered peer receipts and leaves skipped peer sends undelivered", async () => {
+  const paseoHome = mkdtempSync(join(tmpdir(), "paseo-peer-send-receipts-"));
+  const logger = pino({ level: "silent" });
+  const agentStorage = new AgentStorage(join(paseoHome, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex") },
+    registry: agentStorage,
+    logger,
+  });
+  const messageReceipts = new MessageReceipts(join(paseoHome, "receipts"));
+  const timers = new Set<() => void>();
+  const agentMessages = createTestAgentMessages({
+    agentManager,
+    agentStorage,
+    logger,
+    schedule: (_delay, callback) => {
+      timers.add(callback);
+      return () => {
+        timers.delete(callback);
+      };
+    },
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (fingerprint)
+        await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+    },
+  });
+  const admitting = Promise.withResolvers<void>();
+  const resumeAdmission = Promise.withResolvers<void>();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentRuntime: { agentManager, agentStorage },
+    agentMessages: {
+      ...agentMessages,
+      async enqueue(message) {
+        if (message.messageId === "skipped") {
+          admitting.resolve();
+          await resumeAdmission.promise;
+        }
+        return agentMessages.enqueue(message);
+      },
+    },
+    messageReceipts,
+    paseoHome,
+  });
+
+  try {
+    const recipient = await agentManager.createAgent(
+      { provider: "codex", cwd: paseoHome, title: "Recipient" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    async function send(
+      requestId: string,
+      messageId: string,
+      overrides: Partial<
+        Extract<SessionInboundMessage, { type: "send_agent_message_request" }>
+      > = {},
+    ) {
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        agentId: recipient.id,
+        sourceAgentId: "peer",
+        sourceAgentServerId: "remote-host",
+        text: "Peer follow-up",
+        requestId,
+        messageId,
+        ...overrides,
+      });
+      return findByType(messages, "send_agent_message_response")?.payload;
+    }
+    async function drain() {
+      const drained = agentMessages.waitForDispatch(recipient.id, AbortSignal.timeout(5_000));
+      for (const callback of timers) {
+        timers.delete(callback);
+        callback();
+      }
+      await drained;
+    }
+
+    expect(await send("original", "delivered")).toMatchObject({
+      accepted: true,
+      deliveryStatus: "queued",
+    });
+    await drain();
+
+    const inFlight = send("before-archive", "skipped");
+    await admitting.promise;
+    const { archivedAt } = await agentManager.archiveAgent(recipient.id);
+    await agentMessages.clearRecipient(recipient.id);
+    resumeAdmission.resolve();
+    expect(await inFlight).toMatchObject({ accepted: true, deliveryStatus: "queued" });
+    const skipped = agentMessages.dispatchOf(recipient.id, "skipped");
+    expect(skipped).toBeDefined();
+    await drain();
+    const archiveError = `Agent ${recipient.id} is archived`;
+    await expect(skipped).rejects.toMatchObject({ name: "AbortError", message: archiveError });
+    expect((await agentStorage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+
+    expect(await send("replay", "delivered")).toMatchObject({
+      requestId: "replay",
+      accepted: true,
+      error: null,
+    });
+    expect(await send("conflict", "delivered", { text: "Different prompt" })).toMatchObject({
+      requestId: "conflict",
+      accepted: false,
+      error: "agent_request_key_conflict",
+    });
+    expect(await send("retry-skipped", "skipped")).toMatchObject({
+      requestId: "retry-skipped",
+      accepted: false,
+      error: archiveError,
+    });
+    expect(
+      await send("fresh", "fresh", {
+        attachments: [
+          {
+            type: "uploaded_file",
+            role: "image",
+            id: "missing",
+            fileName: "missing.png",
+            mimeType: "image/png",
+            size: 1,
+            path: join(paseoHome, "missing.png"),
+          },
+        ],
+      }),
+    ).toMatchObject({
+      requestId: "fresh",
+      accepted: false,
+      error: archiveError,
+    });
+    expect((await agentMessages.list(recipient.id)).items).toEqual([]);
+  } finally {
+    resumeAdmission.resolve();
+    await agentMessages.close();
+    await agentManager.flush();
+    await agentStorage.flush();
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
 });
 
 describe("agent.queue RPCs and live updates in Session", () => {

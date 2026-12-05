@@ -36,6 +36,7 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
   AgentTurnStartCanceledError,
+  NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
   getAgentStreamEventTurnId,
   type AgentCapabilityFlags,
   type AgentClient,
@@ -74,6 +75,7 @@ import {
   RewindAppliedError,
   RewindNotAppliedError,
 } from "./agent-sdk-types.js";
+import { raceProviderRefreshAbort as raceAbort } from "./provider-refresh-deadline.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { toStoredAgentRecord } from "./agent-projections.js";
@@ -171,6 +173,7 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
+const STARTUP_NATIVE_RECOVERY_CONCURRENCY = 4;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
@@ -353,9 +356,10 @@ async function resolveResumePurpose(
   record: StoredAgentRecord | null,
   requested: AgentResumePurpose | undefined,
   cwd: string,
+  restoringForSend: boolean,
 ): Promise<AgentResumePurpose> {
   if (!record) return requested ?? "interactive";
-  if (record.archivedAt) return "history";
+  if (record.archivedAt && !restoringForSend) return "history";
   if (requested !== "history") return "interactive";
   try {
     await stat(cwd);
@@ -379,10 +383,16 @@ interface NormalizeConfigOptions {
   purpose?: AgentResumePurpose;
 }
 
+interface PendingNativeOperation {
+  controller: AbortController;
+  result: Promise<boolean | void>;
+}
+
 interface TimeoutOptions {
   operation: Promise<void>;
   timeoutMs: number;
   onLateError?: (error: unknown) => void;
+  signal?: AbortSignal;
 }
 
 function formatProviderList(providers: readonly string[]): string {
@@ -527,7 +537,8 @@ export interface ProviderAvailability {
   error: string | null;
 }
 
-interface AgentManagerRescueTimeouts {
+export interface AgentManagerRescueTimeouts {
+  nativeArchiveSessionMs?: number;
   reloadSessionCloseMs?: number;
   interruptSessionMs?: number;
 }
@@ -567,6 +578,7 @@ export interface AgentManagerOptions {
   idFactory?: () => string;
   registry?: AgentStorage;
   onAgentAttention?: AgentAttentionCallback;
+  canRestoreAgentWorkspace?: (workspaceId: string) => Promise<boolean>;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
   terminalManager?: TerminalManager | null;
@@ -1261,7 +1273,13 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  private readonly committedInteractiveSessions = new WeakSet<AgentSession>();
+  private readonly sendRestoreAttempts = new Map<string, symbol>();
+  private readonly pendingNativeArchives = new Map<string, PendingNativeOperation>();
+  private readonly pendingNativeRestores = new Map<string, PendingNativeOperation>();
+  private readonly archivingParents = new Map<string, number>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
+  private readonly pendingSessionCloses = new WeakSet<AgentSession>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
     { readonly openedAt: number }
@@ -1302,7 +1320,9 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly canRestoreAgentWorkspace?: AgentManagerOptions["canRestoreAgentWorkspace"];
   private acceptingAgentRegistrations = true;
+  private readonly startupNativeRecoveryShutdown = new AbortController();
 
   constructor(options: AgentManagerOptions) {
     this.pluginLifecycle = options.pluginLifecycle;
@@ -1310,9 +1330,10 @@ export class AgentManager {
     this.timeline = options.timeline ?? new AgentTimeline();
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
-    this.registry = options?.registry;
-    this.onAgentAttention = options?.onAgentAttention;
-    this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
+    this.registry = options.registry;
+    this.onAgentAttention = options.onAgentAttention;
+    this.canRestoreAgentWorkspace = options.canRestoreAgentWorkspace;
+    this.onWorkspaceStateMayHaveChanged = options.onWorkspaceStateMayHaveChanged;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.configurePaseoTools(options);
@@ -1321,6 +1342,8 @@ export class AgentManager {
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
+      nativeArchiveSessionMs:
+        options.rescueTimeouts?.nativeArchiveSessionMs ?? NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
       reloadSessionCloseMs:
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
       interruptSessionMs:
@@ -1407,6 +1430,7 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    this.startupNativeRecoveryShutdown.abort(new Error("Agent manager is shutting down"));
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -2131,6 +2155,9 @@ export class AgentManager {
       this.runLifecycleMutation(resolvedAgentId, async () => {
         const record = await this.requireRegistry().get(resolvedAgentId);
         if (!record) throw new AgentNotFoundError(resolvedAgentId);
+        if (record.archivedAt && !this.hasPendingSendRestore(resolvedAgentId)) {
+          throw new Error(`Agent is archived: ${resolvedAgentId}`);
+        }
         const config = buildSessionConfig(record, {
           validProviders: this.getRegisteredProviderIds(),
         });
@@ -2143,7 +2170,8 @@ export class AgentManager {
           config,
           resolvedAgentId,
           {
-            approveProjectResources: !record.archivedAt,
+            approveProjectResources:
+              !record.archivedAt || this.hasPendingSendRestore(resolvedAgentId),
             labels: record.labels,
             metadata: record.metadata,
             workspaceId: record.workspaceId,
@@ -2319,7 +2347,12 @@ export class AgentManager {
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
-    const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
+    const purpose = await resolveResumePurpose(
+      record,
+      resumeOptions?.purpose,
+      mergedConfig.cwd,
+      this.hasPendingSendRestore(resolvedAgentId),
+    );
     const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
 
     const launchEnv = record?.launchEnv;
@@ -2356,6 +2389,7 @@ export class AgentManager {
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+    await this.waitForPendingNativeOperations(handle.provider, handle);
     const session = await client.resumeSession(
       handle,
       providerLaunchConfig,
@@ -3177,6 +3211,7 @@ export class AgentManager {
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      await this.waitForPendingNativeOperations(provider, handle);
       session = handle
         ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
         : await client.createSession(providerLaunchConfig, launchContext);
@@ -3304,16 +3339,24 @@ export class AgentManager {
     return providerLaunchConfig;
   }
 
+  private closeManagedSession(session: AgentSession): Promise<void> {
+    const existing = this.reloadedSessionCloses.get(session);
+    if (existing) return existing;
+    const close = session.close();
+    this.reloadedSessionCloses.set(session, close);
+    this.pendingSessionCloses.add(session);
+    const clearPending = () => {
+      this.pendingSessionCloses.delete(session);
+    };
+    // A late successful close still released the writer, even if the runtime is tracked.
+    void close.then(clearPending, clearPending);
+    void close.catch(() => this.reloadedSessionCloses.delete(session));
+    return close;
+  }
+
   private async closeReloadedSession(session: AgentSession, agentId: string): Promise<void> {
-    let operation = this.reloadedSessionCloses.get(session);
-    if (!operation) {
-      operation = session.close();
-      this.reloadedSessionCloses.set(session, operation);
-      // Keep pending closes across request timeouts; a retry must await the same release.
-      void operation.catch(() => this.reloadedSessionCloses.delete(session));
-    }
     const result = await this.waitWithTimeout({
-      operation,
+      operation: this.closeManagedSession(session),
       timeoutMs: this.rescueTimeouts.reloadSessionCloseMs,
       onLateError: (error) => {
         this.logger.warn(
@@ -3328,6 +3371,7 @@ export class AgentManager {
   }
 
   private async waitWithTimeout(options: TimeoutOptions): Promise<TimeoutResult> {
+    options.signal?.throwIfAborted();
     let didTimeOut = false;
     let timer: NodeJS.Timeout | null = null;
     const operation = options.operation
@@ -3341,15 +3385,18 @@ export class AgentManager {
       });
 
     try {
-      return await Promise.race([
-        operation,
-        new Promise<TimeoutResult>((resolvePromise) => {
-          timer = setTimeout(() => {
-            didTimeOut = true;
-            resolvePromise("timed_out");
-          }, options.timeoutMs);
-        }),
-      ]);
+      return await raceAbort(
+        options.signal,
+        Promise.race([
+          operation,
+          new Promise<TimeoutResult>((resolvePromise) => {
+            timer = setTimeout(() => {
+              didTimeOut = true;
+              resolvePromise("timed_out");
+            }, options.timeoutMs);
+          }),
+        ]),
+      );
     } finally {
       if (timer) {
         clearTimeout(timer);
@@ -3478,7 +3525,7 @@ export class AgentManager {
   private async closeAgentRuntime(
     agentId: string,
     canClose?: () => boolean,
-    options?: { emitState?: boolean },
+    options?: { emitState?: boolean; boundedSessionClose?: boolean },
   ): Promise<ManagedAgentClosed | null> {
     const agent = this.requireAgent(agentId);
     this.logger.trace(
@@ -3497,7 +3544,15 @@ export class AgentManager {
     if (canClose && !canClose()) return null;
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
-    await agent.session.close();
+    if (
+      options?.boundedSessionClose ||
+      this.historySessions.has(agent.session) ||
+      this.pendingSessionCloses.has(agent.session)
+    ) {
+      await this.closeReloadedSession(agent.session, agentId);
+    } else {
+      await this.closeManagedSession(agent.session);
+    }
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
@@ -3579,7 +3634,35 @@ export class AgentManager {
     return result;
   }
 
-  private async archiveAgentUnlocked(
+  private markParentArchiving(agentId: string): void {
+    this.archivingParents.set(agentId, (this.archivingParents.get(agentId) ?? 0) + 1);
+  }
+
+  private clearParentArchiving(agentId: string): void {
+    const count = this.archivingParents.get(agentId) ?? 0;
+    if (count > 1) this.archivingParents.set(agentId, count - 1);
+    else this.archivingParents.delete(agentId);
+  }
+
+  private async withParentArchiving<T>(agentId: string, archive: () => Promise<T>): Promise<T> {
+    this.markParentArchiving(agentId);
+    try {
+      return await archive();
+    } finally {
+      this.clearParentArchiving(agentId);
+    }
+  }
+
+  private archiveAgentUnlocked(
+    agentId: string,
+    requestedArchivedAt?: string,
+  ): Promise<{ archivedAt: string }> {
+    return this.withParentArchiving(agentId, () =>
+      this.archiveAgentWithCascade(agentId, requestedArchivedAt),
+    );
+  }
+
+  private async archiveAgentWithCascade(
     agentId: string,
     requestedArchivedAt?: string,
   ): Promise<{ archivedAt: string }> {
@@ -3591,21 +3674,20 @@ export class AgentManager {
       if (retiredInternal) {
         return { archivedAt: retiredInternal.record.archivedAt };
       }
-      if (this.registry) {
-        const stored = await this.registry.get(agentId);
-        if (stored) {
-          if (stored.archivedAt) {
-            return { archivedAt: stored.archivedAt };
-          }
-          const archived = await this.archiveSnapshotUnlocked(
-            agentId,
-            requestedArchivedAt ?? new Date().toISOString(),
-          );
-          if (!archived.archivedAt) {
-            throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
-          }
-          return { archivedAt: archived.archivedAt };
+      const stored = await this.registry?.get(agentId);
+      if (stored) {
+        if (stored.archivedAt && !this.hasPendingSendRestore(agentId)) {
+          if (stored.pendingNativeRestore) await this.reconcilePendingNativeRestoreUnlocked(stored);
+          return { archivedAt: stored.archivedAt };
         }
+        const archived = await this.archiveSnapshotUnlocked(
+          agentId,
+          requestedArchivedAt ?? new Date().toISOString(),
+        );
+        if (!archived.archivedAt) {
+          throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
+        }
+        return { archivedAt: archived.archivedAt };
       }
       validateAgentId(agentId, "archiveAgent");
       throw new Error(`Unknown agent '${agentId}'`);
@@ -3643,7 +3725,7 @@ export class AgentManager {
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
-    await this.syncNativeArchiveState(stored.provider, stored.persistence, "archive");
+    await this.reconcilePendingNativeRestoreUnlocked(archivedRecord);
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
@@ -3665,23 +3747,32 @@ export class AgentManager {
       return;
     }
     const parentAgentId = parent.id;
-    const records = await registry.listActive();
-    for (const record of records) {
-      if (record.archivedAt) {
+    const records = new Map((await registry.listActive()).map((record) => [record.id, record]));
+    for (const pendingId of this.sendRestoreAttempts.keys()) {
+      if (records.has(pendingId)) continue;
+      const record = await registry.get(pendingId);
+      if (record) records.set(pendingId, record);
+    }
+    for (const record of records.values()) {
+      if (record.archivedAt && !this.hasPendingSendRestore(record.id)) {
         continue;
       }
       if (record.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId) {
         continue;
       }
       const child = await registry.get(record.id);
-      if (!child || child.archivedAt || child.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId) {
+      if (
+        !child ||
+        (child.archivedAt && !this.hasPendingSendRestore(child.id)) ||
+        child.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId
+      ) {
         continue;
       }
       await this.runLifecycleMutation(child.id, async () => {
         const currentChild = await registry.get(child.id);
         if (
           !currentChild ||
-          currentChild.archivedAt ||
+          (currentChild.archivedAt && !this.hasPendingSendRestore(currentChild.id)) ||
           currentChild.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId
         ) {
           return;
@@ -3719,8 +3810,11 @@ export class AgentManager {
     record: StoredAgentRecord,
     archivedAt = new Date().toISOString(),
   ): Promise<ArchivedStoredAgentRecord> {
+    const preservedArchivedAt = this.hasPendingSendRestore(record.id)
+      ? undefined
+      : record.archivedAt;
     const archivedRecord = await this.persistArchivedRecord(record, {
-      archivedAt: record.archivedAt ?? archivedAt,
+      archivedAt: preservedArchivedAt ?? archivedAt,
       updatedAt: archivedAt,
     });
 
@@ -3741,7 +3835,9 @@ export class AgentManager {
   ): Promise<ArchivedStoredAgentRecord> {
     const archivedRecord = buildArchivedAgentRecord(record, options);
     await this.requireRegistry().upsert(archivedRecord);
-    if (!record.archivedAt && !record.internal) {
+    const wasRestoring = this.hasPendingSendRestore(record.id);
+    this.sendRestoreAttempts.delete(record.id);
+    if ((!record.archivedAt || wasRestoring) && !record.internal) {
       this.pluginLifecycle?.emit("agent.archive.after", {
         agent: describeHookAgent(archivedRecord),
         archivedAt: archivedRecord.archivedAt,
@@ -4298,7 +4394,13 @@ export class AgentManager {
     );
   }
 
-  private async archiveSnapshotUnlocked(
+  private archiveSnapshotUnlocked(agentId: string, archivedAt: string): Promise<StoredAgentRecord> {
+    return this.withParentArchiving(agentId, () =>
+      this.archiveSnapshotWithCascade(agentId, archivedAt),
+    );
+  }
+
+  private async archiveSnapshotWithCascade(
     agentId: string,
     archivedAt: string,
   ): Promise<StoredAgentRecord> {
@@ -4318,19 +4420,19 @@ export class AgentManager {
     }
 
     // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
-    const nextRecord = await this.persistArchivedRecord(record, {
+    const archivedRecord = await this.persistArchivedRecord(record, {
       archivedAt,
       updatedAt: archivedAt,
     });
 
-    await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    const nextRecord = await this.reconcilePendingNativeRestoreUnlocked(archivedRecord);
 
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     if (!nextRecord.internal) this.dispatchStoredAgentState(nextRecord);
 
     await this.fireAgentArchived(agentId);
-    await this.cascadeArchiveChildren(nextRecord);
+    await this.cascadeArchiveChildren(archivedRecord);
 
     return nextRecord;
   }
@@ -4364,16 +4466,18 @@ export class AgentManager {
 
     let nextRecord: StoredAgentRecord;
     try {
-      await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
+      await this.restoreNativeSession(record.provider, record.persistence);
 
+      const { pendingNativeRestore: _pendingNativeRestore, ...restoredRecord } = record;
       nextRecord = {
-        ...record,
+        ...restoredRecord,
         ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
         ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
         archivedAt: null,
         updatedAt: new Date().toISOString(),
       };
       await registry.upsert(nextRecord);
+      this.sendRestoreAttempts.delete(agentId);
     } catch (error) {
       if (closedAgent) {
         this.emitState(closedAgent, { persist: false });
@@ -4388,6 +4492,242 @@ export class AgentManager {
       this.dispatchStoredAgentState(nextRecord);
     }
     return true;
+  }
+
+  hasPendingSendRestore(agentId: string): boolean {
+    return this.sendRestoreAttempts.has(agentId);
+  }
+
+  private async assertSendRestoreWorkspaceAvailable(
+    workspaceId: string | undefined,
+  ): Promise<void> {
+    if (workspaceId && (await this.canRestoreAgentWorkspace?.(workspaceId)) === false) {
+      throw new Error(`Workspace is archived: ${workspaceId}`);
+    }
+  }
+
+  private async resolveParentForSendRestoreUnlocked(
+    child: StoredAgentRecord,
+  ): Promise<{ detachParent: boolean }> {
+    const parentAgentId = getParentAgentIdFromLabels(child.labels);
+    if (!parentAgentId) return { detachParent: false };
+
+    const storedParent = await this.registry?.get(parentAgentId);
+    const liveParent = this.agents.get(parentAgentId);
+    const retiredInternalParent = this.getRetiredInternalAgent(parentAgentId);
+    if (
+      !this.archivingParents.has(parentAgentId) &&
+      !retiredInternalParent &&
+      !storedParent?.archivedAt
+    ) {
+      return { detachParent: false };
+    }
+
+    const workspaceId =
+      liveParent?.workspaceId ??
+      retiredInternalParent?.record.workspaceId ??
+      storedParent?.workspaceId;
+    if (!shouldDetachFromArchivedParent({ workspaceId }, child)) {
+      throw new Error(`Agent is archived: ${child.id}`);
+    }
+    return { detachParent: true };
+  }
+
+  private async beginSendRestoreUnlocked(agentId: string, attempt: symbol): Promise<boolean> {
+    const registry = this.requireRegistry();
+    const record = await registry.get(agentId);
+    if (!record?.archivedAt || this.hasPendingSendRestore(agentId)) return false;
+
+    // Archives must see the attempt even while it waits on provider-native work.
+    this.sendRestoreAttempts.set(agentId, attempt);
+    let closedAgent: ManagedAgentClosed | null = null;
+    let pendingRecord: StoredAgentRecord | undefined;
+    try {
+      await this.assertSendRestoreWorkspaceAvailable(record.workspaceId);
+      await this.resolveParentForSendRestoreUnlocked(record);
+      if (this.agents.has(agentId)) {
+        closedAgent = await this.closeAgentRuntime(agentId, undefined, { emitState: false });
+      }
+      const client = this.clients.get(record.provider);
+      await this.waitForPendingNativeArchive(record.provider, record.persistence);
+      if (record.persistence && client?.unarchiveNativeSession) {
+        const current = (await registry.get(agentId)) ?? record;
+        pendingRecord = { ...current, pendingNativeRestore: true };
+        await registry.upsert(pendingRecord);
+        const unarchived = await this.restoreNativeSession(record.provider, record.persistence);
+        // A skipped restore creates no new recovery intent. Preserve any older intent.
+        if (unarchived === false && !current.pendingNativeRestore) {
+          await registry.upsert(current);
+          pendingRecord = undefined;
+        }
+      }
+    } catch (error) {
+      this.sendRestoreAttempts.delete(agentId);
+      if (pendingRecord) {
+        try {
+          await this.reconcilePendingNativeRestoreUnlocked(pendingRecord);
+        } catch (cleanupError) {
+          this.logger.warn(
+            { err: cleanupError, agentId },
+            "Failed to finish native restore cleanup",
+          );
+        }
+      }
+      if (closedAgent) this.emitState(closedAgent, { persist: false });
+      throw error;
+    }
+    // Registration clears the durable archive marker only once the interactive session is ready.
+    return true;
+  }
+
+  async withAgentRestoreForSend(agentId: string, prepare: () => Promise<void>): Promise<void> {
+    const attempt = Symbol();
+    const archivedAt = await this.runLifecycleMutation(agentId, async () => {
+      const record = await this.requireRegistry().get(agentId);
+      if (!record?.archivedAt || !(await this.beginSendRestoreUnlocked(agentId, attempt))) {
+        return null;
+      }
+      return record.archivedAt;
+    });
+    try {
+      await prepare();
+      await this.runLifecycleMutation(agentId, async () => {
+        const current = await this.requireRegistry().get(agentId);
+        if (!current || current.archivedAt || !this.agents.has(agentId)) {
+          throw new Error(`Agent is archived: ${agentId}`);
+        }
+        await this.assertSendRestoreWorkspaceAvailable(current.workspaceId);
+        const { detachParent } = await this.resolveParentForSendRestoreUnlocked(current);
+        if (detachParent) await this.detachAgentUnlocked(agentId);
+      });
+    } catch (error) {
+      if (archivedAt === null) throw error;
+      try {
+        await this.runLifecycleMutation(agentId, async () => {
+          if (this.sendRestoreAttempts.get(agentId) !== attempt) return;
+          await this.rollbackSendRestoreUnlocked(agentId, archivedAt);
+        });
+      } catch (rollbackError) {
+        this.logger.warn({ err: rollbackError, agentId }, "Failed to roll back agent send restore");
+      }
+      throw error;
+    } finally {
+      if (this.sendRestoreAttempts.get(agentId) === attempt) {
+        this.sendRestoreAttempts.delete(agentId);
+      }
+    }
+  }
+
+  private async rollbackSendRestoreUnlocked(agentId: string, archivedAt: string): Promise<void> {
+    const registry = this.requireRegistry();
+    let record = await registry.get(agentId);
+    if (!record) return;
+
+    let agent = this.agents.get(agentId);
+    // Another caller may have succeeded in opening an interactive session.
+    if (agent && this.committedInteractiveSessions.has(agent.session)) return;
+    if (agent) {
+      try {
+        await this.closeAgentRuntime(agentId, undefined, {
+          emitState: false,
+          boundedSessionClose: true,
+        });
+      } catch (error) {
+        this.logger.warn({ err: error, agentId }, "Failed to close session during send rollback");
+      }
+      record = await registry.get(agentId);
+      agent = this.agents.get(agentId);
+      if (!record || (agent && this.committedInteractiveSessions.has(agent.session))) return;
+    }
+
+    // Restore visibility and native archive state without running the archive
+    // hooks that withdraw queued work and cascade to children.
+    const restoredArchive = record.archivedAt
+      ? record
+      : { ...record, archivedAt, updatedAt: this.nextStoredUpdatedAt(record) };
+    if (restoredArchive !== record) await registry.upsert(restoredArchive);
+    if (!this.agents.has(agentId)) this.paseoToolPolicies.delete(agentId);
+    const reconciledArchive = await this.reconcilePendingNativeRestoreUnlocked(restoredArchive);
+    const liveAgent = this.agents.get(agentId);
+    if (liveAgent) {
+      liveAgent.updatedAt = new Date(restoredArchive.updatedAt);
+      this.emitState(liveAgent, { persist: false });
+    } else if (!reconciledArchive.internal) {
+      this.dispatchStoredAgentState(reconciledArchive);
+    }
+  }
+
+  async reconcilePendingSendRestores(): Promise<void> {
+    for (const record of await this.listPendingSendRestores()) {
+      await this.runLifecycleMutation(record.id, () => this.reconcilePendingSendRestore(record.id));
+    }
+  }
+
+  async startPendingSendRestoreReconciliation(): Promise<void> {
+    const records = await this.listPendingSendRestores();
+    if (records.length === 0 || !this.acceptingAgentRegistrations) return;
+
+    // Use one background budget so timed-out writes cannot free slots for an
+    // unlimited number of additional native writes that may still be in flight.
+    const signal = AbortSignal.any([
+      this.startupNativeRecoveryShutdown.signal,
+      AbortSignal.timeout(this.rescueTimeouts.nativeArchiveSessionMs),
+    ]);
+    const slots = Array.from({ length: STARTUP_NATIVE_RECOVERY_CONCURRENCY }, () =>
+      Promise.resolve(),
+    );
+    const tasks = records.map((record, index) => {
+      const slot = index % slots.length;
+      const previous = slots[slot];
+      // Reserve every agent's lane before bootstrap starts accepting sends.
+      const task = this.runLifecycleMutation(record.id, async () => {
+        await previous;
+        if (!signal.aborted) await this.reconcilePendingSendRestore(record.id, signal);
+      }).catch((error) => {
+        this.logger.warn(
+          { err: error, agentId: record.id },
+          "Failed startup native archive recovery",
+        );
+      });
+      slots[slot] = task;
+      return task;
+    });
+    this.trackBackgroundTask(Promise.all(tasks).then(() => undefined));
+  }
+
+  private async listPendingSendRestores(): Promise<StoredAgentRecord[]> {
+    const records = (await this.registry?.listAll()) ?? [];
+    return records.filter((record) => record.archivedAt && record.pendingNativeRestore);
+  }
+
+  private async reconcilePendingSendRestore(agentId: string, signal?: AbortSignal): Promise<void> {
+    const current = await this.registry?.get(agentId);
+    if (
+      !signal?.aborted &&
+      current?.archivedAt &&
+      current.pendingNativeRestore &&
+      !this.hasPendingSendRestore(agentId)
+    ) {
+      await this.reconcilePendingNativeRestoreUnlocked(current, signal);
+    }
+  }
+
+  private async reconcilePendingNativeRestoreUnlocked(
+    record: StoredAgentRecord,
+    signal?: AbortSignal,
+  ): Promise<StoredAgentRecord> {
+    const archived = await this.tryArchiveNativeSession(record.provider, record.persistence, {
+      requireProvider: Boolean(record.pendingNativeRestore),
+      signal,
+    });
+    if (!archived) return record;
+    if (!record.pendingNativeRestore) return record;
+    const registry = this.requireRegistry();
+    const current = await registry.get(record.id);
+    if (!current?.pendingNativeRestore) return current ?? record;
+    const { pendingNativeRestore: _pendingNativeRestore, ...reconciled } = current;
+    await registry.upsert(reconciled);
+    return reconciled;
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -4808,6 +5148,13 @@ export class AgentManager {
     }
   }
 
+  async prepareInteractiveSession(agentId: string): Promise<void> {
+    const session = this.agents.get(agentId)?.session;
+    if (session && this.historySessions.has(session)) {
+      await this.ensureInteractiveSession(agentId);
+    }
+  }
+
   private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
@@ -4823,7 +5170,8 @@ export class AgentManager {
     const agent = this.requireSessionAgent(agentId);
     if (
       this.historySessions.has(agent.session) &&
-      (await this.registry?.get(agentId))?.archivedAt
+      (await this.registry?.get(agentId))?.archivedAt &&
+      !this.hasPendingSendRestore(agentId)
     ) {
       throw new Error(`Agent is archived: ${agentId}`);
     }
@@ -6348,6 +6696,13 @@ export class AgentManager {
       this.subscribeToSession(managed);
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
+      if (!this.historySessions.has(session)) {
+        const restored =
+          this.hasPendingSendRestore(resolvedAgentId) && (await this.commitSendRestore(managed));
+        this.committedInteractiveSessions.add(session);
+        this.sendRestoreAttempts.delete(resolvedAgentId);
+        if (restored) this.emitState(managed, { persist: false });
+      }
       return { ...managed };
     } catch (error) {
       if (!registered) {
@@ -6355,6 +6710,31 @@ export class AgentManager {
       }
       throw error;
     }
+  }
+
+  private async commitSendRestore(agent: ActiveManagedAgent): Promise<boolean> {
+    const registry = this.registry;
+    if (!registry) return false;
+    const existing = await registry.get(agent.id);
+    this.assertAgentRegistrationActive(agent);
+    if (!existing?.archivedAt) return false;
+    await this.assertSendRestoreWorkspaceAvailable(existing.workspaceId);
+    const { detachParent } = await this.resolveParentForSendRestoreUnlocked(existing);
+    this.assertAgentRegistrationActive(agent);
+    const { pendingNativeRestore: _pendingNativeRestore, ...restoredRecord } = existing;
+    const labels = detachParent
+      ? applyRecordPatch(existing.labels, detachedAgentLabelPatch(existing.labels))
+      : existing.labels;
+    const committedRecord = {
+      ...restoredRecord,
+      labels,
+      archivedAt: null,
+      updatedAt: this.nextStoredUpdatedAt(existing),
+    };
+    await registry.upsert(committedRecord);
+    if (detachParent) agent.labels = labels;
+    agent.updatedAt = new Date(committedRecord.updatedAt);
+    return true;
   }
 
   private async applyInitialRegisterTimeline(
@@ -8454,27 +8834,143 @@ export class AgentManager {
     return client;
   }
 
-  private async syncNativeArchiveState(
+  private nativeOperationKey(provider: AgentProvider, persistence: AgentPersistenceHandle): string {
+    return JSON.stringify([provider, persistence.sessionId]);
+  }
+
+  private startNativeOperation(
+    pending: Map<string, PendingNativeOperation>,
+    key: string,
+    start: (signal: AbortSignal) => Promise<boolean | void>,
+  ): PendingNativeOperation {
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const controller = new AbortController();
+    const result = Promise.resolve().then(() => start(controller.signal));
+    const operation = { controller, result };
+    pending.set(key, operation);
+    const clear = () => {
+      if (pending.get(key) === operation) pending.delete(key);
+    };
+    void result.then(clear, clear);
+    return operation;
+  }
+
+  private async waitForPendingNativeOperation(
+    operation: PendingNativeOperation | undefined,
+    message: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!operation) return;
+    signal?.throwIfAborted();
+    const result = await this.waitWithTimeout({
+      operation: operation.result.then(
+        () => undefined,
+        () => undefined,
+      ),
+      timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+      signal,
+    });
+    if (result === "timed_out") throw new Error(message);
+  }
+
+  private async waitForPendingNativeOperations(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
-    state: "archive" | "restore",
   ): Promise<void> {
     if (!persistence) return;
-    const client = this.clients.get(provider);
-    const sync =
-      state === "archive" ? client?.archiveNativeSession : client?.unarchiveNativeSession;
-    if (!sync) return;
-    if (state === "restore") {
-      await sync.call(client, persistence);
-      return;
+    const key = this.nativeOperationKey(provider, persistence);
+    while (true) {
+      const archive = this.pendingNativeArchives.get(key);
+      const restore = this.pendingNativeRestores.get(key);
+      if (!archive && !restore) return;
+      await Promise.all([
+        this.waitForPendingNativeOperation(archive, "Timed out waiting for pending native archive"),
+        this.waitForPendingNativeOperation(restore, "Timed out waiting for pending native restore"),
+      ]);
     }
+  }
+
+  private async waitForPendingNativeArchive(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+  ): Promise<void> {
+    if (!persistence) return;
+    await this.waitForPendingNativeOperation(
+      this.pendingNativeArchives.get(this.nativeOperationKey(provider, persistence)),
+      "Timed out waiting for pending native archive",
+    );
+  }
+
+  private async restoreNativeSession(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+  ): Promise<boolean | void> {
+    if (!persistence) return;
+    await this.waitForPendingNativeArchive(provider, persistence);
+    const client = this.clients.get(provider);
+    const restore = client?.unarchiveNativeSession?.bind(client);
+    if (!restore) return;
+
+    const operation = this.startNativeOperation(
+      this.pendingNativeRestores,
+      this.nativeOperationKey(provider, persistence),
+      (signal) => restore(persistence, { signal }),
+    );
+    return this.awaitNativeOperation(operation, "Timed out restoring native session");
+  }
+
+  private async awaitNativeOperation(
+    operation: PendingNativeOperation,
+    timeoutError: string,
+    signal?: AbortSignal,
+  ): Promise<boolean | void> {
     try {
-      await sync.call(client, persistence);
+      const result = await this.waitWithTimeout({
+        operation: operation.result.then(() => undefined),
+        timeoutMs: this.rescueTimeouts.nativeArchiveSessionMs,
+        signal,
+      });
+      if (result === "timed_out") throw new Error(timeoutError);
+      return await operation.result;
+    } catch (error) {
+      operation.controller.abort(error);
+      throw error;
+    }
+  }
+
+  private async tryArchiveNativeSession(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+    options?: { requireProvider?: boolean; signal?: AbortSignal },
+  ): Promise<boolean> {
+    if (!persistence) return true;
+    const client = this.clients.get(provider);
+    const archive = client?.archiveNativeSession?.bind(client);
+    if (!archive) return !options?.requireProvider;
+    try {
+      const key = this.nativeOperationKey(provider, persistence);
+      await this.waitForPendingNativeOperation(
+        this.pendingNativeRestores.get(key),
+        "Timed out waiting for pending native restore",
+        options?.signal,
+      );
+      options?.signal?.throwIfAborted();
+      const operation = this.startNativeOperation(this.pendingNativeArchives, key, (signal) =>
+        archive(persistence, { signal }),
+      );
+      const archived = await this.awaitNativeOperation(
+        operation,
+        "Timed out archiving native session",
+        options?.signal,
+      );
+      return archived !== false || !options?.requireProvider;
     } catch (error) {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
         "Failed to archive native session (best-effort)",
       );
+      return false;
     }
   }
 

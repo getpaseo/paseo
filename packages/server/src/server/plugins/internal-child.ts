@@ -12,6 +12,7 @@ export class InternalPluginChild extends EventEmitter {
   private readonly worker: ReturnType<typeof createPluginWorker>;
   private readonly workerMessages = new Set<(message: PluginProcessRequest) => void>();
   private closing: Promise<void> | null = null;
+  private abandoned = false;
 
   constructor(contribute: PluginServerContribution) {
     super();
@@ -48,7 +49,9 @@ export class InternalPluginChild extends EventEmitter {
   kill(): boolean {
     if (this.killed) return false;
     this.killed = true;
+    this.abandoned = true;
     this.disconnect();
+    this.closeTransport();
     return true;
   }
 
@@ -57,10 +60,15 @@ export class InternalPluginChild extends EventEmitter {
     this.closing = Promise.resolve()
       .then(() => this.worker.shutdown())
       .finally(() => {
-        this.connected = false;
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("close", 0, null);
+        if (!this.abandoned) this.closeTransport();
       });
+  }
+
+  private closeTransport(): void {
+    if (!this.connected) return;
+    this.connected = false;
+    this.stdout.end();
+    this.stderr.end();
+    this.emit("close", 0, null);
   }
 }

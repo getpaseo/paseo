@@ -50,7 +50,8 @@ export interface ArchiveDependencies {
   workspaceArchiveOperations?: Pick<WorkspaceArchiveOperations, "withCheckout">;
   github: ForgeService;
   workspaceGitService: Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">;
-  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
+  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot"> &
+    Partial<Pick<AgentManager, "hasPendingSendRestore">>;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
@@ -774,7 +775,12 @@ export async function archiveWorkspaceContents(
   const agentIdsToArchive = [
     ...new Set([
       ...liveAgents.map((agent) => agent.id),
-      ...matchingStoredRecords.filter((record) => !record.archivedAt).map((record) => record.id),
+      ...matchingStoredRecords
+        .filter(
+          (record) =>
+            !record.archivedAt || dependencies.agentManager.hasPendingSendRestore?.(record.id),
+        )
+        .map((record) => record.id),
     ]),
   ];
   const [agentResults, [terminalResult]] = await Promise.all([
