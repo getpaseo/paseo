@@ -3,7 +3,14 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Alert,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type NativeSyntheticEvent,
+  type TextInputSelectionChangeEventData,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { Check, Eye, EyeOff, Link2 } from "lucide-react-native";
@@ -44,6 +51,7 @@ import {
   type DirectConnectionMode,
   type DirectConnectionUri,
   type ResolvedDirectConnection,
+  type TextSelection,
 } from "./direct-connection";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
@@ -481,6 +489,8 @@ function DirectFormFields({
   const hostInputRef = useRef<EditingTextInputHandle | null>(null);
   const portInputRef = useRef<EditingTextInputHandle | null>(null);
   const passwordInputRef = useRef<EditingTextInputHandle | null>(null);
+  const hostSelectionRef = useRef<TextSelection | null>(null);
+  const portSelectionRef = useRef<TextSelection | null>(null);
   const suppressedPasteRef = useRef<{ field: "host" | "port"; text: string } | null>(null);
   const hostFieldStyle = useMemo(() => [styles.field, styles.hostField], []);
   const portFieldStyle = useMemo(() => [styles.field, styles.portField], []);
@@ -510,6 +520,7 @@ function DirectFormFields({
         const selection =
           source.field === "host" ? { start: next.host.length, end: next.host.length } : undefined;
         hostInputRef.current?.replaceText(next.host, selection);
+        hostSelectionRef.current = { start: next.host.length, end: next.host.length };
       }
 
       const shouldReplacePort =
@@ -520,6 +531,7 @@ function DirectFormFields({
         const selection =
           source.field === "port" ? { start: next.port.length, end: next.port.length } : undefined;
         portInputRef.current?.replaceText(next.port, selection);
+        portSelectionRef.current = { start: next.port.length, end: next.port.length };
       }
 
       if (next.password !== previous.password) {
@@ -581,12 +593,28 @@ function DirectFormFields({
     };
   }, []);
 
+  const handleHostSelectionChange = useCallback(
+    (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
+      hostSelectionRef.current = event.nativeEvent.selection;
+    },
+    [],
+  );
+  const handlePortSelectionChange = useCallback(
+    (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
+      portSelectionRef.current = event.nativeEvent.selection;
+    },
+    [],
+  );
+
   const handleHostChange = useCallback(
     (host: string) => {
       const suppressed = suppressedPasteRef.current;
       suppressedPasteRef.current = null;
       const allowSmartPaste = !(suppressed?.field === "host" && suppressed.text === host);
-      const next = editHost(input, host, { allowSmartPaste });
+      const next = editHost(input, host, {
+        allowSmartPaste,
+        selection: hostSelectionRef.current,
+      });
       if (next.mode === "form") {
         syncFormInputs(input, next, { kind: "change", field: "host", rawText: host });
       }
@@ -599,7 +627,10 @@ function DirectFormFields({
       const suppressed = suppressedPasteRef.current;
       suppressedPasteRef.current = null;
       const allowSmartPaste = !(suppressed?.field === "port" && suppressed.text === port);
-      const next = editPort(input, port, { allowSmartPaste });
+      const next = editPort(input, port, {
+        allowSmartPaste,
+        selection: portSelectionRef.current,
+      });
       if (next.mode === "form") {
         syncFormInputs(input, next, { kind: "change", field: "port", rawText: port });
       }
@@ -634,6 +665,7 @@ function DirectFormFields({
             accessibilityLabel={t("pairing.direct.fields.host")}
             initialValue={input.host}
             onChangeText={handleHostChange}
+            onSelectionChange={handleHostSelectionChange}
             onFocus={fieldEvents.onFocus}
             onBlur={fieldEvents.onBlur}
             autoFocus={fieldEvents.autoFocus}
@@ -655,6 +687,7 @@ function DirectFormFields({
             accessibilityLabel={t("pairing.direct.fields.port")}
             initialValue={input.port}
             onChangeText={handlePortChange}
+            onSelectionChange={handlePortSelectionChange}
             onFocus={fieldEvents.onFocus}
             onBlur={fieldEvents.onBlur}
             placeholder="6767"

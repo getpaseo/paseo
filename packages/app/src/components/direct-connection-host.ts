@@ -76,11 +76,16 @@ function parseSslParam(value: string | null): boolean | null {
   return null;
 }
 
-function parseValidPort(raw: string): string | null {
+function parseValidPortNumber(raw: string): number | null {
   if (!DIGITS_ONLY_PATTERN.test(raw)) return null;
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return String(port);
+  return port;
+}
+
+function parseValidPort(raw: string): string | null {
+  const port = parseValidPortNumber(raw);
+  return port === null ? null : String(port);
 }
 
 function stripUserinfo(
@@ -208,7 +213,10 @@ export function parseDirectConnectionPaste(input: string): DirectConnectionPaste
   if (port === null) return null;
 
   const useTls = resolveDirectSchemeTls(address.scheme, address.sslParam);
-  const password = address.password ?? undefined;
+  // A pasted `tcp://` URI is a complete Paseo connection string: omitting `?password=` means no
+  // password and clears any credential left over from a previous host.
+  const password =
+    address.scheme === "tcp" ? (address.password ?? "") : (address.password ?? undefined);
 
   if (
     port === undefined &&
@@ -224,6 +232,42 @@ export function parseDirectConnectionPaste(input: string): DirectConnectionPaste
     ...(port !== undefined ? { port } : {}),
     ...(useTls !== undefined ? { useTls } : {}),
     ...(password !== undefined ? { password } : {}),
+  };
+}
+
+export interface ResolvedDirectHostDraft {
+  host: string;
+  port: string;
+  isIpv6: boolean;
+  useTls: boolean;
+  password: string;
+}
+
+/**
+ * Resolves a Form draft where Host may still contain a manually typed `host:port` or URI.
+ * Honors explicit scheme, port, `ssl`, and `password` settings from Host while preserving
+ * separate form fields for anything Host did not specify.
+ */
+export function resolveDirectHostDraft(draft: DirectConnectionHostInput): ResolvedDirectHostDraft {
+  const address = parseDirectConnectionAddress(draft.host);
+  const explicitPort = address.port !== null && address.port.length > 0 ? address.port : null;
+  const port = (explicitPort ?? defaultPortForDirectScheme(address.scheme) ?? draft.port).trim();
+
+  let useTls = draft.useTls;
+  if (address.scheme === "https" || address.scheme === "wss") {
+    useTls = true;
+  } else if (address.scheme === "http" || address.scheme === "ws") {
+    useTls = false;
+  } else if (address.sslParam !== null) {
+    useTls = address.sslParam;
+  }
+
+  return {
+    host: address.host,
+    port,
+    isIpv6: address.isIpv6,
+    useTls,
+    password: address.password ?? draft.password,
   };
 }
 
@@ -252,20 +296,20 @@ export function buildDirectConnectionUri(
   draft: DirectConnectionHostInput,
   labels: DirectConnectionHostLabels,
 ): string {
-  const normalized = normalizeDirectConnectionHost(draft.host);
-  const port = Number((normalized.port ?? draft.port).trim());
-  if (!normalized.host) {
+  const resolved = resolveDirectHostDraft(draft);
+  if (!resolved.host) {
     throw new Error(labels.hostRequired);
   }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  const port = parseValidPortNumber(resolved.port);
+  if (port === null) {
     throw new Error(labels.invalidPort);
   }
 
   return serializeConnectionUriForStorage({
-    host: normalized.host,
+    host: resolved.host,
     port,
-    isIpv6: normalized.isIpv6,
-    useTls: draft.useTls,
-    ...(draft.password ? { password: draft.password } : {}),
+    isIpv6: resolved.isIpv6,
+    useTls: resolved.useTls,
+    ...(resolved.password ? { password: resolved.password } : {}),
   });
 }

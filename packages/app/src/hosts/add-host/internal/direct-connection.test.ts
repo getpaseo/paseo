@@ -320,13 +320,22 @@ describe("typing in Host", () => {
       password: "saved-password",
     });
 
-    // tcp:// without port keeps current port and sets SSL from ?ssl=
+    // tcp:// without port or password keeps current port, clears stale password, and sets SSL from ?ssl=
     expect(pasteDirectConnection(existing, "tcp://newhost")).toEqual({
       mode: "form",
       host: "newhost",
       port: "7000",
       useTls: false,
-      password: "saved-password",
+      password: "",
+    });
+
+    // tcp:// with port and no password clears the previous host's password
+    expect(pasteDirectConnection(existing, "tcp://second.example.test:7443")).toEqual({
+      mode: "form",
+      host: "second.example.test",
+      port: "7443",
+      useTls: false,
+      password: "",
     });
 
     // tcp:// with password overwrites password
@@ -336,6 +345,90 @@ describe("typing in Host", () => {
       port: "8080",
       useTls: true,
       password: "next",
+    });
+  });
+
+  it("uses native selection range to distinguish full replacements from partial pastes", () => {
+    const existingDomain = form({ host: "home.example.test", port: "6767" });
+    expect(
+      editHost(existingDomain, "https://new.example.test", {
+        selection: { start: 0, end: "home.example.test".length },
+      }),
+    ).toEqual({
+      mode: "form",
+      host: "new.example.test",
+      port: "443",
+      useTls: true,
+      password: "",
+    });
+
+    // Replacing only a leading word slice is a partial edit, not a full paste
+    expect(
+      editHost(existingDomain, "https://new.example.test", {
+        selection: { start: 0, end: 4 },
+      }),
+    ).toEqual({
+      mode: "form",
+      host: "https://new.example.test",
+      port: "6767",
+      useTls: false,
+      password: "",
+    });
+
+    const existingIp = form({ host: "192.168.1.10", port: "6767" });
+    expect(
+      editHost(existingIp, "192.168.1.11:6710", {
+        selection: { start: 0, end: "192.168.1.10".length },
+      }),
+    ).toEqual({
+      mode: "form",
+      host: "192.168.1.11",
+      port: "6710",
+      useTls: false,
+      password: "",
+    });
+
+    // Pasting `:6710` at the end of an existing host stays a literal edit
+    expect(
+      editHost(existingIp, "192.168.1.10:6710", {
+        selection: { start: "192.168.1.10".length, end: "192.168.1.10".length },
+      }),
+    ).toEqual({
+      mode: "form",
+      host: "192.168.1.10:6710",
+      port: "6767",
+      useTls: false,
+      password: "",
+    });
+  });
+
+  it("preserves SSL, port, and password when submitting or switching a manually typed URI", () => {
+    const typedTcp = typeHost(
+      openDirectConnection(),
+      "tcp://secure.example.test:7443?ssl=true&password=example",
+    );
+    expect(resolveConnection(typedTcp, LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://secure.example.test:7443?ssl=true",
+      endpoint: "secure.example.test:7443",
+      useTls: true,
+      password: "example",
+    });
+    expect(switchMode(typedTcp, "uri")).toMatchObject({
+      mode: "uri",
+      uri: "tcp://secure.example.test:7443?ssl=true&password=example",
+    });
+
+    const typedHttps = typeHost(openDirectConnection(), "https://myhost.ts.net");
+    expect(resolveConnection(typedHttps, LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://myhost.ts.net:443?ssl=true",
+      endpoint: "myhost.ts.net:443",
+      useTls: true,
+    });
+    expect(switchMode(typedHttps, "uri")).toMatchObject({
+      mode: "uri",
+      uri: "tcp://myhost.ts.net:443?ssl=true",
     });
   });
 

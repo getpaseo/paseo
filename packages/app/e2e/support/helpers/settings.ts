@@ -451,10 +451,6 @@ export async function fillDirectHostAddress(page: Page, host: string, port: stri
   await page.getByRole("textbox", { name: "Port", exact: true }).fill(port);
 }
 
-export async function fillDirectHostPassword(page: Page, password: string): Promise<void> {
-  await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
-}
-
 export async function pasteIntoDirectHost(page: Page, text: string): Promise<void> {
   await page.getByRole("textbox", { name: "Host", exact: true }).fill(text);
 }

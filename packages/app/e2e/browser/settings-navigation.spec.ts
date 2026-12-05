@@ -44,7 +44,6 @@ import {
   pasteClipboardIntoDirectField,
   pasteIntoMiddleOfDirectHost,
   typeDirectHostCharacters,
-  fillDirectHostPassword,
   fillDirectHostPromptPassword,
   openCompactSettings,
   expectCompactSettingsList,
@@ -439,12 +438,22 @@ test.describe("Settings sidebar navigation", () => {
       });
     });
 
+    await test.step("pasting a tcp URI without password clears a previous host password", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "tcp://second.example.test:7443");
+      await expectDirectHostFormValues(page, {
+        host: "second.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
     await test.step("pasting a host:port into Port fills Host and Port", async () => {
       await pasteClipboardIntoDirectField(page, "Port", "hetzner.tail8a2f.ts.net:6768");
       await expectDirectHostFormValues(page, {
         host: "hetzner.tail8a2f.ts.net",
         port: "6768",
-        password: "my secret",
+        password: "",
       });
     });
 
@@ -453,10 +462,9 @@ test.describe("Settings sidebar navigation", () => {
       await expectDirectHostFormValues(page, {
         host: "127.0.0.1",
         port: String(getE2EDaemonPort()),
-        password: "my secret",
+        password: "",
       });
       await expectDirectHostSslDisabled(page);
-      await fillDirectHostPassword(page, "");
       await connectDirectHost(page);
     });
   });

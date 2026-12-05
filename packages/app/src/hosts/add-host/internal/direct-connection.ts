@@ -2,9 +2,9 @@ import {
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
   isPairingLink,
-  normalizeDirectConnectionHost,
   parseDirectConnectionAddress,
   parseDirectConnectionPaste,
+  resolveDirectHostDraft,
   resolveDirectSchemeTls,
   type DirectConnectionHostLabels,
 } from "@/components/direct-connection-host";
@@ -92,6 +92,17 @@ export function pasteDirectConnection(
   };
 }
 
+export interface TextSelection {
+  start: number;
+  end: number;
+}
+
+export interface DirectFieldEditOptions {
+  allowSmartPaste?: boolean;
+  /** The input's selection range immediately before this text change, when known. */
+  selection?: TextSelection | null;
+}
+
 /**
  * Updates Host in Form mode. Multi-character pastes that look like a host:port, URI, or pairing
  * link populate the form (or switch to URI mode for pairing links) without fighting normal typing.
@@ -99,10 +110,13 @@ export function pasteDirectConnection(
 export function editHost(
   input: DirectConnectionInput,
   text: string,
-  options?: { allowSmartPaste?: boolean },
+  options?: DirectFieldEditOptions,
 ): DirectConnectionInput {
   if (input.mode !== "form") return input;
-  if (options?.allowSmartPaste !== false && isWholeFieldPasteChange(input.host, text)) {
+  if (
+    options?.allowSmartPaste !== false &&
+    isWholeFieldPasteChange(input.host, text, options?.selection)
+  ) {
     const pasted = pasteDirectConnection(input, text);
     if (pasted) return pasted;
   }
@@ -113,10 +127,13 @@ export function editHost(
 export function editPort(
   input: DirectConnectionInput,
   text: string,
-  options?: { allowSmartPaste?: boolean },
+  options?: DirectFieldEditOptions,
 ): DirectConnectionInput {
   if (input.mode !== "form") return input;
-  if (options?.allowSmartPaste !== false && isWholeFieldPasteChange(input.port, text)) {
+  if (
+    options?.allowSmartPaste !== false &&
+    isWholeFieldPasteChange(input.port, text, options?.selection)
+  ) {
     const pasted = pasteDirectConnection(input, text);
     if (pasted) return pasted;
   }
@@ -150,6 +167,13 @@ export function resolveConnection(
   labels: DirectConnectionHostLabels,
 ): ResolvedDirectConnection {
   if (input.mode === "form") {
+    if (isPairingLink(input.host)) {
+      return {
+        kind: "relay",
+        link: input.host.trim(),
+        ...(input.password ? { password: input.password } : {}),
+      };
+    }
     return resolveTcpUri(buildDirectConnectionUri(input, labels));
   }
   const uri = input.uri.trim();
@@ -172,8 +196,39 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
   };
 }
 
-function isWholeFieldPasteChange(previous: string, next: string): boolean {
+function hasAddressDelimiter(text: string): boolean {
+  return isPairingLink(text) || /[:[\]/]/.test(text);
+}
+
+function matchesSelectionEdit(previous: string, next: string, selection: TextSelection): boolean {
+  const start = Math.min(selection.start, selection.end);
+  const end = Math.max(selection.start, selection.end);
+  const prefix = previous.slice(0, start);
+  const suffix = previous.slice(end);
+  return (
+    next.length >= prefix.length + suffix.length && next.startsWith(prefix) && next.endsWith(suffix)
+  );
+}
+
+function isWholeFieldPasteChange(
+  previous: string,
+  next: string,
+  selection?: TextSelection | null,
+): boolean {
   if (next === previous) return false;
+  if (previous.length === 0) return next.length >= 2 && hasAddressDelimiter(next);
+
+  if (selection) {
+    const start = Math.min(selection.start, selection.end);
+    const end = Math.max(selection.start, selection.end);
+    if (start === 0 && end === previous.length) {
+      return next.length >= 2 && hasAddressDelimiter(next);
+    }
+    if (matchesSelectionEdit(previous, next, selection)) {
+      return false;
+    }
+  }
+
   let prefix = 0;
   const minLength = Math.min(previous.length, next.length);
   while (prefix < minLength && previous[prefix] === next[prefix]) {
@@ -195,15 +250,15 @@ function isWholeFieldPasteChange(previous: string, next: string): boolean {
 // Built as text, not through the strict serializer, so an invalid port carries over and Connect
 // reports it instead of the switch failing.
 function formToUri(input: DirectConnectionForm): string {
-  const normalized = normalizeDirectConnectionHost(input.host);
-  if (!normalized.host) return "";
-  const host = normalized.isIpv6 ? `[${normalized.host}]` : normalized.host;
-  const port = normalized.port ?? input.port.trim();
+  if (isPairingLink(input.host)) return input.host.trim();
+  const resolved = resolveDirectHostDraft(input);
+  if (!resolved.host) return "";
+  const host = resolved.isIpv6 ? `[${resolved.host}]` : resolved.host;
   const query = new URLSearchParams();
-  if (input.useTls) query.set("ssl", "true");
-  if (input.password) query.set("password", input.password);
+  if (resolved.useTls) query.set("ssl", "true");
+  if (resolved.password) query.set("password", resolved.password);
   const search = query.toString();
-  return `tcp://${host}:${port}${search ? `?${search}` : ""}`;
+  return `tcp://${host}:${resolved.port}${search ? `?${search}` : ""}`;
 }
 
 function uriToForm(uri: string): DirectConnectionForm {

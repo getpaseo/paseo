@@ -61,6 +61,26 @@ describe("buildDirectConnectionUri", () => {
     ).toBe("tcp://example.test:443?ssl=true&password=secret");
   });
 
+  it("honors scheme, ssl, and password from a typed URI in Host", () => {
+    expect(
+      buildDirectConnectionUri(
+        {
+          host: "tcp://secure.example.test:7443?ssl=true&password=example",
+          port: "6767",
+          useTls: false,
+          password: "",
+        },
+        labels,
+      ),
+    ).toBe("tcp://secure.example.test:7443?ssl=true&password=example");
+    expect(
+      buildDirectConnectionUri(
+        { host: "https://myhost.ts.net", port: "6767", useTls: false, password: "" },
+        labels,
+      ),
+    ).toBe("tcp://myhost.ts.net:443?ssl=true");
+  });
+
   it.each(["", "   ", "tcp://", "http:///path"])("requires a host for %j", (host) => {
     expect(() => buildUri(host)).toThrow("host required");
   });
@@ -68,6 +88,8 @@ describe("buildDirectConnectionUri", () => {
   it("rejects an invalid port", () => {
     expect(() => buildUri("100.66.69.36", "70000")).toThrow("invalid port");
     expect(() => buildUri("100.66.69.36:0")).toThrow("invalid port");
+    expect(() => buildUri("[::1]:0x10")).toThrow("invalid port");
+    expect(() => buildUri("100.66.69.36", "0x10")).toThrow("invalid port");
   });
 });
 
@@ -95,8 +117,11 @@ describe("parseDirectConnectionPaste", () => {
     ["wss://myhost.ts.net:6767/ws", { host: "myhost.ts.net", port: "6767", useTls: true }],
     ["wss://myhost.ts.net/ws", { host: "myhost.ts.net", port: "443", useTls: true }],
     ["wss://[2001:db8::1]:7443/ws", { host: "2001:db8::1", port: "7443", useTls: true }],
-    ["tcp://localhost:6768", { host: "localhost", port: "6768", useTls: false }],
-    ["tcp://myhost.ts.net:6767?ssl=true", { host: "myhost.ts.net", port: "6767", useTls: true }],
+    ["tcp://localhost:6768", { host: "localhost", port: "6768", useTls: false, password: "" }],
+    [
+      "tcp://myhost.ts.net:6767?ssl=true",
+      { host: "myhost.ts.net", port: "6767", useTls: true, password: "" },
+    ],
     [
       "tcp://myhost.ts.net:6767?ssl=true&password=a%26b%3Dc+d",
       { host: "myhost.ts.net", port: "6767", useTls: true, password: "a&b=c d" },
@@ -105,8 +130,8 @@ describe("parseDirectConnectionPaste", () => {
       "tcp://[::1]:7000?ssl=true&password=secret",
       { host: "::1", port: "7000", useTls: true, password: "secret" },
     ],
-    ["tcp://myhost.ts.net", { host: "myhost.ts.net", useTls: false }],
-    ["tcp://myhost.ts.net?ssl=true", { host: "myhost.ts.net", useTls: true }],
+    ["tcp://myhost.ts.net", { host: "myhost.ts.net", useTls: false, password: "" }],
+    ["tcp://myhost.ts.net?ssl=true", { host: "myhost.ts.net", useTls: true, password: "" }],
     [
       "https://myhost.ts.net:6767?password=pw",
       { host: "myhost.ts.net", port: "6767", useTls: true, password: "pw" },
