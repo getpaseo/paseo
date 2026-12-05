@@ -21,9 +21,10 @@ function asUint8Array(buf: Buffer): Uint8Array {
 
 /**
  * Node.js `node:zlib` stateless per-frame deflate-raw codec with hard `maxOutputLength` cap.
- * Main-thread work stays below `asyncThresholdBytes` of output: encode runs synchronously when the
- * raw input is at most that, and decode first inflates synchronously capped at the threshold. Larger
- * frames, including small high-ratio payloads, finish on libuv worker threads under the full cap.
+ * Main-thread work stays within `asyncThresholdBytes` of input and output: encode runs synchronously
+ * when the raw input is at most that, and decode of input at most that first inflates synchronously
+ * capped at the threshold. Larger frames, including small high-ratio payloads and padded streams
+ * that inflate to almost nothing, finish on libuv worker threads under the full cap.
  */
 export function createNodeDeflateRawCodec(options?: NodeDeflateRawCodecOptions): FrameCodec {
   const level = options?.level ?? 4;
@@ -47,14 +48,16 @@ export function createNodeDeflateRawCodec(options?: NodeDeflateRawCodecOptions):
       if (input.byteLength === 0) {
         throw new Error("Empty deflate-raw payload");
       }
-      try {
-        return asUint8Array(
-          inflateRawSync(input, {
-            maxOutputLength: Math.min(maxOutputBytes, asyncThresholdBytes),
-          }),
-        );
-      } catch (error) {
-        if (maxOutputBytes <= asyncThresholdBytes || !exceededOutputLimit(error)) throw error;
+      if (input.byteLength <= asyncThresholdBytes) {
+        try {
+          return asUint8Array(
+            inflateRawSync(input, {
+              maxOutputLength: Math.min(maxOutputBytes, asyncThresholdBytes),
+            }),
+          );
+        } catch (error) {
+          if (maxOutputBytes <= asyncThresholdBytes || !exceededOutputLimit(error)) throw error;
+        }
       }
       return new Promise<Uint8Array>((resolve, reject) => {
         inflateRaw(input, { maxOutputLength: maxOutputBytes }, (err, out) => {

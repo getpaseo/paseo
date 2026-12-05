@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import type { Socket } from "node:net";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -331,6 +332,9 @@ describe("FrameTransport deflate-raw E2E", () => {
           requestWritten = resolve;
         });
         let connected = false;
+        // A socket error (here, a frame with reserved bits set) reaches the daemon as error
+        // followed by close; a terminated connection reaches it as close alone.
+        const dropWithError = attempt % 4 >= 2;
         const client = new DaemonClient({
           url: `ws://127.0.0.1:${daemon.port}/ws`,
           clientId: `abrupt-${attempt}`,
@@ -343,7 +347,10 @@ describe("FrameTransport deflate-raw E2E", () => {
               (send as (...args: unknown[]) => void)(data, ...rest);
               if (!connected) return;
               // Process exit, app kill, or a dropped TCP connection right after the write.
-              socket.terminate();
+              if (dropWithError) {
+                const raw = (socket as unknown as { _socket: Socket })._socket;
+                raw.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]));
+              } else socket.terminate();
               requestWritten();
             }) as WebSocket["send"];
             return socket;
@@ -428,35 +435,43 @@ describe("FrameTransport deflate-raw E2E", () => {
     if (!address || typeof address === "string") throw new Error("Missing server address");
 
     const closeCodes: number[] = [];
-    const sendBombAfterHello = (ws: WebSocket) => {
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "status",
-            payload: {
-              status: "server_info",
-              serverId: "malicious-srv",
-              hostname: "malicious",
-              version: "0.19.1",
-              features: {
-                binaryChunkingV1: true,
-                frameCodecs: [FRAME_CODEC_DEFLATE_RAW],
-              },
+    const advertised: unknown[] = [];
+    const serverInfo = (hostname: string) =>
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "malicious-srv",
+            hostname,
+            version: "0.19.1",
+            features: {
+              binaryChunkingV1: true,
+              frameCodecs: [FRAME_CODEC_DEFLATE_RAW],
             },
           },
-        }),
-      );
-      // Send 110 MiB zero-filled zip bomb (~110 KB on wire)
-      const bomb = deflateRawSync(Buffer.alloc(110 * 1024 * 1024), { level: 9 });
-      const wire = new Uint8Array(4 + bomb.byteLength);
+        },
+      });
+    const encodedText = (text: string, raw = Buffer.from(text, "utf8")) => {
+      const body = deflateRawSync(raw, { level: 9 });
+      const wire = new Uint8Array(4 + body.byteLength);
       wire.set([0x31, 1, 0, 0x07]);
-      wire.set(bomb, 4);
-      ws.send(wire);
+      wire.set(body, 4);
+      return wire;
+    };
+    // A valid compressed frame proves the codec negotiated before the bomb tests its limit.
+    const validHostname = `compressed-${"x".repeat(4096)}`;
+    const sendBombAfterHello = (ws: WebSocket, hello: Buffer) => {
+      advertised.push(JSON.parse(hello.toString("utf8")).capabilities?.frame_codecs);
+      ws.send(serverInfo("malicious"));
+      ws.send(encodedText(serverInfo(validHostname)));
+      // 110 MiB zero-filled zip bomb (~110 KB on wire)
+      ws.send(encodedText("", Buffer.alloc(110 * 1024 * 1024)));
     };
     const handleConnection = (ws: WebSocket) => {
       ws.on("close", (code) => closeCodes.push(code));
-      ws.once("message", () => sendBombAfterHello(ws));
+      ws.once("message", (data: Buffer) => sendBombAfterHello(ws, data));
     };
     wss.on("connection", handleConnection);
 
@@ -466,11 +481,21 @@ describe("FrameTransport deflate-raw E2E", () => {
       url: `ws://127.0.0.1:${address.port}`,
       clientId: "victim-client",
       frameCodecs: [webCodec!],
+      // Loopback connections advertise codecs only when the caller lists them.
+      capabilities: { frame_codecs: [FRAME_CODEC_DEFLATE_RAW] },
       reconnect: { enabled: false },
+    });
+    const hostnames: string[] = [];
+    client.subscribeRawMessages((message) => {
+      if (message.type === "status" && message.payload.status === "server_info") {
+        hostnames.push(String(message.payload.hostname));
+      }
     });
     try {
       await client.connect();
       await expect.poll(() => closeCodes[0], { timeout: 10_000 }).toBe(4003);
+      expect(advertised).toEqual([[FRAME_CODEC_DEFLATE_RAW]]);
+      expect(hostnames).toContain(validHostname);
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));

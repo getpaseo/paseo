@@ -104,7 +104,7 @@ Disconnect clears partial state and negotiation.
 
 Codecs are host-supplied (`DaemonClientConfig.frameCodecs`), not sniffed in client core:
 Node entry points supply `node:zlib` (sync up to 256 KiB: encode when the raw frame is at
-most that, decode when its output stays under it; libuv async past it, so high-ratio inbound
+most that, decode when its input and output stay within it; libuv async past it, so high-ratio inbound
 frames never stall the event loop),
 web/Electron supplies `CompressionStream("deflate-raw")`, and native iOS/Android
 supplies the `paseo-compression` Expo module. Async codecs preserve strict FIFO order on

@@ -45,7 +45,7 @@ interface AttemptScope {
  * it exists; closing at any point runs the attempt's deferred cleanups once.
  */
 function deferredTransport(
-  local: boolean,
+  { local }: { local: boolean },
   open: (
     scope: AttemptScope,
   ) => Promise<{ transport: DaemonTransport; describeError?: (error: unknown) => unknown } | null>,
@@ -162,7 +162,7 @@ export function createHostTransportFactory(
     target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
   const local = isLocalHostTarget(target);
   return (attemptOptions) =>
-    deferredTransport(local, async (scope) => {
+    deferredTransport({ local }, async (scope) => {
       let sshTunnel: SshTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {
@@ -275,7 +275,7 @@ function createRoutedTransportFactory(
   const listen = localListenOfHostTarget(parseHostTarget(spec.via));
   const { localCredential } = options;
   return (attemptOptions: DaemonTransportAttempt) =>
-    deferredTransport(false, async (scope) => {
+    deferredTransport({ local: false }, async (scope) => {
       // The full client loads the AOT protocol validator, so only routed specs import it.
       const { createHostChannelTransport, createHostClient } = await import("./index.js");
       if (scope.closed) return null;

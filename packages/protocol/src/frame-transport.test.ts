@@ -559,6 +559,23 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
     expect(await highRatioPromise).toEqual(highRatioRaw);
     await expect(codec.decode(highRatioEncoded, 32 * 1024)).rejects.toThrow();
 
+    // Input beyond the threshold also moves off the main thread, even when it inflates to
+    // almost nothing: a peer can pad a valid stream with empty stored blocks.
+    const emptyStoredBlock = [0x00, 0x00, 0x00, 0xff, 0xff];
+    const paddedEncoded = new Uint8Array([
+      ...Array.from({ length: 1000 }, () => emptyStoredBlock).flat(),
+      0x01,
+      0x01,
+      0x00,
+      0xfe,
+      0xff,
+      0x41,
+    ]);
+    expect(paddedEncoded.byteLength).toBeGreaterThan(4096);
+    const paddedPromise = codec.decode(paddedEncoded, 100 * 1024 * 1024);
+    expect(paddedPromise).toBeInstanceOf(Promise);
+    expect(new TextDecoder().decode(await paddedPromise)).toBe("A");
+
     // At/above threshold for encode: returns a Promise<Uint8Array>
     const largeRaw = new Uint8Array(randomBytes(8192)); // incompressible -> compressed >= 8192 >= 4096
     const largeEncodedPromise = codec.encode(largeRaw);
