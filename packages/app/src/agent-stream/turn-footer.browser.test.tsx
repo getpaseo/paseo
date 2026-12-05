@@ -131,6 +131,7 @@ describe("turn stats", () => {
 
   it("shows the turn's metrics while the pointer is on the trigger", async () => {
     renderFooterWithMetrics(metrics);
+    console.log("HVDIAG", JSON.stringify({ fine: matchMedia("(hover: hover) and (pointer: fine)").matches, coarse: matchMedia("(pointer: coarse)").matches, anyCoarse: matchMedia("(any-pointer: coarse)").matches, w: window.innerWidth, h: window.innerHeight, ua: navigator.userAgent }));
 
     await page.getByRole("button", { name: "Turn stats" }).hover();
 
