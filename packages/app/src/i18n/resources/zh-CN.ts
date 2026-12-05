@@ -2408,6 +2408,9 @@ export const zhCN: TranslationResources = {
     archiveFinishedRetry: "重试 ({{failed}}/{{total}})",
   },
   panels: {
+    renderError: {
+      title: "无法显示此面板",
+    },
     draft: {
       newAgent: "新建 Agent",
       creatingAgent: "正在创建 Agent",
