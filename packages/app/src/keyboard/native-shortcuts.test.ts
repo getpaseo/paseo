@@ -344,6 +344,46 @@ describe("hardware source adapter", () => {
     releaseComposer();
   });
 
+  it("claims an intermediate chord step even when the action passes its final key through", async () => {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { focusSurfaces } = await import("./internal/focus-surfaces");
+    let claimed: string[] = [];
+    const source = createHardwareKeyboardSource({
+      subscribe: () => () => {},
+      setOverlayKeys() {},
+      setClaimedShortcuts(shortcuts) {
+        claimed = shortcuts.map(({ code }) => code);
+      },
+    });
+    // Interrupt agent lets its key through to the composer (`preventDefault: false`).
+    const bindings = buildEffectiveBindings({ "agent-interrupt": "Mod+J Enter K" });
+    const chordIndex = bindings.findIndex((binding) => binding.id === "agent-interrupt");
+    const publish = (step: number) =>
+      source.publishPolicy({
+        bindings,
+        chordState: { step, candidateIndices: [chordIndex], timeoutId: null },
+        isMac: true,
+        usesDesktopBindings: true,
+        enabled: true,
+      });
+    const releaseComposer = focusSurfaces.declare("message-input");
+    const detach = source.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    });
+
+    publish(1);
+    expect(claimed).toEqual(["Enter"]);
+    publish(2);
+    expect(claimed).toEqual([]);
+
+    detach();
+    releaseComposer();
+  });
+
   it("routes a pending chord's plain Enter to iOS overlay keys and leaves the shared source unchanged", async () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
     const { createIosHardwareClaimBridge } = await import("./internal/sources/ios-claims");

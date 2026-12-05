@@ -71,7 +71,11 @@ function claimedShortcuts(
   const claimed = new Map<string, ClaimedShortcut>();
   for (const binding of bindings) {
     const combo = binding.parsedChord[step];
-    if (!combo || binding.preventDefault === false) continue;
+    if (!combo) continue;
+    // The resolver suppresses every step that only advances a chord; the
+    // action's pass-through policy applies to the completing step alone.
+    const completes = binding.parsedChord.length === step + 1;
+    if (completes && binding.preventDefault === false) continue;
     if (!isClaimableCombo(combo, step > 0)) continue;
     if (!matchesKeyboardShortcutContext(binding.when, context)) continue;
     addClaimedCombo(claimed, combo);
