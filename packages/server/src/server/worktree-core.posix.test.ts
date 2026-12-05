@@ -2147,6 +2147,21 @@ exit 1
       ).rejects.toBeInstanceOf(MissingCheckoutTargetError);
     });
 
+    test("rejects a blank base instead of branching from the default", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitRepo();
+      cleanupPaths.push(tempDir);
+
+      for (const input of [
+        { baseBranch: " " },
+        { action: "branch-off" as const, refName: " " },
+        { refName: " " },
+      ]) {
+        await expect(
+          createCoreWorktree({ cwd: repoDir, paseoHome, ...input }, createCoreDeps()),
+        ).rejects.toThrow("Base branch is required");
+      }
+    });
+
     test("throws a typed error for an unknown checkout branch", async () => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);

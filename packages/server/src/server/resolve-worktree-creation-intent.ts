@@ -109,7 +109,8 @@ export async function resolveWorktreeCreationIntent(
     }
     return {
       kind: "branch-off",
-      baseBranch: input.refName?.trim() || (await resolveDefaultBaseRef(repoRoot, deps)),
+      // A supplied base, even a blank one, is validated by the caller; only an omitted one defaults.
+      baseBranch: input.refName ?? (await resolveDefaultBaseRef(repoRoot, deps)),
       branchName,
     };
   }
@@ -148,10 +149,10 @@ export async function resolveWorktreeCreationIntent(
     });
   }
 
-  if (input.refName?.trim()) {
+  if (input.refName !== undefined) {
     return {
       kind: "branch-off",
-      baseBranch: input.refName.trim(),
+      baseBranch: input.refName,
       branchName: input.branchName ?? input.worktreeSlug ?? "worktree",
     };
   }
