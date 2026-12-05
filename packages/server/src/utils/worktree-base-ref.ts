@@ -37,9 +37,11 @@ async function readRefs(cwd: string): Promise<Snapshot> {
     .filter(Boolean)
     .sort((a, b) => b.length - a.length || a.localeCompare(b));
   const heads = new Map<string, string>();
-  for (const remote of remotes) {
-    const target = symrefs.get(`refs/remotes/${remote}/HEAD`);
-    if (target?.startsWith("refs/remotes/") && refs.has(target)) heads.set(remote, target);
+  for (const [ref, target] of symrefs) {
+    if (!ref.startsWith("refs/remotes/") || !ref.endsWith("/HEAD")) continue;
+    if (target.startsWith("refs/remotes/") && refs.has(target)) {
+      heads.set(ref.slice("refs/remotes/".length, -"/HEAD".length), target);
+    }
   }
   return { refs, upstreams, heads, remotes };
 }
@@ -49,7 +51,7 @@ function tracked(s: Snapshot, branch: string): string | undefined {
 }
 function remoteForBranch(s: Snapshot, branch: string): string | undefined {
   const origin = `refs/remotes/origin/${branch}`;
-  if (s.refs.has(origin) && s.remotes.includes("origin")) return origin;
+  if (s.refs.has(origin)) return origin;
   const matches = s.remotes
     .map((remote) => `refs/remotes/${remote}/${branch}`)
     .filter((ref) => s.refs.has(ref));
@@ -88,12 +90,16 @@ async function defaultRef(cwd: string, s: Snapshot): Promise<string | null> {
     const ref = tracked(s, branch) ?? remoteForBranch(s, branch);
     if (ref) return ref;
   }
-  for (const branch of conventional)
-    if (s.refs.has(`refs/heads/${branch}`)) return `refs/heads/${branch}`;
   const locals = [...s.refs].filter((ref) => ref.startsWith("refs/heads/"));
-  if (locals.length === 1) return locals[0];
-  const current = await currentBranch(cwd);
-  return current && s.refs.has(`refs/heads/${current}`) ? `refs/heads/${current}` : null;
+  const conventionalLocal = conventional.find((branch) => s.refs.has(`refs/heads/${branch}`));
+  let selected: string | null = null;
+  if (conventionalLocal) selected = `refs/heads/${conventionalLocal}`;
+  else if (locals.length === 1) selected = locals[0];
+  else {
+    const current = await currentBranch(cwd);
+    if (current && s.refs.has(`refs/heads/${current}`)) selected = `refs/heads/${current}`;
+  }
+  return selected ? (tracked(s, selected.slice("refs/heads/".length)) ?? selected) : null;
 }
 export async function resolveRepositoryDefaultBaseRef(cwd: string): Promise<string | null> {
   return defaultRef(cwd, await readRefs(cwd));
@@ -132,6 +138,37 @@ export async function resolveBaseRefInput(cwd: string, input?: string): Promise<
   if (ref) return ref;
   throw new Error(`Base branch not found: ${requested}`);
 }
+function sourceForRefspec(refspec: string, destination: string): string | undefined {
+  const [source, target] = refspec.replace(/^\+/, "").split(":");
+  if (!source?.startsWith("refs/heads/") || !target) return undefined;
+  const star = target.indexOf("*");
+  if (star === -1) return target === destination ? source : undefined;
+  const prefix = target.slice(0, star);
+  const suffix = target.slice(star + 1);
+  if (!destination.startsWith(prefix) || !destination.endsWith(suffix)) return undefined;
+  const value = destination.slice(prefix.length, destination.length - suffix.length);
+  return source.replace("*", value);
+}
+
+async function remoteSourceRef(
+  cwd: string,
+  remote: string,
+  destination: string,
+): Promise<string | null> {
+  const result = await runGitCommand(["config", "--get-all", `remote.${remote}.fetch`], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  const sources = new Set(
+    result.stdout
+      .split("\n")
+      .map((spec) => sourceForRefspec(spec, destination))
+      .filter((source): source is string => !!source),
+  );
+  if (sources.size > 1) return null;
+  return [...sources][0] ?? `refs/heads/${destination.slice(`refs/remotes/${remote}/`.length)}`;
+}
+
 export async function refreshRemoteBaseRef(cwd: string, qualifiedRef: string): Promise<void> {
   if (!qualifiedRef.startsWith("refs/remotes/")) return;
   try {
@@ -142,8 +179,9 @@ export async function refreshRemoteBaseRef(cwd: string, qualifiedRef: string): P
       .sort((a, b) => b.length - a.length)
       .find((name) => qualifiedRef.startsWith(`refs/remotes/${name}/`));
     if (!remote) return;
-    const branch = qualifiedRef.slice(`refs/remotes/${remote}/`.length);
-    await runGitCommand(["fetch", remote, `+refs/heads/${branch}:${qualifiedRef}`], {
+    const source = await remoteSourceRef(cwd, remote, qualifiedRef);
+    if (!source) return;
+    await runGitCommand(["fetch", remote, `+${source}:${qualifiedRef}`], {
       cwd,
       envOverlay: await buildBackgroundFetchEnvOverlay(),
       timeout: 15_000,

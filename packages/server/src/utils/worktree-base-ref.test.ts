@@ -94,6 +94,61 @@ describe("worktree base refs", () => {
       git(writer, "rev-parse", "HEAD"),
     );
   });
+  it("uses the upstream of a sole custom branch without a remote HEAD", async () => {
+    git(repo, "branch", "-m", "dev");
+    const remote = join(dir, "remote.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "fetch", "origin");
+    try {
+      git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    } catch {
+      /* No remote HEAD was created. */
+    }
+    git(repo, "branch", "--set-upstream-to=origin/dev", "dev");
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/origin/dev");
+  });
+
+  it("refreshes a tracking ref from the remote branch mapped to it", async () => {
+    git(repo, "branch", "release");
+    git(repo, "checkout", "-b", "stable");
+    writeFileSync(join(repo, "other"), "different branch");
+    git(repo, "add", "other");
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "stable");
+    const remote = join(dir, "remote.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(
+      repo,
+      "config",
+      "--replace-all",
+      "remote.origin.fetch",
+      "+refs/heads/release:refs/remotes/origin/stable",
+    );
+    git(repo, "fetch", "origin");
+    git(repo, "branch", "--set-upstream-to=origin/stable", "release");
+    const release = git(repo, "rev-parse", "refs/heads/release");
+    expect(await resolveBaseRefInput(repo, "release")).toBe("refs/remotes/origin/stable");
+    await refreshRemoteBaseRef(repo, "refs/remotes/origin/stable");
+    expect(git(repo, "rev-parse", "refs/remotes/origin/stable")).toBe(release);
+    git(
+      repo,
+      "config",
+      "--replace-all",
+      "remote.origin.fetch",
+      "+refs/heads/*:refs/remotes/origin/mapped/*",
+    );
+    git(repo, "fetch", "origin");
+    git(
+      repo,
+      "update-ref",
+      "refs/remotes/origin/mapped/release",
+      git(repo, "rev-parse", "refs/heads/stable"),
+    );
+    await refreshRemoteBaseRef(repo, "refs/remotes/origin/mapped/release");
+    expect(git(repo, "rev-parse", "refs/remotes/origin/mapped/release")).toBe(release);
+  });
+
   it("falls back through custom branches in detached and unborn repositories", async () => {
     git(repo, "branch", "-m", "release");
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/release");
@@ -123,6 +178,14 @@ describe("worktree base refs", () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/upstream/main");
     git(repo, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/missing");
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/alpha/main");
+  });
+
+  it("uses a cached origin ref even after its remote configuration is absent", async () => {
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    expect(await resolveBaseRefInput(repo, "main")).toBe("refs/remotes/origin/main");
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/origin/main");
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/origin/main");
   });
 
   it("uses conventional remote branches when no remote HEAD exists", async () => {
@@ -170,7 +233,9 @@ describe("worktree base refs", () => {
     try {
       const started = Date.now();
       await refreshRemoteBaseRef(repo, "refs/remotes/origin/main");
-      expect(Date.now() - started).toBeLessThan(20000);
+      expect(sockets).toHaveLength(1);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(14000);
+      expect(Date.now() - started).toBeLessThan(22000);
       expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
     } finally {
       for (const socket of sockets) socket.destroy();

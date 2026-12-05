@@ -433,6 +433,34 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       expect(existsSync(result.worktree.worktreePath)).toBe(true);
     });
 
+    test("refreshes the upstream of a custom default branch without a remote HEAD", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitRepo();
+      cleanupPaths.push(tempDir);
+      git(repoDir, "branch", "-m", "dev");
+      const remote = path.join(tempDir, "remote.git");
+      git(tempDir, "clone", "--bare", repoDir, remote);
+      git(repoDir, "remote", "add", "origin", remote);
+      git(repoDir, "fetch", "origin");
+      git(repoDir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+      git(repoDir, "branch", "--set-upstream-to=origin/dev", "dev");
+      const writer = path.join(tempDir, "writer");
+      git(tempDir, "clone", remote, writer);
+      git(writer, "config", "user.name", "Test");
+      git(writer, "config", "user.email", "test@example.com");
+      writeFileSync(path.join(writer, "fresh.txt"), "fresh");
+      git(writer, "add", "fresh.txt");
+      git(writer, "-c", "commit.gpgsign=false", "commit", "-m", "fresh");
+      git(writer, "push", "origin", "dev");
+      const result = await createCoreWorktree(
+        { cwd: repoDir, worktreeSlug: "custom-default", paseoHome },
+        createCoreDeps(),
+      );
+      expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(
+        git(writer, "rev-parse", "HEAD"),
+      );
+      expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/origin/dev");
+    });
+
     test("keeps default placement suffixes when the default destination already exists", async () => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
@@ -736,6 +764,40 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
         trackOriginHead: true,
       });
       expect(result.worktree.branchName).toBe("pr-123");
+    });
+
+    test("fetches a change request base that is missing from a single-branch clone", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      git(repoDir, "checkout", "-b", "unrelated");
+      git(repoDir, "branch", "-D", "main");
+      git(repoDir, "update-ref", "-d", "refs/remotes/origin/main");
+      const result = await createCoreWorktree(
+        { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
+        createCoreDeps(),
+      );
+      expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/origin/main");
+      expect(await readPaseoWorktreeMetadata(result.worktree.worktreePath)).toMatchObject({
+        baseRef: "refs/remotes/origin/main",
+      });
+    });
+
+    test("checks out a change request when its deleted base cannot be fetched", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      git(repoDir, "checkout", "-b", "unrelated");
+      git(repoDir, "branch", "-D", "main");
+      git(repoDir, "update-ref", "-d", "refs/remotes/origin/main");
+      const remote = git(repoDir, "remote", "get-url", "origin");
+      git(repoDir, `--git-dir=${remote}`, "update-ref", "-d", "refs/heads/main");
+      const result = await createCoreWorktree(
+        { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
+        createCoreDeps(),
+      );
+      expect(result.worktree.comparisonBaseRef).toBe("main");
+      expect(await readPaseoWorktreeMetadata(result.worktree.worktreePath)).toMatchObject({
+        baseRefName: "main",
+      });
     });
 
     test("tracks a same-repo PR branch from a single-branch clone", async () => {

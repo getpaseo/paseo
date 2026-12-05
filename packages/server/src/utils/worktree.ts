@@ -2319,10 +2319,7 @@ async function adoptPluginWorktree(
   const resolvedBaseRef =
     changeRequestRemote &&
     (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr")
-      ? await tryResolveExactBaseRef(
-          cwd,
-          `refs/remotes/${changeRequestRemote}/${source.baseRefName}`,
-        )
+      ? await resolveChangeRequestBaseRef(cwd, source.baseRefName, changeRequestRemote)
       : undefined;
   const metadata = await resolveWorktreeMetadata({ cwd, source, branchName, resolvedBaseRef });
   await writePaseoWorktreeMetadata(normalizedPath, {
@@ -2450,6 +2447,16 @@ async function tryResolveExactBaseRef(cwd: string, ref: string): Promise<string 
   }
 }
 
+async function resolveChangeRequestBaseRef(
+  cwd: string,
+  baseName: string,
+  remote: string,
+): Promise<string | undefined> {
+  const remoteRef = `refs/remotes/${remote}/${baseName}`;
+  await refreshRemoteBaseRef(cwd, remoteRef);
+  return tryResolveExactBaseRef(cwd, remoteRef);
+}
+
 function branchChangeRequestHint(
   branchName: string | null,
 ): { changeRequestLookupTarget: PaseoWorktreeChangeRequestHint } | Record<string, never> {
@@ -2498,8 +2505,7 @@ async function resolveWorktreeMetadata(options: {
   const { cwd, source, branchName, resolvedBaseRef } = options;
   if (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr") {
     const metadata = resolveChangeRequestMetadata(source, branchName);
-    const metadataBaseRef = resolvedBaseRef ?? (await resolveBaseRefInput(cwd, source.baseRefName));
-    return { ...metadata, metadataBaseRef };
+    return { ...metadata, ...(resolvedBaseRef ? { metadataBaseRef: resolvedBaseRef } : {}) };
   }
   if (source.kind === "checkout-branch") {
     const resolvedBranch = branchName ?? source.branchName;
@@ -2742,24 +2748,31 @@ async function resolveWorktreeSourcePlan({
           { remoteName: "origin", remoteRef: `refs/pull/${changeRequestNumber}/head` },
         ],
       });
-      const remotePlan = await resolveChangeRequestRemotePlan(cwd, source, localBranchName);
-
-      const metadata = await resolveWorktreeMetadata({
-        cwd,
-        source,
-        branchName: localBranchName,
-        resolvedBaseRef:
-          (await tryResolveExactBaseRef(
+      const fetchedTip = await readLocalBranchTip(cwd, localBranchName);
+      try {
+        const remotePlan = await resolveChangeRequestRemotePlan(cwd, source, localBranchName);
+        const metadata = await resolveWorktreeMetadata({
+          cwd,
+          source,
+          branchName: localBranchName,
+          resolvedBaseRef: await resolveChangeRequestBaseRef(
             cwd,
-            `refs/remotes/${servingRemote}/${source.baseRefName}`,
-          )) ?? (await resolveBaseRefInput(cwd, source.baseRefName)),
-      });
-      return {
-        branchName: localBranchName,
-        ...metadata,
-        addArguments: [localBranchName],
-        ...remotePlan,
-      };
+            source.baseRefName,
+            servingRemote,
+          ),
+        });
+        return {
+          branchName: localBranchName,
+          ...metadata,
+          addArguments: [localBranchName],
+          ...remotePlan,
+        };
+      } catch (error) {
+        if (fetchedTip && (await readLocalBranchTip(cwd, localBranchName)) === fetchedTip) {
+          await runGitCommand(["branch", "-D", localBranchName], { cwd }).catch(() => {});
+        }
+        throw error;
+      }
     }
   }
 }
