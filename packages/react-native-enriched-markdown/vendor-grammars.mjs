@@ -410,35 +410,41 @@ async function downloadNpmTarballs(grammars, ids) {
   }
 
   const extracted = new Map();
-  await Promise.all(
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-npm-'));
+  const results = await Promise.allSettled(
     [...byPkg.entries()].map(async ([key, { spec }]) => {
       const url = npmTarballUrl(spec.package, spec.version);
       log(`downloading ${key} ...`);
       let buf;
       try {
         const res = await fetch(url);
-        if (!res.ok) fail(`${key}: HTTP ${res.status} for ${url}`);
+        if (!res.ok) throw new Error(`${key}: HTTP ${res.status} for ${url}`);
         buf = Buffer.from(await res.arrayBuffer());
       } catch (err) {
-        fail(`${key}: download failed: ${err.message}`);
+        throw new Error(`${key}: download failed: ${err.message}`);
       }
       verifyGrammarTarball(buf, spec.sha256);
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-npm-'));
-      const tgz = path.join(tmp, 'pkg.tar.gz');
+      const pkgTmp = fs.mkdtempSync(path.join(tmp, 'pkg-'));
+      const tgz = path.join(pkgTmp, 'pkg.tar.gz');
       fs.writeFileSync(tgz, buf);
-      const untar = spawnSync('tar', ['-xzf', tgz, '-C', tmp], { stdio: 'pipe' });
-      if (untar.status !== 0) fail(`tar extract failed for ${key}`);
-      let root = path.join(tmp, 'package');
+      const untar = spawnSync('tar', ['-xzf', tgz, '-C', pkgTmp], { stdio: 'pipe' });
+      if (untar.status !== 0) throw new Error(`tar extract failed for ${key}`);
+      let root = path.join(pkgTmp, 'package');
       if (!fs.existsSync(root)) {
-        const fallback = fs.readdirSync(tmp, { withFileTypes: true })
+        const fallback = fs.readdirSync(pkgTmp, { withFileTypes: true })
           .find((e) => e.isDirectory());
-        if (fallback) root = path.join(tmp, fallback.name);
-        else fail(`extracted npm tarball for ${key} has no package/ directory`);
+        if (fallback) root = path.join(pkgTmp, fallback.name);
+        else throw new Error(`extracted npm tarball for ${key} has no package/ directory`);
       }
-      extracted.set(key, { root, tmp });
+      extracted.set(key, { root });
     })
   );
-  return extracted;
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw failure.reason;
+  }
+  return { extracted, tmp };
 }
 
 function npmGrammarStampKey(manifest, ids) {
@@ -471,7 +477,7 @@ async function main() {
     if (!args.force && stampKey && everyGrammarPresent(ids) && readStamp(stampFile) === stampKey) {
       log('grammar sources already up to date; skipping.');
     } else {
-      const tarballs = await downloadNpmTarballs(manifest.grammars, ids);
+      const { extracted: tarballs, tmp } = await downloadNpmTarballs(manifest.grammars, ids);
       try {
         for (const id of ids) {
           const spec = requireSpec(manifest, id);
@@ -480,9 +486,7 @@ async function main() {
           vendorGrammar(id, spec, root);
         }
       } finally {
-        for (const { tmp } of tarballs.values()) {
-          fs.rmSync(tmp, { recursive: true, force: true });
-        }
+        fs.rmSync(tmp, { recursive: true, force: true });
       }
       if (stampKey) {
         fs.mkdirSync(path.dirname(stampFile), { recursive: true });

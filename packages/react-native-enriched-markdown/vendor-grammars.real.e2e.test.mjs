@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,15 @@ test('vendors only a verified npm grammar archive', () => {
     assert.notEqual(wrong.status, 0);
     assert.match(wrong.stderr, /sha256 mismatch/);
     assert.equal(existsSync(path.join(vendor, 'grammars/json')), false);
+    const tempDir = path.join(root, 'tmp');
+    mkdirSync(tempDir);
+    const broken = structuredClone(manifest);
+    broken.grammars.rust.sha256 = '0'.repeat(64);
+    writeFileSync(manifestPath, JSON.stringify(broken));
+    const batch = spawnSync(process.execPath, [path.join(here, 'vendor-grammars.mjs'), '--from-npm', '--runtime-src', runtime, '--vendor-dir', vendor, '--manifest', manifestPath], { encoding: 'utf8', env: { ...process.env, TMPDIR: tempDir } });
+    assert.notEqual(batch.status, 0);
+    assert.match(batch.stderr, /sha256 mismatch/);
+    assert.deepEqual(readdirSync(tempDir), []);
     const valid = run(manifest.grammars.json.sha256);
     assert.equal(valid.status, 0, valid.stderr);
     assert.equal(existsSync(path.join(vendor, 'grammars/json/parser.c')), true);
