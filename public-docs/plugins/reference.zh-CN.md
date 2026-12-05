@@ -1755,15 +1755,16 @@ export default function contribute(client: PluginClientContext) {
 
 `addWorkspacePanel` 和 `addAgentPanel` 的字段：
 
-| 字段        | 是否必填 | 含义                                                                                                               |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `id`        | 是       | 插件内部的面板 ID。                                                                                                |
-| `title`     | 是       | 工作区标签页的标题。                                                                                               |
-| `icon`      | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                |
-| `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。                                                                 |
-| `params`    | 否       | 用于验证扁平 `string \| number \| undefined` 调用方输入的 Zod schema（`addAgentPanel` 由宿主自动附加 `agentId`）。 |
-| `identity`  | 否       | `(params) => string` 合并键函数。相同键复用同一标签页；省略时按工作区（或按 `agentId`）只保留一个标签页。          |
-| `Component` | 是       | 接收 `PluginWorkspacePanelProps<Params>` 或 `PluginAgentPanelProps<ExtraParams>` 的 React Native 组件。            |
+| 字段        | 是否必填 | 含义                                                                                                                          |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是       | 插件内部的面板 ID。                                                                                                           |
+| `title`     | 是       | 工作区标签页的标题。                                                                                                          |
+| `icon`      | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                           |
+| `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。                                                                            |
+| `minWidth`  | 否       | 在桌面端 Explorer 中显示时的最小宽度（像素，必须为正有限数）。在移动端浮层中忽略，并受主工作区至少保留 360px 宽度的上限约束。 |
+| `params`    | 否       | 用于验证扁平 `string \| number \| undefined` 调用方输入的 Zod schema（`addAgentPanel` 由宿主自动附加 `agentId`）。            |
+| `identity`  | 否       | `(params) => string` 合并键函数。相同键复用同一标签页；省略时按工作区（或按 `agentId`）只保留一个标签页。                     |
+| `Component` | 是       | 接收 `PluginWorkspacePanelProps<Params>` 或 `PluginAgentPanelProps<ExtraParams>` 的 React Native 组件。                       |
 
 每个面板都接收 `PluginPanelProps<Params>`，包含 `theme`、`host`、`layout`、`navigation`、`openScreen`、
 `workspaceId`、只读的 `params`、`revision` 和 `tab`：
@@ -2067,13 +2068,14 @@ export default function contribute(client: PluginClientContext) {
 
 `addFilePanel` 接收一个 `PluginFilePanelContribution`，并返回一个幂等的清理函数。客户端入口被卸载时，Paseo 也会移除该注册。
 
-| 字段        | 必填 | 含义                                                                           |
-| ----------- | ---- | ------------------------------------------------------------------------------ |
-| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                    |
-| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。 |
-| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                            |
-| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。           |
-| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                           |
+| 字段        | 必填 | 含义                                                                                                                          |
+| ----------- | ---- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                                                                   |
+| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。                                                |
+| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                           |
+| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。                                                          |
+| `minWidth`  | 否   | 在桌面端 Explorer 中显示时的最小宽度（像素，必须为正有限数）。在移动端浮层中忽略，并受主工作区至少保留 360px 宽度的上限约束。 |
+| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                                                                          |
 
 扩展名不带前导点，匹配时不区分大小写。文件名按完整的 basename 匹配，区分大小写。选择器不包含路径、glob 或通配符。只按文件名选择时，请使用 `extensions: []`。至少需要一个扩展名或文件名。
 
