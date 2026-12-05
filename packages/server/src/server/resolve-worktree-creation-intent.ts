@@ -1,5 +1,10 @@
 import type { ForgeService, PullRequestCheckoutTarget } from "../services/forge-service.js";
-import type { WorktreeCheckoutRef, WorktreeSource } from "../utils/worktree.js";
+import {
+  UnknownBranchError,
+  type WorktreeCheckoutRef,
+  type WorktreeSource,
+} from "../utils/worktree.js";
+import { readGitFetchMappings, resolveTrackingRefOwnership } from "../utils/git-fetch-ref.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
 export type WorktreeCreationIntent = Exclude<
@@ -25,6 +30,7 @@ export interface ResolveWorktreeCreationIntentInput {
   worktreeSlug?: string;
   branchName?: string;
   refName?: string;
+  refMode?: "exact";
   action?: "branch-off" | "checkout";
   checkoutSource?: {
     kind: "change_request";
@@ -52,6 +58,16 @@ export interface FetchRefInput {
   repoRoot: string;
   sources: WorktreeCheckoutRef[];
   destination: string;
+}
+
+export class UnsupportedBranchCheckoutRefError extends Error {
+  readonly refName: string;
+
+  constructor(refName: string) {
+    super("Choose Branch off to create a workspace from this starting ref.");
+    this.name = "UnsupportedBranchCheckoutRefError";
+    this.refName = refName;
+  }
 }
 
 export class MissingCheckoutTargetError extends Error {
@@ -123,10 +139,9 @@ export async function resolveWorktreeCreationIntent(
 
     const branchName = input.refName?.trim();
     if (branchName) {
-      return {
-        kind: "checkout-branch",
-        branchName,
-      };
+      return input.refMode === "exact"
+        ? resolveBranchCheckoutSource({ repoRoot, refName: branchName })
+        : { kind: "checkout-branch", branchName };
     }
 
     throw new MissingCheckoutTargetError();
@@ -363,4 +378,34 @@ async function resolvePrHeadRef(params: {
     cwd: params.repoRoot,
     number: params.changeRequestNumber,
   });
+}
+
+interface BranchCheckoutSourceInput {
+  repoRoot: string;
+  refName: string;
+}
+
+async function resolveBranchCheckoutSource({
+  repoRoot,
+  refName,
+}: BranchCheckoutSourceInput): Promise<Extract<WorktreeSource, { kind: "checkout-branch" }>> {
+  if (refName.startsWith("refs/heads/")) {
+    return { kind: "checkout-branch", branchName: refName.slice("refs/heads/".length) };
+  }
+  if (!refName.startsWith("refs/remotes/")) {
+    if (refName.startsWith("refs/")) throw new UnsupportedBranchCheckoutRefError(refName);
+    return { kind: "checkout-branch", branchName: refName };
+  }
+  const owner = resolveTrackingRefOwnership({
+    trackingRef: refName,
+    mappings: await readGitFetchMappings(repoRoot),
+  });
+  if (!owner) throw new UnknownBranchError({ branchName: refName, cwd: repoRoot });
+  if (!owner.sourceRef.startsWith("refs/heads/"))
+    throw new UnsupportedBranchCheckoutRefError(refName);
+  return {
+    kind: "checkout-branch",
+    branchName: owner.sourceRef.slice("refs/heads/".length),
+    remoteRef: refName,
+  };
 }

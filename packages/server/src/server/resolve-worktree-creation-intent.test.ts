@@ -1,3 +1,8 @@
+import { UnknownBranchError } from "../utils/worktree.js";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import type { ForgeService } from "../services/forge-service.js";
@@ -123,6 +128,134 @@ describe("resolveWorktreeCreationIntent", () => {
       branchName: "feature",
     });
     expect(deps.headRefLookups).toEqual([]);
+  });
+
+  test.each(["company", "team/company"])(
+    "preserves the configured checkout remote %s",
+    async (remote) => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-checkout-ref-"));
+      try {
+        execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "pipe" });
+        execFileSync("git", ["remote", "add", "upstream", "."], { cwd: root });
+        execFileSync("git", ["remote", "add", remote, "."], { cwd: root });
+        const refName = `refs/remotes/${remote}/feature/topic`;
+        await expect(
+          resolveWorktreeCreationIntent(
+            { action: "checkout", refName, refMode: "exact" },
+            root,
+            createResolverHarness(),
+          ),
+        ).resolves.toEqual({
+          kind: "checkout-branch",
+          branchName: "feature/topic",
+          remoteRef: refName,
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.each(["topic", "release/topic"])(
+    "resolves exact checkout branch %s from the owning fetch destination",
+    async (branchName) => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-checkout-ref-"));
+      try {
+        function git(args: string[]) {
+          execFileSync("git", args, { cwd: root, stdio: "pipe" });
+        }
+        git(["init", "-b", "main"]);
+        git(["remote", "add", "origin", "."]);
+        git([
+          "config",
+          "remote.origin.fetch",
+          branchName === "topic"
+            ? "+refs/heads/*:refs/remotes/cache/*"
+            : `+refs/heads/${branchName}:refs/remotes/cache/topic`,
+        ]);
+        git(["remote", "add", "cache", "."]);
+        git(["config", "remote.cache.fetch", "+refs/heads/*:refs/vendor/cache/*"]);
+        const refName = "refs/remotes/cache/topic";
+        await expect(
+          resolveWorktreeCreationIntent(
+            { action: "checkout", refName, refMode: "exact" },
+            root,
+            createResolverHarness(),
+          ),
+        ).resolves.toEqual({ kind: "checkout-branch", branchName, remoteRef: refName });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.each(["^refs/heads/topic", "^refs/heads/top*"])(
+    "does not revive an excluded conventional owner through fallback (%s)",
+    async (exclusion) => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-excluded-ref-"));
+      try {
+        function git(args: string[]) {
+          execFileSync("git", args, { cwd: root, stdio: "pipe" });
+        }
+        git(["init", "-b", "main"]);
+        git(["remote", "add", "origin", "."]);
+        git(["config", "--add", "remote.origin.fetch", exclusion]);
+        await expect(
+          resolveWorktreeCreationIntent(
+            {
+              action: "checkout",
+              refMode: "exact",
+              refName: "refs/remotes/origin/topic",
+            },
+            root,
+            createResolverHarness(),
+          ),
+        ).rejects.toBeInstanceOf(UnknownBranchError);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("rejects an unsupported exact ref with a branch-off alternative", async () => {
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "checkout", refName: "refs/vendor/company/main", refMode: "exact" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).rejects.toThrow("Choose Branch off");
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "checkout", refName: "refs/vendor/company/main" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).resolves.toEqual({ kind: "checkout-branch", branchName: "refs/vendor/company/main" });
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "branch-off", refName: "refs/vendor/company/main", worktreeSlug: "new-work" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).resolves.toEqual({
+      kind: "branch-off",
+      baseBranch: "refs/vendor/company/main",
+      branchName: "new-work",
+    });
+  });
+
+  test("normalizes an exact local checkout ref without reinterpreting its name", async () => {
+    await expect(
+      resolveWorktreeCreationIntent(
+        { action: "checkout", refName: "refs/heads/refs/remotes/company/topic", refMode: "exact" },
+        repoRoot,
+        createResolverHarness(),
+      ),
+    ).resolves.toEqual({
+      kind: "checkout-branch",
+      branchName: "refs/remotes/company/topic",
+    });
   });
 
   test("checks out an explicit branch target", async () => {

@@ -1,3 +1,4 @@
+import { readGitFetchMappings, resolveTrackingRefOwnership } from "./git-fetch-ref.js";
 import { promisify } from "util";
 import { constants as fsConstants, type Dirent, realpath } from "fs";
 import { copyFile, mkdir, readdir, rm, stat } from "fs/promises";
@@ -270,7 +271,7 @@ export type WorktreeSource =
       /** Where the new branch starts when that is not `baseBranch`, such as a fork's head. */
       startPoint?: string;
     }
-  | { kind: "checkout-branch"; branchName: string }
+  | { kind: "checkout-branch"; branchName: string; remoteRef?: string }
   | { kind: "restore"; branchName: string; baseRef: string | null }
   | { kind: "restore-commit"; commit: string; baseRef: string }
   | { kind: "restore-from-base"; baseRef: string; branchName: string }
@@ -2555,7 +2556,7 @@ async function resolveRestoredWorktreeSourcePlan(
   source: Extract<WorktreeSource, { kind: "restore" }>,
 ): Promise<WorktreeSourcePlan> {
   await validateGitBranchName(cwd, source.branchName);
-  await ensureLocalBranch(cwd, source.branchName);
+  await ensureLocalBranch({ cwd, branchName: source.branchName });
   if (await isBranchCheckedOut(cwd, source.branchName)) {
     throw new BranchAlreadyCheckedOutError(source.branchName);
   }
@@ -2669,7 +2670,7 @@ async function resolveWorktreeSourcePlan({
       return resolveRestoredWorktreeFromBasePlan(cwd, source);
     case "checkout-branch": {
       await validateGitBranchName(cwd, source.branchName);
-      await ensureLocalBranch(cwd, source.branchName);
+      await ensureLocalBranch({ cwd, branchName: source.branchName, remoteRef: source.remoteRef });
       const baseRef = await resolveCheckoutBranchBaseRef(cwd, source.branchName);
       if (await isBranchCheckedOut(cwd, source.branchName)) {
         const branchName = await resolveUniqueLocalBranchName(cwd, source.branchName);
@@ -3041,19 +3042,15 @@ async function refreshRemoteTrackingBaseRef(cwd: string, baseRef: string): Promi
     return;
   }
   try {
-    // Remote names may contain slashes, so the owning remote is looked up rather than parsed.
-    const { stdout } = await runGitCommand(["remote"], { cwd });
-    const remoteName = stdout
-      .split("\n")
-      .map((name) => name.trim())
-      .find((name) => name.length > 0 && baseRef.startsWith(`refs/remotes/${name}/`));
-    if (!remoteName) {
-      return;
-    }
-    const remoteBranch = baseRef.slice(`refs/remotes/${remoteName}/`.length);
+    const owner = resolveTrackingRefOwnership({
+      trackingRef: baseRef,
+      mappings: await readGitFetchMappings(cwd),
+    });
+    if (!owner) return;
+    const { remoteName, sourceRef } = owner;
     // No refspec is added to remote.<name>.fetch: one left behind breaks later fetches once the
     // branch is deleted on the remote.
-    await runGitCommand(["fetch", remoteName, `+refs/heads/${remoteBranch}:${baseRef}`], {
+    await runGitCommand(["fetch", remoteName, `+${sourceRef}:${baseRef}`], {
       cwd,
       envOverlay: { GIT_TERMINAL_PROMPT: "0" },
       timeout: REMOTE_BASE_REFRESH_TIMEOUT_MS,
@@ -3064,8 +3061,36 @@ async function refreshRemoteTrackingBaseRef(cwd: string, baseRef: string): Promi
   }
 }
 
-async function ensureLocalBranch(cwd: string, branchName: string): Promise<void> {
+interface EnsureLocalBranchInput {
+  cwd: string;
+  branchName: string;
+  remoteRef?: string;
+}
+
+async function ensureLocalBranch({
+  cwd,
+  branchName,
+  remoteRef,
+}: EnsureLocalBranchInput): Promise<void> {
   if (await localBranchExists(cwd, branchName)) {
+    return;
+  }
+  if (remoteRef) {
+    await refreshRemoteTrackingBaseRef(cwd, remoteRef);
+    try {
+      await runGitCommand(["branch", "--track", branchName, remoteRef], {
+        cwd,
+        envOverlay: { LC_ALL: "C" },
+      });
+    } catch (error) {
+      // Ad-hoc refs in single-branch clones need not belong to a fetch mapping.
+      if (
+        !(error instanceof Error) ||
+        !error.message.includes("cannot set up tracking information;")
+      )
+        throw error;
+      await runGitCommand(["branch", "--no-track", branchName, remoteRef], { cwd });
+    }
     return;
   }
   try {

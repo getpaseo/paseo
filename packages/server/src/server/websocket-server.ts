@@ -2490,6 +2490,9 @@ export class VoiceAssistantWebSocketServer {
         checkoutWorktreeList: true,
         // COMPAT(worktreeRefActions): added after v0.16.2, remove gate after 2027-11-19.
         worktreeRefActions: true,
+        worktreeExactCheckoutRefs: true,
+        // COMPAT(checkoutCanonicalCurrentBranch): added after v0.18.1; remove after 2027-12-05.
+        checkoutCanonicalCurrentBranch: true,
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
