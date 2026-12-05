@@ -4727,10 +4727,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async buildCommandPromptInput(
-    commandName: string,
-    args?: string,
-  ): Promise<CodexPromptInput> {
+  private async buildCommandPromptInput(commandName: string, args?: string): Promise<string> {
     const promptName = commandName.slice("prompts:".length);
     const promptPath = path.join(this.codexHome, "prompts", `${promptName}.md`);
     const raw = await fs.readFile(promptPath, "utf8");
@@ -4942,9 +4939,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       const slashCommand = await this.resolveSlashCommandInvocation(prompt);
-      const effectivePrompt = slashCommand
+      const expandedPrompt = slashCommand
         ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-        : (await this.resolveMentionedSkills(prompt)).prompt;
+        : prompt;
+      const effectivePrompt = (await this.resolveMentionedSkills(expandedPrompt)).prompt;
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
@@ -5026,16 +5024,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.matchesSteerAdmission(admission);
   }
 
-  async steerActiveTurn(
-    prompt: AgentPromptInput,
-    options: SteerActiveTurnOptions,
-  ): Promise<SteerResult> {
+  private async resolveSteerAdmission(expectedTurnId: string): Promise<{
+    client: CodexAppServerClientLike;
+    threadId: string;
+    nativeTurnId: string;
+    foregroundTurnId: string;
+  } | null> {
     const client = this.client;
     const threadId = this.currentThreadId;
     let nativeTurnId = this.currentTurnId;
     const foregroundTurnId = this.activeForegroundTurnId;
-    if (!client || !threadId || foregroundTurnId !== options.expectedTurnId) {
-      return { status: "unavailable" };
+    if (!client || !threadId || foregroundTurnId !== expectedTurnId) {
+      return null;
     }
     const pendingIdentification = this.pendingForegroundTurnIdentification;
     // The start acknowledgement precedes the notification that identifies the native
@@ -5043,23 +5043,29 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!nativeTurnId && pendingIdentification?.foregroundTurnId === foregroundTurnId) {
       nativeTurnId = await pendingIdentification.promise;
     }
-    if (!nativeTurnId) {
-      return { status: "unavailable" };
-    }
-    const admission = { client, threadId, nativeTurnId, foregroundTurnId };
-    if (!(await this.canSteerPrompt(prompt, admission))) {
-      return { status: "unavailable" };
-    }
+    return nativeTurnId ? { client, threadId, nativeTurnId, foregroundTurnId } : null;
+  }
+
+  private async submitTurnSteer(
+    prompt: AgentPromptInput,
+    options: SteerActiveTurnOptions,
+    admission: {
+      client: CodexAppServerClientLike;
+      threadId: string;
+      nativeTurnId: string;
+      foregroundTurnId: string;
+    },
+  ): Promise<SteerResult> {
     const input = await this.buildUserInput(prompt);
     if (!this.matchesSteerAdmission(admission)) {
       return { status: "unavailable" };
     }
     try {
-      const response = await client.request(
+      const response = await admission.client.request(
         "turn/steer",
         {
-          threadId,
-          expectedTurnId: nativeTurnId,
+          threadId: admission.threadId,
+          expectedTurnId: admission.nativeTurnId,
           input,
           ...(options.clientMessageId ? { clientUserMessageId: options.clientMessageId } : {}),
         },
@@ -5068,7 +5074,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const record = toObjectRecord(response);
       const turn = record ? toObjectRecord(record.turn) : null;
       const acknowledgedTurnId = nonEmptyString(record?.turnId) ?? nonEmptyString(turn?.id);
-      if (acknowledgedTurnId !== nativeTurnId) {
+      if (acknowledgedTurnId !== admission.nativeTurnId) {
         throw new Error("Codex returned an invalid steer acknowledgement");
       }
       if (options.clearPendingPermissions) {
@@ -5079,6 +5085,17 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (isDefinitiveCodexSteerRejection(error)) return { status: "unavailable" };
       throw error;
     }
+  }
+
+  async steerActiveTurn(
+    prompt: AgentPromptInput,
+    options: SteerActiveTurnOptions,
+  ): Promise<SteerResult> {
+    const admission = await this.resolveSteerAdmission(options.expectedTurnId);
+    if (!admission || !(await this.canSteerPrompt(prompt, admission))) {
+      return { status: "unavailable" };
+    }
+    return this.submitTurnSteer(prompt, options, admission);
   }
 
   private matchesSteerAdmission(admission: {
@@ -5422,10 +5439,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     let followUpPrompt = prepared.prompt;
     const expectedTurnId = this.activeForegroundTurnId;
     if (prepared.prompt && expectedTurnId) {
-      const result = await this.steerActiveTurn(prepared.prompt, {
-        expectedTurnId,
-        clientMessageId: randomUUID(),
-      });
+      // Async question answers are structured replies to the active turn, not composer slash
+      // prompts, so steer them directly without composer command/skill interception.
+      const admission = await this.resolveSteerAdmission(expectedTurnId);
+      const result = admission
+        ? await this.submitTurnSteer(
+            prepared.prompt,
+            { expectedTurnId, clientMessageId: randomUUID() },
+            admission,
+          )
+        : { status: "unavailable" as const };
       if (result.status !== "accepted") {
         throw new Error("The active Codex turn changed. Retry sending your answer.");
       }

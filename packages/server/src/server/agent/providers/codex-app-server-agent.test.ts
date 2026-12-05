@@ -4546,6 +4546,65 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("resolves Codex skill mentions inside expanded /prompts:* custom prompts", async () => {
+    const codexHome = await mkdtemp(path.join(tmpdir(), "codex-custom-prompt-skill-"));
+    mkdirSync(path.join(codexHome, "prompts"), { recursive: true });
+    writeFileSync(
+      path.join(codexHome, "prompts", "review.md"),
+      "---\ndescription: Review with args\n---\n\nReview carefully: $ARGUMENTS\n",
+      "utf8",
+    );
+    const appServer = createFakeCodexAppServer({
+      "skills/list": () => ({
+        data: [
+          {
+            cwd: "/workspace/project",
+            skills: [
+              {
+                name: "marker-skill",
+                description: "Marker skill.",
+                path: "/workspace/skills/marker-skill/SKILL.md",
+              },
+            ],
+            errors: [],
+          },
+        ],
+      }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+      { codexHome },
+    );
+    try {
+      await session.startTurn("/prompts:review Use /marker-skill.");
+
+      const turnStart = appServer.requests().find((request) => request.method === "turn/start");
+      expect(turnStart?.params).toEqual(
+        expect.objectContaining({
+          input: [
+            {
+              type: "skill",
+              name: "marker-skill",
+              path: "/workspace/skills/marker-skill/SKILL.md",
+            },
+            {
+              type: "text",
+              text: expect.stringContaining("Review carefully: Use $marker-skill."),
+              text_elements: [],
+            },
+          ],
+        }),
+      );
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
   test("lists project skill commands when app-server receives the project cwd in cwds", async () => {
     const commands = await listCommandsFromFakeCodex([
       {
