@@ -1360,6 +1360,7 @@ export const zhCN: TranslationResources = {
       hostFilter: {
         label: "主机",
         all: "所有主机",
+        activeOnly: "仅活动主机",
       },
       projectFilter: {
         label: "项目",

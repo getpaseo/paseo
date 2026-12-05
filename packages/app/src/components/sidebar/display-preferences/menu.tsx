@@ -184,7 +184,9 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
     [],
   );
 
-  const showHostFilter = hosts.length > 1;
+  // Keep the branch reachable while it is narrowing the list, even if only one host is left:
+  // active-only on an offline host would otherwise hide every project with no way back.
+  const showHostFilter = hosts.length > 1 || preferences.activeHostsOnly;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
   const showProjectFilter = allProjects.length > 1;
   // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
@@ -355,7 +357,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
                 from the root rather than making you open it to find out. */}
               <MenuSubTrigger
                 id="hostFilter"
-                indicator={preferences.hostFilters.length > 0}
+                indicator={preferences.hostFilters.length > 0 || preferences.activeHostsOnly}
                 testID="sidebar-display-host-filter"
               >
                 {t("sidebar.display.hostFilter.label")}
@@ -816,6 +818,15 @@ function HostFilterPage({
       >
         {t("sidebar.display.hostFilter.all")}
       </MenuItem>
+      <MenuItem
+        selected={preferences.activeHostsOnly}
+        closeOnSelect={false}
+        onSelect={preferences.toggleActiveHostsOnly}
+        testID="sidebar-host-filter-active-only"
+      >
+        {t("sidebar.display.hostFilter.activeOnly")}
+      </MenuItem>
+      <MenuSeparator />
       {hosts.map((host) => (
         <HostMenuItem
           key={host.serverId}

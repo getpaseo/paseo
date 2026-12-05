@@ -1382,6 +1382,7 @@ export const ja: TranslationResources = {
       hostFilter: {
         label: "ホスト",
         all: "すべてのホスト",
+        activeOnly: "アクティブなホストのみ",
       },
       projectFilter: {
         label: "プロジェクト",

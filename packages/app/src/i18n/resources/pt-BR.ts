@@ -1395,6 +1395,7 @@ export const ptBR: TranslationResources = {
       hostFilter: {
         label: "Host",
         all: "Todos os hosts",
+        activeOnly: "Somente hosts ativos",
       },
       projectFilter: {
         label: "Projeto",

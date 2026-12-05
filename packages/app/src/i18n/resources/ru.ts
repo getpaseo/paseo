@@ -1387,6 +1387,7 @@ export const ru: TranslationResources = {
       hostFilter: {
         label: "Хост",
         all: "Все хосты",
+        activeOnly: "Только активные хосты",
       },
       projectFilter: {
         label: "Проект",

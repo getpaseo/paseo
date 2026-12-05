@@ -36,9 +36,20 @@ describe("sidebar view store", () => {
       showBackground: false,
       groupMode: "project",
       hostFilters: [],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: { labels: [] },
     });
+  });
+
+  it("defaults active-host filtering off and toggles it", () => {
+    expect(useSidebarViewStore.getState().activeHostsOnly).toBe(false);
+
+    useSidebarViewStore.getState().toggleActiveHostsOnly();
+    expect(useSidebarViewStore.getState().activeHostsOnly).toBe(true);
+
+    useSidebarViewStore.getState().toggleActiveHostsOnly();
+    expect(useSidebarViewStore.getState().activeHostsOnly).toBe(false);
   });
 
   it("toggles multiple hosts into and out of the filter", () => {
@@ -90,6 +101,7 @@ describe("sidebar view store", () => {
       showBackground: false,
       groupMode: "status",
       hostFilters: [],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: { labels: [] },
     });
@@ -106,6 +118,7 @@ describe("sidebar view store", () => {
       showBackground: false,
       groupMode: "status",
       hostFilters: ["host-a"],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: { labels: [] },
     });
@@ -116,12 +129,14 @@ describe("sidebar view store", () => {
       migrateSidebarViewState({
         groupMode: "status",
         hostFilters: ["host-a", "host-b"],
+        activeHostsOnly: true,
       }),
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
       groupMode: "status",
       hostFilters: ["host-a", "host-b"],
+      activeHostsOnly: true,
       projectFilters: [],
       labelFilter: { labels: [] },
     });
@@ -215,6 +230,7 @@ describe("sidebar view store", () => {
     expect(useSidebarViewStore.getState()).toMatchObject({
       groupMode: "status",
       hostFilters: ["host-a"],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: { labels: ["urgent"] },
     });
@@ -234,6 +250,7 @@ describe("sidebar view store", () => {
       showBackground: false,
       groupMode: "project",
       hostFilters: ["host-a"],
+      activeHostsOnly: false,
       projectFilters: ["project-a", "project-b"],
       labelFilter: { labels: [] },
     });
@@ -245,6 +262,7 @@ describe("sidebar view store", () => {
       showBackground: false,
       groupMode: "project",
       hostFilters: [],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: { labels: [] },
     });

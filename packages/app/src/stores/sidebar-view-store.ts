@@ -52,6 +52,8 @@ interface SidebarViewStoreState {
   showBackground: boolean;
   // Empty means "all hosts". A non-empty list pins the sidebar to those hosts.
   hostFilters: string[];
+  /** Narrows the sidebar to hosts whose daemon is currently online. */
+  activeHostsOnly: boolean;
   /**
    * Empty means "all projects". A non-empty list is an allowlist over
    * `SidebarProjectEntry.viewKey` — the same key the project sections are built from.
@@ -69,6 +71,7 @@ interface SidebarViewStoreState {
   setWorkspaceSort: (sort: WorkspaceSort) => void;
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
+  toggleActiveHostsOnly: () => void;
   focusHost: (serverId: string) => void;
   toggleProjectFilter: (viewKey: string) => void;
   clearProjectFilters: () => void;
@@ -83,6 +86,7 @@ interface SidebarViewPersistedState {
   workspaceSort: WorkspaceSort;
   showBackground: boolean;
   hostFilters: string[];
+  activeHostsOnly: boolean;
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
 }
@@ -96,6 +100,7 @@ const SidebarViewPersistedStateSchema = z.strictObject({
   showBackground: z.boolean().optional(),
   groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),
+  activeHostsOnly: z.boolean().optional(),
   hostFilter: z.string().nullable().optional(),
   projectFilters: z.array(z.string()).optional(),
   groupModeByServerId: z.record(z.string(), PersistedSidebarGroupModeSchema).optional(),
@@ -136,6 +141,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       groupMode: "project",
       workspaceSort: "created",
       hostFilters: [],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
     };
@@ -149,6 +155,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       groupMode: legacyGroupMode,
       workspaceSort: "created",
       hostFilters: [],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
     };
@@ -159,6 +166,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     groupMode: state.groupMode === "status" ? "status" : "project",
     workspaceSort: state.workspaceSort ?? "created",
     hostFilters: readHostFilters(state),
+    activeHostsOnly: state.activeHostsOnly ?? false,
     projectFilters: state.projectFilters ?? [],
     labelFilter: state.labelFilter
       ? normalizeSidebarLabelFilter(state.labelFilter)
@@ -198,6 +206,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       groupMode: "project",
       workspaceSort: "created",
       hostFilters: [],
+      activeHostsOnly: false,
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
@@ -206,6 +215,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       toggleHostFilter: (serverId) =>
         set((state) => ({ hostFilters: toggleFilterEntry(state.hostFilters, serverId) })),
       clearHostFilters: () => set({ hostFilters: [] }),
+      toggleActiveHostsOnly: () => set((state) => ({ activeHostsOnly: !state.activeHostsOnly })),
       // An explicit navigation target must not be hidden by another host's facets.
       focusHost: (serverId) =>
         set({ hostFilters: [serverId], projectFilters: [], labelFilter: emptyLabelFilter() }),
@@ -255,6 +265,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         groupMode: state.groupMode,
         workspaceSort: state.workspaceSort,
         hostFilters: state.hostFilters,
+        activeHostsOnly: state.activeHostsOnly,
         projectFilters: state.projectFilters,
         labelFilter: state.labelFilter,
       }),

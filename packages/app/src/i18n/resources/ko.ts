@@ -1375,6 +1375,7 @@ export const ko: TranslationResources = {
       hostFilter: {
         label: "호스트",
         all: "모든 호스트",
+        activeOnly: "활성 호스트만",
       },
       projectFilter: {
         label: "프로젝트",

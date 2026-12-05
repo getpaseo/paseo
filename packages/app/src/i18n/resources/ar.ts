@@ -1368,6 +1368,7 @@ export const ar: TranslationResources = {
       hostFilter: {
         label: "المضيف",
         all: "كل المضيفين",
+        activeOnly: "المضيفون النشطون فقط",
       },
       projectFilter: {
         label: "المشروع",

@@ -1405,6 +1405,7 @@ export const es: TranslationResources = {
       hostFilter: {
         label: "Host",
         all: "Todos los hosts",
+        activeOnly: "Solo hosts activos",
       },
       projectFilter: {
         label: "Proyecto",

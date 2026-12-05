@@ -178,6 +178,10 @@ export async function selectAllHostsFilter(page: Page): Promise<void> {
   await page.getByTestId("sidebar-host-filter-all").click();
 }
 
+export async function toggleActiveHostsOnly(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-host-filter-active-only").click();
+}
+
 export async function openHostAppearanceSettings(page: Page, serverId: string): Promise<void> {
   await openSettings(page);
   await openClientHostSettings(page, serverId);

@@ -45,6 +45,8 @@ export interface SidebarDisplayPreferences {
   hostFilters: readonly string[];
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
+  activeHostsOnly: boolean;
+  toggleActiveHostsOnly: () => void;
   /** Raw stored selection. For anything the user sees, use the model's resolved list instead. */
   projectFilters: readonly string[];
   toggleProjectFilter: (viewKey: string) => void;
@@ -72,6 +74,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
+  const activeHostsOnly = useSidebarViewStore((state) => state.activeHostsOnly);
+  const toggleActiveHostsOnly = useSidebarViewStore((state) => state.toggleActiveHostsOnly);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const toggleProjectFilter = useSidebarViewStore((state) => state.toggleProjectFilter);
   const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
@@ -164,6 +168,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       hostFilters,
       toggleHostFilter,
       clearHostFilters,
+      activeHostsOnly,
+      toggleActiveHostsOnly,
       projectFilters,
       toggleProjectFilter,
       clearProjectFilters,
@@ -192,6 +198,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       hostFilters,
       toggleHostFilter,
       clearHostFilters,
+      activeHostsOnly,
+      toggleActiveHostsOnly,
       projectFilters,
       toggleProjectFilter,
       clearProjectFilters,

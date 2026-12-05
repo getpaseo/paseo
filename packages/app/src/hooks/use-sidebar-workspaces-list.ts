@@ -6,9 +6,15 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectoryServerIds } from "@/stores/session-store-hooks";
 import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
 import { useWorkspaceStructure } from "@/stores/session-store-hooks";
-import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRegistryLoaded,
+  useHosts,
+  useHostRuntimeConnectionStatuses,
+} from "@/runtime/host-runtime";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { resolveSidebarVisibleServerIds } from "./sidebar-visible-hosts";
 import {
   createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
@@ -84,6 +90,7 @@ const EMPTY_ORDER: string[] = [];
 const EMPTY_PROJECTS: SidebarProjectEntry[] = [];
 const EMPTY_WORKSPACES: SidebarWorkspacePlacement[] = [];
 const EMPTY_PROJECT_NAMES = new Map<string, string>();
+const EMPTY_SERVER_IDS: readonly string[] = [];
 
 export interface SidebarWorkspacesListResult {
   workspaceSortSupported: boolean;
@@ -107,22 +114,35 @@ export function useSidebarWorkspacesList(options?: {
 
   const storeHostFilters = useSidebarViewStore((state) => state.hostFilters);
   const hostFilters = options?.hostFilters ?? storeHostFilters;
+  const activeHostsOnly = useSidebarViewStore((state) => state.activeHostsOnly);
   const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
   const isActive = options?.enabled !== false;
 
-  const serverIds = useMemo(() => {
-    if (hostFilters.length === 0) {
-      return allServerIds;
+  // Subscribe to statuses only while the filter can use them. Otherwise every host event would
+  // rebuild the active set and churn the directory demand below.
+  const statusServerIds = activeHostsOnly ? allServerIds : EMPTY_SERVER_IDS;
+  const connectionStatusByServerId = useHostRuntimeConnectionStatuses(statusServerIds);
+  const activeServerIds = useMemo(() => {
+    const active = new Set<string>();
+    for (const serverId of statusServerIds) {
+      if (connectionStatusByServerId.get(serverId) === "online") {
+        active.add(serverId);
+      }
     }
-    const selected = new Set(hostFilters);
-    const matched = allServerIds.filter((id) => selected.has(id));
-    // Registry has settled but none of the pinned hosts still exist — fall back to every
-    // host rather than leaving the sidebar empty.
-    if (hostRegistryLoaded && matched.length === 0) {
-      return allServerIds;
-    }
-    return matched;
-  }, [allServerIds, hostFilters, hostRegistryLoaded]);
+    return active;
+  }, [connectionStatusByServerId, statusServerIds]);
+
+  const serverIds = useMemo(
+    () =>
+      resolveSidebarVisibleServerIds({
+        allServerIds,
+        selectedServerIds: hostFilters,
+        activeServerIds,
+        hostRegistryLoaded,
+        activeHostsOnly,
+      }),
+    [activeHostsOnly, activeServerIds, allServerIds, hostFilters, hostRegistryLoaded],
+  );
   useEffect(() => {
     if (!isActive) return;
     const releases = serverIds.map((serverId) => runtime.acquireDirectoryDemand(serverId));

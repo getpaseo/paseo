@@ -1379,6 +1379,7 @@ export const en = {
       hostFilter: {
         label: "Host",
         all: "All hosts",
+        activeOnly: "Active hosts only",
       },
       projectFilter: {
         label: "Project",
