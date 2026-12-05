@@ -16,6 +16,13 @@ import {
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  DaemonPermission,
+  McpServerAccess,
+  McpServerConfigureAuthPatch,
+  McpServerCredential,
+  McpServerStatus,
+} from "@getpaseo/protocol/messages";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
@@ -6668,6 +6675,139 @@ export class DaemonClientCore {
       requestId,
       message: { type: "tunnel.providers.list.request" },
     });
+  }
+
+  // ============================================================================
+  // MCP Server
+  // ============================================================================
+
+  private requireMcpServer(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(mcpServer): added in v0.19.0, remove gate after 2027-06-01.
+    if (this.getLastServerInfoMessage()?.features?.mcpServer !== true) {
+      throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async getMcpServerStatus(): Promise<McpServerStatus> {
+    this.requireMcpServer();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.get_status.request" },
+        responseType: "mcp_server.get_status.response",
+      })
+    ).status;
+  }
+
+  observeMcpServerStatus(): OwnedSubscription<{ status: McpServerStatus }> {
+    this.requireMcpServer();
+    return this.owned.observe(async (accept) => {
+      const result = await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.get_status.request", observe: true },
+        responseType: "mcp_server.get_status.response",
+      });
+      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = { status: result.status, subscriptionId: result.subscriptionId };
+      accept(snapshot);
+      return snapshot;
+    });
+  }
+
+  /** Changes only the fields given. `null` clears the tunnel provider or public URL. */
+  async configureMcpServer(patch: {
+    enabled?: boolean;
+    listenHost?: string;
+    port?: number;
+    tunnelProviderId?: string | null;
+    publicUrl?: string | null;
+    auth?: McpServerConfigureAuthPatch;
+  }): Promise<McpServerStatus> {
+    this.requireMcpServer();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.configure.request", ...patch },
+        responseType: "mcp_server.configure.response",
+      })
+    ).status;
+  }
+
+  async listMcpServerAccess(): Promise<McpServerAccess> {
+    this.requireMcpServer();
+    const { credentials, approvals } = await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.access.list.request" },
+      responseType: "mcp_server.access.list.response",
+    });
+    return { credentials, approvals };
+  }
+
+  observeMcpServerAccess(): OwnedSubscription<McpServerAccess> {
+    this.requireMcpServer();
+    return this.owned.observe(async (accept) => {
+      const result = await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.access.list.request", observe: true },
+        responseType: "mcp_server.access.list.response",
+      });
+      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = {
+        credentials: result.credentials,
+        approvals: result.approvals,
+        subscriptionId: result.subscriptionId,
+      };
+      accept(snapshot);
+      return snapshot;
+    });
+  }
+
+  /** Creates a static bearer token. The token is returned once; the daemon keeps only a hash. */
+  async createMcpServerToken(input: {
+    label: string;
+    permissions: DaemonPermission[];
+    expiresAt?: string;
+  }): Promise<{ credential: McpServerCredential; token: string }> {
+    this.requireMcpServer();
+    const { credential, token } = await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.tokens.create.request", ...input },
+      responseType: "mcp_server.tokens.create.response",
+    });
+    return { credential, token };
+  }
+
+  async revokeMcpServerCredential(credentialId: string): Promise<boolean> {
+    this.requireMcpServer();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.credentials.revoke.request", credentialId },
+        responseType: "mcp_server.credentials.revoke.response",
+      })
+    ).revoked;
+  }
+
+  async decideMcpServerApproval(
+    input:
+      | { approvalId: string; decision: "approve"; permissions: DaemonPermission[] }
+      | { approvalId: string; decision: "deny" },
+  ): Promise<void> {
+    this.requireMcpServer();
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.approvals.decide.request", ...input },
+      responseType: "mcp_server.approvals.decide.response",
+    });
+  }
+
+  /** A one-time code that approves a sign-in from the browser, for when no Paseo app is at hand. */
+  async createMcpServerApprovalCode(
+    permissions: DaemonPermission[],
+  ): Promise<{ code: string; expiresAt: string }> {
+    this.requireMcpServer();
+    const { code, expiresAt } = await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.approval_codes.create.request", permissions },
+      responseType: "mcp_server.approval_codes.create.response",
+    });
+    return { code, expiresAt };
   }
 
   async requestProjectIcon(

@@ -14,6 +14,7 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { readLocalCredential } from "./local-credential.js";
 
 // The reshaped workspace.create.request forwards its worktree `source`
 // (action/refName/branchName/githubPrNumber/worktreeSlug) into createWorktreeCore.
@@ -704,8 +705,14 @@ test("setup details follow one workspace/source and restore after reconnect with
   const workspaces: Array<{ id: string; workspaceDirectory?: string }> = [];
   const mcp = new Client({ name: "setup-test", version: "1.0.0" });
   try {
+    const localToken = readLocalCredential(daemon.paseoHome);
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`)),
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+        {
+          requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
+        },
+      ),
     );
     writeFileSync(
       path.join(repoDir, "paseo.json"),

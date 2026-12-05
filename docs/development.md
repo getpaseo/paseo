@@ -389,7 +389,7 @@ npm run measure:agent-tools --workspace=@getpaseo/server
 
 The command reports compact JSON bytes, estimated tokens, field totals, largest
 tools, and the browser-tools delta. It defaults to the agent-scoped catalog; use
-`-- --scope=top-level` for the unaffiliated `/mcp/agents` shape and `-- --json`
+`-- --scope=top-level` for the top-level catalog and `-- --json`
 for machine-readable output.
 
 ## Worktree starting refs

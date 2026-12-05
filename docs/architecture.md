@@ -86,22 +86,23 @@ workspace for a directory clears it. The store lives in memory and resets on dae
 
 **Key modules:**
 
-| Module                          | Responsibility                                                                 |
-| ------------------------------- | ------------------------------------------------------------------------------ |
-| `server/bootstrap.ts`           | Daemon initialization: HTTP server, WS server, agent manager, storage, relay   |
-| `server/websocket-server.ts`    | WebSocket connection management, hello handshake, binary frame routing         |
-| `server/session.ts`             | Per-client session state, timeline subscriptions, terminal operations          |
-| `server/directory-sync/`        | Daemon-global latest-state sequences for projects, workspaces, and agents      |
-| `server/workspace-labels/`      | Host-local label catalog, assignment mutations, and explicit subscriptions     |
-| `server/agent/agent-manager.ts` | Agent lifecycle state machine, timeline tracking, subscriber management        |
-| `server/agent/timeline/`        | Owned agent history, provider children, rewind retirements, behind a backend   |
-| `server/agent/agent-storage.ts` | File-backed JSON persistence at `$PASEO_HOME/agents/`                          |
-| `server/agent/tools/`           | Transport-neutral catalog for workspaces, agents, permissions, and automation  |
-| `server/agent/mcp-server.ts`    | Thin MCP adapter that registers the Paseo tool catalog with the MCP SDK        |
-| `server/agent/providers/`       | Provider adapters (see "Agent providers" below)                                |
-| `server/orchestration-skills/`  | Bundled catalog, host selection, convergence, and skill-directory transactions |
-| `server/relay-transport.ts`     | Outbound relay connection with E2E encryption                                  |
-| `server/schedule/`              | Cron-based scheduled agents                                                    |
+| Module                          | Responsibility                                                                               |
+| ------------------------------- | -------------------------------------------------------------------------------------------- |
+| `server/bootstrap.ts`           | Daemon initialization: HTTP server, WS server, agent manager, storage, relay                 |
+| `server/websocket-server.ts`    | WebSocket connection management, hello handshake, binary frame routing                       |
+| `server/session.ts`             | Per-client session state, timeline subscriptions, terminal operations                        |
+| `server/directory-sync/`        | Daemon-global latest-state sequences for projects, workspaces, and agents                    |
+| `server/workspace-labels/`      | Host-local label catalog, assignment mutations, and explicit subscriptions                   |
+| `server/agent/agent-manager.ts` | Agent lifecycle state machine, timeline tracking, subscriber management                      |
+| `server/agent/timeline/`        | Owned agent history, provider children, rewind retirements, behind a backend                 |
+| `server/agent/agent-storage.ts` | File-backed JSON persistence at `$PASEO_HOME/agents/`                                        |
+| `server/agent/tools/`           | Transport-neutral catalog for workspaces, agents, permissions, and automation                |
+| `server/agent/mcp-server.ts`    | Thin MCP adapter that registers the Paseo tool catalog with the MCP SDK                      |
+| `server/mcp-server/`            | Dedicated HTTP MCP Server with OAuth 2.1, Bearer tokens, and tunnels ([docs](mcp-server.md)) |
+| `server/agent/providers/`       | Provider adapters (see "Agent providers" below)                                              |
+| `server/orchestration-skills/`  | Bundled catalog, host selection, convergence, and skill-directory transactions               |
+| `server/relay-transport.ts`     | Outbound relay connection with E2E encryption                                                |
+| `server/schedule/`              | Cron-based scheduled agents                                                                  |
 
 ### `packages/protocol` — Wire schemas and shared protocol types
 
@@ -467,7 +468,7 @@ All providers:
 - Map tool calls to a normalized `ToolCallDetail` type
 - Expose provider-specific modes (plan, default, full-access)
 
-Providers that can accept native tool definitions should set `supportsNativePaseoTools` and read `launchContext.paseoTools`. The daemon then passes the shared Paseo tool catalog directly and removes the internal Paseo MCP server from that provider launch config. Providers that only support MCP continue to receive the same tools through the MCP fallback at `/mcp/agents`.
+Providers that can accept native tool definitions should set `supportsNativePaseoTools` and read `launchContext.paseoTools`. The daemon then passes the shared Paseo tool catalog directly and removes the internal Paseo MCP server from that provider launch config. Providers that only support MCP continue to receive the same tools through the MCP fallback at `/_internal/mcp/agents`.
 
 ## Data flow: running an agent
 

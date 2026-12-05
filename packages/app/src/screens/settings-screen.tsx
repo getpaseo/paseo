@@ -36,8 +36,11 @@ import {
   ChevronRight,
   Layers,
   Laptop,
+  Cable,
 } from "lucide-react-native";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
+import { McpServerSettings } from "@/mcp-server";
+import { useHostFeature } from "@/runtime/host-features";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
@@ -223,6 +226,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
   { id: "devices", labelKey: "devices.title", icon: Smartphone },
+  { id: "mcp-server", labelKey: "mcpServer.title", icon: Cable },
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
 
@@ -249,6 +253,8 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return <PluginGalleryPage serverId={view.serverId} />;
     case "devices":
       return <HostDevicesPage serverId={view.serverId} />;
+    case "mcp-server":
+      return <McpServerSettings serverId={view.serverId} />;
     case "daemon":
       return <HostDaemonPage serverId={view.serverId} />;
   }
@@ -1111,8 +1117,12 @@ function SettingsSidebar({
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const supportsMcpServer = useHostFeature(activeHostServerId, "mcpServer");
   const items = SIDEBAR_SECTION_ITEMS.filter((item) =>
     isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
+  );
+  const hostItems = HOST_SECTION_ITEMS.filter(
+    (item) => item.id !== "mcp-server" || supportsMcpServer,
   );
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
@@ -1161,7 +1171,7 @@ function SettingsSidebar({
             enableBuiltInDaemonOption={enableBuiltInDaemonOption}
             layout={layout}
           />
-          {HOST_SECTION_ITEMS.map((item) => (
+          {hostItems.map((item) => (
             <SidebarHostSectionButton
               key={item.id}
               itemId={item.id}

@@ -4226,7 +4226,7 @@ describe("PiRpcAgentClient", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
           localSecret: {
             type: "stdio",
@@ -4270,7 +4270,7 @@ describe("PiRpcAgentClient", () => {
           directTools: ["brave_llm_context"],
         },
         paseo: {
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           auth: false,
           oauth: false,
         },
@@ -4299,7 +4299,7 @@ describe("PiRpcAgentClient", () => {
       client.createSession(
         createConfig({
           mcpServers: {
-            paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" },
+            paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" },
           },
         }),
         { env: { PI_CODING_AGENT_DIR: agentDir } },
@@ -4321,7 +4321,7 @@ describe("PiRpcAgentClient", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
             headers: { Authorization: "Bearer token" },
           },
           local: { type: "stdio", command: "node", args: ["server.js"], env: { KEY: "`${x}`" } },
@@ -4335,7 +4335,7 @@ describe("PiRpcAgentClient", () => {
     const extensionPath = actualLaunch.extensionPaths[0]!;
     expect(await readRegisteredMcpServers(extensionPath)).toEqual({
       paseo: {
-        url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
         headers: { Authorization: "Bearer token" },
       },
       local: { command: "node", args: ["server.js"], env: { KEY: "`${x}`" } },
@@ -4355,7 +4355,10 @@ describe("PiRpcAgentClient", () => {
     pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
     const session = await client.resumeSession(persistence, {
       mcpServers: {
-        paseo: { type: "http", url: "http://127.0.0.1:7777/mcp/agents?callerAgentId=agent-2" },
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2",
+        },
       },
     });
     onTestFinished(() => session.close());
@@ -4365,7 +4368,7 @@ describe("PiRpcAgentClient", () => {
     expect(actualLaunch.session).toBe(persistence.nativeHandle);
     expect(actualLaunch.argv).not.toContain("--mcp-config");
     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({
-      paseo: { url: "http://127.0.0.1:7777/mcp/agents?callerAgentId=agent-2" },
+      paseo: { url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2" },
     });
   });
 
@@ -4379,7 +4382,7 @@ describe("PiRpcAgentClient", () => {
     ]);
     const session = await createClient(pi).createSession(
       createConfig({
-        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" } },
+        mcpServers: { paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" } },
       }),
       { env: { PI_CODING_AGENT_DIR: agentDir } },
     );
@@ -4413,7 +4416,7 @@ describe("PiRpcAgentClient", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
         },
       }),
@@ -4442,7 +4445,7 @@ describe("PiRpcAgentClient history resume", () => {
     sourceInfo: { path: "builtin:mcp" },
   } as const;
   const PASEO_MCP_SERVERS = {
-    paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents" },
+    paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" },
   } as const;
 
   interface ArchivedPiSession {

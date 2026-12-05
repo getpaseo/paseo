@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
@@ -3838,4 +3839,5 @@ export const ja: TranslationResources = {
       },
     },
   },
+  mcpServer: mcpServer.ja,
 } as const;

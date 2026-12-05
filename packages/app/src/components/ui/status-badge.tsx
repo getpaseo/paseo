@@ -10,9 +10,16 @@ interface StatusBadgeProps {
   leading?: ReactNode;
   /** `xs` fits beside a line of `sm` text: the same label on tighter padding. */
   size?: "sm" | "xs";
+  testID?: string;
 }
 
-export function StatusBadge({ label, variant = "muted", leading, size = "sm" }: StatusBadgeProps) {
+export function StatusBadge({
+  label,
+  variant = "muted",
+  leading,
+  size = "sm",
+  testID,
+}: StatusBadgeProps) {
   const pillStyle = useMemo(
     () => [
       styles.pill,
@@ -34,7 +41,7 @@ export function StatusBadge({ label, variant = "muted", leading, size = "sm" }: 
   );
 
   return (
-    <View style={pillStyle}>
+    <View style={pillStyle} testID={testID}>
       {leading}
       <Text style={textStyle}>{label}</Text>
     </View>

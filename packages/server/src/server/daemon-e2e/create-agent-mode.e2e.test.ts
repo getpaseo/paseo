@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, test } from "vitest";
 import { createDaemonTestContext } from "../test-utils/index.js";
+import { readLocalCredential } from "../local-credential.js";
 
 test("an attended MCP caller can discover and supply a cross-provider child mode", async () => {
   const artifacts = path.join(process.cwd(), ".artifacts");
@@ -18,9 +19,13 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
       modeId: "auto",
       title: "Attended parent",
     });
+    const localToken = readLocalCredential(ctx.daemon.paseoHome)!;
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${parent.id}`),
+        new URL(
+          `http://127.0.0.1:${ctx.daemon.port}/_internal/mcp/agents?callerAgentId=${parent.id}`,
+        ),
+        { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
       ),
     );
     const { tools } = await mcp.listTools();

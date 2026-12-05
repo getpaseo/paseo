@@ -410,11 +410,17 @@ async function callBrowserTool(client, name, args = {}) {
   return mcpPayload(await client.callTool({ name, args }), name);
 }
 
-async function connectBrowserToolClient(daemonPort, callerAgentId) {
+function readLocalCredentialHeaders(paseoHome) {
+  const token = fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim();
+  return { headers: { Authorization: `Bearer ${token}` } };
+}
+
+async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
   const transport = new StreamableHTTPClientTransport(
     new URL(
-      `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+      `http://127.0.0.1:${daemonPort}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
     ),
+    { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
   return experimental_createMCPClient({ transport });
 }
@@ -661,9 +667,10 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
   }
 }
 
-async function createCallerAgent(daemonPort, workspaceId = workspaceIds[0]) {
+async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceIds[0]) {
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
+    new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`),
+    { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
   const client = await experimental_createMCPClient({ transport });
   try {
@@ -1651,8 +1658,8 @@ async function main() {
     }
     const { page, status } = await launchDesktop({ approveSeededPlugin: true });
     async function checkProfiles() {
-      const caller = await createCallerAgent(daemonPort);
-      const profileClient = await connectBrowserToolClient(daemonPort, caller);
+      const caller = await createCallerAgent(daemonPort, paseoHome);
+      const profileClient = await connectBrowserToolClient(daemonPort, paseoHome, caller);
       const inspect = (expression) => evaluateDesktopWindow(inspectorPort, expression);
       try {
         return await runProfileJourney({
@@ -1727,20 +1734,20 @@ async function main() {
         browserWorkspaceId: workspaceIds[0],
       });
     if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
-      const callerAgentId = await createCallerAgent(daemonPort);
-      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
+      client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const permissions = await checkPermissions(client);
       writeJson(path.join(artifactDir, "result.json"), { permissions });
       console.log("Desktop browser permissions regression passed.");
       return;
     }
     if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
-      const callerAgentId = await createCallerAgent(daemonPort);
+      const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       const typingAgent = {
         workspaceId: workspaceIds.at(-1),
-        agentId: await createCallerAgent(daemonPort, workspaceIds.at(-1)),
+        agentId: await createCallerAgent(daemonPort, paseoHome, workspaceIds.at(-1)),
       };
-      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
       writeJson(path.join(artifactDir, "result.json"), { focusIsolation });
       console.log("Desktop browser focus isolation regression passed.");
@@ -1772,12 +1779,12 @@ async function main() {
     const adaptiveTheme = await runAdaptiveThemeRegression(artifactDir);
     await runAppearanceFontSizeRegression(page);
 
-    const callerAgentId = await createCallerAgent(daemonPort);
+    const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
     const typingAgent = {
       workspaceId: workspaceIds.at(-1),
-      agentId: await createCallerAgent(daemonPort, workspaceIds.at(-1)),
+      agentId: await createCallerAgent(daemonPort, paseoHome, workspaceIds.at(-1)),
     };
-    client = await connectBrowserToolClient(daemonPort, callerAgentId);
+    client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
     const report = await runRegression({
       page,
       client,
@@ -1797,7 +1804,11 @@ async function main() {
     const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
     const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
-    const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
+    const routingClient = await connectBrowserToolClient(
+      daemonPort,
+      paseoHome,
+      typingAgent.agentId,
+    );
     try {
       await verifyBrowserHostRouting({
         page,

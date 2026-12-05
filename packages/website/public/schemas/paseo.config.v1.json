@@ -287,6 +287,70 @@
             }
           },
           "additionalProperties": false
+        },
+        "mcpServer": {
+          "description": "MCP Server: an MCP server on its own listener for apps outside Paseo.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "listenHost": {
+              "description": "Interface the MCP Server listener binds. Defaults to 127.0.0.1. Use 0.0.0.0 or an interface address to expose it directly. This never exposes the daemon's own port.",
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "description": "MCP Server listener port. Defaults to 6770.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "tunnelProviderId": {
+              "description": "Tunnel provider that adds a public HTTPS URL for the listener.",
+              "type": "string",
+              "minLength": 1
+            },
+            "publicUrl": {
+              "description": "Your own URL for a reverse proxy or domain in front of the listener.",
+              "type": "string",
+              "format": "uri"
+            },
+            "auth": {
+              "description": "Authentication settings for the MCP Server.",
+              "type": "object",
+              "properties": {
+                "oauth": {
+                  "description": "Allow apps to sign in with OAuth 2.1. Defaults to true.",
+                  "type": "boolean"
+                },
+                "bearerTokens": {
+                  "description": "Allow static Bearer tokens created in Paseo. Defaults to true.",
+                  "type": "boolean"
+                },
+                "defaultPermissions": {
+                  "description": "Permissions granted to unauthenticated requests when both OAuth and Bearer tokens are disabled.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "daemon.read",
+                      "daemon.manage",
+                      "tunnel.manage",
+                      "access.manage",
+                      "workspace.read",
+                      "workspace.write",
+                      "workspace.manage",
+                      "automation.manage",
+                      "hub.execute"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

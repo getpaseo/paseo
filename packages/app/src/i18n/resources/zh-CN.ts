@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
@@ -3754,4 +3755,5 @@ export const zhCN: TranslationResources = {
       },
     },
   },
+  mcpServer: mcpServer["zh-CN"],
 };

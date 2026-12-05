@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
@@ -3857,4 +3858,5 @@ export const ptBR: TranslationResources = {
       },
     },
   },
+  mcpServer: mcpServer["pt-BR"],
 };
