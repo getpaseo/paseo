@@ -19,6 +19,8 @@ The worker retains a fixed 10,000 history rows plus the screen in its existing x
 
 Which triggers keep terminals and which close them is owned by the stop reason (`keepTerminals`) that flows from the request through the supervisor to `stop()`. The kill side always ends in the reaper (`terminal-worker-reaper.ts`), the only path that signals terminal processes outside a connected daemon.
 
+Opted-in scripts, services, and launches keep port-block ownership in typed worker metadata, separate from launch identity and terminal names. Bootstrap restores every surviving block before exposing workspace commands; an unused port inside a surviving command's block is still reserved. New launch leases read the current global policy; policy edits do not move issued leases. Completed launch output remains readable without contributing terminal activity to the workspace. An incompatible worker disables terminal operations without preventing workspace descriptors from loading.
+
 ## Record, socket and secret
 
 The worker writes `$PASEO_HOME/terminal-worker/<pid>.json` (owner-only) with its pid, protocol version, socket path, random secret, runtime copy and terminal programs. One daemon holds the home's pid lock. Its records and sockets belong to that home.
@@ -58,7 +60,7 @@ ConPTY renders a console rather than forwarding every program escape sequence un
 
 The worker paces replay writes on its local socket; the daemon synchronously queues each event into the application's bounded transport. App network delivery does not extend the worker's request deadline. There is no per-chunk acknowledgement or second replay delivery queue in the daemon. The physical application transport owns its 64 MiB high-water close, so a backed-up app cannot hold worker capture open. Each daemon viewer still holds at most 4 MiB of live output during capture, then drops revisions already present in the worker replay. Capture failure and tail overflow affect only that viewer; PTYs and healthy viewers keep running.
 
-Live traffic that fills the shared worker socket beyond 4 MiB disconnects the stalled controller. Reconnection adopts the surviving sessions and requests fresh replay for existing streams. Readiness does not require a revision: adoption announces readiness without one, while the replay capture supplies the revision used for deduplication.
+Live traffic that fills the shared worker socket beyond 4 MiB disconnects the stalled controller. Reconnection adopts the surviving sessions and requests fresh replay for existing streams. It also retries outstanding closes: a missing terminal in the worker's listing does not acknowledge its close. Readiness does not require a revision: adoption announces readiness without one, while the replay capture supplies the revision used for deduplication.
 
 The SDK advertises `terminal_chunked_replay` only because it decodes begin/data/end. Capable clients receive these events directly; the daemon collects one Restore frame only for older ANSI clients. The SDK normalizes an older host's single Restore into the same lifecycle. Capture stays a worker request; bootstrap readiness uses `hasOutput`, not a transported grid.
 
