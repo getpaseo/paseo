@@ -57,10 +57,10 @@ test.describe("Settings → Shortcuts capture", () => {
       );
       await expect(shortcutRow(page, EXPLORER_SIDEBAR)).toHaveCount(2);
       await expect(
-        page.getByRole("button", { name: `Actions for ${EXPLORER_SIDEBAR} (Ctrl+E)` }),
+        page.getByRole("button", { name: `Actions for ${EXPLORER_SIDEBAR} (1/2, Ctrl+E)` }),
       ).toBeVisible();
       await expect(
-        page.getByRole("button", { name: `Actions for ${EXPLORER_SIDEBAR} (Ctrl+\`)` }),
+        page.getByRole("button", { name: `Actions for ${EXPLORER_SIDEBAR} (2/2, Ctrl+\`)` }),
       ).toBeVisible();
       await expect(explorerBackquoteRow(page)).toContainText(`Also used by ${COMMAND_CENTER}`);
       await expect(

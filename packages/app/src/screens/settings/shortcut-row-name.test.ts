@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import { buildShortcutSections, type ShortcutRow } from "@/core-actions";
-import { menuNameFor, rowCountByAction } from "./shortcut-row-name";
+import { UNASSIGNED_COMBO } from "@/keyboard/shortcut-override-store";
+import { menuNamesByRow } from "./shortcut-row-name";
 
 const LINUX = { isMac: false, usesDesktopBindings: true };
 
@@ -13,14 +14,51 @@ function explorerRows(): ShortcutRow[] {
 }
 
 describe("a Settings → Shortcuts row's menu name", () => {
-  it("tells an action's rows apart by their keys", () => {
+  it("numbers an action's rows and adds the keys each has", () => {
     const rows = explorerRows();
-    const counts = rowCountByAction(rows);
 
-    const names = rows.map((row) => menuNameFor(row, counts, "non-mac"));
+    const names = menuNamesByRow(rows, "non-mac");
 
-    expect(names[0]).toMatch(/\(Ctrl\+E\)$/);
-    expect(names[1]).toMatch(/\(Ctrl\+`\)$/);
+    expect([...names.values()]).toEqual([
+      "settings.shortcuts.help.toggleRightSidebar (1/2, Ctrl+E)",
+      "settings.shortcuts.help.toggleRightSidebar (2/2, Ctrl+`)",
+    ]);
+  });
+
+  it("stays distinct when a key moves from one row to the other", () => {
+    const core = createRecordingCoreRegistries({
+      "sidebar-toggle-right-ctrl-e-non-mac": "Ctrl+Backquote",
+      "sidebar-toggle-right-ctrl-backquote": "Ctrl+E",
+    });
+    const rows = buildShortcutSections({
+      bindings: core.keybindings.getBindings(),
+      platform: LINUX,
+      translate: (key) => key,
+    })
+      .flatMap((section) => section.rows)
+      .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
+
+    const names = [...menuNamesByRow(rows, "non-mac").values()];
+
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it("stays distinct when both rows are unassigned", () => {
+    const core = createRecordingCoreRegistries({
+      "sidebar-toggle-right-ctrl-e-non-mac": UNASSIGNED_COMBO,
+      "sidebar-toggle-right-ctrl-backquote": UNASSIGNED_COMBO,
+    });
+    const rows = buildShortcutSections({
+      bindings: core.keybindings.getBindings(),
+      platform: LINUX,
+      translate: (key) => key,
+    })
+      .flatMap((section) => section.rows)
+      .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
+
+    const names = [...menuNamesByRow(rows, "non-mac").values()];
+
+    expect(new Set(names).size).toBe(2);
   });
 
   it("is just the label when the action has one row", () => {
@@ -29,7 +67,7 @@ describe("a Settings → Shortcuts row's menu name", () => {
       .flatMap((section) => section.rows)
       .filter((row) => row.binding.actionId === "paseo/theme.cycle");
 
-    expect(menuNameFor(rows[0], rowCountByAction(rows), "non-mac")).toBe(rows[0].label);
+    expect(menuNamesByRow(rows, "non-mac").get(rows[0].id)).toBe(rows[0].label);
   });
 });
 
