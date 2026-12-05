@@ -1,3 +1,4 @@
+import { WorkspacePinSortKeySchema } from "@getpaseo/protocol/workspace-pin-sort-key";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { promises as fs } from "node:fs";
 
@@ -105,6 +106,8 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  // Pins without a rank precede the last manual order, newest first.
+  pinnedSortKey: WorkspacePinSortKeySchema.optional(),
   labels: z.array(z.string()).optional(),
   // Plugin-owned data. Paseo stores it and never reads a key.
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
@@ -174,6 +177,7 @@ export interface WorkspaceRegistry {
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord | null>;
   upsert(record: PersistedWorkspaceRecord, context?: WorkspaceMutationContext): Promise<void>;
+  setPinnedSortKeys(keysByWorkspaceId: Readonly<Record<string, string>>): Promise<void>;
   /**
    * Hold `workspace_update` broadcasts for an already-active workspace until `publishUpsert`
    * releases `token`, without hiding the workspace from `WorkspaceDirectory` reads.
@@ -806,6 +810,7 @@ export class FileBackedWorkspaceRegistry
           ...existing,
           updatedAt: archivedAt,
           archivedAt,
+          pinnedSortKey: undefined,
           head: context?.head,
           ...(context?.autoArchivedChangeRequestUrl
             ? { autoArchivedChangeRequestUrl: context.autoArchivedChangeRequestUrl }
@@ -832,6 +837,29 @@ export class FileBackedWorkspaceRegistry
     } finally {
       this.resolveDeferredWaitersIfSettled(workspaceId);
     }
+  }
+
+  async setPinnedSortKeys(keysByWorkspaceId: Readonly<Record<string, string>>): Promise<void> {
+    const changed = await this.mutateMany((records) =>
+      Object.entries(keysByWorkspaceId).flatMap(([workspaceId, pinnedSortKey]) => {
+        const workspace = records.get(workspaceId);
+        if (
+          !workspace?.pinnedAt ||
+          workspace.archivedAt ||
+          workspace.pinnedSortKey === pinnedSortKey
+        ) {
+          return [];
+        }
+        return [{ ...workspace, pinnedSortKey }];
+      }),
+    );
+    await Promise.all(
+      changed
+        .filter((workspace) => !this.isBroadcastDeferred(workspace.workspaceId))
+        .map((workspace) =>
+          this.notifyMutation({ kind: "upsert", workspaceId: workspace.workspaceId, workspace }),
+        ),
+    );
   }
 
   async commitWorkspaceLabelMutation<TResult>(input: {

@@ -83,6 +83,46 @@ describe("project icon revision compatibility", () => {
   });
 });
 
+describe("workspace pin order messages", () => {
+  test("round-trips the reorder request and acknowledgement", () => {
+    const request = {
+      type: "workspace.pin.sort_keys.set.request",
+      requestId: "request-1",
+      keysByWorkspaceId: { first: "2026-03-01T00:00:00.000ZP" },
+    };
+    const response = {
+      type: "workspace.pin.sort_keys.set.response",
+      payload: { requestId: "request-1", accepted: true, error: null },
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+  });
+
+  test.each(["", "x".repeat(257), "non-ASCII é", "line\n", "tab\t"])(
+    "rejects an invalid sort key %j",
+    (key) => {
+      expect(
+        SessionInboundMessageSchema.safeParse({
+          type: "workspace.pin.sort_keys.set.request",
+          requestId: "request-1",
+          keysByWorkspaceId: { first: key },
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  test("accepts existing workspace descriptors and carries a pin sort key", () => {
+    for (const key of [undefined, "2026-03-01T00:00:00.000ZP"]) {
+      const parsed = SessionOutboundMessageSchema.parse(
+        fetchWorkspacesResponse(workspaceDescriptor({ pinnedSortKey: key })),
+      );
+      if (parsed.type !== "fetch_workspaces_response")
+        throw new Error("Expected workspace snapshot");
+      expect(parsed.payload.entries[0]?.pinnedSortKey).toBe(key);
+    }
+  });
+});
+
 describe("workspace descriptor message compatibility", () => {
   test("old-shaped fetch_workspaces_response without project still parses", () => {
     const parsed = SessionOutboundMessageSchema.parse(

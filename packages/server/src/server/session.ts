@@ -3763,6 +3763,8 @@ export class Session {
         return this.handleProjectRemoveRequest(msg);
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
+      case "workspace.pin.sort_keys.set.request":
+        return this.handleWorkspacePinSortKeysSetRequest(msg);
       case "workspace.pin.set.request":
         return this.handleWorkspacePinSetRequest(msg.workspaceId, msg.pinned, msg.requestId);
       case "workspace.base_branch.set.request":
@@ -4792,6 +4794,7 @@ export class Session {
       const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
         ...existing,
         pinnedAt: nextPinnedAt,
+        pinnedSortKey: undefined,
         updatedAt,
       }));
       if (!updated) {
@@ -4816,6 +4819,26 @@ export class Session {
       });
       emitResponse(false, null, getErrorMessageOr(error, "Failed to pin workspace"));
     }
+  }
+
+  private async handleWorkspacePinSortKeysSetRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.pin.sort_keys.set.request" }>,
+  ): Promise<void> {
+    const { requestId, keysByWorkspaceId } = request;
+    let error: string | null = null;
+    try {
+      await this.workspaceRegistry.setPinnedSortKeys(keysByWorkspaceId);
+    } catch (cause) {
+      this.sessionLogger.error(
+        { err: cause, requestId },
+        "session: workspace.pin.sort_keys.set.request error",
+      );
+      error = getErrorMessageOr(cause, "Failed to reorder pinned workspaces");
+    }
+    this.emit({
+      type: "workspace.pin.sort_keys.set.response",
+      payload: { requestId, accepted: error === null, error },
+    });
   }
 
   private async handleWorkspaceRecoveryInspectRequest(
@@ -6683,6 +6706,7 @@ export class Session {
       name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: false }),
       title: workspace.title,
       pinnedAt: workspace.pinnedAt,
+      pinnedSortKey: workspace.pinnedSortKey,
       ...(workspace.labels && workspace.labels.length > 0 ? { labels: workspace.labels } : {}),
       metadata: workspace.metadata,
       background: workspace.background,
@@ -6780,6 +6804,7 @@ export class Session {
       }),
       title: result.workspace.title,
       pinnedAt: result.workspace.pinnedAt,
+      pinnedSortKey: result.workspace.pinnedSortKey,
       ...(result.workspace.labels && result.workspace.labels.length > 0
         ? { labels: result.workspace.labels }
         : {}),
