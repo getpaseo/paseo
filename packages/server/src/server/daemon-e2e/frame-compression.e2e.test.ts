@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { createHostChannelTransport } from "@getpaseo/client/node";
 import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { FRAME_CODEC_DEFLATE_RAW, type FrameCodec } from "@getpaseo/protocol/frame-transport";
@@ -409,11 +410,20 @@ describe("FrameTransport deflate-raw E2E", () => {
         const tsContents = await Promise.all(
           tsFiles.map((f) => readFile(path.resolve(repoRoot, f), "utf8")),
         );
-        const gitDiffText = execFileSync("git", ["log", "-p", "-n", "12", "--no-color"], {
-          cwd: repoRoot,
-          maxBuffer: 10 * 1024 * 1024,
-          encoding: "utf8",
-        }).slice(0, 220_000);
+        const syntheticDiffChunks: string[] = [];
+        for (let i = 0; i < tsFiles.length; i++) {
+          const lines = tsContents[i]!.split("\n");
+          syntheticDiffChunks.push(
+            `diff --git a/${tsFiles[i]} b/${tsFiles[i]}\n--- a/${tsFiles[i]}\n+++ b/${tsFiles[i]}\n@@ -1,${lines.length} +1,${lines.length} @@\n`,
+          );
+          for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+            let prefix = " ";
+            if (lineIndex % 7 === 0) prefix = "+";
+            else if (lineIndex % 11 === 0) prefix = "-";
+            syntheticDiffChunks.push(`${prefix}${lines[lineIndex]}\n`);
+          }
+        }
+        const gitDiffText = syntheticDiffChunks.join("").repeat(4).slice(0, 220_000);
         const largeFileContent = await readFile(
           path.resolve(repoRoot, "packages/client/src/daemon-client-core.ts"),
           "utf8",
@@ -604,4 +614,114 @@ describe("FrameTransport deflate-raw E2E", () => {
     },
     120_000,
   );
+
+  test("compresses large timeline and file reads across a routed host channel with Web Streams codec", async () => {
+    const originDaemon = await createTestPaseoDaemon();
+    const targetDaemon = await createTestPaseoDaemon();
+    const clients: DaemonClient[] = [];
+    try {
+      const webCodec = createWebDeflateRawCodec();
+      expect(webCodec).not.toBeNull();
+
+      // Seed target daemon with a large timeline message and a large text file
+      const seedTarget = new DaemonClient({
+        url: `ws://127.0.0.1:${targetDaemon.port}/ws`,
+        clientId: "routed-seed-target",
+        reconnect: { enabled: false },
+      });
+      clients.push(seedTarget);
+      await seedTarget.connect();
+      const targetAgent = await seedTarget.createAgent({
+        provider: "claude",
+        cwd: targetDaemon.staticDir,
+      });
+      const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+      const largeText = (
+        await readFile(path.resolve(serverRoot, "src/server/websocket-server.ts"), "utf8")
+      ).slice(0, 48_000);
+      await targetDaemon.daemon.agentManager.appendTimelineItem(targetAgent.id, {
+        type: "assistant_message",
+        text: largeText,
+      });
+      await writeFile(path.join(targetDaemon.staticDir, "routed-sample.ts"), largeText, "utf8");
+
+      // Register target daemon on origin daemon and wait for the host link to come online
+      const originClient = new DaemonClient({
+        url: `ws://127.0.0.1:${originDaemon.port}/ws`,
+        clientId: "routed-origin-client",
+        frameCodecs: [webCodec!],
+        reconnect: { enabled: false },
+      });
+      clients.push(originClient);
+      await originClient.connect();
+      const added = await originClient.addHost({
+        connection: `127.0.0.1:${targetDaemon.port}`,
+        label: "Routed Target",
+      });
+      const findHost = async () => {
+        const { hosts } = await originClient.listHosts();
+        for (const row of hosts) {
+          if (row.registrationId === added.registrationId) return row;
+        }
+        return undefined;
+      };
+      await expect.poll(async () => (await findHost())?.status, { timeout: 15_000 }).toBe("online");
+      const targetServerId = (await findHost())!.serverId!;
+
+      // Spy on routed channel frames to observe inner 0x31 ENCODED frames carried inside HOST_ROUTE_OPCODE
+      const routedEncodedInbound: number[] = [];
+      const baseFactory = createHostChannelTransport(
+        originClient,
+        targetServerId,
+        "routed-compression-scope",
+        null,
+      );
+      const routedClient = new DaemonClient({
+        url: "ws://routed-host/ws",
+        clientId: "routed-web-codec-client",
+        frameCodecs: [webCodec!],
+        transportFactory: (url) => {
+          const transport = baseFactory(url);
+          const origOnMessage = transport.onMessage.bind(transport);
+          transport.onMessage = (handler) =>
+            origOnMessage((data) => {
+              if (
+                data instanceof Uint8Array &&
+                data.byteLength >= 4 &&
+                data[0] === 0x31 &&
+                (data[3]! & 0x04) !== 0
+              ) {
+                routedEncodedInbound.push(data.byteLength);
+              }
+              handler(data);
+            });
+          return transport;
+        },
+        reconnect: { enabled: false },
+      });
+      clients.push(routedClient);
+      await routedClient.connect();
+
+      // Verify both timeline fetch and binary file read succeed over compressed routed frames
+      const timeline = await routedClient.fetchAgentTimeline(targetAgent.id, {
+        projection: "canonical",
+      });
+      expect(
+        timeline.entries.some(
+          (row) => row.item.type === "assistant_message" && row.item.text === largeText,
+        ),
+      ).toBe(true);
+
+      const file = await routedClient.readFile(targetDaemon.staticDir, "routed-sample.ts");
+      expect(new TextDecoder().decode(file.bytes)).toBe(largeText);
+
+      // Confirm real inner 0x31 ENCODED frames traversed the routed host channel and saved > 65%
+      expect(routedEncodedInbound.length).toBeGreaterThanOrEqual(2);
+      expect(Math.max(...routedEncodedInbound)).toBeLessThan(largeText.length * 0.35);
+    } finally {
+      await Promise.all(clients.map((c) => c.close()));
+      await targetDaemon.close();
+      await originDaemon.close();
+    }
+  }, 60_000);
 });
