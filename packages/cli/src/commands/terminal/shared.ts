@@ -7,6 +7,14 @@ export interface TerminalCommandOptions extends CommandOptions {
   host?: string;
 }
 
+export async function writeStructuredTerminalOutput(format: "json" | "yaml", data: unknown) {
+  const output =
+    format === "json"
+      ? JSON.stringify(data, null, 2)
+      : (await import("../../output/yaml.js")).renderYamlDoc(data);
+  process.stdout.write(output + "\n");
+}
+
 interface TerminalLike {
   id: string;
   name?: string | null;
@@ -17,11 +25,7 @@ export async function connectTerminalClient(target: DaemonTarget) {
   try {
     const daemonClient = await connectToDaemon({ target });
     const terminals = createTerminalActions(daemonClient, async (workspaceId) => {
-      const result = await daemonClient.fetchWorkspaces({
-        filter: { idPrefix: workspaceId, includeBackground: true },
-        page: { limit: 10 },
-      });
-      const workspace = result.entries.find((entry) => entry.id === workspaceId);
+      const workspace = await daemonClient.findWorkspace(workspaceId);
       if (!workspace?.workspaceDirectory) {
         throw new Error(`Workspace ${workspaceId} is not active or has no available directory`);
       }

@@ -2393,6 +2393,50 @@ async function createControlledInterruptFixture(options: {
   };
 }
 
+test("a recorded submitted prompt persists and publishes its time while the turn runs", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-submitted-prompt-time-"));
+  const session = new ControlledInterruptSession(
+    { provider: "codex", cwd: workdir },
+    "turn-submitted-prompt-time",
+    async () => undefined,
+  );
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const states: ManagedAgent[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") states.push(event.agent);
+    },
+    { replayState: false },
+  );
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const run = manager.streamAgent(agent.id, "keep working", {
+      clientMessageId: "submitted-prompt",
+    });
+    void drainAsyncGenerator(run).catch(() => undefined);
+    await manager.waitForAgentRunStart(agent.id);
+    await manager.flush();
+
+    const live = manager.getAgent(agent.id);
+    expect(live?.lifecycle).toBe("running");
+    const recordedAt = live?.lastUserMessageAt;
+    expect(recordedAt).toBeInstanceOf(Date);
+    expect((await storage.get(agent.id))?.lastUserMessageAt).toBe(recordedAt?.toISOString());
+    expect(states.at(-1)?.lastUserMessageAt).toEqual(recordedAt);
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 class HeldRuntimeInfoSession extends TestAgentSession {
   private readonly runtimeInfoRequested = deferred<void>();
   private readonly runtimeInfoAllowed = deferred<void>();
@@ -5869,6 +5913,174 @@ test("a prompt after provider replacement reopens the stale session", async () =
     await storage.flush().catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+/** Plugin sessions that report a changed launch from `markStale()` until the session reopens. */
+function stalePluginSessions() {
+  let stale = false;
+  const sessions: PluginSessionsRuntime = {
+    openSession: async (request) => {
+      stale = false;
+      return { ...request, tools: [], mcpServerOwners: {} };
+    },
+    sessionLaunched: () => {},
+    sessionLaunchFailed: () => {},
+    refreshSession: async () => ({ stale }),
+    sessionTools: () => [],
+    closeSession: () => {},
+    callTool: async () => ({ isError: true, text: "No plugin tools" }),
+  };
+  return {
+    sessions,
+    markStale: () => {
+      stale = true;
+    },
+  };
+}
+
+async function createPluginChangeHarness(canStopRuntime?: () => Promise<boolean>) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-plugin-change-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: CloseRecordingTestAgentSession[] = [];
+  class RecordingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new CloseRecordingTestAgentSession(config);
+      Object.assign(session, { canStopRuntime });
+      sessions.push(session);
+      return session;
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      return this.createSession({ provider: "codex", cwd: workdir, ...config });
+    }
+  }
+  const plugins = stalePluginSessions();
+  const manager = new AgentManager({
+    clients: { codex: new RecordingClient() },
+    registry: storage,
+    logger,
+    pluginSessions: plugins.sessions,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  return {
+    manager,
+    agentId: agent.id,
+    markStale: plugins.markStale,
+    firstSession: () => sessions[0],
+    closedSessions: () => sessions.map((session) => session.closed),
+    prompt: async (text: string) => {
+      await startAgentRun(manager, agent.id, text, logger);
+      await manager.waitForAgentEvent(agent.id);
+    },
+  };
+}
+
+const backgroundWorkEvents: Record<string, { started: AgentStreamEvent; ended: AgentStreamEvent }> =
+  {
+    "provider subagent": {
+      started: {
+        type: "provider_subagent",
+        provider: "codex",
+        event: { type: "upsert", id: "child-1", title: "Child", status: "running" },
+      },
+      ended: {
+        type: "provider_subagent",
+        provider: "codex",
+        event: { type: "upsert", id: "child-1", title: "Child", status: "completed" },
+      },
+    },
+    "background shell": {
+      started: {
+        type: "background_work",
+        provider: "codex",
+        items: [{ id: "bash-1", kind: "shell", description: "npm test" }],
+      },
+      ended: { type: "background_work", provider: "codex", items: [] },
+    },
+  };
+
+test.each(Object.keys(backgroundWorkEvents))(
+  "a plugin change that alters the launch reopens an agent with a running %s at the first prompt after it ends",
+  async (kind) => {
+    const { started, ended } = backgroundWorkEvents[kind];
+    const h = await createPluginChangeHarness();
+    const session = h.firstSession();
+    const workIsActive = async () =>
+      h.manager.listAgentBackgroundWork(h.agentId).length > 0 ||
+      (await h.manager.listProviderSubagents(h.agentId)).some(
+        (subagent) => subagent.status === "running",
+      );
+
+    session.pushEvent(started);
+    await vi.waitFor(async () => expect(await workIsActive()).toBe(true));
+    h.markStale();
+    await h.prompt("while the work runs");
+
+    expect(h.closedSessions()).toEqual([false]);
+    expect(await workIsActive()).toBe(true);
+
+    session.pushEvent(ended);
+    await vi.waitFor(async () => expect(await workIsActive()).toBe(false));
+    await h.prompt("after the work ended");
+
+    expect(h.closedSessions()).toEqual([true, false]);
+    await h.prompt("after the reopen");
+    expect(h.closedSessions()).toEqual([true, false]);
+  },
+);
+
+test("a plugin launch change waits for provider work absent from the background inventory", async () => {
+  let safeToStop = false;
+  const h = await createPluginChangeHarness(async () => safeToStop);
+
+  h.markStale();
+  await h.prompt("while provider work runs");
+  expect(h.manager.listAgentBackgroundWork(h.agentId)).toEqual([]);
+  expect(h.closedSessions()).toEqual([false]);
+
+  safeToStop = true;
+  await h.prompt("after provider work ends");
+  expect(h.closedSessions()).toEqual([true, false]);
+});
+
+test("a failed provider safety probe keeps the session open and lets the prompt run", async () => {
+  const h = await createPluginChangeHarness(async () => {
+    throw new Error("Provider inventory is unavailable");
+  });
+
+  h.markStale();
+  await h.prompt("while provider runtime safety is unknown");
+  expect(h.closedSessions()).toEqual([false]);
+});
+
+test("a plugin change that alters the launch reopens an agent whose only background work is a heartbeat", async () => {
+  const h = await createPluginChangeHarness();
+  h.manager.setDaemonBackgroundWork({
+    agentId: h.agentId,
+    namespace: "heartbeat",
+    id: "schedule-1",
+    kind: "heartbeat",
+    countsAsRunning: false,
+    description: "Check build",
+    startedAt: "2026-10-06T10:00:00.000Z",
+    stop: async () => undefined,
+  });
+  expect(h.manager.listAgentBackgroundWork(h.agentId)).toHaveLength(1);
+
+  h.markStale();
+  await h.prompt("after the plugin change");
+
+  expect(h.closedSessions()).toEqual([true, false]);
 });
 
 test("a replacement prompt recovers when the retired session fails to start", async () => {
@@ -18408,3 +18620,267 @@ test.each([
     }
   },
 );
+
+test("streamAgent throws AgentTurnBusyError and non-replacing steerOrReplaceActiveTurn returns busy without replacing an active turn", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-non-replacing-steer-"));
+  class RejectingSteerSession extends SteeringTestSession {
+    cancelCalls = 0;
+    override async steerActiveTurn() {
+      return { status: "unavailable" as const };
+    }
+    override async cancelRun() {
+      this.cancelCalls += 1;
+      await super.cancelRun();
+    }
+  }
+  const session = new RejectingSteerSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const providerStarted = new Promise<void>((resolve) => {
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "turn_started") {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  try {
+    await startAgentRun(manager, agent.id, "initial turn", logger);
+    await manager.waitForAgentRunStart(agent.id);
+    await providerStarted;
+
+    expect(() => manager.streamAgent(agent.id, "competing turn")).toThrow(AgentTurnBusyError);
+
+    const steerResult = await manager.steerOrReplaceActiveTurn(agent.id, "mid-turn steer", {
+      allowReplace: false,
+    });
+    expect(steerResult).toEqual({ status: "busy" });
+    expect(session.cancelCalls).toBe(0);
+    expect(session.startPrompts).toEqual(["initial turn"]);
+
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "mid-turn steer",
+        activeTurnBehavior: "steer",
+        replaceRunning: false,
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(AgentTurnBusyError);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
+
+    await expect(
+      manager.steerOrReplaceActiveTurn(agent.id, "after settle", { allowReplace: false }),
+    ).resolves.toEqual({ status: "inactive" });
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("bundled user messages keep distinct row messageIds while preserving outer providerMessageId for rewind", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-bundled-rewind-"));
+  const rewindMessageIds: string[] = [];
+  class BundledRewindSession extends SteeringTestSession {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsRewindFiles: true,
+    };
+    readonly history: AgentStreamEvent[] = [];
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      this.startPrompts.push(prompt);
+      const turnId = `active-turn-${++this.startCount}`;
+      const text = typeof prompt === "string" ? prompt : "structured";
+      this.history.push({
+        type: "timeline",
+        provider: this.provider,
+        item: { type: "user_message", text, messageId: "provider-msg-bundle" },
+      });
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: {
+            type: "user_message",
+            text,
+            messageId: "provider-msg-bundle",
+            clientMessageId: "user-1",
+          },
+        });
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+    override async *streamHistory() {
+      for (const event of this.history) yield event;
+    }
+    override async revertFiles({ messageId }: { messageId: string }) {
+      rewindMessageIds.push(messageId);
+    }
+  }
+  const session = new BundledRewindSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const bundled = [
+      formatAgentMessage({ id: "user-1", source: null, text: "First bundled prompt" }),
+      formatAgentMessage({ id: "user-2", source: null, text: "Second bundled prompt" }),
+    ].join("\n\n");
+    await startAgentRun(manager, agent.id, bundled, logger, {
+      runOptions: { clientMessageId: "user-1" },
+    });
+    await manager.waitForAgentRunStart(agent.id);
+    await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
+
+    const rows = (await manager.getTimeline(agent.id)).filter(
+      (item): item is Extract<typeof item, { type: "user_message" }> =>
+        item.type === "user_message",
+    );
+    expect(rows.map((item) => ({ messageId: item.messageId, text: item.text }))).toEqual([
+      { messageId: "user-1", text: "First bundled prompt" },
+      { messageId: "user-2", text: "Second bundled prompt" },
+    ]);
+
+    await manager.rewind(agent.id, "user-2", "files");
+    expect(rewindMessageIds).toEqual(["provider-msg-bundle"]);
+
+    session.history.push(
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "Third prompt", messageId: "provider-msg-3" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: "Third reply" },
+      },
+    );
+    expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
+    const reconciledTexts = (await manager.getTimeline(agent.id))
+      .filter((item) => item.type === "user_message" || item.type === "assistant_message")
+      .map((item) => item.text);
+    expect(reconciledTexts).toEqual([
+      "First bundled prompt",
+      "Second bundled prompt",
+      "Third prompt",
+      "Third reply",
+    ]);
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("initialTimeline preserves outer providerMessageId across split bundled user messages for rewind and history sync", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-imported-bundled-rewind-"));
+  const rewindMessageIds: string[] = [];
+  const bundled = [
+    formatAgentMessage({ id: "user-1", source: null, text: "First imported prompt" }),
+    formatAgentMessage({ id: "user-2", source: null, text: "Second imported prompt" }),
+  ].join("\n\n");
+  const history: AgentStreamEvent[] = [
+    {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "user_message", text: bundled, messageId: "provider-imported-bundle" },
+    },
+    {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Imported reply" },
+    },
+  ];
+  class ImportedBundledSession extends TestAgentSession {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsRewindFiles: true,
+    };
+    readonly initialTimeline = history.flatMap((event) =>
+      event.type === "timeline" ? [{ item: event.item }] : [],
+    );
+    override async *streamHistory() {
+      for (const event of history) yield event;
+    }
+    override async revertFiles({ messageId }: { messageId: string }) {
+      rewindMessageIds.push(messageId);
+    }
+  }
+  const session = new ImportedBundledSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const importedRows = (await manager.getTimeline(agent.id)).filter(
+      (item): item is Extract<typeof item, { type: "user_message" }> =>
+        item.type === "user_message",
+    );
+    expect(
+      importedRows.map((item) => ({
+        messageId: item.messageId,
+        clientMessageId: item.clientMessageId,
+        text: item.text,
+      })),
+    ).toEqual([
+      {
+        messageId: "provider-imported-bundle",
+        clientMessageId: "user-1",
+        text: "First imported prompt",
+      },
+      {
+        messageId: "provider-imported-bundle",
+        clientMessageId: "user-2",
+        text: "Second imported prompt",
+      },
+    ]);
+
+    await manager.rewind(agent.id, "provider-imported-bundle", "files");
+    expect(rewindMessageIds).toEqual(["provider-imported-bundle"]);
+
+    history.push(
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "Next prompt", messageId: "provider-next" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "assistant_message", text: "Next reply" },
+      },
+    );
+    expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

@@ -2051,13 +2051,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   browserModelRow: {},
   browserRowHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   browserRowHoveredElevated: {
     backgroundColor: theme.colors.surface2,
   },
   browserRowPressed: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   browserRowPressedElevated: {
     backgroundColor: theme.colors.surface2,

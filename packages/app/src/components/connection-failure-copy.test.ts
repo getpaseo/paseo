@@ -84,4 +84,19 @@ describe("direct connection failure copy", () => {
       }),
     ).toMatchObject({ detail: message, raw: message });
   });
+
+  it("preserves non-password hello rejections without falling back to generic unableToConnect", () => {
+    const message = "Incompatible protocol version";
+    expect(
+      buildConnectionFailureCopy({
+        endpoint: "example.test:6767",
+        error: new DaemonConnectionTestError(message, {
+          reason: message,
+          lastError: message,
+          helloRejection: { reason: "incompatible_protocol", accepts: [] },
+        }),
+        labels,
+      }),
+    ).toMatchObject({ detail: message, raw: message });
+  });
 });

@@ -25,6 +25,43 @@ describe("Explorer sidebar layout", () => {
     expect(resolveExplorerSidebarWidth({ requestedWidth: 600, containerWidth: 750 })).toBe(390);
   });
 
+  it("applies panel minWidth as a non-destructive floor capped by workspace body minimum", () => {
+    // Widens default 320px to 480px
+    expect(resolveExplorerSidebarWidth({ containerWidth: 1200, minWidth: 480 })).toBe(480);
+    expect(
+      resolveExplorerSidebarWidth({ requestedWidth: 320, containerWidth: 1200, minWidth: 480 }),
+    ).toBe(480);
+    // Preserves wider user-saved width
+    expect(
+      resolveExplorerSidebarWidth({ requestedWidth: 560, containerWidth: 1200, minWidth: 480 }),
+    ).toBe(560);
+    // Caps at containerWidth - 360 on narrow windows
+    expect(
+      resolveExplorerSidebarWidth({ requestedWidth: 320, containerWidth: 750, minWidth: 480 }),
+    ).toBe(390);
+    expect(
+      resolveExplorerSidebarWidth({ requestedWidth: 320, containerWidth: 500, minWidth: 480 }),
+    ).toBe(240);
+    // Omitted or <= 240 leaves behavior identical
+    expect(
+      resolveExplorerSidebarWidth({
+        requestedWidth: 320,
+        containerWidth: 1200,
+        minWidth: undefined,
+      }),
+    ).toBe(320);
+    expect(
+      resolveExplorerSidebarWidth({ requestedWidth: 320, containerWidth: 1200, minWidth: 200 }),
+    ).toBe(320);
+    expect(
+      resolveExplorerSidebarWidth({ requestedWidth: 100, containerWidth: 1200, minWidth: 240 }),
+    ).toBe(240);
+    // Dock sizes honor minWidth
+    const dockSizes = resolveExplorerSidebarDockSizes({ containerWidth: 1200, minWidth: 480 });
+    expect(dockSizes[1] * 1200).toBeCloseTo(480);
+    expect(dockSizes[0] * 1200).toBeCloseTo(720);
+  });
+
   describe("native resize ownership", () => {
     const allocation = {
       width: 320,

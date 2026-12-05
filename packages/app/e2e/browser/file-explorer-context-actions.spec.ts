@@ -130,7 +130,7 @@ test("creates, renames, copies, and deletes entries through the file explorer", 
 
   await page.getByTestId("files-new-folder").click();
   await expect(nameInput).toBeVisible();
-  const draftRow = nameInput.locator("xpath=..");
+  const draftRow = page.getByTestId("file-explorer-draft-row");
   const placeholderColor = await nameInput.evaluate(
     (input) => getComputedStyle(input, "::placeholder").color,
   );

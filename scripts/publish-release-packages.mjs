@@ -27,19 +27,22 @@ const VIEW_ATTEMPTS = 3;
 
 function usageAndExit(code = 1) {
   process.stderr.write(
-    "Usage: node scripts/publish-release-packages.mjs [--beta] [--dry-run] [--otp <code>]\n",
+    "Usage: node scripts/publish-release-packages.mjs [--beta] [--dry-run] [--tag <tag>] [--otp <code>]\n",
   );
   process.exit(code);
 }
 
 function parseArgs(argv) {
-  const args = { beta: false, dryRun: false, otp: "" };
+  const args = { beta: false, dryRun: false, otp: "", tag: "" };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--beta") {
       args.beta = true;
     } else if (arg === "--dry-run") {
       args.dryRun = true;
+    } else if (arg === "--tag") {
+      args.tag = argv[++index] ?? "";
+      if (!args.tag) usageAndExit(1);
     } else if (arg === "--otp") {
       args.otp = argv[index + 1] ?? "";
       if (!args.otp) {
@@ -169,7 +172,8 @@ async function publishOnePackage(pkg, version, { beta, dryRun, otp }, { runNpm, 
     args.push("--tag", "beta");
   }
   if (dryRun) {
-    args.push("--dry-run");
+    // npm 11 rejects already published versions even in dry runs unless forced.
+    args.push("--dry-run", "--force");
   }
   if (otp) {
     args.push(`--otp=${otp}`);
@@ -251,16 +255,40 @@ async function syncBetaDistTags(version, { otp }, { runNpm, sleep }) {
   console.log(`Moved npm beta dist-tag to ${version} across all published packages.`);
 }
 
+async function assertBetaNotSuperseded(version, { runNpm, sleep }) {
+  for (const pkg of PUBLISH_WORKSPACES) {
+    let result;
+    for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
+      result = runNpm(["view", pkg, "dist-tags", "--json"]);
+      if (result.status === 0 || isNotFoundOutput(outputOf(result))) break;
+      if (attempt === VIEW_ATTEMPTS || !isTransientNpmError(outputOf(result))) {
+        throw new Error(`Failed to read ${pkg} dist-tags:\n${outputOf(result)}`);
+      }
+      await sleep(attempt * 5_000);
+    }
+    if (result.status !== 0) continue;
+    const current = JSON.parse(result.stdout.trim()).beta;
+    if (current && compareReleaseVersions(current, version) > 0) {
+      throw new Error(`Refusing to publish ${version}: ${pkg} already has newer beta ${current}.`);
+    }
+  }
+}
+
 export async function publishReleasePackages(options = {}, deps = {}) {
   const runNpm = deps.runNpm ?? defaultRunNpm;
   const sleep = deps.sleep ?? defaultSleep;
-  const beta = Boolean(options.beta);
+  let beta = Boolean(options.beta);
   const dryRun = Boolean(options.dryRun);
   const otp = typeof options.otp === "string" ? options.otp.trim() : "";
   const version =
     options.version ?? JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
 
   const parsed = parseReleaseVersion(version);
+  if (options.tag) {
+    if (options.tag !== `v${version}`)
+      throw new Error(`Release tag ${options.tag} does not match package version ${version}.`);
+    beta = parsed.isPrerelease;
+  }
   if (parsed.isPrerelease && !beta) {
     throw new Error(
       `Refusing to publish prerelease version ${version} to latest. Pass --beta instead.`,
@@ -271,6 +299,8 @@ export async function publishReleasePackages(options = {}, deps = {}) {
       `Refusing to publish stable version ${version} with --beta. Omit --beta for stable releases.`,
     );
   }
+
+  if (beta && !dryRun) await assertBetaNotSuperseded(version, { runNpm, sleep });
 
   for (const pkg of PUBLISH_WORKSPACES) {
     await publishOnePackage(pkg, version, { beta, dryRun, otp }, { runNpm, sleep });

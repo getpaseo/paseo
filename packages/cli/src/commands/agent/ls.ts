@@ -4,7 +4,7 @@ import { connectToDaemon } from "../../utils/client.js";
 import { fetchAllAgents } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { collectMultiple } from "../../utils/command-options.js";
-import { isSameOrDescendantPath } from "../../utils/paths.js";
+import { isSameOrDescendantPath, shortenHomePath } from "../../utils/paths.js";
 import { resolveDisplayModel } from "./display-model.js";
 
 type FetchAgentsOptions = NonNullable<
@@ -56,15 +56,6 @@ function relativeTime(date: Date | string): string {
   return `${Math.floor(seconds / 86400)} days ago`;
 }
 
-/** Shorten home directory in path */
-function shortenPath(path: string): string {
-  const home = process.env.HOME;
-  if (home && path.startsWith(home)) {
-    return "~" + path.slice(home.length);
-  }
-  return path;
-}
-
 /** Schema for agent ls output */
 export const agentLsSchema: OutputSchema<AgentListItem> = {
   idField: "shortId",
@@ -108,7 +99,7 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     provider: model ? `${agent.provider}/${model}` : agent.provider,
     thinking: agent.effectiveThinkingOptionId ?? "auto",
     status: agent.status,
-    cwd: shortenPath(agent.cwd),
+    cwd: shortenHomePath(agent.cwd),
     created: relativeTime(agent.createdAt),
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,

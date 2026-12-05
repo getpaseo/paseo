@@ -3,6 +3,7 @@ export type {
   PluginHostNavigationActions,
   PluginTab,
   PluginPanelProps,
+  PluginPanelParamsSchema,
   PluginWorkspacePanelParams,
   PluginAgentPanelParams,
   PluginFilePanelParams,
@@ -19,6 +20,8 @@ export type {
   PluginSidebarViewProps,
   PluginSidebarViewContribution,
   PluginSidebarItemContribution,
+  PluginComposerPillItemProps,
+  PluginComposerPillItemContribution,
   PluginWorkspaceRowBadgeItemProps,
   PluginWorkspaceRowBadgeItemContribution,
   PluginIcon,
@@ -136,7 +139,13 @@ export type PluginSendShortcut = "enter" | "mod-enter";
  * Supplied by the app's client bundle loader.
  */
 export declare const useSendShortcut: (() => PluginSendShortcut) | undefined;
-/** Open an absolute HTTP(S) URL using the client platform’s external opener. */
+/**
+ * Open a URL using Paseo's unified link policy:
+ * - HTTP(S) URLs open in the system browser
+ * - custom app schemes (such as `vscode://` or `mailto:`) go through platform consent
+ * - navigable `paseo://` links route inside Paseo
+ * - blocked or malformed URLs are ignored
+ */
 export declare function openExternalUrl(url: string): Promise<void>;
 
 export { defineTranslations, useTranslation } from "./translations.js";
