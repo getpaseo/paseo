@@ -22,7 +22,7 @@ import type {
   SessionInboundMessage,
   SessionOutboundMessage,
 } from "../../messages.js";
-import { FileUploadStore } from "../../file-upload/index.js";
+import { FileUploadStore, type FileUploadStoreOptions } from "../../file-upload/index.js";
 import type { DownloadTokenStore } from "../../file-download/token-store.js";
 import {
   createExplorerEntry,
@@ -58,6 +58,7 @@ export interface WorkspaceFilesSessionOptions {
   daemonState: DaemonStateGuard;
   logger: pino.Logger;
   fileObserver?: FileObserver;
+  fileUploadOptions?: Pick<FileUploadStoreOptions, "limits" | "principalBudget">;
 }
 
 /**
@@ -80,7 +81,11 @@ export class WorkspaceFilesSession {
     this.host = options.host;
     this.downloadTokenStore = options.downloadTokenStore;
     this.logger = options.logger;
-    this.fileUploads = new FileUploadStore({ paseoHome: options.paseoHome });
+    this.fileUploads = new FileUploadStore({
+      ...options.fileUploadOptions,
+      paseoHome: options.paseoHome,
+      logger: this.logger,
+    });
     this.fileObserver = options.fileObserver ?? workspaceFileObserver;
     this.daemonState = options.daemonState;
   }
