@@ -143,13 +143,13 @@ describe("KeybindingRegistry precedence", () => {
           when: { scope: `inbox/${name}` },
         });
       }
-      const releaseList = scopes.activate("inbox/list");
-      const releasePopover = scopes.activate("inbox/popover");
+      const list = scopes.activate("inbox/list");
+      const popover = scopes.activate("inbox/popover");
 
       expect(press(KEY_J).binding?.id).toBe("popover-next");
-      releasePopover();
+      popover.release();
       expect(press(KEY_J).binding?.id).toBe("list-next");
-      releaseList();
+      list.release();
       expect(press(KEY_J).handled).toBe(false);
       expect(ran).toEqual(["inbox/popover.next", "inbox/list.next"]);
       registry.dispose();
@@ -169,12 +169,12 @@ describe("KeybindingRegistry precedence", () => {
         when: { scope: "inbox/preview" },
       },
     ]);
-    const releasePreview = scopes.activate("inbox/preview");
+    const preview = scopes.activate("inbox/preview");
     expect(press(KEY_J).binding?.id).toBe("preview-next");
-    releasePreview();
-    const releaseList = scopes.activate("inbox/list");
+    preview.release();
+    const list = scopes.activate("inbox/list");
     expect(press(KEY_J).binding?.id).toBe("list-next");
-    releaseList();
+    list.release();
     registry.dispose();
   });
 
@@ -182,13 +182,6 @@ describe("KeybindingRegistry precedence", () => {
     const { registry, actions, scopes, runnable, press } = createHarness();
     runnable("paseo/fallback");
     let declines = true;
-    actions.registerHandler(
-      "inbox/list.archive",
-      () => (declines ? { handled: false } : undefined),
-      {
-        scope: "inbox/list",
-      },
-    );
     registry.registerBindings([
       { id: "core-e", actionId: "paseo/fallback", combo: "Cmd+E" },
       { id: "plugin-e", actionId: "paseo/plugin.e", combo: "Cmd+E" },
@@ -203,11 +196,16 @@ describe("KeybindingRegistry precedence", () => {
     const cmdE = { key: "e", code: "KeyE", metaKey: true };
 
     expect(press(cmdE).binding?.id).toBe("core-e");
-    const release = scopes.activate("inbox/list");
+    const list = scopes.activate("inbox/list");
+    actions.registerHandler(
+      "inbox/list.archive",
+      () => (declines ? { handled: false } : undefined),
+      { scope: list },
+    );
     expect(press(cmdE).binding?.id).toBe("core-e");
     declines = false;
     expect(press(cmdE).binding?.id).toBe("list-e");
-    release();
+    list.release();
     registry.dispose();
   });
 

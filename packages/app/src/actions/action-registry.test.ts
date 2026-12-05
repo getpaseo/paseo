@@ -38,31 +38,33 @@ function registerRunner(
 describe("ActionScopeStore", () => {
   it("lists active scopes outermost first, with the latest activation innermost", () => {
     const scopes = createActionScopeStore();
-    const releaseList = scopes.activate("inbox/list");
-    const releasePopover = scopes.activate("inbox/popover");
+    const list = scopes.activate("inbox/list");
+    const popover = scopes.activate("inbox/popover");
     expect(scopes.getActiveScopes()).toEqual(["inbox/list", "inbox/popover"]);
+    expect([scopes.depthOf(list), scopes.depthOf(popover)]).toEqual([1, 2]);
 
-    releasePopover();
+    popover.release();
     expect(scopes.getActiveScopes()).toEqual(["inbox/list"]);
-    releaseList();
+    expect(scopes.depthOf(popover)).toBeNull();
+    list.release();
     expect(scopes.getActiveScopes()).toEqual([]);
   });
 
-  it("keeps a scope active until every activation releases, at its innermost position", () => {
+  it("keeps a name active until every activation releases, at its innermost position", () => {
     const scopes = createActionScopeStore();
-    const releaseFirst = scopes.activate("inbox/list");
-    const releasePopover = scopes.activate("inbox/popover");
-    const releaseSecond = scopes.activate("inbox/list");
+    const first = scopes.activate("inbox/list");
+    const popover = scopes.activate("inbox/popover");
+    const second = scopes.activate("inbox/list");
     expect(scopes.getActiveScopes()).toEqual(["inbox/popover", "inbox/list"]);
 
-    releaseSecond();
+    second.release();
     expect(scopes.getActiveScopes()).toEqual(["inbox/list", "inbox/popover"]);
-    releaseSecond();
+    second.release();
     expect(scopes.getActiveScopes()).toEqual(["inbox/list", "inbox/popover"]);
 
-    releaseFirst();
+    first.release();
     expect(scopes.getActiveScopes()).toEqual(["inbox/popover"]);
-    releasePopover();
+    popover.release();
   });
 
   it("notifies only when the active scope order changes and keeps snapshots stable", () => {
@@ -72,17 +74,17 @@ describe("ActionScopeStore", () => {
       notifications += 1;
     });
 
-    const releaseA = scopes.activate("a/one");
+    const first = scopes.activate("a/one");
     const snapshot = scopes.getActiveScopes();
     expect(notifications).toBe(1);
     expect(scopes.getActiveScopes()).toBe(snapshot);
 
-    const releaseAgain = scopes.activate("a/one");
+    const again = scopes.activate("a/one");
     expect(notifications).toBe(1);
-    releaseAgain();
+    again.release();
     expect(notifications).toBe(1);
 
-    releaseA();
+    first.release();
     expect(notifications).toBe(2);
   });
 
@@ -200,73 +202,94 @@ describe("ActionRegistry owners", () => {
 describe("ActionRegistry mounted handlers", () => {
   it("runs the handler in the innermost active scope, whichever registered first", () => {
     for (const order of [
-      ["inbox/list", "inbox/popover"],
-      ["inbox/popover", "inbox/list"],
-    ]) {
+      ["list", "popover"],
+      ["popover", "list"],
+    ] as const) {
       const { registry, scopes } = createHarness();
+      const activations = {
+        list: scopes.activate("inbox/list"),
+        popover: scopes.activate("inbox/popover"),
+      };
       const calls: string[] = [];
-      for (const scope of order) {
+      for (const name of order) {
         registry.registerHandler(
           "inbox/item.next",
           () => {
-            calls.push(scope);
+            calls.push(name);
           },
-          { scope },
+          { scope: activations[name] },
         );
       }
-      const releaseList = scopes.activate("inbox/list");
-      const releasePopover = scopes.activate("inbox/popover");
 
       expect(registry.dispatch("inbox/item.next")).toBe(true);
-      expect(calls).toEqual(["inbox/popover"]);
+      expect(calls).toEqual(["popover"]);
 
-      releasePopover();
+      activations.popover.release();
       expect(registry.dispatch("inbox/item.next")).toBe(true);
-      expect(calls).toEqual(["inbox/popover", "inbox/list"]);
-      releaseList();
+      expect(calls).toEqual(["popover", "list"]);
+      activations.list.release();
     }
   });
 
-  it("does not run a scoped handler while its scope is inactive", () => {
+  it("does not run a scoped handler once its scope activation is released", () => {
     const { registry, scopes } = createHarness();
     const calls: string[] = [];
+    const list = scopes.activate("inbox/list");
     registry.registerHandler(
       "inbox/item.next",
       () => {
         calls.push("scoped");
       },
-      { scope: "inbox/list" },
+      { scope: list },
     );
 
+    expect(registry.dispatch("inbox/item.next")).toBe(true);
+    list.release();
     expect(registry.canDispatch("inbox/item.next")).toBe(false);
     expect(registry.dispatch("inbox/item.next")).toBe(false);
-    expect(calls).toEqual([]);
-
-    const release = scopes.activate("inbox/list");
-    expect(registry.dispatch("inbox/item.next")).toBe(true);
-    release();
-    expect(registry.dispatch("inbox/item.next")).toBe(false);
     expect(calls).toEqual(["scoped"]);
+  });
+
+  it("runs only the active pane when two panes mount the same scope name", () => {
+    for (const activePane of ["a", "b"] as const) {
+      const { registry, scopes } = createHarness();
+      const panes = { a: scopes.activate("inbox/list"), b: scopes.activate("inbox/list") };
+      const calls: string[] = [];
+      for (const pane of ["a", "b"] as const) {
+        registry.registerHandler(
+          "inbox/item.next",
+          () => {
+            calls.push(pane);
+          },
+          { scope: panes[pane] },
+        );
+      }
+      panes[activePane === "a" ? "b" : "a"].release();
+
+      expect(registry.dispatch("inbox/item.next")).toBe(true);
+      expect(calls).toEqual([activePane]);
+      expect(scopes.getActiveScopes()).toEqual(["inbox/list"]);
+    }
   });
 
   it("prefers an active scoped handler over an unscoped one", () => {
     const { registry, scopes } = createHarness();
     const calls: string[] = [];
+    registry.registerHandler("inbox/item.next", () => {
+      calls.push("unscoped");
+    });
+    registry.dispatch("inbox/item.next");
+
+    const list = scopes.activate("inbox/list");
     registry.registerHandler(
       "inbox/item.next",
       () => {
         calls.push("scoped");
       },
-      { scope: "inbox/list" },
+      { scope: list },
     );
-    registry.registerHandler("inbox/item.next", () => {
-      calls.push("unscoped");
-    });
-
     registry.dispatch("inbox/item.next");
-    const release = scopes.activate("inbox/list");
-    registry.dispatch("inbox/item.next");
-    release();
+    list.release();
     expect(calls).toEqual(["unscoped", "scoped"]);
   });
 

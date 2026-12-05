@@ -1,4 +1,4 @@
-import type { ActionScopeStore } from "./action-scope-store";
+import type { ActionScopeStore, ScopeActivation } from "./action-scope-store";
 
 const ACTION_ID_RE = /^[a-z][a-z0-9-]*\/[a-z0-9][a-z0-9._-]*$/i;
 
@@ -39,7 +39,7 @@ export interface ActionInvocation {
   readonly owner: string | null;
   /** Static data from the caller, passed through untouched. */
   readonly payload?: unknown;
-  /** The digit pressed when a `Digit` wildcard binding fired. */
+  /** A position the caller picked, such as the third item. */
   readonly index?: number;
 }
 
@@ -75,8 +75,11 @@ export interface RegisteredAction {
 }
 
 export interface ActionHandlerOptions {
-  /** The handler only runs while this named scope is active. */
-  scope?: string;
+  /**
+   * The activation of the surface this handler is mounted in. The handler runs
+   * only while that activation is active, and the innermost one wins.
+   */
+  scope?: ScopeActivation;
   /** Read on every dispatch. A disabled handler is invisible to `canDispatch`. */
   enabled?: () => boolean;
 }
@@ -133,7 +136,7 @@ interface StoredDefinition {
 
 interface StoredHandler {
   readonly handler: ActionHandler;
-  readonly scope: string | null;
+  readonly scope: ScopeActivation | null;
   readonly enabled: () => boolean;
 }
 
@@ -214,15 +217,14 @@ export function createActionRegistry(options: ActionRegistryOptions): ActionRegi
   }
 
   /**
-   * Enabled handlers whose scope is active: innermost scope first, unscoped
-   * last, earliest registration first among equals.
+   * Enabled handlers whose scope activation is active: innermost first,
+   * unscoped last, earliest registration first among equals.
    */
   function eligibleHandlers(actionId: string): StoredHandler[] {
-    const activeScopes = scopes.getActiveScopes();
     const ranked: Array<{ entry: StoredHandler; rank: number }> = [];
     for (const entry of handlersById.get(actionId) ?? []) {
-      const rank = entry.scope === null ? 0 : activeScopes.lastIndexOf(entry.scope) + 1;
-      if (entry.scope !== null && rank === 0) continue;
+      const rank = entry.scope === null ? 0 : scopes.depthOf(entry.scope);
+      if (rank === null) continue;
       if (!entry.enabled()) continue;
       ranked.push({ entry, rank });
     }
