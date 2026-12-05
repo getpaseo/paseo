@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import {
   compareReleaseVersions,
   computeNextReleaseVersion,
@@ -62,4 +64,22 @@ test("compares stable and beta release versions in semver order", () => {
   assert.equal(compareReleaseVersions("0.16.3", "0.16.2"), 1);
   assert.equal(compareReleaseVersions("0.17.0", "0.17.0"), 0);
   assert.equal(compareReleaseVersions("0.17.0-beta.2", "0.17.0-beta.2"), 0);
+});
+
+test("CLI and server runtime dependencies use exact versions", () => {
+  const require = createRequire(new URL("../packages/server/package.json", import.meta.url));
+  const semver = require("semver");
+  for (const workspace of ["cli", "server"]) {
+    const manifest = JSON.parse(
+      readFileSync(new URL(`../packages/${workspace}/package.json`, import.meta.url), "utf8"),
+    );
+    for (const section of ["dependencies", "optionalDependencies"]) {
+      for (const [name, version] of Object.entries(manifest[section] ?? {})) {
+        assert.ok(
+          semver.valid(version) && /^[0-9]/.test(version) && !/\s/.test(version),
+          `${workspace} ${section}: ${name}@${version}`,
+        );
+      }
+    }
+  }
 });
