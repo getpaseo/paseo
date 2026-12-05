@@ -18,4 +18,8 @@ export type {
   RegisteredAction,
 } from "./internal/action-registry";
 export { createActionScopeStore } from "./internal/action-scope-store";
-export type { ActionScopeStore, ActiveScopes } from "./internal/action-scope-store";
+export type {
+  ActionScopeStore,
+  ActiveScopes,
+  ScopeActivation,
+} from "./internal/action-scope-store";
