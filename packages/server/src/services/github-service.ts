@@ -3408,6 +3408,113 @@ async function resolveForkPullRequestView(options: {
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
 }): Promise<CurrentPullRequestStatus | null> {
   const numbers = await listForkPullRequestNumbers(options);
+  const forkCandidates = (
+    await Promise.all(
+      numbers.map((number) =>
+        tryCurrentPullRequestView({
+          cwd: options.cwd,
+          headRef: options.headRef,
+          run: options.run,
+          args: ["pr", "view", String(number), "--repo", options.repo],
+        }),
+      ),
+    )
+  ).filter(
+    (candidate): candidate is ResolvedPullRequestCandidate =>
+      candidate !== null && candidate.headRepositoryOwner === options.forkOwner,
+  );
+  const upstreamCandidates = forkCandidates.some((candidate) => candidate.status.state === "open")
+    ? []
+    : await listUpstreamPullRequestCandidates(options);
+  const match = pickPullRequestCandidate({
+    candidates: [
+      ...forkCandidates,
+      ...upstreamCandidates,
+      ...(options.viewMatch ? [options.viewMatch] : []),
+    ],
+    headRef: options.headRef,
+    headSha: options.headSha,
+    headRepositoryOwner: options.forkOwner,
+  });
+  return match?.status ?? null;
+}
+
+// The endpoint answers with the fork branch's pull requests, newest first, so
+// a branch reused for several attempts can carry the checkout's head commit on
+// an older one. Those are read first, and the rest of the window is filled
+// newest-first, so the full read stays bounded without dropping the attempt the
+// checkout is actually sitting on.
+async function listPullRequestRefsForHead(options: {
+  cwd: string;
+  headRef: string;
+  headOwner: string;
+  state: "all" | "open";
+  repo: string;
+  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+}): Promise<Array<{ number: number; head?: { sha?: string } | null }>> {
+  const query = new URLSearchParams({
+    state: options.state,
+    per_page: String(FORK_PR_PAGE_SIZE),
+    head: `${options.headOwner}:${options.headRef}`,
+  });
+  const args = ["api", `repos/${options.repo}/pulls?${query.toString()}`];
+  const stdout = await options.run(args, { cwd: options.cwd });
+  return parseGitHubJsonOutput(stdout, ForkPullRequestRefsSchema, {
+    args,
+    cwd: options.cwd,
+    emptyFallback: "[]",
+  });
+}
+
+async function listForkPullRequestNumbers(options: {
+  cwd: string;
+  headRef: string;
+  headSha?: string;
+  forkOwner: string;
+  repo: string;
+  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+}): Promise<number[]> {
+  const refs = await listPullRequestRefsForHead({
+    ...options,
+    headOwner: options.forkOwner,
+    state: "all",
+  });
+  function carriesHeadSha(ref: (typeof refs)[number]): boolean {
+    return options.headSha !== undefined && ref.head?.sha === options.headSha;
+  }
+  return [...refs.filter(carriesHeadSha), ...refs.filter((ref) => !carriesHeadSha(ref))]
+    .slice(0, FORK_PR_VIEW_LIMIT)
+    .map((ref) => ref.number);
+}
+
+// A branch that moved upstream can leave its old fork PR closed while an open PR
+// carries the same commit in the parent repository. Only that exact commit is a
+// replacement: a reused branch name could point at an unrelated review.
+async function listUpstreamPullRequestCandidates(options: {
+  cwd: string;
+  headRef: string;
+  headSha?: string;
+  forkOwner: string;
+  repo: string;
+  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+}): Promise<ResolvedPullRequestCandidate[]> {
+  const { headSha } = options;
+  if (headSha === undefined) {
+    return [];
+  }
+  const parentOwner = options.repo.split("/")[0];
+  if (!parentOwner || parentOwner === options.forkOwner) {
+    return [];
+  }
+  const refs = await listPullRequestRefsForHead({
+    ...options,
+    headOwner: parentOwner,
+    state: "open",
+  });
+  const numbers = refs
+    .filter((ref) => ref.head?.sha === headSha)
+    .slice(0, FORK_PR_VIEW_LIMIT)
+    .map((ref) => ref.number);
   const candidates = await Promise.all(
     numbers.map((number) =>
       tryCurrentPullRequestView({
@@ -3418,51 +3525,9 @@ async function resolveForkPullRequestView(options: {
       }),
     ),
   );
-  const match = pickPullRequestCandidate({
-    candidates: [
-      ...candidates.filter(
-        (candidate): candidate is ResolvedPullRequestCandidate =>
-          candidate !== null && candidate.headRepositoryOwner === options.forkOwner,
-      ),
-      ...(options.viewMatch ? [options.viewMatch] : []),
-    ],
-    headRef: options.headRef,
-    headSha: options.headSha,
-  });
-  return match?.status ?? null;
-}
-
-// The endpoint answers with the fork branch's pull requests, newest first, so
-// a branch reused for several attempts can carry the checkout's head commit on
-// an older one. Those are read first, and the rest of the window is filled
-// newest-first, so the full read stays bounded without dropping the attempt the
-// checkout is actually sitting on.
-async function listForkPullRequestNumbers(options: {
-  cwd: string;
-  headRef: string;
-  headSha?: string;
-  forkOwner: string;
-  repo: string;
-  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
-}): Promise<number[]> {
-  const query = new URLSearchParams({
-    state: "all",
-    per_page: String(FORK_PR_PAGE_SIZE),
-    head: `${options.forkOwner}:${options.headRef}`,
-  });
-  const args = ["api", `repos/${options.repo}/pulls?${query.toString()}`];
-  const stdout = await options.run(args, { cwd: options.cwd });
-  const refs = parseGitHubJsonOutput(stdout, ForkPullRequestRefsSchema, {
-    args,
-    cwd: options.cwd,
-    emptyFallback: "[]",
-  });
-  function carriesHeadSha(ref: (typeof refs)[number]): boolean {
-    return options.headSha !== undefined && ref.head?.sha === options.headSha;
-  }
-  return [...refs.filter(carriesHeadSha), ...refs.filter((ref) => !carriesHeadSha(ref))]
-    .slice(0, FORK_PR_VIEW_LIMIT)
-    .map((ref) => ref.number);
+  return candidates.filter(
+    (candidate): candidate is ResolvedPullRequestCandidate => candidate !== null,
+  );
 }
 
 async function addCurrentPullRequestGithubFacts(options: {
@@ -3825,15 +3890,27 @@ function pickPullRequestCandidate(options: {
   headSha?: string;
   headRepositoryOwner?: string;
 }): ResolvedPullRequestCandidate | null {
-  const matching = options.candidates.filter((candidate) => {
-    if (!isCandidateForHeadRef(candidate, options.headRef)) {
-      return false;
-    }
-    if (!options.headRepositoryOwner) {
-      return true;
-    }
-    return candidate.headRepositoryOwner === options.headRepositoryOwner;
-  });
+  const headMatches = options.candidates.filter((candidate) =>
+    isCandidateForHeadRef(candidate, options.headRef),
+  );
+  let matching = headMatches;
+  if (options.headRepositoryOwner) {
+    const byOwner = headMatches.filter(
+      (candidate) => candidate.headRepositoryOwner === options.headRepositoryOwner,
+    );
+    // A branch that moved upstream can have an open PR while its old fork PR stays
+    // closed. Only take another owner's open PR when it carries the exact commit:
+    // a reused branch name alone could select an unrelated review.
+    const replacement =
+      options.headSha !== undefined &&
+      !byOwner.some((candidate) => candidate.status.state === "open")
+        ? headMatches.filter(
+            (candidate) =>
+              candidate.status.state === "open" && candidate.headSha === options.headSha,
+          )
+        : [];
+    matching = replacement.length > 0 ? [...byOwner, ...replacement] : byOwner;
+  }
   matching.sort((left, right) =>
     comparePullRequestCandidatePreference(left, right, options.headSha),
   );
