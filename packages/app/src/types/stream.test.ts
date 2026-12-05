@@ -2806,6 +2806,29 @@ describe("batched tool-call history hydration", () => {
     }
   }
 
+  it("matches replay when reasoning separates updates to one tool call", () => {
+    expectReplayParity([
+      tool("turn-a", "call", "running"),
+      timeline("turn-a", { type: "reasoning", text: "Checking" }),
+      timeline("turn-a", { type: "reasoning", text: " again" }),
+      tool("turn-a", "call", "completed"),
+      timeline("turn-b", { type: "reasoning", text: "Next" }),
+      tool("turn-b", "call", "running"),
+      tool("turn-a", "call", "completed"),
+    ]);
+  });
+
+  it("matches replay when reasoning separates reply chunks", () => {
+    expectReplayParity([
+      timeline("turn-a", { type: "assistant_message", messageId: "reply", text: "one" }),
+      timeline("turn-a", { type: "reasoning", text: "Thinking" }),
+      timeline("turn-a", { type: "assistant_message", messageId: "reply", text: "two" }),
+      timeline("turn-a", { type: "reasoning", text: "More" }),
+      timeline("turn-a", { type: "assistant_message", text: "three" }),
+      timeline("turn-a", { type: "assistant_message", text: " four" }),
+    ]);
+  });
+
   it("matches replay when reasoning from several turns precedes a reply with turn metrics", () => {
     expectReplayParity([
       tool("turn-a", "call", "running"),
