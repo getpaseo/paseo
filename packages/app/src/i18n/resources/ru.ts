@@ -560,6 +560,7 @@ export const ru: TranslationResources = {
       openInExternalApp: "Открыть во внешнем приложении",
       copyLink: "Копировать ссылку",
       linkCopiedLabel: "Ссылка",
+      openFailed: "Не удалось открыть ссылку",
     },
     fileActions: {
       revealInFiles: "Показать в «Файлах»",

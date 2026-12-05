@@ -10,7 +10,6 @@ import {
   type ExternalProtocolApprovalsHandle,
   getMobileExternalProtocolApprovalsHandle,
 } from "@/external-protocol";
-import { getMobileExternalProtocolRuntime } from "@/external-protocol/internal/mobile-policy";
 import { ExternalAppLinksRow } from "./external-app-links-row";
 
 function createTestNavigation() {
@@ -137,37 +136,42 @@ describe("ExternalAppLinksRow", () => {
     expect(listAllowedProtocols).toHaveBeenCalledTimes(2);
   });
 
-  it("reads once while focused through the mobile approvals handle without looping", async () => {
-    const mobileRuntime = getMobileExternalProtocolRuntime();
-    await mobileRuntime.policy.resetAllowedProtocols();
-    const listSpy = vi.spyOn(mobileRuntime.policy, "listAllowedProtocols");
+  it("keeps the mobile approvals handle stable and reads once per focus without looping", async () => {
+    const firstHandle = getMobileExternalProtocolApprovalsHandle();
+    const secondHandle = getMobileExternalProtocolApprovalsHandle();
+    expect(firstHandle.listAllowedProtocols).toBe(secondHandle.listAllowedProtocols);
+    expect(firstHandle.resetAllowedProtocols).toBe(secondHandle.resetAllowedProtocols);
 
-    try {
-      const nav = createTestNavigation();
-      mount(nav.navigation, getMobileExternalProtocolApprovalsHandle);
+    let listCalls = 0;
+    const fakeHandle: ExternalProtocolApprovalsHandle = {
+      listAllowedProtocols: async () => {
+        listCalls += 1;
+        return [];
+      },
+      resetAllowedProtocols: async () => undefined,
+    };
 
-      await vi.waitFor(() => {
-        expect(container?.textContent).toContain("Ask before opening custom app links");
-      });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const nav = createTestNavigation();
+    mount(nav.navigation, () => fakeHandle);
 
-      expect(listSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(container?.textContent).toContain("Ask before opening custom app links");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
-      act(() => {
-        nav.blur();
-      });
-      act(() => {
-        nav.focus();
-      });
+    expect(listCalls).toBe(1);
 
-      await vi.waitFor(() => {
-        expect(listSpy).toHaveBeenCalledTimes(2);
-      });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(listSpy).toHaveBeenCalledTimes(2);
-    } finally {
-      listSpy.mockRestore();
-      await mobileRuntime.policy.resetAllowedProtocols();
-    }
+    act(() => {
+      nav.blur();
+    });
+    act(() => {
+      nav.focus();
+    });
+
+    await vi.waitFor(() => {
+      expect(listCalls).toBe(2);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listCalls).toBe(2);
   });
 });

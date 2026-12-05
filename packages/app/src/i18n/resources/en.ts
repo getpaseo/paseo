@@ -553,6 +553,7 @@ export const en = {
       openInExternalApp: "Open in external app",
       copyLink: "Copy link",
       linkCopiedLabel: "Link",
+      openFailed: "Couldn't open link",
     },
     fileActions: {
       revealInFiles: "Reveal in Files",

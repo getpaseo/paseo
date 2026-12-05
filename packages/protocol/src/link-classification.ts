@@ -12,7 +12,7 @@ const ALWAYS_ALLOWED_WEB_PROTOCOLS = new Set(["http:", "https:"]);
  * Schemes that are never valid external-app link destinations:
  * - script/inline-document/browser-internal (`javascript:`, `vbscript:`, `data:`, `blob:`, `about:`)
  * - local/network filesystem (`file:`, `smb:`, `afp:`, `nfs:`)
- * - OS RCE / silent-installer URI handlers (`ms-msdt:`, `search-ms:`, `ms-appinstaller:`)
+ * - OS RCE / archive / silent-installer URI handlers (`ms-msdt:`, `search-ms:`, `ms-appinstaller:`, `mhtml:`)
  * - Android IPC / component-targeting schemes (`intent:`, `content:`, `android-app:`)
  */
 const HARD_BLOCKED_EXTERNAL_PROTOCOLS = new Set([
@@ -28,6 +28,7 @@ const HARD_BLOCKED_EXTERNAL_PROTOCOLS = new Set([
   "ms-msdt:",
   "search-ms:",
   "ms-appinstaller:",
+  "mhtml:",
   "intent:",
   "content:",
   "android-app:",

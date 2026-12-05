@@ -53,8 +53,9 @@ function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }):
   const openLink = useCallback(() => {
     void openExternalUrl(url).catch((error) => {
       console.warn("[LinkMenu] Failed to open external URL", error);
+      toast.error(t("workspace.linkActions.openFailed"));
     });
-  }, [url]);
+  }, [t, toast, url]);
   const copy = useCallback(() => {
     void Clipboard.setStringAsync(url).then(
       () => toast.copied(t("workspace.linkActions.linkCopiedLabel")),

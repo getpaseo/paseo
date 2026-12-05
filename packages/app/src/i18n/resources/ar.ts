@@ -554,6 +554,7 @@ export const ar: TranslationResources = {
       openInExternalApp: "فتح في تطبيق خارجي",
       copyLink: "نسخ الرابط",
       linkCopiedLabel: "الرابط",
+      openFailed: "تعذر فتح الرابط",
     },
     fileActions: {
       revealInFiles: "إظهار في الملفات",

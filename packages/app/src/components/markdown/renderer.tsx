@@ -1,4 +1,5 @@
 import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useTranslation } from "react-i18next";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
@@ -12,6 +13,7 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
@@ -204,6 +206,8 @@ const MarkdownPart = memo(function MarkdownPart({
     },
     imageOccurrence,
   );
+  const { t } = useTranslation();
+  const toast = useOptionalToast();
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   // What a link is, for pressing it and for its menu alike.
   const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
@@ -224,6 +228,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (link.kind === "web") {
       void openExternalUrl(link.url).catch((error) => {
         console.warn("[MarkdownRenderer] Failed to open external URL", error);
+        toast?.error(t("workspace.linkActions.openFailed"));
       });
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);

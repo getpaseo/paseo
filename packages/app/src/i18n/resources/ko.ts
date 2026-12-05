@@ -555,6 +555,7 @@ export const ko: TranslationResources = {
       openInExternalApp: "외부 앱에서 열기",
       copyLink: "링크 복사",
       linkCopiedLabel: "링크",
+      openFailed: "링크를 열 수 없습니다",
     },
     fileActions: {
       revealInFiles: "파일에서 보기",

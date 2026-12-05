@@ -560,6 +560,7 @@ export const ja: TranslationResources = {
       openInExternalApp: "外部アプリで開く",
       copyLink: "リンクをコピー",
       linkCopiedLabel: "リンク",
+      openFailed: "リンクを開けませんでした",
     },
     fileActions: {
       revealInFiles: "ファイル一覧で表示",

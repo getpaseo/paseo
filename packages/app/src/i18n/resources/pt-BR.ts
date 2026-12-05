@@ -559,6 +559,7 @@ export const ptBR: TranslationResources = {
       openInExternalApp: "Abrir em aplicativo externo",
       copyLink: "Copiar link",
       linkCopiedLabel: "Link",
+      openFailed: "Não foi possível abrir o link",
     },
     fileActions: {
       revealInFiles: "Mostrar em Arquivos",

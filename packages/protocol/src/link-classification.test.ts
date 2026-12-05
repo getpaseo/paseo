@@ -68,6 +68,7 @@ describe("link classification", () => {
       "MS-MSDT:/id%20PCWDiagnostic",
       "search-ms:query=test",
       "ms-appinstaller:?source=https://evil.example/app.msix",
+      "mhtml:https://example.com/page.mht!file.html",
       "intent://scan/#Intent;scheme=zxing;package=com.google.zxing.client.android;end",
       "content://com.android.contacts/contacts/1",
       "android-app://com.example.app/https/example.com",

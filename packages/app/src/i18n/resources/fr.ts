@@ -559,6 +559,7 @@ export const fr: TranslationResources = {
       openInExternalApp: "Ouvrir dans une application externe",
       copyLink: "Copier le lien",
       linkCopiedLabel: "Lien",
+      openFailed: "Impossible d'ouvrir le lien",
     },
     fileActions: {
       revealInFiles: "Afficher dans Fichiers",

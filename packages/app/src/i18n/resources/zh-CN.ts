@@ -554,6 +554,7 @@ export const zhCN: TranslationResources = {
       openInExternalApp: "在外部应用中打开",
       copyLink: "复制链接",
       linkCopiedLabel: "链接",
+      openFailed: "无法打开链接",
     },
     fileActions: {
       revealInFiles: "在文件中显示",
