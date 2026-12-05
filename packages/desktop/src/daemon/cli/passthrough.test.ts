@@ -117,6 +117,19 @@ describe("passthrough CLI", () => {
     ).toEqual(["--version"]);
   });
 
+  it("preserves Electron-like values in a CLI command", () => {
+    const command = ["terminal", "send-keys", "terminal-id", "--literal", "--"];
+    const keys = ["--disable-gpu", "--inspect=0", "Enter"];
+
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Paseo", "--no-sandbox", ...command, ...keys],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual([...command, ...keys]);
+  });
+
   it("passes --open-project through as a normal CLI arg", () => {
     expect(
       parsePassthroughCliArgs({
