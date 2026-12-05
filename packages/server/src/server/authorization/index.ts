@@ -54,6 +54,9 @@ export class SessionAuthorization {
         return this.allows(promptAuthority);
       case "decide":
         return !command.approve || this.allows(promptAuthority);
+      case "revoke":
+        // Dropping a host policy can restore unattended delivery on a surviving grant.
+        return !command.keepConversationGrants || this.allows(promptAuthority);
       default:
         return true;
     }

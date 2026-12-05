@@ -442,9 +442,11 @@ export class HostInstructionsRuntime {
       ),
     );
     if (!entry) throw new Error("This conversation has no instruction grant");
+    // Reimporting can move a conversation without changing its ID. The receiver
+    // validates the supplied placement; the registration is an offline fallback.
     const targetWorkspace =
-      entry.workspaceId ??
       workspaceId ??
+      entry.workspaceId ??
       targets.find((target) => target.agentId === agentId)?.workspaceId ??
       conversation?.workspaceId;
     if (!targetWorkspace)

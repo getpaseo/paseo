@@ -786,7 +786,8 @@ async function waitForCapturedLog(
           action: "register",
           destinationId: serverId,
           agentId: agent.id,
-          workspaceId: workspace.id,
+          // A conversation can keep its ID after reimport into a different workspace.
+          workspaceId: hiddenWorkspace.id,
           offer: narrow.registration.offer,
           token: narrow.registration.token,
         });
@@ -796,6 +797,13 @@ async function waitForCapturedLog(
           offer: replacement.registration.offer,
           token: replacement.registration.token,
         });
+        await expect(
+          accessManager.manageHostInstructions({
+            action: "revoke",
+            id: replacement.registration.id,
+            keepConversationGrants: true,
+          }),
+        ).rejects.toMatchObject({ code: "access_denied" });
         await destinationClient.manageHostInstructions({
           action: "revoke",
           id: replacement.registration.id,
@@ -803,13 +811,14 @@ async function waitForCapturedLog(
         });
         const fallback = await mcp.callTool({ name: "list_instruction_targets", arguments: {} });
         expect(fallback.structuredContent?.targets).toEqual([
-          { destinationId: serverId, agentId: agent.id, workspaceId: workspace.id },
+          { destinationId: serverId, agentId: agent.id, workspaceId: hiddenWorkspace.id },
         ]);
         const preserved = await mcp.callTool({
           name: "send_host_instruction",
           arguments: {
             serverId,
             agentId: agent.id,
+            workspaceId: workspace.id,
             prompt: "Use the preserved conversation grant",
           },
         });
@@ -820,7 +829,11 @@ async function waitForCapturedLog(
             { timeout: 15000 },
           )
           .toEqual([
-            expect.objectContaining({ id: preserved.structuredContent?.id, agentId: agent.id }),
+            expect.objectContaining({
+              id: preserved.structuredContent?.id,
+              agentId: agent.id,
+              workspaceId: workspace.id,
+            }),
           ]);
 
         const restoredHost = await destinationClient.manageHostInstructions({

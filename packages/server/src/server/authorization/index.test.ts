@@ -96,6 +96,12 @@ describe("SessionAuthorization", () => {
     expect(can(admin, { ...decision, approve: false })).toBe(true);
     expect(can(admin, { action: "list" })).toBe(true);
     expect(can(admin, { action: "revoke", id: "grant" })).toBe(true);
+    const keep = { action: "revoke", id: "grant", keepConversationGrants: true } as const;
+    expect(can(admin, { ...keep, keepConversationGrants: false })).toBe(true);
+    expect(can(admin, keep)).toBe(false);
+    expect(can(writer, keep)).toBe(true);
+    expect(can(hub, keep)).toBe(true);
+    expect(can(new SessionAuthorization(["workspace.write"]), keep)).toBe(false);
   });
 
   test("semantic permissions authorize operations instead of RPC namespaces", () => {
