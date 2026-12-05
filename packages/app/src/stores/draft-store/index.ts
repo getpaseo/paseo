@@ -709,6 +709,8 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
   const current: DraftStoreState = {
     drafts: state.drafts,
     createModalDraft: state.createModalDraft,
+    metadataByDraftKey: state.metadataByDraftKey,
+    creationIdByDraftKey: state.creationIdByDraftKey,
   };
   const merged = mergeDraftStoreStates(current, incoming);
   if (merged === current) {
@@ -737,6 +739,8 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
   useDraftStore.setState({
     drafts: merged.drafts,
     createModalDraft: merged.createModalDraft,
+    metadataByDraftKey: merged.metadataByDraftKey ?? state.metadataByDraftKey,
+    creationIdByDraftKey: merged.creationIdByDraftKey ?? state.creationIdByDraftKey,
     ...(textReplacementChanged
       ? { textReplacementRequestByDraftKey: nextTextReplacementRequests }
       : {}),

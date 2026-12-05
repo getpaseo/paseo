@@ -1624,3 +1624,67 @@ test("ordinary new-workspace retries stay gated until saved creation ownership h
     await client.close();
   }
 });
+
+test("a second window synchronizes draft text and retains an unresolved creation owner", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const delay = await delayBrowserWorkspaceCreatedResponse(page);
+  const client = await connectNewWorkspaceDaemonClient();
+  const peer = await page.context().newPage();
+  try {
+    await creation.openWorkspaceForm("local");
+    const route = page.url();
+    await peer.goto(route);
+    await expect(composerLocator(peer)).toBeEditable();
+    await creation.submitPrompt("Original cross-window start", "Create");
+    await delay.waitForCreateRequest();
+    await expect(composerLocator(peer)).toHaveValue("Original cross-window start");
+    const ownerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    await page.waitForFunction(
+      (key) =>
+        typeof JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] ===
+        "string",
+      ownerKey,
+    );
+
+    const owner = await page.evaluate(
+      (key) => JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key],
+      ownerKey,
+    );
+    expect(typeof owner).toBe("string");
+    await fillComposerDraft(peer, "Edited in the second window");
+    await peer.waitForFunction(
+      () =>
+        JSON.parse(localStorage.getItem("paseo-drafts")!).state.drafts["new-workspace"]?.input
+          .text === "Edited in the second window",
+    );
+    expect(
+      await peer.evaluate(
+        (key) => JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key],
+        ownerKey,
+      ),
+    ).toBe(owner);
+    await peer.reload();
+    await expect(composerLocator(peer)).toHaveValue("Edited in the second window");
+    expect(
+      await peer.evaluate(
+        (key) => JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key],
+        ownerKey,
+      ),
+    ).toBe(owner);
+    expect((await client.fetchWorkspaces()).entries).toHaveLength(2);
+    expect((await client.fetchAgents()).entries).toHaveLength(0);
+    delay.release();
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    expect((await client.fetchWorkspaces()).entries).toHaveLength(2);
+  } finally {
+    delay.release({ discard: true });
+    await startup.release();
+    await peer.close();
+    await client.close();
+  }
+});

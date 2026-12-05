@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import {
   NEW_WORKSPACE_PICKER_ATTACHMENT_OWNER,
   type AttachmentMetadata,
@@ -143,6 +144,8 @@ const DraftRecordSchema: z.ZodType<DraftRecord> = z.strictObject({
 export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject({
   drafts: z.record(z.string(), DraftRecordSchema),
   createModalDraft: DraftRecordSchema.nullable(),
+  metadataByDraftKey: z.record(z.string(), z.record(z.string(), z.json())).optional(),
+  creationIdByDraftKey: z.record(z.string(), z.string().nullable()).optional(),
 });
 
 export function isAttachmentMetadata(value: unknown): value is AttachmentMetadata {
@@ -290,6 +293,20 @@ function isIncomingDraftRecordNewer(
   return incoming.version > local.version;
 }
 
+/** Missing snapshot entries do not revoke another window's retained scopes. */
+function mergePersistedDraftMap<T>(
+  local: Record<string, T> | undefined,
+  incoming: Record<string, T> | undefined,
+): Record<string, T> | undefined {
+  let next = local;
+  for (const [key, value] of Object.entries(incoming ?? {})) {
+    if (equal(local?.[key], value)) continue;
+    if (!next || next === local) next = { ...local };
+    next[key] = value;
+  }
+  return next;
+}
+
 /**
  * Joins persisted draft state from another window with local state by taking the
  * newest record per draft key (including `"sent"` / `"abandoned"` tombstones).
@@ -322,11 +339,21 @@ export function mergeDraftStoreStates(
     createModalChanged = true;
   }
 
-  if (!draftsChanged && !createModalChanged) {
+  const metadata = mergePersistedDraftMap(local.metadataByDraftKey, incoming.metadataByDraftKey);
+  const owners = mergePersistedDraftMap(local.creationIdByDraftKey, incoming.creationIdByDraftKey);
+  if (
+    !draftsChanged &&
+    !createModalChanged &&
+    metadata === local.metadataByDraftKey &&
+    owners === local.creationIdByDraftKey
+  ) {
     return local;
   }
   return {
+    ...local,
     drafts: nextDrafts,
     createModalDraft: nextCreateModalDraft,
+    ...(metadata ? { metadataByDraftKey: metadata } : {}),
+    ...(owners ? { creationIdByDraftKey: owners } : {}),
   };
 }

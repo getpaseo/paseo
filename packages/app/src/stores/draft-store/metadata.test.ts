@@ -334,3 +334,98 @@ describe("cross-window draft storage sync", () => {
     expect(useDraftStore.getState().textReplacementRequestByDraftKey.agentA).toBeUndefined();
   });
 });
+
+describe("cross-window creation ownership", () => {
+  beforeEach(() => {
+    useDraftStore.setState({
+      drafts: {},
+      createModalDraft: null,
+      metadataByDraftKey: {},
+      creationIdByDraftKey: {},
+      textReplacementRequestByDraftKey: {},
+    });
+  });
+  it("accepts the actual persisted projection and retains owners from both windows on the next save", () => {
+    const localScope = JSON.stringify(["local-host", "local-draft"]);
+    const peerScope = JSON.stringify(["peer-host", "peer-draft"]);
+    const retiredScope = JSON.stringify(["retired-host", "peer-draft"]);
+    useDraftStore.setState({
+      metadataByDraftKey: { local: { tag: "local" } },
+      creationIdByDraftKey: { [localScope]: "unresolved-local-start" },
+    });
+    const projection = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
+    const incoming = JSON.stringify({
+      version: DRAFT_STORE_VERSION,
+      state: {
+        ...projection,
+        drafts: {
+          peer: {
+            input: {
+              text: "Peer task",
+              attachments: [
+                { kind: "workspace_file", path: "src/peer.ts", selection: { kind: "whole_file" } },
+              ],
+            },
+            lifecycle: "active",
+            updatedAt: 100,
+            version: 1,
+          },
+        },
+        metadataByDraftKey: { peer: { tag: "peer", options: { enabled: true } } },
+        creationIdByDraftKey: { [peerScope]: "unresolved-peer-start", [retiredScope]: null },
+      },
+    });
+    expect(applyPersistedDraftStorageUpdate(incoming)).toBe(true);
+    expect(useDraftStore.getState().getDraftInput("peer")).toEqual({
+      text: "Peer task",
+      attachments: [
+        { kind: "workspace_file", path: "src/peer.ts", selection: { kind: "whole_file" } },
+      ],
+    });
+    expect(useDraftStore.getState().metadataByDraftKey).toEqual({
+      local: { tag: "local" },
+      peer: { tag: "peer", options: { enabled: true } },
+    });
+    useDraftStore
+      .getState()
+      .editDraftText({ draftKey: "local", text: "Local edit after peer update" });
+    const saved = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
+    expect(saved.creationIdByDraftKey).toEqual({
+      [localScope]: "unresolved-local-start",
+      [peerScope]: "unresolved-peer-start",
+      [retiredScope]: null,
+    });
+    const listener = vi.fn();
+    const unsubscribe = useDraftStore.subscribe(listener);
+    try {
+      expect(applyPersistedDraftStorageUpdate(incoming)).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+  it("merges metadata-only and ownership-only events, including explicit retirement", () => {
+    const scope = JSON.stringify([serverId, draftKey]);
+    useDraftStore.getState().ensureDraftCreationId({ serverId, draftKey, proposedId: "original" });
+    const projection = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
+    expect(
+      applyPersistedDraftStorageUpdate(
+        JSON.stringify({
+          version: DRAFT_STORE_VERSION,
+          state: { ...projection, metadataByDraftKey: { [draftKey]: { enabled: true } } },
+        }),
+      ),
+    ).toBe(true);
+    expect(useDraftStore.getState().metadataByDraftKey[draftKey]).toEqual({ enabled: true });
+    expect(
+      applyPersistedDraftStorageUpdate(
+        JSON.stringify({
+          version: DRAFT_STORE_VERSION,
+          state: { drafts: {}, createModalDraft: null, creationIdByDraftKey: { [scope]: null } },
+        }),
+      ),
+    ).toBe(true);
+    expect(useDraftStore.getState().creationIdByDraftKey[scope]).toBeNull();
+    expect(useDraftStore.getState().metadataByDraftKey[draftKey]).toEqual({ enabled: true });
+  });
+});
