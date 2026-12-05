@@ -149,6 +149,7 @@ export default defineConfig({
           name: "browser",
           fileParallelism: false,
           include: ["src/**/*.browser.{test,spec}.{ts,tsx}"],
+          setupFiles: [path.resolve(__dirname, "vitest.browser.setup.ts")],
           browser: {
             enabled: true,
             provider: playwright({
@@ -156,9 +157,6 @@ export default defineConfig({
                 args: [
                   // Exercise real WebGL glyph rendering on GPU-less CI runners.
                   "--enable-unsafe-swiftshader",
-                  // A runner has no pointing device, so Chromium reports no pointer and hover cards
-                  // never open. Tests of hover behavior run as on a desktop with a mouse.
-                  "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
                 ],
               },
             }),
