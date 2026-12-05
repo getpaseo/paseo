@@ -130,6 +130,15 @@ export interface PluginHostSummary {
 }
 /** Live configured hosts. Supplied by the app's client bundle loader. */
 export declare function useHosts(): readonly PluginHostSummary[];
+/** Invoke this installation ID's server handler on an app-connected host. */
+export declare function callHostRpc<
+  I extends import("zod").ZodType,
+  O extends import("zod").ZodType,
+>(
+  serverId: string,
+  contract: import("../rpc.js").PluginRpcContract<I, O>,
+  input: import("../rpc.js").PluginWireInput<import("zod").input<I>>,
+): Promise<import("zod").output<O>>;
 /** Borrow an online host's API under this installation's lifetime. */
 export declare function getPaseoClient(serverId: string): import("@getpaseo/client").PaseoApi;
 /** Open an absolute HTTP(S) URL using the client platform’s external opener. */

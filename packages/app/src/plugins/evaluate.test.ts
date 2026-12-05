@@ -1115,6 +1115,10 @@ it("binds imported getters to each originating installation across delayed callb
     hosts: {
       getSnapshot: () => [],
       subscribe: () => () => {},
+      async invoke(serverId, pluginId, method, input) {
+        calls.push([installation, serverId, pluginId, method, input].join("/"));
+        return "reply";
+      },
       getPaseoClient(serverId) {
         calls.push(`${installation}/${serverId}`);
         return runtime.paseo;
@@ -1122,11 +1126,15 @@ it("binds imported getters to each originating installation across delayed callb
     },
   });
   const source = bundle(`
-    const { getPaseoClient } = require("@getpaseo/plugin/client");
+    const { getPaseoClient, callHostRpc } = require("@getpaseo/plugin/client");
     getPaseoClient("entry-host");
     plugin.addCommandCenterItem({
       id: "read", title: "Read", icon: "Server", context: "global",
-      onSelect: async () => { await Promise.resolve(); getPaseoClient("target-host"); },
+      onSelect: async () => {
+        await Promise.resolve();
+        getPaseoClient("target-host");
+        await callHostRpc("target-host", { name: "list", output: require("zod").z.literal("reply") }, "input");
+      },
     });
   `);
   const first = runPluginClientBundle(
@@ -1146,7 +1154,9 @@ it("binds imported getters to each originating installation across delayed callb
     "first/entry-host",
     "second/entry-host",
     "first/target-host",
+    "first/target-host/same-id/list/input",
     "second/target-host",
+    "second/target-host/same-id/list/input",
   ]);
   await first.cleanup();
   await second.cleanup();
