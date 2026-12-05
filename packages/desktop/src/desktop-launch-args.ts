@@ -1,6 +1,7 @@
 const ELECTRON_ARG_PREFIXES = [
   "-psn_",
   "--class=",
+  "--force-device-scale-factor=",
   "--inspect=",
   "--ozone-platform=",
   "--remote-debugging-address=",

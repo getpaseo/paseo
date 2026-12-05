@@ -57,6 +57,23 @@ describe("open-project-routing", () => {
     ).toBeNull();
   });
 
+  it.each([{ selector: [] }, { selector: ["--open-project"] }])(
+    "opens a project after the Electron display scale switch with selector $selector",
+    ({ selector }) => {
+      const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+      try {
+        expect(
+          parseOpenProjectPathFromArgv({
+            argv: ["/usr/bin/Paseo", "--force-device-scale-factor=1.5", ...selector, projectPath],
+            isDefaultApp: false,
+          }),
+        ).toBe(projectPath);
+      } finally {
+        rmSync(projectPath, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("returns the path from an explicit --open-project flag for backward compatibility", () => {
     const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
 
