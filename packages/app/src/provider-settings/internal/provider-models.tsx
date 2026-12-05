@@ -6,18 +6,18 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
-import { SettingsSection } from "@/components/settings";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { CheckboxRow } from "@/components/ui/checkbox";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import { Field, FormTextInput } from "@/components/ui/form-field";
+import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useHostFeature } from "@/runtime/host-features";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
@@ -27,12 +27,11 @@ import {
 } from "./discovered-models";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
+import { arrangeShownFirst, countShownModels } from "./shown-models";
+import { useShownModelsEditor, type ShownModelsEditor } from "./use-shown-models";
 
 const ThemedTrash = withUnistyles(Trash2);
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
-const ThemedTextInput = withUnistyles(AdaptiveTextInput, (theme: Theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 
 function rankModels<T>(items: T[], query: string, fields: (item: T) => string[]): T[] {
   if (!query) return items;
@@ -88,9 +87,27 @@ export function ProviderModels({
 
   // Search shows only beside the provider's own models; a query typed then must not hide custom ones.
   const q = discovered ? query.trim() : "";
+
+  // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
+  const curationSupported = useHostFeature(serverId, "providerShownModels");
+  const curating = discovered && curationSupported && config !== null;
+  const shownEditor = useShownModelsEditor({ provider, config, patchConfig });
+  // Shown models list first, but a check never moves a row under the pointer: the order is taken
+  // when the page opens, a search ends, or the list is reset, and holds while the user checks.
+  const arrangementKey = `${q === "" ? "browse" : "search"}:${curating}:${shownEditor.revision}`;
+  const [arrangement, setArrangement] = useState({
+    key: arrangementKey,
+    shownModels: shownEditor.shownModels,
+  });
+  if (arrangement.key !== arrangementKey) {
+    setArrangement({ key: arrangementKey, shownModels: shownEditor.shownModels });
+  }
   const filteredDiscovered = useMemo(
-    () => rankModels(discoveredModels, q, (m) => [m.label, m.id, m.description ?? ""]),
-    [discoveredModels, q],
+    () =>
+      q === "" && curating
+        ? arrangeShownFirst(discoveredModels, arrangement.shownModels)
+        : rankModels(discoveredModels, q, (m) => [m.label, m.id, m.description ?? ""]),
+    [arrangement.shownModels, curating, discoveredModels, q],
   );
   const filteredCustom = useMemo(
     () => rankModels(additionalModels, q, (m) => [m.label, m.id]),
@@ -151,9 +168,19 @@ export function ProviderModels({
   } else if (filteredDiscovered.length === 0) {
     discoveredBody = <MutedRow>{t("settings.providers.models.noSearchMatches")}</MutedRow>;
   } else {
-    discoveredBody = filteredDiscovered.map((model, index) => (
-      <DiscoveredModelRow key={model.id} model={model} first={index === 0} />
-    ));
+    discoveredBody = filteredDiscovered.map((model, index) =>
+      curating ? (
+        <ShownModelRow
+          key={model.id}
+          model={model}
+          first={index === 0}
+          checked={shownEditor.shownModels.includes(model.id)}
+          onToggle={shownEditor.toggle}
+        />
+      ) : (
+        <DiscoveredModelRow key={model.id} model={model} first={index === 0} />
+      ),
+    );
   }
 
   let customBody: React.ReactNode;
@@ -176,7 +203,11 @@ export function ProviderModels({
   return (
     <View testID="provider-models">
       {discovered ? (
-        <SettingsSection title={t("settings.providers.models.title")} trailing={discoveredTrailing}>
+        <SettingsSection
+          title={t("settings.providers.models.title")}
+          trailing={discoveredTrailing}
+          info={curating ? t("settings.providers.models.shownInfo") : undefined}
+        >
           <View style={styles.searchRow}>
             <SearchField
               value={query}
@@ -188,15 +219,23 @@ export function ProviderModels({
             />
           </View>
           <View style={settingsStyles.card}>
+            {curating && discoveredModels.length > 0 ? (
+              <ShownModelsBar
+                count={countShownModels(discoveredModels, shownEditor.shownModels)}
+                onReset={shownEditor.reset}
+              />
+            ) : null}
             {/* A provider can report hundreds of models; the rest of the page stays in reach. */}
-            <ScrollView
-              style={styles.discoveredList}
-              // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
-              nestedScrollEnabled
-              testID="provider-discovered-models"
-            >
-              {discoveredBody}
-            </ScrollView>
+            <IndependentScrollBoundary activateOnStart={false}>
+              <ScrollView
+                // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
+                nestedScrollEnabled
+                style={[styles.discoveredList, curating && settingsStyles.rowBorder]}
+                testID="provider-discovered-models"
+              >
+                {discoveredBody}
+              </ScrollView>
+            </IndependentScrollBoundary>
           </View>
         </SettingsSection>
       ) : null}
@@ -241,6 +280,65 @@ function MutedRow({ children }: { children: string }) {
 function DiscoveredModelRow({ model, first }: { model: AgentModelDefinition; first: boolean }) {
   return (
     <View style={[styles.modelRow, !first && settingsStyles.rowBorder]}>
+      <ModelRowText model={model} />
+    </View>
+  );
+}
+
+/** How many models pickers show first, and the way back to showing all of them. */
+function ShownModelsBar({ count, onReset }: { count: number; onReset: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      label={
+        count > 0
+          ? t("settings.providers.models.shownCount", { count })
+          : t("settings.providers.models.allShown")
+      }
+      testID="provider-shown-models-bar"
+    >
+      {/* Always drawn, so the first check does not move the list below. */}
+      <Button
+        variant="secondary"
+        onPress={onReset}
+        disabled={count === 0}
+        accessibilityLabel={t("settings.providers.models.resetShownLabel")}
+        testID="provider-shown-models-reset"
+      >
+        {t("settings.providers.models.resetShown")}
+      </Button>
+    </SettingsRow>
+  );
+}
+
+function ShownModelRow({
+  model,
+  first,
+  checked,
+  onToggle,
+}: {
+  model: AgentModelDefinition;
+  first: boolean;
+  checked: boolean;
+  onToggle: ShownModelsEditor["toggle"];
+}) {
+  const handleToggle = useCallback(() => onToggle(model.id), [model.id, onToggle]);
+  return (
+    <CheckboxRow
+      checked={checked}
+      onToggle={handleToggle}
+      accessibilityLabel={model.label}
+      style={[styles.modelRow, styles.shownModelRow, !first && settingsStyles.rowBorder]}
+      testID={`provider-shown-model-${model.id}`}
+    >
+      <ModelRowText model={model} />
+    </CheckboxRow>
+  );
+}
+
+function ModelRowText({ model }: { model: AgentModelDefinition }) {
+  return (
+    <>
       <Text style={styles.modelTitle} numberOfLines={1}>
         {model.label}
       </Text>
@@ -252,7 +350,7 @@ function DiscoveredModelRow({ model, first }: { model: AgentModelDefinition; fir
           {model.description}
         </Text>
       ) : null}
-    </View>
+    </>
   );
 }
 
@@ -362,20 +460,20 @@ function AddCustomModelSheet({
       testID="add-custom-model-sheet"
     >
       <View style={styles.formGroup}>
-        <Text style={styles.formLabel}>{t("settings.providers.models.modelId")}</Text>
-        <ThemedTextInput
-          initialValue={input}
-          resetKey={`add-custom-${visible}`}
-          onChangeText={setInput}
-          onSubmitEditing={handleAdd}
-          placeholder={t("settings.providers.models.modelIdPlaceholder")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="done"
-          // @ts-expect-error - outlineStyle is web-only
-          style={[styles.formInput, isWeb && { outlineStyle: "none" }]}
-        />
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        <Field label={t("settings.providers.models.modelId")} error={error}>
+          <FormTextInput
+            initialValue={input}
+            resetKey={`add-custom-${visible}`}
+            onChangeText={setInput}
+            onSubmitEditing={handleAdd}
+            placeholder={t("settings.providers.models.modelIdPlaceholder")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+            invalid={error !== null}
+            testID="add-custom-model-input"
+          />
+        </Field>
         <View style={styles.formActions}>
           <Button variant="secondary" onPress={onClose} disabled={saving}>
             {t("common.actions.cancel")}
@@ -416,6 +514,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     gap: theme.spacing[3],
   },
+  // A touch-sized hit area; the row's text keeps its rails.
+  shownModelRow: {
+    minHeight: bySizing({ touch: TOUCH_TARGET, pointer: 0 }),
+  },
   modelTitle: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
@@ -441,25 +543,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   formGroup: {
     gap: theme.spacing[3],
-  },
-  formLabel: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.foreground,
-  },
-  formInput: {
-    backgroundColor: theme.colors.surface2,
-    borderRadius: theme.borderRadius.lg,
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[3],
-    color: theme.colors.foreground,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    fontSize: theme.fontSize.base,
-  },
-  errorText: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.destructive,
   },
   formActions: {
     flexDirection: "row",

@@ -32,10 +32,6 @@ class GuestDebugger extends EventEmitter {
   }
   public sendCommand = vi.fn(
     async (method: string, _params: Record<string, unknown>): Promise<unknown> => {
-      if (method === "Page.getLayoutMetrics")
-        return {
-          cssVisualViewport: { pageX: 320, pageY: 1800, clientWidth: 1600, clientHeight: 1200 },
-        };
       if (method === "Page.captureScreenshot")
         return { data: Buffer.from("fresh jpeg").toString("base64") };
       if (method === "Target.getTargetInfo")
@@ -147,7 +143,6 @@ describe("native browser IPC", () => {
       quality: 65,
       fromSurface: true,
       captureBeyondViewport: false,
-      clip: { x: 320, y: 1800, width: 1600, height: 1200, scale: 0.8 },
     });
     await vi.advanceTimersByTimeAsync(1600);
     const next = await call("frame", { notBefore: 11000 });
@@ -182,8 +177,6 @@ describe("native browser IPC", () => {
     const { guest, call } = fixture({ width: 3200, height: 2400 });
     const send = guest.debugger.sendCommand.getMockImplementation()!;
     guest.debugger.sendCommand.mockImplementation(async (method, params) => {
-      if (method === "Page.getLayoutMetrics")
-        return { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
       if (method === "Page.captureScreenshot")
         return { data: Buffer.alloc(900_000, 1).toString("base64") };
       return send(method, params);
@@ -260,7 +253,7 @@ describe("native browser IPC", () => {
     }
   });
 
-  test("waits for an active viewport change before reading screenshot metrics", async () => {
+  test("waits for an active viewport change before capturing the screenshot", async () => {
     const { guest, call } = fixture();
     const changing = Promise.withResolvers<unknown>();
     const started = Promise.withResolvers<void>();
@@ -285,7 +278,11 @@ describe("native browser IPC", () => {
     const capturing = call("frame");
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(guest.debugger.sendCommand).not.toHaveBeenCalledWith("Page.getLayoutMetrics");
+      expect(
+        guest.debugger.sendCommand.mock.calls.some(
+          ([method]) => method === "Page.captureScreenshot",
+        ),
+      ).toBe(false);
     } finally {
       changing.resolve({});
       await emulating;
@@ -397,8 +394,6 @@ describe("native browser IPC", () => {
     const screenshot = Promise.withResolvers<unknown>();
     const started = Promise.withResolvers<void>();
     guest.debugger.sendCommand.mockImplementation(async (method) => {
-      if (method === "Page.getLayoutMetrics")
-        return { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
       if (method === "Page.captureScreenshot") {
         started.resolve();
         return screenshot.promise;

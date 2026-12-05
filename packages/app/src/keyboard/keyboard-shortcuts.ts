@@ -164,6 +164,8 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
   workspaces: [
     "new-agent",
     "new-workspace",
+    "workspace-switcher-next",
+    "workspace-switcher-prev",
     "workspace-jump-index",
     "workspace-prev",
     "workspace-next",
@@ -219,6 +221,8 @@ const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "workspace-tab-target-files": "workspace.tabs.actions.files",
   "workspace-tab-close-current": "settings.shortcuts.help.closeCurrentTab",
   "workspace-jump-index": "settings.shortcuts.help.jumpToWorkspace",
+  "workspace-switcher-next": "settings.shortcuts.help.switchRecentWorkspace",
+  "workspace-switcher-prev": "settings.shortcuts.help.switchRecentWorkspaceReverse",
   "workspace-tab-jump-index": "settings.shortcuts.help.jumpToTab",
   "workspace-prev": "settings.shortcuts.help.previousWorkspace",
   "workspace-next": "settings.shortcuts.help.nextWorkspace",
@@ -715,6 +719,59 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "workspace-next",
       section: "workspaces",
       label: "Next workspace",
+    },
+  },
+
+  // --- Fast MRU workspace switcher ---
+  // Physical Ctrl+Tab / Ctrl+Shift+Tab on all desktop OSes (macOS, Windows, Linux), including
+  // terminal focus. Web browsers reserve Ctrl+Tab, so web uses Alt+` / Alt+Shift+` in Paseo's
+  // existing Alt+* workspace namespace.
+  {
+    id: "workspace-switcher-next-ctrl-tab-desktop",
+    action: "workspace.switcher.cycle",
+    combo: "Ctrl+Tab",
+    when: { desktopBindings: true, commandCenter: false },
+    payload: { type: "delta", delta: 1 },
+    help: {
+      id: "workspace-switcher-next",
+      section: "workspaces",
+      label: "Switch recent workspace",
+    },
+  },
+  {
+    id: "workspace-switcher-prev-ctrl-shift-tab-desktop",
+    action: "workspace.switcher.cycle",
+    combo: "Ctrl+Shift+Tab",
+    when: { desktopBindings: true, commandCenter: false },
+    payload: { type: "delta", delta: -1 },
+    help: {
+      id: "workspace-switcher-prev",
+      section: "workspaces",
+      label: "Switch recent workspace (reverse)",
+    },
+  },
+  {
+    id: "workspace-switcher-next-alt-backquote-web",
+    action: "workspace.switcher.cycle",
+    combo: "Alt+`",
+    when: { desktopBindings: false, commandCenter: false },
+    payload: { type: "delta", delta: 1 },
+    help: {
+      id: "workspace-switcher-next",
+      section: "workspaces",
+      label: "Switch recent workspace",
+    },
+  },
+  {
+    id: "workspace-switcher-prev-alt-shift-backquote-web",
+    action: "workspace.switcher.cycle",
+    combo: "Alt+Shift+`",
+    when: { desktopBindings: false, commandCenter: false },
+    payload: { type: "delta", delta: -1 },
+    help: {
+      id: "workspace-switcher-prev",
+      section: "workspaces",
+      label: "Switch recent workspace (reverse)",
     },
   },
 
@@ -1818,6 +1875,71 @@ export function getWorkspaceIndexJumpModifierKey(
   if (combo.ctrl) return "Control";
   if (combo.alt) return "Alt";
   return null;
+}
+
+/**
+ * Derives the hold-and-release commit modifier for the active `workspace.switcher.cycle` binding.
+ * Releasing this modifier commits the highlighted workspace; returning `null` (for example when
+ * rebound to an unmodified key or a multi-step chord) switches the HUD into sticky mode.
+ */
+export function getWorkspaceSwitcherReleaseModifier(input: {
+  delta: 1 | -1;
+  isMac: boolean;
+  usesDesktopBindings: boolean;
+  bindings?: readonly ParsedShortcutBinding[];
+}): "Control" | "Alt" | "Meta" | null {
+  const bindings = input.bindings ?? DEFAULT_BINDINGS;
+  const binding = bindings.find(
+    (candidate) =>
+      candidate.action === "workspace.switcher.cycle" &&
+      candidate.payload?.type === "delta" &&
+      candidate.payload.delta === input.delta &&
+      helpMatchesPlatform(candidate.when, {
+        isMac: input.isMac,
+        usesDesktopBindings: input.usesDesktopBindings,
+      }),
+  );
+  if (!binding || binding.parsedChord.length !== 1) {
+    return null;
+  }
+  const combo = binding.parsedChord[0];
+  if (!combo) return null;
+  if (combo.ctrl || (combo.mod && !input.isMac)) return "Control";
+  if (combo.alt) return "Alt";
+  if (combo.meta || (combo.mod && input.isMac)) return "Meta";
+  return null;
+}
+
+const MODIFIER_SHORTCUT_KEYS = new Set<ShortcutKey>(["ctrl", "alt", "shift", "mod", "meta"]);
+
+/**
+ * Returns the primary non-modifier key of the active forward `workspace.switcher.cycle` binding
+ * (for example `"Tab"` on desktop or ``"`"`` on web) so HUD hints match what actually cycles.
+ */
+export function getWorkspaceSwitcherCycleKey(input: {
+  isMac: boolean;
+  usesDesktopBindings: boolean;
+  bindings?: readonly ParsedShortcutBinding[];
+}): ShortcutKey | null {
+  const bindings = input.bindings ?? DEFAULT_BINDINGS;
+  const binding = bindings.find(
+    (candidate) =>
+      candidate.action === "workspace.switcher.cycle" &&
+      candidate.payload?.type === "delta" &&
+      candidate.payload.delta === 1 &&
+      helpMatchesPlatform(candidate.when, {
+        isMac: input.isMac,
+        usesDesktopBindings: input.usesDesktopBindings,
+      }),
+  );
+  if (!binding || binding.parsedChord.length !== 1) {
+    return null;
+  }
+  const displayCombo = displayChordForBinding(binding)?.[0];
+  if (!displayCombo) {
+    return null;
+  }
+  return displayCombo.find((token) => !MODIFIER_SHORTCUT_KEYS.has(token)) ?? null;
 }
 
 export function buildKeyboardShortcutHelpSections(

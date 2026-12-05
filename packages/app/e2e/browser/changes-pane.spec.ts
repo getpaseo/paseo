@@ -1,10 +1,16 @@
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute, buildSettingsSectionRoute } from "../../src/utils/host-routes";
 import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
@@ -60,27 +66,25 @@ async function failNextDiscardRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as {
-          message?: { type?: string; cwd?: string; requestId?: string };
-        };
-        if (envelope.message?.type === "checkout.discard_changes.request") {
-          browserSocket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "checkout.discard_changes.response",
-                payload: {
-                  cwd: envelope.message.cwd,
-                  success: false,
-                  error: { code: "UNKNOWN", message: "Injected revert failure" },
-                  requestId: envelope.message.requestId,
-                },
+      const envelope = parseWsJsonFrame<{
+        message?: { type?: string; cwd?: string; requestId?: string };
+      }>(message);
+      if (envelope?.message?.type === "checkout.discard_changes.request") {
+        browserSocket.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "checkout.discard_changes.response",
+              payload: {
+                cwd: envelope.message.cwd,
+                success: false,
+                error: { code: "UNKNOWN", message: "Injected revert failure" },
+                requestId: envelope.message.requestId,
               },
-            }),
-          );
-          return;
-        }
+            },
+          }),
+        );
+        return;
       }
       serverSocket.send(message);
     });
@@ -358,14 +362,14 @@ async function holdDiffCompletion(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     connections++;
     const serverSocket = browserSocket.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     browserSocket.onMessage((message) => serverSocket.send(message));
-    serverSocket.onMessage((message) => {
-      if (
-        typeof message !== "string" &&
-        message[0] >= DiffOpcode.Begin &&
-        message[0] <= DiffOpcode.End
-      ) {
-        const frame = decodeDiffFrame(message);
+    serverSocket.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      const binary = assembled.binary;
+      if (binary && binary[0] >= DiffOpcode.Begin && binary[0] <= DiffOpcode.End) {
+        const frame = decodeDiffFrame(binary);
         if (frame.opcode === DiffOpcode.Begin) bodyCounts.set(frame.slot, 0);
         else if (frame.opcode === DiffOpcode.Bodies)
           bodyCounts.set(frame.slot, (bodyCounts.get(frame.slot) ?? 0) + frame.files.length);
@@ -374,11 +378,11 @@ async function holdDiffCompletion(page: Page) {
           changedBodies.push(bodyCounts.get(frame.slot) ?? 0);
         }
       }
-      if (holding && typeof message !== "string" && message[0] === DiffOpcode.End) {
-        completions.push(() => browserSocket.send(message));
+      if (holding && binary && binary[0] === DiffOpcode.End) {
+        completions.push(() => sendWsFrames(browserSocket, assembled.frames));
         return;
       }
-      browserSocket.send(message);
+      sendWsFrames(browserSocket, assembled.frames);
     });
   });
   return {
@@ -498,6 +502,56 @@ test("Changes offers Push for a branch that was never pushed and the push sets i
   });
 });
 
+test("Changes pushes and pulls a branch whose only remote is not named origin", async ({
+  page,
+}) => {
+  const workspace = await createWorkspaceWithRemote((repoPath) => {
+    execFileSync("git", ["remote", "rename", "origin", "doras-mono"], { cwd: repoPath });
+    // git pull stops on a branch that is both ahead and behind until it is told how to combine them.
+    execFileSync("git", ["config", "pull.rebase", "false"], { cwd: repoPath });
+  });
+  await openWorkspaceChangesSurface(page, workspace);
+  const primary = page.getByTestId("changes-primary-cta");
+
+  await test.step("a branch that is ahead offers Push and the push updates the remote", async () => {
+    await expect(primary).toHaveAccessibleName("Commit", { timeout: 30_000 });
+    commitAllWithGit(workspace.repoPath, "Local work");
+    expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [ahead 1]");
+    await expect(primary).toHaveAccessibleName("Push", { timeout: 30_000 });
+    await primary.click();
+    await expectInSyncWithRemote(workspace);
+    expect(remoteBranchSubjects(workspace, "main")).toContain("Local work");
+    await expectNoGitActionLeft(page);
+  });
+  await test.step("a branch that is behind offers Pull and the pull brings the commits in", async () => {
+    pushTeammateCommits(workspace, ["Teammate one", "Teammate two"]);
+    fetchRemote(workspace, "doras-mono");
+    expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [behind 2]");
+    await expect(primary).toHaveAccessibleName("Pull", { timeout: 30_000 });
+    await primary.click();
+    await expectInSyncWithRemote(workspace);
+    expect(localBranchSubjects(workspace)).toEqual(
+      expect.arrayContaining(["Local work", "Teammate one", "Teammate two"]),
+    );
+    await expectNoGitActionLeft(page);
+  });
+  await test.step("a branch that is ahead and behind pulls and then pushes", async () => {
+    await writeFile(path.join(workspace.repoPath, "tracked.ts"), "export const tracked = 3;\n");
+    commitAllWithGit(workspace.repoPath, "More local work");
+    pushTeammateCommits(workspace, ["Teammate three", "Teammate four"]);
+    fetchRemote(workspace, "doras-mono");
+    expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [ahead 1, behind 2]");
+    await expect(primary).toHaveAccessibleName("Pull", { timeout: 30_000 });
+    await page.getByTestId("changes-primary-cta-caret").click();
+    await page.getByTestId("changes-menu-pull-and-push").click();
+    await expectInSyncWithRemote(workspace);
+    expect(remoteBranchSubjects(workspace, "main")).toEqual(
+      expect.arrayContaining(["More local work", "Teammate three", "Teammate four"]),
+    );
+    await expectNoGitActionLeft(page);
+  });
+});
+
 test("Changes selects exact local and remote bases and retains the selection after reload", async ({
   page,
 }, testInfo) => {
@@ -575,23 +629,19 @@ test("Changes shows the base as text on a host without the base-branch capabilit
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as { message?: { type?: string } };
-        if (envelope.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
-      }
+      const envelope = parseWsJsonFrame<{ message?: { type?: string } }>(frame);
+      if (envelope?.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
       server.send(frame);
     });
     server.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as {
-          message?: { payload?: { status?: string; features?: Record<string, unknown> } };
-        };
-        const payload = envelope.message?.payload;
-        if (payload?.status === "server_info" && payload.features) {
-          delete payload.features.workspaceBaseBranch;
-          browser.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(frame);
+      const payload = envelope?.message?.payload;
+      if (payload?.status === "server_info" && payload.features) {
+        delete payload.features.workspaceBaseBranch;
+        browser.send(JSON.stringify(envelope));
+        return;
       }
       browser.send(frame);
     });
@@ -690,13 +740,16 @@ async function useLegacyDiffHost(page: Page): Promise<void> {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (envelope.message?.payload?.status === "server_info") {
-          delete envelope.message.payload.features.diffSubscription;
-          browserSocket.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(message);
+      if (
+        envelope?.message?.payload?.status === "server_info" &&
+        envelope.message.payload.features
+      ) {
+        delete envelope.message.payload.features.diffSubscription;
+        browserSocket.send(JSON.stringify(envelope));
+        return;
       }
       browserSocket.send(message);
     });
@@ -991,7 +1044,7 @@ test("changes context menu recursively collapses descendant folders", async ({ p
     nestedLabel.boundingBox(),
   ]);
   if (!rootBounds || !nestedBounds) throw new Error("Changes tree rows have no bounds");
-  expect(nestedBounds.x - rootBounds.x).toBe(12);
+  expect(nestedBounds.x - rootBounds.x).toBe(16);
 
   await tree.getByTestId("diff-folder-src-toggle").click({ button: "right" });
   await page.getByTestId("diff-folder-src-collapse-folder").click();
@@ -2200,6 +2253,79 @@ function remoteBranchHead(workspace: RemoteWorkspace, branch: string): string | 
     encoding: "utf8",
   }).trim();
   return line ? (line.split("\t")[0] ?? null) : null;
+}
+
+// The branch line of `git status -sb`, such as "## main...origin/main [ahead 1, behind 2]".
+function trackingStatus(workspace: RemoteWorkspace): string {
+  const status = execFileSync("git", ["status", "-sb"], {
+    cwd: workspace.repoPath,
+    encoding: "utf8",
+  });
+  return status.split("\n")[0] ?? "";
+}
+
+// Neither ahead nor behind, which a push reaches only after the remote accepted it.
+async function expectInSyncWithRemote(workspace: RemoteWorkspace): Promise<void> {
+  await expect
+    .poll(() => trackingStatus(workspace), { timeout: 30_000 })
+    .toMatch(/^## [^ ]+\.\.\.[^ ]+$/);
+}
+
+// A clean main that is in sync with its remote has no git action, so the button is gone.
+async function expectNoGitActionLeft(page: Page): Promise<void> {
+  await expect(page.getByTestId("changes-primary-cta")).toBeHidden({ timeout: 30_000 });
+}
+
+function localBranchSubjects(workspace: RemoteWorkspace): string[] {
+  return commitSubjects(workspace.repoPath, "HEAD");
+}
+
+function remoteBranchSubjects(workspace: RemoteWorkspace, branch: string): string[] {
+  return commitSubjects(workspace.remotePath, branch);
+}
+
+function commitSubjects(repoPath: string, revision: string): string[] {
+  const log = execFileSync("git", ["log", "--format=%s", revision], {
+    cwd: repoPath,
+    encoding: "utf8",
+  });
+  return log.trim().split("\n");
+}
+
+// Paseo fetches only origin in the background, so the checkout learns about another remote's
+// commits when the user fetches it.
+function fetchRemote(workspace: RemoteWorkspace, remoteName: string): void {
+  execFileSync("git", ["fetch", "--quiet", remoteName], { cwd: workspace.repoPath });
+}
+
+// Lands commits on the remote's main from a second clone, as a teammate's push does.
+function pushTeammateCommits(workspace: RemoteWorkspace, subjects: string[]): void {
+  const clonePath = mkdtempSync(path.join(path.dirname(workspace.repoPath), "changes-teammate-"));
+  try {
+    execFileSync("git", ["clone", "--quiet", workspace.remotePath, clonePath]);
+    for (const subject of subjects) {
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=Teammate",
+          "-c",
+          "user.email=teammate@paseo.test",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--quiet",
+          "--allow-empty",
+          "-m",
+          subject,
+        ],
+        { cwd: clonePath },
+      );
+    }
+    execFileSync("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: clonePath });
+  } finally {
+    rmSync(clonePath, { recursive: true, force: true });
+  }
 }
 
 // Empty until the branch has an upstream.

@@ -70,11 +70,29 @@ describe("passthrough CLI", () => {
     ["agent", "send", "ID", "--prompt", "--ozone-platform=x11 causes a blank window"],
     ["agent", "send", "ID", "--prompt", "--ozone-platform", "wayland"],
     ["agent", "send", "ID", "--", "--no-sandbox", "--class=example"],
-    ["--", "--ozone-platform=x11", "--ozone-platform-hint", "auto"],
   ])("preserves command data after launcher switches (%s)", (...args) => {
     expect(
       parsePassthroughCliArgs({
         argv: ["/usr/bin/Paseo", "--no-sandbox", "--ozone-platform=x11", ...args],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(args);
+  });
+
+  it("preserves switch-shaped arguments after the Chromium delimiter", () => {
+    const args = [
+      "agent",
+      "send",
+      "ID",
+      "--prompt",
+      "--ozone-platform=wayland",
+      "--",
+      "--no-sandbox",
+    ];
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Paseo", "--ozone-platform=x11", "--", ...args],
         isDefaultApp: false,
         forceCli: false,
       }),

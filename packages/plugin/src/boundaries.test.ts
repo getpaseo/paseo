@@ -14,6 +14,7 @@ const entries = {
   "./server/usage": "server",
   "./server/acp": "server",
   "./internal/lifecycle": "server",
+  "./internal/windows-command": "server",
   "./client": "client",
   "./client/host": "client",
   "./client/ui": "client",
@@ -71,22 +72,33 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
   return violations;
 }
 
+const typeCheckConfigPath = path.resolve(sourceDirectory, "../tsconfig.examples.json");
+const typeCheckOptions = ts.parseJsonConfigFileContent(
+  ts.readConfigFile(typeCheckConfigPath, ts.sys.readFile).config,
+  ts.sys,
+  path.dirname(typeCheckConfigPath),
+).options;
+const typeCheckFile = path.resolve(
+  sourceDirectory,
+  "../../../plugin-examples/skill-example/client/example.tsx",
+);
+// Every snippet compiles against the same SDK, library, and dependency declarations. Parsing them
+// once keeps each check to the snippet itself; a fresh parse per check can pass the test timeout
+// on a slow runner.
+const sharedSourceFiles = new Map<string, ts.SourceFile | undefined>();
+
 function typeErrors(code: string): string[] {
-  const configPath = path.resolve(sourceDirectory, "../tsconfig.examples.json");
-  const { config } = ts.readConfigFile(configPath, ts.sys.readFile);
-  const { options } = ts.parseJsonConfigFileContent(config, ts.sys, path.dirname(configPath));
-  const file = path.resolve(
-    sourceDirectory,
-    "../../../plugin-examples/skill-example/client/example.tsx",
-  );
-  const host = ts.createCompilerHost(options);
+  const host = ts.createCompilerHost(typeCheckOptions);
   const getSourceFile = host.getSourceFile;
-  host.getSourceFile = (name, language, ...rest) =>
-    path.resolve(name) === file
-      ? ts.createSourceFile(name, code, language)
-      : getSourceFile.call(host, name, language, ...rest);
-  host.fileExists = (name) => path.resolve(name) === file || ts.sys.fileExists(name);
-  const program = ts.createProgram([file], options, host);
+  host.getSourceFile = (name, language, ...rest) => {
+    if (path.resolve(name) === typeCheckFile) return ts.createSourceFile(name, code, language);
+    if (!sharedSourceFiles.has(name)) {
+      sharedSourceFiles.set(name, getSourceFile.call(host, name, language, ...rest));
+    }
+    return sharedSourceFiles.get(name);
+  };
+  host.fileExists = (name) => path.resolve(name) === typeCheckFile || ts.sys.fileExists(name);
+  const program = ts.createProgram([typeCheckFile], typeCheckOptions, host);
   return ts
     .getPreEmitDiagnostics(program)
     .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
@@ -187,26 +199,306 @@ describe("plugin panel SDK boundary", () => {
   it("accepts uniform params and persisted tab state alongside 0.12 panels", () => {
     expect(
       typeErrors(`
-      import { type PluginClientContext, type PluginFilePanelProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps, type PluginTab, useTabState } from "@getpaseo/plugin/client";
+      import { type PluginClientContext, type PluginFilePanelProps, type PluginOpenScreenInput, type PluginScreenProps, type PluginWorkspacePanelProps, type PluginAgentPanelProps, type PluginTab, useTabState } from "@getpaseo/plugin/client";
       import { z } from "zod";
-      function FilePanel({ params, revision, tab, file }: PluginFilePanelProps) {
+      function FilePanel({ params, revision, tab, file, openScreen }: PluginFilePanelProps) {
         const [state, setState] = useTabState(tab, z.object({ view: z.enum(["preview", "source"]) }), { view: "preview" });
         setState({ view: "source" });
+        tab.setTitle("Custom file title");
+        tab.setTitle(null);
+        // @ts-expect-error title override must be a string or null
+        tab.setTitle(undefined);
+        // @ts-expect-error title override must be a string or null
+        tab.setTitle(123);
         tab.setState({ nested: [true, null, 3] });
+        const input: PluginOpenScreenInput = { screenId: "details", params: { path: file.path } };
+        openScreen(input);
+        openScreen({ screenId: "details" });
+        // @ts-expect-error openScreen takes { screenId, params? }
+        openScreen("details");
         // @ts-expect-error only JSON state crosses the host boundary
         tab.setState(() => {});
         // @ts-expect-error params belong to the opener
         params.path = "other";
         return null;
       }
-      function OldWorkspace({ context, workspaceId }: PluginWorkspacePanelProps) { return null; }
-      function OldAgent({ context, workspaceId, agentId }: PluginAgentPanelProps) { return null; }
-      function Agent({ params }: PluginAgentPanelProps) { params.agentId.toUpperCase(); return null; }
+      function OldWorkspace({ context, workspaceId, openScreen }: PluginWorkspacePanelProps) {
+        openScreen({ screenId: "details", params: { workspaceId } });
+        return null;
+      }
+      function OldAgent({ context, workspaceId, agentId, openScreen }: PluginAgentPanelProps) {
+        openScreen({ screenId: "details", params: { agentId } });
+        return null;
+      }
+      function Agent({ params, openScreen }: PluginAgentPanelProps) {
+        params.agentId.toUpperCase();
+        openScreen({ screenId: "details", params: { agentId: params.agentId } });
+        return null;
+      }
+      function Screen({ params, openScreen }: PluginScreenProps) {
+        openScreen({ screenId: "other", params: { from: params.from ?? "screen" } });
+        // @ts-expect-error screen params must be strings
+        openScreen({ screenId: "other", params: { count: 1 } });
+        return null;
+      }
       function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "details", title: "Details", Component: Screen });
         client.addWorkspacePanel({ id: "old-workspace", title: "Old", icon: "File", context: "workspace", Component: OldWorkspace });
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
-        client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", Component: OldWorkspace });
-        client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", Component: Agent });
+        client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", locations: ["explorer"], minWidth: 480, Component: OldWorkspace });
+        client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", locations: ["explorer"], minWidth: 520, Component: Agent });
+        client.addFilePanel({ id: "pdf", title: "PDF", icon: "File", files: { extensions: ["pdf"] }, minWidth: 480, Component: () => null });
+        // @ts-expect-error minWidth must be a number
+        client.addWorkspacePanel({ id: "bad-width-ws", title: "Bad", icon: "File", minWidth: "480", Component: OldWorkspace });
+        // @ts-expect-error minWidth must be a number
+        client.addAgentPanel({ id: "bad-width-agent", title: "Bad", icon: "File", minWidth: "520", Component: Agent });
+        // @ts-expect-error minWidth must be a number
+        client.addFilePanel({ id: "bad-width-file", title: "Bad", icon: "File", files: { extensions: ["pdf"] }, minWidth: "480", Component: () => null });
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("infers author-defined params and identity on workspace and agent panels", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginAgentPanelProps,
+        type PluginClientContext,
+        type PluginPanelTargetParams,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      import { z } from "zod";
+      const prSchema = z.object({ prNumber: z.number(), commentId: z.string().optional() });
+      function ExternalPrPanel({ params, revision }: PluginWorkspacePanelProps<z.infer<typeof prSchema>>) {
+        const pr: number = params.prNumber;
+        const comment: string | undefined = params.commentId;
+        const rev: number = revision;
+        // @ts-expect-error params are read-only
+        params.prNumber = 2;
+        void rev;
+        void comment;
+        return null;
+      }
+      function ExternalAgentReview({ params }: PluginAgentPanelProps<{ file: string; line?: number }>) {
+        const agentId: string = params.agentId;
+        const file: string = params.file;
+        const line: number | undefined = params.line;
+        // @ts-expect-error params are read-only
+        params.agentId = "other";
+        void agentId;
+        void file;
+        void line;
+        return null;
+      }
+      function MismatchedWorkspace({ params }: PluginWorkspacePanelProps<{ wrong: string }>) {
+        void params.wrong;
+        return null;
+      }
+      function contribute(client: PluginClientContext) {
+        const targetParams: PluginPanelTargetParams = { a: "x", b: 1, c: undefined };
+        void targetParams;
+        client.addWorkspacePanel({
+          id: "pr",
+          title: "PR",
+          icon: "GitPullRequest",
+          params: prSchema,
+          identity: (p) => String(p.prNumber),
+          Component: ({ params, revision, tab }) => {
+            const n: number = params.prNumber;
+            const c: string | undefined = params.commentId;
+            const r: number = revision;
+            void tab.id;
+            void n;
+            void c;
+            void r;
+            return null;
+          },
+        });
+        client.addWorkspacePanel({
+          id: "pr-external",
+          title: "PR",
+          icon: "GitPullRequest",
+          params: prSchema,
+          Component: ExternalPrPanel,
+        });
+        client.addAgentPanel({
+          id: "agent-review",
+          title: "Review",
+          icon: "Scan",
+          params: z.object({ file: z.string(), line: z.number().optional() }),
+          identity: (p) => \`\${p.agentId}:\${p.file}\`,
+          Component: ({ params }) => {
+            const agentId: string = params.agentId;
+            const file: string = params.file;
+            const line: number | undefined = params.line;
+            void agentId;
+            void file;
+            void line;
+            return null;
+          },
+        });
+        client.addAgentPanel({
+          id: "agent-review-external",
+          title: "Review",
+          icon: "Scan",
+          params: z.object({ file: z.string(), line: z.number().optional() }),
+          Component: ExternalAgentReview,
+        });
+        client.addWorkspacePanel({
+          id: "nested-bad",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error params values must be flat string | number | undefined
+          params: z.object({ nested: z.object({ a: z.string() }) }),
+          Component: () => null,
+        });
+        client.addAgentPanel({
+          id: "bool-bad",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error params values must be flat string | number | undefined
+          params: z.object({ flag: z.boolean() }),
+          Component: () => null,
+        });
+        client.addWorkspacePanel({
+          id: "mismatched-schema",
+          title: "Bad",
+          icon: "File",
+          params: prSchema,
+          // @ts-expect-error Component params must match the registered params schema
+          Component: MismatchedWorkspace,
+        });
+        client.addWorkspacePanel({
+          id: "missing-schema",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error cannot require custom params without registering a params schema
+          Component: MismatchedWorkspace,
+        });
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin workspace layout SDK boundary", () => {
+  it("lets a panel arrange and read a workspace through one handle", () => {
+    expect(
+      typeErrors(`
+      import {
+        PluginWorkspaceUnavailableError,
+        useWorkspaceLayout,
+        type PluginAgentPanelProps,
+        type PluginClientContext,
+        type PluginLayoutTab,
+        type PluginOpenTabOptions,
+        type PluginPane,
+        type PluginPanelLocation,
+        type PluginPanelTarget,
+        type PluginPanelTargetParams,
+        type PluginTabLocation,
+        type PluginTabPlacement,
+        type PluginWorkspaceLayout,
+        type PluginWorkspaceLayoutEvent,
+        type PluginWorkspaceLayoutState,
+      } from "@getpaseo/plugin/client";
+      function focusedFile(state: PluginWorkspaceLayoutState): string | null {
+        const tab: PluginLayoutTab | undefined = state.tabs.find((entry) => entry.id === state.focusedTabId);
+        return tab?.panelId === "paseo/file" ? String(tab.params.path) : null;
+      }
+      function ReviewPanel({ workspaceId, params }: PluginAgentPanelProps) {
+        const layout: PluginWorkspaceLayout = useWorkspaceLayout(workspaceId);
+        const path: string | null = useWorkspaceLayout(workspaceId, focusedFile);
+        function arrange() {
+          const agentParams: PluginPanelTargetParams = { agentId: params.agentId };
+          const target: PluginPanelTarget = { panelId: "paseo/agent", params: agentParams };
+          const agent: PluginTabLocation = layout.open(target);
+          if (!agent.paneId) return;
+          const placement: PluginTabPlacement = { type: "split", paneId: agent.paneId, side: "right", size: 0.4 };
+          const options: PluginOpenTabOptions = { placement };
+          const review = layout.open({ panelId: "review", params: agentParams }, options);
+          layout.open({ panelId: "paseo/diff" }, { placement: { type: "pane", paneId: agent.paneId }, intent: "background" });
+          layout.open({ panelId: "acme-coverage/report" }, { placement: { type: "beside" }, intent: "new" });
+          layout.open({ panelId: "findings" }, { placement: { type: "explorer" }, intent: "reveal" });
+          const moved: PluginTabLocation = layout.move(review.tabId, { type: "focused" });
+          layout.focus(moved.tabId);
+          layout.close(moved.tabId);
+          layout.closePane(agent.paneId);
+          layout.explorer.show();
+          layout.explorer.hide();
+          layout.explorer.toggle();
+          const stop: () => void = layout.subscribe((event: PluginWorkspaceLayoutEvent) => {
+            const type: "changed" = event.type;
+          });
+          const state = layout.get();
+          const pane: PluginPane | undefined = state.panes[0];
+          const kind: "main" | "explorer" | undefined = pane?.kind;
+          const locations: readonly PluginPanelLocation[] = state.tabs[0]?.locations ?? [];
+          // @ts-expect-error reads are not writable
+          state.tabs = [];
+          // @ts-expect-error the split tree is not exposed
+          state.root;
+          // @ts-expect-error arranging is not navigating
+          layout.navigate();
+          // @ts-expect-error placements name places a user can see
+          layout.open({ panelId: "findings" }, { placement: { type: "group" } });
+          // @ts-expect-error params are strings and numbers
+          layout.open({ panelId: "findings", params: { nested: {} } });
+        }
+        function guarded() {
+          try {
+            arrange();
+          } catch (error) {
+            if (!(error instanceof PluginWorkspaceUnavailableError)) throw error;
+          }
+        }
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addAgentPanel({ id: "review", title: "Review", icon: "File", Component: ReviewPanel });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin workspace layout reach SDK boundary", () => {
+  it("reaches the handle from the entry context, workspace and agent commands, and a tab", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginClientContext,
+        type PluginWorkspaceLayout,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      function Panel({ tab }: PluginWorkspacePanelProps) {
+        const id: string = tab.id;
+        // @ts-expect-error the host names the tab
+        tab.id = "other";
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addWorkspacePanel({ id: "panel", title: "Panel", icon: "File", Component: Panel });
+        const layout: PluginWorkspaceLayout = client.workspaceLayout("workspace-1");
+        client.addCommandCenterItem({ id: "workspace", title: "Workspace", icon: "File", context: "workspace",
+          onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "panel" }); } });
+        client.addSlashCommand({ name: "aside", description: "Aside", argumentHint: "<message>", context: "agent",
+          async onSubmit({ args, agent, workspace, paseo, workspaceLayout }) {
+            const aside = await paseo.workspaces.ref(workspace.id).agents.create({
+              config: { provider: \`\${agent.provider}/\${agent.model}\` },
+              parent: agent.id,
+              prompt: args,
+            });
+            workspaceLayout.open({ panelId: "paseo/agent", params: { agentId: aside.id } }, { placement: { type: "explorer" } });
+          } });
+        client.addCommandCenterItem({ id: "global", title: "Global", icon: "File", context: "global",
+          onSelect(context) {
+            // @ts-expect-error a global command has no workspace to arrange
+            context.workspaceLayout;
+          } });
+        return () => {};
       }
     `),
     ).toEqual([]);
@@ -392,7 +684,7 @@ describe("lifecycle hook SDK types", () => {
   it("infers payloads and replacement requests and requires async handlers and new names", () => {
     expect(
       typeErrors(`
-      import type { PluginServerContext, PluginHooks, PluginHookPayload, PluginHookResult } from "@getpaseo/plugin/server";
+      import type { PluginServerContext, PluginHooks, PluginHookPayload, PluginHookResult, PluginLaunchWrap } from "@getpaseo/plugin/server";
       import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
       export default function contribute(server: PluginServerContext) {
         server.addHook("worktree.create.before", async ({ request }) => {
@@ -417,8 +709,27 @@ describe("lifecycle hook SDK types", () => {
           const path: string = worktree.path;
           const branch: string = worktree.branch;
           const source: string = worktree.sourceCheckout;
+          const untrusted: boolean = worktree.untrusted;
+          void path;
+          void branch;
+          void source;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          worktree.untrusted = false;
           // @ts-expect-error Worktree facts have no workspace identity.
           worktree.workspaceId;
+        });
+        server.addHook("workspace.create.after", async ({ workspace }) => {
+          const untrusted: boolean = workspace.untrusted;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          workspace.untrusted = false;
+        });
+        server.addHook("workspace.archive.after", async ({ workspace }) => {
+          const untrusted: boolean = workspace.untrusted;
+          void untrusted;
+          // @ts-expect-error Trust status is read-only.
+          workspace.untrusted = false;
         });
         server.addHook("workspace.create.before", async ({ request }) => ({ ...request, title: "Changed" }));
         server.addHook("workspace.create.before", async () => {});
@@ -427,6 +738,38 @@ describe("lifecycle hook SDK types", () => {
           const { metadata, ...withoutMetadata } = request;
           return withoutMetadata;
         });
+        server.addHook("agent.create.before", async ({ request }) => {
+          const workspace: string | null = request.workspaceId;
+          // @ts-expect-error The agent's workspace is read-only.
+          request.workspaceId = "wks_other";
+        });
+        // Results built before workspaceId existed still typecheck; the daemon keeps the id.
+        server.addHook("agent.create.before", async ({ request }) => ({ config: request.config, env: request.env }));
+        server.before("agent.create", ({ request }) => ({ config: request.config, env: request.env }));
+        server.addHook("terminal.create.before", async ({ request }) => {
+          const source: "client" | "agent" | "script" | "worktree" = request.source;
+          const input: string | null = request.input;
+          const program: string | null = request.command;
+          // @ts-expect-error The terminal's workspace is read-only.
+          request.workspaceId = "wks_other";
+          // @ts-expect-error The terminal's program is read-only; return a wrap instead.
+          request.command = "/usr/bin/other";
+          const wrap: PluginLaunchWrap = ["/usr/bin/sandbox", "--workspace", request.workspaceId];
+          return { ...request, env: { A: "1" }, wrap };
+        });
+        server.addHook("command.run.before", async ({ request }) => {
+          const workspace: string | null = request.workspaceId;
+          const purpose: "setup" | "teardown" = request.purpose;
+          // @ts-expect-error A command's purpose is read-only.
+          request.purpose = "setup";
+          // @ts-expect-error The configured command is read-only; return a wrap instead.
+          request.command = "wrapper " + request.command;
+          return { ...request, wrap: ["/usr/bin/sandbox"] };
+        });
+        server.addHook("agent.open.before", async ({ request }) => ({
+          ...request,
+          wrap: ["/usr/bin/sandbox", "--workspace", request.workspaceId ?? "none"],
+        }));
         server.addHook("agent.turn.after", async (event, { paseo, signal }) => {
           const { agent, outcome } = event;
           const kind: "completed" | "failed" | "canceled" = outcome.kind;
@@ -474,6 +817,7 @@ describe("agent session reload SDK boundary", () => {
         const agent = paseo.agents.ref("chosen-agent");
         const read: PaseoAgentRefetchResult | null = await agent.refresh("read-snapshot");
         const reopened: PaseoAgentRefetchResult | null = await agent.reload({ requestId: "reload-session" });
+        await agent.send("Answer decision", { activeTurnBehavior: "queue" });
         await agent.reload();
         // @ts-expect-error reload options can grow without a positional signature change
         await agent.reload("reload-session");
@@ -556,6 +900,8 @@ describe("sidebar data SDK boundary", () => {
       import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
       function Panel({ workspace, agent }: { workspace: WorkspaceRef; agent: AgentRef }) {
         const snapshot: PluginWorkspaceSnapshot | null = useWorkspace(workspace);
+        const workspaceIssues: unknown = snapshot?.metadata.issues;
+        void workspaceIssues;
         const title: string | null = useWorkspace("workspace", item => item.name);
         const status = useAgent(agent, item => ({ status: item.status }), (a, b) => a?.status === b?.status);
         const agentSnapshot = useAgent(agent);
@@ -567,6 +913,7 @@ describe("sidebar data SDK boundary", () => {
         const paseo = usePaseo();
         void paseo.workspaces.ref(workspace).setPinned(true);
         void paseo.workspaces.ref(workspace).setLabel("Later", { assigned: true });
+        void paseo.workspaces.ref(workspace).setMetadata({ issues: ["https://github.com/getpaseo/paseo/issues/1"], body: null });
         void paseo.workspaces.ref("old-id").setTitle("Title");
         if (projects[0]) { paseo.projects.ref(projects[0]).open(); void paseo.projects.ref(projects[0]).createWorkspace(); }
         if (terminals[0]) { paseo.terminals.ref(terminals[0]).focus(); void paseo.terminals.ref(terminals[0]).kill(); }
@@ -656,6 +1003,383 @@ describe("worktree manager SDK boundary", () => {
           },
         });
         return dispose;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin notifications SDK boundary", () => {
+  it("types server notification sends and client tap handlers with capabilities and cleanup", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContext,
+        PluginNotifications,
+        PluginNotificationSendInput,
+        PluginNotificationSendResult,
+        PluginNotificationOpenTarget,
+      } from "@getpaseo/plugin/server";
+      import type {
+        PluginClientContext,
+        PluginHostNavigationActions,
+        PluginNotificationOpenContext,
+        PluginNotificationOpenEvent,
+        PluginNotificationOpenHandler,
+      } from "@getpaseo/plugin/client";
+
+      export async function sendFromServer(server: PluginServerContext) {
+        const notifications: PluginNotifications = server.notifications;
+        const target: PluginNotificationOpenTarget = {
+          type: "screen",
+          screenId: "details",
+          params: { id: "42" },
+        };
+        const input: PluginNotificationSendInput = {
+          title: "Build failed",
+          body: "Check the logs",
+          key: "build:42",
+          open: target,
+          data: { buildId: 42, ok: false, tags: ["ci"] },
+        };
+        const result: PluginNotificationSendResult = await notifications.send(input);
+        if (result.status === "sent") {
+          const id: string = result.notificationId;
+          void id;
+        }
+        await server.notifications.send({
+          title: "Agent ready",
+          body: "Done",
+          open: { type: "agent", agentId: "agent-1" },
+        });
+        await server.notifications.send({
+          title: "Workspace ready",
+          body: "Done",
+          open: { type: "workspace", workspaceId: "ws-1" },
+        });
+        // @ts-expect-error data must be JSON values
+        await server.notifications.send({ title: "Bad", body: "Bad", data: { fn: () => {} } });
+        // @ts-expect-error open target requires a known type discriminant
+        await server.notifications.send({ title: "Bad", body: "Bad", open: { type: "unknown" } });
+      }
+
+      export function contributeClient(client: PluginClientContext) {
+        const handler: PluginNotificationOpenHandler = (context: PluginNotificationOpenContext) => {
+          const navigation: PluginHostNavigationActions = context.navigation;
+          void navigation;
+          const event: PluginNotificationOpenEvent = context.event;
+          const kind: "opened" = event.type;
+          const id: string = event.notificationId;
+          void kind;
+          void id;
+          // @ts-expect-error event fields are read-only
+          event.notificationId = "other";
+          if (event.data) {
+            // @ts-expect-error event data record is read-only
+            event.data.extra = "nope";
+          }
+          if (typeof event.data?.agentId === "string") {
+            context.navigation.openAgent({ agentId: event.data.agentId, focusHost: true });
+          } else if (typeof event.data?.workspaceId === "string") {
+            context.navigation.openWorkspace({ workspaceId: event.data.workspaceId });
+          } else {
+            context.openScreen({ screenId: "main", params: { from: "notification" } });
+          }
+        };
+        const cleanup = client.onNotificationOpen(handler);
+        return cleanup;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("tunnel provider SDK boundary", () => {
+  it("types tunnel provider registration, status union, lifecycle events, and cleanup", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContext,
+        TunnelEvent,
+        TunnelOpenContext,
+        TunnelProviderRegistration,
+        TunnelProviderStatus,
+        TunnelStability,
+        TunnelStatusContext,
+        TunnelTarget,
+      } from "@getpaseo/plugin/server";
+
+      export default function contribute(server: PluginServerContext) {
+        const provider: TunnelProviderRegistration = {
+          id: "acme-tunnel",
+          label: "Acme Tunnel",
+          description: "Expose local HTTP targets through Acme.",
+          docsUrl: "https://example.com/docs/tunnel",
+          async status({ paseo, signal }: TunnelStatusContext): Promise<TunnelProviderStatus> {
+            void paseo;
+            if (signal.aborted) {
+              return {
+                status: "unavailable",
+                reason: "Probe aborted",
+                installUrl: "https://example.com/install",
+                fixHint: "Retry the probe.",
+              };
+            }
+            return { status: "available", detail: "v1.0.0" };
+          },
+          async open(target: TunnelTarget, { paseo, signal, report }: TunnelOpenContext) {
+            const id: string = target.id;
+            const host: string = target.host;
+            const port: number = target.port;
+            const label: string | undefined = target.label;
+            const slug: string | undefined = target.slug;
+            void [id, host, port, label, slug, paseo];
+            // @ts-expect-error target fields are read-only
+            target.port = 8080;
+            const stability: TunnelStability = "ephemeral";
+            const connecting: TunnelEvent = { type: "connecting" };
+            const ready: TunnelEvent = {
+              type: "ready",
+              url: "https://demo.example.com",
+              stability,
+            };
+            const reconnecting: TunnelEvent = { type: "reconnecting", reason: "network changed" };
+            const error: TunnelEvent = { type: "error", message: "dropped", recoverable: true };
+            const closed: TunnelEvent = { type: "closed", reason: "aborted" };
+            report(connecting);
+            report(ready);
+            report(reconnecting);
+            report(error);
+            report(closed);
+            // @ts-expect-error ready event requires a url
+            report({ type: "ready" });
+            // @ts-expect-error status requires a valid discriminant
+            const badStatus: TunnelProviderStatus = { available: true };
+            void badStatus;
+            void signal;
+          },
+        };
+        const dispose: () => void = server.registerTunnelProvider(provider);
+        return dispose;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("provider icon SDK boundary", () => {
+  it("exposes ProviderIcon and PluginProviderIconProps from client UI and client types", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginProviderIconProps,
+        PluginSurfaceProps,
+      } from "@getpaseo/plugin/client";
+      import {
+        Icon,
+        ProviderIcon,
+        type PluginProviderIconProps as UiProviderIconProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function Surface({ host, theme }: PluginSurfaceProps) {
+        const explicit: PluginProviderIconProps = {
+          provider: "codex",
+          hostId: host.id,
+          size: 18,
+          color: theme.colors.foreground,
+        };
+        const implicit: UiProviderIconProps = {
+          provider: "claude",
+        };
+        return (
+          <>
+            <Icon name="Settings" size={18} color={theme.colors.foreground} />
+            <ProviderIcon {...explicit} />
+            <ProviderIcon {...implicit} />
+            {/* @ts-expect-error provider is required */}
+            <ProviderIcon hostId={host.id} />
+            {/* @ts-expect-error hostId must be a string when passed */}
+            <ProviderIcon provider="codex" hostId={123} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Surface });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("agent chat SDK boundary", () => {
+  it("exposes AgentChat and its props from client UI", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+      import {
+        AgentChat,
+        type AgentChatComposer,
+        type AgentChatProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      const plain: AgentChatComposer = { controls: "none", placeholder: "Message this agent" };
+
+      function Screen({ host, params }: PluginScreenProps) {
+        const props: AgentChatProps = { agentId: params.agentId ?? "", hostId: host.id };
+        return (
+          <>
+            <AgentChat {...props} />
+            <AgentChat agentId="agent-1" composer={plain} />
+            <AgentChat agentId="agent-1" composer={{ controls: "all" }} />
+            <AgentChat agentId="agent-1" composer={false} testID="chat" />
+            {/* @ts-expect-error agentId is required */}
+            <AgentChat hostId={host.id} />
+            {/* @ts-expect-error composer is false or options, never true */}
+            <AgentChat agentId="agent-1" composer={true} />
+            {/* @ts-expect-error controls is "all" or "none" */}
+            <AgentChat agentId="agent-1" composer={{ controls: "some" }} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Screen });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("composer pill item SDK boundary", () => {
+  it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginComposerPillItemContribution,
+        PluginComposerPillItemProps,
+        PluginPopoverProps,
+      } from "@getpaseo/plugin/client";
+      import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
+      import { Text } from "react-native";
+
+      function Details({ theme, close, openScreen }: PluginPopoverProps) {
+        openScreen({ screenId: "main", params: { from: "pill" } });
+        close();
+        return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
+      }
+
+      function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
+        const props: ComposerPillProps = {
+          icon: "Inbox",
+          label: \`\${workspaceId}:\${agentId}\`,
+          title: "Open inbox",
+          disabled: false,
+          async onPress() {
+            openPopover(Details);
+          },
+        };
+        if (workspaceId === "hidden") return null;
+        if (workspaceId === "screen") {
+          return <ComposerPill icon="ExternalLink" label="Screen" onPress={() => openScreen({ screenId: "main" })} />;
+        }
+        return <ComposerPill {...props} />;
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginComposerPillItemContribution = {
+          id: "inbox",
+          title: "Inbox",
+          Component: InboxPill,
+        };
+        const remove: () => void = client.addComposerPillItem(contribution);
+        // @ts-expect-error title is required on composer pill item contribution
+        client.addComposerPillItem({ id: "missing-title", Component: InboxPill });
+        // @ts-expect-error label is required on ComposerPill
+        void (<ComposerPill icon="Inbox" onPress={() => {}} />);
+        // @ts-expect-error onPress is required on ComposerPill
+        void (<ComposerPill icon="Inbox" label="Inbox" />);
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("HtmlFrame SDK boundary", () => {
+  it("exposes HtmlFrame and its evolvable event, CSP, and handle contracts from client UI", () => {
+    expect(
+      typeErrors(`
+      import { useRef } from "react";
+      import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
+      import {
+        HtmlFrame,
+        type HtmlFrameContentHeightEvent,
+        type HtmlFrameCsp,
+        type HtmlFrameErrorEvent,
+        type HtmlFrameHandle,
+        type HtmlFrameProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function Surface(_props: PluginSurfaceProps) {
+        const ref = useRef<HtmlFrameHandle>(null);
+        const csp: HtmlFrameCsp = {
+          resourceDomains: ["https://cdn.jsdelivr.net/npm/"],
+          connectDomains: ["https://api.example.com", "wss://live.example.com"],
+        };
+        const onContentHeight = (event: HtmlFrameContentHeightEvent) => {
+          const px: number = event.height;
+          void px;
+        };
+        const onError = (event: HtmlFrameErrorEvent) => {
+          if (event.type === "csp") {
+            const list: "resourceDomains" | "connectDomains" = event.list;
+            const entry: string | undefined = event.entry;
+            void [list, entry];
+          } else if (event.type === "message") {
+            const direction: "inbound" | "outbound" = event.direction;
+            void direction;
+          } else if (
+            event.type === "script" ||
+            event.type === "navigation" ||
+            event.type === "load"
+          ) {
+            const text: string = event.message;
+            void text;
+          }
+        };
+        const props: HtmlFrameProps = {
+          html: "<p>hi</p>",
+          csp,
+          autoHeight: { min: 80, max: 600 },
+          onContentHeight,
+          onError,
+          onMessage: (message) => {
+            ref.current?.postMessage({ ack: message });
+          },
+        };
+        return (
+          <>
+            <HtmlFrame ref={ref} {...props} />
+            <HtmlFrame html="<p>fixed</p>" height={240} />
+            <HtmlFrame html="<p>fill</p>" fill />
+            {/* @ts-expect-error html is required */}
+            <HtmlFrame height={200} />
+            {/* @ts-expect-error onError receives a discriminated event object, not a bare string */}
+            <HtmlFrame html="<p>x</p>" onError={(message: string) => void message} />
+            {/* @ts-expect-error onContentHeight receives an object with height, not a bare number */}
+            <HtmlFrame html="<p>x</p>" onContentHeight={(height: number) => void height} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Surface });
+        return () => {};
       }
     `),
     ).toEqual([]);

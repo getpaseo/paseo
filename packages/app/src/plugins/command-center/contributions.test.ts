@@ -25,6 +25,7 @@ const workspace: PluginWorkspaceSnapshot = {
   createdAt: null,
   lastPromptAt: null,
   parentAgent: null,
+  parentWorkspace: null,
   indicator: "running",
   indicatorLabel: "Running",
   id: "workspace-1",
@@ -40,6 +41,7 @@ const workspace: PluginWorkspaceSnapshot = {
   statusEnteredAt: null,
   archivingAt: null,
   diffStat: null,
+  metadata: {},
 };
 
 const agent: PluginAgentSnapshot = {
@@ -108,6 +110,7 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [
       {
@@ -147,6 +150,7 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    notificationOpenHandlers: [],
   };
 }
 
@@ -245,7 +249,7 @@ describe("plugin Command Center contributions", () => {
       },
     });
 
-    await actions.find((action) => action.id === "review:agent")?.run();
+    await actions.find((action) => action.id === "review:agent")?.run?.();
 
     expect(rpcValue).toBe(5);
     // Commands use the plugin's one client.

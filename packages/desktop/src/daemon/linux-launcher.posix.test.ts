@@ -73,25 +73,25 @@ async function launch(
 
 it("launches a portable app with the fallback on argv when user namespaces are denied", async () => {
   const result = await launch();
-  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.args).toEqual(["--no-sandbox", "--", ...result.input]);
   expect(result.stderr).toContain("[linux-sandbox] disabled");
 });
 
 it("keeps sandboxing for AppImage when the real user can create namespaces", async () => {
   const result = await launch({ namespaces: true });
-  expect(result.args).toEqual(result.input);
+  expect(result.args).toEqual(["--", ...result.input]);
   expect(result.stderr).toContain("[linux-sandbox] enabled: user namespaces available");
 });
 
 it("keeps sandboxing via the installed root-owned helper when userns is denied", async () => {
   const result = await launch({ helper: "0:4755", env: { APPIMAGE: "" } });
-  expect(result.args).toEqual(result.input);
+  expect(result.args).toEqual(["--", ...result.input]);
   expect(result.stderr).toContain("[linux-sandbox] enabled: root-owned SUID helper available");
 });
 
 it("does not trust 4755 on a nosuid mount", async () => {
   const result = await launch({ helper: "0:4755", mount: "rw,nosuid,nodev" });
-  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.args).toEqual(["--no-sandbox", "--", ...result.input]);
 });
 
 it("preserves sandbox flags and all Node entrypoint arguments without probing", async () => {
@@ -102,18 +102,18 @@ it("preserves sandbox flags and all Node entrypoint arguments without probing", 
 
 it("reports an explicit user override without injecting a duplicate", async () => {
   const result = await launch({ namespaces: true, args: ["--no-sandbox", "--version"] });
-  expect(result.args).toEqual(result.input);
+  expect(result.args).toEqual(["--no-sandbox", "--", "--version"]);
   expect(result.stderr).toContain("[linux-sandbox] disabled: requested by --no-sandbox");
 });
 
 it("resolves symlink launches and keeps the real executable intact on repeated packaging", async () => {
   const result = await launch({ symlink: true, rerun: true });
-  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.args).toEqual(["--no-sandbox", "--", ...result.input]);
 });
 
 it("does not depend on APPIMAGE being present for an extracted portable app", async () => {
   const result = await launch({ env: { APPIMAGE: "" } });
-  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.args).toEqual(["--no-sandbox", "--", ...result.input]);
 });
 
 it("applies a debugging environment sandbox override before Chromium starts", async () => {
@@ -121,30 +121,44 @@ it("applies a debugging environment sandbox override before Chromium starts", as
     namespaces: true,
     env: { PASEO_ELECTRON_FLAGS: "--disable-gpu\t--no-sandbox" },
   });
-  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.args).toEqual(["--no-sandbox", "--", ...result.input]);
   expect(result.stderr).toContain("requested by PASEO_ELECTRON_FLAGS");
 });
 
 it("selects X11 before Electron starts when an X display is available", async () => {
   const result = await launch({ namespaces: true, env: { DISPLAY: ":0" } });
-  expect(result.args).toEqual(["--ozone-platform=x11", ...result.input]);
+  expect(result.args).toEqual(["--ozone-platform=x11", "--", ...result.input]);
 });
 
+it.each([["--ozone-platform=wayland"], ["--ozone-platform-hint=auto"]])(
+  "preserves an explicit backend argument %s",
+  async (...args) => {
+    const result = await launch({ namespaces: true, args, env: { DISPLAY: ":0" } });
+    expect(result.args).toEqual(args);
+  },
+);
+
 it.each([
-  ["--ozone-platform=wayland"],
   ["--ozone-platform", "wayland"],
-  ["--ozone-platform-hint=auto"],
-])("preserves an explicit backend argument %s", async (...args) => {
-  const result = await launch({ namespaces: true, args, env: { DISPLAY: ":0" } });
-  expect(result.args).toEqual(args);
-});
+  ["--ozone-platform-hint", "auto"],
+])(
+  "normalizes a separate-value backend argument %s before Electron starts",
+  async (flag, value) => {
+    const result = await launch({
+      namespaces: true,
+      args: [flag, value],
+      env: { DISPLAY: ":0" },
+    });
+    expect(result.args).toEqual([`${flag}=${value}`]);
+  },
+);
 
 it("passes an environment backend override to Electron on argv", async () => {
   const result = await launch({
     namespaces: true,
     env: { DISPLAY: ":0", PASEO_ELECTRON_FLAGS: "--ozone-platform=wayland" },
   });
-  expect(result.args).toEqual(["--ozone-platform=wayland", ...result.input]);
+  expect(result.args).toEqual(["--ozone-platform=wayland", "--", ...result.input]);
 });
 
 it.each(["--ozone-platform wayland", "--ozone-platform-hint auto"])(
@@ -154,7 +168,7 @@ it.each(["--ozone-platform wayland", "--ozone-platform-hint auto"])(
       namespaces: true,
       env: { DISPLAY: ":0", PASEO_ELECTRON_FLAGS: flags },
     });
-    expect(result.args).toEqual([...flags.split(" "), ...result.input]);
+    expect(result.args).toEqual([flags.replace(" ", "="), "--", ...result.input]);
   },
 );
 
@@ -177,4 +191,17 @@ it("places environment backend switches before CLI arguments without removing pr
       forceCli: false,
     }),
   ).toEqual(args);
+});
+
+it("treats a backend switch in the CLI prompt as text", async () => {
+  const args = ["agent", "send", "ID", "--prompt", "--ozone-platform=wayland"];
+  const result = await launch({ namespaces: true, args, env: { DISPLAY: ":0" } });
+  expect(result.args).toEqual(["--ozone-platform=x11", "--", ...args]);
+});
+
+it("does not treat CLI prompt data as a sandbox override", async () => {
+  const args = ["agent", "send", "ID", "--prompt", "--no-sandbox"];
+  const result = await launch({ namespaces: true, args });
+  expect(result.args).toEqual(["--", ...args]);
+  expect(result.stderr).toContain("[linux-sandbox] enabled");
 });

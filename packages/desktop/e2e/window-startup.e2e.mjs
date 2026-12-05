@@ -96,12 +96,12 @@ async function launchBackgroundBrowser() {
         getTabContents: () => tab,
         listRegisteredBrowserIds: () => ["background"],
         listRegisteredBrowserIdsForWorkspace: () => ["background"],
-        getBrowserWorkspaceId: () => "workspace",
+        getBrowserScope: () => ({ workspaceId: "workspace", serverId: "background" }),
         getWorkspaceActiveBrowserId: () => "background",
       };
       const run = command => executeAutomationCommand({
         type: "browser.automation.execute.request", requestId: "background", workspaceId: "workspace", command,
-      }, registry);
+      }, registry, { serverId: "background", uploadRoot: null });
       global.captureBackground = async color => {
         if (color[0] > 0) await tab.sendDebugCommand("Emulation.setDeviceMetricsOverride", {
           width: 800, height: 600, deviceScaleFactor: 1, mobile: false,
@@ -140,12 +140,25 @@ async function launchBackgroundBrowser() {
           width: 1600, height: 1200, deviceScaleFactor: 2, mobile: false,
         }});
         await native("command", { method: "Runtime.evaluate", params: { expression: "scrollTo(0,0)" } });
+        await native("command", { method: "Runtime.evaluate", params: { expression:
+          ${JSON.stringify("document.body.innerHTML = '<div style=\"position:fixed;inset:0;background:linear-gradient(to bottom right, rgb(230,30,30) 49%, rgb(30,30,230) 51%)\"></div>'")}
+        } });
         await native("frame");
         await new Promise(resolve => setTimeout(resolve, 1600));
         const frame = await native("frame");
         const image = nativeImage.createFromBuffer(Buffer.from(frame.data.split(",")[1], "base64"));
         await native("command", { method: "Emulation.clearDeviceMetricsOverride" });
-        return { reported: { width: frame.width, height: frame.height }, encoded: image.getSize() };
+        const encoded = image.getSize();
+        const pixels = image.toBitmap();
+        const color = (x, y) => {
+          const offset = (Math.floor(y * encoded.height) * encoded.width + Math.floor(x * encoded.width)) * 4;
+          return pixels[offset + 2] > pixels[offset] ? "red" : "blue";
+        };
+        return {
+          reported: { width: frame.width, height: frame.height },
+          encoded,
+          colors: [color(0.1, 0.1), color(0.9, 0.9)],
+        };
       };
       global.captureWhilePaused = async () => {
         await native("command", { method: "Debugger.enable" });
@@ -223,6 +236,7 @@ try {
   expect(await desktop.evaluate(() => global.captureHighDpi())).toEqual({
     reported: { width: 1280, height: 960 },
     encoded: { width: 1280, height: 960 },
+    colors: ["red", "blue"],
   });
   console.log(
     "Native quiet-page capture bounds high-DPI JPEG pixels and reports encoded dimensions",

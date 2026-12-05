@@ -7,12 +7,53 @@ import type {
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
+import { COMMAND_CENTER_FILES_SUBLIST_ID } from "./sublist";
 
 export interface WorkspaceCommandCenterLabelChoice {
   name: string;
   /** Whether the current workspace already carries this label. */
   assigned: boolean;
   icon?: CommandCenterIcon;
+}
+
+export interface WorkspaceFileSearchContributionInput {
+  sectionTitle: string;
+  title: string;
+  placeholder: string;
+  icon?: CommandCenterIcon;
+  shortcutKeys?: ShortcutKey[][];
+}
+
+/**
+ * Single owner of the `Search files` Command Center action and sub-list definition. Registered
+ * whenever a workspace route is active (even while the workspace directory is still loading), so
+ * the `Search files` action and `Cmd+P` share the exact same availability rule and sub-list.
+ */
+export function buildWorkspaceFileSearchContribution(
+  input: WorkspaceFileSearchContributionInput,
+): CommandCenterContribution {
+  return {
+    id: "search-files",
+    group: "workspace",
+    groupRank: -1,
+    rank: 0.5,
+    keywords: ["search", "files", "find", "open", "quick", "path"],
+    visibility: "always",
+    presentation: {
+      kind: "action",
+      title: input.title,
+      sectionTitle: input.sectionTitle,
+      icon: input.icon,
+      shortcutKeys: input.shortcutKeys,
+      testId: "command-center-search-files",
+    },
+    sublist: {
+      kind: "workspace-files",
+      id: COMMAND_CENTER_FILES_SUBLIST_ID,
+      title: input.title,
+      placeholder: input.placeholder,
+    },
+  };
 }
 
 export interface WorkspaceCommandCenterLabels {
@@ -29,12 +70,14 @@ export interface WorkspaceCommandCenterLabels {
   previousTab: string;
   nextTab: string;
   closeCurrentTab: string;
-  renameTab: string;
+  renameAgent: string;
+  renameTerminal: string;
   reloadAgent: string;
   copyResumeCommand: string;
   copyAgentId: string;
   copyTerminalId: string;
   copyFilePath: string;
+  revealInFiles: string;
   closeTabsLeft: string;
   closeTabsRight: string;
   closeOtherTabs: string;
@@ -93,6 +136,7 @@ export interface WorkspaceCommandCenterIcons {
 
 export interface WorkspaceCommandCenterShortcuts {
   newAgent?: ShortcutKey[][];
+  searchFiles?: ShortcutKey[][];
   newTerminal?: ShortcutKey[][];
   splitRight?: ShortcutKey[][];
   splitDown?: ShortcutKey[][];
@@ -299,7 +343,10 @@ function buildActiveTabContributions(
       buildQueryAction(source, {
         id: "tab:rename-current",
         rank: 33,
-        title: source.labels.renameTab,
+        title:
+          source.activeTabKind === "agent"
+            ? source.labels.renameAgent
+            : source.labels.renameTerminal,
         keywords: ["tab", "rename", "current"],
         icon: source.icons.rename,
         action: { id: "workspace.tab.rename-current", scope: "workspace" },
@@ -346,6 +393,14 @@ function buildActiveTabContributions(
         keywords: ["tab", "file", "copy", "path"],
         icon: source.icons.copy,
         action: { id: "workspace.tab.copy-file-path", scope: "workspace" },
+      }),
+      buildQueryAction(source, {
+        id: "tab:reveal-in-files",
+        rank: 37,
+        title: source.labels.revealInFiles,
+        keywords: ["tab", "file", "reveal", "files", "explorer"],
+        icon: source.icons.files,
+        action: { id: "workspace.tab.reveal-in-files", scope: "workspace" },
       }),
     );
   }

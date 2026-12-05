@@ -1,6 +1,7 @@
 import { isTurnBoundary, isTurnTrigger } from "../turn-membership";
 import {
   getStreamItemMessageId,
+  getAssistantReply,
   type StreamItem,
   type ThoughtItem,
   type TimelinePosition,
@@ -44,9 +45,14 @@ function summarizeTurn(
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): OverviewSummary {
   const calls: (ToolCallItem | ThoughtItem)[] = [];
+  const countedSources = new Set<string>();
   for (const item of items) {
-    if ((item.kind === "tool_call" || item.kind === "thought") && !isTurnTrigger(item))
-      calls.push(...(getGroupedCalls(item.id) ?? [item]));
+    const source = item.kind === "plugin" ? item.source : item;
+    if (!source || (source.kind !== "tool_call" && source.kind !== "thought")) continue;
+    if (isTurnTrigger(source) || countedSources.has(source.id)) continue;
+    // One source tool call can render as several plugin cards.
+    countedSources.add(source.id);
+    calls.push(...(getGroupedCalls(source.id) ?? [source]));
   }
   return summarizeToolCalls(calls);
 }
@@ -100,25 +106,18 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction";
-}
-
-function isAssistantReply(item: StreamItem): boolean {
-  return (
-    item.kind === "assistant_message" ||
-    (item.kind === "plugin" && item.sourceKind === "assistant_message")
-  );
+  return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {
   for (let index = end - 1; index >= start; index -= 1) {
     const item = tail[index]!;
-    if (!isAssistantReply(item)) continue;
+    if (!getAssistantReply(item)) continue;
     const messageId = getStreamItemMessageId(item);
     // A transformer can split one reply into several cards; keep the whole reply visible.
     while (index > start) {
       const previous = tail[index - 1]!;
-      if (!isAssistantReply(previous) || getStreamItemMessageId(previous) !== messageId) break;
+      if (!getAssistantReply(previous) || getStreamItemMessageId(previous) !== messageId) break;
       index -= 1;
     }
     return index;
@@ -156,7 +155,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(tools) && !folded.some(isAssistantReply)) {
+    if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }

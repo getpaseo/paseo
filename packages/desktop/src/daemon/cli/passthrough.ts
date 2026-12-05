@@ -5,7 +5,6 @@ const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
 const IGNORED_ARG_PREFIXES = [
   "-psn_",
   "--class=",
-  "--no-sandbox",
   "--remote-debugging-port=",
   "--ozone-platform=",
   "--ozone-platform-hint=",
@@ -24,10 +23,14 @@ export function parsePassthroughCliArgs(input: {
   for (; index < input.argv.length; index++) {
     const arg = input.argv[index]!;
     if (BACKEND_SWITCHES.has(arg)) {
-      index++;
+      if (input.argv[index + 1] && !input.argv[index + 1]!.startsWith("-")) index++;
       continue;
     }
-    if (IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
+    if (arg === "--") {
+      index++;
+      break;
+    }
+    if (arg === "--no-sandbox" || IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
       continue;
     }
     break;

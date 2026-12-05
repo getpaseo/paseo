@@ -286,22 +286,13 @@ async function captureStillFrame(
 ): Promise<void> {
   const generation = capture.generation;
   const capturedAt = Date.now();
-  const metrics = await contents.debugger.sendCommand("Page.getLayoutMetrics");
-  const {
-    pageX: x,
-    pageY: y,
-    clientWidth: width,
-    clientHeight: height,
-  } = metrics.cssVisualViewport;
-  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0)
-    throw new Error("Native guest viewport is unavailable");
-  const scale = Math.min(1, MAX_FRAME_WIDTH / width, MAX_FRAME_HEIGHT / height);
+  // Capture the composited viewport as-is. A CSS viewport clip can tile a
+  // parked surface when the widget and emulated viewport have different sizes.
   const result = await contents.debugger.sendCommand("Page.captureScreenshot", {
     format: "jpeg",
     quality: FRAME_QUALITY,
     fromSurface: true,
     captureBeyondViewport: false,
-    clip: { x, y, width, height, scale },
   });
   if (contents.isDestroyed() || capture.generation !== generation) return;
   if (

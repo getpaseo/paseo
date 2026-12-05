@@ -16,6 +16,7 @@ export function resolveWorkspaceCommandCenterShortcuts({
   return {
     newAgent:
       resolveShortcutKeysForAction("workspace-tab-target-agent", overrides, platform) ?? undefined,
+    searchFiles: resolveShortcutKeysForAction("search-files", overrides, platform) ?? undefined,
     newTerminal:
       resolveShortcutKeysForAction("workspace-terminal-new", overrides, platform) ?? undefined,
     splitRight:

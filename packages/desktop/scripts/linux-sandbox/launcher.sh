@@ -13,25 +13,65 @@ fi
 # Ozone must be selected before Electron initializes the windowing system.
 set -f
 backend_requested=false
-for arg in "$@"; do
-  case "$arg" in
-    --ozone-platform|--ozone-platform=*|--ozone-platform-hint|--ozone-platform-hint=*) backend_requested=true ;;
-  esac
-done
-backend_value_pending=false
-backend_flags=
-for flag in ${PASEO_ELECTRON_FLAGS:-}; do
-  if [ "$backend_value_pending" = true ]; then
-    backend_flags="$backend_flags $flag"
-    backend_value_pending=false
+no_sandbox_requested=false
+backend_switch=
+parsing_options=true
+# Chromium needs --switch=value. Only normalize options before the CLI command.
+for arg do
+  shift
+  if [ "$parsing_options" = false ]; then
+    set -- "$@" "$arg"
     continue
   fi
-  case "$flag" in
+  if [ -n "$backend_switch" ]; then
+    case "$arg" in
+      -*) set -- "$@" "$backend_switch" ;;
+      *)
+        set -- "$@" "$backend_switch=$arg"
+        backend_switch=
+        continue
+        ;;
+    esac
+    backend_switch=
+  fi
+  case "$arg" in
     --ozone-platform|--ozone-platform-hint)
-      backend_flags="$backend_flags $flag"
       backend_requested=true
-      backend_value_pending=true
+      backend_switch="$arg"
+      continue
       ;;
+    --ozone-platform=*|--ozone-platform-hint=*) backend_requested=true ;;
+    --) parsing_options=false ;;
+    --no-sandbox) no_sandbox_requested=true ;;
+    --class=*|--remote-debugging-port=*|-psn_*) ;;
+    *)
+      # Chromium parses switches even after a positional command. Protect the
+      # entire CLI tail, including prompt text that looks like a native switch.
+      set -- "$@" --
+      parsing_options=false
+      ;;
+  esac
+  set -- "$@" "$arg"
+done
+if [ -n "$backend_switch" ]; then
+  set -- "$@" "$backend_switch"
+fi
+backend_switch=
+backend_flags=
+for flag in ${PASEO_ELECTRON_FLAGS:-}; do
+  if [ -n "$backend_switch" ]; then
+    case "$flag" in
+      -*) backend_switch= ;;
+      *)
+        backend_flags="$backend_flags $backend_switch=$flag"
+        backend_switch=
+        backend_requested=true
+        continue
+        ;;
+    esac
+  fi
+  case "$flag" in
+    --ozone-platform|--ozone-platform-hint) backend_switch="$flag" ;;
     --ozone-platform=*|--ozone-platform-hint=*)
       backend_flags="$backend_flags $flag"
       backend_requested=true
@@ -45,13 +85,11 @@ if [ -n "${DISPLAY:-}" ] && [ "$backend_requested" = false ]; then
   set -- --ozone-platform=x11 "$@"
 fi
 
-for arg in "$@"; do
-  if [ "$arg" = '--no-sandbox' ]; then
-    export PASEO_DESKTOP_SANDBOX_REASON='requested by --no-sandbox'
-    printf '[linux-sandbox] disabled: %s\n' "$PASEO_DESKTOP_SANDBOX_REASON" >&2 || true
-    exec "$executable" "$@"
-  fi
-done
+if [ "$no_sandbox_requested" = true ]; then
+  export PASEO_DESKTOP_SANDBOX_REASON='requested by --no-sandbox'
+  printf '[linux-sandbox] disabled: %s\n' "$PASEO_DESKTOP_SANDBOX_REASON" >&2 || true
+  exec "$executable" "$@"
+fi
 
 # Match main's whitespace-separated debugging flags without evaluating shell code.
 for flag in ${PASEO_ELECTRON_FLAGS:-}; do
