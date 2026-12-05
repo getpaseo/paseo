@@ -14,6 +14,7 @@ import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { HostFilter } from "@/components/hosts/host-filter";
 import type { HostPickerHost } from "@/components/hosts/host-picker";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -295,7 +296,7 @@ export function PluginSurfaceScreen() {
       ) : (
         <ScreenHeader left={headerLeft} right={headerRight} />
       )}
-      <View style={styles.body}>
+      <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
         {plugin && surface && client ? (
           <SurfaceErrorBoundary
             key={`${serverId}/${pluginId}/${identity?.kind}/${contributionId}`}
@@ -318,7 +319,7 @@ export function PluginSurfaceScreen() {
             onAllow={allowPlugin}
           />
         )}
-      </View>
+      </BottomSafeAreaInset>
     </View>
   );
 }
@@ -330,6 +331,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   body: {
     flex: 1,
+    minHeight: 0,
   },
   loading: {
     flex: 1,

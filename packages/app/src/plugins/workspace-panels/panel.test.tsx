@@ -4,7 +4,14 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { Text } from "react-native";
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+  type EdgeInsets,
+} from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SheetBottomInset } from "@/components/adaptive-modal-sheet";
 import { PaneProvider } from "@/panels/pane-context";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -142,7 +149,7 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     vi.unstubAllGlobals();
   });
 
-  function mountTab(tabId: string) {
+  function mountTab(tabId: string, options?: { insets?: EdgeInsets; insideSheet?: boolean }) {
     const container = document.createElement("div");
     containers.push(container);
     document.body.appendChild(container);
@@ -184,10 +191,22 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
         [tab, revision],
       );
       if (!paneValue) return null;
-      return (
+      const panelTree = (
         <PaneProvider value={paneValue}>
           <PanelComponent />
         </PaneProvider>
+      );
+      const body = options?.insideSheet ? (
+        <SheetBottomInset testID="sheet-body">{panelTree}</SheetBottomInset>
+      ) : (
+        panelTree
+      );
+      return options?.insets ? (
+        <SafeAreaInsetsContext.Provider value={options.insets}>
+          {body}
+        </SafeAreaInsetsContext.Provider>
+      ) : (
+        body
       );
     }
 
@@ -465,5 +484,169 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     });
 
     expect(mounted.container.textContent).toBe("Plugin failed: transform boom");
+  });
+
+  it.each([48, 34])(
+    "applies paddingBottom=%i on workspace panels and zeroes descendant bottom inset",
+    async (bottom) => {
+      const plugin = installPluginWithBundle(`(function(require) {
+        const React = require("react");
+        const { Text } = require("react-native");
+        return { default: function(client) {
+          client.addWorkspacePanel({
+            id: "decision",
+            title: "Decision",
+            icon: "File",
+            Component: () => React.createElement(Text, null, "placeholder"),
+          });
+          return function() {};
+        }};
+      })`);
+      plugin.workspacePanels[0] = {
+        ...plugin.workspacePanels[0]!,
+        Component: function SafeAreaProbePanel() {
+          const insets = useSafeAreaInsets();
+          return <Text testID="panel-descendant-insets">{`${insets.top}|${insets.bottom}`}</Text>;
+        },
+      };
+
+      const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+      const opened = layout.open({ panelId: "decision" });
+      const mounted = mountTab(opened.tabId, {
+        insets: { top: 24, right: 0, bottom, left: 0 },
+      });
+      await mounted.render();
+
+      const boundary = mounted.container.querySelector(
+        '[data-testid="plugin-panel-safe-area"]',
+      ) as HTMLElement | null;
+      expect(boundary).toBeInstanceOf(HTMLElement);
+      expect(boundary?.style.paddingBottom).toBe(`${bottom}px`);
+      expect(
+        mounted.container.querySelector('[data-testid="panel-descendant-insets"]')?.textContent,
+      ).toBe("24|0");
+    },
+  );
+
+  it("applies bottom safe-area inset on agent panels and zeroes descendant bottom inset", async () => {
+    useSessionStore.getState().setAgents(SERVER_ID, new Map([["a1", createAgent("a1")]]));
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addAgentPanel({
+          id: "agent-panel",
+          title: "Agent panel",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "placeholder"),
+        });
+        return function() {};
+      }};
+    })`);
+    plugin.workspacePanels[0] = {
+      ...plugin.workspacePanels[0]!,
+      Component: function SafeAreaProbeAgentPanel() {
+        const insets = useSafeAreaInsets();
+        return <Text testID="agent-descendant-bottom">{String(insets.bottom)}</Text>;
+      },
+    };
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "agent-panel", params: { agentId: "a1" } });
+    const mounted = mountTab(opened.tabId, {
+      insets: { top: 24, right: 0, bottom: 48, left: 0 },
+    });
+    await mounted.render();
+
+    const boundary = mounted.container.querySelector(
+      '[data-testid="plugin-panel-safe-area"]',
+    ) as HTMLElement | null;
+    expect(boundary?.style.paddingBottom).toBe("48px");
+    expect(
+      mounted.container.querySelector('[data-testid="agent-descendant-bottom"]')?.textContent,
+    ).toBe("0");
+  });
+
+  it("does not double-pad plugin panels rendered inside SheetBottomInset", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "placeholder"),
+        });
+        return function() {};
+      }};
+    })`);
+    plugin.workspacePanels[0] = {
+      ...plugin.workspacePanels[0]!,
+      Component: function SafeAreaProbePanel() {
+        const insets = useSafeAreaInsets();
+        return <Text testID="sheet-panel-bottom">{String(insets.bottom)}</Text>;
+      },
+    };
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId, {
+      insets: { top: 24, right: 0, bottom: 48, left: 0 },
+      insideSheet: true,
+    });
+    await mounted.render();
+
+    const sheet = mounted.container.querySelector(
+      '[data-testid="sheet-body"]',
+    ) as HTMLElement | null;
+    const boundary = mounted.container.querySelector(
+      '[data-testid="plugin-panel-safe-area"]',
+    ) as HTMLElement | null;
+    expect(sheet?.style.paddingBottom).toBe("48px");
+    expect(boundary).toBeInstanceOf(HTMLElement);
+    expect(boundary?.style.paddingBottom).toBe("");
+    expect(mounted.container.querySelector('[data-testid="sheet-panel-bottom"]')?.textContent).toBe(
+      "0",
+    );
+  });
+
+  it("adds no bottom padding on plugin panels when insets.bottom is 0", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "placeholder"),
+        });
+        return function() {};
+      }};
+    })`);
+    plugin.workspacePanels[0] = {
+      ...plugin.workspacePanels[0]!,
+      Component: function SafeAreaProbePanel() {
+        const insets = useSafeAreaInsets();
+        return <Text testID="zero-panel-bottom">{String(insets.bottom)}</Text>;
+      },
+    };
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId, {
+      insets: { top: 0, right: 0, bottom: 0, left: 0 },
+    });
+    await mounted.render();
+
+    const boundary = mounted.container.querySelector(
+      '[data-testid="plugin-panel-safe-area"]',
+    ) as HTMLElement | null;
+    expect(boundary).toBeInstanceOf(HTMLElement);
+    expect(boundary?.style.paddingBottom).toBe("");
+    expect(mounted.container.querySelector('[data-testid="zero-panel-bottom"]')?.textContent).toBe(
+      "0",
+    );
   });
 });
