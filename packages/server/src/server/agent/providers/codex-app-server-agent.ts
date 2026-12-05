@@ -3,6 +3,13 @@ import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
 import {
+  type CodexPromptInput,
+  type CodexSkillPromptBlock,
+  hasCodexSkillMentionCandidate,
+  resolveCodexSkillMentions,
+  type ResolvedCodexSkillMentions,
+} from "./codex/skill-mentions.js";
+import {
   AgentTurnStartCanceledError,
   getAgentStreamEventTurnId,
   type AgentCreateConfigUnattendedInput,
@@ -21,7 +28,6 @@ import {
   type AgentPermissionResponse,
   type AgentPermissionResult,
   type AgentProviderNotice,
-  type AgentPromptContentBlock,
   type AgentPromptInput,
   type AgentRunOptions,
   type AgentRunResult,
@@ -3590,12 +3596,6 @@ async function readCodexConfiguredDefaults(
   return mergeCodexConfiguredDefaults(savedConfigDefaults, configReadDefaults);
 }
 
-interface CodexSkillPromptBlock {
-  type: "skill";
-  name: string;
-  path: string;
-}
-
 function enabledCodexSkills(
   entries: unknown[],
 ): Array<{ name: string; description: string; path: string }> {
@@ -3620,8 +3620,6 @@ function enabledCodexSkills(
   return Array.from(skillsByName.values());
 }
 
-type CodexPromptContentBlock = AgentPromptContentBlock | CodexSkillPromptBlock;
-type CodexPromptInput = string | CodexPromptContentBlock[];
 interface CodexTextElement {
   byteRange: {
     start: number;
@@ -4714,12 +4712,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       return null;
     }
     const parsed = this.parseSlashCommandInput(prompt);
-    if (!parsed) {
+    if (!parsed || !parsed.commandName.startsWith("prompts:")) {
       return null;
     }
     try {
-      const commands = await this.listCommands();
-      return commands.some((command) => command.name === parsed.commandName) ? parsed : null;
+      const prompts = await listCodexCustomPrompts(this.codexHome);
+      return prompts.some((command) => command.name === parsed.commandName) ? parsed : null;
     } catch (error) {
       this.logger.warn(
         { err: error, commandName: parsed.commandName },
@@ -4733,31 +4731,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     commandName: string,
     args?: string,
   ): Promise<CodexPromptInput> {
-    if (commandName.startsWith("prompts:")) {
-      const promptName = commandName.slice("prompts:".length);
-      const promptPath = path.join(this.codexHome, "prompts", `${promptName}.md`);
-      const raw = await fs.readFile(promptPath, "utf8");
-      const parsed = parseFrontMatter(raw);
-      return expandCodexCustomPrompt(parsed.body, args);
-    }
+    const promptName = commandName.slice("prompts:".length);
+    const promptPath = path.join(this.codexHome, "prompts", `${promptName}.md`);
+    const raw = await fs.readFile(promptPath, "utf8");
+    const parsed = parseFrontMatter(raw);
+    return expandCodexCustomPrompt(parsed.body, args);
+  }
 
-    if (this.connectionState === "disconnected") {
-      await this.connect();
-    } else {
-      await this.loadSkills();
+  private async resolveMentionedSkills(
+    prompt: AgentPromptInput,
+  ): Promise<ResolvedCodexSkillMentions> {
+    if (!hasCodexSkillMentionCandidate(prompt)) {
+      return { skills: [], prompt };
     }
-    const skill = this.cachedSkills?.find((entry) => entry.name === commandName);
-    if (skill) {
-      const trimmedArgs = args?.trim() ?? "";
-      const text = trimmedArgs ? `$${skill.name} ${trimmedArgs}` : `$${skill.name}`;
-      const input: CodexPromptContentBlock[] = [
-        { type: "skill", name: skill.name, path: skill.path },
-        { type: "text", text },
-      ];
-      return input;
-    }
-
-    return args ? `$${commandName} ${args}` : `$${commandName}`;
+    await this.loadSkills();
+    return resolveCodexSkillMentions(prompt, this.cachedSkills ?? []);
   }
 
   private async buildTurnStartParams(
@@ -4956,7 +4944,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const slashCommand = await this.resolveSlashCommandInvocation(prompt);
       const effectivePrompt = slashCommand
         ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-        : prompt;
+        : (await this.resolveMentionedSkills(prompt)).prompt;
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
@@ -5012,6 +5000,32 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private async canSteerPrompt(
+    prompt: AgentPromptInput,
+    admission: {
+      client: CodexAppServerClientLike;
+      threadId: string;
+      nativeTurnId: string;
+      foregroundTurnId: string;
+    },
+  ): Promise<boolean> {
+    if (this.tryHandleOutOfBand(prompt)) {
+      return false;
+    }
+    if (await this.resolveSlashCommandInvocation(prompt)) {
+      return false;
+    }
+    if (!this.matchesSteerAdmission(admission)) {
+      return false;
+    }
+    // Codex app-server only resolves skills at turn start (turn/steer ignores skill items and
+    // $skill mentions), so fall back to turn replacement whenever a steered prompt mentions a skill.
+    if ((await this.resolveMentionedSkills(prompt)).skills.length > 0) {
+      return false;
+    }
+    return this.matchesSteerAdmission(admission);
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
@@ -5032,12 +5046,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!nativeTurnId) {
       return { status: "unavailable" };
     }
-    if (await this.resolveSlashCommandInvocation(prompt)) return { status: "unavailable" };
-    if (!this.matchesSteerAdmission({ client, threadId, nativeTurnId, foregroundTurnId })) {
+    const admission = { client, threadId, nativeTurnId, foregroundTurnId };
+    if (!(await this.canSteerPrompt(prompt, admission))) {
       return { status: "unavailable" };
     }
     const input = await this.buildUserInput(prompt);
-    if (!this.matchesSteerAdmission({ client, threadId, nativeTurnId, foregroundTurnId })) {
+    if (!this.matchesSteerAdmission(admission)) {
       return { status: "unavailable" };
     }
     try {
