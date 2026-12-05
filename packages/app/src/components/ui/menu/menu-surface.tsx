@@ -717,7 +717,8 @@ function MenuSheetCanvasBody({
           metricsRef.current.frameHeight = null;
           metricsRef.current.bodyHeight = null;
           metricsRef.current.contentEndY = null;
-          metricsRef.current.scrollLayoutHeight = null;
+          // Retain the previous scrollLayoutHeight until reportLayoutHeight fires so switching to
+          // automatic sizing at the same pixel height never leaves tryCommitScroll blocked.
           scrollMeasuring.value = true;
           return;
         }

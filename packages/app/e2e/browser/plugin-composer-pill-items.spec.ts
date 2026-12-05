@@ -405,13 +405,27 @@ async function runCommand(page: Page, title: string) {
 }
 
 async function expectStill(subject: Locator) {
-  let previous: Buffer | null = null;
+  let previous: {
+    buffer: Buffer;
+    box: { x: number; y: number; width: number; height: number };
+  } | null = null;
   await expect
     .poll(
       async () => {
-        const current = await subject.screenshot();
-        const still = previous !== null && current.equals(previous);
-        previous = current;
+        const box = await subject.boundingBox();
+        if (!box || box.width <= 0 || box.height <= 0) {
+          previous = null;
+          return false;
+        }
+        const buffer = await subject.screenshot();
+        const still =
+          previous !== null &&
+          Math.abs(box.x - previous.box.x) < 0.5 &&
+          Math.abs(box.y - previous.box.y) < 0.5 &&
+          Math.abs(box.width - previous.box.width) < 0.5 &&
+          Math.abs(box.height - previous.box.height) < 0.5 &&
+          buffer.equals(previous.buffer);
+        previous = { buffer, box };
         return still;
       },
       { intervals: [150] },
