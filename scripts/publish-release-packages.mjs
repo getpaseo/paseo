@@ -336,7 +336,14 @@ async function publishCanary(options, version, { dryRun, otp }, { runNpm, sleep 
   }
 }
 
+function validatePublishOptions(options) {
+  if (options.package !== undefined && options.canarySuffix === undefined) {
+    throw new Error("A package selector requires a canary suffix.");
+  }
+}
+
 export async function publishReleasePackages(options = {}, deps = {}) {
+  validatePublishOptions(options);
   const runNpm = deps.runNpm ?? defaultRunNpm;
   const sleep = deps.sleep ?? defaultSleep;
   let beta = Boolean(options.beta);

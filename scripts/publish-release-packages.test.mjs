@@ -498,3 +498,22 @@ test("canary reports a publish conflict instead of accepting an existing version
     /EPUBLISHCONFLICT/,
   );
 });
+
+test("rejects a package selector without a canary suffix before invoking npm", async () => {
+  let called = false;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0", package: "@getpaseo/highlight" },
+        {
+          runNpm() {
+            called = true;
+            return ok();
+          },
+          sleep: noSleep,
+        },
+      ),
+    /canary suffix/i,
+  );
+  assert.equal(called, false);
+});

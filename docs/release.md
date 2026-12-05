@@ -70,7 +70,8 @@ Choose `@getpaseo/highlight` or `all`, then run the workflow. The default suffix
 Set `dry_run` to preview publication without publishing. For a live run, verify provenance on npmjs.com.
 
 To clean up, run `npm dist-tag rm <pkg> canary` for each published package.
-To remove a published version, run `npm unpublish <pkg>@<version>` within 72 hours.
+Check [npm's unpublish policy](https://docs.npmjs.com/policies/unpublish/) before running `npm unpublish <pkg>@<version>`.
+If npm does not permit removal, run `npm deprecate <pkg>@<version> "Canary test"` instead.
 
 ## Main stays open
 
