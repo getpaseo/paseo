@@ -263,9 +263,9 @@ test("import preserves the Codex thread model, reasoning effort, and Plan mode",
     const sessionId = await seedNativePlanThread(cwd, env);
     const expectedRequest = { model: "gpt-5.4", reasoning: { effort: "high" } };
     expect(endpoint.lastRequest()).toMatchObject(expectedRequest);
-    const provider = new CodexAppServerAgentClient(createTestLogger(), { env });
     const daemon = await createTestPaseoDaemon({
-      agentClients: { codex: provider },
+      agentClients: {},
+      providerOverrides: { codex: { env: { CODEX_HOME: cwd }, options: { service_tier: "fast" } } },
       paseoHomeRoot: cwd,
     });
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -281,6 +281,7 @@ test("import preserves the Codex thread model, reasoning effort, and Plan mode",
         model: "gpt-5.4",
         thinkingOptionId: "high",
         runtimeInfo: { extra: { collaborationMode: "Plan" } },
+        options: { plan_mode: true, service_tier: "default" },
       });
       await client.setAgentOptions(agent.id, { plan_mode: false });
       expect(await client.fetchAgent(agent.id)).toMatchObject({
@@ -288,6 +289,7 @@ test("import preserves the Codex thread model, reasoning effort, and Plan mode",
           model: "gpt-5.4",
           thinkingOptionId: "high",
           runtimeInfo: { extra: { collaborationMode: "Default" } },
+          options: { plan_mode: false, service_tier: "default" },
         },
       });
     } finally {
