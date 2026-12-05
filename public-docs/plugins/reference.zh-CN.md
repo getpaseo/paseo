@@ -1796,6 +1796,20 @@ client.addWorkspacePanel({
 });
 ```
 
+当用户能看到该标签页时，`visible` 为 `true`：它是其窗格的活动标签页、窗格正在显示、并且其工作区在屏幕上。
+用户切换标签页、隐藏 Explorer 或前往其他工作区或界面时，它变为 `false`。非活动标签页仍保持挂载，因此可以用
+它暂停轮询或动画。面板上方的 sheet、对话框和菜单不会改变它。在 Paseo 0.19.1 及更早的应用中它为 `undefined`：
+
+```tsx
+function ReviewPanel({ visible }: PluginWorkspacePanelProps) {
+  const paused = visible === false;
+  // ...
+}
+```
+
+标签页所在的窗格、它是否为该窗格的活动标签页以及 Explorer 是否打开，请从[工作区布局](#workspace-layout)读取：
+用 `useWorkspaceLayout(workspaceId, (state) => ...)` 选择它们，并在 `state.tabs` 中按 `tab.id` 找到你的标签页。
+
 `tab.setModified(boolean)` 标记未保存的更改，并在关闭前询问。`tab.setTitle(title)` 在面板挂载期间覆盖该标签页的标题；传入 `null` 或 `""` 可恢复为面板的静态 `title`（如需兼容旧版应用，请使用 `tab.setTitle?.(title)`）。`tab.state` 是由面板定义的持久化
 JSON，初始为 `undefined`；`tab.setState(value)` 替换整个值。每个标签页拥有独立状态。
 Paseo 只保存状态，不解释其内容。用 `useTabState(tab, schema, defaultState)` 验证它：
