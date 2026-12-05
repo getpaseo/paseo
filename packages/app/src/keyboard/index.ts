@@ -20,3 +20,14 @@ export type { BrowserKeyboardPolicy } from "./internal/sources/electron-browser"
 export { useHardwareKeyboardPresent } from "./availability";
 export { readPressModifiers } from "./internal/press-modifiers";
 export type { PressModifiers } from "./internal/press-modifiers";
+export { createKeybindingRegistry, DuplicateKeybindingError } from "./internal/keybinding-registry";
+export type {
+  DisplayPlatform,
+  EffectiveKeybinding,
+  KeybindingConflict,
+  KeybindingDispatchResult,
+  KeybindingInput,
+  KeybindingRegistry,
+  KeybindingRegistryOptions,
+} from "./internal/keybinding-registry";
+export type { When, WhenClause } from "./internal/when";

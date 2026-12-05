@@ -1,14 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { createActionRegistry, createActionScopeStore, type ActionInvocation } from "@/actions";
 import {
-  DEFAULT_BINDINGS,
   UNASSIGNED_COMBO,
+  type KeyboardShortcutContext,
   type KeyboardShortcutInput,
   type ShortcutOverrides,
 } from "@/keyboard/keyboard-shortcuts";
 import { createShortcutOverrideStore } from "@/keyboard/shortcut-override-store";
-import { createActionRegistry } from "./action-registry";
-import { createActionScopeStore } from "./action-scope-store";
-import { createKeybindingRegistry, fromLegacyShortcutBinding } from "./keybinding-registry";
+import { createKeybindingRegistry, DuplicateKeybindingError } from "./keybinding-registry";
 
 function keyEvent(overrides: Partial<KeyboardShortcutInput>): KeyboardShortcutInput {
   return {
@@ -23,21 +22,47 @@ function keyEvent(overrides: Partial<KeyboardShortcutInput>): KeyboardShortcutIn
   };
 }
 
-describe("KeybindingRegistry", () => {
-  it("registers and removes bindings at runtime with reactive notifications", () => {
-    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+const MAC_OTHER: KeyboardShortcutContext = {
+  isMac: true,
+  usesDesktopBindings: true,
+  focusScope: "other",
+  commandCenterOpen: false,
+};
 
-    let runs = 0;
-    actionRegistry.registerAction({
-      id: "inbox/item.next",
-      title: "Next item",
+function createHarness(input: { chordTimeoutMs?: number } = {}) {
+  const scopes = createActionScopeStore();
+  const actions = createActionRegistry({ scopes });
+  const registry = createKeybindingRegistry({
+    actions,
+    scopes,
+    ...(input.chordTimeoutMs !== undefined ? { chordTimeoutMs: input.chordTimeoutMs } : {}),
+  });
+  const ran: string[] = [];
+  function runnable(id: string): void {
+    actions.registerAction({
+      id,
+      title: id,
       run: () => {
-        runs += 1;
+        ran.push(id);
       },
     });
+  }
+  function press(
+    event: Partial<KeyboardShortcutInput>,
+    context: Partial<KeyboardShortcutContext> = {},
+  ) {
+    return registry.dispatchKeyDown(keyEvent(event), { ...MAC_OTHER, ...context });
+  }
+  return { scopes, actions, registry, ran, runnable, press };
+}
 
+const KEY_J = { key: "j", code: "KeyJ" };
+const CMD_K = { key: "k", code: "KeyK", metaKey: true };
+
+describe("KeybindingRegistry", () => {
+  it("registers and removes bindings at runtime with notifications", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("inbox/item.next");
     let notifications = 0;
     registry.subscribe(() => {
       notifications += 1;
@@ -49,26 +74,26 @@ describe("KeybindingRegistry", () => {
       combo: "Cmd+J",
     });
     expect(notifications).toBe(1);
-    expect(registry.getBinding("inbox-next")?.combo).toBe("Cmd+J");
+    expect(press({ ...KEY_J, metaKey: true }).handled).toBe(true);
+    expect(ran).toEqual(["inbox/item.next"]);
 
-    const hit = registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ", metaKey: true }));
-    expect(hit.handled).toBe(true);
-    expect(runs).toBe(1);
-
+    unregister();
     unregister();
     expect(notifications).toBe(2);
     expect(registry.getBinding("inbox-next")).toBeNull();
-
-    const miss = registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ", metaKey: true }));
-    expect(miss.handled).toBe(false);
-    expect(runs).toBe(1);
+    expect(press({ ...KEY_J, metaKey: true }).handled).toBe(false);
     registry.dispose();
   });
 
-  it("preserves all legacy DEFAULT_BINDINGS ids and merges with ShortcutOverrideStore", async () => {
-    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+  it("keeps legacy binding ids so ShortcutOverrideStore overrides apply", async () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("paseo/command-center.toggle");
+    registry.registerBinding({
+      id: "command-center-toggle-cmd-k-mac",
+      actionId: "paseo/command-center.toggle",
+      combo: "Cmd+K",
+      when: { mac: true },
+    });
 
     let cache: ShortcutOverrides = {};
     const overrideStore = createShortcutOverrideStore({
@@ -79,324 +104,397 @@ describe("KeybindingRegistry", () => {
           registry.setOverrides(next);
         },
       },
-      storage: {
-        write: async () => {},
-        remove: async () => {},
-      },
+      storage: { write: async () => {}, remove: async () => {} },
       onError: () => {},
     });
 
-    // Register every legacy binding converted via fromLegacyShortcutBinding.
-    const unregisterDefaults = registry.registerBindings(
-      DEFAULT_BINDINGS.map(fromLegacyShortcutBinding),
-    );
-    expect(registry.getBindings()).toHaveLength(DEFAULT_BINDINGS.length);
-    for (const legacy of DEFAULT_BINDINGS) {
-      expect(registry.getBinding(legacy.id)?.id).toBe(legacy.id);
-    }
-
-    // Verify registry preserves all legacy binding IDs; clean up legacy set and test
-    // override round-trip on a namespaced action id with the legacy binding id.
-    unregisterDefaults();
-
-    let opened = 0;
-    const legacyCommandCenter = DEFAULT_BINDINGS.find(
-      (b) => b.id === "command-center-toggle-cmd-k-mac",
-    )!;
-    registry.registerBinding({
-      ...fromLegacyShortcutBinding(legacyCommandCenter),
-      actionId: "paseo/command-center.toggle",
-    });
-    actionRegistry.registerAction({
-      id: "paseo/command-center.toggle",
-      title: "Toggle Command Center",
-      run: () => {
-        opened += 1;
-      },
-    });
-
-    // Default Cmd+K works.
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true })).handled,
-    ).toBe(true);
-    expect(opened).toBe(1);
-
-    // Override via ShortcutOverrideStore using the legacy binding id.
     await overrideStore.set("command-center-toggle-cmd-k-mac", "Cmd+J");
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true })).handled,
-    ).toBe(false);
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ", metaKey: true })).handled,
-    ).toBe(true);
-    expect(opened).toBe(2);
+    expect(press(CMD_K).handled).toBe(false);
+    expect(press({ ...KEY_J, metaKey: true }).handled).toBe(true);
 
-    // Clear (unassign) via ShortcutOverrideStore.
     await overrideStore.clear("command-center-toggle-cmd-k-mac");
     expect(registry.getBinding("command-center-toggle-cmd-k-mac")?.combo).toBe("");
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ", metaKey: true })).handled,
-    ).toBe(false);
+    expect(press({ ...KEY_J, metaKey: true }).handled).toBe(false);
 
-    // Reset restores default Cmd+K.
     await overrideStore.remove("command-center-toggle-cmd-k-mac");
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true })).handled,
-    ).toBe(true);
-    expect(opened).toBe(3);
+    expect(press(CMD_K).handled).toBe(true);
+    expect(ran).toEqual(["paseo/command-center.toggle", "paseo/command-center.toggle"]);
 
-    // Verify UNASSIGNED_COMBO matches null semantics.
     registry.setOverrides({ "command-center-toggle-cmd-k-mac": UNASSIGNED_COMBO });
     expect(registry.getBinding("command-center-toggle-cmd-k-mac")?.parsedChord).toEqual([]);
     registry.dispose();
   });
+});
 
-  it("orders matches by when specificity and falls through when handlers decline or are disabled", () => {
-    const scopeStore = createActionScopeStore({ mac: true, focusScope: "other" });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-    const calls: string[] = [];
+describe("KeybindingRegistry precedence", () => {
+  it("fires the binding of the innermost active scope, in either registration order", () => {
+    for (const order of [
+      ["list", "popover"],
+      ["popover", "list"],
+    ]) {
+      const { registry, scopes, runnable, press, ran } = createHarness();
+      runnable("inbox/list.next");
+      runnable("inbox/popover.next");
+      for (const name of order) {
+        registry.registerBinding({
+          id: `${name}-next`,
+          actionId: `inbox/${name}.next`,
+          combo: "J",
+          when: { scope: `inbox/${name}` },
+        });
+      }
+      const releaseList = scopes.activate("inbox/list");
+      const releasePopover = scopes.activate("inbox/popover");
 
-    let listHandlerEnabled = true;
-    let listHandlerDecline = false;
+      expect(press(KEY_J).binding?.id).toBe("popover-next");
+      releasePopover();
+      expect(press(KEY_J).binding?.id).toBe("list-next");
+      releaseList();
+      expect(press(KEY_J).handled).toBe(false);
+      expect(ran).toEqual(["inbox/popover.next", "inbox/list.next"]);
+      registry.dispose();
+    }
+  });
 
-    actionRegistry.registerAction({
-      id: "paseo/global.enter",
-      title: "Global Enter",
-      run: () => {
-        calls.push("global");
-      },
-    });
-    actionRegistry.registerAction({
-      id: "inbox/list.open",
-      title: "Open List Item",
-    });
-    actionRegistry.registerHandler(
-      "inbox/list.open",
-      () => {
-        if (listHandlerDecline) {
-          calls.push("list-declined");
-          return { handled: false };
-        }
-        calls.push("list-handled");
-        return true;
-      },
-      { enabled: () => listHandlerEnabled },
-    );
-
-    actionRegistry.registerAction({
-      id: "inbox/modal.confirm",
-      title: "Confirm Modal",
-      run: () => {
-        calls.push("modal");
-      },
-    });
-
+  it("lets sibling surfaces share a key through their own scopes", () => {
+    const { registry, scopes, runnable, press } = createHarness();
+    runnable("inbox/list.next");
+    runnable("inbox/preview.next");
     registry.registerBindings([
+      { id: "list-next", actionId: "inbox/list.next", combo: "J", when: { scope: "inbox/list" } },
       {
-        id: "global-enter",
-        actionId: "paseo/global.enter",
-        combo: "Enter",
-        when: { commandCenter: false, terminal: false },
-      },
-      {
-        id: "list-enter",
-        actionId: "inbox/list.open",
-        combo: "Enter",
-        when: { scope: "inbox/list1" },
-      },
-      {
-        id: "modal-enter",
-        actionId: "inbox/modal.confirm",
-        combo: "Enter",
-        when: { overlayOpen: true },
+        id: "preview-next",
+        actionId: "inbox/preview.next",
+        combo: "J",
+        when: { scope: "inbox/preview" },
       },
     ]);
-
-    const enter = keyEvent({ key: "Enter", code: "Enter" });
-
-    // With only global active, global handles Enter.
-    expect(registry.dispatchKeyDown(enter).binding?.id).toBe("global-enter");
-    expect(calls).toEqual(["global"]);
-
-    // With list1 active, scoped binding wins over global.
-    const releaseList = scopeStore.activate("inbox/list1");
-    expect(registry.dispatchKeyDown(enter).binding?.id).toBe("list-enter");
-    expect(calls).toEqual(["global", "list-handled"]);
-
-    // When list handler declines (`handled: false`), dispatch falls through to global.
-    listHandlerDecline = true;
-    expect(registry.dispatchKeyDown(enter).binding?.id).toBe("global-enter");
-    expect(calls).toEqual(["global", "list-handled", "list-declined", "global"]);
-
-    // When list handler has `enabled: false`, dispatch skips it and falls through to global.
-    listHandlerDecline = false;
-    listHandlerEnabled = false;
-    expect(registry.dispatchKeyDown(enter).binding?.id).toBe("global-enter");
-    expect(calls).toEqual(["global", "list-handled", "list-declined", "global", "global"]);
-
-    // When overlayOpen is true, overlay binding beats scoped binding.
-    listHandlerEnabled = true;
-    scopeStore.setContext({ overlayOpen: true });
-    expect(registry.dispatchKeyDown(enter).binding?.id).toBe("modal-enter");
-    expect(calls).toEqual(["global", "list-handled", "list-declined", "global", "global", "modal"]);
-
+    const releasePreview = scopes.activate("inbox/preview");
+    expect(press(KEY_J).binding?.id).toBe("preview-next");
+    releasePreview();
+    const releaseList = scopes.activate("inbox/list");
+    expect(press(KEY_J).binding?.id).toBe("list-next");
     releaseList();
     registry.dispose();
   });
 
-  it("enforces editable: false on unmodified or Shift-only printable keys for both defaults and rebinds (D522)", () => {
-    const scopeStore = createActionScopeStore({ mac: true, focusScope: "editable" });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-    const calls: string[] = [];
-
-    actionRegistry.registerAction({
-      id: "inbox/archive",
-      title: "Archive",
-      run: () => {
-        calls.push("archive");
+  it("prefers the earliest registered binding at equal rank and falls through when it declines", () => {
+    const { registry, actions, scopes, runnable, press } = createHarness();
+    runnable("paseo/fallback");
+    let declines = true;
+    actions.registerHandler(
+      "inbox/list.archive",
+      () => (declines ? { handled: false } : undefined),
+      {
+        scope: "inbox/list",
       },
-    });
-    actionRegistry.registerAction({
-      id: "inbox/help",
-      title: "Help",
-      run: () => {
-        calls.push("help");
-      },
-    });
-    actionRegistry.registerAction({
-      id: "inbox/tab-next",
-      title: "Tab Next",
-      run: () => {
-        calls.push("tab-next");
-      },
-    });
-
+    );
     registry.registerBindings([
+      { id: "core-e", actionId: "paseo/fallback", combo: "Cmd+E" },
+      { id: "plugin-e", actionId: "paseo/plugin.e", combo: "Cmd+E" },
       {
-        id: "default-printable",
-        actionId: "inbox/archive",
-        combo: "J",
+        id: "list-e",
+        actionId: "inbox/list.archive",
+        combo: "Cmd+E",
+        when: { scope: "inbox/list" },
       },
+    ]);
+    runnable("paseo/plugin.e");
+    const cmdE = { key: "e", code: "KeyE", metaKey: true };
+
+    expect(press(cmdE).binding?.id).toBe("core-e");
+    const release = scopes.activate("inbox/list");
+    expect(press(cmdE).binding?.id).toBe("core-e");
+    declines = false;
+    expect(press(cmdE).binding?.id).toBe("list-e");
+    release();
+    registry.dispose();
+  });
+
+  it("evaluates bindings against the state passed with the key event", () => {
+    const { registry, runnable, press } = createHarness();
+    runnable("paseo/pane.focus.left");
+    registry.registerBinding({
+      id: "pane-focus-left",
+      actionId: "paseo/pane.focus.left",
+      combo: "Cmd+Shift+ArrowLeft",
+      when: { mac: true, editable: false },
+    });
+    const event = { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, shiftKey: true };
+    expect(press(event, { focusScope: "message-input" }).handled).toBe(false);
+    expect(press(event, { isMac: false }).handled).toBe(false);
+    expect(press(event).handled).toBe(true);
+    registry.dispose();
+  });
+});
+
+describe("KeybindingRegistry printable keys", () => {
+  it("guards unmodified and Shift-only printable keys from typing surfaces on defaults and rebinds (D522)", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("inbox/archive");
+    runnable("inbox/help");
+    runnable("inbox/tab.next");
+    registry.registerBindings([
+      { id: "printable", actionId: "inbox/archive", combo: "J" },
+      { id: "shift-printable", actionId: "inbox/help", combo: "Shift+?" },
       {
-        id: "default-shift-printable",
-        actionId: "inbox/help",
-        combo: "Shift+?",
-      },
-      {
-        id: "rebound-from-mod",
-        actionId: "inbox/tab-next",
+        id: "rebound",
+        actionId: "inbox/tab.next",
         combo: "Cmd+Shift+ArrowRight",
         when: { mac: true, editable: false },
       },
     ]);
+    const shiftQuestion = { key: "?", code: "Slash", shiftKey: true };
 
-    // Default printable keys do not fire in editable focusScope.
-    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(false);
+    for (const focusScope of ["editable", "message-input", "terminal"] as const) {
+      expect(press(KEY_J, { focusScope }).handled).toBe(false);
+      expect(press(shiftQuestion, { focusScope }).handled).toBe(false);
+    }
+    expect(press(KEY_J, { focusScope: "command-center", commandCenterOpen: true }).handled).toBe(
+      false,
+    );
+
+    registry.setOverrides({ rebound: "Shift+K" });
     expect(
-      registry.dispatchKeyDown(keyEvent({ key: "?", code: "Slash", shiftKey: true })).handled,
+      press({ key: "K", code: "KeyK", shiftKey: true }, { focusScope: "editable" }).handled,
     ).toBe(false);
-
-    // Rebinding to a Shift-only printable key preserves/enforces editable: false.
-    registry.setOverrides({ "rebound-from-mod": "Shift+K" });
+    registry.setOverrides({ rebound: "Alt+K" });
     expect(
-      registry.dispatchKeyDown(keyEvent({ key: "K", code: "KeyK", shiftKey: true })).handled,
-    ).toBe(false);
-
-    // Rebinding to a non-printable key like Alt+K drops the default editable: false guard.
-    registry.setOverrides({ "rebound-from-mod": "Alt+K" });
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "˚", code: "KeyK", altKey: true })).handled,
-    ).toBe(true);
-    expect(calls).toEqual(["tab-next"]);
-
-    // Printable keys are also blocked in terminal and command-center focus scopes.
-    scopeStore.setContext({ focusScope: "terminal" });
-    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(false);
-    scopeStore.setContext({ focusScope: "command-center", commandCenter: true });
-    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(false);
-
-    // Outside editable/terminal/command-center scopes, default printable keys fire.
-    scopeStore.setContext({ focusScope: "other", commandCenter: false });
-    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(true);
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "?", code: "Slash", shiftKey: true })).handled,
-    ).toBe(true);
-    expect(calls).toEqual(["tab-next", "archive", "help"]);
-
-    // Rebinding a default printable binding to a non-printable combo must use
-    // the original input.when without synthetic terminal/commandCenter guards.
-    registry.setOverrides({ "default-printable": "Mod+1" });
-    expect(registry.getBinding("default-printable")?.when).toBeUndefined();
-    scopeStore.setContext({ focusScope: "terminal" });
-    expect(
-      registry.dispatchKeyDown(keyEvent({ key: "1", code: "Digit1", metaKey: true })).handled,
+      press({ key: "˚", code: "KeyK", altKey: true }, { focusScope: "editable" }).handled,
     ).toBe(true);
 
+    expect(press(KEY_J).handled).toBe(true);
+    expect(press(shiftQuestion).handled).toBe(true);
+    expect(ran).toEqual(["inbox/tab.next", "inbox/archive", "inbox/help"]);
+
+    registry.setOverrides({ printable: "Mod+1" });
+    expect(registry.getBinding("printable")?.when).toBeUndefined();
+    registry.dispose();
+  });
+});
+
+describe("KeybindingRegistry payload", () => {
+  it("passes plugin payloads through untouched and adds the pressed digit for Digit bindings", () => {
+    const { registry, actions, press } = createHarness();
+    const invocations: ActionInvocation[] = [];
+    actions.registerHandler("inbox/folder.open", (invocation) => {
+      invocations.push(invocation);
+    });
+    const archive = { type: "index", folder: "archive" };
+    const delta = { type: "delta", delta: 1 };
+    registry.registerBindings([
+      { id: "open-archive", actionId: "inbox/folder.open", combo: "Cmd+A", payload: archive },
+      { id: "open-delta", actionId: "inbox/folder.open", combo: "Cmd+D", payload: delta },
+      { id: "open-index", actionId: "inbox/folder.open", combo: "Cmd+Digit", payload: archive },
+    ]);
+
+    press({ key: "a", code: "KeyA", metaKey: true });
+    press({ key: "d", code: "KeyD", metaKey: true });
+    press({ key: "3", code: "Digit3", metaKey: true });
+
+    expect(invocations.map(({ payload, index }) => ({ payload, index }))).toEqual([
+      { payload: archive, index: undefined },
+      { payload: delta, index: undefined },
+      { payload: archive, index: 3 },
+    ]);
+    expect(invocations[0]?.payload).toBe(archive);
+    registry.dispose();
+  });
+});
+
+describe("KeybindingRegistry registration identity", () => {
+  it("merges two owners of one binding id, and removing either leaves the other", () => {
+    for (const [removed, remaining] of [
+      ["host-1", "host-2"],
+      ["host-2", "host-1"],
+    ] as const) {
+      const { registry, runnable, press } = createHarness();
+      runnable("inbox/refresh");
+      const binding = { id: "inbox-refresh", actionId: "inbox/refresh", combo: "Cmd+R" };
+      const unregister = {
+        "host-1": registry.registerBinding({ ...binding, owner: "host-1" }),
+        "host-2": registry.registerBinding({ ...binding, owner: "host-2" }),
+      };
+      expect(registry.getBindings()).toHaveLength(1);
+
+      unregister[removed]();
+      expect(registry.getBinding("inbox-refresh")?.owner).toBe(remaining);
+      expect(press({ key: "r", code: "KeyR", metaKey: true }).handled).toBe(true);
+      registry.dispose();
+    }
+  });
+
+  it("rejects a duplicate binding id from the same owner without touching the first", () => {
+    const { registry } = createHarness();
+    registry.registerBinding({ id: "dup", actionId: "inbox/a", combo: "Cmd+1", owner: "h" });
+    expect(() =>
+      registry.registerBinding({ id: "dup", actionId: "inbox/b", combo: "Cmd+2", owner: "h" }),
+    ).toThrow(DuplicateKeybindingError);
+    expect(() =>
+      registry.registerBindings([
+        { id: "x", actionId: "inbox/x", combo: "Cmd+3" },
+        { id: "x", actionId: "inbox/x", combo: "Cmd+4" },
+      ]),
+    ).toThrow(DuplicateKeybindingError);
+    expect(registry.getBinding("dup")?.actionId).toBe("inbox/a");
+    expect(registry.getBinding("x")).toBeNull();
     registry.dispose();
   });
 
-  it("handles multi-step chords, ignores bare modifier presses, and resets on timeout", () => {
+  it("commits registerBindings atomically and notifies once per batch", () => {
+    const { registry } = createHarness();
+    let notifications = 0;
+    registry.subscribe(() => {
+      notifications += 1;
+    });
+    expect(() =>
+      registry.registerBindings([
+        { id: "valid-first", actionId: "paseo/a1", combo: "Cmd+1" },
+        { id: "invalid-second", actionId: "paseo/a2", combo: "Cmd+NotARealKey" },
+      ]),
+    ).toThrow();
+    expect(registry.getBindings()).toEqual([]);
+    expect(notifications).toBe(0);
+
+    const unregister = registry.registerBindings([
+      { id: "b1", actionId: "paseo/a1", combo: "Cmd+1" },
+      { id: "b2", actionId: "paseo/a2", combo: "Cmd+2" },
+    ]);
+    expect(notifications).toBe(1);
+    unregister();
+    unregister();
+    expect(notifications).toBe(2);
+    expect(registry.getBindings()).toEqual([]);
+    registry.dispose();
+  });
+});
+
+describe("KeybindingRegistry chords", () => {
+  it("handles multi-step chords, ignores bare modifiers, and resets on timeout", () => {
     vi.useFakeTimers();
     try {
-      const scopeStore = createActionScopeStore({ mac: true });
-      const actionRegistry = createActionRegistry({ scopeStore });
-      const registry = createKeybindingRegistry({
-        scopeStore,
-        actionRegistry,
-        chordTimeoutMs: 1000,
-      });
-
-      let ran = 0;
-      actionRegistry.registerAction({
-        id: "paseo/chord.test",
-        title: "Chord Test",
-        run: () => {
-          ran += 1;
-        },
-      });
+      const { registry, runnable, press, ran } = createHarness({ chordTimeoutMs: 1000 });
+      runnable("paseo/chord.test");
       registry.registerBinding({
-        id: "chord-binding",
+        id: "chord",
         actionId: "paseo/chord.test",
         combo: "Cmd+K Shift+J",
       });
 
-      const step1 = registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
-      expect(step1.chordPending).toBe(true);
-      expect(step1.preventDefault).toBe(true);
-      expect(registry.getChordState()).toEqual({ step: 1, candidateIds: ["chord-binding"] });
-
-      // Pressing Shift before Shift+J must not reset the pending chord.
-      const modPress = registry.dispatchKeyDown(
-        keyEvent({ key: "Shift", code: "ShiftLeft", shiftKey: true }),
-      );
-      expect(modPress.chordPending).toBe(true);
-      expect(registry.getChordState().step).toBe(1);
-
-      const step2 = registry.dispatchKeyDown(keyEvent({ key: "J", code: "KeyJ", shiftKey: true }));
-      expect(step2.handled).toBe(true);
-      expect(step2.chordPending).toBe(false);
-      expect(ran).toBe(1);
+      const step1 = press(CMD_K);
+      expect(step1).toMatchObject({ chordPending: true, preventDefault: true });
+      expect(registry.getChordState()).toEqual({ step: 1, candidateIds: ["chord"] });
+      expect(press({ key: "Shift", code: "ShiftLeft", shiftKey: true }).chordPending).toBe(true);
+      expect(press({ key: "J", code: "KeyJ", shiftKey: true }).handled).toBe(true);
+      expect(ran).toEqual(["paseo/chord.test"]);
       expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
 
-      // Timeout clears pending chord.
-      registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
-      expect(registry.getChordState().step).toBe(1);
+      press(CMD_K);
       vi.advanceTimersByTime(1000);
       expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
-
       registry.dispose();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("detects static conflicts accurately using whenClausesOverlap", () => {
-    const scopeStore = createActionScopeStore();
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+  it("only reserves a chord prefix while its action can run", () => {
+    const { registry, actions, runnable, press, ran } = createHarness();
+    runnable("paseo/command-center.toggle");
+    registry.registerBindings([
+      { id: "single-cmd-k", actionId: "paseo/command-center.toggle", combo: "Cmd+K" },
+      { id: "chord-cmd-k-j", actionId: "inbox/chord.panel", combo: "Cmd+K J" },
+    ]);
 
+    expect(press(CMD_K)).toMatchObject({ handled: true, chordPending: false });
+
+    let enabled = false;
+    const chordRuns: string[] = [];
+    actions.registerHandler(
+      "inbox/chord.panel",
+      () => {
+        chordRuns.push("chord");
+      },
+      { enabled: () => enabled },
+    );
+    expect(press(CMD_K)).toMatchObject({ handled: true, chordPending: false });
+    expect(ran).toEqual(["paseo/command-center.toggle", "paseo/command-center.toggle"]);
+
+    enabled = true;
+    expect(press(CMD_K).chordPending).toBe(true);
+    expect(press(KEY_J).handled).toBe(true);
+    expect(chordRuns).toEqual(["chord"]);
+    registry.dispose();
+  });
+
+  it("drops a pending chord when its binding is rebound or replaced", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("inbox/chord.run");
+    const unregister = registry.registerBinding({
+      id: "chord-main",
+      actionId: "inbox/chord.run",
+      combo: "Cmd+K J",
+    });
+
+    press(CMD_K);
+    registry.setOverrides({ "chord-main": "Cmd+X L" });
+    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
+
+    registry.setOverrides({});
+    press(CMD_K);
+    expect(registry.getChordState().step).toBe(1);
+    unregister();
+    registry.registerBinding({ id: "chord-main", actionId: "inbox/chord.run", combo: "Cmd+K L" });
+    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
+    expect(press({ key: "l", code: "KeyL" }).handled).toBe(false);
+    expect(ran).toEqual([]);
+    registry.dispose();
+  });
+});
+
+describe("KeybindingRegistry display keys", () => {
+  it("resolves the keys to show for an action on a platform", () => {
+    const { registry } = createHarness();
+    registry.registerBindings([
+      {
+        id: "toggle-mac",
+        actionId: "paseo/sidebar.toggle",
+        combo: "Cmd+B",
+        when: { mac: true },
+        help: {
+          id: "toggle-sidebar",
+          section: "layout",
+          label: "Toggle sidebar",
+          defaultDisplayKeys: ["mod", "shown"],
+        },
+      },
+      {
+        id: "toggle-other",
+        actionId: "paseo/sidebar.toggle",
+        combo: "Ctrl+B",
+        when: { mac: false },
+      },
+      { id: "toggle-alt", actionId: "paseo/sidebar.toggle", combo: "Ctrl+Alt+B" },
+    ]);
+    const mac = { isMac: true, usesDesktopBindings: true };
+    const other = { isMac: false, usesDesktopBindings: true };
+
+    expect(registry.getDisplayKeys("paseo/sidebar.toggle", mac)).toEqual([["mod", "shown"]]);
+    expect(registry.getDisplayKeys("paseo/sidebar.toggle", other)).toEqual([["ctrl", "B"]]);
+
+    registry.setOverrides({ "toggle-mac": "Cmd+Shift+B" });
+    expect(registry.getDisplayKeys("paseo/sidebar.toggle", mac)).toEqual([["mod", "shift", "B"]]);
+
+    registry.setOverrides({ "toggle-mac": UNASSIGNED_COMBO });
+    expect(registry.getDisplayKeys("paseo/sidebar.toggle", mac)).toEqual([["ctrl", "alt", "B"]]);
+    expect(registry.getDisplayKeys("paseo/missing", mac)).toBeNull();
+    registry.dispose();
+  });
+});
+
+describe("KeybindingRegistry conflicts", () => {
+  it("reports overlapping bindings and keeps distinct named scopes apart", () => {
+    const { registry } = createHarness();
     registry.registerBindings([
       {
         id: "list1-archive",
@@ -424,47 +522,26 @@ describe("KeybindingRegistry", () => {
       },
       {
         id: "non-mac-binding",
-        actionId: "paseo/explorer.toggle.win",
+        actionId: "paseo/explorer.win",
         combo: "Cmd+E",
         when: { mac: false },
       },
-      {
-        id: "mod-b",
-        actionId: "paseo/sidebar.left",
-        combo: "Mod+B",
-      },
+      { id: "mod-b", actionId: "paseo/sidebar.left", combo: "Mod+B" },
     ]);
 
-    // list1 vs list2 do not conflict.
-    // Because list2-archive has no mac constraint, it conflicts with global-explorer on mac: true
-    // and with non-mac-binding on mac: false.
-    const list2MacConflicts = registry.findConflictsForBinding(
-      {
-        id: "list2-archive",
-        combo: "Cmd+E",
-        when: { scope: "inbox/list2" },
-      },
-      { mac: true },
-    );
-    expect(list2MacConflicts.map((c) => c.conflictingBinding.id)).toEqual(["global-explorer"]);
-
-    const list2AllPlatformConflicts = registry.findConflictsForBinding("list2-archive");
-    expect(list2AllPlatformConflicts.map((c) => c.conflictingBinding.id).sort()).toEqual([
-      "global-explorer",
-      "non-mac-binding",
-    ]);
-
-    // list1-archive conflicts with list1-duplicate (same scope) AND global-explorer (mac: true) AND non-mac-binding (mac: false).
-    const list1Conflicts = registry.findConflictsForBinding("list1-archive", { mac: true });
-    expect(list1Conflicts.map((c) => c.conflictingBinding.id).sort()).toEqual([
-      "global-explorer",
-      "list1-duplicate",
-    ]);
-
-    // non-mac-binding does not conflict with mac: true global-explorer, nor when queried with mac: true.
+    expect(
+      registry
+        .findConflictsForBinding("list2-archive")
+        .map((c) => c.conflictingBinding.id)
+        .sort(),
+    ).toEqual(["global-explorer", "non-mac-binding"]);
+    expect(
+      registry
+        .findConflictsForBinding("list1-archive", { mac: true })
+        .map((c) => c.conflictingBinding.id)
+        .sort(),
+    ).toEqual(["global-explorer", "list1-duplicate"]);
     expect(registry.findConflictsForBinding("non-mac-binding", { mac: true })).toEqual([]);
-
-    // Proposed candidate Mod+B conflicts with Cmd+B on mac: true, not on mac: false.
     expect(
       registry
         .findConflictsForBinding({ combo: "Cmd+B", when: { mac: true } }, { mac: true })
@@ -473,20 +550,12 @@ describe("KeybindingRegistry", () => {
     expect(
       registry.findConflictsForBinding({ combo: "Cmd+B", when: { mac: false } }, { mac: false }),
     ).toEqual([]);
-
-    // getConflicts reports each conflicting pair once:
-    // (list1-archive, list1-duplicate), (list1-archive, global-explorer),
-    // (list2-archive, global-explorer), (list1-duplicate, global-explorer).
-    const allMacConflicts = registry.getConflicts({ mac: true });
-    expect(allMacConflicts).toHaveLength(4);
+    expect(registry.getConflicts({ mac: true })).toHaveLength(4);
     registry.dispose();
   });
 
-  it("distinguishes shortcuts sharing a physical code when their accepted keys do not overlap", () => {
-    const scopeStore = createActionScopeStore();
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
+  it("distinguishes shortcuts that share a physical code but not a key", () => {
+    const { registry } = createHarness();
     registry.registerBindings([
       { id: "cmd-slash", actionId: "paseo/slash", combo: "Cmd+/", when: { mac: true } },
       { id: "cmd-question", actionId: "paseo/question", combo: "Cmd+?", when: { mac: true } },
@@ -510,40 +579,23 @@ describe("KeybindingRegistry", () => {
         when: { mac: true },
       },
     ]);
-
-    // With Shift and Alt off, Cmd+/ only matches "/" and Cmd+? only matches "?".
     expect(registry.findConflictsForBinding("cmd-slash", { mac: true })).toEqual([]);
-    expect(
-      registry.findConflictsForBinding(
-        { id: "cmd-question", combo: "Cmd+?", when: { mac: true } },
-        { mac: true },
-      ),
-    ).toEqual([]);
-
-    // With Shift on, Cmd+Shift+/ matches both "/" and "?" via shiftedKey, so it collides with Cmd+Shift+?.
     expect(
       registry
         .findConflictsForBinding("cmd-shift-slash", { mac: true })
         .map((c) => c.conflictingBinding.id),
     ).toEqual(["cmd-shift-question"]);
-
-    // With Alt on, both use physical Slash code fallback and collide.
     expect(
       registry
         .findConflictsForBinding("cmd-alt-slash", { mac: true })
         .map((c) => c.conflictingBinding.id),
     ).toEqual(["cmd-alt-question"]);
-
-    // Globally only the genuinely colliding pairs are reported.
     expect(registry.getConflicts({ mac: true })).toHaveLength(2);
     registry.dispose();
   });
 
-  it("matches setOverrides editable stripping when previewing non-printable rebind conflicts", () => {
-    const scopeStore = createActionScopeStore();
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
+  it("previews a rebind with the same guards setOverrides would apply", () => {
+    const { registry } = createHarness();
     registry.registerBindings([
       {
         id: "pane-focus-left",
@@ -552,251 +604,36 @@ describe("KeybindingRegistry", () => {
         when: { mac: true, editable: false },
       },
       {
-        id: "editable-only-digit",
-        actionId: "inbox/insert-snippet",
+        id: "editable-digit",
+        actionId: "inbox/snippet",
         combo: "Cmd+1",
         when: { mac: true, editable: true },
       },
       {
         id: "other-j",
-        actionId: "inbox/other-j",
+        actionId: "inbox/other.j",
         combo: "J",
         when: { mac: true, focusScope: "other" },
       },
     ]);
 
-    // Previewing a non-printable rebind for an existing binding strips editable: false,
-    // matching setOverrides and detecting conflicts against editable: true bindings.
     expect(
       registry
         .findConflictsForBinding({ id: "pane-focus-left", combo: "Mod+1" }, { mac: true })
         .map((c) => c.conflictingBinding.id),
-    ).toEqual(["editable-only-digit"]);
+    ).toEqual(["editable-digit"]);
 
-    expect(
-      registry
-        .findConflictsForBinding(
-          { combo: "Mod+1", when: { mac: true, editable: false }, isOverride: true },
-          { mac: true },
-        )
-        .map((c) => c.conflictingBinding.id),
-    ).toEqual(["editable-only-digit"]);
-
-    // Previewing a printable rebind preserves editable: false, terminal: false, and commandCenter: false.
-    const printableConflicts = registry.findConflictsForBinding(
+    const printable = registry.findConflictsForBinding(
       { id: "pane-focus-left", combo: "J" },
       { mac: true },
     );
-    expect(printableConflicts.map((c) => c.conflictingBinding.id)).toEqual(["other-j"]);
-    expect(printableConflicts[0]?.binding.when).toEqual({
+    expect(printable.map((c) => c.conflictingBinding.id)).toEqual(["other-j"]);
+    expect(printable[0]?.binding.when).toEqual({
       mac: true,
       editable: false,
       terminal: false,
       commandCenter: false,
     });
-
-    registry.dispose();
-  });
-
-  it("falls through to single-key bindings when a chord action has no enabled handler", () => {
-    const scopeStore = createActionScopeStore({ mac: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let singleRuns = 0;
-    let chordRuns = 0;
-    let chordHandlerEnabled = false;
-
-    // Chord action has no `run` — it relies on a mounted React handler.
-    actionRegistry.registerAction({
-      id: "inbox/chord.panel",
-      title: "Chord Panel Action",
-    });
-    actionRegistry.registerAction({
-      id: "paseo/command-center.toggle",
-      title: "Toggle Command Center",
-      run: () => {
-        singleRuns += 1;
-      },
-    });
-
-    registry.registerBindings([
-      {
-        id: "single-cmd-k",
-        actionId: "paseo/command-center.toggle",
-        combo: "Cmd+K",
-      },
-      {
-        id: "chord-cmd-k-j",
-        actionId: "inbox/chord.panel",
-        combo: "Cmd+K J",
-      },
-    ]);
-
-    const cmdK = keyEvent({ key: "k", code: "KeyK", metaKey: true });
-
-    // 1. No mounted handler: prefix falls through directly to single-key Cmd+K without chordPending.
-    const unmountedResult = registry.dispatchKeyDown(cmdK);
-    expect(unmountedResult.handled).toBe(true);
-    expect(unmountedResult.chordPending).toBe(false);
-    expect(unmountedResult.binding?.id).toBe("single-cmd-k");
-    expect(singleRuns).toBe(1);
-
-    // 2. Mounted handler with enabled: false: still falls through to single-key Cmd+K.
-    const unregisterHandler = actionRegistry.registerHandler(
-      "inbox/chord.panel",
-      () => {
-        chordRuns += 1;
-        return true;
-      },
-      { enabled: () => chordHandlerEnabled },
-    );
-    const disabledResult = registry.dispatchKeyDown(cmdK);
-    expect(disabledResult.handled).toBe(true);
-    expect(disabledResult.chordPending).toBe(false);
-    expect(singleRuns).toBe(2);
-
-    // 3. Mounted handler enabled: enters chordPending and completes on J.
-    chordHandlerEnabled = true;
-    const pendingResult = registry.dispatchKeyDown(cmdK);
-    expect(pendingResult.chordPending).toBe(true);
-    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(true);
-    expect(chordRuns).toBe(1);
-
-    unregisterHandler();
-    registry.dispose();
-  });
-
-  it("batches registerBindings cleanup into a single rebuild and notification", () => {
-    const scopeStore = createActionScopeStore({ mac: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let notifications = 0;
-    registry.subscribe(() => {
-      notifications += 1;
-    });
-
-    const unregisterBatch = registry.registerBindings([
-      { id: "b1", actionId: "paseo/a1", combo: "Cmd+1" },
-      { id: "b2", actionId: "paseo/a2", combo: "Cmd+2" },
-      { id: "b3", actionId: "paseo/a3", combo: "Cmd+3" },
-    ]);
-    expect(notifications).toBe(1);
-    expect(registry.getBindings()).toHaveLength(3);
-
-    unregisterBatch();
-    unregisterBatch(); // Idempotent second call must not notify again.
-    expect(notifications).toBe(2);
-    expect(registry.getBindings()).toHaveLength(0);
-
-    registry.dispose();
-  });
-
-  it("drops pending chord candidates when overridden or replaced with a different prefix", () => {
-    const scopeStore = createActionScopeStore({ mac: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let runs = 0;
-    actionRegistry.registerAction({
-      id: "inbox/chord.run",
-      title: "Chord Run",
-      run: () => {
-        runs += 1;
-      },
-    });
-    registry.registerBinding({
-      id: "chord-main",
-      actionId: "inbox/chord.run",
-      combo: "Cmd+K J",
-    });
-
-    // Enter step 1 on Cmd+K.
-    const step1 = registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
-    expect(step1.chordPending).toBe(true);
-    expect(registry.getChordState()).toEqual({ step: 1, candidateIds: ["chord-main"] });
-
-    // Override to a different prefix (Cmd+X L) while mid-chord: pending chord must reset.
-    registry.setOverrides({ "chord-main": "Cmd+X L" });
-    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
-    expect(registry.dispatchKeyDown(keyEvent({ key: "l", code: "KeyL" })).handled).toBe(false);
-    expect(runs).toBe(0);
-
-    // Re-enter step 1 on Cmd+X, then re-register the same id: replaced entry must reset chord.
-    registry.setOverrides({});
-    registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
-    expect(registry.getChordState().step).toBe(1);
-    registry.registerBinding({
-      id: "chord-main",
-      actionId: "inbox/chord.run",
-      combo: "Cmd+K L",
-    });
-    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
-    expect(registry.dispatchKeyDown(keyEvent({ key: "l", code: "KeyL" })).handled).toBe(false);
-    expect(runs).toBe(0);
-
-    registry.dispose();
-  });
-
-  it("does not reserve a chord prefix when the chord action is absent from ActionRegistry", () => {
-    const scopeStore = createActionScopeStore({ mac: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let singleRuns = 0;
-    actionRegistry.registerAction({
-      id: "paseo/command-center.toggle",
-      title: "Toggle Command Center",
-      run: () => {
-        singleRuns += 1;
-      },
-    });
-
-    registry.registerBindings([
-      {
-        id: "single-cmd-k",
-        actionId: "paseo/command-center.toggle",
-        combo: "Cmd+K",
-      },
-      {
-        id: "chord-unregistered-action",
-        actionId: "inbox/missing.action",
-        combo: "Cmd+K J",
-      },
-    ]);
-
-    const result = registry.dispatchKeyDown(keyEvent({ key: "k", code: "KeyK", metaKey: true }));
-    expect(result.handled).toBe(true);
-    expect(result.chordPending).toBe(false);
-    expect(result.binding?.id).toBe("single-cmd-k");
-    expect(singleRuns).toBe(1);
-    expect(registry.getChordState()).toEqual({ step: 0, candidateIds: [] });
-
-    registry.dispose();
-  });
-
-  it("commits registerBindings atomically without leaving partial entries on parse error", () => {
-    const scopeStore = createActionScopeStore({ mac: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let notifications = 0;
-    registry.subscribe(() => {
-      notifications += 1;
-    });
-
-    expect(() =>
-      registry.registerBindings([
-        { id: "valid-first", actionId: "paseo/a1", combo: "Cmd+1" },
-        { id: "invalid-second", actionId: "paseo/a2", combo: "Cmd+NotARealKey" },
-      ]),
-    ).toThrow();
-
-    expect(registry.getBindings()).toEqual([]);
-    expect(registry.getBinding("valid-first")).toBeNull();
-    expect(notifications).toBe(0);
-
     registry.dispose();
   });
 });

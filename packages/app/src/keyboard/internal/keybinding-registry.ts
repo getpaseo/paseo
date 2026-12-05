@@ -1,30 +1,21 @@
-import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+import type { ActionRegistry, ActionScopeStore } from "@/actions";
 import {
   matchesCombo,
   parseBindingChord,
   parseDigit,
   UNASSIGNED_COMBO,
+  type KeyboardShortcutContext,
   type KeyboardShortcutInput,
-  type ParsedShortcutBinding,
   type ShortcutOverrides,
 } from "@/keyboard/keyboard-shortcuts";
-import { isModifierKeyCode, isPrintableKeyCombo, type KeyCombo } from "@/keyboard/shortcut-string";
-import type { ShortcutKey } from "@/utils/format-shortcut";
-import { actionRegistry, type ActionRegistry } from "./action-registry";
 import {
-  actionScopeStore,
-  isWhenArray,
-  toWhenClauses,
-  whenClausesOverlap,
-  type ActionScopeStore,
-  type When,
-  type WhenClause,
-} from "./action-scope-store";
-
-export type KeybindingPayloadDef =
-  | { type: "index" }
-  | { type: "delta"; delta: 1 | -1 }
-  | { type: "message-input"; kind: MessageInputKeyboardActionKind };
+  chordStringToShortcutKeys,
+  isModifierKeyCode,
+  isPrintableKeyCombo,
+  type KeyCombo,
+} from "@/keyboard/shortcut-string";
+import type { ShortcutKey } from "@/utils/format-shortcut";
+import { rankWhen, toWhenClauses, whenClausesOverlap, type When, type WhenClause } from "./when";
 
 export interface KeybindingHelp {
   id: string;
@@ -35,28 +26,32 @@ export interface KeybindingHelp {
 }
 
 export interface KeybindingInput {
+  /** Stable id. `ShortcutOverrideStore` keys user rebinds by it. */
   id: string;
   actionId: string;
   combo: string;
   when?: When;
+  /** Opaque registrant. Core registers with none (`null`). */
+  owner?: string | null;
   repeat?: false;
   preventDefault?: boolean;
   stopPropagation?: boolean;
-  payload?: KeybindingPayloadDef | unknown;
+  /** Static data passed to the action untouched. */
+  payload?: unknown;
   help?: KeybindingHelp;
 }
 
 export interface EffectiveKeybinding {
   readonly id: string;
   readonly actionId: string;
+  readonly owner: string | null;
   readonly combo: string;
   readonly defaultCombo: string;
   readonly parsedChord: readonly KeyCombo[];
   readonly when?: When;
-  readonly repeat?: false;
   readonly preventDefault: boolean;
   readonly stopPropagation: boolean;
-  readonly payload?: KeybindingPayloadDef | unknown;
+  readonly payload?: unknown;
   readonly help?: KeybindingHelp;
   readonly isOverridden: boolean;
   readonly registeredAt: number;
@@ -95,25 +90,34 @@ export interface KeybindingConflict {
   readonly kind: "exact" | "prefix";
 }
 
+export interface DisplayPlatform {
+  isMac: boolean;
+  usesDesktopBindings: boolean;
+}
+
 export interface KeybindingRegistryOptions {
-  scopeStore?: ActionScopeStore;
-  actionRegistry?: ActionRegistry;
+  actions: ActionRegistry;
+  scopes: ActionScopeStore;
   initialOverrides?: ShortcutOverrides;
   chordTimeoutMs?: number;
 }
 
 export interface KeybindingRegistry {
   registerBinding(binding: KeybindingInput): () => void;
+  /** All or nothing: an invalid combo or duplicate id registers none of them. */
   registerBindings(bindings: readonly KeybindingInput[]): () => void;
   setOverrides(overrides: ShortcutOverrides): void;
   getOverrides(): ShortcutOverrides;
   getBindings(): readonly EffectiveKeybinding[];
   getBinding(id: string): EffectiveKeybinding | null;
+  /** The keys a badge or menu shows for `actionId`, or `null` when it has none on this platform. */
+  getDisplayKeys(actionId: string, platform: DisplayPlatform): ShortcutKey[][] | null;
   getChordState(): RegistryChordState;
   resetChord(): void;
+  /** `context` is the live focus and platform state the key event came from. */
   dispatchKeyDown(
     event: KeyboardShortcutInput,
-    options?: { hostId?: string | null; surfaceId?: string | null },
+    context: KeyboardShortcutContext,
   ): KeybindingDispatchResult;
   getConflicts(options?: ConflictQueryOptions): readonly KeybindingConflict[];
   findConflictsForBinding(
@@ -124,45 +128,164 @@ export interface KeybindingRegistry {
   dispose(): void;
 }
 
+export class DuplicateKeybindingError extends Error {
+  readonly bindingId: string;
+  readonly owner: string | null;
+
+  constructor(bindingId: string, owner: string | null) {
+    super(`Keybinding "${bindingId}" is already registered by owner ${owner ?? "(none)"}`);
+    this.name = "DuplicateKeybindingError";
+    this.bindingId = bindingId;
+    this.owner = owner;
+  }
+}
+
 interface StoredKeybinding {
   readonly input: KeybindingInput;
+  readonly owner: string | null;
   readonly defaultChord: readonly KeyCombo[];
   readonly registeredAt: number;
 }
 
 const DEFAULT_CHORD_TIMEOUT_MS = 1500;
-const EMPTY_CHORD_STATE: RegistryChordState = { step: 0, candidateIds: [] };
+const IDLE_CHORD_STATE: RegistryChordState = { step: 0, candidateIds: [] };
+const UNHANDLED: KeybindingDispatchResult = {
+  handled: false,
+  chordPending: false,
+  preventDefault: false,
+  stopPropagation: false,
+  binding: null,
+};
+const CHORD_PENDING: KeybindingDispatchResult = {
+  handled: false,
+  chordPending: true,
+  preventDefault: true,
+  stopPropagation: true,
+  binding: null,
+};
 
-function applyPrintableGuardsToClause(clause: WhenClause): WhenClause {
-  if (clause.editable === false && clause.terminal === false && clause.commandCenter === false) {
-    return clause;
-  }
-  return {
-    ...clause,
-    editable: false,
-    terminal: false,
-    commandCenter: false,
-  };
+// --- Printable-key guard (D522) ---
+
+const PRINTABLE_GUARD = { editable: false, terminal: false, commandCenter: false } as const;
+
+function isClauseList(when: When): when is readonly WhenClause[] {
+  return Array.isArray(when);
 }
 
-function withEditableFalseForPrintable(
-  when: When | undefined,
-  parsedChord: readonly KeyCombo[],
-): When | undefined {
-  const firstCombo = parsedChord[0];
-  if (!firstCombo || !isPrintableKeyCombo(firstCombo)) {
+function mapWhen(when: When, map: (clause: WhenClause) => WhenClause): When {
+  return isClauseList(when) ? when.map(map) : map(when);
+}
+
+/** An unmodified or Shift-only printable first key would type into text, so it never fires there. */
+function guardPrintable(when: When | undefined, chord: readonly KeyCombo[]): When | undefined {
+  const first = chord[0];
+  if (!first || !isPrintableKeyCombo(first)) {
     return when;
   }
   if (when === undefined) {
-    return { editable: false, terminal: false, commandCenter: false };
+    return { ...PRINTABLE_GUARD };
   }
-  if (isWhenArray(when)) {
-    return when.map(applyPrintableGuardsToClause);
-  }
-  return applyPrintableGuardsToClause(when);
+  return mapWhen(when, (clause) => ({ ...clause, ...PRINTABLE_GUARD }));
 }
 
-function combosMatchExactly(left: KeyCombo, right: KeyCombo): boolean {
+/**
+ * `editable: false` on a default describes its shipped combo, such as
+ * Cmd+Shift+Arrow that also selects text. A rebind drops it, unless the new
+ * combo is printable and the D522 guard applies.
+ */
+function whenForOverride(when: When | undefined, chord: readonly KeyCombo[]): When | undefined {
+  if (chord[0] && isPrintableKeyCombo(chord[0])) {
+    return guardPrintable(when, chord);
+  }
+  if (when === undefined) {
+    return undefined;
+  }
+  return mapWhen(when, (clause) => {
+    if (clause.editable !== false) return clause;
+    const { editable: _editable, ...rest } = clause;
+    return rest;
+  });
+}
+
+// --- Effective bindings ---
+
+function parseChord(combo: string, repeat: false | undefined): KeyCombo[] {
+  const chord = parseBindingChord(combo);
+  const last = chord.at(-1);
+  if (repeat === false && last) {
+    last.repeat = false;
+  }
+  return chord;
+}
+
+function buildEffective(
+  stored: StoredKeybinding,
+  resolved: {
+    combo: string;
+    parsedChord: readonly KeyCombo[];
+    when: When | undefined;
+    isOverridden: boolean;
+  },
+): EffectiveKeybinding {
+  const { input } = stored;
+  let help = input.help;
+  if (resolved.isOverridden && help?.defaultDisplayKeys) {
+    const { defaultDisplayKeys: _shipped, ...rest } = help;
+    help = rest;
+  }
+  return {
+    id: input.id,
+    actionId: input.actionId,
+    owner: stored.owner,
+    combo: resolved.combo,
+    defaultCombo: input.combo,
+    parsedChord: resolved.parsedChord,
+    ...(resolved.when !== undefined ? { when: resolved.when } : {}),
+    preventDefault: input.preventDefault ?? true,
+    stopPropagation: input.stopPropagation ?? true,
+    ...(input.payload !== undefined ? { payload: input.payload } : {}),
+    ...(help !== undefined ? { help } : {}),
+    isOverridden: resolved.isOverridden,
+    registeredAt: stored.registeredAt,
+  };
+}
+
+function resolveEffective(
+  stored: StoredKeybinding,
+  overrides: ShortcutOverrides,
+): EffectiveKeybinding {
+  const { input, defaultChord } = stored;
+  const override = overrides[input.id];
+  if (override === UNASSIGNED_COMBO || override === "") {
+    return buildEffective(stored, {
+      combo: "",
+      parsedChord: [],
+      when: input.when,
+      isOverridden: true,
+    });
+  }
+  if (typeof override === "string") {
+    try {
+      const parsedChord = parseChord(override, input.repeat);
+      return buildEffective(stored, {
+        combo: override,
+        parsedChord,
+        when: whenForOverride(input.when, parsedChord),
+        isOverridden: true,
+      });
+    } catch {
+      // An unparseable stored override falls back to the default combo.
+    }
+  }
+  return buildEffective(stored, {
+    combo: input.combo,
+    parsedChord: defaultChord,
+    when: guardPrintable(input.when, defaultChord),
+    isOverridden: false,
+  });
+}
+
+function combosEqual(left: KeyCombo, right: KeyCombo): boolean {
   return (
     left.code === right.code &&
     left.key === right.key &&
@@ -176,151 +299,22 @@ function combosMatchExactly(left: KeyCombo, right: KeyCombo): boolean {
   );
 }
 
-function stripEditableFalse(clause: WhenClause): WhenClause {
-  if (clause.editable !== false) {
-    return clause;
-  }
-  const { editable: _editable, ...rest } = clause;
-  return rest;
-}
-
-function resolveOverriddenWhen(
-  when: When | undefined,
-  parsedChord: readonly KeyCombo[],
-): When | undefined {
-  const firstCombo = parsedChord[0];
-  if (firstCombo && isPrintableKeyCombo(firstCombo)) {
-    return withEditableFalseForPrintable(when, parsedChord);
-  }
-  if (when === undefined) {
-    return undefined;
-  }
-  if (isWhenArray(when)) {
-    return when.map(stripEditableFalse);
-  }
-  return stripEditableFalse(when);
-}
-
-function parseChordWithRepeat(combo: string, repeat: false | undefined): KeyCombo[] {
-  const parsedChord = parseBindingChord(combo);
-  const lastCombo = parsedChord.at(-1);
-  if (repeat === false && lastCombo) {
-    lastCombo.repeat = false;
-  }
-  return parsedChord;
-}
-
-function buildEffectiveBinding(input: {
-  stored: StoredKeybinding;
-  combo: string;
-  parsedChord: readonly KeyCombo[];
-  when: When | undefined;
-  help: KeybindingHelp | undefined;
-  isOverridden: boolean;
-}): EffectiveKeybinding {
-  const { stored, combo, parsedChord, when, help, isOverridden } = input;
-  const { input: source, registeredAt } = stored;
-  return {
-    id: source.id,
-    actionId: source.actionId,
-    combo,
-    defaultCombo: source.combo,
-    parsedChord,
-    ...(when !== undefined ? { when } : {}),
-    ...(source.repeat !== undefined ? { repeat: source.repeat } : {}),
-    preventDefault: source.preventDefault ?? true,
-    stopPropagation: source.stopPropagation ?? true,
-    ...(source.payload !== undefined ? { payload: source.payload } : {}),
-    ...(help !== undefined ? { help } : {}),
-    isOverridden,
-    registeredAt,
-  };
-}
-
-function stripDefaultDisplayKeys(help: KeybindingHelp | undefined): KeybindingHelp | undefined {
-  if (!help?.defaultDisplayKeys) {
-    return help;
-  }
-  const { defaultDisplayKeys: _dropped, ...rest } = help;
-  return rest;
-}
-
-function resolveEffectiveBinding(
-  stored: StoredKeybinding,
-  overrides: ShortcutOverrides,
-): EffectiveKeybinding {
-  const { input, defaultChord } = stored;
-  const override = overrides[input.id];
-
-  if (override === UNASSIGNED_COMBO || override === "") {
-    return buildEffectiveBinding({
-      stored,
-      combo: "",
-      parsedChord: [],
-      when: input.when,
-      help: input.help,
-      isOverridden: true,
-    });
-  }
-
-  if (typeof override === "string") {
-    try {
-      const parsedChord = parseChordWithRepeat(override, input.repeat);
-      return buildEffectiveBinding({
-        stored,
-        combo: override,
-        parsedChord,
-        when: resolveOverriddenWhen(input.when, parsedChord),
-        help: stripDefaultDisplayKeys(input.help),
-        isOverridden: true,
-      });
-    } catch {
-      // Unparseable persisted overrides fall back to the default binding.
-    }
-  }
-
-  return buildEffectiveBinding({
-    stored,
-    combo: input.combo,
-    parsedChord: defaultChord,
-    when: withEditableFalseForPrintable(input.when, defaultChord),
-    help: input.help,
-    isOverridden: false,
-  });
-}
-
-function isPayloadDef(value: unknown): value is KeybindingPayloadDef {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    (value.type === "index" || value.type === "delta" || value.type === "message-input")
+function matchesPlatform(when: When | undefined, platform: DisplayPlatform): boolean {
+  return toWhenClauses(when).some(
+    (clause) =>
+      (clause.mac === undefined || clause.mac === platform.isMac) &&
+      (clause.desktop === undefined || clause.desktop === platform.usesDesktopBindings),
   );
 }
 
-function resolveEventPayload(
-  payload: KeybindingPayloadDef | unknown,
-  event: KeyboardShortcutInput,
-): unknown {
-  if (payload === undefined) {
-    return undefined;
-  }
-  if (!isPayloadDef(payload)) {
-    return payload;
-  }
-  switch (payload.type) {
-    case "index": {
-      const index = parseDigit(event);
-      return index ? { index } : null;
-    }
-    case "delta":
-      return { delta: payload.delta };
-    case "message-input":
-      return { kind: payload.kind };
-  }
+function displayKeys(binding: EffectiveKeybinding): ShortcutKey[][] {
+  const shipped = binding.help?.defaultDisplayKeys;
+  return shipped ? [shipped] : chordStringToShortcutKeys(binding.combo);
 }
 
-function acceptedComboKeys(combo: KeyCombo): Set<string> | null {
+// --- Static conflicts ---
+
+function acceptedKeys(combo: KeyCombo): Set<string> | null {
   if (combo.key === undefined) {
     return null;
   }
@@ -331,20 +325,21 @@ function acceptedComboKeys(combo: KeyCombo): Set<string> | null {
   return keys;
 }
 
-function comboUsesCodeFallback(combo: KeyCombo): boolean {
+function usesCodeFallback(combo: KeyCombo): boolean {
   return combo.key === undefined || combo.alt === true || combo.codeFallback === true;
 }
 
 function modifiersMatchOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
   const leftMeta = Boolean(left.meta || (mac && left.mod));
   const rightMeta = Boolean(right.meta || (mac && right.mod));
-  if (leftMeta !== rightMeta) return false;
-
   const leftCtrl = Boolean(left.ctrl || (!mac && left.mod));
   const rightCtrl = Boolean(right.ctrl || (!mac && right.mod));
-  if (leftCtrl !== rightCtrl) return false;
-
-  return Boolean(left.alt) === Boolean(right.alt) && Boolean(left.shift) === Boolean(right.shift);
+  return (
+    leftMeta === rightMeta &&
+    leftCtrl === rightCtrl &&
+    Boolean(left.alt) === Boolean(right.alt) &&
+    Boolean(left.shift) === Boolean(right.shift)
+  );
 }
 
 function isDigitWildcardOverlap(leftCode: string, rightCode: string): boolean {
@@ -353,32 +348,25 @@ function isDigitWildcardOverlap(leftCode: string, rightCode: string): boolean {
   return rightCode === "Digit" && /^Digit[1-9]$/.test(leftCode);
 }
 
-function comboKeysOverlap(left: KeyCombo, right: KeyCombo): boolean {
-  if (comboUsesCodeFallback(left) || comboUsesCodeFallback(right)) {
+function keysOverlap(left: KeyCombo, right: KeyCombo): boolean {
+  if (usesCodeFallback(left) || usesCodeFallback(right)) {
     return true;
   }
-
-  const leftKeys = acceptedComboKeys(left);
-  const rightKeys = acceptedComboKeys(right);
+  const leftKeys = acceptedKeys(left);
+  const rightKeys = acceptedKeys(right);
   if (!leftKeys || !rightKeys) {
     return true;
   }
-  for (const key of leftKeys) {
-    if (rightKeys.has(key)) {
-      return true;
-    }
-  }
-  return false;
+  return [...leftKeys].some((key) => rightKeys.has(key));
 }
 
-function combosOverlapOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
+function combosOverlap(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
   if (!modifiersMatchOnPlatform(left, right, mac)) return false;
   if (isDigitWildcardOverlap(left.code, right.code)) return true;
-  if (left.code !== right.code) return false;
-  return comboKeysOverlap(left, right);
+  return left.code === right.code && keysOverlap(left, right);
 }
 
-function chordsConflictKind(
+function chordConflictKind(
   left: readonly KeyCombo[],
   right: readonly KeyCombo[],
   mac: boolean,
@@ -386,121 +374,71 @@ function chordsConflictKind(
   if (left.length === 0 || right.length === 0) {
     return null;
   }
-  const minLen = Math.min(left.length, right.length);
-  for (let i = 0; i < minLen; i += 1) {
-    if (!combosOverlapOnPlatform(left[i], right[i], mac)) {
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index += 1) {
+    if (!combosOverlap(left[index], right[index], mac)) {
       return null;
     }
   }
   return left.length === right.length ? "exact" : "prefix";
 }
 
-function constrainWhenForPlatform(
-  when: When | undefined,
-  mac: boolean,
-  desktop: boolean | undefined,
-): When | undefined {
-  const clauses = toWhenClauses(when);
-  const constrained: WhenClause[] = [];
-
-  for (const clause of clauses) {
-    if (clause.mac !== undefined && clause.mac !== mac) {
-      continue;
-    }
+function whenOnPlatform(when: When | undefined, mac: boolean, desktop: boolean | undefined): When {
+  const clauses: WhenClause[] = [];
+  for (const clause of toWhenClauses(when)) {
+    if (clause.mac !== undefined && clause.mac !== mac) continue;
     if (desktop !== undefined && clause.desktop !== undefined && clause.desktop !== desktop) {
       continue;
     }
-    constrained.push({
-      ...clause,
-      mac,
-      ...(desktop !== undefined ? { desktop } : {}),
-    });
+    clauses.push({ ...clause, mac, ...(desktop !== undefined ? { desktop } : {}) });
   }
-
-  return constrained;
+  return clauses;
 }
 
-function detectBindingConflict(
+function detectConflict(
   left: EffectiveKeybinding,
   right: EffectiveKeybinding,
-  options?: ConflictQueryOptions,
+  options: ConflictQueryOptions | undefined,
 ): KeybindingConflict | null {
-  if (left.id === right.id || left.parsedChord.length === 0 || right.parsedChord.length === 0) {
+  if (left.id === right.id) {
     return null;
   }
-  const platforms = options?.mac !== undefined ? [options.mac] : [true, false];
-  for (const mac of platforms) {
-    const kind = chordsConflictKind(left.parsedChord, right.parsedChord, mac);
+  for (const mac of options?.mac !== undefined ? [options.mac] : [true, false]) {
+    const kind = chordConflictKind(left.parsedChord, right.parsedChord, mac);
     if (!kind) continue;
-
-    const leftWhen = constrainWhenForPlatform(left.when, mac, options?.desktop);
-    const rightWhen = constrainWhenForPlatform(right.when, mac, options?.desktop);
+    const leftWhen = whenOnPlatform(left.when, mac, options?.desktop);
+    const rightWhen = whenOnPlatform(right.when, mac, options?.desktop);
     if (whenClausesOverlap(leftWhen, rightWhen)) {
-      return {
-        binding: left,
-        conflictingBinding: right,
-        combo: left.combo,
-        kind,
-      };
+      return { binding: left, conflictingBinding: right, combo: left.combo, kind };
     }
   }
   return null;
 }
 
-/**
- * Converts a legacy `ParsedShortcutBinding` from `keyboard-shortcuts.ts`
- * into a `KeybindingInput` so existing default bindings preserve their IDs
- * and `ShortcutOverrideStore` overrides.
- */
-export function fromLegacyShortcutBinding(binding: ParsedShortcutBinding): KeybindingInput {
-  const when: WhenClause | undefined = binding.when
-    ? {
-        ...(binding.when.mac !== undefined ? { mac: binding.when.mac } : {}),
-        ...(binding.when.desktopBindings !== undefined
-          ? { desktop: binding.when.desktopBindings }
-          : {}),
-        ...(binding.when.editable !== undefined ? { editable: binding.when.editable } : {}),
-        ...(binding.when.terminal !== undefined ? { terminal: binding.when.terminal } : {}),
-        ...(binding.when.commandCenter !== undefined
-          ? { commandCenter: binding.when.commandCenter }
-          : {}),
-        ...(binding.when.focusScope !== undefined ? { focusScope: binding.when.focusScope } : {}),
-      }
-    : undefined;
-
-  return {
-    id: binding.id,
-    actionId: binding.action,
-    combo: binding.combo,
-    ...(when !== undefined ? { when } : {}),
-    ...(binding.repeat !== undefined ? { repeat: binding.repeat } : {}),
-    ...(binding.preventDefault !== undefined ? { preventDefault: binding.preventDefault } : {}),
-    ...(binding.stopPropagation !== undefined ? { stopPropagation: binding.stopPropagation } : {}),
-    ...(binding.payload !== undefined ? { payload: binding.payload } : {}),
-    ...(binding.help !== undefined ? { help: binding.help } : {}),
-  };
-}
+// --- Registry ---
 
 /**
- * Runtime-mutable keybinding registry merged with user shortcut overrides,
- * specificity precedence, handler fall-through, and static conflict detection.
+ * Runtime keybindings merged with user overrides. A key press goes to the
+ * matching bindings by rank: the innermost active scope first, then the
+ * earliest registered. Each binding dispatches its action through the
+ * `ActionRegistry`; a binding whose action declines falls through to the next.
+ *
+ * The same binding id may be registered once per host, such as one plugin
+ * loaded from two hosts. The first registration is effective; when it
+ * unregisters, the next one takes over.
  */
-export function createKeybindingRegistry(
-  options: KeybindingRegistryOptions = {},
-): KeybindingRegistry {
-  const scopeStore = options.scopeStore ?? actionScopeStore;
-  const actions = options.actionRegistry ?? actionRegistry;
+export function createKeybindingRegistry(options: KeybindingRegistryOptions): KeybindingRegistry {
+  const { actions, scopes } = options;
   const chordTimeoutMs = options.chordTimeoutMs ?? DEFAULT_CHORD_TIMEOUT_MS;
 
-  const storedById = new Map<string, StoredKeybinding>();
+  const registrationsById = new Map<string, StoredKeybinding[]>();
   const effectiveById = new Map<string, EffectiveKeybinding>();
   const listeners = new Set<() => void>();
-
   let overrides: ShortcutOverrides = { ...options.initialOverrides };
   let effectiveList: readonly EffectiveKeybinding[] = [];
-  let chordState: RegistryChordState = EMPTY_CHORD_STATE;
+  let chordState: RegistryChordState = IDLE_CHORD_STATE;
   let chordTimer: ReturnType<typeof setTimeout> | null = null;
-  let nextRegistrationOrder = 1;
+  let nextOrder = 1;
 
   function notify(): void {
     for (const listener of listeners) {
@@ -508,121 +446,132 @@ export function createKeybindingRegistry(
     }
   }
 
-  function clearTimer(): void {
+  function clearChord(): boolean {
     if (chordTimer !== null) {
       clearTimeout(chordTimer);
       chordTimer = null;
     }
+    if (chordState === IDLE_CHORD_STATE) {
+      return false;
+    }
+    chordState = IDLE_CHORD_STATE;
+    return true;
   }
 
-  function resetChordInternal(shouldNotify: boolean): void {
-    clearTimer();
-    if (chordState.step === 0 && chordState.candidateIds.length === 0) {
-      return;
-    }
-    chordState = EMPTY_CHORD_STATE;
-    if (shouldNotify) {
-      notify();
-    }
+  function setChord(step: number, candidates: readonly EffectiveKeybinding[]): void {
+    clearChord();
+    chordState = { step, candidateIds: candidates.map((binding) => binding.id) };
+    chordTimer = setTimeout(() => {
+      if (clearChord()) notify();
+    }, chordTimeoutMs);
+    notify();
   }
 
-  function isPendingChordCandidateValid(
-    prevEffectiveById: ReadonlyMap<string, EffectiveKeybinding>,
-    id: string,
-  ): boolean {
-    const prev = prevEffectiveById.get(id);
+  /** A pending candidate survives a rebuild only if its prefix and registration are unchanged. */
+  function keepsPendingPrefix(previous: EffectiveKeybinding | undefined, id: string): boolean {
     const next = effectiveById.get(id);
-    if (!prev || !next) {
-      return false;
-    }
-    if (prev.registeredAt !== next.registeredAt) {
-      return false;
-    }
-    if (next.parsedChord.length <= chordState.step) {
-      return false;
-    }
-    for (let i = 0; i < chordState.step; i += 1) {
-      const prevCombo = prev.parsedChord[i];
-      const nextCombo = next.parsedChord[i];
-      if (!prevCombo || !nextCombo || !combosMatchExactly(prevCombo, nextCombo)) {
-        return false;
-      }
+    if (!previous || !next || previous.registeredAt !== next.registeredAt) return false;
+    if (next.parsedChord.length <= chordState.step) return false;
+    for (let index = 0; index < chordState.step; index += 1) {
+      if (!combosEqual(previous.parsedChord[index], next.parsedChord[index])) return false;
     }
     return true;
   }
 
-  function rebuildEffectiveBindings(): void {
-    const prevEffectiveById = new Map(effectiveById);
+  function rebuild(): void {
+    const previousById = new Map(effectiveById);
     effectiveById.clear();
     const next: EffectiveKeybinding[] = [];
-    for (const stored of storedById.values()) {
-      const effective = resolveEffectiveBinding(stored, overrides);
+    for (const registrations of registrationsById.values()) {
+      const current = registrations[0];
+      if (!current) continue;
+      const effective = resolveEffective(current, overrides);
       effectiveById.set(effective.id, effective);
       next.push(effective);
     }
-    effectiveList = next;
+    effectiveList = next.sort((left, right) => left.registeredAt - right.registeredAt);
 
     if (chordState.step > 0) {
-      const remainingIds = chordState.candidateIds.filter((id) =>
-        isPendingChordCandidateValid(prevEffectiveById, id),
+      const remaining = chordState.candidateIds.filter((id) =>
+        keepsPendingPrefix(previousById.get(id), id),
       );
-      if (remainingIds.length === 0) {
-        resetChordInternal(false);
-      } else if (remainingIds.length !== chordState.candidateIds.length) {
-        chordState = { step: chordState.step, candidateIds: remainingIds };
+      if (remaining.length === 0) {
+        clearChord();
+      } else if (remaining.length !== chordState.candidateIds.length) {
+        chordState = { step: chordState.step, candidateIds: remaining };
       }
     }
   }
 
-  function storeBindingEntry(binding: KeybindingInput): StoredKeybinding {
-    const defaultChord = parseChordWithRepeat(binding.combo, binding.repeat);
-    const entry: StoredKeybinding = {
-      input: binding,
-      defaultChord,
-      registeredAt: nextRegistrationOrder++,
-    };
-    storedById.set(binding.id, entry);
-    return entry;
-  }
-
-  function removeBindingEntries(entries: readonly StoredKeybinding[]): void {
-    let removed = false;
-    for (const entry of entries) {
-      if (storedById.get(entry.input.id) === entry) {
-        storedById.delete(entry.input.id);
-        removed = true;
+  function prepare(bindings: readonly KeybindingInput[]): StoredKeybinding[] {
+    const claimed = new Set<string>();
+    return bindings.map((input) => {
+      const owner = input.owner ?? null;
+      const key = `${owner ?? ""}\u0000${input.id}`;
+      const taken = registrationsById.get(input.id)?.some((entry) => entry.owner === owner);
+      if (taken || claimed.has(key)) {
+        throw new DuplicateKeybindingError(input.id, owner);
       }
-    }
-    if (!removed) {
-      return;
-    }
-    rebuildEffectiveBindings();
-    notify();
-  }
-
-  function sortCandidatesByPrecedence(candidates: EffectiveKeybinding[]): EffectiveKeybinding[] {
-    return candidates.sort((left, right) => {
-      const leftSpecificity = scopeStore.getSpecificity(left.when);
-      const rightSpecificity = scopeStore.getSpecificity(right.when);
-      if (leftSpecificity !== rightSpecificity) {
-        return rightSpecificity - leftSpecificity;
-      }
-      return right.registeredAt - left.registeredAt;
+      claimed.add(key);
+      return {
+        input,
+        owner,
+        defaultChord: parseChord(input.combo, input.repeat),
+        registeredAt: nextOrder + claimed.size - 1,
+      };
     });
   }
 
-  function tryDispatchCandidates(
-    candidates: EffectiveKeybinding[],
+  function register(bindings: readonly KeybindingInput[]): () => void {
+    if (bindings.length === 0) {
+      return () => {};
+    }
+    const entries = prepare(bindings);
+    nextOrder += entries.length;
+    for (const entry of entries) {
+      registrationsById.set(entry.input.id, [
+        ...(registrationsById.get(entry.input.id) ?? []),
+        entry,
+      ]);
+    }
+    rebuild();
+    notify();
+
+    let disposed = false;
+    return () => {
+      if (disposed) return;
+      disposed = true;
+      for (const entry of entries) {
+        const remaining = (registrationsById.get(entry.input.id) ?? []).filter(
+          (candidate) => candidate !== entry,
+        );
+        if (remaining.length === 0) {
+          registrationsById.delete(entry.input.id);
+        } else {
+          registrationsById.set(entry.input.id, remaining);
+        }
+      }
+      rebuild();
+      notify();
+    };
+  }
+
+  /** Tries each candidate by rank until one's action takes the key. */
+  function dispatchFirst(
+    candidates: ReadonlyArray<{ binding: EffectiveKeybinding; rank: number }>,
     event: KeyboardShortcutInput,
-    dispatchOptions?: { hostId?: string | null; surfaceId?: string | null },
+    step: number,
   ): EffectiveKeybinding | null {
-    const ordered = sortCandidatesByPrecedence(candidates);
-    for (const binding of ordered) {
-      const payload = resolveEventPayload(binding.payload, event);
+    const ordered = [...candidates].sort(
+      (left, right) =>
+        right.rank - left.rank || left.binding.registeredAt - right.binding.registeredAt,
+    );
+    for (const { binding } of ordered) {
+      const index =
+        binding.parsedChord[step]?.code === "Digit" ? (parseDigit(event) ?? undefined) : undefined;
       const handled = actions.dispatch(binding.actionId, {
-        payload,
-        hostId: dispatchOptions?.hostId,
-        surfaceId: dispatchOptions?.surfaceId,
+        ...(binding.payload !== undefined ? { payload: binding.payload } : {}),
+        ...(index !== undefined ? { index } : {}),
       });
       if (handled) {
         return binding;
@@ -631,234 +580,116 @@ export function createKeybindingRegistry(
     return null;
   }
 
-  function isChordCandidateActionEligible(
-    binding: EffectiveKeybinding,
-    dispatchOptions?: { hostId?: string | null; surfaceId?: string | null },
-  ): boolean {
-    return actions.canDispatch(binding.actionId, {
-      hostId: dispatchOptions?.hostId,
-      surfaceId: dispatchOptions?.surfaceId,
-    });
-  }
-
-  function startOrAdvanceChord(step: number, candidateIds: readonly string[]): void {
-    clearTimer();
-    chordState = { step, candidateIds };
-    chordTimer = setTimeout(() => {
-      resetChordInternal(true);
-    }, chordTimeoutMs);
-    notify();
+  function handledBy(binding: EffectiveKeybinding): KeybindingDispatchResult {
+    return {
+      handled: true,
+      chordPending: false,
+      preventDefault: binding.preventDefault,
+      stopPropagation: binding.stopPropagation,
+      binding,
+    };
   }
 
   return {
-    registerBinding(binding: KeybindingInput): () => void {
-      const entry = storeBindingEntry(binding);
-      rebuildEffectiveBindings();
-      notify();
-
-      let disposed = false;
-      return () => {
-        if (disposed) return;
-        disposed = true;
-        removeBindingEntries([entry]);
-      };
+    registerBinding(binding) {
+      return register([binding]);
     },
 
-    registerBindings(bindings: readonly KeybindingInput[]): () => void {
-      if (bindings.length === 0) {
-        return () => {};
-      }
-      // Parse every chord before mutating storedById so an invalid binding
-      // cannot leave partial orphan entries in the registry.
-      const parsedChords = bindings.map((binding) =>
-        parseChordWithRepeat(binding.combo, binding.repeat),
-      );
-      const entries = bindings.map((binding, index) => {
-        const entry: StoredKeybinding = {
-          input: binding,
-          defaultChord: parsedChords[index],
-          registeredAt: nextRegistrationOrder++,
-        };
-        storedById.set(binding.id, entry);
-        return entry;
-      });
-      rebuildEffectiveBindings();
-      notify();
-
-      let disposed = false;
-      return () => {
-        if (disposed) return;
-        disposed = true;
-        removeBindingEntries(entries);
-      };
+    registerBindings(bindings) {
+      return register(bindings);
     },
 
-    setOverrides(nextOverrides: ShortcutOverrides): void {
+    setOverrides(nextOverrides) {
       overrides = { ...nextOverrides };
-      rebuildEffectiveBindings();
+      rebuild();
       notify();
     },
 
-    getOverrides(): ShortcutOverrides {
+    getOverrides() {
       return overrides;
     },
 
-    getBindings(): readonly EffectiveKeybinding[] {
+    getBindings() {
       return effectiveList;
     },
 
-    getBinding(id: string): EffectiveKeybinding | null {
+    getBinding(id) {
       return effectiveById.get(id) ?? null;
     },
 
-    getChordState(): RegistryChordState {
+    getDisplayKeys(actionId, platform) {
+      const binding = effectiveList.find(
+        (candidate) =>
+          candidate.actionId === actionId &&
+          candidate.parsedChord.length > 0 &&
+          matchesPlatform(candidate.when, platform),
+      );
+      return binding ? displayKeys(binding) : null;
+    },
+
+    getChordState() {
       return chordState;
     },
 
-    resetChord(): void {
-      resetChordInternal(true);
+    resetChord() {
+      if (clearChord()) notify();
     },
 
-    dispatchKeyDown(
-      event: KeyboardShortcutInput,
-      dispatchOptions?: { hostId?: string | null; surfaceId?: string | null },
-    ): KeybindingDispatchResult {
+    dispatchKeyDown(event, context) {
       if (isModifierKeyCode(event.code)) {
-        return {
-          handled: false,
-          chordPending: chordState.step > 0,
-          preventDefault: false,
-          stopPropagation: false,
-          binding: null,
-        };
+        return chordState.step > 0 ? CHORD_PENDING : UNHANDLED;
       }
+      const activeScopes = scopes.getActiveScopes();
+      const step = chordState.step;
+      const pool =
+        step === 0
+          ? effectiveList
+          : chordState.candidateIds.flatMap((id) => effectiveById.get(id) ?? []);
 
-      const isMac = scopeStore.getContext().mac;
-
-      if (chordState.step === 0) {
-        const chordCandidates: EffectiveKeybinding[] = [];
-        const singleCandidates: EffectiveKeybinding[] = [];
-
-        for (const binding of effectiveList) {
-          const firstCombo = binding.parsedChord[0];
-          if (!firstCombo) continue;
-          if (!matchesCombo(firstCombo, event, isMac)) continue;
-          if (!scopeStore.evaluate(binding.when)) continue;
-
-          if (binding.parsedChord.length > 1) {
-            if (isChordCandidateActionEligible(binding, dispatchOptions)) {
-              chordCandidates.push(binding);
-            }
-          } else {
-            singleCandidates.push(binding);
-          }
-        }
-
-        if (chordCandidates.length > 0) {
-          startOrAdvanceChord(
-            1,
-            chordCandidates.map((binding) => binding.id),
-          );
-          return {
-            handled: false,
-            chordPending: true,
-            preventDefault: true,
-            stopPropagation: true,
-            binding: null,
-          };
-        }
-
-        const matched = tryDispatchCandidates(singleCandidates, event, dispatchOptions);
-        return matched
-          ? {
-              handled: true,
-              chordPending: false,
-              preventDefault: matched.preventDefault,
-              stopPropagation: matched.stopPropagation,
-              binding: matched,
-            }
-          : {
-              handled: false,
-              chordPending: false,
-              preventDefault: false,
-              stopPropagation: false,
-              binding: null,
-            };
-      }
-
-      const completedCandidates: EffectiveKeybinding[] = [];
-      const advancingCandidates: EffectiveKeybinding[] = [];
-
-      for (const id of chordState.candidateIds) {
-        const binding = effectiveById.get(id);
-        if (!binding) continue;
-        const combo = binding.parsedChord[chordState.step];
-        if (!combo) continue;
-        if (!matchesCombo(combo, event, isMac)) continue;
-        if (!scopeStore.evaluate(binding.when)) continue;
-
-        if (chordState.step + 1 === binding.parsedChord.length) {
-          completedCandidates.push(binding);
-        } else {
-          advancingCandidates.push(binding);
+      const completing: Array<{ binding: EffectiveKeybinding; rank: number }> = [];
+      const advancing: EffectiveKeybinding[] = [];
+      for (const binding of pool) {
+        const combo = binding.parsedChord[step];
+        if (!combo || !matchesCombo(combo, event, context.isMac)) continue;
+        const rank = rankWhen(binding.when, context, activeScopes);
+        if (rank === null) continue;
+        if (binding.parsedChord.length === step + 1) {
+          completing.push({ binding, rank });
+        } else if (step > 0 || actions.canDispatch(binding.actionId)) {
+          advancing.push(binding);
         }
       }
 
-      const matched = tryDispatchCandidates(completedCandidates, event, dispatchOptions);
+      // A chord start reserves its prefix over a single-key binding on the same keys.
+      if (step === 0 && advancing.length > 0) {
+        setChord(1, advancing);
+        return CHORD_PENDING;
+      }
+      const matched = dispatchFirst(completing, event, step);
       if (matched) {
-        resetChordInternal(true);
-        return {
-          handled: true,
-          chordPending: false,
-          preventDefault: matched.preventDefault,
-          stopPropagation: matched.stopPropagation,
-          binding: matched,
-        };
+        if (clearChord()) notify();
+        return handledBy(matched);
       }
-
-      if (advancingCandidates.length > 0) {
-        startOrAdvanceChord(
-          chordState.step + 1,
-          advancingCandidates.map((binding) => binding.id),
-        );
-        return {
-          handled: false,
-          chordPending: true,
-          preventDefault: true,
-          stopPropagation: true,
-          binding: null,
-        };
+      if (advancing.length > 0) {
+        setChord(step + 1, advancing);
+        return CHORD_PENDING;
       }
-
-      resetChordInternal(true);
-      return {
-        handled: false,
-        chordPending: false,
-        preventDefault: false,
-        stopPropagation: false,
-        binding: null,
-      };
+      if (clearChord()) notify();
+      return UNHANDLED;
     },
 
-    getConflicts(queryOptions?: ConflictQueryOptions): readonly KeybindingConflict[] {
+    getConflicts(queryOptions) {
       const conflicts: KeybindingConflict[] = [];
       for (let i = 0; i < effectiveList.length; i += 1) {
-        const left = effectiveList[i];
         for (let j = i + 1; j < effectiveList.length; j += 1) {
-          const right = effectiveList[j];
-          const conflict = detectBindingConflict(left, right, queryOptions);
-          if (conflict) {
-            conflicts.push(conflict);
-          }
+          const conflict = detectConflict(effectiveList[i], effectiveList[j], queryOptions);
+          if (conflict) conflicts.push(conflict);
         }
       }
       return conflicts;
     },
 
-    findConflictsForBinding(
-      target: string | KeybindingConflictCandidate,
-      queryOptions?: ConflictQueryOptions,
-    ): readonly KeybindingConflict[] {
+    findConflictsForBinding(target, queryOptions) {
       let subject: EffectiveKeybinding;
       if (typeof target === "string") {
         const existing = effectiveById.get(target);
@@ -872,47 +703,40 @@ export function createKeybindingRegistry(
         } catch {
           return [];
         }
-        const stored = target.id !== undefined ? storedById.get(target.id) : undefined;
-        const isOverride = target.isOverride === true || stored !== undefined;
-        const baseWhen = target.when ?? stored?.input.when;
-        const effectiveWhen = isOverride
-          ? resolveOverriddenWhen(baseWhen, parsedChord)
-          : withEditableFalseForPrintable(baseWhen, parsedChord);
+        const existing = target.id !== undefined ? effectiveById.get(target.id) : undefined;
+        const isOverride = target.isOverride === true || existing !== undefined;
+        const baseWhen = target.when ?? registrationsById.get(target.id ?? "")?.[0]?.input.when;
+        const when = isOverride
+          ? whenForOverride(baseWhen, parsedChord)
+          : guardPrintable(baseWhen, parsedChord);
         subject = {
-          id: target.id ?? "__candidate__",
-          actionId: target.actionId ?? "__candidate__",
+          id: target.id ?? "",
+          actionId: target.actionId ?? existing?.actionId ?? "",
+          owner: null,
           combo: target.combo,
-          defaultCombo: stored?.input.combo ?? target.combo,
+          defaultCombo: existing?.defaultCombo ?? target.combo,
           parsedChord,
-          ...(effectiveWhen !== undefined ? { when: effectiveWhen } : {}),
+          ...(when !== undefined ? { when } : {}),
           preventDefault: true,
           stopPropagation: true,
           isOverridden: isOverride,
           registeredAt: 0,
         };
       }
-
-      const conflicts: KeybindingConflict[] = [];
-      for (const candidate of effectiveList) {
-        const conflict = detectBindingConflict(subject, candidate, queryOptions);
-        if (conflict) {
-          conflicts.push(conflict);
-        }
-      }
-      return conflicts;
+      return effectiveList.flatMap(
+        (candidate) => detectConflict(subject, candidate, queryOptions) ?? [],
+      );
     },
 
-    subscribe(listener: () => void): () => void {
+    subscribe(listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
     },
 
-    dispose(): void {
-      resetChordInternal(false);
+    dispose() {
+      clearChord();
     },
   };
 }
-
-export const keybindingRegistry = createKeybindingRegistry();
