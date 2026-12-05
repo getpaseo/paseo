@@ -8,10 +8,11 @@ import {
   startRebinding,
 } from "../support/helpers/shortcut-settings";
 
-// Linux Chromium is not mac: Toggle command center is Ctrl+K and Toggle left
-// sidebar is Ctrl+B.
+// Linux Chromium is not mac: Toggle command center is Ctrl+K, and Toggle
+// Explorer sidebar shows Ctrl+E while also answering to Ctrl+` (an alternate
+// binding its row does not display).
 const COMMAND_CENTER = "Toggle command center";
-const LEFT_SIDEBAR = "Toggle left sidebar";
+const EXPLORER_SIDEBAR = "Toggle Explorer sidebar";
 const MODE_CYCLE = "Cycle agent mode";
 
 test.describe("Settings → Shortcuts capture", () => {
@@ -41,16 +42,22 @@ test.describe("Settings → Shortcuts capture", () => {
 
     await test.step("warns on a collision on both rows and still saves", async () => {
       await startRebinding(page, COMMAND_CENTER);
-      await pressCapturedKeys(page, "Control+B");
-      await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(`Also used by ${LEFT_SIDEBAR}`);
+      await pressCapturedKeys(page, "Control+Backquote");
+      await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(
+        `Also used by ${EXPLORER_SIDEBAR}`,
+      );
       await saveRebinding(page, COMMAND_CENTER);
 
-      await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(`Also used by ${LEFT_SIDEBAR}`);
-      await expect(shortcutRow(page, LEFT_SIDEBAR)).toContainText(`Also used by ${COMMAND_CENTER}`);
+      await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(
+        `Also used by ${EXPLORER_SIDEBAR}`,
+      );
+      await expect(shortcutRow(page, EXPLORER_SIDEBAR)).toContainText(
+        `Also used by ${COMMAND_CENTER}`,
+      );
     });
 
     await test.step("runs the user's shortcut, not the default it shares keys with", async () => {
-      await page.keyboard.press("Control+b");
+      await page.keyboard.press("Control+Backquote");
 
       await expect(page.getByTestId("command-center-panel")).toBeVisible();
     });

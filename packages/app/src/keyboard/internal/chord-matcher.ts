@@ -60,7 +60,10 @@ export function createChordMatcher(options: { timeoutMs?: number } = {}): ChordM
         const combo = binding.parsedChord[currentStep];
         if (!combo || !matchesCombo(combo, event, isMac)) continue;
         if (binding.parsedChord.length === currentStep + 1) {
-          completed ??= binding;
+          // A user-set binding wins over a default, as in the registry.
+          if (completed === null || (binding.isOverridden && !completed.isOverridden)) {
+            completed = binding;
+          }
         } else {
           advancing.push(binding);
         }

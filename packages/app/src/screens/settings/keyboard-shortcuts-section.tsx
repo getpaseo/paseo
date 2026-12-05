@@ -86,19 +86,26 @@ function labelsByAction(
 /** The collision notice each row shows for the bindings as they stand, by action id. */
 function collisionNoticesFor(
   registry: KeybindingRegistry,
-  sections: readonly ShortcutSection[],
   labelForAction: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, ShortcutNotice> {
+  // A pair names both bindings, so each action hears about the other, whichever
+  // of its bindings is the one that collides.
+  const conflictsByAction = new Map<string, KeybindingConflict[]>();
+  function add(actionId: string, conflict: KeybindingConflict): void {
+    conflictsByAction.set(actionId, [...(conflictsByAction.get(actionId) ?? []), conflict]);
+  }
+  for (const conflict of registry.getConflicts(conflictQueryOptions())) {
+    add(conflict.binding.actionId, conflict);
+    add(conflict.conflictingBinding.actionId, {
+      ...conflict,
+      binding: conflict.conflictingBinding,
+      conflictingBinding: conflict.binding,
+    });
+  }
   const notices = new Map<string, ShortcutNotice>();
-  for (const section of sections) {
-    for (const row of section.rows) {
-      const notice = collisionNoticeFor(
-        registry.findConflictsForBinding(row.binding.id, conflictQueryOptions()),
-        row.id,
-        labelForAction,
-      );
-      if (notice !== null) notices.set(row.id, notice);
-    }
+  for (const [actionId, conflicts] of conflictsByAction) {
+    const notice = collisionNoticeFor(conflicts, actionId, labelForAction);
+    if (notice !== null) notices.set(actionId, notice);
   }
   return notices;
 }
@@ -440,8 +447,9 @@ export function KeyboardShortcutsSection() {
   const capturingBinding = findBinding(bindings, capturingBindingId);
   const labelForAction = useMemo(() => labelsByAction(sections, t), [sections, t]);
   const collisionNotices = useMemo(
-    () => collisionNoticesFor(registry, sections, labelForAction),
-    [registry, sections, labelForAction],
+    () => collisionNoticesFor(registry, labelForAction),
+    // Rebuilt with `sections`, which follow `bindings`, so it tracks the registry's conflicts.
+    [registry, labelForAction],
   );
   const captureCheck = useMemo(
     () =>

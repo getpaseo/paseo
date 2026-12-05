@@ -6,6 +6,7 @@ import { createKeybindingRegistry, type EffectiveKeybinding } from "./keybinding
 
 function bindings(
   entries: ReadonlyArray<{ id: string; combo: string }>,
+  overrides: Record<string, string> = {},
 ): readonly EffectiveKeybinding[] {
   const scopes = createActionScopeStore();
   const actions = createActionRegistry({ scopes });
@@ -13,6 +14,7 @@ function bindings(
   registry.registerBindings(
     entries.map((entry) => ({ id: entry.id, actionId: `test/${entry.id}`, combo: entry.combo })),
   );
+  registry.setOverrides(overrides);
   return registry.getBindings();
 }
 
@@ -45,6 +47,22 @@ describe("createChordMatcher", () => {
     expect(chord.keyDown(CTRL_TAB, table, false)).toEqual({
       kind: "matched",
       binding: table[0],
+    });
+  });
+
+  it("matches a user-set binding ahead of an earlier default on the same keys", () => {
+    const chord = createChordMatcher();
+    const table = bindings(
+      [
+        { id: "next", combo: "Ctrl+Tab" },
+        { id: "previous", combo: "Ctrl+Shift+Tab" },
+      ],
+      { previous: "Ctrl+Tab" },
+    );
+
+    expect(chord.keyDown(CTRL_TAB, table, false)).toEqual({
+      kind: "matched",
+      binding: table[1],
     });
   });
 
