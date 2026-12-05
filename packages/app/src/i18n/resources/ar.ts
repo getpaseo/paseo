@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
+  hostInputDropped: {
+    terminal: "المضيف مشغول، لذا تم إسقاط بعض مدخلات الطرفية",
+    voice: "المضيف مشغول، لذا تم إسقاط بعض الصوت",
+    routed: "المضيف مشغول، لذا تم إسقاط بعض بيانات الجلسة الموجّهة",
+    push: "المضيف مشغول، لذا تم إسقاط طلب تسجيل الإشعارات الفورية",
+    generic: "المضيف مشغول، لذا تم إسقاط بعض المدخلات",
+  },
   pluginCombobox: {
     searching: "جارٍ البحث…",
     empty: "لا توجد نتائج",

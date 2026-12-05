@@ -612,6 +612,7 @@ export type DaemonEvent =
       type: "providers_snapshot_update";
       payload: Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
     }
+  | { type: "resource_limit_notice"; requestType: string | undefined }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -1437,6 +1438,7 @@ interface ConnectionAttempt {
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1500;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30000;
 const FOREGROUND_STALE_CONNECT_MS = 3_000;
+const INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX = "resource_limit:";
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // Allow the daemon's 120-second run-start wait to finish and return its result.
 const SEND_AGENT_MESSAGE_TIMEOUT_MS = 150_000;
@@ -1751,6 +1753,7 @@ export class DaemonClientCore {
   > = new Map();
   private eventListeners: Set<DaemonEventHandler> = new Set();
   private waiters: Set<Waiter<unknown>> = new Set();
+  private readonly workspaceLookups = new Map<string, Promise<FetchWorkspacesEntry | null>>();
   private checkoutStatusInFlight: Map<string, Promise<CheckoutStatusPayload>> = new Map();
   private connectionListeners: Set<(status: ConnectionState) => void> = new Set();
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -3412,15 +3415,36 @@ export class DaemonClientCore {
   }
 
   /** Finds one workspace by id across pages, background ones included when the host has them. */
-  async findWorkspace(
+  findWorkspace(
     workspaceId: string,
     options?: { requestId?: string },
   ): Promise<FetchWorkspacesEntry | null> {
-    const filter = this.supportsBackgroundWorkspaces()
+    const includeBackground = this.supportsBackgroundWorkspaces();
+    const requestId = options?.requestId;
+    if (requestId !== undefined) {
+      return this.findWorkspaceAcrossPages(workspaceId, includeBackground, requestId);
+    }
+
+    const key = JSON.stringify([workspaceId, includeBackground]);
+    const existing = this.workspaceLookups.get(key);
+    if (existing) return existing;
+
+    const lookup = this.findWorkspaceAcrossPages(workspaceId, includeBackground).finally(() => {
+      this.workspaceLookups.delete(key);
+    });
+    this.workspaceLookups.set(key, lookup);
+    return lookup;
+  }
+
+  private async findWorkspaceAcrossPages(
+    workspaceId: string,
+    includeBackground: boolean,
+    requestId?: string,
+  ): Promise<FetchWorkspacesEntry | null> {
+    const filter = includeBackground
       ? { query: workspaceId, includeBackground: true }
       : { query: workspaceId };
     let cursor: string | undefined;
-    let requestId = options?.requestId;
     do {
       const result = await this.fetchWorkspaces({
         requestId,
@@ -8878,6 +8902,7 @@ export class DaemonClientCore {
       }
     }
 
+    const event = this.toEvent(consumerMessage);
     if (this.rawMessageListeners.size > 0) {
       for (const handler of this.rawMessageListeners) {
         try {
@@ -8899,7 +8924,6 @@ export class DaemonClientCore {
       }
     }
 
-    const event = this.toEvent(consumerMessage);
     if (event) {
       for (const handler of this.eventListeners) {
         handler(event);
@@ -8965,6 +8989,17 @@ export class DaemonClientCore {
 
   private toEvent(msg: SessionOutboundMessage): DaemonEvent | null {
     switch (msg.type) {
+      case "rpc_error": {
+        const { code, requestId, requestType } = msg.payload;
+        const isRequestlessResourceLimit =
+          code === "resource_limit" &&
+          requestId.startsWith(INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX);
+        if (!isRequestlessResourceLimit) return null;
+        for (const waiter of this.waiters) {
+          if (waiter.requestId === requestId) return null;
+        }
+        return { type: "resource_limit_notice", requestType };
+      }
       case "agent_update":
         return {
           type: "agent_update",
