@@ -912,6 +912,8 @@ describe("sidebar data SDK boundary", () => {
         const terminals: readonly TerminalRef[] = useTerminals();
         const paseo = usePaseo();
         void paseo.workspaces.ref(workspace).setPinned(true);
+        void paseo.workspaces.ref(workspace).markRead();
+        void paseo.workspaces.ref(workspace).markUnread();
         void paseo.workspaces.ref(workspace).setLabel("Later", { assigned: true });
         void paseo.workspaces.ref(workspace).setMetadata({ issues: ["https://github.com/getpaseo/paseo/issues/1"], body: null });
         void paseo.workspaces.ref("old-id").setTitle("Title");
