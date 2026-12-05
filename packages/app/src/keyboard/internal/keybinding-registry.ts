@@ -424,13 +424,16 @@ function detectConflict(
   return null;
 }
 
-interface RankedBinding {
+export interface RankedBinding {
   binding: EffectiveKeybinding;
   rank: number;
 }
 
-/** The innermost active scope first, then a user-set binding over a default, then the earliest. */
-function byPrecedence(left: RankedBinding, right: RankedBinding): number {
+/**
+ * The innermost active scope first, then a user-set binding over a default, then the earliest.
+ * Surfaces that read keys themselves order matches the same way (`createChordMatcher`).
+ */
+export function byPrecedence(left: RankedBinding, right: RankedBinding): number {
   return (
     right.rank - left.rank ||
     Number(right.binding.isOverridden) - Number(left.binding.isOverridden) ||

@@ -1,6 +1,6 @@
 import { isModifierKeyCode } from "../shortcut-string";
 import { matchesCombo, type KeyboardShortcutInput } from "./key-event";
-import type { EffectiveKeybinding } from "./keybinding-registry";
+import { byPrecedence, type EffectiveKeybinding, type RankedBinding } from "./keybinding-registry";
 
 const DEFAULT_CHORD_TIMEOUT_MS = 1500;
 
@@ -13,6 +13,8 @@ export type ChordMatch =
  * Matches key presses against a set of bindings, one step at a time, for a
  * surface that reads keys itself while it holds the keyboard. Unlike the
  * registry it runs no action and ignores `when`: the caller picks the bindings.
+ * Matches order as in the registry, so a key the surface was opened with keeps
+ * the same meaning inside it.
  */
 export interface ChordMatcher {
   keyDown(
@@ -54,30 +56,26 @@ export function createChordMatcher(options: { timeoutMs?: number } = {}): ChordM
       }
       const currentStep = step;
       const pool = currentStep === 0 ? bindings : candidates;
-      let completed: EffectiveKeybinding | null = null;
-      const advancing: EffectiveKeybinding[] = [];
+      const matches: Array<RankedBinding & { completes: boolean }> = [];
       for (const binding of pool) {
         const combo = binding.parsedChord[currentStep];
         if (!combo || !matchesCombo(combo, event, isMac)) continue;
-        if (binding.parsedChord.length === currentStep + 1) {
-          // A user-set binding wins over a default, as in the registry.
-          if (completed === null || (binding.isOverridden && !completed.isOverridden)) {
-            completed = binding;
-          }
-        } else {
-          advancing.push(binding);
-        }
+        matches.push({
+          binding,
+          rank: 0,
+          completes: binding.parsedChord.length === currentStep + 1,
+        });
       }
-      // A chord start reserves its prefix over a single-key binding on the same keys.
-      if (currentStep === 0 && advancing.length > 0) {
-        return advance(1, advancing);
-      }
-      if (completed) {
+      const first = matches.sort(byPrecedence)[0];
+      if (first?.completes) {
         reset();
-        return { kind: "matched", binding: completed };
+        return { kind: "matched", binding: first.binding };
       }
-      if (advancing.length > 0) {
-        return advance(currentStep + 1, advancing);
+      if (first) {
+        return advance(
+          currentStep + 1,
+          matches.flatMap((match) => (match.completes ? [] : [match.binding])),
+        );
       }
       reset();
       return { kind: "none" };

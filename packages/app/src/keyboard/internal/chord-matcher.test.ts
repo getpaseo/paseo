@@ -74,18 +74,37 @@ describe("createChordMatcher", () => {
     expect(chord.keyDown(KEY_S, table, false)).toEqual({ kind: "matched", binding: table[0] });
   });
 
-  it("reserves a chord's first step over a single-step binding on the same keys", () => {
-    const chord = createChordMatcher();
-    const table = bindings([
+  it("starts a chord on keys a single-step binding takes only when the chord ranks first", () => {
+    const chordFirst = createChordMatcher();
+    const splitFirst = bindings([
+      { id: "split", combo: "Ctrl+W S" },
+      { id: "close", combo: "Ctrl+W" },
+    ]);
+    expect(chordFirst.keyDown(CTRL_W, splitFirst, false)).toEqual({ kind: "pending" });
+    expect(chordFirst.keyDown(KEY_S, splitFirst, false)).toEqual({
+      kind: "matched",
+      binding: splitFirst.find((binding) => binding.id === "split"),
+    });
+
+    const singleFirst = createChordMatcher();
+    const closeFirst = bindings([
       { id: "close", combo: "Ctrl+W" },
       { id: "split", combo: "Ctrl+W S" },
     ]);
-
-    expect(chord.keyDown(CTRL_W, table, false)).toEqual({ kind: "pending" });
-    expect(chord.keyDown(KEY_S, table, false)).toEqual({
+    expect(singleFirst.keyDown(CTRL_W, closeFirst, false)).toEqual({
       kind: "matched",
-      binding: table.find((binding) => binding.id === "split"),
+      binding: closeFirst.find((binding) => binding.id === "close"),
     });
+
+    const userSet = createChordMatcher();
+    const splitSet = bindings(
+      [
+        { id: "close", combo: "Ctrl+W" },
+        { id: "split", combo: "Ctrl+Shift+W S" },
+      ],
+      { split: "Ctrl+W S" },
+    );
+    expect(userSet.keyDown(CTRL_W, splitSet, false)).toEqual({ kind: "pending" });
   });
 
   it("keeps a chord pending while a modifier goes down between steps", () => {
