@@ -41,6 +41,13 @@ interface KnownReport {
   label?: string;
 }
 
+interface TargetScope {
+  at: number;
+  usedAt: number;
+  reports: Map<string, KnownReport>;
+  listeners: Set<() => void>;
+}
+
 export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
@@ -61,6 +68,7 @@ interface DiscoverOptions {
   harness?: string;
   /** This scope's last result; a source whose discovery fails keeps its accounts from it. */
   previous?: ReadonlyMap<string, KnownReport>;
+  onSource?: (source: UsageSource, reports: Map<string, KnownReport>) => void;
 }
 
 interface PresentReportOptions {
@@ -109,10 +117,7 @@ export class UsageSourceRegistry {
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
   private readonly byAgent = new Map<string, Map<string, KnownReport>>();
-  private readonly byTarget = new Map<
-    string,
-    { at: number; usedAt: number; reports: Map<string, KnownReport> }
-  >();
+  private readonly byTarget = new Map<string, TargetScope>();
   private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
   private readonly cache = new Map<
     string,
@@ -308,7 +313,6 @@ export class UsageSourceRegistry {
       const scope = await input;
       if (!scope) return;
       const key = canonicalJson(scope);
-      this.pruneTargets(key);
       keys[index] = key;
       let task = tasks.get(key);
       if (!task) {
@@ -324,8 +328,12 @@ export class UsageSourceRegistry {
       result[index] = await task;
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const finished = Promise.all(work).then(() => {
+      this.pruneTargets(new Set(keys.filter((key) => key !== undefined)));
+      return undefined;
+    });
     await Promise.race([
-      Promise.all(work),
+      finished,
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, Math.max(0, maxWaitMs));
       }),
@@ -345,89 +353,125 @@ export class UsageSourceRegistry {
     scope: Extract<UsageScope, { kind: "session" }>,
     publish: (reports: TargetUsageReport[]) => void,
   ): Promise<TargetUsageReport[]> {
-    let scoped = this.byTarget.get(key);
-    if (scoped) scoped.usedAt = this.now();
-    if (!scoped || this.now() - scoped.at >= 60_000) {
+    let target = this.byTarget.get(key);
+    if (!target) {
+      target = {
+        at: Number.NEGATIVE_INFINITY,
+        usedAt: this.now(),
+        reports: new Map(),
+        listeners: new Set(),
+      };
+      this.byTarget.set(key, target);
+    }
+    target.usedAt = this.now();
+    const current = target;
+    const hadReports = current.reports.size > 0;
+    let output: TargetUsageReport[] = [];
+    const pending = new Map<string, Promise<void>>();
+    const update = () => {
+      output = [];
+      for (const [id, known] of current.reports) {
+        if (this.sources.get(known.source.id) !== known.source) continue;
+        const cacheKey = resultKey(id, known);
+        const exact = this.cache.get(cacheKey);
+        const shared = [...this.cache.values()].find(
+          (cached) =>
+            cached.entry.id === id &&
+            cached.entry.report.status === "available" &&
+            this.now() < cached.staleAt,
+        );
+        const cached = exact && this.now() < exact.staleAt ? exact : (shared ?? exact);
+        const fresh = cached && this.now() < cached.staleAt;
+        if (cached)
+          output.push({
+            id,
+            status: "ready",
+            entry: presentReport({ entry: cached.entry, known }),
+            stale: !fresh,
+          });
+        else if (known.source.refresh === "manual") {
+          const entry = this.notFetched(id, known);
+          this.writeCache(cacheKey, entry, known.source);
+          output.push({
+            id,
+            status: "ready",
+            entry: presentReport({ entry, known }),
+            stale: false,
+          });
+        } else
+          output.push({
+            id,
+            status: "pending",
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            account: known.label,
+          });
+        if (!fresh && known.source.refresh !== "manual" && !pending.has(cacheKey)) {
+          const request = this.fetchId(id, known).then((entry) => {
+            const position = output.findIndex((report) => report.id === id);
+            if (position >= 0) {
+              output[position] = {
+                id,
+                status: "ready",
+                entry: presentReport({ entry, known }),
+                stale: false,
+              };
+              publish(output.slice());
+            }
+            return undefined;
+          });
+          pending.set(cacheKey, request);
+        }
+      }
+      publish(output.slice());
+    };
+    current.listeners.add(update);
+    let detached = false;
+    try {
       let discovery = this.targetDiscovery.get(key);
-      if (!discovery) {
-        discovery = this.discover({ scope, previous: scoped?.reports }).then((reports) => {
+      if (!discovery && this.now() - current.at >= 60_000) {
+        discovery = this.discover({
+          scope,
+          previous: new Map(current.reports),
+          onSource: (source, reports) => {
+            if (this.byTarget.get(key) !== current || this.sources.get(source.id) !== source)
+              return;
+            deletePrefixed(current.reports, `${source.id}:`);
+            for (const [id, report] of reports) current.reports.set(id, report);
+            for (const listener of current.listeners) listener();
+          },
+        }).then((reports) => {
           if (this.targetDiscovery.get(key) === discovery) {
-            this.byTarget.set(key, { at: this.now(), usedAt: this.now(), reports });
+            current.at = this.now();
             this.targetDiscovery.delete(key);
           }
           return reports;
         });
         this.targetDiscovery.set(key, discovery);
       }
-      if (!scoped) {
-        const reports = await discovery;
-        scoped = { at: this.now(), usedAt: this.now(), reports };
+      update();
+      if (discovery && hadReports) {
+        detached = true;
+        void discovery
+          .then(() => Promise.all(pending.values()))
+          .catch((err) => this.logger.warn({ err }, "Target usage discovery failed"))
+          .finally(() => current.listeners.delete(update));
+        await Promise.all(pending.values());
+        return output;
       }
+      if (discovery) await discovery;
+      await Promise.all(pending.values());
+      return output;
+    } finally {
+      if (!detached) current.listeners.delete(update);
     }
-    const output: TargetUsageReport[] = [];
-    const pending: Promise<void>[] = [];
-    for (const [id, known] of scoped.reports) {
-      if (this.sources.get(known.source.id) !== known.source) continue;
-      const cacheKey = resultKey(id, known);
-      const exact = this.cache.get(cacheKey);
-      const shared = [...this.cache.values()].find(
-        (cached) =>
-          cached.entry.id === id &&
-          cached.entry.report.status === "available" &&
-          this.now() < cached.staleAt,
-      );
-      const cached = exact && this.now() < exact.staleAt ? exact : (shared ?? exact);
-      const fresh = cached && this.now() < cached.staleAt;
-      const position = output.length;
-      if (cached)
-        output.push({
-          id,
-          status: "ready",
-          entry: presentReport({ entry: cached.entry, known }),
-          stale: !fresh,
-        });
-      else if (known.source.refresh === "manual") {
-        const entry = this.notFetched(id, known);
-        this.writeCache(cacheKey, entry, known.source);
-        output.push({
-          id,
-          status: "ready",
-          entry: presentReport({ entry, known }),
-          stale: false,
-        });
-      } else
-        output.push({
-          id,
-          status: "pending",
-          sourceId: known.source.id,
-          sourceLabel: known.source.label,
-          account: known.label,
-        });
-      if (!fresh && known.source.refresh !== "manual") {
-        pending.push(
-          this.fetchId(id, known).then((entry) => {
-            output[position] = {
-              id,
-              status: "ready",
-              entry: presentReport({ entry, known }),
-              stale: false,
-            };
-            publish([...output]);
-            return undefined;
-          }),
-        );
-      }
-    }
-    publish([...output]);
-    await Promise.all(pending);
-    return output;
   }
 
-  private pruneTargets(currentKey: string): void {
+  private pruneTargets(currentKeys: ReadonlySet<string>): void {
     let removed = false;
     for (const [key, target] of this.byTarget) {
       if (
-        key === currentKey ||
+        currentKeys.has(key) ||
         this.now() - target.usedAt < this.ttlMs ||
         this.targetDiscovery.has(key)
       )
@@ -600,6 +644,7 @@ export class UsageSourceRegistry {
     matchProvider,
     harness,
     previous = new Map(),
+    onSource,
   }: DiscoverOptions): Promise<Map<string, KnownReport>> {
     const targets = matchProvider
       ? [...this.sources.values()].filter((source) => source.providers?.includes(matchProvider))
@@ -641,6 +686,7 @@ export class UsageSourceRegistry {
             if (report.source === source) reports.set(id, report);
           }
         }
+        onSource?.(source, reports);
         return reports;
       }),
     );
