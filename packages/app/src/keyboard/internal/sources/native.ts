@@ -76,9 +76,11 @@ function claimedShortcuts(
     const completes = binding.parsedChord.length === step + 1;
     if (completes && !binding.preventDefault) continue;
     if (!isClaimableCombo(combo, step > 0)) continue;
-    // Claims are computed without the scope stack, so a binding that needs a
-    // named scope is never claimed.
-    if (!evaluateWhen(binding.when, context, [])) continue;
+    // A pending chord's candidates already passed `when`, with the scope stack,
+    // when the registry accepted the first key. A first key is checked here
+    // without the scope stack, so a binding that needs a named scope never
+    // claims one.
+    if (step === 0 && !evaluateWhen(binding.when, context, [])) continue;
     addClaimedCombo(claimed, combo);
   }
   return [...claimed.values()];

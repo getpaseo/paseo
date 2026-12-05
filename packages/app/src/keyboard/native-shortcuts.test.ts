@@ -323,6 +323,57 @@ describe("hardware source adapter", () => {
     releaseComposer();
   });
 
+  it("claims the next key of a chord that only a named scope enables", async () => {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    let claimed: string[] = [];
+    const source = createHardwareKeyboardSource({
+      subscribe: () => () => {},
+      setOverlayKeys() {},
+      setClaimedShortcuts(shortcuts) {
+        claimed = shortcuts.map(({ code }) => code);
+      },
+    });
+    const core = createRecordingCoreRegistries();
+    core.actions.registerAction({ id: "inbox/list.archive", title: "Archive", run() {} });
+    core.keybindings.registerBinding({
+      id: "inbox-archive",
+      owner: "inbox",
+      actionId: "inbox/list.archive",
+      combo: "Mod+J K",
+      when: { scope: "inbox/list" },
+    });
+    const publish = () =>
+      source.publishPolicy({
+        bindings: core.keybindings.getBindings(),
+        chordState: core.keybindings.getChordState(),
+        isMac: true,
+        usesDesktopBindings: true,
+        enabled: true,
+      });
+    const list = core.scopes.activate("inbox/list");
+    const detach = source.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    });
+
+    const result = core.keybindings.dispatchKeyDown(keyboardEvent("j", "KeyJ"), {
+      isMac: true,
+      usesDesktopBindings: true,
+      commandCenterOpen: false,
+      focusScope: "editable",
+    });
+    expect(result.chordPending).toBe(true);
+    publish();
+    expect(claimed).toEqual(["KeyK"]);
+
+    detach();
+    list.release();
+    core.keybindings.dispose();
+  });
+
   it("claims an intermediate chord step even when the action passes its final key through", async () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
     const { focusSurfaces } = await import("./internal/focus-surfaces");
