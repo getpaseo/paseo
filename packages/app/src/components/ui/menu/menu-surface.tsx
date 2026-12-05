@@ -566,6 +566,7 @@ function MenuSheetCanvasBody({
     headerHeight: hasHeader ? (null as number | null) : 0,
     staticHeight: null as number | null,
     intrinsicScrollHeight: false,
+    measuring: false,
   });
 
   useEffect(() => {
@@ -584,6 +585,7 @@ function MenuSheetCanvasBody({
         state.contentHeight = height;
         return state;
       });
+      metricsRef.current.measuring = false;
       scrollMeasuring.value = false;
     },
     [animatedLayoutState, enableDynamicSizing, scrollMeasuring],
@@ -597,6 +599,7 @@ function MenuSheetCanvasBody({
       scrollLayoutHeight,
       scrollContentHeight,
       intrinsicScrollHeight,
+      measuring,
     } = metricsRef.current;
     if (
       frameHeight === null ||
@@ -614,6 +617,7 @@ function MenuSheetCanvasBody({
       scrollLayoutHeight,
       scrollContentHeight,
       intrinsicScrollHeight,
+      measuring,
     });
     metricsRef.current.intrinsicScrollHeight = resolved.intrinsicScrollHeight;
     commitContentHeight(resolved.height);
@@ -632,19 +636,40 @@ function MenuSheetCanvasBody({
     );
   }, [commitContentHeight, safeAreaInsets.bottom]);
 
+  const measureEpochRef = useRef(0);
+  const bodyRef = useRef<View | null>(null);
+  const contentEndRef = useRef<View | null>(null);
+
+  const measureContentEnd = useCallback(() => {
+    if (scrollCountRef.current === 0) return;
+    const body = bodyRef.current;
+    const marker = contentEndRef.current;
+    if (!body || !marker) return;
+    const epoch = measureEpochRef.current;
+    marker.measureLayout(body, (_left, top) => {
+      if (epoch !== measureEpochRef.current || scrollCountRef.current === 0) return;
+      metricsRef.current.contentEndY = top;
+      tryCommitScroll();
+    });
+  }, [tryCommitScroll]);
+
   const reportScrollMetrics = useMemo<SheetScrollMetricsReporter>(
     () => ({
       registerScroll() {
         scrollCountRef.current += 1;
         if (scrollCountRef.current === 1) {
+          measureEpochRef.current += 1;
           metricsRef.current.intrinsicScrollHeight = false;
+          metricsRef.current.measuring = true;
           scrollMeasuring.value = true;
         }
         setScrollCount(scrollCountRef.current);
         return () => {
           scrollCountRef.current = Math.max(0, scrollCountRef.current - 1);
           if (scrollCountRef.current === 0) {
+            measureEpochRef.current += 1;
             metricsRef.current.intrinsicScrollHeight = false;
+            metricsRef.current.measuring = false;
             scrollMeasuring.value = false;
           }
           setScrollCount(scrollCountRef.current);
@@ -652,19 +677,37 @@ function MenuSheetCanvasBody({
       },
       reportLayoutHeight(height: number) {
         metricsRef.current.scrollLayoutHeight = height;
+        measureContentEnd();
         tryCommitScroll();
       },
       reportContentHeight(height: number) {
         metricsRef.current.scrollContentHeight = height;
         tryCommitScroll();
       },
+      remeasure() {
+        if (scrollCountRef.current === 0) return;
+        measureEpochRef.current += 1;
+        metricsRef.current.intrinsicScrollHeight = false;
+        metricsRef.current.measuring = true;
+        if ((metricsRef.current.frameHeight ?? 0) < maxHeight - 1) {
+          metricsRef.current.frameHeight = null;
+          metricsRef.current.bodyHeight = null;
+          metricsRef.current.contentEndY = null;
+          metricsRef.current.scrollLayoutHeight = null;
+          scrollMeasuring.value = true;
+          return;
+        }
+        scrollMeasuring.value = true;
+        measureContentEnd();
+      },
     }),
-    [scrollMeasuring, tryCommitScroll],
+    [maxHeight, measureContentEnd, scrollMeasuring, tryCommitScroll],
   );
 
   useEffect(() => {
     if (!hasScrollView) {
       metricsRef.current.intrinsicScrollHeight = false;
+      metricsRef.current.measuring = false;
       metricsRef.current.scrollLayoutHeight = null;
       metricsRef.current.scrollContentHeight = null;
       tryCommitStatic();
@@ -682,9 +725,12 @@ function MenuSheetCanvasBody({
   const handleBodyLayout = useCallback(
     (event: LayoutChangeEvent) => {
       metricsRef.current.bodyHeight = event.nativeEvent.layout.height;
-      if (hasScrollView) tryCommitScroll();
+      if (hasScrollView) {
+        measureContentEnd();
+        tryCommitScroll();
+      }
     },
-    [hasScrollView, tryCommitScroll],
+    [hasScrollView, measureContentEnd, tryCommitScroll],
   );
 
   const handleContentEndLayout = useCallback(
@@ -771,7 +817,7 @@ function MenuSheetCanvasBody({
             <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
           </View>
         ) : null}
-        <View onLayout={handleBodyLayout} style={bodyContainerStyle}>
+        <View ref={bodyRef} onLayout={handleBodyLayout} style={bodyContainerStyle}>
           <View
             onLayout={hasScrollView ? undefined : handleStaticLayout}
             style={staticMeasureStyle}
@@ -779,6 +825,7 @@ function MenuSheetCanvasBody({
             <MenuPage
               depth={depth}
               raw={hasScrollView ? "fill" : true}
+              contentEndRef={contentEndRef}
               onContentEndLayout={handleContentEndLayout}
             >
               {children}

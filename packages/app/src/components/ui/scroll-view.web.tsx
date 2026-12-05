@@ -16,6 +16,7 @@ export const ScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
       inSheet && !props.horizontal,
       props.onLayout,
       props.onContentSizeChange,
+      props.style,
     );
     return <NativeScrollView {...props} {...metricsProps} ref={ref} />;
   },
@@ -27,6 +28,7 @@ function WebFlatList<Item>(props: FlatListProps<Item>, ref: Ref<NativeFlatList<I
     inSheet && !props.horizontal,
     props.onLayout,
     props.onContentSizeChange,
+    props.style,
   );
   return <NativeFlatList {...props} {...metricsProps} ref={ref} />;
 }

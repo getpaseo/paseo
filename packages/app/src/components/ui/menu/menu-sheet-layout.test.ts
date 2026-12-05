@@ -64,16 +64,29 @@ describe("resolveSheetCanvasScrollContentHeight", () => {
     expect(initial).toEqual({ height: 200, intrinsicScrollHeight: true });
 
     // Once settled at 200px, bodyHeight equals contentEndY and must keep hugging 200px.
+    const settled = resolveSheetCanvasScrollContentHeight({
+      frameHeight: 200,
+      bodyHeight: 200,
+      contentEndY: 200,
+      scrollLayoutHeight: 120,
+      scrollContentHeight: 400,
+      intrinsicScrollHeight: initial.intrinsicScrollHeight,
+    });
+    expect(settled).toEqual({ height: 200, intrinsicScrollHeight: true });
+
+    // If the same mounted scroller switches from fixed-height to flex during a re-measure at
+    // maxHeight, clear the intrinsic latch so the sheet grows with the expanded flex body.
     expect(
       resolveSheetCanvasScrollContentHeight({
-        frameHeight: 200,
-        bodyHeight: 200,
-        contentEndY: 200,
-        scrollLayoutHeight: 120,
+        frameHeight: 675,
+        bodyHeight: 675,
+        contentEndY: 675,
+        scrollLayoutHeight: 595,
         scrollContentHeight: 400,
-        intrinsicScrollHeight: initial.intrinsicScrollHeight,
+        intrinsicScrollHeight: settled.intrinsicScrollHeight,
+        measuring: true,
       }),
-    ).toEqual({ height: 200, intrinsicScrollHeight: true });
+    ).toEqual({ height: 480, intrinsicScrollHeight: false });
   });
 });
 

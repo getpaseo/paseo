@@ -5,6 +5,7 @@ import {
   type PropsWithChildren,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Pressable,
@@ -82,18 +83,25 @@ export function MenuPage({
   depth,
   raw = false,
   onContentEndLayout,
+  contentEndRef,
   children,
 }: PropsWithChildren<{
   depth: number;
   raw?: boolean | "fill";
   onContentEndLayout?: (event: LayoutChangeEvent) => void;
+  contentEndRef?: RefObject<View | null>;
 }>): ReactElement {
   return (
     <MenuDepthProvider value={depth}>
       <View style={resolveMenuPageStyle(raw)}>
         {children}
         {onContentEndLayout ? (
-          <View pointerEvents="none" style={styles.rawEndMarker} onLayout={onContentEndLayout} />
+          <View
+            ref={contentEndRef}
+            pointerEvents="none"
+            style={styles.rawEndMarker}
+            onLayout={onContentEndLayout}
+          />
         ) : null}
       </View>
     </MenuDepthProvider>

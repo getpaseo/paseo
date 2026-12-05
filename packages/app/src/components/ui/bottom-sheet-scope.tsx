@@ -4,9 +4,11 @@ import React, {
   useContext,
   useLayoutEffect,
   useMemo,
+  useRef,
   type MutableRefObject,
   type ReactNode,
 } from "react";
+import { StyleSheet, type StyleProp, type ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 
 /**
@@ -28,6 +30,7 @@ export interface SheetScrollMetricsReporter {
   registerScroll: () => () => void;
   reportLayoutHeight: (height: number) => void;
   reportContentHeight: (height: number) => void;
+  remeasure?: () => void;
 }
 
 interface BottomSheetScopeValue {
@@ -59,22 +62,55 @@ export function useAttachSheetContentDrag(): AttachSheetContentDrag | undefined 
   return useContext(BottomSheetScopeContext)?.attachContentDrag;
 }
 
+type ScrollStyleMode = "fixed" | "flex" | "auto";
+
+function getScrollStyleMode(style: StyleProp<ViewStyle>): ScrollStyleMode {
+  const flat = StyleSheet.flatten(style);
+  if (
+    (typeof flat?.flex === "number" && flat.flex > 0) ||
+    (typeof flat?.flexGrow === "number" && flat.flexGrow > 0)
+  ) {
+    return "flex";
+  }
+  if (typeof flat?.height === "number" || typeof flat?.maxHeight === "number") {
+    return "fixed";
+  }
+  return "auto";
+}
+
 export function useSheetScrollMetricsProps<
   L extends { nativeEvent: { layout: { height: number } } },
 >(
   enabled: boolean,
   onLayout: ((event: L) => void) | undefined,
   onContentSizeChange: ((width: number, height: number) => void) | undefined,
+  style?: StyleProp<ViewStyle>,
 ): {
   onLayout: ((event: L) => void) | undefined;
   onContentSizeChange: ((width: number, height: number) => void) | undefined;
 } {
   const reporter = useContext(BottomSheetScopeContext)?.reportScrollMetrics;
   const active = enabled && reporter !== undefined;
+  const styleMode = getScrollStyleMode(style);
+  const prevStyleModeRef = useRef<ScrollStyleMode | null>(null);
   useLayoutEffect(() => {
-    if (!active || !reporter) return undefined;
+    if (!active || !reporter) {
+      prevStyleModeRef.current = null;
+      return undefined;
+    }
     return reporter.registerScroll();
   }, [active, reporter]);
+  useLayoutEffect(() => {
+    if (!active || !reporter) {
+      prevStyleModeRef.current = null;
+      return;
+    }
+    const previous = prevStyleModeRef.current;
+    prevStyleModeRef.current = styleMode;
+    if (previous !== null && previous !== styleMode) {
+      reporter.remeasure?.();
+    }
+  }, [active, reporter, styleMode]);
   const handleLayout = useCallback(
     (event: L) => {
       if (active && reporter) {

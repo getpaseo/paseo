@@ -28,6 +28,7 @@ export const ScrollView = forwardRef<NativeScrollView, ScrollViewProps>(
       inSheet && !props.horizontal,
       props.onLayout,
       props.onContentSizeChange,
+      props.style,
     );
     if (props.horizontal) {
       return (
@@ -60,6 +61,7 @@ function PresentationFlatList<Item>(props: FlatListProps<Item>, ref: Ref<NativeF
     inSheet && !props.horizontal,
     props.onLayout,
     props.onContentSizeChange,
+    props.style,
   );
   if (props.horizontal) {
     return (

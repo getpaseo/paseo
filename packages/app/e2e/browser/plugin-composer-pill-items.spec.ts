@@ -194,19 +194,32 @@ function RevealResultsPill({ openPopover }) {
 }
 
 function FixedScrollPopover({ theme, close }) {
+  const [expanded, setExpanded] = React.useState(false);
   return (
-    <View>
+    <View style={expanded ? { flex: 1, minHeight: 0 } : undefined}>
       <View testID="fixed-scroll-header" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
         <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Fixed viewport</Text>
       </View>
-      <ScrollView testID="fixed-scroll-body" style={{ height: 120 }}>
+      <ScrollView testID="fixed-scroll-body" style={expanded ? { flex: 1 } : { height: 120 }}>
         {Array.from({ length: 16 }, (_, index) => (
           <View key={index} style={{ height: 28, justifyContent: "center", paddingHorizontal: 14 }}>
             <Text style={{ color: theme.colors.foreground }}>{"Fixed row " + index}</Text>
           </View>
         ))}
       </ScrollView>
-      <View testID="fixed-scroll-footer" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
+      <View
+        testID="fixed-scroll-footer"
+        style={{ flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingVertical: 10 }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Expand fixed viewport"
+          onPress={() => setExpanded((value) => !value)}
+        >
+          <Text style={{ color: theme.colors.foreground }}>
+            {expanded ? "Collapse fixed" : "Expand fixed"}
+          </Text>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close fixed viewport"
@@ -520,6 +533,19 @@ async function expectCompactSheetHugsFixedScrollPopover(page: Page, pluginId: st
     node.scrollTop = node.scrollHeight;
   });
   await expect(page.getByText("Fixed row 15", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Expand fixed viewport", exact: true }).click();
+  await expectStill(sheetContent);
+  const expandedBox = (await sheetContent.boundingBox())!;
+  const expandedScrollBox = (await scroll.boundingBox())!;
+  expect(expandedBox.height).toBeGreaterThan(450);
+  expect(expandedBox.height).toBeLessThanOrEqual(COMPACT.height * 0.8 + 2);
+  expect(expandedScrollBox.height).toBeGreaterThan(300);
+
+  await page.getByRole("button", { name: "Expand fixed viewport", exact: true }).click();
+  await expectStill(sheetContent);
+  const collapsedBox = (await sheetContent.boundingBox())!;
+  expect(collapsedBox.height).toBeLessThan(340);
 
   await page.getByRole("button", { name: "Close fixed viewport", exact: true }).click();
   await expect(scroll).toHaveCount(0);
