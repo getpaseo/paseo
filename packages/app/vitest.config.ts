@@ -149,11 +149,16 @@ export default defineConfig({
           name: "browser",
           fileParallelism: false,
           include: ["src/**/*.browser.{test,spec}.{ts,tsx}"],
+          setupFiles: [path.resolve(__dirname, "vitest.browser.setup.ts")],
           browser: {
             enabled: true,
             provider: playwright({
-              // Exercise real WebGL glyph rendering on GPU-less CI runners.
-              launchOptions: { args: ["--enable-unsafe-swiftshader"] },
+              launchOptions: {
+                args: [
+                  // Exercise real WebGL glyph rendering on GPU-less CI runners.
+                  "--enable-unsafe-swiftshader",
+                ],
+              },
             }),
             headless: true,
             connectTimeout: 180_000,
