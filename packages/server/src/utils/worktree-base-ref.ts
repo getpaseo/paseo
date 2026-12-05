@@ -14,7 +14,7 @@ async function readRefs(cwd: string): Promise<Snapshot> {
     runGitCommand(
       [
         "for-each-ref",
-        "--format=%(refname)%00%(symref)%00%(upstream)",
+        "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)",
         "refs/heads/",
         "refs/remotes/",
         "refs/tags/",
@@ -28,10 +28,13 @@ async function readRefs(cwd: string): Promise<Snapshot> {
   const symrefs = new Map<string, string>();
   for (const line of refsResult.stdout.split("\n")) {
     if (!line) continue;
-    const [ref, symref, upstream] = line.split("\0");
+    const [ref, symref, upstream, upstreamSource] = line.split("\0");
     refs.add(ref);
     if (symref) symrefs.set(ref, symref);
-    if (upstream) upstreams.set(ref, upstream);
+    // A branch stands for its upstream only when the remote branch carries the same name. Git
+    // also tracks the start point (`git switch -c feature origin/main`), which says nothing about
+    // which branch the user means.
+    if (upstream && upstreamSource === ref) upstreams.set(ref, upstream);
   }
   const remotes = remotesResult.stdout
     .split("\n")

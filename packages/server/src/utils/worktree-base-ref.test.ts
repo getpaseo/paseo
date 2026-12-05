@@ -75,6 +75,21 @@ describe("worktree base refs", () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/upstream/main");
   });
 
+  it("keeps a local branch whose upstream is a differently named remote branch", async () => {
+    const remote = join(dir, "remote.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "fetch", "origin");
+    git(repo, "checkout", "-b", "feature", "origin/main");
+    writeFileSync(join(repo, "feature"), "feature work");
+    git(repo, "add", "feature");
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "feature");
+    git(repo, "checkout", "-b", "dev", "origin/main");
+    git(repo, "branch", "-D", "main");
+    expect(await resolveBaseRefInput(repo, "feature")).toBe("refs/heads/feature");
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/origin/main");
+  });
+
   it("fetches the longest matching remote and leaves local and offline refs alone", async () => {
     const remote = join(dir, "remote.git");
     git(dir, "clone", "--bare", repo, remote);
