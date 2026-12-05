@@ -259,6 +259,12 @@ export function createAntigravityProvider(): ProviderRegistration {
   });
   return {
     ...provider,
+    // An on-demand catalog is reused across Paseo upgrades with its modes as first discovered, so
+    // change this prefix whenever `modeColorTiers` changes.
+    async getCatalogCacheKey(options) {
+      const key = await provider.getCatalogCacheKey?.(options);
+      return key && `mode-tiers:1:${key}`;
+    },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
     installation: {

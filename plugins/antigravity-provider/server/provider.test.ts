@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAntigravityProvider } from "./provider.js";
@@ -31,6 +32,19 @@ it("uses clean agy acp command without --disable-telemetry and on_demand catalog
   const provider = createAntigravityProvider();
   expect(provider.command).toEqual(["agy", "acp"]);
   expect(provider.catalogRefresh).toBe("on_demand");
+});
+
+it("does not reuse a catalog cached before its modes carried a permission tier", async () => {
+  const { launch } = await launchAgent("");
+  const options = { scope: "global" as const, force: false, launch };
+  const unclassified = runAcpProvider({
+    id: "antigravity",
+    label: "Antigravity",
+    command: ["agy", "acp"],
+  });
+  const key = await createAntigravityProvider().getCatalogCacheKey!(options);
+  expect(key).toBeDefined();
+  expect(key).not.toBe(await unclassified.getCatalogCacheKey!(options));
 });
 
 it("rejects agy versions older than 1.5.1 without spawning agy acp", async () => {
