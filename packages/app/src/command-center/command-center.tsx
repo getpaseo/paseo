@@ -392,13 +392,8 @@ function useCommandCenterState(
       resolveCommandCenterSublist({
         activeSublist: requestedSublist,
         contributions: snapshot.contributions,
-        hasWorkspace,
-        filesFallback: {
-          title: t("shell.commandCenter.searchFiles"),
-          placeholder: t("shell.commandCenter.filePlaceholder"),
-        },
       }),
-    [hasWorkspace, requestedSublist, snapshot.contributions, t],
+    [requestedSublist, snapshot.contributions],
   );
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const listsWorkspaces = !activeSublist && (tab === "all" || tab === "workspaces");

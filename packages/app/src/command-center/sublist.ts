@@ -17,17 +17,12 @@ export interface CommandCenterActiveSublist {
 export interface ResolveCommandCenterSublistInput {
   activeSublist: CommandCenterActiveSublist | null;
   contributions: readonly CommandCenterContribution[];
-  hasWorkspace: boolean;
-  filesFallback: {
-    title: string;
-    placeholder: string;
-  };
 }
 
 /**
  * Resolve the currently open sub-list against live contributions. Returns null when no sub-list is
- * open or when the sub-list's source disappeared (for example, the agent or workspace closed),
- * pruning cleanly back to root.
+ * open or when the sub-list's contributor is unavailable (for example, the agent closed or no
+ * workspace directory is active), pruning cleanly back to root.
  */
 export function resolveCommandCenterSublist(
   input: ResolveCommandCenterSublistInput,
@@ -36,19 +31,8 @@ export function resolveCommandCenterSublist(
   if (!activeSublist) return null;
   for (const contribution of input.contributions) {
     if (contribution.sublist?.id === activeSublist.id) {
-      if (contribution.sublist.kind === "workspace-files" && !input.hasWorkspace) {
-        return null;
-      }
       return contribution.sublist;
     }
-  }
-  if (activeSublist.id === COMMAND_CENTER_FILES_SUBLIST_ID && input.hasWorkspace) {
-    return {
-      kind: "workspace-files",
-      id: COMMAND_CENTER_FILES_SUBLIST_ID,
-      title: input.filesFallback.title,
-      placeholder: input.filesFallback.placeholder,
-    };
   }
   return null;
 }

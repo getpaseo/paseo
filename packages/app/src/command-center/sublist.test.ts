@@ -6,11 +6,6 @@ import {
   resolveCommandCenterSublist,
 } from "./sublist";
 
-const FILES_FALLBACK = {
-  title: "Search files",
-  placeholder: "Search files...",
-};
-
 function modelSublistContribution(): CommandCenterContribution {
   return {
     id: "agent:switch-model",
@@ -54,8 +49,6 @@ describe("resolveCommandCenterSublist", () => {
       resolveCommandCenterSublist({
         activeSublist: null,
         contributions: [modelSublistContribution()],
-        hasWorkspace: true,
-        filesFallback: FILES_FALLBACK,
       }),
     ).toBeNull();
   });
@@ -66,46 +59,31 @@ describe("resolveCommandCenterSublist", () => {
       resolveCommandCenterSublist({
         activeSublist: { id: COMMAND_CENTER_MODELS_SUBLIST_ID, openedDirectly: false },
         contributions: [model],
-        hasWorkspace: true,
-        filesFallback: FILES_FALLBACK,
       }),
     ).toBe(model.sublist);
   });
 
-  it("resolves the workspace files sub-list immediately in a workspace even before registration", () => {
+  it("resolves the registered workspace files sub-list for both action and shortcut entry points", () => {
+    const files = filesSublistContribution();
+    expect(
+      resolveCommandCenterSublist({
+        activeSublist: { id: COMMAND_CENTER_FILES_SUBLIST_ID, openedDirectly: true },
+        contributions: [files],
+      }),
+    ).toBe(files.sublist);
+  });
+
+  it("prunes any sub-list when its contributor is unavailable", () => {
     expect(
       resolveCommandCenterSublist({
         activeSublist: { id: COMMAND_CENTER_FILES_SUBLIST_ID, openedDirectly: true },
         contributions: [],
-        hasWorkspace: true,
-        filesFallback: FILES_FALLBACK,
-      }),
-    ).toEqual({
-      kind: "workspace-files",
-      id: COMMAND_CENTER_FILES_SUBLIST_ID,
-      title: "Search files",
-      placeholder: "Search files...",
-    });
-  });
-
-  it("prunes workspace files sub-list outside a workspace even if registered", () => {
-    expect(
-      resolveCommandCenterSublist({
-        activeSublist: { id: COMMAND_CENTER_FILES_SUBLIST_ID, openedDirectly: true },
-        contributions: [filesSublistContribution()],
-        hasWorkspace: false,
-        filesFallback: FILES_FALLBACK,
       }),
     ).toBeNull();
-  });
-
-  it("prunes an item sub-list when its contributor unmounts", () => {
     expect(
       resolveCommandCenterSublist({
         activeSublist: { id: COMMAND_CENTER_MODELS_SUBLIST_ID, openedDirectly: false },
         contributions: [],
-        hasWorkspace: true,
-        filesFallback: FILES_FALLBACK,
       }),
     ).toBeNull();
   });

@@ -244,6 +244,20 @@ describe("Command Center interaction", () => {
     expect(confirmed).toEqual([]);
   });
 
+  it("cancels a queued Enter when ArrowDown or ArrowUp is pressed while still loading", () => {
+    const { model, confirmed, onConfirm, publish } = setup({
+      scopeKey: "sublist:files",
+      deferSelectionWhileLoading: true,
+    });
+    model.setQuery("report");
+    publish(["stale.md"], true);
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(model.move("next")).toBe(true);
+    publish(["report.md", "report-2.md"], false);
+    expect(confirmed).toEqual([]);
+    expect(model.getSnapshot().activeId).toBe("report.md");
+  });
+
   it("gates pointer hover on actual pointer motion and resets on keyboard or query changes", () => {
     const { model, publish } = setup();
     expect(model.getSnapshot().pointerHoverEnabled).toBe(false);

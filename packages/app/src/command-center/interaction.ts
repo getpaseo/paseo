@@ -159,15 +159,17 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
       publish({ query, activeId: null, pointerHoverEnabled: false });
     },
     move(direction: "next" | "previous"): boolean {
+      if (!open) return false;
+      const cancelledPendingConfirm = confirmPending;
+      confirmPending = false;
       if (
-        !open ||
         !projection ||
         (deferSelectionWhileLoading && loading) ||
         projection.selectableResults.length === 0
-      )
-        return false;
+      ) {
+        return cancelledPendingConfirm;
+      }
       followingFirst = false;
-      confirmPending = false;
       publish({
         ...snapshot,
         activeId: moveActiveResultId(snapshot.activeId, projection.selectableResults, direction),
