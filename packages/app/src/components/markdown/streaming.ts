@@ -102,3 +102,38 @@ export function createStreamingMarkdownSplitter(
     };
   };
 }
+
+/**
+ * Splits a long completed Markdown document into bounded top-level block chunks so Android
+ * TextView does not build and draw a single multi-thousand-pixel DynamicLayout in one frame.
+ * Returns a single-element array when the document is short, has link reference definitions, or
+ * contains raw HTML that needs document-wide context.
+ */
+export function splitLongCompletedMarkdown(
+  text: string,
+  maxChunkLength = HEAD_PART_LENGTH,
+  parse: StreamingMarkdownParser = parseBlocks,
+): string[] {
+  if (text.length <= maxChunkLength) return [text];
+  const tree = parse(text);
+  if (tree.children.length <= 1 || tree.children.some(hasDefinition)) {
+    return [text];
+  }
+  const chunks: string[] = [];
+  let chunkStart = 0;
+  for (let index = 0; index < tree.children.length - 1; index++) {
+    if (needsDocumentContext(tree.children[index])) {
+      break;
+    }
+    const nextStart = tree.children[index + 1].position?.start.offset;
+    if (nextStart === undefined) continue;
+    const boundary = text.lastIndexOf("\n", nextStart - 1) + 1;
+    if (boundary > chunkStart && boundary - chunkStart >= maxChunkLength) {
+      chunks.push(text.slice(chunkStart, boundary));
+      chunkStart = boundary;
+    }
+  }
+  if (chunkStart === 0) return [text];
+  chunks.push(text.slice(chunkStart));
+  return chunks;
+}
