@@ -10,7 +10,8 @@ const WELCOME_MODULE_BUDGET = 4_380;
 const RESTORED_CHAT_MODULE_BUDGET = 5_200;
 
 const MERMAID_RUNTIME = /mermaid\/runtime\/html\.gen\.ts$/;
-const KATEX = /\/katex\.js$/;
+// The Markdown renderer's KaTeX loader (`web/katex.js`) and the runtime it imports (`katex.mjs`).
+const KATEX = /\/katex\.m?js$/;
 
 const PLAIN_TEXT_REPLY_PROMPT = "Emit 1 assistant messages before synthetic user message.";
 const PLAIN_TEXT_REPLY = "Synthetic pre-echo message 1";

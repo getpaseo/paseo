@@ -12,10 +12,11 @@ export async function recordModuleEvaluation(page: Page): Promise<void> {
   await page.addInitScript((key) => {
     type Factory = (...args: unknown[]) => unknown;
     type Define = (factory: Factory, id: unknown, ...rest: unknown[]) => unknown;
-    const evaluated: string[] = [];
+    // `null` marks a module defined without a path; reading the recording rejects it.
+    const evaluated: (string | null)[] = [];
     let define: Define | undefined;
     const recordingDefine: Define = (factory, id, ...rest) => {
-      const modulePath = typeof rest[1] === "string" ? rest[1] : String(id);
+      const modulePath = typeof rest[1] === "string" ? rest[1] : null;
       return define?.(
         function (this: unknown, ...args: unknown[]) {
           evaluated.push(modulePath);
@@ -36,12 +37,21 @@ export async function recordModuleEvaluation(page: Page): Promise<void> {
   }, EVALUATED_MODULES_KEY);
 }
 
+/** The module paths evaluated so far. Throws when the recording could not see module paths. */
 export async function readEvaluatedModules(page: Page): Promise<string[]> {
-  return page.evaluate((key) => {
-    const evaluated = (globalThis as unknown as Record<string, string[] | undefined>)[key];
-    if (!evaluated) {
-      throw new Error("Module evaluation was not recorded. Call recordModuleEvaluation first.");
-    }
-    return evaluated.slice();
+  const evaluated = await page.evaluate((key) => {
+    const recording = (globalThis as unknown as Record<string, (string | null)[] | undefined>)[key];
+    return recording ? recording.slice() : null;
   }, EVALUATED_MODULES_KEY);
+  if (!evaluated) {
+    throw new Error("Module evaluation was not recorded. Call recordModuleEvaluation first.");
+  }
+  if (evaluated.length === 0) {
+    throw new Error("No module evaluation was recorded. Metro's module definer was not trapped.");
+  }
+  const paths = evaluated.filter((path): path is string => path !== null);
+  if (paths.length !== evaluated.length) {
+    throw new Error("Metro defined modules without paths. Recording needs a development bundle.");
+  }
+  return paths;
 }
