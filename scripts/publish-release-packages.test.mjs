@@ -76,6 +76,7 @@ test("skips already-published packages cleanly so partial failures can be rerun"
     {
       sleep: noSleep,
       runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
         if (args[0] === "view" && args[2] === "version") {
           return published.has(args[1])
             ? ok(JSON.stringify("0.17.0-beta.2"))
@@ -113,6 +114,7 @@ test("retries transient publish errors, waits for delayed registry propagation, 
     {
       sleep: noSleep,
       runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
         if (args[0] === "view" && args[2] === "version") {
           const spec = args[1];
           if (!published.has(spec)) {
@@ -168,6 +170,7 @@ test("does not retry deterministic npm auth errors", async () => {
         {
           sleep: noSleep,
           runNpm(args) {
+            if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
             if (args[0] === "view") {
               return fail("npm error code E404");
             }
@@ -256,6 +259,7 @@ test("dry-run skips registry queries, propagation polling, and dist-tag sync", a
   for (const args of calls) {
     assert.equal(args[0], "publish");
     assert.ok(args.includes("--dry-run"));
+    assert.ok(args.includes("--force"));
   }
 });
 
@@ -315,4 +319,65 @@ test("marks publish and dist-tag invocations interactive and forwards --otp when
       assert.ok(entry.args.includes("--otp=123456"));
     }
   }
+});
+
+test("published workspaces identify their repository and directory", async () => {
+  const { readFileSync } = await import("node:fs");
+  for (const workspace of PUBLISH_WORKSPACES) {
+    const directory = `packages/${workspace.split("/")[1]}`;
+    const pkg = JSON.parse(readFileSync(new URL(`../${directory}/package.json`, import.meta.url)));
+    assert.deepEqual(pkg.repository, {
+      type: "git",
+      url: "git+https://github.com/getpaseo/paseo.git",
+      directory,
+    });
+  }
+});
+
+test("tagged releases select the channel and reject a mismatched tag", async () => {
+  const calls = [];
+  await publishReleasePackages(
+    { version: "0.17.0-beta.2", tag: "v0.17.0-beta.2", dryRun: true },
+    {
+      runNpm: (args) => {
+        calls.push(args);
+        return ok();
+      },
+      sleep: noSleep,
+    },
+  );
+  assert.ok(calls.every((args) => args.includes("beta")));
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0", tag: "v0.17.1", dryRun: true },
+        { runNpm: () => ok(), sleep: noSleep },
+      ),
+    /tag.*version/i,
+  );
+});
+
+test("refuses an older beta retry before it can move any newer beta tag backward", async () => {
+  const calls = [];
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-beta.1", beta: true },
+        {
+          sleep: noSleep,
+          runNpm(args) {
+            calls.push(args);
+            if (args[0] === "view" && args[2] === "dist-tags")
+              return ok(
+                JSON.stringify({
+                  beta: args[1] === "@getpaseo/client" ? "0.17.0-beta.2" : "0.17.0-beta.1",
+                }),
+              );
+            throw new Error("must not publish");
+          },
+        },
+      ),
+    /newer.*beta/i,
+  );
+  assert.ok(calls.every((args) => args[0] === "view"));
 });
