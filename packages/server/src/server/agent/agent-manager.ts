@@ -77,6 +77,15 @@ import {
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { toStoredAgentRecord } from "./agent-projections.js";
+import type { AgentTurnChanges } from "@getpaseo/protocol/messages";
+import {
+  captureTurnTree,
+  releaseTurnBaseline,
+  releaseTurnComparison,
+  retainTurnBaseline,
+  retainTurnComparison,
+  type TurnTreeSnapshot,
+} from "./turn-changes.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -560,6 +569,8 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  latestTurnChangesEnabled?: boolean;
+  captureTurnTree?: typeof captureTurnTree;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
@@ -729,6 +740,9 @@ interface ManagedAgentBase {
   lastUsage?: AgentUsage;
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
+  latestTurnChanges?: AgentTurnChanges | null;
+  pendingTurnBaseline?: TurnTreeSnapshot | null;
+  pendingTurnChanges?: { turnId: string; before: TurnTreeSnapshot | null; checkoutRoot: string };
   lastError?: string;
   /**
    * Set when a timeline write the run did not wait for failed, so the history is missing items.
@@ -1227,6 +1241,8 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
 }
 
 export class AgentManager {
+  readonly latestTurnChangesEnabled: boolean;
+  private readonly captureTurnTree: typeof captureTurnTree;
   private readonly pluginLifecycle: PluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
     string,
@@ -1305,6 +1321,8 @@ export class AgentManager {
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
+    this.latestTurnChangesEnabled = options.latestTurnChangesEnabled === true;
+    this.captureTurnTree = options.captureTurnTree ?? captureTurnTree;
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.timeline = options.timeline ?? new AgentTimeline();
@@ -2375,6 +2393,7 @@ export class AgentManager {
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
+            latestTurnChanges: record.latestTurnChanges,
           }
         : {}),
       workspaceId,
@@ -3199,6 +3218,7 @@ export class AgentManager {
         lastUserMessageAt: existing.lastUserMessageAt,
         lastUsage: preservedLastUsage,
         sessionMetrics: preservedSessionMetrics,
+        latestTurnChanges: existing.latestTurnChanges,
         lastError: preservedLastError,
         attention: preservedAttention,
         restoring: true,
@@ -3801,6 +3821,7 @@ export class AgentManager {
         lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
         lastUsage: undefined,
         sessionMetrics: record.sessionMetrics,
+        latestTurnChanges: record.latestTurnChanges,
         lastError: record.lastError ?? undefined,
         attention,
         internal: record.internal,
@@ -4719,24 +4740,19 @@ export class AgentManager {
     prompt: AgentPromptInput;
     options?: AgentPromptSubmissionOptions;
     promptStart?: ForegroundPromptStart;
-  }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
-    const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
-    if (promptStart?.admit?.() === false) {
-      this.runs.settleForegroundRun(agentId, pendingRun.token);
-      return null;
-    }
+  }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput; captureOwner?: "core" } | null> {
+    const { agent, agentId, pendingRun, prompt, options } = params;
     let effectivePrompt = prompt;
     try {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
-      this.trackPendingSubmittedPrompt(options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
-      if (pendingRun.settled) {
-        this.clearPendingSubmittedPrompt(options);
-        throw new Error(`Agent ${agentId} run was canceled before its turn started`);
+      const accepted = await this.dispatchForegroundTurn({ ...params, prompt: effectivePrompt });
+      if (accepted === null) {
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        return null;
       }
-      return { turnId: result.turnId, effectivePrompt };
+      return { ...accepted, effectivePrompt };
     } catch (error) {
       this.clearPendingSubmittedPrompt(options);
       if (error instanceof AgentTurnStartCanceledError) {
@@ -4805,6 +4821,131 @@ export class AgentManager {
         this.runs.settleForegroundRun(agentId, pendingRun.token);
       }
       throw error;
+    }
+  }
+
+  private async dispatchForegroundTurn({
+    agent,
+    pendingRun,
+    prompt,
+    options,
+    promptStart,
+  }: Pick<
+    Parameters<AgentManager["startPendingForegroundTurn"]>[0],
+    "agent" | "pendingRun" | "prompt" | "options" | "promptStart"
+  >): Promise<{ turnId: string; captureOwner?: "core" } | null> {
+    const shouldCapture = this.latestTurnChangesEnabled && !agent.internal && !agent.background;
+    const before = shouldCapture ? await this.tryCaptureTurnBaseline(agent, pendingRun) : null;
+    let accepted = false;
+    try {
+      if (pendingRun.settled) return null;
+      if (pendingRun.cancelRequested) throw new AgentTurnStartCanceledError();
+      if (promptStart?.admit?.() === false) return null;
+      this.trackPendingSubmittedPrompt(options, prompt);
+      const result = await agent.session.startTurn(prompt, toProviderRunOptions(options));
+      if (pendingRun.settled) {
+        throw new Error(`Agent ${agent.id} run was canceled before its turn started`);
+      }
+      accepted = true;
+      const checkoutRoot =
+        before?.checkoutRoot ?? agent.latestTurnChanges?.checkoutRoot ?? agent.cwd;
+      if (shouldCapture) {
+        agent.latestTurnChanges = null;
+        agent.pendingTurnChanges = {
+          turnId: result.turnId,
+          before,
+          checkoutRoot,
+        };
+      } else {
+        await this.clearLatestTurnChanges(agent);
+      }
+      return { turnId: result.turnId, captureOwner: before ? "core" : undefined };
+    } finally {
+      if (!accepted && before) {
+        await this.tryReleaseTurnBaseline(agent, before);
+        if (this.agents.get(agent.id) === agent) this.enqueueBackgroundPersist(agent);
+      }
+    }
+  }
+
+  private async tryCaptureTurnBaseline(agent: ActiveManagedAgent, run: PendingForegroundRun) {
+    try {
+      const before = await this.captureTurnTree(agent.cwd);
+      if (!before || run.settled || run.cancelRequested) return null;
+      // Record the exact checkout and object before Git pins it, even if the provider has yet
+      // to accept the turn. Startup can now recover the ref if the daemon exits at either step.
+      agent.pendingTurnBaseline = before;
+      await this.persistSnapshot(agent);
+      await retainTurnBaseline(before.checkoutRoot, agent.id, before.commit);
+      return before;
+    } catch (error) {
+      this.logger.warn({ err: error, agentId: agent.id }, "Could not capture turn baseline");
+      return null;
+    }
+  }
+
+  private async tryReleaseTurnBaseline(agent: ManagedAgent, baseline: TurnTreeSnapshot) {
+    try {
+      await releaseTurnBaseline(baseline.checkoutRoot, agent.id, baseline.commit);
+      if (agent.pendingTurnBaseline === baseline) agent.pendingTurnBaseline = null;
+    } catch (error) {
+      this.logger.warn({ err: error, agentId: agent.id }, "Could not release turn baseline");
+    }
+  }
+
+  async recoverTurnBaselines(): Promise<void> {
+    const registry = this.registry;
+    if (!registry) return;
+    for (const record of await registry.listAll()) {
+      const baseline = record.pendingTurnBaseline;
+      // Older records can have a pending ref without a durable baseline marker.
+      if (!baseline && record.lastStatus !== "running") continue;
+      try {
+        const cwd = baseline?.checkoutRoot ?? record.latestTurnChanges?.checkoutRoot ?? record.cwd;
+        await releaseTurnBaseline(cwd, record.id, baseline?.commit);
+        if (baseline) await registry.upsert({ ...record, pendingTurnBaseline: undefined });
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: record.id }, "Could not recover turn baseline");
+      }
+    }
+  }
+
+  private async clearLatestTurnChanges(agent: ActiveManagedAgent) {
+    if (!agent.latestTurnChanges) return;
+    const cwd = agent.latestTurnChanges.checkoutRoot ?? agent.cwd;
+    agent.latestTurnChanges = null;
+    await this.tryReleaseTurnComparison(cwd, agent.id);
+  }
+
+  private async captureSettledTurn(
+    agent: ActiveManagedAgent,
+    { turnId, before, checkoutRoot }: NonNullable<ActiveManagedAgent["pendingTurnChanges"]>,
+  ): Promise<"core" | undefined> {
+    agent.pendingTurnChanges = undefined;
+    agent.latestTurnChanges = null;
+    try {
+      const after = before ? await this.captureTurnTree(checkoutRoot) : null;
+      if (before && after) {
+        const comparison = { turnId, before: before.commit, after: after.commit, checkoutRoot };
+        await retainTurnComparison(checkoutRoot, agent.id, comparison);
+        agent.pendingTurnBaseline = null;
+        agent.latestTurnChanges = comparison;
+      }
+    } catch (error) {
+      this.logger.warn({ err: error, agentId: agent.id }, "Could not capture settled turn");
+    }
+    if (!agent.latestTurnChanges) {
+      if (before) await this.tryReleaseTurnBaseline(agent, before);
+      await this.tryReleaseTurnComparison(checkoutRoot, agent.id);
+    }
+    return before ? "core" : undefined;
+  }
+
+  private async tryReleaseTurnComparison(cwd: string, agentId: string, includePending = false) {
+    try {
+      await releaseTurnComparison(cwd, agentId, includePending);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not release turn comparison");
     }
   }
 
@@ -4974,7 +5115,7 @@ export class AgentManager {
         yield canceledEvent;
         return;
       }
-      const { turnId, effectivePrompt } = startedTurn;
+      const { turnId, effectivePrompt, captureOwner } = startedTurn;
 
       if (isReplacement) {
         agent.pendingReplacement = false;
@@ -4993,6 +5134,7 @@ export class AgentManager {
         agent.id,
         { type: "turn_started", provider: agent.provider, turnId },
         { timestamp: turnStartedAt.toISOString() },
+        captureOwner,
       );
       const stagedSubmittedPromptEcho = options?.clientMessageId
         ? pendingRun.stagedEvents.find(
@@ -5620,6 +5762,7 @@ export class AgentManager {
         ? { status: "refused" }
         : { status: "not_running" };
     }
+    if (run.kind === "foreground") run.cancelRequested = true;
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
     }
@@ -5640,11 +5783,14 @@ export class AgentManager {
         { agentId, turnId: runTurnId, kind: run.kind },
         "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
       );
-      await this.dispatchSessionEvent(agent, {
-        type: "turn_canceled",
-        provider: agent.provider,
-        reason: "interrupted",
-        turnId: runTurnId,
+      await this.queueSessionOperation(agentId, async () => {
+        if (this.runs.getRun(agentId) !== run) return;
+        await this.dispatchSessionEvent(agent, {
+          type: "turn_canceled",
+          provider: agent.provider,
+          reason: "interrupted",
+          turnId: runTurnId,
+        });
       });
       await run.settledPromise;
     } else if (settlement === "timed_out" && run.kind === "foreground") {
@@ -5663,10 +5809,13 @@ export class AgentManager {
         { agentId, kind: run.kind },
         "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
       );
-      await this.dispatchSessionEvent(agent, {
-        type: "turn_canceled",
-        provider: agent.provider,
-        reason: "interrupted",
+      await this.queueSessionOperation(agentId, async () => {
+        if (this.runs.getRun(agentId) !== run) return;
+        await this.dispatchSessionEvent(agent, {
+          type: "turn_canceled",
+          provider: agent.provider,
+          reason: "interrupted",
+        });
       });
     }
 
@@ -5946,8 +6095,11 @@ export class AgentManager {
     return submittedRow.providerMessageId;
   }
 
-  async deleteAgentState(agentId: string): Promise<void> {
+  async deleteAgentState(agentId: string, deletedCwd?: string): Promise<void> {
+    const agent = this.agents.get(agentId) ?? (await this.registry?.get(agentId));
+    const cwd = deletedCwd ?? agent?.latestTurnChanges?.checkoutRoot ?? agent?.cwd;
     await this.discardRetainedAgentState(agentId);
+    if (cwd) await this.tryReleaseTurnComparison(cwd, agentId, true);
   }
 
   notifyAgentRemoved(agent: Pick<StoredAgentRecord, "id" | "workspaceId" | "internal">): void {
@@ -6246,6 +6398,7 @@ export class AgentManager {
       importMissingHistory?: boolean;
       lastUsage?: AgentUsage;
       sessionMetrics?: AgentMetric[];
+      latestTurnChanges?: AgentTurnChanges | null;
       lastError?: string;
       attention?: AttentionState;
       /**
@@ -6568,6 +6721,7 @@ export class AgentManager {
           metadata?: AgentMetadata;
           lastUsage?: AgentUsage;
           sessionMetrics?: AgentMetric[];
+          latestTurnChanges?: AgentTurnChanges | null;
           lastError?: string;
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
@@ -6613,6 +6767,7 @@ export class AgentManager {
       lastUserMessageAt: options?.lastUserMessageAt ?? null,
       lastUsage: options?.lastUsage,
       sessionMetrics: options?.sessionMetrics,
+      latestTurnChanges: options?.latestTurnChanges,
       lastError: options?.lastError,
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
@@ -6641,6 +6796,18 @@ export class AgentManager {
       turnId,
     }));
     this.runs.clearAgentRun(agent.id);
+    if (agent.pendingTurnChanges) {
+      const { before, checkoutRoot } = agent.pendingTurnChanges;
+      agent.pendingTurnChanges = undefined;
+      agent.latestTurnChanges = null;
+      // Finish cleanup before a reopened agent can retain a new baseline.
+      const cleanup = (async () => {
+        if (before) await this.tryReleaseTurnBaseline(agent, before);
+        await this.tryReleaseTurnComparison(checkoutRoot, agent.id);
+      })();
+      this.trackBackgroundTask(cleanup);
+      await cleanup;
+    }
     return {
       ...agent,
       lifecycle: "closed",
@@ -6717,37 +6884,33 @@ export class AgentManager {
       pendingRun.stagedEvents.push(event);
       return;
     }
-    const previous = this.sessionEventTails.get(agentId) ?? Promise.resolve();
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        const current = this.agents.get(agentId);
-        if (!current) {
-          return;
-        }
-        if (current.session == null) {
-          return;
-        }
-        this.logger.trace(
-          {
-            agentId,
-            provider: event.provider,
-            sessionId: current.persistence?.sessionId ?? undefined,
-            turnId: getAgentStreamEventTurnId(event),
-            event,
-          },
-          "agent.manager.dequeue",
-        );
-        await this.dispatchSessionEvent(current, event);
+    void this.queueSessionOperation(agentId, async () => {
+      const current = this.agents.get(agentId);
+      if (!current) {
         return;
-      })
-      .catch((err) => {
-        this.logger.error(
-          { err, agentId, eventType: event.type },
-          "Failed to process session event",
-        );
-      });
+      }
+      if (current.session == null) {
+        return;
+      }
+      this.logger.trace(
+        {
+          agentId,
+          provider: event.provider,
+          sessionId: current.persistence?.sessionId ?? undefined,
+          turnId: getAgentStreamEventTurnId(event),
+          event,
+        },
+        "agent.manager.dequeue",
+      );
+      await this.dispatchSessionEvent(current, event);
+    });
+  }
 
+  private queueSessionOperation(agentId: string, operation: () => Promise<void>): Promise<void> {
+    const previous = this.sessionEventTails.get(agentId) ?? Promise.resolve();
+    const next = previous.then(operation).catch((err) => {
+      this.logger.error({ err, agentId }, "Failed to process session event");
+    });
     this.sessionEventTails.set(agentId, next);
     this.trackBackgroundTask(next);
     void next.finally(() => {
@@ -6755,6 +6918,7 @@ export class AgentManager {
         this.sessionEventTails.delete(agentId);
       }
     });
+    return next;
   }
 
   /**
@@ -7028,23 +7192,47 @@ export class AgentManager {
       flags,
     });
 
+    let captureOwner: "core" | undefined;
     if (isTurnTerminalEvent(event)) {
-      this.finalizeStreamTurn({
+      const terminal = {
         agent,
         event,
         options,
         isForegroundEvent,
         eventTurnId,
         terminalDisposition,
-      });
+      };
+      const capture = this.captureLiveTerminalTurn(terminal);
+      if (capture) captureOwner = await capture;
+      // Dispatch the terminal event in the same tick as the settled state.
+      this.finalizeStreamTurn(terminal);
     }
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
-      this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
+      this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() }, captureOwner);
     }
 
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
+  }
+
+  private captureLiveTerminalTurn({
+    agent,
+    options,
+    isForegroundEvent,
+    eventTurnId,
+    terminalDisposition,
+  }: Omit<StreamEventDispatch, "flags" | "event">): Promise<"core" | undefined> | undefined {
+    const pending = agent.pendingTurnChanges;
+    if (
+      pending &&
+      pending.turnId === eventTurnId &&
+      !options?.fromHistory &&
+      isForegroundEvent &&
+      terminalDisposition !== "stale"
+    ) {
+      return this.captureSettledTurn(agent, pending);
+    }
   }
 
   private finalizeStreamTurn(params: Omit<StreamEventDispatch, "flags">): void {
@@ -7260,8 +7448,7 @@ export class AgentManager {
         });
         return undefined;
       case "turn_started":
-        this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
-        return undefined;
+        return this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags, options });
       case "permission_requested":
         return this.onStreamPermissionRequested({ agent, event, options, flags });
       case "permission_resolved":
@@ -7420,13 +7607,14 @@ export class AgentManager {
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
   }
 
-  private onStreamTurnStarted(params: {
+  private async onStreamTurnStarted(params: {
     agent: ActiveManagedAgent;
     eventTurnId: string | undefined;
     isForegroundEvent: boolean;
     flags: StreamEventFlags;
-  }): void {
-    const { agent, eventTurnId, isForegroundEvent, flags } = params;
+    options: HandleStreamEventOptions | undefined;
+  }): Promise<void> {
+    const { agent, eventTurnId, isForegroundEvent, flags, options } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -7459,6 +7647,7 @@ export class AgentManager {
       agent.attention = { requiresAttention: false };
     }
     agent.lifecycle = "running";
+    if (!options?.fromHistory) await this.clearLatestTurnChanges(agent);
     this.emitState(agent);
   }
 
@@ -8032,6 +8221,7 @@ export class AgentManager {
       retirementCount?: number;
       timestamp?: string;
     },
+    captureOwner?: "core",
   ): void {
     if (event.type === "timeline") {
       event = {
@@ -8057,6 +8247,7 @@ export class AgentManager {
         this.pluginLifecycle,
         describeHookAgent({ ...agent, title: agent.config.title }),
         event,
+        captureOwner,
       );
     }
   }
