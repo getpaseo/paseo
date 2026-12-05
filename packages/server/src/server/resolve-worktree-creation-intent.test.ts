@@ -19,7 +19,8 @@ interface ResolverHarness {
   forge: string;
   forgeService: ForgeService;
   headRefLookups: GitHubHeadRefLookup[];
-  resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  resolveDefaultBaseRef: ResolveWorktreeCreationIntentDeps["resolveDefaultBaseRef"];
+  resolveDefaultBranch: ResolveWorktreeCreationIntentDeps["resolveDefaultBranch"];
   fetchRef: ResolveWorktreeCreationIntentDeps["fetchRef"];
   resolveRemoteBranchBaseRef: ResolveWorktreeCreationIntentDeps["resolveRemoteBranchBaseRef"];
 }
@@ -88,6 +89,7 @@ function createResolverHarness(overrides?: {
     forge,
     forgeService,
     headRefLookups,
+    resolveDefaultBaseRef: async () => "refs/remotes/origin/main",
     resolveDefaultBranch: async () => "main",
     fetchRef: async () => "origin",
     resolveRemoteBranchBaseRef: async (_repoRoot, { remote, branch }) =>
@@ -105,7 +107,7 @@ describe("resolveWorktreeCreationIntent", () => {
       resolveWorktreeCreationIntent({ worktreeSlug: "generated-worktree" }, repoRoot, deps),
     ).resolves.toEqual({
       kind: "branch-off",
-      baseBranch: "main",
+      baseBranch: "refs/remotes/origin/main",
       branchName: "generated-worktree",
     });
     expect(deps.headRefLookups).toEqual([]);

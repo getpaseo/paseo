@@ -572,14 +572,14 @@ async function resolveMcpCwd(params: {
   ) {
     throw new Error("baseBranch is required when creating a worktree");
   }
-  const baseBranch = worktree.baseBranch;
   const createdWorktree = await createMcpWorktree({
     input: {
       cwd: params.cwd,
       ...params.workspaceIntent,
       worktreeSlug: worktree.worktreeName,
       branchName: worktree.branchName,
-      refName: worktree.refName ?? baseBranch,
+      refName: worktree.refName,
+      baseBranch: worktree.baseBranch,
       action: worktree.action,
       githubPrNumber: worktree.githubPrNumber,
       firstAgentContext: { prompt: params.initialPrompt },

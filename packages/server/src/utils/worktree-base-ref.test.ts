@@ -55,6 +55,37 @@ describe("worktree base refs", () => {
     expect(await resolveBaseRefInput(repo, "v1")).toBe("refs/heads/v1");
   });
 
+  it("requires a base instead of choosing one", async () => {
+    for (const input of ["", "  "]) {
+      await expect(resolveBaseRefInput(repo, input)).rejects.toThrow("Base branch is required");
+    }
+  });
+
+  it("rejects ref expressions instead of freezing them to a commit", async () => {
+    const remote = join(dir, "remote.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "fetch", "origin");
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    for (const input of ["@", "origin", "heads/main", "remotes/origin/main", "main~0", "main^"]) {
+      await expect(resolveBaseRefInput(repo, input)).rejects.toThrow("Base branch not found");
+    }
+  });
+
+  it("resolves a bare branch name remote-first even when the local branch is ahead", async () => {
+    git(repo, "branch", "feature");
+    const remote = join(dir, "remote.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "fetch", "origin");
+    git(repo, "checkout", "feature");
+    writeFileSync(join(repo, "local"), "unpushed");
+    git(repo, "add", "local");
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "unpushed");
+    expect(await resolveBaseRefInput(repo, "feature")).toBe("refs/remotes/origin/feature");
+    expect(await resolveBaseRefInput(repo, "refs/heads/feature")).toBe("refs/heads/feature");
+  });
+
   it("uses configured tracking before origin, and preserves explicit local refs", async () => {
     const remote = join(dir, "remote.git");
     git(dir, "clone", "--bare", repo, remote);
@@ -65,7 +96,6 @@ describe("worktree base refs", () => {
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     git(repo, "branch", "--set-upstream-to=upstream/main", "main");
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/upstream/main");
-    expect(await resolveBaseRefInput(repo)).toBe("refs/remotes/upstream/main");
     expect(await resolveBaseRefInput(repo, "main")).toBe("refs/remotes/upstream/main");
     expect(await resolveBaseRefInput(repo, "origin/main")).toBe("refs/remotes/origin/main");
     expect(await resolveBaseRefInput(repo, "refs/heads/main")).toBe("refs/heads/main");
@@ -134,46 +164,6 @@ describe("worktree base refs", () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/origin/dev");
   });
 
-  it("refreshes a tracking ref from the remote branch mapped to it", async () => {
-    git(repo, "branch", "release");
-    git(repo, "checkout", "-b", "stable");
-    writeFileSync(join(repo, "other"), "different branch");
-    git(repo, "add", "other");
-    git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "stable");
-    const remote = join(dir, "remote.git");
-    git(dir, "clone", "--bare", repo, remote);
-    git(repo, "remote", "add", "origin", remote);
-    git(
-      repo,
-      "config",
-      "--replace-all",
-      "remote.origin.fetch",
-      "+refs/heads/release:refs/remotes/origin/stable",
-    );
-    git(repo, "fetch", "origin");
-    git(repo, "branch", "--set-upstream-to=origin/stable", "release");
-    const release = git(repo, "rev-parse", "refs/heads/release");
-    expect(await resolveBaseRefInput(repo, "release")).toBe("refs/remotes/origin/stable");
-    await refreshRemoteBaseRef(repo, "refs/remotes/origin/stable");
-    expect(git(repo, "rev-parse", "refs/remotes/origin/stable")).toBe(release);
-    git(
-      repo,
-      "config",
-      "--replace-all",
-      "remote.origin.fetch",
-      "+refs/heads/*:refs/remotes/origin/mapped/*",
-    );
-    git(repo, "fetch", "origin");
-    git(
-      repo,
-      "update-ref",
-      "refs/remotes/origin/mapped/release",
-      git(repo, "rev-parse", "refs/heads/stable"),
-    );
-    await refreshRemoteBaseRef(repo, "refs/remotes/origin/mapped/release");
-    expect(git(repo, "rev-parse", "refs/remotes/origin/mapped/release")).toBe(release);
-  });
-
   it("falls back through custom branches in detached and unborn repositories", async () => {
     git(repo, "branch", "-m", "release");
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/release");
@@ -185,7 +175,7 @@ describe("worktree base refs", () => {
     mkdirSync(empty);
     git(empty, "init", "-b", "main");
     expect(await resolveRepositoryDefaultBaseRef(empty)).toBeNull();
-    await expect(resolveBaseRefInput(empty)).rejects.toThrow("Base branch not found");
+    await expect(resolveBaseRefInput(empty, "main")).rejects.toThrow("Base branch not found");
   });
 
   it("chooses valid remote HEADs deterministically and ignores stale ones", async () => {

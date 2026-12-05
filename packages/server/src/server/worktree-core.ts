@@ -1,4 +1,9 @@
-import { resolveBaseRefInput, resolveRemoteBranchBaseRef } from "../utils/worktree-base-ref.js";
+import {
+  resolveBaseRefInput,
+  resolveRemoteBranchBaseRef,
+  resolveRepositoryDefaultBaseRef,
+  resolveRepositoryDefaultBranch,
+} from "../utils/worktree-base-ref.js";
 import type {
   PluginWorktreeCreateInput,
   PluginWorktreeCreateRequest,
@@ -39,6 +44,11 @@ export interface CreateWorktreeCoreInput {
   worktreeSlug?: string;
   branchName?: string;
   refName?: string;
+  /**
+   * Where a new branch starts when the request names no `refName`. Only a branch-off without a
+   * change request reads it: a checkout or a change request names its own target.
+   */
+  baseBranch?: string;
   action?: "branch-off" | "checkout";
   checkoutSource?: ChangeRequestCheckoutSource;
   githubPrNumber?: number;
@@ -92,43 +102,14 @@ async function createWorktreeAtRepositoryRoot(
     : undefined;
   const requestedBranchName = input.branchName?.trim();
 
-  let intentInput: ResolveWorktreeCreationIntentInput;
-  if (input.action === "checkout") {
-    intentInput = {
-      action: "checkout",
-      refName: input.refName,
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      worktreeSlug: requestedWorktreeSlug,
-    };
-  } else if (
-    input.action !== "branch-off" &&
-    (input.checkoutSource !== undefined || input.githubPrNumber !== undefined)
-  ) {
-    // A change request with no action is checked out, as clients did before `action` existed.
-    intentInput = {
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      refName: input.refName,
-      worktreeSlug: requestedWorktreeSlug,
-    };
-  } else {
-    const worktreeSlug = requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId());
-    intentInput = {
-      action: "branch-off",
-      refName: input.refName,
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      branchName: requestedBranchName,
-      worktreeSlug,
-    };
-  }
+  const intentInput = toIntentInput(input, requestedWorktreeSlug, requestedBranchName);
 
   const forge = await resolveForge(repoRoot, deps, intentInput);
   let intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
     forge: forge.forge,
     forgeService: forge.service,
-    resolveDefaultBranch: (root) => resolveBaseRefInput(root),
+    resolveDefaultBaseRef: resolveRepositoryDefaultBaseRef,
+    resolveDefaultBranch: resolveRepositoryDefaultBranch,
     fetchRef: ({ repoRoot: cwd, sources, destination }) =>
       fetchFirstAvailableRef({ cwd, sources, destination }),
     resolveRemoteBranchBaseRef,
@@ -205,6 +186,40 @@ async function createWorktreeAtRepositoryRoot(
     untrustedSource,
     repoRoot,
     created: true,
+  };
+}
+
+function toIntentInput(
+  input: CreateWorktreeCoreInput,
+  requestedWorktreeSlug: string | undefined,
+  requestedBranchName: string | undefined,
+): ResolveWorktreeCreationIntentInput {
+  const changeRequest = input.checkoutSource !== undefined || input.githubPrNumber !== undefined;
+  if (input.action === "checkout") {
+    return {
+      action: "checkout",
+      refName: input.refName,
+      checkoutSource: input.checkoutSource,
+      githubPrNumber: input.githubPrNumber,
+      worktreeSlug: requestedWorktreeSlug,
+    };
+  }
+  if (input.action !== "branch-off" && changeRequest) {
+    // A change request with no action is checked out, as clients did before `action` existed.
+    return {
+      checkoutSource: input.checkoutSource,
+      githubPrNumber: input.githubPrNumber,
+      refName: input.refName,
+      worktreeSlug: requestedWorktreeSlug,
+    };
+  }
+  return {
+    action: "branch-off",
+    refName: input.refName ?? (changeRequest ? undefined : input.baseBranch),
+    checkoutSource: input.checkoutSource,
+    githubPrNumber: input.githubPrNumber,
+    branchName: requestedBranchName,
+    worktreeSlug: requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId()),
   };
 }
 

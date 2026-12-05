@@ -44,7 +44,10 @@ export interface ResolveWorktreeCreationIntentInput {
 export interface ResolveWorktreeCreationIntentDeps {
   forge: string;
   forgeService: ForgeService;
-  resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  /** The ref a new branch starts from when the request names none. */
+  resolveDefaultBaseRef: (repoRoot: string) => Promise<string | null>;
+  /** The name of the branch that ref stands for, for a change request that reports no base. */
+  resolveDefaultBranch: (repoRoot: string) => Promise<string | null>;
   /** Fetches the first ref a remote serves into a local ref, and returns that remote's name. */
   fetchRef: (input: FetchRefInput) => Promise<string>;
   resolveRemoteBranchBaseRef: (repoRoot: string, branch: RemoteBranch) => Promise<string | null>;
@@ -106,7 +109,7 @@ export async function resolveWorktreeCreationIntent(
     }
     return {
       kind: "branch-off",
-      baseBranch: input.refName?.trim() || (await resolveDefaultBranch(repoRoot, deps)),
+      baseBranch: input.refName?.trim() || (await resolveDefaultBaseRef(repoRoot, deps)),
       branchName,
     };
   }
@@ -155,7 +158,7 @@ export async function resolveWorktreeCreationIntent(
 
   return {
     kind: "branch-off",
-    baseBranch: await resolveDefaultBranch(repoRoot, deps),
+    baseBranch: await resolveDefaultBaseRef(repoRoot, deps),
     branchName: input.branchName ?? input.worktreeSlug ?? "worktree",
   };
 }
@@ -327,15 +330,23 @@ async function resolvePrCheckoutTarget(params: {
   });
 }
 
+async function resolveDefaultBaseRef(
+  repoRoot: string,
+  deps: ResolveWorktreeCreationIntentDeps,
+): Promise<string> {
+  return requireDefault(await deps.resolveDefaultBaseRef(repoRoot));
+}
+
 async function resolveDefaultBranch(
   repoRoot: string,
   deps: ResolveWorktreeCreationIntentDeps,
 ): Promise<string> {
-  const baseBranch = await deps.resolveDefaultBranch(repoRoot);
-  if (!baseBranch) {
-    throw new Error("Unable to resolve repository default branch");
-  }
-  return baseBranch;
+  return requireDefault(await deps.resolveDefaultBranch(repoRoot));
+}
+
+function requireDefault(value: string | null): string {
+  if (!value) throw new Error("Unable to resolve repository default branch");
+  return value;
 }
 
 async function resolvePrHeadRef(params: {

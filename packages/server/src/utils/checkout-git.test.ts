@@ -43,7 +43,6 @@ import {
   pullCurrentBranch,
   pushCurrentBranch,
   resolveBranchCheckout,
-  resolveRepositoryDefaultBranch,
   parseWorktreeList,
   renameCurrentBranch,
   isPaseoWorktreePath,
@@ -51,6 +50,7 @@ import {
   warmCheckoutShortstatInBackground,
 } from "./checkout-git.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
+import { resolveRepositoryDefaultBranch } from "./worktree-base-ref.js";
 import { createForgeResolver } from "../services/forge-resolver.js";
 import { GitHubCommandError, GitHubCliMissingError } from "../services/github-service.js";
 import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
@@ -396,24 +396,20 @@ describe("checkout git utilities", () => {
     });
   });
 
-  it("targets the branch a renamed tracking base fetches when creating a pull request", async () => {
-    setupRemoteTrackingMain(repoDir, tempDir);
-    execFileSync(
-      "git",
-      ["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/mirror/main"],
-      { cwd: repoDir },
-    );
-    execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+  it("targets the branch of a base on a remote whose name contains a slash", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    execFileSync("git", ["remote", "add", "team/company", remoteDir], { cwd: repoDir });
+    execFileSync("git", ["fetch", "team/company"], { cwd: repoDir });
     const worktree = await createLegacyWorktreeForTest({
       cwd: repoDir,
-      branchName: "feature/mapped-pr",
-      baseBranch: "main",
-      worktreeSlug: "mapped-pr",
+      branchName: "feature/team-pr",
+      baseBranch: "team/company/main",
+      worktreeSlug: "team-pr",
       paseoHome,
       runSetup: false,
     });
     expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
-      baseRef: "refs/remotes/origin/mirror/main",
+      baseRef: "refs/remotes/team/company/main",
     });
     commitFile(worktree.worktreePath, "change.txt", "feature work\n", "feature");
     const targets: string[] = [];
@@ -1042,7 +1038,7 @@ const x = 1;
     const metrics = stopGitCommandMetrics();
     const upstreamCountCommands = metrics.commands.filter(
       (command) =>
-        command.args[0] === "for-each-ref" && command.args.join(" ").includes("%(upstream)"),
+        command.args[0] === "for-each-ref" && command.args.join(" ").includes("%(upstream:track"),
     );
 
     expect(divergedStatus.isGit).toBe(true);
@@ -4618,6 +4614,24 @@ const x = 1;
     });
 
     await expect(resolveRepositoryDefaultBranch(repoDir)).resolves.toBe("main");
+  });
+
+  it("compares a local checkout against the default branch new worktrees start from", async () => {
+    execFileSync("git", ["branch", "-m", "main", "trunk"], { cwd: repoDir });
+    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+    commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+    expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+      baseRef: "trunk",
+      aheadBehind: { ahead: 1, behind: 0 },
+    });
+
+    execFileSync("git", ["checkout", "trunk"], { cwd: repoDir });
+    __resetCheckoutShortstatCacheForTests();
+    expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+      baseRef: "trunk",
+      aheadBehind: null,
+    });
   });
 
   it("merges to stored baseRefName when baseRef is not provided", async () => {
