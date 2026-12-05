@@ -60,7 +60,7 @@
     "@getpaseo/protocol": "0.19.1",
     "@getpaseo/relay": "0.19.1",
     "ws": "^8.20.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",
