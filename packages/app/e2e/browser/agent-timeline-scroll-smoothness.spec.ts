@@ -212,9 +212,10 @@ test("holds a paragraph still while a mixed response streams and completes", asy
       reading.textGrowth,
       "the held reader must observe an actively growing response",
     ).toBeGreaterThan(1000);
+    expect(reading.followResizeSamples, "the following viewport must resize").toBeGreaterThan(1);
     expect(
       reading.maxFollowGap,
-      "follow-bottom must catch each streamed commit before the next frame",
+      "follow-bottom must catch streamed growth before paint",
     ).toBeLessThanOrEqual(1);
     expect(
       reading.maxDrift,

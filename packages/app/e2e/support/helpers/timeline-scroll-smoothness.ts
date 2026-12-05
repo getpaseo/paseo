@@ -75,17 +75,24 @@ export async function holdParagraphThroughCompletion(page: Page, agent: MockAgen
   await page.getByRole("textbox", { name: "Message agent...", exact: true }).waitFor();
   const scroll = page.getByTestId("agent-chat-scroll");
   const following = await scroll.evaluateHandle((viewport) => {
-    const result = { stopped: false, maxGap: 0 };
-    const frame = () => {
-      if (result.stopped) return;
+    const content = viewport.firstElementChild;
+    if (!content) throw new Error("Timeline content is missing");
+    const result = { maxGap: 0, samples: 0 };
+    // Animation-frame callbacks run before layout. Observe the same sizes after
+    // the viewport's ResizeObserver has applied the before-paint correction.
+    const observer = new ResizeObserver(() => {
+      result.samples++;
       result.maxGap = Math.max(
         result.maxGap,
         viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
       );
-      requestAnimationFrame(frame);
+    });
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      return result;
     };
-    requestAnimationFrame(frame);
-    return result;
   });
   await agent.client.sendAgentMessage(agent.agentId, "Stream the mixed response.");
   await stream.showUntil("Long section 12\n");
@@ -97,10 +104,7 @@ export async function holdParagraphThroughCompletion(page: Page, agent: MockAgen
   await expect(page.getByTestId("mermaid-viewport")).toHaveCount(2);
   await expect(page.getByTestId("mermaid-viewport").nth(0)).toHaveCSS("opacity", "1");
   await expect(page.getByTestId("mermaid-viewport").nth(1)).toHaveCSS("opacity", "1");
-  const maxFollowGap = await following.evaluate((result) => {
-    result.stopped = true;
-    return result.maxGap;
-  });
+  const follow = await following.evaluate((stop) => stop());
   const bounds = await scroll.boundingBox();
   if (!bounds) throw new Error("Reader viewport is missing");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
@@ -157,7 +161,11 @@ export async function holdParagraphThroughCompletion(page: Page, agent: MockAgen
   ).toBeVisible();
   stream.release();
   await page.waitForFunction((result) => result.done, recording);
-  return { ...(await recording.jsonValue()), maxFollowGap };
+  return {
+    ...(await recording.jsonValue()),
+    maxFollowGap: follow.maxGap,
+    followResizeSamples: follow.samples,
+  };
 }
 
 /** Real HTTP image responses, with intrinsic dimensions unavailable until the response arrives. */
