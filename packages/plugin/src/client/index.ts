@@ -4,6 +4,7 @@ export type {
   PluginHostNavigationActions,
   PluginTab,
   PluginPanelProps,
+  PluginPanelParamsSchema,
   PluginWorkspacePanelParams,
   PluginAgentPanelParams,
   PluginFilePanelParams,

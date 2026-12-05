@@ -63,7 +63,7 @@ function DeploysItem({ theme, currentScreen, openScreen }) {
 function SyncDetails({ theme, layout, close, openScreen, navigation }) {
   const workspaces = useWorkspaces();
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Sync details</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Presentation: {layout.compact ? "compact" : "wide"}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Open deploys from popover" onPress={() => openScreen({ screenId: "deploys" })}><Text style={{ color: theme.colors.foreground }}>Open deploys</Text></Pressable>
@@ -129,7 +129,7 @@ const botMenus = {};
 function botMenu(bot) {
   botMenus[bot.id] ??= function BotMenu({ theme, close }) {
     return (
-      <View style={{ gap: 8 }}>
+      <View style={{ padding: 12, gap: 8 }}>
         <Text style={{ color: theme.colors.foreground }}>{bot.name + " options"}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={"Close " + bot.name + " options"} onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
       </View>
@@ -148,7 +148,7 @@ function MoreButton({ theme, bot, onPress }) {
 
 function BotStatus({ theme, close }) {
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Bot status details</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Close bot status" onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
     </View>

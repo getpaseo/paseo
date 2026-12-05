@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
+import { __setAttachmentStoreForTests } from "@/attachments/store";
+import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type {
   AgentAttachment,
   ForgeSearchItem,
@@ -739,6 +743,60 @@ describe("dispatchComposerAgentMessage", () => {
 });
 
 describe("enqueueComposerAgentMessage", () => {
+  it("keeps all queued images available when garbage collection runs during upload", async () => {
+    const fileSystem = createTestAttachmentFileSystem();
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "attachments",
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => attachment.storageKey,
+    });
+    __setAttachmentStoreForTests(store);
+    try {
+      const first = await persistAttachmentFromBytes({
+        id: "first",
+        bytes: new Uint8Array([1]),
+        mimeType: "image/png",
+      });
+      const second = await persistAttachmentFromBytes({
+        id: "second",
+        bytes: new Uint8Array([2]),
+        mimeType: "image/png",
+      });
+      const client = createFakeSendClient();
+
+      await enqueueComposerAgentMessage({
+        client: {
+          ...client,
+          async uploadFile(input) {
+            if (client.uploadCalls.length === 0) {
+              // Draft has already been cleared before the queue action runs.
+              await garbageCollectAttachments({ referencedIds: new Set() });
+            }
+            return await client.uploadFile(input);
+          },
+        },
+        agentId: "agent",
+        text: "follow up",
+        attachments: [
+          { kind: "image", metadata: first },
+          { kind: "image", metadata: second },
+        ],
+      });
+
+      expect(client.uploadCalls.map(({ bytes }) => Array.from(bytes))).toEqual([[1], [2]]);
+      expect(client.calls[0]?.options).toMatchObject({
+        activeTurnBehavior: "queue",
+        attachments: [{ role: "image" }, { role: "image" }],
+      });
+
+      await garbageCollectAttachments({ referencedIds: new Set() });
+      expect(fileSystem.files.size).toBe(0);
+    } finally {
+      __setAttachmentStoreForTests(null);
+    }
+  });
+
   it("hands a trimmed message to the host queue without adding a timeline row", async () => {
     const client = createFakeSendClient();
     const review = reviewWorkspaceAttachment("Queued review.");

@@ -455,6 +455,46 @@ export async function pasteIntoDirectHost(page: Page, text: string): Promise<voi
   await page.getByRole("textbox", { name: "Host", exact: true }).fill(text);
 }
 
+export async function pasteClipboardIntoDirectField(
+  page: Page,
+  field: "Host" | "Port",
+  text: string,
+  options?: { replace?: boolean },
+): Promise<void> {
+  const input = page.getByRole("textbox", { name: field, exact: true });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+  await input.click();
+  if (options?.replace ?? true) {
+    await page.keyboard.press("ControlOrMeta+a");
+  }
+  await page.keyboard.press("ControlOrMeta+v");
+}
+
+export async function typeDirectHostCharacters(page: Page, text: string): Promise<void> {
+  const input = page.getByRole("textbox", { name: "Host", exact: true });
+  await input.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await input.pressSequentially(text);
+}
+
+export async function pasteIntoMiddleOfDirectHost(
+  page: Page,
+  initialHost: string,
+  offset: number,
+  pastedText: string,
+): Promise<void> {
+  await typeDirectHostCharacters(page, initialHost);
+  await page.keyboard.press("Home");
+  for (let index = 0; index < offset; index += 1) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), pastedText);
+  await page.keyboard.press("ControlOrMeta+v");
+}
+
 export async function toggleDirectHostSsl(page: Page): Promise<void> {
   await page.getByRole("checkbox", { name: "Use SSL", exact: true }).click();
 }

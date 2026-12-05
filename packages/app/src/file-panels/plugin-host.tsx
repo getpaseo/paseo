@@ -1,4 +1,6 @@
 import type { PluginFilePanelProps } from "@getpaseo/plugin/client";
+import { StyleSheet } from "react-native-unistyles";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePanelTab } from "@/panels/panel-instance-attributes";
 import { PluginInstallationProvider } from "@/plugins/installation-provider";
 import { usePluginOpenScreen } from "@/plugins/navigation";
@@ -32,15 +34,24 @@ export function PluginFilePanelHost({
   const openScreen = usePluginOpenScreen(plugin);
   const Component = contribution.Component;
   return (
-    <SurfaceErrorBoundary installation={plugin} Surface={Component} key={panel.id}>
-      <PluginInstallationProvider plugin={plugin}>
-        <MountedPluginFilePanel
-          {...props}
-          openScreen={openScreen}
-          panel={panel}
-          suspendPendingSave={suspendPendingSave}
-        />
-      </PluginInstallationProvider>
-    </SurfaceErrorBoundary>
+    <BottomSafeAreaInset style={styles.container} testID="plugin-file-panel-safe-area">
+      <SurfaceErrorBoundary installation={plugin} Surface={Component} key={panel.id}>
+        <PluginInstallationProvider plugin={plugin}>
+          <MountedPluginFilePanel
+            {...props}
+            openScreen={openScreen}
+            panel={panel}
+            suspendPendingSave={suspendPendingSave}
+          />
+        </PluginInstallationProvider>
+      </SurfaceErrorBoundary>
+    </BottomSafeAreaInset>
   );
 }
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    minHeight: 0,
+  },
+});
