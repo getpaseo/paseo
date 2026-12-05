@@ -323,6 +323,7 @@ export function WorkspaceDraftComposer({
   const isConnected = useHostRuntimeIsConnected(serverId);
   const workspaceFields = useWorkspaceFields(serverId, workspaceId, (w) => ({
     workspaceDirectory: w.workspaceDirectory,
+    projectId: w.projectId,
     id: w.id,
   }));
   const workspaceDirectory = workspaceFields?.workspaceDirectory || null;
@@ -347,6 +348,7 @@ export function WorkspaceDraftComposer({
     draftKey: draftStoreKey,
     composer: {
       initialServerId: serverId,
+      projectId: workspaceFields?.projectId ?? null,
       initialValues: draftInitialValues,
       initialProviderOptions: draftSetup?.providerOptions,
       isVisible: true,

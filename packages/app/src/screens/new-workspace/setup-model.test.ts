@@ -321,4 +321,30 @@ describe("New workspace isolation and ref actions", () => {
 
     expect(setup.getSnapshot().existingWorktreePath).toBeNull();
   });
+
+  it("persists isolation with the active project target and clears manual isolation when switching projects", () => {
+    const persisted: Array<{
+      isolation: string;
+      target: { serverId: string; projectId: string | null };
+    }> = [];
+    const setup = createNewWorkspaceSetup(READY, {
+      persistIsolation: (isolation, target) => persisted.push({ isolation, target }),
+      syncBaseAttachment: () => undefined,
+    });
+
+    setup.chooseIsolation("worktree");
+    expect(setup.getSnapshot().manualIsolation).toBe("worktree");
+    expect(persisted).toEqual([
+      { isolation: "worktree", target: { serverId: "host-a", projectId: "p1" } },
+    ]);
+
+    setup.syncInputs({ ...READY, project: { id: "p2", name: "other" } });
+    expect(setup.getSnapshot().manualIsolation).toBeNull();
+
+    setup.chooseIsolation("local");
+    expect(persisted).toEqual([
+      { isolation: "worktree", target: { serverId: "host-a", projectId: "p1" } },
+      { isolation: "local", target: { serverId: "host-a", projectId: "p2" } },
+    ]);
+  });
 });

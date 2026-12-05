@@ -36,6 +36,7 @@ type AttachmentUpdater =
 
 interface AgentInputDraftComposerOptions {
   initialServerId: string | null;
+  projectId?: string | null;
   initialValues?: CreateAgentInitialValues;
   initialProviderOptions?: Record<string, unknown>;
   /** Which composer a plugin's `useComposer()` reports. */
@@ -81,6 +82,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const formState = useAgentFormState({
     workingDir,
     serverId: composerOptions?.initialServerId ?? null,
+    projectId: composerOptions?.projectId ?? null,
     initialValues: composerOptions?.initialValues,
     isVisible: composerOptions?.isVisible ?? false,
     isCreateFlow: true,
@@ -292,6 +294,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     applyProfile: applyProfileOptions,
   } = useDraftProviderOptions({
     serverId: formState.selectedServerId,
+    projectId: composerOptions?.projectId ?? null,
     provider: formState.selectedProvider,
     getProvider: formState.getSelectedProvider,
     cwd: workingDir,

@@ -4,6 +4,7 @@ import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
+  resolveRememberedProjectHostServerId,
 } from "./new-workspace-initial-context";
 
 function projectFor(serverId: string, key = "project"): HostProjectListItem {
@@ -287,5 +288,67 @@ describe("resolveNewWorkspaceAutomaticServerId", () => {
         nextServerId: "offline-project",
       }),
     ).toBe("online-empty");
+  });
+});
+
+describe("resolveRememberedProjectHostServerId", () => {
+  const sharedProject: HostProjectListItem = {
+    viewKey: "git:github.com/org/repo",
+    projectKey: "git:github.com/org/repo",
+    projectName: "repo",
+    projectKind: "git",
+    iconWorkingDir: "/work/repo",
+    hosts: [
+      {
+        serverId: "local",
+        projectId: "proj-local",
+        iconWorkingDir: "/local/repo",
+        worktreeSupport: "supported",
+      },
+      {
+        serverId: "remote",
+        projectId: "proj-remote",
+        iconWorkingDir: "/remote/repo",
+        worktreeSupport: "supported",
+      },
+    ],
+    workspaceKeys: [],
+  };
+
+  it("returns the remembered host when online and able to create for the project", () => {
+    expect(
+      resolveRememberedProjectHostServerId({
+        project: sharedProject,
+        rememberedServerId: "remote",
+        allServerIds: ["local", "remote"],
+        projects: [sharedProject],
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+        workspaceMultiplicityByServerId: multiplicity({ local: true, remote: true }),
+      }),
+    ).toBe("remote");
+  });
+
+  it("returns null when the remembered host is offline or missing from the project", () => {
+    expect(
+      resolveRememberedProjectHostServerId({
+        project: sharedProject,
+        rememberedServerId: "remote",
+        allServerIds: ["local", "remote"],
+        projects: [sharedProject],
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "offline" }),
+        workspaceMultiplicityByServerId: multiplicity({ local: true, remote: true }),
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveRememberedProjectHostServerId({
+        project: projectFor("local", "only-local"),
+        rememberedServerId: "remote",
+        allServerIds: ["local", "remote"],
+        projects: [projectFor("local", "only-local")],
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+        workspaceMultiplicityByServerId: multiplicity({ local: true, remote: true }),
+      }),
+    ).toBeNull();
   });
 });

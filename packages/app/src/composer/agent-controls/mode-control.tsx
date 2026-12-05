@@ -259,11 +259,16 @@ export function useLiveAgentModeControl(
 ): AgentModeControlValue | null {
   const slice = useSessionStore(
     useShallow((state) => {
-      const agent = state.sessions[serverId]?.agents?.get(agentId);
+      const session = state.sessions[serverId];
+      const agent = session?.agents?.get(agentId);
       if (!agent) return null;
+      const projectId = agent.workspaceId
+        ? (session?.workspaces?.get(agent.workspaceId)?.projectId ?? null)
+        : null;
       return {
         provider: agent.provider,
         cwd: agent.cwd,
+        projectId,
         currentModeId: agent.currentModeId,
       };
     }),
@@ -287,10 +292,12 @@ export function useLiveAgentModeControl(
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (!client || !slice?.provider) return;
+      const scope = slice.projectId ? { serverId, projectId: slice.projectId } : null;
       void updatePreferences((current) =>
         mergeProviderPreferences({
           preferences: current,
           provider: slice.provider,
+          scope,
           updates: { mode: modeId || undefined },
         }),
       ).catch((error) => {
@@ -308,7 +315,7 @@ export function useLiveAgentModeControl(
           toast.error(toErrorMessage(error));
         });
     },
-    [agentId, client, serverId, slice?.provider, toast, updatePreferences],
+    [agentId, client, serverId, slice?.projectId, slice?.provider, toast, updatePreferences],
   );
 
   return useMemo(() => {

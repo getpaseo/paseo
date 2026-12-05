@@ -1545,3 +1545,104 @@ it("preserves saved thinking when a legacy default-model fork resolves", () => {
   expect(resolved.model).toBe("gpt-5.3-codex");
   expect(resolved.thinkingOptionId).toBe("low");
 });
+
+it("re-resolves remembered defaults when switching projects on the same host", () => {
+  const claudeModels: AgentModelDefinition[] = [
+    {
+      provider: "claude",
+      id: "claude-sonnet-4-6",
+      label: "Claude Sonnet 4.6",
+      isDefault: true,
+      defaultThinkingOptionId: "low",
+      thinkingOptions: [
+        { id: "low", label: "low", isDefault: true },
+        { id: "medium", label: "medium" },
+      ],
+    },
+  ];
+  const providerModelsByProvider = makeProviderModelsByProvider([
+    ["codex", CODEX_MODELS],
+    ["claude", claudeModels],
+  ]);
+  const projectAPrefs = {
+    provider: "codex",
+    providerPreferences: {
+      codex: {
+        model: "gpt-5.3-codex",
+        mode: "full-access",
+        thinkingByModel: { "gpt-5.3-codex": "low" },
+      },
+    },
+  };
+  const projectBPrefs = {
+    provider: "claude",
+    providerPreferences: {
+      claude: {
+        model: "claude-sonnet-4-6",
+        mode: "plan",
+        thinkingByModel: { "claude-sonnet-4-6": "medium" },
+      },
+    },
+  };
+
+  const resolvedA = resolveAgentForm(makeState(), {
+    type: "INPUTS_CHANGED",
+    serverId: "host",
+    preferenceScopeKey: '["host","proj-a"]',
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: projectAPrefs,
+    providerModelsByProvider,
+    allowedProviderMap: bothProviderMap,
+  });
+  expect(resolvedA.form).toMatchObject({
+    provider: "codex",
+    model: "gpt-5.3-codex",
+    modeId: "full-access",
+    thinkingOptionId: "low",
+  });
+
+  // Manual edits on project A stay intact when preferences update for the same project scope.
+  const manuallyEdited = resolveAgentForm(resolvedA, {
+    type: "SET_MODE_FROM_USER",
+    modeId: "auto",
+  });
+  const sameProjectRefresh = resolveAgentForm(manuallyEdited, {
+    type: "INPUTS_CHANGED",
+    serverId: "host",
+    preferenceScopeKey: '["host","proj-a"]',
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: projectAPrefs,
+    providerModelsByProvider,
+    allowedProviderMap: bothProviderMap,
+  });
+  expect(sameProjectRefresh.form.modeId).toBe("auto");
+
+  // Switching to project B on the same host resolves project B's remembered configuration.
+  const resolvedB = resolveAgentForm(sameProjectRefresh, {
+    type: "INPUTS_CHANGED",
+    serverId: "host",
+    preferenceScopeKey: '["host","proj-b"]',
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: projectBPrefs,
+    providerModelsByProvider,
+    allowedProviderMap: bothProviderMap,
+  });
+  expect(resolvedB.form).toMatchObject({
+    provider: "claude",
+    model: "claude-sonnet-4-6",
+    modeId: "plan",
+    thinkingOptionId: "medium",
+  });
+});

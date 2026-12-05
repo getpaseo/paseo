@@ -116,6 +116,38 @@ function projectTrailingAction(
   return target ? { kind: "new_workspace", target } : { kind: "none" };
 }
 
+export function resolveSidebarProjectPreferredServerId(input: {
+  project: Pick<SidebarProjectEntry, "hosts" | "workspaces">;
+  activeWorkspace: { serverId: string; workspaceId: string } | null;
+  activeHostOnline: boolean;
+  rememberedServerId: string | null | undefined;
+  rememberedHostOnline: boolean;
+}): string | null {
+  const activeWorkspace = input.activeWorkspace;
+  const activeBelongsToProject =
+    activeWorkspace !== null &&
+    input.project.workspaces.some(
+      (workspace) =>
+        workspace.serverId === activeWorkspace.serverId &&
+        workspace.workspaceId === activeWorkspace.workspaceId,
+    );
+  if (activeWorkspace && activeBelongsToProject && input.activeHostOnline) {
+    return activeWorkspace.serverId;
+  }
+  const rememberedServerId = input.rememberedServerId?.trim() ?? "";
+  const hasRememberedHost =
+    rememberedServerId.length > 0 &&
+    input.rememberedHostOnline &&
+    input.project.hosts.some((host) => host.serverId === rememberedServerId);
+  if (hasRememberedHost) {
+    return rememberedServerId;
+  }
+  if (activeWorkspace && input.activeHostOnline) {
+    return activeWorkspace.serverId;
+  }
+  return null;
+}
+
 export function buildSidebarProjectRowModel(input: {
   project: SidebarProjectEntry;
   collapsed: boolean;

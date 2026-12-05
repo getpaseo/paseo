@@ -3,8 +3,12 @@ import { CreateAgentPreferencesService } from "./service";
 import {
   applyAgentProfilePreferences,
   mergeCreateAgentSelectionPreferences,
+  mergeProjectHostPreference,
   mergeProviderPreferences,
+  mergeScopedFormPreferences,
   parseFormPreferences,
+  projectPreferenceKey,
+  resolveScopedFormPreferences,
 } from "./preferences";
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
@@ -329,5 +333,205 @@ describe("create agent preferences", () => {
 
   it("rejects an unknown launch target kind as invalid stored preferences", () => {
     expect(parseFormPreferences({ launchTarget: { kind: "shell" } })).toEqual({});
+  });
+
+  it("isolates provider, model, mode, thinking, isolation, and launch target per project while keeping global fallback for unseen projects", async () => {
+    const storage = new FakeCreateAgentPreferenceStorage();
+    const service = new CreateAgentPreferencesService(storage);
+    const projectA = { serverId: "host-remote", projectId: "proj-a" };
+    const projectB = { serverId: "host-local", projectId: "proj-b" };
+    const unseenProject = { serverId: "host-local", projectId: "proj-c" };
+
+    const writeA = service.update((current) => {
+      const withProvider = mergeCreateAgentSelectionPreferences({
+        preferences: current,
+        provider: "codex",
+        scope: projectA,
+        modelId: "gpt-5.4",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        options: { service_tier: "fast" },
+      });
+      return mergeScopedFormPreferences({
+        preferences: withProvider,
+        scope: projectA,
+        updates: { isolation: "worktree", launchTarget: { kind: "chat" } },
+      });
+    });
+    await storage.nextWrite();
+    storage.finishOldestWrite();
+    await writeA;
+
+    const writeB = service.update((current) => {
+      const withProvider = mergeCreateAgentSelectionPreferences({
+        preferences: current,
+        provider: "claude",
+        scope: projectB,
+        modelId: "claude-sonnet-4-6",
+        modeId: "plan",
+        thinkingOptionId: "medium",
+      });
+      return mergeScopedFormPreferences({
+        preferences: withProvider,
+        scope: projectB,
+        updates: {
+          isolation: "local",
+          launchTarget: { kind: "terminal", profileId: "claude" },
+        },
+      });
+    });
+    await storage.nextWrite();
+    storage.finishOldestWrite();
+    await writeB;
+
+    const reloaded = await new CreateAgentPreferencesService(storage).load();
+
+    const resolvedA = resolveScopedFormPreferences(reloaded, projectA);
+    expect(resolvedA.provider).toBe("codex");
+    expect(resolvedA.isolation).toBe("worktree");
+    expect(resolvedA.launchTarget).toEqual({ kind: "chat" });
+    expect(resolvedA.providerPreferences?.codex).toEqual({
+      model: "gpt-5.4",
+      mode: "auto",
+      thinkingByModel: { "gpt-5.4": "high" },
+      options: { service_tier: "fast" },
+    });
+
+    const resolvedB = resolveScopedFormPreferences(reloaded, projectB);
+    expect(resolvedB.provider).toBe("claude");
+    expect(resolvedB.isolation).toBe("local");
+    expect(resolvedB.launchTarget).toEqual({ kind: "terminal", profileId: "claude" });
+    expect(resolvedB.providerPreferences?.claude).toEqual({
+      model: "claude-sonnet-4-6",
+      mode: "plan",
+      thinkingByModel: { "claude-sonnet-4-6": "medium" },
+    });
+
+    const resolvedC = resolveScopedFormPreferences(reloaded, unseenProject);
+    expect(resolvedC).toBe(reloaded);
+    expect(resolvedC.provider).toBe("claude");
+    expect(resolvedC.isolation).toBe("local");
+  });
+
+  it("merges partial project provider preferences over global defaults for the same provider", () => {
+    const scope = { serverId: "host-a", projectId: "proj-a" };
+    const preferences = {
+      provider: "codex",
+      isolation: "local" as const,
+      providerPreferences: {
+        codex: {
+          model: "gpt-5.3",
+          mode: "auto",
+          thinkingByModel: { "gpt-5.3": "low", "gpt-5.4": "low" },
+          options: { service_tier: "default", web_search: true },
+        },
+      },
+      projectPreferences: {
+        [projectPreferenceKey(scope)]: {
+          providerPreferences: {
+            codex: {
+              model: "gpt-5.4",
+              thinkingByModel: { "gpt-5.4": "high" },
+              options: { service_tier: "fast" },
+            },
+          },
+        },
+      },
+    };
+
+    const resolved = resolveScopedFormPreferences(preferences, scope);
+    expect(resolved.isolation).toBe("local");
+    expect(resolved.providerPreferences?.codex).toEqual({
+      model: "gpt-5.4",
+      mode: "auto",
+      thinkingByModel: { "gpt-5.3": "low", "gpt-5.4": "high" },
+      options: { service_tier: "fast", web_search: true },
+    });
+  });
+
+  it("persists and reloads per-project remembered hosts and ignores blank values", async () => {
+    const storage = new FakeCreateAgentPreferenceStorage();
+    const service = new CreateAgentPreferencesService(storage);
+
+    const write = service.update((current) => {
+      const ignored = mergeProjectHostPreference({
+        preferences: current,
+        projectViewKey: "   ",
+        serverId: "host-a",
+      });
+      return mergeProjectHostPreference({
+        preferences: ignored,
+        projectViewKey: "git:github.com/org/repo",
+        serverId: "host-remote",
+      });
+    });
+    await storage.nextWrite();
+    storage.finishOldestWrite();
+    await write;
+
+    expect(await new CreateAgentPreferencesService(storage).load()).toEqual({
+      projectHosts: { "git:github.com/org/repo": "host-remote" },
+    });
+    expect(parseFormPreferences({ projectHosts: { "git:github.com/org/repo": "   " } })).toEqual(
+      {},
+    );
+  });
+
+  it("converts legacy Codex fast_mode inside scoped project preferences", () => {
+    const key = projectPreferenceKey({ serverId: "host-a", projectId: "proj-a" });
+    expect(
+      parseFormPreferences({
+        projectPreferences: {
+          [key]: {
+            provider: "codex",
+            providerPreferences: { codex: { featureValues: { fast_mode: true } } },
+          },
+        },
+      }),
+    ).toEqual({
+      projectPreferences: {
+        [key]: {
+          provider: "codex",
+          providerPreferences: { codex: { options: { service_tier: "fast" } } },
+        },
+      },
+    });
+  });
+
+  it("applies agent profile preferences into the current project scope without affecting other projects", () => {
+    const projectA = { serverId: "host-a", projectId: "proj-a" };
+    const projectB = { serverId: "host-a", projectId: "proj-b" };
+    const initial = mergeCreateAgentSelectionPreferences({
+      preferences: {},
+      provider: "codex",
+      scope: projectA,
+      modelId: "gpt-5.4",
+      modeId: "auto",
+      thinkingOptionId: "high",
+    });
+
+    const updated = applyAgentProfilePreferences({
+      preferences: initial,
+      scope: projectB,
+      previousProvider: "codex",
+      previousProviderModeIds: ["auto"],
+      provider: "claude",
+      modelId: "claude-opus-4-6",
+      modeId: "plan",
+      thinkingOptionId: "max",
+      options: {},
+    });
+
+    expect(resolveScopedFormPreferences(updated, projectA).provider).toBe("codex");
+    expect(resolveScopedFormPreferences(updated, projectA).providerPreferences?.codex?.model).toBe(
+      "gpt-5.4",
+    );
+    expect(resolveScopedFormPreferences(updated, projectB).provider).toBe("claude");
+    expect(resolveScopedFormPreferences(updated, projectB).providerPreferences?.claude).toEqual({
+      model: "claude-opus-4-6",
+      mode: "plan",
+      thinkingByModel: { "claude-opus-4-6": "max" },
+      options: {},
+    });
   });
 });

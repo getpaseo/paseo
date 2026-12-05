@@ -13,12 +13,28 @@ export interface ProviderPreferences {
 
 export type LaunchTarget = { kind: "chat" } | { kind: "terminal"; profileId: string };
 
+export interface FormPreferenceScope {
+  serverId: string;
+  projectId: string;
+}
+
+export interface ProjectFormPreferences {
+  provider?: string;
+  providerPreferences?: Record<string, ProviderPreferences>;
+  isolation?: "local" | "worktree";
+  launchTarget?: LaunchTarget;
+}
+
 export interface FormPreferences {
   provider?: string;
   providerPreferences?: Record<string, ProviderPreferences>;
   favoriteModels?: Array<{ provider: string; modelId: string }>;
   isolation?: "local" | "worktree";
   launchTarget?: LaunchTarget;
+  /** Last-used choices scoped to `[serverId, projectId]`. */
+  projectPreferences?: Record<string, ProjectFormPreferences>;
+  /** Last-used host (`serverId`) keyed by grouped project `viewKey`. */
+  projectHosts?: Record<string, string>;
 }
 
 // COMPAT(providerOptionControls): added in v0.15.0, remove after 2027-05-01. Preferences written
@@ -62,12 +78,20 @@ const launchTargetSchema: z.ZodType<LaunchTarget> = z.discriminatedUnion("kind",
   z.strictObject({ kind: z.literal("terminal"), profileId: z.string() }),
 ]);
 
+const providerPreferencesRecordSchema = z
+  .record(z.string(), providerPreferencesSchema)
+  .transform(convertLegacyCodexOptions);
+
+const projectFormPreferencesSchema: z.ZodType<ProjectFormPreferences> = z.strictObject({
+  provider: z.string().optional(),
+  providerPreferences: providerPreferencesRecordSchema.optional(),
+  isolation: z.enum(["local", "worktree"]).optional(),
+  launchTarget: launchTargetSchema.optional(),
+});
+
 export const FormPreferencesSchema = z.strictObject({
   provider: z.string().optional(),
-  providerPreferences: z
-    .record(z.string(), providerPreferencesSchema)
-    .transform(convertLegacyCodexOptions)
-    .optional(),
+  providerPreferences: providerPreferencesRecordSchema.optional(),
   // COMPAT(agentProfileFavoriteMigration): favourites were removed in v0.3.2.
   // Keep the legacy payload alive until every capable host has had a chance to
   // import it; ordinary preference writes must not erase it first.
@@ -83,6 +107,8 @@ export const FormPreferencesSchema = z.strictObject({
   // What the New workspace composer submits to: the chat agent (default) or a
   // terminal profile. See `@/new-workspace-launch` for resolution/fallback.
   launchTarget: launchTargetSchema.optional(),
+  projectPreferences: z.record(z.string(), projectFormPreferencesSchema).optional(),
+  projectHosts: z.record(z.string(), z.string().trim().min(1)).optional(),
 }) satisfies z.ZodType<FormPreferences>;
 
 const LegacyProviderPreferencesSchema = z.strictObject({
@@ -169,14 +195,154 @@ function applyProviderPreferenceUpdates(
   return next;
 }
 
+export function projectPreferenceKey(scope: FormPreferenceScope): string {
+  return JSON.stringify([scope.serverId, scope.projectId]);
+}
+
+function normalizeScope(scope: FormPreferenceScope | null | undefined): FormPreferenceScope | null {
+  if (!scope) return null;
+  const serverId = scope.serverId.trim();
+  const projectId = scope.projectId.trim();
+  if (!serverId || !projectId) return null;
+  return { serverId, projectId };
+}
+
+function mergeScopedProviderEntry(
+  globalEntry: ProviderPreferences | undefined,
+  scopedEntry: ProviderPreferences,
+): ProviderPreferences {
+  const thinkingByModel = mergeDefinedRecord(
+    globalEntry?.thinkingByModel,
+    scopedEntry.thinkingByModel,
+  );
+  const options = mergeDefinedRecord(globalEntry?.options, scopedEntry.options);
+  return {
+    ...globalEntry,
+    ...scopedEntry,
+    ...(thinkingByModel !== undefined ? { thinkingByModel } : {}),
+    ...(options !== undefined ? { options } : {}),
+  };
+}
+
+function mergeScopedProviderRecords(
+  globalRecords: Record<string, ProviderPreferences> | undefined,
+  scopedRecords: Record<string, ProviderPreferences> | undefined,
+): Record<string, ProviderPreferences> | undefined {
+  if (!scopedRecords) return globalRecords;
+  const merged: Record<string, ProviderPreferences> = { ...globalRecords };
+  for (const [providerId, scopedEntry] of Object.entries(scopedRecords)) {
+    merged[providerId] = mergeScopedProviderEntry(globalRecords?.[providerId], scopedEntry);
+  }
+  return merged;
+}
+
+export function resolveScopedFormPreferences(
+  preferences: FormPreferences,
+  scope: FormPreferenceScope | null | undefined,
+): FormPreferences {
+  const normalized = normalizeScope(scope);
+  if (!normalized) return preferences;
+  const scoped = preferences.projectPreferences?.[projectPreferenceKey(normalized)];
+  if (!scoped) return preferences;
+  const providerPreferences = mergeScopedProviderRecords(
+    preferences.providerPreferences,
+    scoped.providerPreferences,
+  );
+  return {
+    ...preferences,
+    ...(scoped.provider !== undefined ? { provider: scoped.provider } : {}),
+    ...(providerPreferences !== undefined ? { providerPreferences } : {}),
+    ...(scoped.isolation !== undefined ? { isolation: scoped.isolation } : {}),
+    ...(scoped.launchTarget !== undefined ? { launchTarget: scoped.launchTarget } : {}),
+  };
+}
+
+function updateProjectPreferences(
+  preferences: FormPreferences,
+  scope: FormPreferenceScope | null | undefined,
+  update: (current: ProjectFormPreferences) => ProjectFormPreferences,
+): Record<string, ProjectFormPreferences> | undefined {
+  const normalized = normalizeScope(scope);
+  if (!normalized) return preferences.projectPreferences;
+  const key = projectPreferenceKey(normalized);
+  const existingProjects = preferences.projectPreferences ?? {};
+  const existingProject = existingProjects[key] ?? {};
+  return {
+    ...existingProjects,
+    [key]: update(existingProject),
+  };
+}
+
+export function mergeScopedFormPreferences(args: {
+  preferences: FormPreferences;
+  scope?: FormPreferenceScope | null;
+  updates: Pick<ProjectFormPreferences, "isolation" | "launchTarget">;
+}): FormPreferences {
+  const definedUpdates: Pick<ProjectFormPreferences, "isolation" | "launchTarget"> = {
+    ...(args.updates.isolation !== undefined ? { isolation: args.updates.isolation } : {}),
+    ...(args.updates.launchTarget !== undefined ? { launchTarget: args.updates.launchTarget } : {}),
+  };
+  if (Object.keys(definedUpdates).length === 0) {
+    return args.preferences;
+  }
+  const projectPreferences = updateProjectPreferences(
+    args.preferences,
+    args.scope,
+    (existingProject) => ({
+      ...existingProject,
+      ...definedUpdates,
+    }),
+  );
+  return {
+    ...args.preferences,
+    ...definedUpdates,
+    ...(projectPreferences !== undefined ? { projectPreferences } : {}),
+  };
+}
+
+export function mergeProjectHostPreference(args: {
+  preferences: FormPreferences;
+  projectViewKey: string | null | undefined;
+  serverId: string | null | undefined;
+}): FormPreferences {
+  const projectViewKey = args.projectViewKey?.trim() ?? "";
+  const serverId = args.serverId?.trim() ?? "";
+  if (!projectViewKey || !serverId) {
+    return args.preferences;
+  }
+  if (args.preferences.projectHosts?.[projectViewKey] === serverId) {
+    return args.preferences;
+  }
+  return {
+    ...args.preferences,
+    projectHosts: {
+      ...args.preferences.projectHosts,
+      [projectViewKey]: serverId,
+    },
+  };
+}
+
 export function mergeProviderPreferences(args: {
   preferences: FormPreferences;
   provider: AgentProvider;
+  scope?: FormPreferenceScope | null;
   updates: Omit<Partial<ProviderPreferences>, "mode"> & { mode?: string | null };
 }): FormPreferences {
-  const { preferences, provider, updates } = args;
+  const { preferences, provider, scope, updates } = args;
   const existingProviderPreferences = preferences.providerPreferences ?? {};
   const existing = existingProviderPreferences[provider] ?? {};
+  const projectPreferences = updateProjectPreferences(preferences, scope, (existingProject) => {
+    const existingScopedProviders = existingProject.providerPreferences ?? {};
+    const existingScopedProvider = existingScopedProviders[provider] ?? {};
+    return {
+      ...existingProject,
+      provider,
+      providerPreferences: {
+        ...existingScopedProviders,
+        [provider]: applyProviderPreferenceUpdates(existingScopedProvider, updates),
+      },
+    };
+  });
 
   return {
     ...preferences,
@@ -185,12 +351,14 @@ export function mergeProviderPreferences(args: {
       ...existingProviderPreferences,
       [provider]: applyProviderPreferenceUpdates(existing, updates),
     },
+    ...(projectPreferences !== undefined ? { projectPreferences } : {}),
   };
 }
 
 export function mergeCreateAgentSelectionPreferences(args: {
   preferences: FormPreferences;
   provider: AgentProvider | null;
+  scope?: FormPreferenceScope | null;
   modelId?: string | null;
   modeId?: string | null;
   thinkingOptionId?: string | null;
@@ -208,6 +376,7 @@ export function mergeCreateAgentSelectionPreferences(args: {
   return mergeProviderPreferences({
     preferences: args.preferences,
     provider: args.provider,
+    scope: args.scope,
     updates: {
       model: modelId || undefined,
       mode: args.modeId === undefined ? undefined : modeId || null,
@@ -219,6 +388,7 @@ export function mergeCreateAgentSelectionPreferences(args: {
 
 export function applyAgentProfilePreferences(args: {
   preferences: FormPreferences;
+  scope?: FormPreferenceScope | null;
   previousProvider: AgentProvider | null;
   previousProviderModeIds: readonly string[];
   provider: AgentProvider;
@@ -229,11 +399,14 @@ export function applyAgentProfilePreferences(args: {
 }): FormPreferences {
   let next = args.preferences;
   if (args.previousProvider) {
-    const previousMode = next.providerPreferences?.[args.previousProvider]?.mode;
+    const previousMode = resolveScopedFormPreferences(next, args.scope).providerPreferences?.[
+      args.previousProvider
+    ]?.mode;
     if (previousMode && !args.previousProviderModeIds.includes(previousMode)) {
       next = mergeProviderPreferences({
         preferences: next,
         provider: args.previousProvider,
+        scope: args.scope,
         updates: { mode: null },
       });
     }
@@ -242,6 +415,7 @@ export function applyAgentProfilePreferences(args: {
   return mergeProviderPreferences({
     preferences: next,
     provider: args.provider,
+    scope: args.scope,
     updates: {
       model: args.modelId || undefined,
       mode: args.modeId || null,

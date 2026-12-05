@@ -250,3 +250,25 @@ export function resolveNewWorkspaceAutomaticServerId(
 
   return currentServerId;
 }
+
+export function resolveRememberedProjectHostServerId(input: {
+  project: HostProjectListItem;
+  rememberedServerId: string | null | undefined;
+  allServerIds: readonly string[];
+  projects: readonly HostProjectListItem[];
+  hostConnectionStatusByServerId: ReadonlyMap<string, HostRuntimeConnectionStatus>;
+  workspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
+}): string | null {
+  const serverIds = new Set(input.allServerIds);
+  const candidate = knownServerId(serverIds, input.rememberedServerId);
+  if (!candidate || !isOnline(input.hostConnectionStatusByServerId, candidate)) {
+    return null;
+  }
+  const usable = canUseProjectForServer({
+    project: input.project,
+    projects: input.projects,
+    serverId: candidate,
+    workspaceMultiplicityByServerId: input.workspaceMultiplicityByServerId,
+  });
+  return usable ? candidate : null;
+}
