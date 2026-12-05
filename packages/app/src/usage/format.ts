@@ -120,6 +120,13 @@ export function formatResetLabel(
   return t("providerUsage.timing.resetsIn", { duration: formatRelativeDuration(rel, t) });
 }
 
+/** How long until a failed report is retried; nothing once that time has come. */
+export function formatRetryLabel(iso: string, now: number, t: TFunction = i18n.t): string | null {
+  const rel = relativeDuration(iso, now);
+  if (rel?.kind !== "remaining") return null;
+  return t("providerUsage.timing.retryingIn", { duration: formatRelativeDuration(rel, t) });
+}
+
 /**
  * A clock time today, a weekday for the next six calendar days, and a weekday plus date after that.
  * Names follow the app language. The clock uses the device's 12/24h preference.

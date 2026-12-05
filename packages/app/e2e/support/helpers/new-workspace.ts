@@ -4,6 +4,7 @@ import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/inte
 import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { connectDaemonClient, loadProtocolSchemas } from "./daemon-client-loader";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
@@ -241,6 +242,14 @@ export async function openNewWorkspaceProjectPickerWithShortcut(
   const searchInput = page.getByPlaceholder("Search projects");
   await expect(searchInput).toBeVisible({ timeout: 30_000 });
   await expect(searchInput).toBeFocused();
+}
+
+export async function chooseProjectWithKeyboard(page: Page, projectName: string): Promise<void> {
+  const searchInput = page.getByPlaceholder("Search projects");
+  await expect(searchInput).toBeFocused({ timeout: 30_000 });
+  await page.keyboard.type(projectName);
+  await page.keyboard.press("Enter");
+  await expect(searchInput).toBeHidden({ timeout: 10_000 });
 }
 
 export async function expectNewWorkspaceProjectSelected(
@@ -547,12 +556,7 @@ export async function assertNewWorkspaceSidebarAndHeader(
 type WebSocketMessage = string | Buffer;
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(rawMessage);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 export async function loadSessionMessageReaders() {
@@ -728,6 +732,70 @@ export async function delayBrowserWorkspaceCreatedResponse(
       }
     },
     waitForCreateRequest: () => createRequestSeen,
+  };
+}
+
+export interface BranchSuggestionsControl {
+  release(): void;
+  waitForRequest(): Promise<void>;
+  waitForResponse(): Promise<void>;
+}
+
+/**
+ * Intercepts `branch_suggestions_request` / `branch_suggestions_response` frames over the daemon
+ * WebSocket. Pass `hold: true` to keep responses queued until `release()` is called, or `hold: false`
+ * to observe prefetched responses without delaying them.
+ */
+export async function watchBrowserBranchSuggestions(
+  page: Page,
+  options: { hold: boolean },
+): Promise<BranchSuggestionsControl> {
+  const frames = await loadSessionMessageReaders();
+  const daemonPortPattern = daemonWsRoutePattern();
+  const delayedForwards: Array<() => void> = [];
+  let releaseRequested = !options.hold;
+  let resolveRequest: (() => void) | null = null;
+  let resolveResponse: (() => void) | null = null;
+  const requestSeen = new Promise<void>((resolve) => {
+    resolveRequest = resolve;
+  });
+  const responseSeen = new Promise<void>((resolve) => {
+    resolveResponse = resolve;
+  });
+
+  await page.routeWebSocket(daemonPortPattern, (ws) => {
+    const server = ws.connectToServer();
+
+    ws.onMessage((message) => {
+      const sessionMessage = frames.client(message);
+      if (sessionMessage?.type === "branch_suggestions_request") {
+        resolveRequest?.();
+      }
+      server.send(message);
+    });
+
+    server.onMessage((message) => {
+      const sessionMessage = frames.server(message);
+      if (sessionMessage?.type === "branch_suggestions_response") {
+        resolveResponse?.();
+        if (!releaseRequested) {
+          delayedForwards.push(() => ws.send(message));
+          return;
+        }
+      }
+      ws.send(message);
+    });
+  });
+
+  return {
+    release() {
+      releaseRequested = true;
+      for (const forward of delayedForwards.splice(0)) {
+        forward();
+      }
+    },
+    waitForRequest: () => requestSeen,
+    waitForResponse: () => responseSeen,
   };
 }
 

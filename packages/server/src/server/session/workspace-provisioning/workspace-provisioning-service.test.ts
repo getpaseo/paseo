@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { getCheckoutStatus } from "../../../utils/checkout-git.js";
 import {
@@ -20,6 +21,7 @@ import {
   FileBackedWorkspaceRegistry,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
+  type WorkspaceMutationContext,
   createPersistedWorkspaceRecord,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
@@ -206,6 +208,38 @@ test("fresh non-git directory creates a directory workspace at the exact path", 
   const workspace = await provisioning.findOrCreateWorkspaceForDirectory(dir);
 
   expect(workspace.cwd).toBe(dir);
+});
+
+test("a managed worktree without a source workspace can inherit its repository project", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const cwd = path.join(tmpDir, "worktree");
+  mkdirSync(path.join(cwd, ".git"), { recursive: true });
+  gitRoots.add(repo);
+  gitRoots.add(cwd);
+  const git = gitService();
+  const service = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: {
+      ...git,
+      getCheckout: async (directory) => ({
+        ...(await git.getCheckout(directory)),
+        isPaseoOwnedWorktree: directory === cwd,
+        mainRepoRoot: directory === cwd ? repo : null,
+      }),
+    },
+    isDirectory,
+    logger,
+  });
+  const project = await service.findOrCreateProjectForDirectory(repo);
+
+  const workspace = await service.createWorkspaceForDirectory(cwd, null, undefined, {
+    inheritWorktreeProject: true,
+  });
+
+  expect(workspace).toMatchObject({ cwd, projectId: project.projectId });
+  expect(await projectRegistry.list()).toEqual([project]);
 });
 
 test("workspace parentage survives reload and parent archive without changing placement", async () => {
@@ -874,6 +908,109 @@ test("runInImportWorkspace leaves a reused workspace intact when import fails", 
   expect(await projectRegistry.get(workspace.projectId)).toEqual(project);
 });
 
+async function importIntoNewWorkspaceBeside(existing: PersistedWorkspaceRecord) {
+  const existingBeforeImport = await workspaceRegistry.get(existing.workspaceId);
+  const result = await provisioning.runInImportWorkspace(
+    { cwd: existing.cwd, newWorkspace: true },
+    async (target) => target.workspaceId,
+  );
+  expect(result.value).not.toBe(existing.workspaceId);
+  expect(result.createdWorkspace).toMatchObject({
+    workspaceId: result.value,
+    cwd: existing.cwd,
+    projectId: existing.projectId,
+    archivedAt: null,
+  });
+  expect(await workspaceRegistry.get(existing.workspaceId)).toEqual(existingBeforeImport);
+  expect(await workspaceRegistry.listAll()).toHaveLength(2);
+}
+
+test("runInImportWorkspace creates a new workspace beside an active workspace when asked", async () => {
+  const cwd = path.join(tmpDir, "new-beside-active");
+  mkdirSync(cwd);
+  const existing = await provisioning.createWorkspaceForDirectory(cwd);
+
+  await importIntoNewWorkspaceBeside(existing);
+});
+
+test("runInImportWorkspace creates a new workspace beside an archived workspace when asked", async () => {
+  const cwd = path.join(tmpDir, "new-beside-archived");
+  mkdirSync(cwd);
+  const existing = await provisioning.createWorkspaceForDirectory(cwd);
+  await workspaceRegistry.archive(existing.workspaceId, ARCHIVED_AT);
+
+  await importIntoNewWorkspaceBeside(existing);
+});
+
+test("runInImportWorkspace puts a new workspace in the project of the workspace at its directory", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const externalWorktree = path.join(tmpDir, "external-worktree");
+  mkdirSync(repo);
+  mkdirSync(externalWorktree);
+  gitRoots.add(repo);
+  gitRoots.add(externalWorktree);
+  const project = await provisioning.findOrCreateProjectForDirectory(repo);
+  const existing = await provisioning.createWorkspaceForDirectory(
+    externalWorktree,
+    null,
+    project.projectId,
+  );
+
+  await importIntoNewWorkspaceBeside(existing);
+  expect(await projectRegistry.list()).toEqual([
+    expect.objectContaining({ projectId: project.projectId }),
+  ]);
+});
+
+test("runInImportWorkspace removes the new workspace when the import fails", async () => {
+  const cwd = path.join(tmpDir, "failed-new-import");
+  mkdirSync(cwd);
+  const existing = await provisioning.createWorkspaceForDirectory(cwd);
+  const project = await projectRegistry.get(existing.projectId);
+
+  await expect(
+    provisioning.runInImportWorkspace({ cwd, newWorkspace: true }, async () => {
+      throw new Error("provider session is unavailable");
+    }),
+  ).rejects.toThrow("provider session is unavailable");
+
+  expect(await workspaceRegistry.listAll()).toEqual([existing]);
+  expect(await projectRegistry.get(existing.projectId)).toEqual(project);
+});
+
+test("runInImportWorkspace puts a new workspace for a managed worktree in its repository project", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const cwd = path.join(tmpDir, "worktree");
+  mkdirSync(path.join(cwd, ".git"), { recursive: true });
+  gitRoots.add(repo);
+  gitRoots.add(cwd);
+  const git = gitService();
+  const service = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: {
+      ...git,
+      getCheckout: async (directory) => ({
+        ...(await git.getCheckout(directory)),
+        isPaseoOwnedWorktree: directory === cwd,
+        mainRepoRoot: directory === cwd ? repo : null,
+      }),
+    },
+    isDirectory,
+    logger,
+  });
+  const project = await service.findOrCreateProjectForDirectory(repo);
+
+  const result = await service.runInImportWorkspace(
+    { cwd, newWorkspace: true },
+    async (target) => target.workspaceId,
+  );
+
+  expect(result.createdWorkspace).toMatchObject({ cwd, projectId: project.projectId });
+  expect(await projectRegistry.list()).toEqual([project]);
+});
+
 test.each(["missing", "archived"] as const)(
   "runInImportWorkspace rejects a %s requested workspace before importing",
   async (state) => {
@@ -1136,9 +1273,12 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
 
   class FailingWorkspaceRegistry extends FileBackedWorkspaceRegistry {
     failWrites = true;
-    override async upsert(record: PersistedWorkspaceRecord): Promise<void> {
+    override async upsert(
+      record: PersistedWorkspaceRecord,
+      context?: WorkspaceMutationContext,
+    ): Promise<void> {
       if (this.failWrites && !record.archivedAt) throw new Error("Workspace write failed");
-      await super.upsert(record);
+      await super.upsert(record, context);
     }
   }
   const registry = new FailingWorkspaceRegistry(
@@ -1167,4 +1307,284 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
   await recovery.ensureWorkspaceRecordUnarchived(archived);
   expect((await registry.get(workspace.workspaceId))?.archivedAt).toBeNull();
   expect(agentArchived).toBe(false);
+});
+
+test("ensureWorkspaceRecordUnarchived defers workspace publication until agents finish unarchiving", async () => {
+  const repo = path.join(tmpDir, "restore-deferred-publish");
+  mkdirSync(repo, { recursive: true });
+  const workspace = await provisioning.findOrCreateWorkspaceForDirectory(repo);
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+  const archived = (await workspaceRegistry.get(workspace.workspaceId))!;
+
+  const publishedEvents: Array<{ kind: string; workspaceId: string; archivedAt: string | null }> =
+    [];
+  const unsubscribe = workspaceRegistry.subscribeToMutations((event) => {
+    publishedEvents.push({
+      kind: event.kind,
+      workspaceId: event.workspaceId,
+      archivedAt: event.workspace?.archivedAt ?? null,
+    });
+  });
+
+  let deferredDuringAgents = false;
+  let publishedCountDuringAgents = -1;
+  let persistedArchivedAtDuringAgents: string | null | undefined;
+  try {
+    const recovery = createWorkspaceProvisioningService({
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+      unarchiveWorkspaceAgents: async () => {
+        deferredDuringAgents = workspaceRegistry.isPublicationDeferred(workspace.workspaceId);
+        publishedCountDuringAgents = publishedEvents.length;
+        persistedArchivedAtDuringAgents = (await workspaceRegistry.get(workspace.workspaceId))
+          ?.archivedAt;
+      },
+    });
+
+    await recovery.ensureWorkspaceRecordUnarchived(archived);
+  } finally {
+    unsubscribe();
+  }
+
+  expect(persistedArchivedAtDuringAgents).toBeNull();
+  expect(deferredDuringAgents).toBe(true);
+  expect(publishedCountDuringAgents).toBe(0);
+  expect(workspaceRegistry.isPublicationDeferred(workspace.workspaceId)).toBe(false);
+  expect(publishedEvents).toEqual([
+    { kind: "upsert", workspaceId: workspace.workspaceId, archivedAt: null },
+  ]);
+});
+
+test("publishUpsert keeps publication deferred while before-publish flush hooks run", async () => {
+  const repo = path.join(tmpDir, "restore-before-publish-barrier");
+  mkdirSync(repo, { recursive: true });
+  const workspace = await provisioning.findOrCreateWorkspaceForDirectory(repo);
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+  const archived = (await workspaceRegistry.get(workspace.workspaceId))!;
+
+  const trace: string[] = [];
+  let deferredDuringBeforePublish = false;
+  const unsubBefore = workspaceRegistry.subscribeBeforePublish(async (workspaceId) => {
+    deferredDuringBeforePublish = workspaceRegistry.isPublicationDeferred(workspaceId);
+    trace.push("before-publish");
+  });
+  const unsubMutation = workspaceRegistry.subscribeToMutations((event) => {
+    trace.push(
+      `mutation:${event.kind}:${workspaceRegistry.isPublicationDeferred(event.workspaceId)}`,
+    );
+  });
+  try {
+    await provisioning.ensureWorkspaceRecordUnarchived(archived);
+  } finally {
+    unsubBefore();
+    unsubMutation();
+  }
+
+  expect(deferredDuringBeforePublish).toBe(true);
+  expect(trace).toEqual(["before-publish", "mutation:upsert:false"]);
+});
+
+describe("checkout approval state on open and unarchive", () => {
+  const sampleUntrustedSource = (number: number) => ({
+    kind: "change_request" as const,
+    forge: "github",
+    number,
+    headRepository: "contributor/repo",
+  });
+
+  function createCheckoutDirs(name: string) {
+    const sourceCwd = path.join(tmpDir, `repo-${name}`);
+    const worktreePath = path.join(tmpDir, `worktree-${name}`);
+    mkdirSync(sourceCwd, { recursive: true });
+    mkdirSync(worktreePath, { recursive: true });
+    gitRoots.add(sourceCwd);
+    gitRoots.add(worktreePath);
+    return { sourceCwd, worktreePath };
+  }
+
+  function addWorktreeRecord(
+    dirs: { sourceCwd: string; worktreePath: string },
+    branch: string,
+    untrustedSource?: ReturnType<typeof sampleUntrustedSource>,
+  ) {
+    return provisioning.createWorkspaceForWorktree({
+      sourceCwd: dirs.sourceCwd,
+      repoRoot: dirs.sourceCwd,
+      cwd: dirs.worktreePath,
+      worktreeRoot: dirs.worktreePath,
+      branch,
+      baseBranch: "main",
+      title: null,
+      ...(untrustedSource ? { untrustedSource } : {}),
+    });
+  }
+
+  test("unarchiving an approved workspace onto an active unapproved checkout inherits untrustedSource", async () => {
+    const dirs = createCheckoutDirs("unarchive-inherit");
+    const original = await addWorktreeRecord(dirs, "feature/approved");
+    await workspaceRegistry.archive(original.workspaceId, ARCHIVED_AT);
+    const archivedOriginal = (await workspaceRegistry.get(original.workspaceId))!;
+
+    const untrustedSource = sampleUntrustedSource(55);
+    await addWorktreeRecord(dirs, "contributor/pr-55", untrustedSource);
+
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived(archivedOriginal);
+
+    expect(restored.archivedAt).toBeNull();
+    expect(restored.untrustedSource).toEqual(untrustedSource);
+    expect((await workspaceRegistry.get(original.workspaceId))?.untrustedSource).toEqual(
+      untrustedSource,
+    );
+  });
+
+  test("unarchiving an approved workspace ignores archived unapproved records on the same path", async () => {
+    const dirs = createCheckoutDirs("unarchive-historical");
+    const oldUntrusted = await addWorktreeRecord(
+      dirs,
+      "contributor/pr-56",
+      sampleUntrustedSource(56),
+    );
+    await workspaceRegistry.archive(oldUntrusted.workspaceId, "2026-04-01T00:00:00.000Z");
+
+    const approved = await addWorktreeRecord(dirs, "feature/fresh");
+    await workspaceRegistry.archive(approved.workspaceId, "2026-04-02T00:00:00.000Z");
+
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived(
+      (await workspaceRegistry.get(approved.workspaceId))!,
+    );
+
+    expect(restored.archivedAt).toBeNull();
+    expect(restored.untrustedSource).toBeUndefined();
+  });
+
+  test("unarchiving an approved workspace onto a retained unapproved checkout inherits untrustedSource from checkout metadata", async () => {
+    const sourceCwd = path.join(tmpDir, "repo-retained-metadata");
+    mkdirSync(sourceCwd, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: sourceCwd, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
+      cwd: sourceCwd,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["config", "user.name", "Paseo Test"], { cwd: sourceCwd, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "init"], {
+      cwd: sourceCwd,
+      stdio: "pipe",
+    });
+    const worktreePath = path.join(tmpDir, "worktree-retained-metadata");
+    execFileSync("git", ["worktree", "add", "-b", "retained-pr", worktreePath, "main"], {
+      cwd: sourceCwd,
+      stdio: "pipe",
+    });
+    const untrustedSource = sampleUntrustedSource(57);
+    await writePaseoWorktreeMetadata(worktreePath, {
+      baseRefName: "main",
+      untrustedSource,
+    });
+    gitRoots.add(sourceCwd);
+    gitRoots.add(worktreePath);
+
+    const approved = await addWorktreeRecord({ sourceCwd, worktreePath }, "feature/approved");
+    await workspaceRegistry.archive(approved.workspaceId, ARCHIVED_AT);
+
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived(
+      (await workspaceRegistry.get(approved.workspaceId))!,
+    );
+
+    expect(restored.archivedAt).toBeNull();
+    expect(restored.untrustedSource).toEqual(untrustedSource);
+  });
+
+  test("creating a directory workspace ignores archived unapproved records on the same path", async () => {
+    const dirs = createCheckoutDirs("dir-reused-path");
+    const oldUntrusted = await addWorktreeRecord(
+      dirs,
+      "contributor/pr-58",
+      sampleUntrustedSource(58),
+    );
+    await workspaceRegistry.archive(oldUntrusted.workspaceId, ARCHIVED_AT);
+
+    const opened = await provisioning.createWorkspaceForDirectory(dirs.worktreePath);
+
+    expect(opened.untrustedSource).toBeUndefined();
+  });
+
+  test("unarchiving an old unapproved workspace onto a live approved checkout drops its stale untrustedSource", async () => {
+    const dirs = createCheckoutDirs("unarchive-stale-block");
+    const oldUntrusted = await addWorktreeRecord(
+      dirs,
+      "contributor/pr-59",
+      sampleUntrustedSource(59),
+    );
+    await workspaceRegistry.archive(oldUntrusted.workspaceId, ARCHIVED_AT);
+    const archivedOldUntrusted = (await workspaceRegistry.get(oldUntrusted.workspaceId))!;
+
+    await addWorktreeRecord(dirs, "feature/fresh-approved");
+
+    const unarchived = await provisioning.ensureWorkspaceRecordUnarchived(archivedOldUntrusted);
+
+    expect(unarchived.archivedAt).toBeNull();
+    expect(unarchived.untrustedSource).toBeUndefined();
+    expect(
+      (await workspaceRegistry.get(oldUntrusted.workspaceId))?.untrustedSource,
+    ).toBeUndefined();
+  });
+
+  test("canceled-archive undo with an active workspace record holds broadcast without hiding directory reads", async () => {
+    const dirs = createCheckoutDirs("canceled-undo-defer");
+    const active = await addWorktreeRecord(dirs, "feature/canceled-undo");
+    const observedStates: Array<{ publicationDeferred: boolean; broadcastDeferred: boolean }> = [];
+    const customProvisioning = createWorkspaceProvisioningService({
+      serverId: "srv_test",
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      unarchiveWorkspaceAgents: async ({ workspaceId }) => {
+        observedStates.push({
+          publicationDeferred: workspaceRegistry.isPublicationDeferred(workspaceId),
+          broadcastDeferred: workspaceRegistry.isBroadcastDeferred(workspaceId),
+        });
+      },
+      isDirectory,
+      logger,
+    });
+
+    await customProvisioning.ensureWorkspaceRecordUnarchived(active, ARCHIVED_AT);
+
+    expect(observedStates).toEqual([{ publicationDeferred: false, broadcastDeferred: true }]);
+    expect(workspaceRegistry.isPublicationDeferred(active.workspaceId)).toBe(false);
+    expect(workspaceRegistry.isBroadcastDeferred(active.workspaceId)).toBe(false);
+  });
+
+  test("agent unarchive failure still releases deferred publication and publishes the recovered workspace", async () => {
+    const dirs = createCheckoutDirs("partial-unarchive-failure");
+    const record = await addWorktreeRecord(dirs, "feature/partial-failure");
+    await workspaceRegistry.archive(record.workspaceId, ARCHIVED_AT);
+    const archivedRecord = (await workspaceRegistry.get(record.workspaceId))!;
+    const publishedIds: string[] = [];
+    const unsub = workspaceRegistry.subscribeToMutations((mutation) => {
+      if (mutation.kind === "upsert") publishedIds.push(mutation.workspaceId);
+    });
+    const failingProvisioning = createWorkspaceProvisioningService({
+      serverId: "srv_test",
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      unarchiveWorkspaceAgents: async () => {
+        throw new Error("provider unarchive failed");
+      },
+      isDirectory,
+      logger,
+    });
+
+    await expect(
+      failingProvisioning.ensureWorkspaceRecordUnarchived(archivedRecord),
+    ).rejects.toThrow("provider unarchive failed");
+    unsub();
+
+    expect(workspaceRegistry.isPublicationDeferred(record.workspaceId)).toBe(false);
+    expect(publishedIds).toEqual([record.workspaceId]);
+  });
 });

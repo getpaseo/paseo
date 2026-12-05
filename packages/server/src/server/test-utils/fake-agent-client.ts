@@ -60,11 +60,23 @@ const TEST_MODELS: Record<string, Array<{ id: string; label: string }>> = {
 };
 
 const TEST_MODES: AgentMode[] = [
-  { id: "bypassPermissions", label: "Bypass", description: "No permissions" },
-  { id: "default", label: "Default", description: "Ask for permissions" },
-  { id: "full-access", label: "Full access", description: "No prompts" },
-  { id: "auto", label: "Auto", description: "Ask/allow based on policy" },
-  { id: "always-ask", label: "Always Ask", description: "Always prompt" },
+  {
+    id: "bypassPermissions",
+    label: "Bypass",
+    description: "No permissions",
+    colorTier: "dangerous",
+    isUnattended: true,
+  },
+  { id: "default", label: "Default", description: "Ask for permissions", colorTier: "safe" },
+  {
+    id: "full-access",
+    label: "Full access",
+    description: "No prompts",
+    colorTier: "dangerous",
+    isUnattended: true,
+  },
+  { id: "auto", label: "Auto", description: "Ask/allow based on policy", colorTier: "moderate" },
+  { id: "always-ask", label: "Always Ask", description: "Always prompt", colorTier: "safe" },
 ];
 
 interface Deferred<T> {
@@ -868,24 +880,26 @@ class FakeAgentSession implements AgentSession {
         }
       }
 
-      const assistantText = this.buildAssistantText(textPrompt);
-      const assistantChunkA: AgentStreamEvent = {
-        type: "timeline",
-        provider: this.providerName,
-        item: { type: "assistant_message", text: assistantText.slice(0, 6) },
-      };
-      await this.appendHistoryEvent(assistantChunkA);
-      this.notifySubscribers(assistantChunkA);
-
-      const assistantChunkBText = assistantText.slice(6);
-      if (assistantChunkBText.length > 0) {
-        const assistantChunkB: AgentStreamEvent = {
+      if (textPrompt !== "Run echo hello without replying") {
+        const assistantText = this.buildAssistantText(textPrompt);
+        const assistantChunkA: AgentStreamEvent = {
           type: "timeline",
           provider: this.providerName,
-          item: { type: "assistant_message", text: assistantChunkBText },
+          item: { type: "assistant_message", text: assistantText.slice(0, 6) },
         };
-        await this.appendHistoryEvent(assistantChunkB);
-        this.notifySubscribers(assistantChunkB);
+        await this.appendHistoryEvent(assistantChunkA);
+        this.notifySubscribers(assistantChunkA);
+
+        const assistantChunkBText = assistantText.slice(6);
+        if (assistantChunkBText.length > 0) {
+          const assistantChunkB: AgentStreamEvent = {
+            type: "timeline",
+            provider: this.providerName,
+            item: { type: "assistant_message", text: assistantChunkBText },
+          };
+          await this.appendHistoryEvent(assistantChunkB);
+          this.notifySubscribers(assistantChunkB);
+        }
       }
 
       await this.beforeTurnComplete?.(prompt);

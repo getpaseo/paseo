@@ -1,6 +1,7 @@
 import appPackage from "../../package.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry as registry } from "./registry";
 
 const audio = { play: async () => 0 };
@@ -29,6 +30,9 @@ const pluginRegistry = {
     catalog: Parameters<typeof registry.installCatalog>[1],
     options: { replacePluginId?: string; client?: DaemonClient } = {},
   ) {
+    for (const entry of catalog) {
+      pluginExecutionApprovals.setDecision(serverId, entry.id, "approved");
+    }
     return registry.installCatalog(
       serverId,
       catalog.map((entry) => ({ ...entry, requirements: { paseo: `>=${appPackage.version}` } })),
@@ -72,6 +76,8 @@ function installedPluginIds(): string[] {
 afterEach(() => {
   pluginRegistry.removeHost("host-a");
   pluginRegistry.removeHost("host-b");
+  pluginExecutionApprovals.clearHost("host-a");
+  pluginExecutionApprovals.clearHost("host-b");
   Reflect.deleteProperty(globalThis, "__pluginCleanups");
 });
 

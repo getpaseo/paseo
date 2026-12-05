@@ -3,18 +3,18 @@ import { useAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
-import { Server } from "lucide-react-native";
+import { SearchField } from "@/components/ui/search-field";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { create } from "zustand";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { HostStatusDotSlot } from "@/components/hosts/host-picker";
+import { StyleSheet } from "react-native-unistyles";
+import { HostStatusDot } from "@/components/host-status-dot";
 import { isWeb } from "@/constants/platform";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { resolveHostIcon } from "@/hosts/appearance";
+import { HostConnectionLine, HostIconGlyph, HostLatencyLabel } from "@/hosts/host-icon";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
-import { useHosts } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { orderHostsLocalFirst, type HostProfile } from "@/types/host-connection";
 
 type HostFilter = (host: HostProfile) => boolean;
@@ -101,41 +101,56 @@ function HostChooserRow({
   active: boolean;
   onChooseHost: (serverId: string) => void;
 }) {
-  const { theme } = useUnistyles();
+  const detectedMachineKind = useSessionStore(
+    (state) => state.sessions[host.serverId]?.serverInfo?.machineKind ?? null,
+  );
+  const resolvedIcon = resolveHostIcon({ appearance: host.appearance, detectedMachineKind });
+  const [hovered, setHovered] = useState(false);
+  const handlePointerEnter = useCallback(() => setHovered(true), []);
+  const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handlePress = useCallback(() => onChooseHost(host.serverId), [host.serverId, onChooseHost]);
   const rowStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+    ({ pressed }: PressableStateCallbackType) => [
       styles.row,
       (active || hovered || pressed) && styles.rowActive,
     ],
-    [active],
+    [active, hovered],
   );
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={handlePress}
-      style={rowStyle}
-      testID={`host-chooser-row-${host.serverId}`}
-    >
-      <View style={styles.rowIconSlot}>
-        <HostStatusDotSlot serverId={host.serverId} />
-      </View>
-      <View style={styles.rowText}>
-        <Text style={styles.rowTitle} numberOfLines={1}>
-          {host.label}
-        </Text>
-        <Text style={styles.rowSubtitle} numberOfLines={1}>
-          {host.serverId}
-        </Text>
-      </View>
-      <Server size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-    </Pressable>
+    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={handlePress}
+        style={rowStyle}
+        testID={`host-chooser-row-${host.serverId}`}
+      >
+        <View style={styles.rowIconSlot}>
+          <HostStatusDot serverId={host.serverId} />
+        </View>
+        <View style={styles.rowText}>
+          <View style={styles.rowHeader}>
+            <HostIconGlyph
+              icon={resolvedIcon}
+              color={host.appearance.color}
+              size={14}
+              style={styles.rowGlyph}
+            />
+            <Text style={styles.rowTitle} numberOfLines={1}>
+              {host.label}
+            </Text>
+          </View>
+          <HostConnectionLine serverId={host.serverId} />
+        </View>
+        <View style={styles.rowTrailing}>
+          <HostLatencyLabel serverId={host.serverId} />
+        </View>
+      </Pressable>
+    </View>
   );
 }
 
 export function HostChooserModal() {
-  const { theme } = useUnistyles();
   const hosts = useHosts();
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
@@ -161,6 +176,7 @@ export function HostChooserModal() {
 
   useEffect(() => {
     if (!request) return;
+    getHostRuntimeStore().refreshActiveLatencies(request.serverIds);
     inputRef.current?.replaceText("");
     setQuery("");
     setActiveIndex(0);
@@ -241,17 +257,17 @@ export function HostChooserModal() {
           <View ref={setOverlayScope} style={styles.panel}>
             <View style={styles.header}>
               <Text style={styles.title}>{request.title}</Text>
-              <TextInput
-                ref={inputRef}
-                initialValue={query}
-                onChangeText={handleQueryChange}
-                placeholder="Search hosts..."
-                placeholderTextColor={theme.colors.foregroundMuted}
-                style={styles.input}
-                autoCapitalize="none"
-                autoCorrect={false}
-                testID="host-chooser-search"
-              />
+              <View style={styles.searchRow}>
+                <SearchField
+                  ref={inputRef}
+                  value={query}
+                  onChangeText={handleQueryChange}
+                  placeholder="Search hosts..."
+                  clearAccessibilityLabel="Clear search"
+                  fullWidth
+                  testID="host-chooser-search"
+                />
+              </View>
             </View>
             <ScrollView
               style={styles.results}
@@ -314,12 +330,9 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
   },
-  input: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    padding: 0,
-    outlineStyle: "none",
-  } as object,
+  searchRow: {
+    flexDirection: "row",
+  },
   results: {
     maxHeight: 420,
   },
@@ -328,28 +341,48 @@ const styles = StyleSheet.create((theme) => ({
   },
   row: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: theme.spacing[3],
     minHeight: 56,
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
   },
   rowActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
+  },
+  rowTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 20,
+    flexShrink: 0,
   },
   rowIconSlot: {
-    width: 18,
+    width: 16,
+    height: 20,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   rowText: {
     flex: 1,
     minWidth: 0,
     gap: theme.spacing[1],
   },
+  rowHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minWidth: 0,
+  },
+  rowGlyph: {
+    flexShrink: 0,
+  },
   rowTitle: {
+    flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    lineHeight: 20,
   },
   rowSubtitle: {
     color: theme.colors.foregroundMuted,

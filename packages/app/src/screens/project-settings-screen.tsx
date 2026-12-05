@@ -25,13 +25,12 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { SettingsDetailHeader } from "@/components/settings";
+import { SettingsCard, SettingsDetailHeader } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
@@ -698,13 +697,18 @@ function ProjectConfigForm({
               description={t("settings.project.worktree.uncommittedDescription")}
             />
           ) : null}
-          <SettingsTextAreaCard
-            testID="worktree-setup-input"
-            accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
-            value={draft.setupText}
-            onChangeText={handleSetupChange}
-            placeholder="npm install"
-          />
+          <SettingsCard>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={4}
+              testID="worktree-setup-input"
+              accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
+              initialValue={draft.setupText}
+              onChangeText={handleSetupChange}
+              placeholder="npm install"
+            />
+          </SettingsCard>
         </SettingsSection>
 
         <SettingsSection
@@ -713,13 +717,18 @@ function ProjectConfigForm({
           link={teardownDocsLink}
           flush
         >
-          <SettingsTextAreaCard
-            testID="worktree-teardown-input"
-            accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
-            value={draft.teardownText}
-            onChangeText={handleTeardownChange}
-            placeholder="docker compose down"
-          />
+          <SettingsCard>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={4}
+              testID="worktree-teardown-input"
+              accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
+              initialValue={draft.teardownText}
+              onChangeText={handleTeardownChange}
+              placeholder="docker compose down"
+            />
+          </SettingsCard>
         </SettingsSection>
       </SettingsGroup>
 
@@ -868,13 +877,18 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
   );
   return (
     <SettingsSection title={title} testID={meta.sectionTestID} flush={flush}>
-      <SettingsTextAreaCard
-        testID={meta.inputTestID}
-        accessibilityLabel={title}
-        value={value}
-        onChangeText={handleChange}
-        placeholder={t(meta.placeholderKey)}
-      />
+      <SettingsCard>
+        <FormTextInput
+          appearance="flush"
+          multiline
+          numberOfLines={4}
+          testID={meta.inputTestID}
+          accessibilityLabel={title}
+          initialValue={value}
+          onChangeText={handleChange}
+          placeholder={t(meta.placeholderKey)}
+        />
+      </SettingsCard>
     </SettingsSection>
   );
 }
@@ -1026,43 +1040,39 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
       testID="script-edit-modal"
       desktopMaxWidth={560}
     >
-      <View style={styles.modalSection}>
-        <Text style={styles.modalLabel}>{t("settings.project.scripts.name")}</Text>
-        <TextInput
+      <Field
+        label={t("settings.project.scripts.name")}
+        error={showNameError ? validation.nameError : null}
+        errorTestID="script-edit-name-error"
+      >
+        <FormTextInput
           testID="script-edit-name"
           accessibilityLabel={t("settings.project.scripts.nameAccessibility")}
           initialValue={script.name}
           onChangeText={handleNameChange}
           onBlur={handleNameBlur}
           placeholder="dev"
-          placeholderTextColor={styles.placeholderColor.color}
-          style={styles.modalInput}
+          invalid={Boolean(showNameError)}
         />
-        {showNameError ? (
-          <Text testID="script-edit-name-error" style={styles.fieldError}>
-            {validation.nameError}
-          </Text>
-        ) : null}
-      </View>
-      <View style={styles.modalSection}>
-        <Text style={styles.modalLabel}>{t("settings.project.scripts.command")}</Text>
-        <TextInput
+      </Field>
+      <Field
+        label={t("settings.project.scripts.command")}
+        error={showCommandError ? validation.commandError : null}
+        errorTestID="script-edit-command-error"
+      >
+        <FormTextInput
           testID="script-edit-command"
           accessibilityLabel={t("settings.project.scripts.commandAccessibility")}
           multiline
+          numberOfLines={4}
+          monospace
           initialValue={script.commandText}
           onChangeText={handleCommandChange}
           onBlur={handleCommandBlur}
           placeholder="npm run dev"
-          placeholderTextColor={styles.placeholderColor.color}
-          style={styles.modalMultilineInput}
+          invalid={Boolean(showCommandError)}
         />
-        {showCommandError ? (
-          <Text testID="script-edit-command-error" style={styles.fieldError}>
-            {validation.commandError}
-          </Text>
-        ) : null}
-      </View>
+      </Field>
       <View style={styles.modalSection}>
         <View style={styles.serviceToggleRow}>
           <View style={styles.serviceToggleText}>
@@ -1159,41 +1169,11 @@ const styles = StyleSheet.create((theme) => ({
   modalSection: {
     gap: theme.spacing[2],
   },
-  modalLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  modalInput: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-  },
-  modalMultilineInput: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    minHeight: 100,
-    textAlignVertical: "top",
-  },
   modalFooter: {
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
     marginTop: theme.spacing[2],
-  },
-  fieldError: {
-    color: theme.colors.palette.red[300],
-    fontSize: theme.fontSize.sm,
   },
   serviceToggleRow: {
     flexDirection: "row",
@@ -1213,9 +1193,6 @@ const styles = StyleSheet.create((theme) => ({
   modalHint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-  },
-  placeholderColor: {
-    color: theme.colors.foregroundMuted,
   },
   chevronColor: {
     color: theme.colors.foregroundMuted,

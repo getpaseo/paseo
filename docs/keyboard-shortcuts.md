@@ -32,6 +32,11 @@ text controls do not type them. Android takes no claims: a focused `EditText`
 types nothing for these combos. Keep the stream as the sole shortcut emitter: a command-owned
 press is still observed by the window.
 
+Register composer Return on every iOS device. Only a physical key press runs a
+`UIKeyCommand`, so the on-screen keyboard's Return still inserts a newline. Do not
+gate it on the interface idiom, which excludes iPhones with a keyboard attached, or
+on `GCKeyboard`, which the command does not need.
+
 The source spike used an iPad Pro 11-inch (M4) simulator on iOS 18.6 with a
 `UITextView` first responder. Both `UIWindow.sendEvent` and the root controller's
 `pressesBegan` received Cmd+B, Cmd+P and Escape. With Escape registered as a
@@ -48,6 +53,9 @@ through rebinds. For numeric injection, use AppleScript physical key codes (for 
 25 for 9); `keystroke "9"` did not deliver a digit in the QA session.
 Simulator exposes a virtual `GCKeyboard` even with Connect Hardware Keyboard off.
 Verify the iOS absence case on a physical iPhone.
+Xcode 27.2 has Device Hub in place of Simulator. AppleScript keystrokes reach the
+device only while its view has Mac focus. Give it focus with a real mouse click
+(a `CGEvent`); keystrokes sent elsewhere drive Device Hub's own controls.
 
 Never register Backspace: it would take deletion away from text fields. Changes
 to the native module require a native rebuild; an over-the-air JavaScript update
@@ -95,9 +103,9 @@ A focused terminal excludes that binding. The source leaves terminal Escape alon
 terminal Escape/Ctrl forwarding is a separate feature.
 
 Terminal arrows never pass through the shortcut pipeline. The Android hardware
-module claims them while the terminal's hidden input (`nativeID`) owns the focus.
-`TextInput.onKeyPress` only sees IME keys, and an arrow that falls through moves
-the hidden caret and desyncs the next text change, so the pipeline cannot own them.
+module claims them while the terminal's native input (`nativeID`) owns the focus,
+so Android DPAD focus search cannot move focus away from the terminal view, while
+leaving active IME composition spans untouched for candidate navigation.
 
 ## Keys shared with text editing
 

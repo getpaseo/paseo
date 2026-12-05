@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyInactiveBrowserWebviewViewport,
   type BrowserWebviewProfileHost,
@@ -21,11 +21,12 @@ import {
 const RESIDENT_HOST_ID = "paseo-browser-resident-webviews";
 const attachedBrowsers: Array<{
   browserId: string;
+  serverId: string;
   workspaceId: string;
+  partition: string;
   webContentsId: number;
 }> = [];
 const profileHost: BrowserWebviewProfileHost = {
-  profilePartition: "persist:paseo-browser",
   registerAttachedBrowser: async (input) => {
     attachedBrowsers.push(input);
   },
@@ -33,17 +34,28 @@ const profileHost: BrowserWebviewProfileHost = {
 
 function ensureTestBrowser(input: {
   browserId: string;
+  serverId?: string;
   workspaceId: string;
   url: string;
 }): HTMLElement | null {
-  return ensureResidentBrowserWebview({ ...input, profileHost });
+  return ensureResidentBrowserWebview({
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
 }
 
 function prepareTestBrowser(
   webview: HTMLElement,
-  input: { browserId: string; workspaceId: string; initialUrl?: string | null },
+  input: { browserId: string; serverId?: string; workspaceId: string; initialUrl?: string | null },
 ): void {
-  prepareBrowserWebview(webview, { ...input, profileHost });
+  prepareBrowserWebview(webview, {
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
 }
 
 function residentHost(): HTMLElement {
@@ -69,6 +81,8 @@ function expectPermanentHostParking(host: HTMLElement): void {
 
 function expectParkedSurface(surface: HTMLElement): void {
   expect(surface.getAttribute("aria-hidden")).toBe("true");
+  expect(surface.hasAttribute("inert")).toBe(true);
+  expect(surface.getAttribute("tabindex")).toBe("-1");
   expect(surface.style.position).toBe("fixed");
   expect(surface.style.left).toBe("0px");
   expect(surface.style.top).toBe("0px");
@@ -149,6 +163,8 @@ describe("resident browser webviews", () => {
     expect(permanentParent.style.height).toBe("480px");
     expect(permanentParent.style.pointerEvents).toBe("auto");
     expect(permanentParent.getAttribute("aria-hidden")).toBe("false");
+    expect(permanentParent.hasAttribute("inert")).toBe(false);
+    expect(permanentParent.hasAttribute("tabindex")).toBe(false);
     expect(webview.style.flex).toBe("0 0 auto");
     expect(webview.style.width).toBe("640px");
     expect(webview.style.height).toBe("480px");
@@ -222,7 +238,26 @@ describe("resident browser webviews", () => {
     expectResidentWebviewParking(webview as HTMLElement);
   });
 
-  it("shares one profile and registers attached guests with explicit identity", () => {
+  it("reuses a resident browser on the same partition and replaces it when the partition changes", () => {
+    const input = {
+      browserId: "first",
+      serverId: "server-a",
+      workspaceId: "workspace",
+      url: "about:blank",
+      profileHost,
+    };
+    const first = ensureTestBrowser(input);
+    expect(ensureResidentBrowserWebview({ ...input, partition: "persist:paseo-browser" })).toBe(
+      first,
+    );
+    const partition = "persist:paseo-profile-work";
+    const replaced = ensureResidentBrowserWebview({ ...input, partition });
+    expect(replaced).not.toBe(first);
+    expect(first?.isConnected).toBe(false);
+    expect(replaced?.getAttribute("partition")).toBe(partition);
+  });
+
+  it("registers each attached guest when its ID becomes readable before DOM readiness", async () => {
     const firstWebview = ensureTestBrowser({
       browserId: "browser-first",
       workspaceId: "workspace-a",
@@ -237,16 +272,36 @@ describe("resident browser webviews", () => {
       throw new Error("Expected resident webviews");
     }
     Object.assign(firstWebview, { getWebContentsId: () => 101 });
-    Object.assign(secondWebview, { getWebContentsId: () => 202 });
+    const readSecondId = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("Guest ID pending");
+      })
+      .mockReturnValue(202);
+    Object.assign(secondWebview, { getWebContentsId: readSecondId });
 
     firstWebview.dispatchEvent(new Event("did-attach"));
     secondWebview.dispatchEvent(new Event("did-attach"));
+    expect(attachedBrowsers).toHaveLength(1);
+    await vi.waitFor(() => expect(attachedBrowsers).toHaveLength(2));
 
     expect(firstWebview.getAttribute("partition")).toBe("persist:paseo-browser");
     expect(secondWebview.getAttribute("partition")).toBe("persist:paseo-browser");
     expect(attachedBrowsers).toEqual([
-      { browserId: "browser-first", workspaceId: "workspace-a", webContentsId: 101 },
-      { browserId: "browser-second", workspaceId: "workspace-b", webContentsId: 202 },
+      {
+        browserId: "browser-first",
+        serverId: "server-a",
+        workspaceId: "workspace-a",
+        partition: "persist:paseo-browser",
+        webContentsId: 101,
+      },
+      {
+        browserId: "browser-second",
+        serverId: "server-a",
+        workspaceId: "workspace-b",
+        partition: "persist:paseo-browser",
+        webContentsId: 202,
+      },
     ]);
   });
 

@@ -20,14 +20,13 @@ import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
   type ContextBridge,
+  useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
-import { getCompactSheetSafeAreaPadding } from "@/components/adaptive-modal-sheet-layout";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
-import { useKeyboardVisibility } from "@/hooks/use-keyboard-visibility";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
-import { AdaptiveTextInput } from "@/components/adaptive-text-input";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
@@ -38,7 +37,6 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-export { AdaptiveTextInput, type AdaptiveTextInputProps } from "@/components/adaptive-text-input";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -56,9 +54,14 @@ export interface SheetHeaderSearch {
   resetKey?: string | number;
   placeholder?: string;
   autoFocus?: boolean;
+  inputRef?: React.RefObject<EditingTextInputHandle | null>;
   testID?: string;
 }
 
+/**
+ * One step back inside the sheet, such as from a page to the one before it. Android Back takes
+ * this step too, and closes the sheet only when the header has no back.
+ */
 export interface SheetHeaderBack {
   onPress: () => void;
   label?: string;
@@ -200,6 +203,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   desktopScrollContainer: {
     // Grows only when the card has an explicit `desktopHeight`; a content-sized
@@ -331,17 +336,8 @@ export function SheetDragArea({ children }: { children: ReactNode }) {
  * navigation inset: it pads it once and tells its content none is left, so content that pads the
  * inset itself, like the composer dock, sits the same in a sheet as in a tab.
  */
-export function SheetBottomInset({ style, children, ...props }: ViewProps) {
-  const insets = useSafeAreaInsets();
-  const contentInsets = useMemo(() => ({ ...insets, bottom: 0 }), [insets]);
-  const insetStyle = useMemo(() => [style, { paddingBottom: insets.bottom }], [style, insets]);
-  return (
-    <View {...props} style={insetStyle}>
-      <SafeAreaInsetsContext.Provider value={contentInsets}>
-        {children}
-      </SafeAreaInsetsContext.Provider>
-    </View>
-  );
+export function SheetBottomInset(props: ViewProps) {
+  return <BottomSafeAreaInset {...props} />;
 }
 
 /**
@@ -407,6 +403,29 @@ export function SheetHeaderIconButton({
       ) : (
         <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
       )}
+    </ToolbarButton>
+  );
+}
+
+/** The header's overflow trigger. Place it inside the `DropdownMenu` that holds its rows. */
+export function SheetHeaderMenuButton({
+  icon,
+  label,
+  testID,
+}: {
+  icon: LucideIcon;
+  /** The accessible name, also shown as the desktop tooltip. */
+  label: string;
+  testID?: string;
+}) {
+  const compact = useIsCompactFormFactor();
+  return (
+    <ToolbarButton kind="menu" label={label} compact={compact} testID={testID}>
+      <ThemedHeaderGlyph
+        icon={icon}
+        size={iconButtonChromeGlyphSize("large", compact)}
+        uniProps={mutedIconColorMapping}
+      />
     </ToolbarButton>
   );
 }
@@ -489,9 +508,9 @@ export function SheetHeaderView({
       {search ? (
         <View style={styles.searchRow}>
           <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+          <EditingTextInput
+            ref={search.inputRef}
+            style={styles.searchInput}
             placeholder={search.placeholder ?? t("common.actions.search")}
             resetKey={search.resetKey}
             onChangeText={handleSearchChange}
@@ -530,9 +549,9 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
       {header.search ? (
         <View style={styles.inlineSearchRow}>
           <Search size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+          <EditingTextInput
+            ref={header.search.inputRef}
+            style={styles.searchInput}
             placeholder={header.search.placeholder ?? t("common.actions.search")}
             resetKey={header.search.resetKey}
             onChangeText={header.search.onChange}
@@ -597,11 +616,22 @@ export interface AdaptiveModalSheetProps {
   contentStyle?: StyleProp<ViewStyle>;
   /** Re-establishes caller-owned contexts inside the native or compact sheet portal. */
   contextBridge?: ContextBridge | null;
+  /**
+   * Keys the body handles while the sheet is the top overlay, such as list navigation. Return true
+   * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
+   */
+  keyboard?: SheetKeyboard;
+}
+
+export interface SheetKeyboard {
+  keys: readonly string[];
+  onKeyDown: (event: KeyboardInputEvent) => boolean;
 }
 
 /**
- * The compact sheet's body. It renders on the far side of the sheet's portal so it reads the
- * screen's bottom inset, not the one left where the sheet was opened: inside a sheet tab, none is.
+ * The compact sheet's body. It renders on the far side of the sheet's portal so `SheetVisibleFrame`
+ * and `useBottomSheetSafeAreaPaddingStyle` read the screen's bottom inset, not the one left where
+ * the sheet was opened: inside a sheet tab, none is.
  */
 function CompactSheetBody({
   header,
@@ -609,7 +639,6 @@ function CompactSheetBody({
   onClose,
   testID,
   footer,
-  isKeyboardVisible,
   scrollable,
   bodyStyle,
   contentStyle,
@@ -620,32 +649,18 @@ function CompactSheetBody({
   onClose: () => void;
   testID?: string;
   footer: ReactNode;
-  isKeyboardVisible: boolean;
   scrollable: boolean;
   bodyStyle?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
   children: ReactNode;
 }) {
-  const insets = useSafeAreaInsets();
-  const { contentPaddingBottom = 0, footerPaddingBottom = 0 } = getCompactSheetSafeAreaPadding({
-    isCompact: true,
-    isKeyboardVisible,
-    hasFooter: Boolean(footer),
-    safeAreaBottom: insets.bottom,
-  });
-  // Safe-area clearance is a separate layer: it must not replace the caller's
-  // padding (including an explicit zero), and the footer owns it when present.
-  const bodyClearanceStyle = { paddingBottom: contentPaddingBottom };
-  const footerClearanceStyle = useMemo(
-    () => ({ paddingBottom: footerPaddingBottom }),
-    [footerPaddingBottom],
-  );
-  const footerView = useMemo(
-    () => (footer ? <View style={footerClearanceStyle}>{footer}</View> : null),
-    [footer, footerClearanceStyle],
-  );
+  // Safe-area clearance is owned on the UI thread in lockstep with `SheetVisibleFrame`'s keyboard
+  // height: `SheetVisibleFrame` pads the frame whenever a footer or non-scrollable body is shown,
+  // while a scrollable body without a footer pads its scroll content so items scroll behind the
+  // system bar and still clear it at rest.
+  const bodyClearanceStyle = useBottomSheetSafeAreaPaddingStyle(scrollable && !footer);
   return (
-    <SheetVisibleFrame footer={footerView}>
+    <SheetVisibleFrame footer={footer} safeAreaInset={scrollable ? "footer" : "frame"}>
       {header ? (
         <SheetHeaderView
           header={header}
@@ -662,12 +677,12 @@ function CompactSheetBody({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            <View style={[styles.contentGrow, bodyClearanceStyle]}>
+            <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
               <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
-            </View>
+            </Animated.View>
           </ScrollView>
         ) : (
-          <View style={[styles.compactStaticContent, bodyClearanceStyle]}>
+          <View style={styles.compactStaticContent}>
             <SheetContent style={[styles.compactStaticContent, contentStyle]}>
               {children}
             </SheetContent>
@@ -696,10 +711,10 @@ export function AdaptiveModalSheet({
   contentStyle,
   bodyStyle,
   contextBridge = null,
+  keyboard,
 }: AdaptiveModalSheetProps) {
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
-  const isKeyboardVisible = useKeyboardVisibility(visible);
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const isSheet = isMobile || !isWeb;
   // The sheet registers itself; the desktop dialog does not use it.
@@ -716,10 +731,17 @@ export function AdaptiveModalSheet({
     }
   }, [visible]);
 
+  const headerBack = header?.back?.onPress;
+  const handleBack = useCallback(() => {
+    if (!headerBack) return false;
+    headerBack();
+    return true;
+  }, [headerBack]);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible,
     isEnabled: isSheet,
     onClose,
+    onBack: handleBack,
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
@@ -754,16 +776,27 @@ export function AdaptiveModalSheet({
 
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape") return false;
+      if (event.key !== "Escape") {
+        if (!keyboard?.onKeyDown(event)) return false;
+        event.preventDefault();
+        return true;
+      }
       event.preventDefault();
       event.stopPropagation();
+      // A body that lists Escape among its keys undoes its own step first, such as a page that
+      // returns to the one before it; Escape closes the sheet when the body has nothing to undo.
+      if (keyboard?.keys.includes("Escape") && keyboard.onKeyDown(event)) return true;
       onClose();
       return true;
     },
-    [onClose],
+    [keyboard, onClose],
+  );
+  const overlayKeys = useMemo(
+    () => ["Escape", ...(keyboard?.keys ?? []).filter((key) => key !== "Escape")],
+    [keyboard?.keys],
   );
   const setOverlayScope = useOverlayRegistration({
-    keys: ["Escape"],
+    keys: overlayKeys,
     active: visible,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
@@ -812,7 +845,6 @@ export function AdaptiveModalSheet({
             onClose={onClose}
             testID={testID}
             footer={footerView}
-            isKeyboardVisible={isKeyboardVisible}
             scrollable={scrollable}
             bodyStyle={bodyStyle}
             contentStyle={contentStyle}
