@@ -32,6 +32,7 @@ import {
 import {
   buildEffectiveBindings,
   getWorkspaceSwitcherCycleKey,
+  type ChordState,
 } from "@/keyboard/keyboard-shortcuts";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -44,7 +45,7 @@ import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-disp
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SwitcherWorkspaceCandidate } from "./candidates";
-import { resolveSwitcherHudKeyAction } from "./hud-key-action";
+import { createEmptySwitcherChordState, resolveSwitcherHudKeyAction } from "./hud-key-action";
 import {
   getWorkspaceSwitcherSnapshot,
   subscribeWorkspaceSwitcher,
@@ -117,13 +118,26 @@ export function WorkspaceSwitcherHud() {
     },
   });
 
+  const chordStateRef = useRef<ChordState>(createEmptySwitcherChordState());
+
+  const resetChordState = useCallback(() => {
+    if (chordStateRef.current.timeoutId !== null) {
+      clearTimeout(chordStateRef.current.timeoutId);
+    }
+    chordStateRef.current = createEmptySwitcherChordState();
+  }, []);
+
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      resetChordState();
+      return;
+    }
     if (isWeb && typeof window !== "undefined") {
       // Pull focus back into the host window when triggered while an embedded <webview> had focus.
       window.focus();
     }
-  }, [visible]);
+    return resetChordState;
+  }, [resetChordState, visible]);
 
   const commitSelected = useCallback(() => {
     workspaceSwitcherSession.commitSelected();
@@ -144,14 +158,19 @@ export function WorkspaceSwitcherHud() {
         bindings,
         isMac,
         usesDesktopBindings,
+        chordState: chordStateRef.current,
+        onChordReset: resetChordState,
       });
-      if (!action) {
+      chordStateRef.current = action.nextChordState;
+      if (action.kind === "none") {
         return false;
       }
       event.preventDefault();
       switch (action.kind) {
         case "cancel":
           handleCancel();
+          return true;
+        case "chord-pending":
           return true;
         case "commit-selected":
           commitSelected();
@@ -164,7 +183,7 @@ export function WorkspaceSwitcherHud() {
           return true;
       }
     },
-    [bindings, commitIndex, commitSelected, handleCancel, isMac],
+    [bindings, commitIndex, commitSelected, handleCancel, isMac, resetChordState],
   );
 
   const setOverlayScope = useOverlayRegistration({

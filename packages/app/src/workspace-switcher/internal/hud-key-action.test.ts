@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildEffectiveBindings, type KeyboardShortcutInput } from "@/keyboard/keyboard-shortcuts";
-import { resolveSwitcherHudKeyAction } from "./hud-key-action";
+import { createEmptySwitcherChordState, resolveSwitcherHudKeyAction } from "./hud-key-action";
 
 function keyEvent(overrides: Partial<KeyboardShortcutInput>): KeyboardShortcutInput {
   return {
@@ -29,7 +29,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "step", delta: 1 });
+    ).toMatchObject({ kind: "step", delta: 1 });
 
     expect(
       resolveSwitcherHudKeyAction({
@@ -38,7 +38,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "step", delta: -1 });
+    ).toMatchObject({ kind: "step", delta: -1 });
 
     // Unmodified Enter still commits the highlighted workspace.
     expect(
@@ -48,7 +48,67 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "commit-selected" });
+    ).toMatchObject({ kind: "commit-selected" });
+  });
+
+  it("completes multi-step chords whose steps collide with built-in picker keys without committing early", () => {
+    const bindings = buildEffectiveBindings({
+      "workspace-switcher-next-ctrl-tab-desktop": "Ctrl+Enter Ctrl+J",
+      "workspace-switcher-prev-ctrl-shift-tab-desktop": "Ctrl+K Ctrl+Enter",
+    });
+
+    // First step of Ctrl+Enter Ctrl+J must hold the chord instead of committing Enter.
+    const step1 = resolveSwitcherHudKeyAction({
+      event: keyEvent({ key: "Enter", code: "Enter", ctrlKey: true }),
+      bindings,
+      isMac: false,
+      usesDesktopBindings: true,
+      chordState: createEmptySwitcherChordState(),
+    });
+    expect(step1.kind).toBe("chord-pending");
+    expect(step1.nextChordState.step).toBe(1);
+
+    // Second step finishes the chord and steps forward.
+    const step2 = resolveSwitcherHudKeyAction({
+      event: keyEvent({ key: "j", code: "KeyJ", ctrlKey: true }),
+      bindings,
+      isMac: false,
+      usesDesktopBindings: true,
+      chordState: step1.nextChordState,
+    });
+    expect(step2).toMatchObject({ kind: "step", delta: 1 });
+    expect(step2.nextChordState.step).toBe(0);
+
+    // Multi-step chord ending in Ctrl+Enter must also step instead of committing.
+    const revStep1 = resolveSwitcherHudKeyAction({
+      event: keyEvent({ key: "k", code: "KeyK", ctrlKey: true }),
+      bindings,
+      isMac: false,
+      usesDesktopBindings: true,
+      chordState: createEmptySwitcherChordState(),
+    });
+    expect(revStep1.kind).toBe("chord-pending");
+
+    const revStep2 = resolveSwitcherHudKeyAction({
+      event: keyEvent({ key: "Enter", code: "Enter", ctrlKey: true }),
+      bindings,
+      isMac: false,
+      usesDesktopBindings: true,
+      chordState: revStep1.nextChordState,
+    });
+    expect(revStep2).toMatchObject({ kind: "step", delta: -1 });
+    expect(revStep2.nextChordState.step).toBe(0);
+
+    // Escape mid-chord clears the pending chord and cancels.
+    const cancelled = resolveSwitcherHudKeyAction({
+      event: keyEvent({ key: "Escape", code: "Escape" }),
+      bindings,
+      isMac: false,
+      usesDesktopBindings: true,
+      chordState: revStep1.nextChordState,
+    });
+    expect(cancelled.kind).toBe("cancel");
+    expect(cancelled.nextChordState.step).toBe(0);
   });
 
   it("steps instead of jumping when workspace.switcher.cycle is rebound to Ctrl+1", () => {
@@ -63,7 +123,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "step", delta: 1 });
+    ).toMatchObject({ kind: "step", delta: 1 });
 
     expect(
       resolveSwitcherHudKeyAction({
@@ -72,7 +132,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "commit-index", index: 1 });
+    ).toMatchObject({ kind: "commit-index", index: 1 });
   });
 
   it("handles built-in Escape, arrows, Tab, and Web Alt+Backquote bindings", () => {
@@ -85,7 +145,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: true,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "cancel" });
+    ).toMatchObject({ kind: "cancel" });
 
     expect(
       resolveSwitcherHudKeyAction({
@@ -94,7 +154,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: false,
       }),
-    ).toEqual({ kind: "step", delta: 1 });
+    ).toMatchObject({ kind: "step", delta: 1 });
 
     expect(
       resolveSwitcherHudKeyAction({
@@ -103,7 +163,7 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "step", delta: -1 });
+    ).toMatchObject({ kind: "step", delta: -1 });
 
     expect(
       resolveSwitcherHudKeyAction({
@@ -112,6 +172,6 @@ describe("resolveSwitcherHudKeyAction", () => {
         isMac: false,
         usesDesktopBindings: true,
       }),
-    ).toEqual({ kind: "step", delta: 1 });
+    ).toMatchObject({ kind: "step", delta: 1 });
   });
 });
