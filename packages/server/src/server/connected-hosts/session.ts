@@ -44,6 +44,20 @@ export class ConnectedHostSession {
       route.fail("resource_limit", "Host input buffer limit reached");
     }
   }
+  failRoute({
+    routeId,
+    source,
+    code,
+    message,
+  }: {
+    routeId: string;
+    source: object | undefined;
+    code: string;
+    message: string;
+  }): void {
+    const route = this.routes.get(routeId);
+    if (route && route.source === source) route.fail(code, message);
+  }
   setSource(sourceId: string): void {
     this.actor.sourceId = sourceId;
   }
@@ -80,9 +94,12 @@ export class ConnectedHostSession {
     else if (error instanceof Error && "code" in error && error.code === "invalid_connection")
       failure = new HostError("invalid_connection", error.message);
     if (message.type === "hosts.route.frame.request") {
-      const route = this.routes.get(message.routeId);
-      if (route && route.source === this.delivery.currentSource)
-        route.fail(failure.code, failure.message);
+      this.failRoute({
+        routeId: message.routeId,
+        source: this.delivery.currentSource,
+        code: failure.code,
+        message: failure.message,
+      });
       return;
     }
     if (!("requestId" in message) || !message.requestId) return;
