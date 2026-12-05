@@ -320,6 +320,18 @@ export class ProviderSnapshotManager {
   private providerOverrides: Record<string, ProviderOverride> | undefined;
   private baseProviderOverrides: Record<string, ProviderOverride> | undefined;
   private generation: RegistryGeneration;
+  private readonly targetUsageScopes = new Map<
+    string,
+    {
+      at: number;
+      scope: Promise<{
+        kind: "session";
+        provider: string;
+        env: ReturnType<typeof createProviderEnv>;
+        launch?: Awaited<ReturnType<ProviderSnapshotManager["resolveUsageLaunch"]>>;
+      } | null>;
+    }
+  >();
   private readonly shownModelRecords = new WeakMap<
     ProviderSnapshotRecord,
     ProviderSnapshotRecord
@@ -646,6 +658,30 @@ export class ProviderSnapshotManager {
     const definition = this.generation.definitions[provider];
     if (!definition?.enabled) return undefined;
     return this.ensureClient(provider, definition).resolveUsageLaunch?.();
+  }
+
+  async resolveTargetUsageScope(target: { provider: string; model?: string }) {
+    let cached = this.targetUsageScopes.get(target.provider);
+    if (!cached || Date.now() - cached.at >= 60_000) {
+      const definition = this.generation.definitions[target.provider];
+      if (!definition?.enabled) return null;
+      const runtimeSettings = definition.configuration?.runtimeSettings;
+      const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
+      const scope = this.resolveUsageLaunch(target.provider).then((launch) => ({
+        kind: "session" as const,
+        provider: definition.derivedFromProviderId ?? target.provider,
+        env,
+        ...(launch ? { launch } : {}),
+      }));
+      cached = { at: Date.now(), scope };
+      this.targetUsageScopes.set(target.provider, cached);
+      void scope.catch(() => {
+        if (this.targetUsageScopes.get(target.provider)?.scope === scope)
+          this.targetUsageScopes.delete(target.provider);
+      });
+    }
+    const scope = await cached.scope;
+    return scope ? { ...scope, model: target.model } : null;
   }
 
   /**
@@ -986,6 +1022,7 @@ export class ProviderSnapshotManager {
     clients: Record<AgentProvider, AgentClient>,
     changed: ReadonlySet<AgentProvider>,
   ): void {
+    this.targetUsageScopes.clear();
     for (const provider of changed) {
       this.generation.providerStates.get(provider)?.discoveryLimit.clearQueue();
       this.usageActivityCache.delete(provider);

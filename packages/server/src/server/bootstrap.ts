@@ -1691,6 +1691,38 @@ async function assemblePaseoDaemon({
     scheduleService,
     providerSnapshotManager,
     daemonConfigStore,
+    resolveTargetUsageReports: async (targets) => {
+      if (daemonConfigStore.get().usage?.enabled === false) return targets.map(() => []);
+      const start = performance.now();
+      const budget = 1500;
+      const scopesPromise = Promise.all(
+        targets.map((target) => providerSnapshotManager.resolveTargetUsageScope(target)),
+      );
+      const resolve = async (scopes: Awaited<typeof scopesPromise>) => {
+        const resolved = scopes.filter((scope) => scope !== null);
+        const reports = await pluginRuntime.resolveTargetUsageReports(resolved, {
+          maxWaitMs: Math.max(0, budget - (performance.now() - start)),
+        });
+        let index = 0;
+        return scopes.map((scope) => (scope ? reports[index++]! : []));
+      };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const scopes = await Promise.race([
+          scopesPromise,
+          new Promise<null>((done) => {
+            timer = setTimeout(() => done(null), budget);
+          }),
+        ]);
+        if (scopes) return await resolve(scopes);
+        void scopesPromise
+          .then(resolve)
+          .catch((err) => logger.warn({ err }, "Failed to warm target usage"));
+        return targets.map(() => []);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     github,
     workspaceGitService,
     worktreeManagers: pluginRuntime,
