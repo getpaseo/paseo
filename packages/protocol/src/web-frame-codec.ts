@@ -2,6 +2,11 @@ import { FRAME_CODEC_DEFLATE_RAW, type FrameCodec } from "./frame-transport.js";
 
 type CompressionStreamCtor = new (format: "deflate-raw") => TransformStream<Uint8Array, Uint8Array>;
 
+// Cap compressed input fed per DecompressionStream Transform() call so a single
+// slice cannot expand by more than ~1 MiB (RFC 1951 max ratio 1032:1) before the
+// reader checks maxOutputBytes and cancels the stream.
+const DECODE_INPUT_SLICE_BYTES = 1024;
+
 function getWebStreamConstructors(): {
   CompressionStream: CompressionStreamCtor;
   DecompressionStream: CompressionStreamCtor;
@@ -9,8 +14,13 @@ function getWebStreamConstructors(): {
   const g = globalThis as {
     CompressionStream?: CompressionStreamCtor;
     DecompressionStream?: CompressionStreamCtor;
+    ReadableStream?: typeof ReadableStream;
   };
-  if (typeof g.CompressionStream !== "function" || typeof g.DecompressionStream !== "function") {
+  if (
+    typeof g.CompressionStream !== "function" ||
+    typeof g.DecompressionStream !== "function" ||
+    typeof g.ReadableStream !== "function"
+  ) {
     return null;
   }
   try {
@@ -85,20 +95,26 @@ export function createWebDeflateRawCodec(): FrameCodec | null {
       if (input.byteLength === 0) {
         throw new Error("Empty deflate-raw payload");
       }
-      const stream = new ctors.DecompressionStream("deflate-raw");
-      const writer = stream.writable.getWriter();
-      const reader = stream.readable.getReader();
-      let abortedForLimit = false;
-      let writeError: unknown;
-      const writeDone = writer
-        .write(input)
-        .then(() => writer.close())
-        .catch((err) => {
-          if (!abortedForLimit) writeError = err;
-        });
+      // Pull-driven slicing bounds Chromium's InflateTransformer allocation per
+      // read cycle: each 1 KiB slice can expand to at most ~1 MiB before the
+      // reader checks maxOutputBytes and cancels remaining input pulls.
+      let offset = 0;
+      const source = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= input.byteLength) {
+            controller.close();
+            return;
+          }
+          const end = Math.min(input.byteLength, offset + DECODE_INPUT_SLICE_BYTES);
+          controller.enqueue(input.subarray(offset, end));
+          offset = end;
+        },
+      });
+      const reader = source.pipeThrough(new ctors.DecompressionStream("deflate-raw")).getReader();
 
       const chunks: Uint8Array[] = [];
       let total = 0;
+      let abortedForLimit = false;
       try {
         while (true) {
           const { value, done } = await reader.read();
@@ -115,16 +131,9 @@ export function createWebDeflateRawCodec(): FrameCodec | null {
         if (!abortedForLimit) {
           await reader.cancel().catch(() => {});
         }
-        await writeDone;
         throw err instanceof Error && err.message ? err : new Error("Invalid deflate-raw payload");
       } finally {
         reader.releaseLock();
-      }
-      await writeDone;
-      if (writeError !== undefined) {
-        throw writeError instanceof Error && writeError.message
-          ? writeError
-          : new Error("Invalid deflate-raw payload");
       }
       return concatChunks(chunks, total);
     },

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { inflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { expect, type Page } from "@playwright/test";
 import {
   decodeHostRouteFrame,
@@ -128,6 +128,56 @@ async function waitForHostOnline(client: HostAdminClient, registrationId: string
     .toBe("online");
 }
 
+async function measureChromiumPullSlicedBomb(page: Page, bombB64: string) {
+  return page.evaluate(async (encodedB64) => {
+    const bin = atob(encodedB64);
+    const input = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) input[i] = bin.charCodeAt(i);
+
+    const maxOutputBytes = 64 * 1024;
+    const sliceBytes = 1024;
+    let offset = 0;
+    const source = new ReadableStream<BufferSource>({
+      pull(controller) {
+        if (offset >= input.byteLength) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(input.byteLength, offset + sliceBytes);
+        controller.enqueue(input.subarray(offset, end));
+        offset = end;
+      },
+    });
+    const reader = source.pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+    let total = 0;
+    let rejected = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxOutputBytes) {
+          rejected = true;
+          try {
+            await reader.cancel("limit");
+          } catch {
+            // ignore cancel errors
+          }
+          break;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return {
+      rejected,
+      inputBytesPulled: offset,
+      totalInputBytes: input.byteLength,
+      totalOutputObserved: total,
+    };
+  }, bombB64);
+}
+
 test.describe("Routed host frame compression in browser", () => {
   test.describe.configure({ timeout: 240_000 });
 
@@ -136,10 +186,8 @@ test.describe("Routed host frame compression in browser", () => {
   }) => {
     const primaryPort = String(getE2EDaemonPort());
     const secondaryServerId = `srv_rcomp_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const secondaryDaemon = await startIsolatedHostDaemon(secondaryServerId);
-    const primaryClient = await connectDaemonClient<HostAdminClient>({
-      clientIdPrefix: "routed-compression-admin",
-    });
+    let secondaryDaemon: Awaited<ReturnType<typeof startIsolatedHostDaemon>> | undefined;
+    let primaryClient: HostAdminClient | undefined;
     let registrationId: string | null = null;
     let secondaryWorkspace: Awaited<ReturnType<typeof seedWorkspace>> | null = null;
 
@@ -155,6 +203,10 @@ test.describe("Routed host frame compression in browser", () => {
       `\n// ${endMarker}\n`;
 
     try {
+      secondaryDaemon = await startIsolatedHostDaemon(secondaryServerId);
+      primaryClient = await connectDaemonClient<HostAdminClient>({
+        clientIdPrefix: "routed-compression-admin",
+      });
       secondaryWorkspace = await seedWorkspace({
         repoPrefix: "routed-compression-",
         port: secondaryDaemon.port,
@@ -194,7 +246,7 @@ test.describe("Routed host frame compression in browser", () => {
 
         // Browser must only have opened sockets to the primary daemon (never directly to secondary).
         expect(traffic.connectedPorts.has(primaryPort)).toBe(true);
-        expect(traffic.connectedPorts.has(String(secondaryDaemon.port))).toBe(false);
+        expect(traffic.connectedPorts.has(String(secondaryDaemon!.port))).toBe(false);
 
         // Real deflate-raw 0x31 ENCODED frames crossed the routed host channel.
         expect(traffic.routedEncodedFrames.length).toBeGreaterThan(0);
@@ -202,13 +254,26 @@ test.describe("Routed host frame compression in browser", () => {
           largeFileContent.length * 0.35,
         );
       });
+
+      await test.step("Chromium pull-sliced DecompressionStream aborts a 20 MiB bomb before reading full input", async () => {
+        const bombB64 = deflateRawSync(Buffer.alloc(20 * 1024 * 1024), { level: 9 }).toString(
+          "base64",
+        );
+        const result = await measureChromiumPullSlicedBomb(page, bombB64);
+
+        expect(result.rejected).toBe(true);
+        // Pull-driven 1 KiB slicing stops well before feeding the entire 20 MiB bomb.
+        expect(result.inputBytesPulled).toBeLessThan(result.totalInputBytes);
+        // Output read before abort stays bounded well below the 20 MiB uncompressed payload.
+        expect(result.totalOutputObserved).toBeLessThan(4 * 1024 * 1024);
+      });
     } finally {
-      if (registrationId) {
+      if (registrationId && primaryClient) {
         await primaryClient.removeHost(registrationId).catch(() => undefined);
       }
-      await primaryClient.close().catch(() => undefined);
+      await primaryClient?.close().catch(() => undefined);
       await secondaryWorkspace?.cleanup();
-      await secondaryDaemon.close();
+      await secondaryDaemon?.close();
     }
   });
 });

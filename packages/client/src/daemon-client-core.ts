@@ -2092,9 +2092,10 @@ export class DaemonClientCore {
           if (this.transport !== transport) return;
           const bytes = asUint8Array(data);
           try {
-            if (typeof data === "string" || bytes)
-              this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
-            else this.handleTransportMessage(data);
+            if (typeof data === "string" || bytes) {
+              return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
+            }
+            this.handleTransportMessage(data);
           } catch (error) {
             if (!(error instanceof FrameTransportProtocolError)) throw error;
             transport.close(4003, "Invalid frame transport");

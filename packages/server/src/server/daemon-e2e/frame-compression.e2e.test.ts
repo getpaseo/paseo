@@ -616,10 +616,12 @@ describe("FrameTransport deflate-raw E2E", () => {
   );
 
   test("compresses large timeline and file reads across a routed host channel with Web Streams codec", async () => {
-    const originDaemon = await createTestPaseoDaemon();
-    const targetDaemon = await createTestPaseoDaemon();
+    let originDaemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+    let targetDaemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
     const clients: DaemonClient[] = [];
     try {
+      originDaemon = await createTestPaseoDaemon();
+      targetDaemon = await createTestPaseoDaemon();
       const webCodec = createWebDeflateRawCodec();
       expect(webCodec).not.toBeNull();
 
@@ -720,8 +722,8 @@ describe("FrameTransport deflate-raw E2E", () => {
       expect(Math.max(...routedEncodedInbound)).toBeLessThan(largeText.length * 0.35);
     } finally {
       await Promise.all(clients.map((c) => c.close()));
-      await targetDaemon.close();
-      await originDaemon.close();
+      await targetDaemon?.close();
+      await originDaemon?.close();
     }
   }, 60_000);
 });

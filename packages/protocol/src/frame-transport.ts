@@ -243,7 +243,7 @@ export class FrameTransport {
     })();
   }
 
-  receive(frame: TransportFrame): void {
+  receive(frame: TransportFrame): void | Promise<void> {
     if (this.closed) return;
     let assembled: AssembledFrame | undefined;
     try {
@@ -286,7 +286,7 @@ export class FrameTransport {
       }
       // Prevent unhandled rejection if enqueueInbound throws synchronously or before microtask runs.
       void decodedOrPromise.catch(() => {});
-      this.enqueueInbound(assembled.wireBytes, async () => {
+      return this.enqueueInbound(assembled.wireBytes, async () => {
         let message: TransportFrame;
         try {
           const decoded = await decodedOrPromise;
@@ -298,13 +298,12 @@ export class FrameTransport {
         }
         if (!this.closed) this.io.deliver(message);
       });
-      return;
     }
 
     // Strict FIFO ordering while an earlier async decode is still running.
     const item = assembled;
     const codec = item.encoded ? this.codec : undefined;
-    this.enqueueInbound(item.wireBytes, async () => {
+    return this.enqueueInbound(item.wireBytes, async () => {
       if (this.closed) return;
       if (!item.encoded) {
         this.io.deliver(item.frame);
@@ -329,7 +328,7 @@ export class FrameTransport {
     return this.receiveQueue ?? Promise.resolve();
   }
 
-  private enqueueInbound(wireBytes: number, run: () => Promise<void>): void {
+  private enqueueInbound(wireBytes: number, run: () => Promise<void>): Promise<void> {
     if (this.inboundQueuedBytes + wireBytes > this.maxMessageBytes) {
       this.close();
       throw new FrameTransportProtocolError("Inbound decode queue exceeded its byte limit");
@@ -344,6 +343,7 @@ export class FrameTransport {
         if (this.receiveQueue === next) this.receiveQueue = undefined;
       });
     this.receiveQueue = next;
+    return next;
   }
 
   private finalizeDecoded(decoded: Uint8Array, kind: 0 | 1): TransportFrame {
