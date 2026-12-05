@@ -46,6 +46,8 @@ import {
   type ReactElement,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -136,6 +138,9 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { resolveUploadMaxFileBytes } from "@/attachments/upload-limit";
 import {
   deleteAttachments,
   persistAttachmentFromBlob,
@@ -1308,6 +1313,8 @@ function ComposerContentImpl({
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
+  const queryClient = useQueryClient();
+  useDaemonConfig(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
   const toast = useToast();
@@ -2050,7 +2057,15 @@ function ComposerContentImpl({
       const placeholders = files.map((file) => ({ id: nextPendingFileId.current++, file }));
       setPendingFiles((pending) => [...pending, ...placeholders]);
       try {
-        const uploaded = await uploadFileAttachments({ client, files });
+        // The file picker can stay open while this host's upload limit changes.
+        const daemonConfig = queryClient.getQueryData<MutableDaemonConfig>(
+          daemonConfigQueryKey(serverId),
+        );
+        const uploaded = await uploadFileAttachments({
+          client,
+          files,
+          maxFileBytes: resolveUploadMaxFileBytes(daemonConfig),
+        });
         addFiles(uploaded);
       } catch (error) {
         console.error("[Composer] Failed to upload file:", error);
@@ -2061,7 +2076,7 @@ function ComposerContentImpl({
         setPendingFiles((pending) => pending.filter((entry) => !placeholders.includes(entry)));
       }
     },
-    [addFiles, client, t],
+    [addFiles, client, queryClient, serverId, t],
   );
 
   const handlePasteFiles = useCallback(

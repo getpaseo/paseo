@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type FileChooser, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
@@ -168,14 +168,28 @@ export async function expectAttachmentPill(page: Page, testID: string): Promise<
   });
 }
 
+export async function openComposerFileChooser(page: Page): Promise<FileChooser> {
+  await openAttachmentMenu(page);
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Upload file", exact: true }).click();
+  return chooserPromise;
+}
+
 export async function attachFileFromMenu(
   page: Page,
   file: { name: string; mimeType: string; buffer: Buffer },
 ): Promise<void> {
-  await openAttachmentMenu(page);
-  const chooserPromise = page.waitForEvent("filechooser");
-  await page.getByRole("menuitem", { name: "Upload file", exact: true }).click();
-  await (await chooserPromise).setFiles(file);
+  await (await openComposerFileChooser(page)).setFiles(file);
+}
+
+export async function expectComposerFileTooLarge(
+  page: Page,
+  fileName: string,
+  maxSize: string,
+): Promise<void> {
+  await expect(
+    page.getByText(`${fileName} is too large (max ${maxSize})`, { exact: true }),
+  ).toBeVisible();
 }
 
 interface TransferFile {
