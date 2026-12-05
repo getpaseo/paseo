@@ -1,19 +1,15 @@
 import { describe, expect, test } from "vitest";
-import {
-  mkdtempSync,
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  rmSync,
-  existsSync,
-  truncateSync,
-} from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, truncateSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 
-import { ensureSherpaOnnxModel, getSherpaOnnxModelDir } from "./model-downloader.js";
+import {
+  ensureSherpaOnnxModel,
+  getSherpaOnnxModelDir,
+  isSherpaOnnxModelInstalled,
+} from "./model-downloader.js";
 import { getSherpaOnnxModelSpec } from "./model-catalog.js";
 
 function makeTmpDir(): string {
@@ -66,7 +62,7 @@ describe("sherpa model downloader", () => {
     }
   });
 
-  test("preserves a partial legacy extraction when its cached archive is invalid", async () => {
+  test("invalidates a partial legacy extraction when its cached archive is invalid", async () => {
     const root = makeTmpDir();
     const modelsDir = path.join(root, "models");
     const spec = getSherpaOnnxModelSpec("kokoro-en-v0_19");
@@ -90,7 +86,8 @@ describe("sherpa model downloader", () => {
       await expect(ensureSherpaOnnxModel({ modelsDir, modelId: spec.id, logger })).rejects.toThrow(
         /size/i,
       );
-      expect(readFileSync(path.join(modelDir, "model.onnx"), "utf8")).toBe("truncated");
+      expect(await isSherpaOnnxModelInstalled(modelsDir, spec.id)).toBe(false);
+      expect(existsSync(modelDir)).toBe(false);
       expect(existsSync(archive)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });

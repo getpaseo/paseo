@@ -180,6 +180,7 @@ export async function ensureSherpaOnnxModel(
     }
     const archiveSize = (await stat(archivePath)).size;
     if (archiveSize !== spec.downloadSizeBytes) {
+      await rm(modelDir, { recursive: true, force: true });
       await rm(archivePath, { force: true });
       throw new Error(
         `Model archive size mismatch: expected ${spec.downloadSizeBytes}, got ${archiveSize}`,
@@ -188,6 +189,7 @@ export async function ensureSherpaOnnxModel(
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(archivePath)) hash.update(chunk);
     if (!spec.sha256 || hash.digest("hex") !== spec.sha256) {
+      await rm(modelDir, { recursive: true, force: true });
       await rm(archivePath, { force: true });
       throw new Error(`Model archive sha256 mismatch for ${path.basename(archivePath)}`);
     }
