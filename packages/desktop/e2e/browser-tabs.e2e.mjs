@@ -325,6 +325,9 @@ async function startTargetPage() {
             <button id="covered-target" onclick="this.textContent = 'Clicked'">Covered target</button>
             <div style="position: absolute; inset: 0; pointer-events: none">Decoration</div>
           </div>
+          <fieldset disabled>
+            <p id="disabled-group-status">Address validation pending</p>
+          </fieldset>
           <script>
             document.addEventListener('click', (event) => {
               if (event.target.matches('#selector-target, #covered-target')) {
@@ -788,7 +791,16 @@ async function clickGuestElement(page, client, browserId, selector) {
   });
 }
 
-async function annotateGuestButton({ page, client, browserId, deck, selector, name, failures }) {
+async function annotateGuestElement({
+  page,
+  client,
+  browserId,
+  deck,
+  selector,
+  tag,
+  name,
+  failures,
+}) {
   await deck.getByRole("button", { name: "Annotate element" }).click();
   assert(await waitForGuestSelector(client, browserId), "Element selector did not start");
   await clickGuestElement(page, client, browserId, selector);
@@ -796,15 +808,15 @@ async function annotateGuestButton({ page, client, browserId, deck, selector, na
     name: "Message to the agent about this element…",
   });
   await annotation.waitFor({ state: "visible", timeout: timeoutMs });
-  if (!(await page.getByText(`button · ${name}`, { exact: true }).isVisible())) {
-    failures.push(`annotating ${name} identifies the button under the pointer`);
+  if (!(await page.getByText(`${tag} · ${name}`, { exact: true }).isVisible())) {
+    failures.push(`annotating ${name} identifies the element under the pointer`);
   }
   const guestText = await callBrowserTool(client, "browser_evaluate", {
     browserId,
     function: `() => document.querySelector(${JSON.stringify(selector)}).textContent`,
   });
-  const buttonText = JSON.parse(guestText.resultJson);
-  assert(buttonText === name, `Annotating ${name} changed its text to ${buttonText}`);
+  const elementText = JSON.parse(guestText.resultJson);
+  assert(elementText === name, `Annotating ${name} changed its text to ${elementText}`);
   await page.keyboard.press("Escape");
   await annotation.waitFor({ state: "hidden", timeout: timeoutMs });
 }
@@ -1486,15 +1498,23 @@ async function runRegression({
   await originalDeck.getByRole("button", { name: "Cancel element selector" }).click();
 
   const annotationContext = { page, client, browserId, deck: originalDeck, failures };
-  await annotateGuestButton({
+  await annotateGuestElement({
     ...annotationContext,
     selector: "#selector-target",
+    tag: "button",
     name: "Selector target",
   });
-  await annotateGuestButton({
+  await annotateGuestElement({
     ...annotationContext,
     selector: "#covered-target",
+    tag: "button",
     name: "Covered target",
+  });
+  await annotateGuestElement({
+    ...annotationContext,
+    selector: "#disabled-group-status",
+    tag: "p",
+    name: "Address validation pending",
   });
 
   // This journey selects tabs from both pane rails. Keep both columns above the compact-header
