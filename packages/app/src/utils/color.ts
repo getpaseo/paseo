@@ -195,6 +195,11 @@ function hexAlpha(hex: string): number {
   return 1;
 }
 
+/** Whether a hex colour carries a non-opaque alpha channel (`< 1`). */
+export function isTranslucentHexColor(hex: string): boolean {
+  return hexAlpha(hex) < 1;
+}
+
 /** Paints a hex colour with optional alpha over an opaque `surface`. */
 export function paintHexOver(surface: string, hex: string): string {
   const alpha = hexAlpha(hex);

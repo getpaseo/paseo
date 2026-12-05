@@ -100,16 +100,37 @@ const TRANSLUCENT_LIGHT: PluginThemeContribution = {
   },
 };
 
+const TRANSLUCENT_HIGH_CONTRAST_CONTROL: PluginThemeContribution = {
+  id: "translucent-high-contrast-control",
+  name: "Translucent High-Contrast Control",
+  appearance: "dark",
+  colors: {
+    background: "#101010",
+    foreground: "#fafafa",
+    raised: "#161616",
+    control: "#444444",
+    border: "#ffffff20",
+    mutedForeground: "#a1a1aa",
+    ring: "#52525b",
+  },
+};
+
 const themes: Array<{ name: string; theme: Theme }> = [
   ...THEME_OPTIONS.flatMap((option) =>
     "theme" in option ? [{ name: option.name, theme: option.theme as Theme }] : [],
   ),
-  ...[LATTE, MOCHA, SOLARIZED_LIGHT, SOLARIZED_DARK, TRANSLUCENT_DARK, TRANSLUCENT_LIGHT].map(
-    (contribution) => ({
-      name: `plugin ${contribution.name}`,
-      theme: buildPluginTheme(contribution),
-    }),
-  ),
+  ...[
+    LATTE,
+    MOCHA,
+    SOLARIZED_LIGHT,
+    SOLARIZED_DARK,
+    TRANSLUCENT_DARK,
+    TRANSLUCENT_LIGHT,
+    TRANSLUCENT_HIGH_CONTRAST_CONTROL,
+  ].map((contribution) => ({
+    name: `plugin ${contribution.name}`,
+    theme: buildPluginTheme(contribution),
+  })),
 ];
 
 // Contrast floors. A state is a fixed step from the surface it sits on; the built-in Paseo dark
@@ -136,8 +157,9 @@ const BORDER_FOCUS_STEP_FLOOR = 1.28;
 const BORDER_FOCUS_BAND_MIN = 1.5;
 const BORDER_FOCUS_BAND_MAX = 1.95;
 
-/** The color a translucent `rgba()` token shows once painted over `surface`. */
+/** The color a translucent `rgba()` or hex token shows once painted over `surface`. */
 function paintedOver(surface: string, token: string): string {
+  if (token.startsWith("#")) return paintHexOver(surface, token);
   const [r, g, b, alpha] = (token.match(/[\d.]+/g) ?? []).map(Number);
   const ink = `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
   return mixHexColors(surface, ink, alpha);
@@ -221,22 +243,30 @@ describe.each(themes)("$name", ({ theme }) => {
   });
 
   it("steps focus borders cleanly above resting borders and field surfaces", () => {
-    const fieldSurface = paintHexOver(colors.surface0, colors.surface1);
-    const paintedBorderAccent = paintHexOver(fieldSurface, colors.borderAccent);
-    const paintedBorder = paintHexOver(fieldSurface, colors.border);
-    expect(contrastRatio(paintedBorderAccent, colors.borderFocus)).toBeGreaterThanOrEqual(
+    const fieldSurface = paintedOver(colors.surface0, colors.surface1);
+    const controlSurface = paintedOver(colors.surface0, colors.surface2);
+    const paintedBorderAccent = paintedOver(fieldSurface, colors.borderAccent);
+    const paintedBorderOnControl = paintedOver(controlSurface, colors.border);
+    const paintedFocusOnField = paintedOver(fieldSurface, colors.borderFocus);
+    const paintedFocusOnControl = paintedOver(controlSurface, colors.borderFocus);
+    const paintedFocusOnPage = paintedOver(colors.surface0, colors.borderFocus);
+
+    expect(contrastRatio(paintedBorderAccent, paintedFocusOnField)).toBeGreaterThanOrEqual(
       BORDER_FOCUS_STEP_FLOOR,
     );
-    expect(contrastRatio(colors.surface0, colors.borderFocus)).toBeGreaterThan(
-      contrastRatio(colors.surface0, paintedBorderAccent),
+    expect(contrastRatio(colors.surface0, paintedFocusOnPage)).toBeGreaterThan(
+      contrastRatio(colors.surface0, paintedOver(colors.surface0, colors.borderAccent)),
     );
-    expect(contrastRatio(colors.surface0, colors.borderFocus)).toBeGreaterThan(
-      contrastRatio(colors.surface0, paintedBorder),
+    expect(contrastRatio(colors.surface0, paintedFocusOnPage)).toBeGreaterThan(
+      contrastRatio(colors.surface0, paintedOver(colors.surface0, colors.border)),
     );
-    expect(contrastRatio(colors.surface2, colors.borderFocus)).toBeGreaterThanOrEqual(
+    expect(contrastRatio(controlSurface, paintedFocusOnControl)).toBeGreaterThanOrEqual(
       BORDER_FOCUS_STEP_FLOOR,
     );
-    expect(contrastRatio(fieldSurface, colors.borderFocus)).toBeLessThanOrEqual(2.5);
+    expect(contrastRatio(controlSurface, paintedFocusOnControl)).toBeGreaterThan(
+      contrastRatio(controlSurface, paintedBorderOnControl),
+    );
+    expect(contrastRatio(fieldSurface, paintedFocusOnField)).toBeLessThanOrEqual(2.5);
   });
 
   it("keeps terminal text readable on the terminal background", () => {

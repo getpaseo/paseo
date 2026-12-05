@@ -12,6 +12,7 @@
  */
 import {
   contrastRatio,
+  isTranslucentHexColor,
   mixHexColors,
   paintHexOver,
   stepContrast,
@@ -144,11 +145,19 @@ export function deriveSidebarStateText(
   return stepContrast(surface, foreground, TERTIARY_TEXT_FLOOR);
 }
 
-/** Neutral focus border stepped from `borderAccent` (painted on `surface`) toward `foreground`. */
+/**
+ * Neutral focus border stepped from `borderAccent` toward `foreground`.
+ *
+ * When `borderAccent` is translucent, the focus border stays translucent (calibrated against
+ * `surface`) so it also scales cleanly over independently coloured control surfaces (`surface2`).
+ */
 export function deriveBorderFocus(
   borderAccent: string,
   foreground: string,
   surface: string,
 ): string {
-  return stepContrast(paintHexOver(surface, borderAccent), foreground, BORDER_FOCUS_STEP);
+  const painted = paintHexOver(surface, borderAccent);
+  const target = stepContrast(painted, foreground, BORDER_FOCUS_STEP);
+  if (!isTranslucentHexColor(borderAccent)) return target;
+  return translucentStep(surface, foreground, contrastRatio(surface, target));
 }
