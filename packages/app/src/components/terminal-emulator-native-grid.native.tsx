@@ -49,7 +49,9 @@ import {
   createTerminalSelectionController,
   terminalSelectionHandles,
   TERMINAL_SELECTION_GRIP_SIZE,
+  type TerminalSwipe,
 } from "../terminal/native-renderer/terminal-selection-controller";
+import { routeTerminalTouchScroll } from "../terminal/native-renderer/terminal-touch-scroll";
 import { resolveNativeTerminalMountAction } from "../terminal/native-renderer/terminal-mount-policy";
 import { type NativeTerminalKeyEvent } from "../terminal/native-renderer/terminal-key-events";
 import {
@@ -607,6 +609,32 @@ function NativeTerminalEmulator({
     [resolveSelectionViewport],
   );
 
+  // A fullscreen app such as Claude Code owns its own scrolling, so the swipe goes to it as input.
+  const handleSwipe = useCallback(
+    ({ direction, rows, point }: TerminalSwipe) => {
+      const terminal = terminalRef.current;
+      const metrics = metricsRef.current;
+      const viewport = resolveSelectionViewport();
+      if (!terminal || !metrics || !viewport) {
+        return;
+      }
+      const route = routeTerminalTouchScroll({
+        mode: terminal.getScrollInputMode(),
+        direction,
+        rows,
+        point,
+        metrics,
+        viewport,
+      });
+      if (route.kind === "input") {
+        callbacksRef.current.onInput?.(route.data);
+      } else if (route.kind === "scrollback") {
+        applyScroll(direction, rows);
+      }
+    },
+    [applyScroll, resolveSelectionViewport],
+  );
+
   const beginSelectionAtPoint = useCallback(
     (point: { x: number; y: number }) => {
       const terminal = terminalRef.current;
@@ -654,6 +682,7 @@ function NativeTerminalEmulator({
         onLongPress: beginSelectionAtPoint,
         onTap: focusTerminalFromTap,
         onScroll: applyScroll,
+        onSwipe: handleSwipe,
         schedule: (callback, delay) => setTimeout(callback, delay) as unknown as number,
         cancel: (timer) => clearTimeout(timer),
       }),
@@ -662,6 +691,7 @@ function NativeTerminalEmulator({
       beginSelectionAtPoint,
       commitSelectionRange,
       focusTerminalFromTap,
+      handleSwipe,
       resolveSelectionViewport,
     ],
   );
