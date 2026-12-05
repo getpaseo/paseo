@@ -1,5 +1,11 @@
 import { useCallback, useMemo, type ReactNode } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -35,6 +41,8 @@ interface SegmentedControlProps<T extends string> {
   wrap?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
+  /** Each segment's position in the control, for a scrolling container that reveals one. */
+  onSegmentLayout?: (value: T, layout: { x: number; width: number }) => void;
 }
 
 interface SegmentIconProps {
@@ -62,6 +70,7 @@ export function SegmentedControl<T extends string>({
   wrap = false,
   style,
   testID,
+  onSegmentLayout,
 }: SegmentedControlProps<T>) {
   const containedSize = useContainedControlSize();
   const size = sizeProp ?? containedSize ?? "md";
@@ -96,6 +105,7 @@ export function SegmentedControl<T extends string>({
             labelSizeStyle={labelSizeStyle}
             currentValue={value}
             onValueChange={onValueChange}
+            onSegmentLayout={onSegmentLayout}
           />
         );
       })}
@@ -113,6 +123,7 @@ function SegmentItem<T extends string>({
   labelSizeStyle,
   currentValue,
   onValueChange,
+  onSegmentLayout,
 }: {
   option: SegmentedControlOption<T>;
   isSelected: boolean;
@@ -123,6 +134,7 @@ function SegmentItem<T extends string>({
   labelSizeStyle: StyleProp<TextStyle>;
   currentValue: T | null;
   onValueChange: (value: T) => void;
+  onSegmentLayout?: (value: T, layout: { x: number; width: number }) => void;
 }) {
   const labelStyle = useMemo(
     () => [styles.label, labelSizeStyle, isSelected && styles.labelSelected],
@@ -145,6 +157,13 @@ function SegmentItem<T extends string>({
     ],
     [fill, isSelected, option.disabled, segmentSizeStyle],
   );
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { x, width } = event.nativeEvent.layout;
+      onSegmentLayout?.(option.value, { x, width });
+    },
+    [onSegmentLayout, option.value],
+  );
   const accessibilityState = useMemo(
     () => ({ selected: isSelected, disabled: option.disabled }),
     [isSelected, option.disabled],
@@ -157,6 +176,7 @@ function SegmentItem<T extends string>({
       disabled={option.disabled}
       testID={option.testID}
       onPress={handlePress}
+      onLayout={onSegmentLayout ? handleLayout : undefined}
       style={pressableStyle}
     >
       {option.icon ? (

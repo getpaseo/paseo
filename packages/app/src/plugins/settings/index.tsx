@@ -1,6 +1,14 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, ScrollView, Text, View } from "react-native";
+import {
+  Platform,
+  ScrollView,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { router } from "expo-router";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
@@ -16,6 +24,7 @@ import type { InstalledPlugin } from "../types";
 import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
+import { resolveTabRevealOffset } from "./tab-reveal";
 
 interface SettingsIdentity {
   serverId: string;
@@ -65,17 +74,74 @@ function SettingsTabs({ plugin, screenId }: { plugin: InstalledPlugin; screenId:
   );
   // Tabs swap the screen in place, so Back still returns to the Plugins page.
   const select = useCallback((id: string) => router.setParams({ screenId: id }), []);
+  const reveal = useSelectedTabReveal(screenId);
   if (options.length < 2) return null;
   return (
     <ScrollView
+      ref={reveal.scrollRef}
       horizontal
       showsHorizontalScrollIndicator={false}
       style={styles.tabs}
+      onLayout={reveal.onStripLayout}
+      onScroll={reveal.onScroll}
+      scrollEventThrottle={16}
       testID="plugin-settings-tabs"
     >
-      <SegmentedControl options={options} value={screenId} onValueChange={select} />
+      <SegmentedControl
+        options={options}
+        value={screenId}
+        onValueChange={select}
+        onSegmentLayout={reveal.onTabLayout}
+      />
     </ScrollView>
   );
+}
+
+/**
+ * Keeps the selected tab in view. A screen opened with `openSettings(id)` can be past the strip's
+ * edge on narrow windows, and the strip mounts scrolled to its start.
+ */
+function useSelectedTabReveal(screenId: string) {
+  const scrollRef = useRef<ScrollView>(null);
+  const tabs = useRef(new Map<string, { x: number; width: number }>());
+  const viewWidth = useRef(0);
+  const offset = useRef(0);
+  const revealed = useRef(false);
+  const revealSelected = useCallback(() => {
+    const tab = tabs.current.get(screenId);
+    if (!tab || viewWidth.current <= 0) return;
+    const next = resolveTabRevealOffset({
+      tabX: tab.x,
+      tabWidth: tab.width,
+      viewWidth: viewWidth.current,
+      offset: offset.current,
+    });
+    if (next !== null) {
+      // The first reveal lands as the strip appears, so it jumps; later selections glide.
+      scrollRef.current?.scrollTo({ x: next, animated: revealed.current });
+      offset.current = next;
+    }
+    revealed.current = true;
+  }, [screenId]);
+  useEffect(revealSelected, [revealSelected]);
+  const onTabLayout = useCallback(
+    (id: string, layout: { x: number; width: number }) => {
+      tabs.current.set(id, layout);
+      if (id === screenId) revealSelected();
+    },
+    [revealSelected, screenId],
+  );
+  const onStripLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      viewWidth.current = event.nativeEvent.layout.width;
+      revealSelected();
+    },
+    [revealSelected],
+  );
+  const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    offset.current = event.nativeEvent.contentOffset.x;
+  }, []);
+  return { scrollRef, onTabLayout, onStripLayout, onScroll };
 }
 
 function SettingsContent({

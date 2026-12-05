@@ -25,7 +25,7 @@ type SettingsClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>
 
 const TABBED_PLUGIN_ID = "settings-tabs";
 const TABBED_PLUGIN_NAME = "Tabbed settings";
-/** Two settings screens, so the settings page shows a tab per screen. */
+/** Several settings screens: a tab per screen, more than fit across a phone. */
 const TABBED_SOURCE = `import React from "react";
 import { Text, View } from "react-native";
 import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
@@ -38,6 +38,10 @@ function General({ theme }) {
 
 function Advanced({ theme }) {
   return <Text style={{ color: theme.colors.foreground }}>Advanced settings body</Text>;
+}
+
+function Body({ theme }) {
+  return <Text style={{ color: theme.colors.foreground }}>More settings body</Text>;
 }
 
 // Component icons run with the plugin's runtime; one that throws costs its tab only the icon.
@@ -53,6 +57,10 @@ function BrokenIcon() {
 export default function contribute(client) {
   client.addSettingsScreen({ id: "general", title: "General", icon: BrokenIcon, Component: General });
   client.addSettingsScreen({ id: "advanced", title: "Advanced", icon: TranslatedIcon, Component: Advanced });
+  client.addSettingsScreen({ id: "notifications", title: "Notifications", icon: "Bell", Component: Body });
+  client.addSettingsScreen({ id: "integrations", title: "Integrations", icon: "Plug", Component: Body });
+  client.addSettingsScreen({ id: "shortcuts", title: "Keyboard shortcuts", icon: "Keyboard", Component: Body });
+  client.addSettingsScreen({ id: "diagnostics", title: "Diagnostics", icon: "Stethoscope", Component: Body });
   return () => {};
 }
 `;
@@ -190,6 +198,28 @@ export async function openTabbedSettingsLink(page: Page, title: "General" | "Adv
   await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
   await page.goto(`${pluginPageRoute(TABBED_PLUGIN_ID)}/${title.toLowerCase()}`);
   await expectSettingsTab(page, title);
+}
+/** A link to the last tab, past a phone's width, scrolls the strip so the whole tab shows. */
+export async function openLastSettingsTabLink(page: Page) {
+  await gotoAppShell(page);
+  await page.goto(`${pluginPageRoute(TABBED_PLUGIN_ID)}/diagnostics`);
+  const tab = settingsTab(page, "Diagnostics");
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("More settings body", { exact: true })).toBeVisible();
+  await expectTabInStrip(page, "Diagnostics", true);
+  await expectTabInStrip(page, "General", false);
+}
+/** Whether the tab lies inside the strip's visible bounds, give or take a pixel of rounding. */
+async function expectTabInStrip(page: Page, title: string, inside: boolean) {
+  const strip = page.getByTestId("plugin-settings-tabs");
+  const tab = settingsTab(page, title);
+  await expect
+    .poll(async () => {
+      const [s, t] = await Promise.all([strip.boundingBox(), tab.boundingBox()]);
+      if (!s || !t) return null;
+      return t.x >= s.x - 1 && t.x + t.width <= s.x + s.width + 1;
+    })
+    .toBe(inside);
 }
 export async function groupByWorkspace(page: Page) {
   await page.getByRole("button", { name: /^Group agents by:/ }).click();
