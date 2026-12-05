@@ -1,6 +1,10 @@
 import type { Logger } from "pino";
 
-import { checkProviderLaunchAvailable, resolveProviderLaunch } from "../provider-launch-config.js";
+import {
+  checkProviderLaunchAvailable,
+  createProviderEnv,
+  resolveProviderLaunch,
+} from "../provider-launch-config.js";
 import {
   ACPAgentClient,
   type ACPCatalogModelResolver,
@@ -67,9 +71,15 @@ export class GenericACPAgentClient extends ACPAgentClient {
   }
 
   protected override async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
+    const launch = await this.resolveConfiguredLaunch();
+    const availability = await checkProviderLaunchAvailable(launch, undefined, { probe: false });
+    if (!availability.available) {
+      const providerName = this.providerId ?? this.provider;
+      throw new Error(`${providerName} command '${launch.command}' not found`);
+    }
     return {
-      command: this.command[0],
-      args: this.command.slice(1),
+      command: availability.resolvedPath ?? launch.command,
+      args: launch.args,
     };
   }
 
@@ -121,10 +131,15 @@ export class GenericACPAgentClient extends ACPAgentClient {
   }
 
   private async resolveConfiguredLaunch() {
-    return resolveProviderLaunch({
+    const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
+    const launch = await resolveProviderLaunch({
       commandConfig: { mode: "replace", argv: this.command },
       defaultBinary: this.command[0],
     });
+    return {
+      ...launch,
+      env,
+    };
   }
 
   private async getACPProbeRowsForDiagnostic() {
