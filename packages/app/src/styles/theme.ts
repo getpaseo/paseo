@@ -266,7 +266,11 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
-  const surfaceStates = derivePageSurfaceStates(tint.surface0, tint.foreground, "light");
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground: tint.foreground,
+    scheme: "light",
+  });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
   return {
     surface0: tint.surface0,
@@ -400,7 +404,11 @@ const darkTerminalAnsi = {
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
   const ring = tint.ring ?? tint.accent;
-  const surfaceStates = derivePageSurfaceStates(tint.surface0, foreground, "dark");
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground,
+    scheme: "dark",
+  });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
   return {
     surface0: tint.surface0,

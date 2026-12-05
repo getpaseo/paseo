@@ -1055,7 +1055,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceHover,
   },
   rowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   rowIconWrap: {
     width: theme.iconSize.md,

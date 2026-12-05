@@ -53,11 +53,15 @@ const NEUTRAL_FILL_MIN_STEP = 1.25;
 const TERTIARY_TEXT_FADE = 0.35;
 const TERTIARY_TEXT_FLOOR = 2.55;
 
-function deriveStates(
-  surface: string,
-  foreground: string,
-  steps: { hover: number; selected: number },
-): { hover: string; selected: string } {
+function deriveStates({
+  surface,
+  foreground,
+  steps,
+}: {
+  surface: string;
+  foreground: string;
+  steps: { hover: number; selected: number };
+}): { hover: string; selected: string } {
   return {
     hover: stepContrast(surface, foreground, steps.hover),
     selected: stepContrast(surface, foreground, steps.selected),
@@ -70,16 +74,20 @@ export function deriveSurfaceStates(
   foreground: string,
   scheme: ColorScheme,
 ): { hover: string; selected: string } {
-  return deriveStates(surface, foreground, SURFACE_STATE_STEPS[scheme]);
+  return deriveStates({ surface, foreground, steps: SURFACE_STATE_STEPS[scheme] });
 }
 
 /** Hover and selected fills for a row or chip that sits on `surface0`. */
-export function derivePageSurfaceStates(
-  surface: string,
-  foreground: string,
-  scheme: ColorScheme,
-): { hover: string; selected: string } {
-  return deriveStates(surface, foreground, PAGE_SURFACE_STATE_STEPS[scheme]);
+export function derivePageSurfaceStates({
+  surface,
+  foreground,
+  scheme,
+}: {
+  surface: string;
+  foreground: string;
+  scheme: ColorScheme;
+}): { hover: string; selected: string } {
+  return deriveStates({ surface, foreground, steps: PAGE_SURFACE_STATE_STEPS[scheme] });
 }
 
 /**

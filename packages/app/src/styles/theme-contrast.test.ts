@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { buildPluginTheme } from "@/plugins/themes";
 import { contrastRatio, mixHexColors } from "@/utils/color";
-import { THEME_OPTIONS, type Theme } from "./theme";
+import { darkPureBlackTheme, THEME_OPTIONS, type Theme } from "./theme";
 
 // Palettes of the plugin themes users run into: Catppuccin (the e2e fixture) and
 // @mousebomb/paseo-solarized 0.1.1, the palette behind issue #7471.
@@ -268,9 +268,7 @@ describe("built-in themes", () => {
   );
 
   it("keeps Pure Black upper surface ramp separated for highlights, keycaps, and meters", () => {
-    const pureBlack = themes.find(({ name }) => name === "pureBlack")?.theme.colors;
-    expect(pureBlack).toBeDefined();
-    if (!pureBlack) return;
+    const pureBlack = darkPureBlackTheme.colors;
     expect(contrastRatio(pureBlack.surfaceSelected, pureBlack.surface3)).toBeGreaterThanOrEqual(
       1.25,
     );
