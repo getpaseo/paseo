@@ -7,8 +7,17 @@ import {
   PUBLISH_WORKSPACES,
   getNpmStdio,
   prepareCanary,
-  publishReleasePackages,
+  publishReleasePackages as publish,
 } from "./publish-release-packages.mjs";
+
+function publishReleasePackages(options, deps = {}) {
+  return publish(options, {
+    ...deps,
+    checkVersion:
+      deps.checkVersion ??
+      ((pkg, version) => deps.runNpm(["view", `${pkg}@${version}`, "version", "--json"])),
+  });
+}
 
 const noSleep = () => Promise.resolve();
 
@@ -516,4 +525,158 @@ test("rejects a package selector without a canary suffix before invoking npm", a
     /canary suffix/i,
   );
   assert.equal(called, false);
+});
+
+test("publishes the whole wave before checking visibility through extended lag", async () => {
+  const published = new Set();
+  const checks = new Map();
+  await publishReleasePackages(
+    { version: "0.17.0-beta.2", beta: true },
+    {
+      sleep: noSleep,
+      runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
+        if (args[0] === "publish") {
+          published.add(args[1].slice(12));
+          return ok();
+        }
+        if (args[0] === "view") {
+          if (published.size < 7) return fail("E404");
+          const count = (checks.get(args[1]) ?? 0) + 1;
+          checks.set(args[1], count);
+          return count > 15 ? ok(JSON.stringify("0.17.0-beta.2")) : fail("E404");
+        }
+        throw new Error("unexpected call");
+      },
+    },
+  );
+  assert.equal(published.size, 7);
+  assert.equal(checks.size, 7);
+});
+
+test("surfaces successful publish and dist-tag notices and retries indexing errors", async () => {
+  const published = new Set();
+  const attempts = new Map();
+  let stderr = "";
+  await publishReleasePackages(
+    { version: "0.17.0" },
+    {
+      sleep: noSleep,
+      writeStderr: (chunk) => {
+        stderr += chunk;
+      },
+      runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
+        if (args[0] === "view") return published.has(args[1]) ? ok('"0.17.0"') : fail("E404");
+        if (args[0] === "publish") {
+          published.add(`${args[1].slice(12)}@0.17.0`);
+          return { ...ok(), stderr: "Signed provenance statement\n" };
+        }
+        const count = (attempts.get(args[2]) ?? 0) + 1;
+        attempts.set(args[2], count);
+        if (count < 3) return fail(count === 1 ? "E404" : "E409");
+        return { ...ok(), stderr: "dist-tag notice\n" };
+      },
+    },
+  );
+  assert.match(stderr, /Signed provenance statement/);
+  assert.match(stderr, /dist-tag notice/);
+  assert.deepEqual([...attempts.values()], Array(7).fill(3));
+});
+
+test("final visibility checks run concurrently and exhaust the configured window", async () => {
+  let published = 0;
+  let checks = 0;
+  let sleeps = 0;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-canary.123", canarySuffix: "canary.123", package: "all" },
+        {
+          visibilityAttempts: 4,
+          sleep: async () => {
+            sleeps++;
+          },
+          checkVersion: async () => {
+            if (published === 7) checks++;
+            return fail("E404");
+          },
+          runNpm(args) {
+            assert.equal(args[0], "publish");
+            published++;
+            return ok();
+          },
+        },
+      ),
+    /did not become visible/,
+  );
+  assert.equal(published, 7);
+  assert.equal(checks, 28);
+  assert.equal(sleeps, 21);
+});
+
+test("visibility timeout includes time spent in registry requests", async () => {
+  let time = 0;
+  let published = false;
+  let checks = 0;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        {
+          version: "0.17.0-canary.123",
+          canarySuffix: "canary.123",
+          package: "@getpaseo/highlight",
+        },
+        {
+          now: () => time,
+          sleep: async (ms) => {
+            time += ms;
+          },
+          visibilityTimeoutMs: 600_000,
+          checkVersion: async () => {
+            if (published) {
+              checks++;
+              time += 15_000;
+            }
+            return fail(published ? "ETIMEDOUT" : "E404");
+          },
+          runNpm() {
+            published = true;
+            return ok();
+          },
+        },
+      ),
+    /visibility timeout/,
+  );
+  assert.ok(time <= 615_000);
+  assert.ok(checks < 121);
+});
+
+test("dist-tag retry deadline includes time spent in npm", async () => {
+  let time = 0;
+  let attempts = 0;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0" },
+        {
+          now: () => time,
+          sleep: async (ms) => {
+            time += ms;
+          },
+          checkVersion: async () => fail("E404"),
+          runNpm(args, options) {
+            if (args[0] === "view") return ok("{}");
+            if (args[0] === "publish") return ok();
+            attempts++;
+            assert.ok(options.timeout <= 600_000 - time);
+            time += Math.min(75_000, options.timeout);
+            return fail("E503");
+          },
+        },
+      ),
+    /Failed to move beta dist-tag/,
+  );
+  assert.ok(attempts < 121);
+  assert.equal(time, 600_000);
 });
