@@ -119,6 +119,7 @@ test.describe("Fast MRU workspace switcher on desktop", () => {
         await page.keyboard.press("Tab");
         const hud = page.getByTestId("workspace-switcher-hud");
         await expect(hud).toBeVisible();
+        await expect(hud.getByTestId("workspace-switcher-footer")).toContainText("Tab");
         await expect(
           hud.getByTestId(`workspace-switcher-row-${serverId}:${gammaId}`),
         ).toHaveAttribute("aria-selected", "true");

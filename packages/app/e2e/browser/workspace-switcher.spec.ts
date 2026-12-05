@@ -83,6 +83,11 @@ test("switches workspaces by visit MRU with fast tap-release, hold cycling, Esc 
     await test.step("holding the modifier opens the HUD, cycles without eager switching, and commits on release", async () => {
       const hud = await holdSwitcherOpen(page);
       try {
+        // Web hold mode advertises the active web cycle key (`) and Release Alt.
+        const footer = hud.getByTestId("workspace-switcher-footer");
+        await expect(footer).toContainText("`");
+        await expect(footer).toContainText("Release Alt");
+
         expect(await readSwitcherRowIds(page, serverId)).toEqual([
           deltaId,
           gammaId,

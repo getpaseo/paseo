@@ -1910,6 +1910,38 @@ export function getWorkspaceSwitcherReleaseModifier(input: {
   return null;
 }
 
+const MODIFIER_SHORTCUT_KEYS = new Set<ShortcutKey>(["ctrl", "alt", "shift", "mod", "meta"]);
+
+/**
+ * Returns the primary non-modifier key of the active forward `workspace.switcher.cycle` binding
+ * (for example `"Tab"` on desktop or ``"`"`` on web) so HUD hints match what actually cycles.
+ */
+export function getWorkspaceSwitcherCycleKey(input: {
+  isMac: boolean;
+  usesDesktopBindings: boolean;
+  bindings?: readonly ParsedShortcutBinding[];
+}): ShortcutKey | null {
+  const bindings = input.bindings ?? DEFAULT_BINDINGS;
+  const binding = bindings.find(
+    (candidate) =>
+      candidate.action === "workspace.switcher.cycle" &&
+      candidate.payload?.type === "delta" &&
+      candidate.payload.delta === 1 &&
+      helpMatchesPlatform(candidate.when, {
+        isMac: input.isMac,
+        usesDesktopBindings: input.usesDesktopBindings,
+      }),
+  );
+  if (!binding || binding.parsedChord.length !== 1) {
+    return null;
+  }
+  const displayCombo = displayChordForBinding(binding)?.[0];
+  if (!displayCombo) {
+    return null;
+  }
+  return displayCombo.find((token) => !MODIFIER_SHORTCUT_KEYS.has(token)) ?? null;
+}
+
 export function buildKeyboardShortcutHelpSections(
   input: KeyboardShortcutPlatformContext,
   bindings: readonly ParsedShortcutBinding[] = DEFAULT_BINDINGS,

@@ -29,7 +29,11 @@ import {
   usesDesktopBindings,
   type KeyboardInputEvent,
 } from "@/keyboard";
-import { buildEffectiveBindings, resolveKeyboardShortcut } from "@/keyboard/keyboard-shortcuts";
+import {
+  buildEffectiveBindings,
+  getWorkspaceSwitcherCycleKey,
+  resolveKeyboardShortcut,
+} from "@/keyboard/keyboard-shortcuts";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { createProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
@@ -253,6 +257,13 @@ export function WorkspaceSwitcherHud() {
     snapshot.mode === "hold" && snapshot.releaseModifier
       ? formatReleaseModifierLabel(snapshot.releaseModifier)
       : null;
+  const cycleKey =
+    snapshot.mode === "hold"
+      ? getWorkspaceSwitcherCycleKey({ isMac, usesDesktopBindings, bindings })
+      : null;
+  const cycleKeyLabel = cycleKey
+    ? formatShortcut([cycleKey], getShortcutOs())
+    : t("workspaceSwitcher.hints.cycleKey");
 
   return (
     <OverlayLayerProvider layer={modalLayer}>
@@ -303,10 +314,7 @@ export function WorkspaceSwitcherHud() {
             {shortcutsAvailable && snapshot.items.length > 0 ? (
               <View style={styles.footer} testID="workspace-switcher-footer">
                 <View style={styles.footerGroup}>
-                  <FooterHint
-                    keyLabel={t("workspaceSwitcher.hints.cycleKey")}
-                    label={t("workspaceSwitcher.hints.cycle")}
-                  />
+                  <FooterHint keyLabel={cycleKeyLabel} label={t("workspaceSwitcher.hints.cycle")} />
                   {snapshot.items.length > 1 ? (
                     <FooterHint
                       keyLabel={`1–${snapshot.items.length}`}

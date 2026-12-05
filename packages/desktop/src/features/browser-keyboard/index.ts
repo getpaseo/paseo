@@ -55,7 +55,6 @@ interface BrowserKeyboardHostContents extends BrowserKeyboardContentsIdentity {
 interface BrowserKeyboardGuest {
   contents: BrowserKeyboardGuestContents;
   hostContents: BrowserKeyboardHostContents;
-  awaitingKeyUp: boolean;
 }
 
 export class BrowserKeyboard {
@@ -95,7 +94,7 @@ export class BrowserKeyboard {
     ) {
       return;
     }
-    const guest: BrowserKeyboardGuest = { ...input, awaitingKeyUp: false };
+    const guest: BrowserKeyboardGuest = input;
     this.attachedGuestsByWebContentsId.set(webContentsId, guest);
 
     input.contents.once("destroyed", () => {
@@ -157,66 +156,11 @@ export class BrowserKeyboard {
     ) {
       return;
     }
-    guest.awaitingKeyUp = input.control || input.alt || input.meta;
     guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, input);
   }
 
   public detachHost(hostWebContentsId: number): void {
     this.policiesByHostWebContentsId.delete(hostWebContentsId);
-  }
-
-  private handlePendingHoldInput(
-    guest: BrowserKeyboardGuest,
-    browserId: string,
-    event: BrowserKeyboardInputEvent,
-    input: Electron.Input,
-  ): boolean {
-    if (input.type === "keyUp") {
-      if (!guest.awaitingKeyUp) {
-        return true;
-      }
-      if (!input.control && !input.alt && !input.meta) {
-        guest.awaitingKeyUp = false;
-      }
-      if (!guest.hostContents.isDestroyed()) {
-        guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, {
-          alt: input.alt,
-          browserId,
-          code: input.code,
-          control: input.control,
-          key: input.key,
-          meta: input.meta,
-          phase: "up",
-          repeat: input.isAutoRepeat,
-          shift: input.shift,
-        });
-      }
-      return true;
-    }
-
-    if (
-      guest.awaitingKeyUp &&
-      input.type === "keyDown" &&
-      (input.code === "Escape" || input.key === "Escape")
-    ) {
-      event.preventDefault();
-      guest.awaitingKeyUp = false;
-      if (!guest.hostContents.isDestroyed()) {
-        guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, {
-          alt: input.alt,
-          browserId,
-          code: "Escape",
-          control: input.control,
-          key: "Escape",
-          meta: input.meta,
-          repeat: input.isAutoRepeat,
-          shift: input.shift,
-        });
-      }
-      return true;
-    }
-
-    return false;
   }
 
   private handleGuestInput(
@@ -225,10 +169,6 @@ export class BrowserKeyboard {
     event: BrowserKeyboardInputEvent,
     input: Electron.Input,
   ): void {
-    if (this.handlePendingHoldInput(guest, registration.browserId, event, input)) {
-      return;
-    }
-
     const policy = this.policiesByHostWebContentsId.get(registration.hostWebContentsId);
     const matchInput = {
       alt: input.alt,

@@ -7,6 +7,7 @@ const SHORTCUT_INPUT_CHANNEL = "paseo:browser-shortcut-input";
 
 let browserId: string | null = null;
 let policy: BrowserShortcutPrefix[] = [];
+let awaitingKeyUp = false;
 
 interface BrowserKeyboardPolicyPayload extends BrowserKeyboardPolicy {
   browserId: string;
@@ -59,7 +60,28 @@ function matchesCode(prefixCode: string, eventCode: string): boolean {
 }
 
 function stageShortcutForward(event: KeyboardEvent): void {
-  if (!event.isTrusted || event.defaultPrevented || !browserId || !matchesPolicy(event)) {
+  if (!event.isTrusted || event.defaultPrevented || !browserId) {
+    return;
+  }
+
+  if (awaitingKeyUp && (event.code === "Escape" || event.key === "Escape")) {
+    event.preventDefault();
+    event.stopPropagation();
+    awaitingKeyUp = false;
+    ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
+      alt: event.altKey,
+      browserId,
+      code: "Escape",
+      control: event.ctrlKey,
+      key: "Escape",
+      meta: event.metaKey,
+      repeat: event.repeat,
+      shift: event.shiftKey,
+    });
+    return;
+  }
+
+  if (!matchesPolicy(event)) {
     return;
   }
 
@@ -71,6 +93,7 @@ function stageShortcutForward(event: KeyboardEvent): void {
         return;
       }
       completedEvent.preventDefault();
+      awaitingKeyUp = completedEvent.ctrlKey || completedEvent.altKey || completedEvent.metaKey;
       ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
         alt: completedEvent.altKey,
         browserId: shortcutBrowserId,
@@ -86,7 +109,31 @@ function stageShortcutForward(event: KeyboardEvent): void {
   );
 }
 
+function forwardPendingKeyUp(event: KeyboardEvent): void {
+  if (!event.isTrusted || !browserId || !awaitingKeyUp) {
+    return;
+  }
+  if (!event.ctrlKey && !event.altKey && !event.metaKey) {
+    awaitingKeyUp = false;
+  }
+  ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
+    alt: event.altKey,
+    browserId,
+    code: event.code,
+    control: event.ctrlKey,
+    key: event.key,
+    meta: event.metaKey,
+    phase: "up",
+    repeat: event.repeat,
+    shift: event.shiftKey,
+  });
+}
+
 window.addEventListener("keydown", stageShortcutForward, { capture: true });
+window.addEventListener("keyup", forwardPendingKeyUp, { capture: true });
+window.addEventListener("blur", () => {
+  awaitingKeyUp = false;
+});
 
 ipcRenderer.on(POLICY_CHANNEL, (_event, value: BrowserKeyboardPolicyPayload) => {
   if (!value || typeof value.browserId !== "string" || !Array.isArray(value.prefixes)) {

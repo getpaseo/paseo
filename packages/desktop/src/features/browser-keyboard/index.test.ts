@@ -348,15 +348,11 @@ describe("BrowserKeyboard", () => {
     expect(guest.ignoredMenuShortcuts).toEqual([true]);
   });
 
-  test("forwards guest keyUp events to the host after forwarding a shortcut keyDown", () => {
+  test("forwards validated guest keyUp and Escape shortcut payloads in order and drops invalid phases", () => {
     const { attach, keyboard } = createBrowserKeyboard();
     const guest = new FakeBrowserContents(111);
     const host = new FakeBrowserContents(112);
     attach({ browserId: "browser-a", contents: guest, hostContents: host });
-
-    // Unrelated keyUp before any forwarded shortcut is not sent.
-    guest.input(electronInput({ type: "keyUp", code: "ControlLeft", key: "Control" }));
-    expect(host.sent).toEqual([]);
 
     keyboard.forwardShortcutInput(guest, {
       alt: false,
@@ -368,15 +364,39 @@ describe("BrowserKeyboard", () => {
       repeat: false,
       shift: false,
     });
-
-    // Tab keyUp while Control is still held is forwarded and keeps awaiting modifier release.
-    guest.input(electronInput({ type: "keyUp", code: "Tab", key: "Tab", control: true }));
-    // Control keyUp completes the release.
-    guest.input(
-      electronInput({ type: "keyUp", code: "ControlLeft", key: "Control", control: false }),
-    );
-    // Subsequent keyUp is no longer forwarded.
-    guest.input(electronInput({ type: "keyUp", code: "KeyA", key: "a" }));
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "ControlLeft",
+      control: false,
+      key: "Control",
+      meta: false,
+      phase: "up",
+      repeat: false,
+      shift: false,
+    });
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "Escape",
+      control: true,
+      key: "Escape",
+      meta: false,
+      repeat: false,
+      shift: false,
+    });
+    // Invalid phase is rejected by parseBrowserShortcutInput.
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "ControlLeft",
+      control: false,
+      key: "Control",
+      meta: false,
+      phase: "press",
+      repeat: false,
+      shift: false,
+    });
 
     expect(host.sent).toEqual([
       {
@@ -388,20 +408,6 @@ describe("BrowserKeyboard", () => {
           control: true,
           key: "Tab",
           meta: false,
-          repeat: false,
-          shift: false,
-        },
-      },
-      {
-        channel: "paseo:event:browser-shortcut-input",
-        payload: {
-          alt: false,
-          browserId: "browser-a",
-          code: "Tab",
-          control: true,
-          key: "Tab",
-          meta: false,
-          phase: "up",
           repeat: false,
           shift: false,
         },
@@ -416,54 +422,6 @@ describe("BrowserKeyboard", () => {
           key: "Control",
           meta: false,
           phase: "up",
-          repeat: false,
-          shift: false,
-        },
-      },
-    ]);
-  });
-
-  test("forwards Escape keyDown to cancel a pending hold shortcut while guest keeps focus", () => {
-    const { attach, keyboard } = createBrowserKeyboard();
-    const guest = new FakeBrowserContents(113);
-    const host = new FakeBrowserContents(114);
-    attach({ browserId: "browser-a", contents: guest, hostContents: host });
-
-    // Plain Escape before any forwarded shortcut stays with the guest page.
-    expect(guest.input(electronInput({ type: "keyDown", code: "Escape", key: "Escape" }))).toBe(
-      false,
-    );
-    expect(host.sent).toEqual([]);
-
-    keyboard.forwardShortcutInput(guest, {
-      alt: false,
-      browserId: "browser-a",
-      code: "Tab",
-      control: true,
-      key: "Tab",
-      meta: false,
-      repeat: false,
-      shift: false,
-    });
-
-    // Escape during the hold window cancels the host session and stops forwarding the later release.
-    expect(
-      guest.input(electronInput({ type: "keyDown", code: "Escape", key: "Escape", control: true })),
-    ).toBe(true);
-    guest.input(
-      electronInput({ type: "keyUp", code: "ControlLeft", key: "Control", control: false }),
-    );
-
-    expect(host.sent).toEqual([
-      {
-        channel: "paseo:event:browser-shortcut-input",
-        payload: {
-          alt: false,
-          browserId: "browser-a",
-          code: "Tab",
-          control: true,
-          key: "Tab",
-          meta: false,
           repeat: false,
           shift: false,
         },

@@ -10,6 +10,7 @@ import {
   getBindingIdForAction,
   getDefaultKeysForAction,
   getWorkspaceIndexJumpModifierKey,
+  getWorkspaceSwitcherCycleKey,
   getWorkspaceSwitcherReleaseModifier,
   parseBindingChord,
   resolveKeyboardShortcut,
@@ -1588,5 +1589,29 @@ describe("fast workspace switcher shortcuts", () => {
         }),
       }),
     ).toBeNull();
+  });
+
+  it("derives the cycle keycap label from the active binding for desktop, web, and rebinds", () => {
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: true,
+        usesDesktopBindings: true,
+      }),
+    ).toBe("Tab");
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: false,
+        usesDesktopBindings: false,
+      }),
+    ).toBe("`");
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: true,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "Cmd+J",
+        }),
+      }),
+    ).toBe("J");
   });
 });
