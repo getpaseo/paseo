@@ -397,6 +397,7 @@ describe("Electron guest source through shared resolution", () => {
       alt: false,
       code: "Tab",
       control: true,
+      holdRelease: true,
       meta: false,
       shift: false,
     });
@@ -404,9 +405,15 @@ describe("Electron guest source through shared resolution", () => {
       alt: false,
       code: "Tab",
       control: true,
+      holdRelease: true,
       meta: false,
       shift: true,
     });
+    // Unrelated shortcuts must not request hold-release / pending-Escape capture.
+    const unrelatedWithHoldRelease = policy.prefixes.filter(
+      (prefix) => prefix.holdRelease === true && prefix.code !== "Tab",
+    );
+    expect(unrelatedWithHoldRelease).toEqual([]);
 
     const keyUps: Array<{ key: string; code: string; ctrlKey: boolean }> = [];
     let receive: (payload: unknown) => void = () => {};

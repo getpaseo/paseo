@@ -441,4 +441,75 @@ describe("BrowserKeyboard", () => {
       },
     ]);
   });
+
+  test("preserves holdRelease only on prefixes that request it and rejects invalid values", () => {
+    const { attach, keyboard } = createBrowserKeyboard();
+    const guest = new FakeBrowserContents(115);
+    const host = new FakeBrowserContents(116);
+    attach({ browserId: "browser-a", contents: guest, hostContents: host });
+
+    keyboard.publish(host.id, {
+      menuPrefixes: [],
+      prefixes: [
+        {
+          alt: false,
+          code: "Tab",
+          control: true,
+          holdRelease: true,
+          meta: false,
+          shift: false,
+        },
+        {
+          alt: false,
+          code: "KeyZ",
+          control: true,
+          key: "z",
+          meta: false,
+          shift: false,
+        },
+      ],
+    });
+    // Invalid holdRelease value is ignored as malformed policy.
+    keyboard.publish(host.id, {
+      menuPrefixes: [],
+      prefixes: [
+        {
+          alt: false,
+          code: "KeyZ",
+          control: true,
+          holdRelease: false,
+          meta: false,
+          shift: false,
+        },
+      ],
+    });
+
+    expect(guest.sent).toEqual([
+      {
+        channel: "paseo:browser-keyboard-policy",
+        payload: {
+          browserId: "browser-a",
+          menuPrefixes: [],
+          prefixes: [
+            {
+              alt: false,
+              code: "Tab",
+              control: true,
+              holdRelease: true,
+              meta: false,
+              shift: false,
+            },
+            {
+              alt: false,
+              code: "KeyZ",
+              control: true,
+              key: "z",
+              meta: false,
+              shift: false,
+            },
+          ],
+        },
+      },
+    ]);
+  });
 });

@@ -12,6 +12,7 @@ export interface BrowserShortcutPrefix {
   codeFallback?: true;
   control: boolean;
   editable?: false;
+  holdRelease?: true;
   key?: string;
   meta: boolean;
   repeat?: false;
@@ -89,6 +90,7 @@ function prefixFromCombo(
   combo: KeyCombo,
   isMac: boolean,
   editable: false | undefined,
+  holdRelease: boolean,
 ): BrowserShortcutPrefix | null {
   const prefix: BrowserShortcutPrefix = {
     alt: combo.alt === true,
@@ -102,6 +104,9 @@ function prefixFromCombo(
   }
   if (editable === false) {
     prefix.editable = false;
+  }
+  if (holdRelease) {
+    prefix.holdRelease = true;
   }
   if (combo.key) {
     prefix.key = combo.key;
@@ -127,8 +132,9 @@ function isBrowserNativeNavigationPrefix(prefix: BrowserShortcutPrefix, isMac: b
 }
 
 function canCrossBrowserBoundary(binding: ParsedShortcutBinding, isMac: boolean): boolean {
+  const holdRelease = binding.action === "workspace.switcher.cycle";
   return binding.parsedChord.every((combo) => {
-    const prefix = prefixFromCombo(combo, isMac, binding.when?.editable);
+    const prefix = prefixFromCombo(combo, isMac, binding.when?.editable, holdRelease);
     return prefix !== null && !isBrowserNativeNavigationPrefix(prefix, isMac);
   });
 }
@@ -178,11 +184,17 @@ function buildBrowserShortcutPrefixes(input: BrowserShortcutPolicyInput): Browse
     if (!combo) {
       continue;
     }
-    const prefix = prefixFromCombo(combo, input.isMac, binding.when?.editable);
+    const holdRelease = binding.action === "workspace.switcher.cycle";
+    const prefix = prefixFromCombo(combo, input.isMac, binding.when?.editable, holdRelease);
     if (!prefix) {
       continue;
     }
-    prefixes.set(prefixKey(prefix), prefix);
+    const key = prefixKey(prefix);
+    const existing = prefixes.get(key);
+    if (existing?.holdRelease) {
+      prefix.holdRelease = true;
+    }
+    prefixes.set(key, prefix);
   }
 
   return [...prefixes.values()];

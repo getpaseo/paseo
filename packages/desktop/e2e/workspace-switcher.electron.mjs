@@ -180,6 +180,56 @@ export async function runWorkspaceSwitcherDesktopRegression({
   await expect(page).toHaveURL(new RegExp(`/workspace/${originalId}$`), { timeout: 10_000 });
   await expect(page.getByTestId("workspace-switcher-hud")).toHaveCount(0);
 
+  // 2b. Unrelated forwarded shortcut (Ctrl+Z outside editable) while holding Control must NOT
+  // swallow Escape from the embedded guest page.
+  await call("browser_evaluate", {
+    browserId,
+    function: `() => {
+      window.__paseoGuestEscapeCount = 0;
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" || event.code === "Escape") {
+          window.__paseoGuestEscapeCount += 1;
+        }
+      });
+      return true;
+    }`,
+  });
+  await sendNativeElectronKey(evaluateMain, {
+    type: "keyDown",
+    keyCode: "Control",
+    modifiers: ["control"],
+  });
+  await sendNativeElectronKey(evaluateMain, {
+    type: "keyDown",
+    keyCode: "Z",
+    modifiers: ["control"],
+  });
+  await sendNativeElectronKey(evaluateMain, {
+    type: "keyDown",
+    keyCode: "Escape",
+    modifiers: ["control"],
+  });
+  await sendNativeElectronKey(evaluateMain, {
+    type: "keyUp",
+    keyCode: "Control",
+    modifiers: [],
+  });
+  await expect
+    .poll(
+      async () => {
+        const evaluated = await call("browser_evaluate", {
+          browserId,
+          function: "() => window.__paseoGuestEscapeCount",
+        });
+        return JSON.parse(evaluated.resultJson);
+      },
+      {
+        timeout: 5_000,
+        message: "Expected Escape to reach the embedded page after unrelated Ctrl+Z",
+      },
+    )
+    .toBe(1);
+
   // 3. Open a real terminal tab in evictOne, focus xterm, and verify physical Ctrl+Tab switches to original.
   await switchToWorkspace(page, serverId, evictOneId);
   const newTabButton = page

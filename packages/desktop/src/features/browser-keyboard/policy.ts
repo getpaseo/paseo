@@ -4,6 +4,7 @@ export interface BrowserShortcutPrefix {
   codeFallback?: true;
   control: boolean;
   editable?: false;
+  holdRelease?: true;
   key?: string;
   meta: boolean;
   repeat?: false;
@@ -51,6 +52,7 @@ function hasValidOptionalPrefixFields(value: Record<string, unknown>): boolean {
     (value.shiftedKey === undefined || typeof value.shiftedKey === "string") &&
     (value.codeFallback === undefined || value.codeFallback === true) &&
     (value.editable === undefined || value.editable === false) &&
+    (value.holdRelease === undefined || value.holdRelease === true) &&
     (value.repeat === undefined || value.repeat === false)
   );
 }
@@ -76,6 +78,7 @@ function parsePrefix(value: unknown): BrowserShortcutPrefix | null {
     ...(value.codeFallback === true ? { codeFallback: true } : {}),
     control: value.control,
     ...(value.editable === false ? { editable: false } : {}),
+    ...(value.holdRelease === true ? { holdRelease: true } : {}),
     ...(typeof value.key === "string" ? { key: value.key.toLowerCase() } : {}),
     meta: value.meta,
     ...(value.repeat === false ? { repeat: false } : {}),

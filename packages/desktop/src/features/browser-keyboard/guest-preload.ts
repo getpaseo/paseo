@@ -13,9 +13,9 @@ interface BrowserKeyboardPolicyPayload extends BrowserKeyboardPolicy {
   browserId: string;
 }
 
-function matchesPolicy(event: KeyboardEvent): boolean {
+function matchPolicyPrefix(event: KeyboardEvent): BrowserShortcutPrefix | undefined {
   const editable = isEditableTarget(event.target);
-  return policy.some((prefix) => {
+  return policy.find((prefix) => {
     if (
       prefix.alt !== event.altKey ||
       prefix.control !== event.ctrlKey ||
@@ -81,11 +81,13 @@ function stageShortcutForward(event: KeyboardEvent): void {
     return;
   }
 
-  if (!matchesPolicy(event)) {
+  const matchedPrefix = matchPolicyPrefix(event);
+  if (!matchedPrefix) {
     return;
   }
 
   const shortcutBrowserId = browserId;
+  const tracksHoldRelease = matchedPrefix.holdRelease === true;
   window.addEventListener(
     "keydown",
     (completedEvent) => {
@@ -93,7 +95,9 @@ function stageShortcutForward(event: KeyboardEvent): void {
         return;
       }
       completedEvent.preventDefault();
-      awaitingKeyUp = completedEvent.ctrlKey || completedEvent.altKey || completedEvent.metaKey;
+      awaitingKeyUp =
+        tracksHoldRelease &&
+        (completedEvent.ctrlKey || completedEvent.altKey || completedEvent.metaKey);
       ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
         alt: completedEvent.altKey,
         browserId: shortcutBrowserId,
