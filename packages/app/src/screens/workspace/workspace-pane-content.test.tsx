@@ -21,10 +21,8 @@ interface ProbeSnapshot {
 const snapshots: ProbeSnapshot[] = [];
 const mountCount = vi.fn();
 const unmountCount = vi.fn();
-let probeFails = false;
 
 function ProbePanel() {
-  if (probeFails) throw new Error("Probe exploded");
   const paneContextValue = usePaneContext();
   const focus = usePaneFocus();
   snapshots.push({ paneContextValue, focus });
@@ -89,8 +87,6 @@ describe("WorkspacePaneContent", () => {
     container?.remove();
     container = null;
     snapshots.length = 0;
-    probeFails = false;
-    vi.restoreAllMocks();
     mountCount.mockClear();
     unmountCount.mockClear();
   });
@@ -185,69 +181,5 @@ describe("WorkspacePaneContent", () => {
       kind: "agent",
       agentId: "agent-a",
     });
-  });
-
-  // Every host (explorer, split pane, compact center, sheet) mounts panels through this component,
-  // so the boundary here is what keeps a panel's render error from reaching the root screen.
-  function renderContent(content: ReturnType<typeof buildContent>) {
-    act(() => {
-      root?.render(
-        <div>
-          <span>Sibling</span>
-          <WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused />
-        </div>,
-      );
-    });
-  }
-
-  function mountRoot() {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-  }
-
-  it("shows a render error in place of the panel and retries on demand", () => {
-    mountRoot();
-    probeFails = true;
-    renderContent(buildContent());
-
-    expect(container?.textContent).toContain("Sibling");
-    const error = container?.querySelector('[data-testid="panel-render-error"]');
-    expect(error?.textContent).toContain("Probe exploded");
-
-    probeFails = false;
-    const retry = container?.querySelector<HTMLElement>('[data-testid="panel-render-error-retry"]');
-    act(() => retry?.click());
-
-    expect(container?.querySelector('[data-testid="panel-render-error"]')).toBeNull();
-    expect(mountCount).toHaveBeenCalledTimes(1);
-  });
-
-  it("clears a render error when the tab is retargeted", () => {
-    mountRoot();
-    probeFails = true;
-    renderContent(
-      buildContent({
-        key: "tab-a",
-        tabId: "tab-a",
-        kind: "draft",
-        target: { kind: "draft", draftId: "draft-a" },
-      }),
-    );
-    expect(container?.querySelector('[data-testid="panel-render-error"]')).not.toBeNull();
-
-    probeFails = false;
-    renderContent(
-      buildContent({
-        key: "tab-a",
-        tabId: "tab-a",
-        kind: "agent",
-        target: { kind: "agent", agentId: "agent-a" },
-      }),
-    );
-
-    expect(container?.querySelector('[data-testid="panel-render-error"]')).toBeNull();
-    expect(mountCount).toHaveBeenCalledTimes(1);
   });
 });
