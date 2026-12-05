@@ -6,7 +6,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 
-const TITLE_MAX_LENGTH = 80;
+const TITLE_MAX_LENGTH = 140;
 
 function normalizedTitle(title: string): string {
   return title.replace(/\s+/g, " ").trim();
@@ -58,7 +58,7 @@ test.describe("Workspace agent tab tooltip", () => {
     try {
       const title = [
         "Short first line",
-        "followed by a much longer continuation that should be joined before the complete title is truncated to a useful tooltip length",
+        "followed by a much longer continuation that should be joined before the complete title is truncated to a useful tooltip length in the desktop tab",
       ].join("\n");
       const agent = await createIdleAgent(workspace.client, {
         cwd: workspace.repoPath,

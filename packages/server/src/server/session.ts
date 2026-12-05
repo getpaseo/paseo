@@ -226,6 +226,7 @@ import {
   type WorkspaceMutation,
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
+import { pruneDeadProjects } from "./project-pruning.js";
 import { wrapSpokenInput } from "./voice-config.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import {
@@ -3761,6 +3762,8 @@ export class Session {
         return this.handleArchiveWorkspaceRequest(msg);
       case "project.remove.request":
         return this.handleProjectRemoveRequest(msg);
+      case "project.prune.request":
+        return this.handleProjectPruneRequest(msg);
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.pin.set.request":
@@ -4587,6 +4590,46 @@ export class Session {
           accepted: false,
           removedWorkspaceIds: [],
           error: getErrorMessageOr(error, "Failed to remove project"),
+        },
+      });
+    }
+  }
+
+  private async handleProjectPruneRequest(
+    request: Extract<SessionInboundMessage, { type: "project.prune.request" }>,
+  ): Promise<void> {
+    const { requestId } = request;
+    const dryRun = request.dryRun ?? false;
+    this.sessionLogger.info({ dryRun, requestId }, "session: project.prune.request");
+
+    try {
+      const result = await pruneDeadProjects({
+        dryRun,
+        projectRegistry: this.projectRegistry,
+        workspaceRegistry: this.workspaceRegistry,
+        paseoHome: this.paseoHome,
+        logger: this.sessionLogger,
+      });
+      for (const { projectId } of result.removed) {
+        await this.emitWorkspaceUpdatesForWorkspaceIds([projectId], {
+          removedProjectId: projectId,
+        });
+      }
+      this.emit({
+        type: "project.prune.response",
+        payload: { requestId, accepted: true, ...result, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error, requestId }, "session: project.prune.request error");
+      this.emit({
+        type: "project.prune.response",
+        payload: {
+          requestId,
+          accepted: false,
+          removed: [],
+          wouldRemove: [],
+          skipped: [],
+          error: getErrorMessageOr(error, "Failed to prune projects"),
         },
       });
     }
