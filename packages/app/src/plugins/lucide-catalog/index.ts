@@ -8,6 +8,10 @@ const ICON_NAMES = new Set(
   LUCIDE_BASE_NAMES.split(" ").flatMap((name) => [name, `${name}Icon`, `Lucide${name}`]),
 );
 
+// A failed download is retried while an icon is still waiting on it, for example after the
+// connection returns.
+const RETRY_MS = 5_000;
+
 let catalog: Catalog | null = null;
 let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -26,6 +30,9 @@ async function importCatalog(): Promise<void> {
   } catch (error) {
     loading = null;
     console.warn("[Plugins] Lucide icons failed to load", error);
+    setTimeout(() => {
+      if (listeners.size > 0) loadCatalog();
+    }, RETRY_MS);
     return;
   }
   for (const listener of listeners) listener();

@@ -85,7 +85,8 @@ function MissingIcon(): null {
 function createLucideIcon(name: string): HostIcon {
   function PluginLucideIcon({ size, color, strokeWidth }: HostIconProps) {
     const Lucide = useLucideIcon(name);
-    return Lucide ? createElement(Lucide, { size, color, strokeWidth }) : null;
+    if (!Lucide) return null;
+    return createElement(Lucide, { size, color, strokeWidth });
   }
   PluginLucideIcon.displayName = `PluginLucideIcon(${name})`;
   return PluginLucideIcon;
