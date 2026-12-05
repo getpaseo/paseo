@@ -1027,6 +1027,18 @@ describe("bundled Paseo skill", () => {
       const copyClause = tool.description!.split("copy its")[1]!.split("into create_agent")[0]!;
       const advertised = [...fieldNames(copyClause)];
       expect([...fieldNames(bullets)].sort()).toEqual(advertised.sort());
+      // Every `settings.X` destination must be a setting create_agent accepts.
+      const createAgent = tools.find((entry) => entry.name === "create_agent")!;
+      const settingsSchema = (
+        createAgent.inputSchema.properties as Record<
+          string,
+          { properties?: Record<string, unknown> }
+        >
+      ).settings;
+      const accepted = Object.keys(settingsSchema?.properties ?? {});
+      const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
+      expect(destinations).toEqual(expect.arrayContaining(["systemPrompt", "features"]));
+      for (const destination of destinations) expect(accepted).toContain(destination);
     } finally {
       await client.close();
       await server.close();
