@@ -42,27 +42,29 @@ export function projectCompactUsageReport(
   const { entry, stale } = report;
   const outcome = entry.report;
   const available = outcome.status === "available" ? outcome : entry.lastSuccessful?.report;
+  const error = outcome.status === "error" ? outcome.error : undefined;
+  const retryAt = outcome.status === "error" ? outcome.retryAt : undefined;
+  const problem = outcome.status === "unavailable" ? outcome.problem : undefined;
+  const balances = available?.balances?.length ? available.balances : undefined;
+  const details = available?.details?.length ? available.details : undefined;
   return compact({
     sourceId: entry.sourceId,
     sourceLabel: entry.sourceLabel,
     account: entry.account.label,
     refresh: entry.refresh,
     status: outcome.status,
-    ...(outcome.status === "error" ? { error: outcome.error, retryAt: outcome.retryAt } : {}),
-    ...(outcome.status === "unavailable" ? { problem: outcome.problem } : {}),
+    error,
+    retryAt,
+    problem,
     fetchedAt: entry.fetchedAt,
     successfulAt: entry.successfulAt,
-    ...(outcome.status === "available" ? { stale } : {}),
-    ...(entry.lastSuccessful ? { lastSuccessfulAt: entry.lastSuccessful.fetchedAt } : {}),
-    ...(available
-      ? {
-          planLabel: available.planLabel,
-          observedAt: available.observedAt,
-          windows: available.windows,
-          ...(available.balances?.length ? { balances: available.balances } : {}),
-          ...(available.details?.length ? { details: available.details } : {}),
-        }
-      : {}),
+    stale: outcome.status === "available" ? stale : undefined,
+    lastSuccessfulAt: entry.lastSuccessful?.fetchedAt,
+    planLabel: available?.planLabel,
+    observedAt: available?.observedAt,
+    windows: available?.windows,
+    balances,
+    details,
   });
 }
 

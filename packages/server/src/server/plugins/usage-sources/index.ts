@@ -109,7 +109,10 @@ export class UsageSourceRegistry {
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
   private readonly byAgent = new Map<string, Map<string, KnownReport>>();
-  private readonly byTarget = new Map<string, { at: number; reports: Map<string, KnownReport> }>();
+  private readonly byTarget = new Map<
+    string,
+    { at: number; usedAt: number; reports: Map<string, KnownReport> }
+  >();
   private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
   private readonly cache = new Map<
     string,
@@ -245,6 +248,12 @@ export class UsageSourceRegistry {
       this.mergeKnown();
       ids = [...reports.keys()];
     } else if (options.reportIds !== undefined) {
+      reports = new Map(this.known);
+      for (const target of this.byTarget.values()) {
+        for (const [id, report] of target.reports) {
+          if (!reports.has(id)) reports.set(id, report);
+        }
+      }
       ids = options.reportIds;
     } else {
       const [defaults] = await Promise.all([
@@ -284,23 +293,34 @@ export class UsageSourceRegistry {
 
   /** Resolve launch scopes without adding their accounts to the host usage list. */
   async resolveTargetReports(
-    scopes: readonly Extract<UsageScope, { kind: "session" }>[],
+    scopes: readonly (
+      | Extract<UsageScope, { kind: "session" }>
+      | null
+      | Promise<Extract<UsageScope, { kind: "session" }> | null>
+    )[],
     { maxWaitMs }: { maxWaitMs: number },
   ): Promise<TargetUsageReport[][]> {
     const result: TargetUsageReport[][] = scopes.map(() => []);
     const tasks = new Map<string, Promise<TargetUsageReport[]>>();
-    const keys = scopes.map(canonicalJson);
-    const work = scopes.map(async (scope, index) => {
-      const key = keys[index]!;
+    const keys: (string | undefined)[] = scopes.map(() => undefined);
+    const latest = new Map<string, TargetUsageReport[]>();
+    const work = scopes.map(async (input, index) => {
+      const scope = await input;
+      if (!scope) return;
+      const key = canonicalJson(scope);
+      this.pruneTargets(key);
+      keys[index] = key;
       let task = tasks.get(key);
       if (!task) {
         task = this.resolveScopeReports(key, scope, (reports) => {
+          latest.set(key, reports);
           for (const [i, candidate] of keys.entries()) {
             if (candidate === key) result[i] = reports;
           }
         });
         tasks.set(key, task);
       }
+      result[index] = latest.get(key) ?? [];
       result[index] = await task;
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -311,7 +331,13 @@ export class UsageSourceRegistry {
       }),
     ]);
     clearTimeout(timer);
-    return result.map((reports) => reports.slice());
+    const best = new Map<string, TargetUsageReport>();
+    for (const reports of result)
+      for (const report of reports) {
+        const previous = best.get(report.id);
+        if (!previous || compareTargetReports(report, previous) > 0) best.set(report.id, report);
+      }
+    return result.map((reports) => reports.map((report) => best.get(report.id)!));
   }
 
   private async resolveScopeReports(
@@ -320,12 +346,13 @@ export class UsageSourceRegistry {
     publish: (reports: TargetUsageReport[]) => void,
   ): Promise<TargetUsageReport[]> {
     let scoped = this.byTarget.get(key);
+    if (scoped) scoped.usedAt = this.now();
     if (!scoped || this.now() - scoped.at >= 60_000) {
       let discovery = this.targetDiscovery.get(key);
       if (!discovery) {
         discovery = this.discover({ scope, previous: scoped?.reports }).then((reports) => {
           if (this.targetDiscovery.get(key) === discovery) {
-            this.byTarget.set(key, { at: this.now(), reports });
+            this.byTarget.set(key, { at: this.now(), usedAt: this.now(), reports });
             this.targetDiscovery.delete(key);
           }
           return reports;
@@ -334,7 +361,7 @@ export class UsageSourceRegistry {
       }
       if (!scoped) {
         const reports = await discovery;
-        scoped = { at: this.now(), reports };
+        scoped = { at: this.now(), usedAt: this.now(), reports };
       }
     }
     const output: TargetUsageReport[] = [];
@@ -394,6 +421,23 @@ export class UsageSourceRegistry {
     publish([...output]);
     await Promise.all(pending);
     return output;
+  }
+
+  private pruneTargets(currentKey: string): void {
+    let removed = false;
+    for (const [key, target] of this.byTarget) {
+      if (
+        key === currentKey ||
+        this.now() - target.usedAt < this.ttlMs ||
+        this.targetDiscovery.has(key)
+      )
+        continue;
+      if ([...target.reports].some(([id, report]) => this.pending.has(resultKey(id, report))))
+        continue;
+      this.byTarget.delete(key);
+      removed = true;
+    }
+    if (removed) this.mergeKnown();
   }
 
   private configuredProviderScopes(): DiscoverOptions[] {
@@ -771,6 +815,27 @@ export class UsageSourceRegistry {
       return { status: "error", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {
+  const rank = (report: TargetUsageReport): number => {
+    if (report.status === "pending") return 0;
+    switch (report.entry.report.status) {
+      case "available":
+        return report.stale ? 4 : 5;
+      case "error":
+        return report.entry.lastSuccessful ? 3 : 1;
+      case "unavailable":
+        return 2;
+      case "not_fetched":
+        return 1;
+    }
+  };
+  const difference = rank(a) - rank(b);
+  if (difference) return difference;
+  const timeA = a.status === "ready" ? (a.entry.successfulAt ?? a.entry.fetchedAt) : "";
+  const timeB = b.status === "ready" ? (b.entry.successfulAt ?? b.entry.fetchedAt) : "";
+  return timeA.localeCompare(timeB) || canonicalJson(a).localeCompare(canonicalJson(b));
 }
 
 // The legacy RPC has only an error string; the current app owns its own presentation.

@@ -2462,3 +2462,93 @@ test("manual target readings retain their timestamp until explicit refresh", asy
   ]);
   expect(fetches).toBe(1);
 });
+
+test("shared account reports do not depend on target order", async () => {
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "shared",
+    label: "Shared",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: "account", input: { provider: scope.provider } }] : [],
+    fetch: async (input) =>
+      (input as { provider: string }).provider === "good"
+        ? { status: "available", windows: [] }
+        : { status: "error", error: "failed" },
+  });
+  const good = { kind: "session", provider: "good", env: {} } as const;
+  const bad = { kind: "session", provider: "bad", env: {} } as const;
+  for (const scopes of [
+    [good, bad],
+    [bad, good],
+  ]) {
+    const reports = await registry.resolveTargetReports(scopes, { maxWaitMs: 100 });
+    expect(reports).toMatchObject([
+      [{ entry: { report: { status: "available" } } }],
+      [{ entry: { report: { status: "available" } } }],
+    ]);
+  }
+});
+
+test("an exact report lookup can refresh an account discovered only by a target", async () => {
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) => (scope.kind === "session" ? [{ key: "account", input: {} }] : []),
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  expect(await registry.listReports()).toEqual([]);
+  expect(
+    await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true }),
+  ).toMatchObject([{ report: { status: "available" } }]);
+  expect(fetches).toBe(1);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("a slow scope does not hide a ready target at the shared deadline", async () => {
+  let finish!: (scope: { kind: "session"; provider: string; env: {} }) => void;
+  const slow = new Promise<{ kind: "session"; provider: string; env: {} }>((resolve) => {
+    finish = resolve;
+  });
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const fast = { kind: "session", provider: "fast", env: {} } as const;
+  const reports = await registry.resolveTargetReports([Promise.resolve(fast), slow], {
+    maxWaitMs: 20,
+  });
+  expect(reports).toMatchObject([[{ entry: { report: { status: "available" } } }], []]);
+  finish({ kind: "session", provider: "slow", env: {} });
+});
+
+test("abandoned target accounts expire without entering the host list", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: scope.provider, input: {} }] : [],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  await registry.resolveTargetReports([{ kind: "session", provider: "old", env: {} }], {
+    maxWaitMs: 100,
+  });
+  now = 300_001;
+  await registry.resolveTargetReports([{ kind: "session", provider: "new", env: {} }], {
+    maxWaitMs: 100,
+  });
+  expect(await registry.listReports({ reportIds: ["test:old"] })).toEqual([]);
+  expect(await registry.listReports()).toEqual([]);
+});

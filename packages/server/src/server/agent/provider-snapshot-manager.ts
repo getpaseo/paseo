@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import type { Logger } from "pino";
+import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import pLimit, { type LimitFunction } from "p-limit";
 
 import { expandTilde } from "../../utils/path.js";
@@ -37,6 +38,7 @@ import {
   runProviderRefreshWithDeadline,
 } from "./provider-refresh-deadline.js";
 import type { ManagedAgent } from "./agent-manager.js";
+
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type { OpenCodeBridge } from "./providers/opencode/bridge.js";
@@ -72,6 +74,12 @@ import {
   systemProviderRefreshTimers,
   type ProviderRefreshTimers,
 } from "./provider-refresh-schedule.js";
+
+type TargetUsageScope = Extract<UsageScope, { kind: "session" }>;
+interface TargetUsageScopeCacheEntry {
+  at: number;
+  scope: Promise<TargetUsageScope>;
+}
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
@@ -320,18 +328,7 @@ export class ProviderSnapshotManager {
   private providerOverrides: Record<string, ProviderOverride> | undefined;
   private baseProviderOverrides: Record<string, ProviderOverride> | undefined;
   private generation: RegistryGeneration;
-  private readonly targetUsageScopes = new Map<
-    string,
-    {
-      at: number;
-      scope: Promise<{
-        kind: "session";
-        provider: string;
-        env: ReturnType<typeof createProviderEnv>;
-        launch?: Awaited<ReturnType<ProviderSnapshotManager["resolveUsageLaunch"]>>;
-      } | null>;
-    }
-  >();
+  private readonly targetUsageScopes = new Map<string, TargetUsageScopeCacheEntry>();
   private readonly shownModelRecords = new WeakMap<
     ProviderSnapshotRecord,
     ProviderSnapshotRecord
@@ -681,7 +678,7 @@ export class ProviderSnapshotManager {
       });
     }
     const scope = await cached.scope;
-    return scope ? { ...scope, model: target.model } : null;
+    return { ...scope, model: target.model };
   }
 
   /**
