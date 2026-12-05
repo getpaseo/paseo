@@ -693,7 +693,11 @@ function codexAgentItem(text: string) {
 
 // An AgentManager over a real Codex provider whose every spawn gets a fresh fake
 // app-server serving `threads` from thread/read.
-function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry?: AgentStorage) {
+function createReopenableCodexAgent(
+  threads: Record<string, unknown[]>,
+  registry?: AgentStorage,
+  timeline?: AgentTimeline,
+) {
   const appServers: FakeCodexAppServer[] = [];
   const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
     appServerProcess: createFakeCodexAppServerProcess(() => {
@@ -728,6 +732,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
   const manager = new AgentManager({
     clients: { codex: client },
     registry,
+    timeline,
     logger: createTestLogger(),
   });
   const agentId = "00000000-0000-4000-8000-000000000001";
@@ -2907,6 +2912,75 @@ describe("Codex app-server provider", () => {
       expect(await codex.manager.getTimeline(codex.agentId)).toEqual(projected);
     } finally {
       await codex.close();
+    }
+  });
+
+  test("resuming with a saved timeline settles a child canceled in Codex history", async () => {
+    const timeline = new AgentTimeline();
+    const childStarted = {
+      type: "subAgentActivity",
+      id: "spawn-child",
+      kind: "started",
+      agentThreadId: "child-thread",
+      agentPath: "/root/child",
+    };
+    const parentItems = [codexUserItem("user-1", "Delegate"), childStarted];
+    const childTurns = [{ id: "child-turn-1", items: [codexAgentItem("Child started.")] }];
+    const first = createReopenableCodexAgent(
+      {
+        "saved-thread": [{ id: "turn-1", items: parentItems }],
+        "child-thread": childTurns,
+      },
+      undefined,
+      timeline,
+    );
+    const restarted = createReopenableCodexAgent(
+      {
+        "saved-thread": [
+          {
+            id: "turn-1",
+            items: [
+              ...parentItems,
+              { ...childStarted, id: "interrupt-child", kind: "interrupted" },
+            ],
+          },
+        ],
+        "child-thread": [{ id: "child-turn-1", items: [codexAgentItem("Changed history.")] }],
+      },
+      undefined,
+      timeline,
+    );
+
+    try {
+      await first.manager.resumeAgentFromPersistence(first.handle, first.config, first.agentId);
+      // Model the last descriptor saved before the daemon quit.
+      const savedChild = await timeline.recordChild(
+        { agentId: first.agentId, subagentId: "child-thread" },
+        (previous) => previous && { ...previous, status: "running" },
+      );
+      expect(savedChild).toMatchObject({ status: "running" });
+      const savedTimeline = await first.manager.getTimeline(first.agentId);
+      const savedChildTimeline = await first.manager.fetchProviderSubagentTimeline(
+        first.agentId,
+        "child-thread",
+      );
+
+      await restarted.manager.resumeAgentFromPersistence(
+        restarted.handle,
+        restarted.config,
+        restarted.agentId,
+      );
+
+      expect(
+        await restarted.manager.getProviderSubagent(restarted.agentId, "child-thread"),
+      ).toMatchObject({ status: "canceled" });
+      expect(await restarted.manager.getTimeline(restarted.agentId)).toEqual(savedTimeline);
+      expect(
+        await restarted.manager.fetchProviderSubagentTimeline(restarted.agentId, "child-thread"),
+      ).toEqual(savedChildTimeline);
+    } finally {
+      await restarted.close();
+      await first.close();
     }
   });
 

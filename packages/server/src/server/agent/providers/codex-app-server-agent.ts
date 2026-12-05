@@ -577,9 +577,11 @@ interface PersistedTimelineEntry {
   providerTurnId?: string;
 }
 
+type ProviderSubagentHistoryEvent = Extract<AgentStreamEvent, { type: "provider_subagent" }>;
+
 interface CodexThreadHistory {
   timeline: PersistedTimelineEntry[];
-  providerSubagentEvents: AgentStreamEvent[];
+  providerSubagentEvents: ProviderSubagentHistoryEvent[];
 }
 
 interface PersistedSubAgentRoute {
@@ -3868,7 +3870,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // History read by rewind or an archived resume, held until streamHistory consumes it.
   private stagedHistory: CodexThreadHistory | null = null;
   // Collects provider subagent events emitted while a thread history read rebuilds routes.
-  private historySubagentEvents: AgentStreamEvent[] | null = null;
+  private historySubagentEvents: ProviderSubagentHistoryEvent[] | null = null;
   // A resumed thread's earlier turns and sub-agents are known only after reading its history.
   private historyIndexed = true;
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
@@ -4501,7 +4503,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.subAgentCallsByCallId.clear();
     this.subAgentCallIdByChildThreadId.clear();
     this.pendingSubAgentNotificationsByThreadId.clear();
-    const providerSubagentEvents: AgentStreamEvent[] = [];
+    const providerSubagentEvents: ProviderSubagentHistoryEvent[] = [];
     this.historySubagentEvents = providerSubagentEvents;
     try {
       await this.loadPersistedSubAgentHistories(client, subAgentRoutes);
@@ -5150,6 +5152,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     return () => {
       this.subscribers.delete(callback);
     };
+  }
+
+  async readProviderSubagentHistory(): Promise<readonly ProviderSubagentHistoryEvent[]> {
+    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
+    return history.providerSubagentEvents;
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
