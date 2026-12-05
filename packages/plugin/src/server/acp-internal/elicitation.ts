@@ -1,10 +1,6 @@
-import type {
-  CreateElicitationRequest,
-  CreateElicitationResponse,
-  ElicitationContentValue,
-} from "@agentclientprotocol/sdk";
+import type { CreateElicitationResponse, ElicitationContentValue } from "@agentclientprotocol/sdk";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { ProviderPermissionRequest, ProviderPermissionResponse } from "../provider.js";
+import type { ProviderPermissionRequest } from "../provider.js";
 
 const OTHER_SUFFIX = "_other";
 const OTHER_SENTINEL = "other";
@@ -583,17 +579,32 @@ function toJsonQuestion(question: CardQuestion): Record<string, JsonValue> {
   return record;
 }
 
-function readAnswers(response: ProviderPermissionResponse): Record<string, unknown> {
+/** The parts of a permission answer the mapper reads; ACP and Paseo answers both fit. */
+export type FormElicitationAnswer =
+  | { behavior: "allow"; updatedInput?: Readonly<Record<string, unknown>> }
+  | { behavior: "deny" };
+
+function readAnswers(response: FormElicitationAnswer): Record<string, unknown> {
   if (response.behavior !== "allow") return {};
   const answers = response.updatedInput?.answers;
   return isPlainRecord(answers) ? answers : {};
 }
 
+/**
+ * The fields a form elicitation is read from. ACP's `elicitation/create` and an MCP server's
+ * `elicitation/create` (as the Claude Agent SDK forwards it) both fit.
+ */
+export interface FormElicitationRequest {
+  mode?: string;
+  message?: string;
+  requestedSchema?: unknown;
+}
+
 function readFormSchema(
-  request: CreateElicitationRequest,
+  request: FormElicitationRequest,
 ): { schema: Record<string, unknown>; properties: Record<string, unknown> } | null {
   if (request.mode !== "form") return null;
-  const requestedSchema: unknown = (request as { requestedSchema?: unknown }).requestedSchema;
+  const requestedSchema = request.requestedSchema;
   if (!isPlainRecord(requestedSchema)) return null;
   if (requestedSchema.type !== undefined && requestedSchema.type !== "object") return null;
   if (!isPlainRecord(requestedSchema.properties)) return null;
@@ -623,7 +634,7 @@ export class AcpFormElicitation {
   ) {}
 
   static parse(
-    request: CreateElicitationRequest,
+    request: FormElicitationRequest,
     options?: { toolName?: string },
   ): AcpFormElicitation | null {
     const formSchema = readFormSchema(request);
@@ -689,7 +700,16 @@ export class AcpFormElicitation {
     );
   }
 
-  respond(response: ProviderPermissionResponse): CreateElicitationResponse {
+  respond(response: FormElicitationAnswer): CreateElicitationResponse {
+    return this.answer(response);
+  }
+
+  /** The MCP-shaped result: accept with typed content, or decline. */
+  answer(
+    response: FormElicitationAnswer,
+  ):
+    | { action: "accept"; content: Record<string, ElicitationContentValue> }
+    | { action: "decline" } {
     if (response.behavior === "deny") return { action: "decline" };
     const answers = readAnswers(response);
     const entries: Array<[string, ElicitationContentValue]> = [];
