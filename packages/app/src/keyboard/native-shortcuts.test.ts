@@ -350,6 +350,13 @@ describe("hardware source adapter", () => {
       combo: "Mod+J K",
       when: { scope: "inbox/list" },
     });
+    core.keybindings.registerBinding({
+      id: "inbox-previous",
+      owner: "inbox",
+      actionId: "inbox/list.archive",
+      combo: "Alt+ArrowLeft",
+      when: { scope: "inbox/list" },
+    });
     const publish = () =>
       source.publishPolicy({
         bindings: core.keybindings.getBindings(),
@@ -368,6 +375,10 @@ describe("hardware source adapter", () => {
       activeScopes: () => core.scopes.getActiveScopes(),
       subscribeScopes: (listener) => core.scopes.subscribe(listener),
     });
+
+    publish();
+    // A first key stays with the text field: a scoped binding never claims it.
+    expect(claimed).toEqual([]);
 
     const result = core.keybindings.dispatchKeyDown(keyboardEvent("j", "KeyJ"), {
       isMac: true,

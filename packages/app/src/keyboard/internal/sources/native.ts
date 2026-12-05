@@ -78,7 +78,11 @@ function claimedShortcuts(
     const completes = binding.parsedChord.length === step + 1;
     if (completes && !binding.preventDefault) continue;
     if (!isClaimableCombo(combo, step > 0)) continue;
-    if (!evaluateWhen(binding.when, context, activeScopes)) continue;
+    // A first key is checked without the scope stack, so a scoped binding never
+    // takes a key a focused text field would type or edit with. A pending chord
+    // already started inside its scope, and keeps its claim while that scope
+    // stays visible.
+    if (!evaluateWhen(binding.when, context, step > 0 ? activeScopes : [])) continue;
     addClaimedCombo(claimed, combo);
   }
   return [...claimed.values()];

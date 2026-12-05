@@ -85,9 +85,11 @@ top overlay's Enter and arrows, and the Shift or Option shortcuts whose binding 
 active in the current focus scope, such as Shift+Tab in the composer.
 `sources/native.ts` computes the claims from the published bindings, the focus scope,
 Command Center and the visible action scopes, and recomputes them when any of these
-change. A covering overlay hides a scoped binding's claim, so its key reaches the
-overlay's text field. While a chord waits, only the next key of each pending candidate
-is claimed. Gate a key
+change. A first key is checked without the action scope stack, so a binding whose
+`when` names an action scope never claims its first key. While a chord waits, only the
+next key of each pending candidate is claimed, and a scoped candidate keeps its claim
+while its scope stays visible. A covering overlay drops the claim, so the key reaches
+the overlay's text field. Gate a key
 that a text control would type with `focusScope`, as mode cycle does. Cmd and Ctrl combos are never claimed, because
 text controls do not type them. Android takes no claims: a focused `EditText`
 types nothing for these combos. Keep the stream as the sole shortcut emitter: a command-owned
