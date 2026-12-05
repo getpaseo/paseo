@@ -1,3 +1,4 @@
+import { supportsNetworkTunnel } from "@getpaseo/protocol/network-tunnel";
 import { parseHostPort } from "@getpaseo/protocol/daemon-endpoints";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type {
@@ -102,7 +103,7 @@ export function toBrowserRoutingHost(input: {
     HostRuntimeSnapshot,
     "activeConnection" | "activeConnectionId" | "connectionStatus"
   > | null;
-  serverInfo: Pick<DaemonServerInfo, "features"> | null;
+  serverInfo: Pick<DaemonServerInfo, "features" | "version"> | null;
 }): BrowserRoutingHost {
   const { serverId, profile, snapshot, serverInfo } = input;
   return {
@@ -112,7 +113,12 @@ export function toBrowserRoutingHost(input: {
     activeConnection: snapshot?.activeConnection ?? null,
     activeConnectionId: snapshot?.activeConnectionId ?? null,
     connectionStatus: snapshot?.connectionStatus ?? "offline",
-    features: serverInfo ? (serverInfo.features ?? {}) : null,
+    features: serverInfo
+      ? {
+          ...serverInfo.features,
+          networkTunnel: supportsNetworkTunnel(serverInfo),
+        }
+      : null,
   };
 }
 
@@ -225,7 +231,6 @@ export function classifyHostBrowserRouting(
   const hostUnavailable = unavailableWhileDisconnected(host);
   if (hostUnavailable) return hostUnavailable;
 
-  // COMPAT(networkTunnel): added in v0.18.0, remove after 2027-05-26 once daemon floor >= v0.18.0.
   if (features?.networkTunnel !== true) {
     return { kind: "remote", support: "daemon_update_required" };
   }

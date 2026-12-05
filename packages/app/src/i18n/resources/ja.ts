@@ -894,6 +894,9 @@ export const ja: TranslationResources = {
       title: "スクリプト",
       actions: {
         copyUrl: "URLをコピー",
+        forwardLocally: "ローカルに転送",
+        stopForwarding: "転送を停止",
+        copyForward: "{{address}} をコピー",
         openService: "サービスを表示",
         restart: "再起動",
         run: "実行",
@@ -932,6 +935,11 @@ export const ja: TranslationResources = {
         unavailable: "利用不可",
       },
       states: {
+        forwardStartFailed:
+          "転送を開始できませんでした。ホストへの接続を確認して、もう一度お試しください。",
+        forwardStopFailed: "転送を停止できませんでした。もう一度お試しください。",
+        forwardStatusFailed: "転送の状態を確認できませんでした。スクリプトを開き直してください。",
+        forwardCopyFailed: "ローカルアドレスをコピーできませんでした。もう一度お試しください。",
         exitCode: "終了コード: {{code}}",
         startFailed: "{{scriptName}}の起動に失敗しました",
         stopFailed: "{{scriptName}}の停止に失敗しました",

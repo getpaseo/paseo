@@ -117,6 +117,7 @@ vi.mock("react-native-unistyles", () => ({
 }));
 
 vi.mock("@/constants/platform", () => ({
+  getIsElectron: () => false,
   isNative: false,
   isWeb: true,
 }));
@@ -281,6 +282,7 @@ vi.mock("lucide-react-native", () => {
       "data-testid": props.testID,
     });
   return {
+    ArrowLeftRight: createIcon("ArrowLeftRight"),
     ChevronDown: createIcon("ChevronDown"),
     Copy: createIcon("Copy"),
     Eye: createIcon("Eye"),
