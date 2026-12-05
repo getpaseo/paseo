@@ -20,6 +20,7 @@ function ExplorerFrameBase({
   isOpen,
   isWorkspaceActive,
   persistenceKey,
+  minWidth,
 }: ExplorerFrameProps) {
   const [containerWidth, setContainerWidth] = useState(0);
   const measureContainer = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
@@ -35,12 +36,21 @@ function ExplorerFrameBase({
     (state) => state.explorerSidebarWidthByWorkspace[persistenceKey],
   );
   const resize = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);
+  const resolvedWidth = resolveExplorerSidebarWidth({
+    requestedWidth: storedWidth,
+    containerWidth,
+    minWidth,
+  });
   const onResize = useCallback(
-    (width: number) => resize(persistenceKey, width),
-    [persistenceKey, resize],
+    (width: number) => {
+      if (width === resolvedWidth) return;
+      resize(persistenceKey, width);
+    },
+    [persistenceKey, resize, resolvedWidth],
   );
   const geometry = useExplorerGeometry({
-    width: resolveExplorerSidebarWidth({ requestedWidth: storedWidth, containerWidth }),
+    width: resolvedWidth,
+    minWidth,
     containerWidth,
     overlay,
     resizeEnabled,

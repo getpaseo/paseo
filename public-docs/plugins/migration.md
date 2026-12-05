@@ -82,6 +82,7 @@ Use this table as the complete registration checklist.
 | `plugin.addClientSlashCommand(command)` in the old root entry                                 | `client.addSlashCommand(command)` in `index.client.tsx`                                                                                                       |
 | `plugin.addClientSide(fn)` in the old root entry                                              | Delete the wrapper and move the body of `fn` into the default client entry function                                                                           |
 | `client.addComposerPill(pill)` inside the old client callback                                 | `client.addComposerPill(pill)` inside `index.client.tsx` or an imported `client/` function                                                                    |
+| New declarative composer pill contribution                                                    | `client.addComposerPillItem({ id, title, Component })` in `index.client.tsx`; see [composer pills](reference#composer-pills)                                  |
 | New composer item contribution                                                                | `client.addComposerItem(item)` in `index.client.tsx`; see [composer items](reference#composer-items)                                                          |
 | New New workspace item contribution                                                           | `client.addNewWorkspaceItem(item)` in `index.client.tsx`; see [New workspace items](reference#new-workspace-items)                                            |
 | New header contribution                                                                       | `client.addHeaderButton({ id, workspaceId, button })`                                                                                                         |
@@ -223,6 +224,22 @@ const items = turn.entries.filter((entry) => entry.turnId === event.turnId).map(
 The filter drops entries from a turn that started after this one ended, such as a follow-up another plugin sent. The list is empty when such a turn has already started, or when `event.turnId` is `null`.
 
 Plugins built against an older SDK keep receiving `timeline: []` until removal after 2027-05-31.
+
+### openPanel in v0.18
+
+`openPanel` is deprecated and keeps working until removal after 2027-05-01. Open panels through the
+[workspace layout](./reference.md#workspace-layout) handle, and declare `requirements.paseo` as
+`>=0.19.0` when you do.
+
+`openPanel` also shows the workspace. The handle only arranges it. From a screen or another place
+outside the workspace, call `navigation.openWorkspace` after `open`.
+
+| Previous API                                           | Replacement                                                                            |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `openPanel("review")`, workspace panel                 | `workspaceLayout.open({ panelId: "review" })`                                          |
+| `openPanel("review")`, agent panel                     | `workspaceLayout.open({ panelId: "review", params: { agentId: agent.id } })`           |
+| `openPanel("review", { location: "explorer" })`        | `workspaceLayout.open({ panelId: "review" }, { placement: { type: "explorer" } })`     |
+| `client.openPanel("review", { workspaceId, agentId })` | `client.workspaceLayout(workspaceId).open({ panelId: "review", params: { agentId } })` |
 
 ## 5. Recognize half-migration errors
 

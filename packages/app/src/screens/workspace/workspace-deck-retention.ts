@@ -1,15 +1,15 @@
+import { resolveResourceBudgets } from "../../constants/resource-budget-tables";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 
-export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = 10;
+// Relative import: Playwright loads this file in plain Node, without the `@/` alias or react-native.
+export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = resolveResourceBudgets({
+  isNative: false,
+}).workspaceDeckRetentionLimit;
 export const WORKSPACE_DECK_INACTIVE_TTL_MS = 10 * 60 * 1000;
 
 export interface RetainedWorkspaceSelection {
   selection: ActiveWorkspaceSelection;
   inactiveSince: number | null;
-}
-
-export function resolveWorkspaceDeckRetentionLimit(input: { isNative: boolean }): number {
-  return input.isNative ? 1 : WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES;
 }
 
 interface ReconcileRetainedWorkspaceSelectionsInput {

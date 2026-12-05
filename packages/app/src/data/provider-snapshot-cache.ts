@@ -15,7 +15,8 @@ type SnapshotPayload = GetProvidersSnapshotResponseMessage["payload"];
 
 const CACHE_VERSION = 2;
 const CACHE_KEY_PREFIX = "@paseo/provider-snapshot/v2";
-const CACHE_INDEX_KEY = "@paseo/provider-snapshot-index/v2";
+const CACHE_INDEX_VERSION = 3;
+const CACHE_INDEX_KEY = "@paseo/provider-snapshot-index/v3";
 const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024;
 
 interface ProviderSnapshotStorage {
@@ -43,7 +44,21 @@ interface ProviderSnapshotIndexEntry {
   key: string;
   bytes: number;
   writtenAt: string;
+  // A directory association names the body it depends on.
+  body?: string;
 }
+
+const ProviderSnapshotIndexSchema = z.object({
+  version: z.literal(CACHE_INDEX_VERSION),
+  entries: z.array(
+    z.object({
+      key: z.string(),
+      bytes: z.number(),
+      writtenAt: z.string(),
+      body: z.string().optional(),
+    }),
+  ),
+});
 
 const StoredProviderSnapshotSchema: z.ZodType<StoredProviderSnapshot> = z.strictObject({
   version: z.literal(CACHE_VERSION),
@@ -109,14 +124,26 @@ function decodeCacheKey(key: string) {
   return CacheKeySchema.parse(JSON.parse(key.slice(CACHE_KEY_PREFIX.length + 1)));
 }
 
+// Timestamps and keys are machine strings: code-unit order is the intended order, and it spares
+// a collator call per comparison.
 function oldestFirst(left: ProviderSnapshotIndexEntry, right: ProviderSnapshotIndexEntry): number {
-  const writtenAtOrder = left.writtenAt.localeCompare(right.writtenAt);
-  if (writtenAtOrder !== 0) return writtenAtOrder;
+  if (left.writtenAt !== right.writtenAt) return left.writtenAt < right.writtenAt ? -1 : 1;
   // References must be evicted before equally recent bodies, regardless of key encoding.
-  const leftKind = decodeCacheKey(left.key)[1];
-  const rightKind = decodeCacheKey(right.key)[1];
-  if (leftKind !== rightKind) return leftKind === "cwd" ? -1 : 1;
-  return left.key.localeCompare(right.key);
+  const leftIsReference = left.body !== undefined;
+  if (leftIsReference !== (right.body !== undefined)) return leftIsReference ? -1 : 1;
+  if (left.key === right.key) return 0;
+  return left.key < right.key ? -1 : 1;
+}
+
+function parseStoredIndex(value: string | null): ProviderSnapshotIndexEntry[] {
+  if (value === null) return [];
+  try {
+    const result = ProviderSnapshotIndexSchema.safeParse(JSON.parse(value));
+    return result.success ? result.data.entries : [];
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return [];
+  }
 }
 
 function parseStoredProviderSnapshot(key: string, value: string): StoredProviderSnapshot | null {
@@ -135,8 +162,22 @@ export function createProviderSnapshotCache(
 ): ProviderSnapshotCache {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES;
   let index: ProviderSnapshotIndexEntry[] | null = null;
+  // The index value last read from or written to storage.
+  let storedIndex: string | null = null;
   let operationQueue = Promise.resolve();
   const bodies = new Map<string, CachedProviderSnapshot>();
+
+  // The stored index spares a restart from reading every snapshot to learn its size and age.
+  // Storage keys stay the authority on what exists: an indexed key that is gone is dropped, and
+  // a stored key the index does not list is read and measured here.
+  async function commitIndex(entries: ProviderSnapshotIndexEntry[]): Promise<void> {
+    const serialized = JSON.stringify({ version: CACHE_INDEX_VERSION, entries });
+    if (serialized !== storedIndex) {
+      await storage.setItem(CACHE_INDEX_KEY, serialized);
+      storedIndex = serialized;
+    }
+    index = entries;
+  }
 
   async function reconcileCache(): Promise<void> {
     const allKeys = await storage.getAllKeys();
@@ -145,14 +186,17 @@ export function createProviderSnapshotCache(
       (key) =>
         key.startsWith("@paseo/provider-snapshot/v1:") ||
         key === "@paseo/provider-snapshot-index/v1" ||
-        key === CACHE_INDEX_KEY,
+        key === "@paseo/provider-snapshot-index/v2",
     );
     if (legacyKeys.length) await storage.multiRemove(legacyKeys);
     const keys = allKeys.filter((key) => key.startsWith(`${CACHE_KEY_PREFIX}:`));
-    const values = await storage.multiGet(keys);
+    storedIndex = allKeys.includes(CACHE_INDEX_KEY) ? await storage.getItem(CACHE_INDEX_KEY) : null;
+    const storedKeys = new Set(keys);
+    const entries = parseStoredIndex(storedIndex).filter((entry) => storedKeys.has(entry.key));
+    const indexedKeys = new Set(entries.map((entry) => entry.key));
+    const unindexedKeys = keys.filter((key) => !indexedKeys.has(key));
+    const values = unindexedKeys.length > 0 ? await storage.multiGet(unindexedKeys) : [];
     const keysToRemove: string[] = [];
-    const entries: ProviderSnapshotIndexEntry[] = [];
-    const references: Array<{ key: string; body: string; writtenAt: string }> = [];
     for (const [key, value] of values) {
       if (value === null) continue;
       try {
@@ -162,13 +206,12 @@ export function createProviderSnapshotCache(
           continue;
         }
         const [serverId, kind] = decodeCacheKey(key);
-        entries.push({ key, bytes: storedBytes(key, value), writtenAt: stored.generatedAt });
-        if (kind === "cwd")
-          references.push({
-            key,
-            body: bodyKey(serverId, stored.hash),
-            writtenAt: stored.generatedAt,
-          });
+        entries.push({
+          key,
+          bytes: storedBytes(key, value),
+          writtenAt: stored.generatedAt,
+          ...(kind === "cwd" ? { body: bodyKey(serverId, stored.hash) } : {}),
+        });
       } catch (error) {
         if (
           !(error instanceof SyntaxError) &&
@@ -181,7 +224,8 @@ export function createProviderSnapshotCache(
     }
 
     // Reconstruct the dependency ordering before applying a possibly smaller budget.
-    for (const reference of references) {
+    for (const reference of entries) {
+      if (reference.body === undefined) continue;
       const body = entries.find((entry) => entry.key === reference.body);
       if (!body) keysToRemove.push(reference.key);
       else if (body.writtenAt < reference.writtenAt) body.writtenAt = reference.writtenAt;
@@ -200,7 +244,7 @@ export function createProviderSnapshotCache(
       for (const removedKey of keysToRemove) bodies.delete(removedKey);
       await storage.multiRemove(keysToRemove);
     }
-    index = retainedEntries;
+    await commitIndex(retainedEntries);
   }
 
   async function ensureCacheIndex(): Promise<ProviderSnapshotIndexEntry[]> {
@@ -235,7 +279,7 @@ export function createProviderSnapshotCache(
         value,
       };
     }
-    const incoming = prepare(key, input);
+    const incoming = { ...prepare(key, input), body: requiredBody?.key };
     // The index is committed last: membership proves a body was stored. Reusing it
     // needs only its byte count, not another parse, expansion, or storage write.
     const body = requiredBody
@@ -265,29 +309,27 @@ export function createProviderSnapshotCache(
     const keysToRemove = [...replacedKeys].filter(
       (replaced) => !admitted.some((entry) => entry.key === replaced),
     );
-    for (const candidate of [...retainedEntries].sort(oldestFirst)) {
-      if (projectedBytes <= maxBytes) break;
-      projectedBytes -= candidate.bytes;
-      keysToRemove.push(candidate.key);
+    if (projectedBytes > maxBytes) {
+      for (const candidate of [...retainedEntries].sort(oldestFirst)) {
+        if (projectedBytes <= maxBytes) break;
+        projectedBytes -= candidate.bytes;
+        keysToRemove.push(candidate.key);
+      }
     }
     const removedKeys = new Set(keysToRemove);
     if (keysToRemove.length > 0) {
       for (const removedKey of keysToRemove) bodies.delete(removedKey);
       await storage.multiRemove(keysToRemove);
     }
-    // Body, then reference, then in-memory index. A failed write can leave a reusable
+    // Body, then reference, then index. A failed write can leave a reusable
     // orphan body; reconciliation never retains a reference without its body.
     for (const entry of admitted) {
       if (entry.value !== undefined) await storage.setItem(entry.key, entry.value);
     }
-    index = [
+    await commitIndex([
       ...retainedEntries.filter((entry) => !removedKeys.has(entry.key)),
-      ...admitted.map(({ key: recordKey, bytes, writtenAt }) => ({
-        key: recordKey,
-        bytes,
-        writtenAt,
-      })),
-    ];
+      ...admitted.map(({ value: _value, ...entry }) => entry),
+    ]);
   }
 
   async function readRecord(key: string): Promise<StoredProviderSnapshot | null> {
@@ -302,7 +344,7 @@ export function createProviderSnapshotCache(
       if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;
       bodies.delete(key);
       await storage.removeItem(key);
-      index = currentIndex.filter((entry) => entry.key !== key);
+      await commitIndex(currentIndex.filter((entry) => entry.key !== key));
       return null;
     }
   }

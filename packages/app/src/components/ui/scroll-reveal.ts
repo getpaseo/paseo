@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import type {
   FlatList,
   LayoutChangeEvent,
@@ -8,6 +8,7 @@ import type {
   View,
   ViewToken,
 } from "react-native";
+import { isNative, isWeb } from "@/constants/platform";
 
 export function getScrollOffsetToRevealItem(args: {
   currentOffset: number;
@@ -125,6 +126,88 @@ interface VisibleRange {
   last: number;
 }
 
+/**
+ * Computes the `FlatList` `initialScrollIndex` that opens with `selectedIndex` in view without
+ * flashing index 0 first. Returns `undefined` when the row is already inside the first page so
+ * the list starts cleanly at the top.
+ */
+export function resolveInitialScrollIndex(args: {
+  selectedIndex: number | null;
+  itemCount: number;
+  visibleCount: number;
+}): number | undefined {
+  const { selectedIndex, itemCount, visibleCount } = args;
+  if (
+    selectedIndex === null ||
+    selectedIndex < 0 ||
+    selectedIndex >= itemCount ||
+    visibleCount <= 0
+  ) {
+    return undefined;
+  }
+  if (selectedIndex < visibleCount) {
+    return undefined;
+  }
+  const maxStart = Math.max(0, itemCount - visibleCount);
+  const centered = selectedIndex - Math.floor(visibleCount / 2);
+  const index = Math.min(Math.max(0, centered), maxStart);
+  return index > 0 ? index : undefined;
+}
+
+/**
+ * Opens a virtualized `FlatList` directly at `selectedIndex` without flashing index 0 first.
+ * Captures the mount offset once, supplies `initialScrollIndex` (and iOS `contentOffset`), and
+ * sets the web scroll position synchronously before first paint.
+ */
+export function useInitialFlatListScroll<T>(options: {
+  listRef: RefObject<FlatList<T> | null>;
+  selectedIndex: number | null;
+  itemCount: number;
+  visibleCount: number;
+  offsetForIndex: (index: number) => number;
+}): {
+  initialScrollIndex: number | undefined;
+  contentOffset: { x: number; y: number } | undefined;
+  initialVisibleRange: VisibleRange;
+} {
+  const { listRef, selectedIndex, itemCount, visibleCount, offsetForIndex } = options;
+  const initialMount = useRef<{
+    initialScrollIndex: number | undefined;
+    offset: number;
+    contentOffset: { x: number; y: number } | undefined;
+    initialVisibleRange: VisibleRange;
+  } | null>(null);
+  if (initialMount.current === null) {
+    const initialScrollIndex = resolveInitialScrollIndex({
+      selectedIndex,
+      itemCount,
+      visibleCount,
+    });
+    const start = initialScrollIndex ?? 0;
+    const offset = initialScrollIndex !== undefined ? offsetForIndex(initialScrollIndex) : 0;
+    initialMount.current = {
+      initialScrollIndex,
+      offset,
+      // Both iOS and Android ScrollViews apply contentOffset during native layout before first paint.
+      contentOffset: isNative && offset > 0 ? { x: 0, y: offset } : undefined,
+      initialVisibleRange: { first: start, last: start + Math.max(visibleCount, 1) - 1 },
+    };
+  }
+  const initialOffset = initialMount.current.offset;
+
+  useLayoutEffect(() => {
+    if (isWeb && initialOffset > 0) {
+      listRef.current?.scrollToOffset({ offset: initialOffset, animated: false });
+    }
+  }, [initialOffset, listRef]);
+
+  return {
+    initialScrollIndex: initialMount.current.initialScrollIndex,
+    contentOffset: initialMount.current.contentOffset,
+    initialVisibleRange: initialMount.current.initialVisibleRange,
+  };
+}
+
 function nextVisibleRangeAfterReveal(
   visible: VisibleRange | null,
   row: number,
@@ -147,6 +230,7 @@ export function useRevealActiveFlatListRow<T>({
   activeIndex,
   hasHeader = false,
   waitForViewable = false,
+  initialVisibleRange = null,
   listKey,
 }: {
   listRef: RefObject<FlatList<T> | null>;
@@ -154,9 +238,12 @@ export function useRevealActiveFlatListRow<T>({
   activeIndex: number | "top" | null;
   hasHeader?: boolean;
   waitForViewable?: boolean;
+  /** Seeded visible window when the list mounted at an `initialScrollIndex`. */
+  initialVisibleRange?: VisibleRange | null;
   listKey?: unknown;
 }): RevealActiveFlatListHandlers<T> {
-  const fullyVisibleRows = useRef<VisibleRange | null>(null);
+  const fullyVisibleRows = useRef<VisibleRange | null>(initialVisibleRange);
+  const prevListKey = useRef(listKey);
   const pendingReveal = useRef<number | null>(null);
   const isPendingRowMeasured = useRef(true);
   const itemCountRef = useRef(itemCount);
@@ -222,7 +309,11 @@ export function useRevealActiveFlatListRow<T>({
     [revealPendingRow],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (prevListKey.current !== listKey) {
+      prevListKey.current = listKey;
+      fullyVisibleRows.current = null;
+    }
     if (activeIndex === "top") {
       pendingReveal.current = null;
       listRef.current?.scrollToOffset({ offset: 0, animated: false });

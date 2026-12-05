@@ -12,6 +12,7 @@ import {
   getDesktopWindowControlsPresentation,
   type DesktopWindowControlsPresentation,
 } from "@/desktop/window-chrome-presentation";
+import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { useCustomDesktopWindowControls } from "@/utils/desktop-window";
 import type { Theme } from "@/styles/theme";
 
@@ -143,6 +144,7 @@ export function DesktopWindowControls() {
 
   return (
     <View
+      dataSet={WINDOW_NO_DRAG_DATASET}
       style={[styles.controls, { height: presentation.controlHeight }]}
       testID="desktop-window-controls"
     >

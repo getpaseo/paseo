@@ -268,6 +268,14 @@ export class CodexAppServerClient {
       this.handleUnexpectedTermination(err);
     });
 
+    const isInitializing = () =>
+      Array.from(this.pending.values()).some((request) => request.method === "initialize");
+    child.stdin.on("error", (error) => {
+      // During startup, close owns the final stderr and exit reason. The startup
+      // coordinator's deadline also covers a child that closes stdin and stays alive.
+      if (!isInitializing()) this.terminateAfterStreamFailure(error);
+    });
+
     const reportExit = (code: number | null, signal: NodeJS.Signals | null) => {
       this.handleUnexpectedTermination(
         new CodexAppServerExitError({
@@ -280,10 +288,7 @@ export class CodexAppServerClient {
     child.on("exit", (code, signal) => {
       // Startup retries need complete diagnostics. Node drains the child's
       // stdio before close, but exit can precede the final stderr data.
-      const initializing = Array.from(this.pending.values()).some(
-        (request) => request.method === "initialize",
-      );
-      if (!initializing) reportExit(code, signal);
+      if (!isInitializing()) reportExit(code, signal);
     });
     child.on("close", reportExit);
   }
@@ -302,6 +307,10 @@ export class CodexAppServerClient {
 
   hasPendingRequests(): boolean {
     return this.pending.size > 0 || this.activeProviderRequests > 0;
+  }
+
+  isDisposed(): boolean {
+    return this.disposed;
   }
 
   request(method: string, params?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
@@ -377,10 +386,14 @@ export class CodexAppServerClient {
     }
     // A lost notification or server request cannot be replayed. Fail the session,
     // including live turns with no pending RPC, rather than dropping a stream unit.
-    this.stdoutLineReader.close();
+    this.terminateAfterStreamFailure(failure);
+  }
+
+  private terminateAfterStreamFailure(failure: Error): void {
+    if (this.disposed) return;
     this.handleUnexpectedTermination(failure);
     void this.dispose().catch((err) => {
-      this.logger.warn({ err }, "Failed to terminate oversized Codex stdout producer");
+      this.logger.warn({ err }, "Failed to terminate Codex app-server after stream failure");
     });
   }
 

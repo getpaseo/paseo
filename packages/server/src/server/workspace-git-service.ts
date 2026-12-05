@@ -3431,6 +3431,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           cwd: target.cwd,
           ...pollTarget,
           reason: "self-heal-forge-pr-status",
+          pollRemoteUrl: target.latestGit?.remoteUrl ?? undefined,
         });
         if (!closed && this.isActiveObservedWorkspaceTarget(target)) {
           latestStatus = status;

@@ -17,6 +17,7 @@ import { type PluginCleanup } from "@getpaseo/plugin";
 import {
   type PluginClientContext,
   type PluginAgentPanelContribution,
+  type PluginPanelParamsSchema,
   type PluginWorkspacePanelContribution as WorkspacePanelInput,
   type PluginScreenProps,
   type PluginScreenTitle,
@@ -39,10 +40,12 @@ import type {
   PluginSidebarItemContribution,
   PluginWorkspacePanelContribution,
   PluginWorkspaceRowBadgeItemContribution,
+  PluginComposerPillItemContribution,
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
 import { parsePluginThemeContribution } from "./themes";
+import { evaluatePluginSource } from "./uncaught-errors";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
@@ -75,6 +78,14 @@ function normalizePanelLocations(
     throw new Error(`Workspace panel ${panelId} has duplicate locations`);
   }
   return normalized;
+}
+
+function normalizePanelMinWidth(label: string, minWidth: unknown): number | undefined {
+  if (minWidth === undefined) return undefined;
+  if (typeof minWidth !== "number" || !Number.isFinite(minWidth) || minWidth <= 0) {
+    throw new Error(`${label} minWidth must be a positive finite number`);
+  }
+  return minWidth;
 }
 
 function isComponentType(value: unknown): boolean {
@@ -114,6 +125,7 @@ export type PluginClientRuntime = Pick<
   | "openSurface"
   | "composers"
   | "openPanel"
+  | "workspaceLayout"
   | "subscribe"
   | "addComposerPill"
   | "addHeaderButton"
@@ -147,11 +159,12 @@ const pluginReactNativeRuntime = createPluginReactNativeRuntime(
 );
 
 export function runPluginClientBundle(
-  id: string,
+  installation: { serverId: string; pluginId: string },
   bundle: string,
   runtime: PluginClientRuntime,
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
+  const id = installation.pluginId;
   const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
     surfaces: [],
     settingsScreens: [],
@@ -161,6 +174,7 @@ export function runPluginClientBundle(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],
@@ -181,6 +195,7 @@ export function runPluginClientBundle(
   const workspaceRowItemIds = new Set<string>();
   const filePanelIds = new Set<string>();
   const composerItemIds = new Set<string>();
+  const composerPillItemIds = new Set<string>();
   const newWorkspaceItemIds = new Set<string>();
   const workspacePanelIds = new Set<string>();
   const commandCenterItemIds = new Set<string>();
@@ -249,7 +264,14 @@ export function runPluginClientBundle(
       () => ids.delete(normalizedId),
     );
   }
-  function registerPanel(contribution: PluginWorkspacePanelContribution): PluginCleanup {
+  type EvaluatedPanelRegistrationInput =
+    | (Omit<Extract<PluginWorkspacePanelContribution, { context: "workspace" }>, "paramsSchema"> & {
+        params?: PluginPanelParamsSchema;
+      })
+    | (Omit<Extract<PluginWorkspacePanelContribution, { context: "agent" }>, "paramsSchema"> & {
+        params?: PluginPanelParamsSchema;
+      });
+  function registerPanel(contribution: EvaluatedPanelRegistrationInput): PluginCleanup {
     const normalizedId = requireId(contribution.id, "workspace panel id");
     if (workspacePanelIds.has(normalizedId)) {
       throw new Error(`Duplicate workspace panel: ${normalizedId}`);
@@ -260,18 +282,48 @@ export function runPluginClientBundle(
     if (typeof contribution.Component !== "function") {
       throw new Error(`Workspace panel ${normalizedId} is not a component`);
     }
+    let paramsSchema: PluginPanelParamsSchema | undefined;
+    if (contribution.params !== undefined) {
+      if (!contribution.params || typeof contribution.params.safeParse !== "function") {
+        throw new Error(`Workspace panel ${normalizedId} has invalid params schema`);
+      }
+      paramsSchema = contribution.params;
+    }
+    if (contribution.identity !== undefined && typeof contribution.identity !== "function") {
+      throw new Error(`Workspace panel ${normalizedId} has invalid identity function`);
+    }
     const locations = normalizePanelLocations(normalizedId, contribution.locations);
+    const minWidth = normalizePanelMinWidth(
+      `Workspace panel ${normalizedId}`,
+      contribution.minWidth,
+    );
     workspacePanelIds.add(normalizedId);
-    return register(
-      collector.workspacePanels,
-      {
-        ...contribution,
-        id: normalizedId,
-        title,
-        icon,
-        locations,
-      },
-      () => workspacePanelIds.delete(normalizedId),
+    const evaluated: EvaluatedPlugin["workspacePanels"][number] =
+      contribution.context === "agent"
+        ? {
+            id: normalizedId,
+            title,
+            icon,
+            context: "agent",
+            locations,
+            ...(minWidth !== undefined ? { minWidth } : {}),
+            ...(paramsSchema ? { paramsSchema } : {}),
+            ...(contribution.identity ? { identity: contribution.identity } : {}),
+            Component: contribution.Component,
+          }
+        : {
+            id: normalizedId,
+            title,
+            icon,
+            context: "workspace",
+            locations,
+            ...(minWidth !== undefined ? { minWidth } : {}),
+            ...(paramsSchema ? { paramsSchema } : {}),
+            ...(contribution.identity ? { identity: contribution.identity } : {}),
+            Component: contribution.Component,
+          };
+    return register(collector.workspacePanels, evaluated, () =>
+      workspacePanelIds.delete(normalizedId),
     );
   }
   const pluginContext: PluginClientContext = {
@@ -317,6 +369,22 @@ export function runPluginClientBundle(
         collector.composerItems,
         { id: normalizedId, Component: contribution.Component },
         () => composerItemIds.delete(normalizedId),
+      );
+    },
+    addComposerPillItem(contribution: PluginComposerPillItemContribution) {
+      const itemId = requireId(contribution.id, "composer pill item id");
+      if (composerPillItemIds.has(itemId))
+        throw new Error(`Duplicate composer pill item: ${itemId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Composer pill item ${itemId} has no title`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Composer pill item ${itemId} is not a component`);
+      }
+      composerPillItemIds.add(itemId);
+      return register(
+        collector.composerPillItems,
+        { id: itemId, title, Component: contribution.Component },
+        () => composerPillItemIds.delete(itemId),
       );
     },
     addNewWorkspaceItem(contribution) {
@@ -422,6 +490,7 @@ export function runPluginClientBundle(
       }
       if (typeof contribution.Component !== "function")
         throw new Error(`File panel ${panelId} is not a component`);
+      const minWidth = normalizePanelMinWidth(`File panel ${panelId}`, contribution.minWidth);
       filePanelIds.add(panelId);
       return register(
         collector.filePanels,
@@ -430,6 +499,7 @@ export function runPluginClientBundle(
           id: panelId,
           title,
           icon,
+          ...(minWidth !== undefined ? { minWidth } : {}),
           files: {
             extensions: [...files.extensions],
             ...(files.filenames ? { filenames: [...files.filenames] } : {}),
@@ -438,17 +508,31 @@ export function runPluginClientBundle(
         () => filePanelIds.delete(panelId),
       );
     },
-    addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>) {
-      return registerPanel({ ...contribution, context: "agent" });
+    addAgentPanel(
+      contribution:
+        | PluginAgentPanelContribution<PluginText, PluginPanelParamsSchema>
+        | PluginAgentPanelContribution<PluginText>,
+    ) {
+      return registerPanel({
+        ...contribution,
+        context: "agent",
+      } as Parameters<typeof registerPanel>[0]);
     },
-    addWorkspacePanel(input: WorkspacePanelInput<PluginText>) {
+    addWorkspacePanel(
+      input:
+        | WorkspacePanelInput<PluginText, PluginPanelParamsSchema>
+        | WorkspacePanelInput<PluginText>,
+    ) {
       // COMPAT(pluginAgentPanelAlias): added in v0.13.0, remove after 2027-04-23
       if (input.context === "agent") return pluginContext.addAgentPanel(input);
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       if (input.context !== undefined && input.context !== "workspace") {
         throw new Error(`Workspace panel ${input.id} has invalid context`);
       }
-      return registerPanel({ ...input, context: "workspace" });
+      return registerPanel({
+        ...input,
+        context: "workspace",
+      } as Parameters<typeof registerPanel>[0]);
     },
     addCommandCenterItem(contribution: PluginCommandCenterItemContribution) {
       const normalizedId = requireId(contribution.id, "Command Center item id");
@@ -631,8 +715,7 @@ export function runPluginClientBundle(
     if (name === "zod") return Zod;
     throw new Error(`Module "${name}" is not available in plugin client code`);
   };
-  const evaluate: (source: string) => unknown = globalThis.eval;
-  const factory = evaluate(bundle);
+  const factory = evaluatePluginSource(bundle, installation);
   if (typeof factory !== "function")
     throw new Error(`Plugin ${id} client bundle is not executable`);
   const exports = factory(runtimeRequire);
@@ -688,6 +771,7 @@ export function runPluginClientBundle(
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
+    composerPillItems: collector.composerPillItems,
     newWorkspaceItems: collector.newWorkspaceItems,
     workspacePanels: collector.workspacePanels as EvaluatedPlugin["workspacePanels"],
     commandCenterItems: collector.commandCenterItems,

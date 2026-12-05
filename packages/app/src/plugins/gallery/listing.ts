@@ -58,6 +58,18 @@ export function formatInstallCount(count: number): string {
   return `${Math.round(count / 1000)}k`;
 }
 
+/** Formats an ISO timestamp like "Sep 26, 2026" in UTC, falling back to YYYY-MM-DD. */
+export function formatPluginDate(iso: string): string {
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return iso.slice(0, 10);
+  return new Date(timestamp).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 /** The registry listing an installed plugin came from, if it came from one. */
 export function installedListingId(plugin: PluginListItem): string | undefined {
   const identity = plugin.installation?.identity;

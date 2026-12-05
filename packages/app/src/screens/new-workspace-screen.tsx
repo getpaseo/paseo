@@ -1,7 +1,7 @@
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
-import { uploadImageAttachments } from "@/attachments/service";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -200,6 +200,7 @@ interface NewWorkspaceScreenProps {
 const NO_TERMINAL_ATTACHMENTS: UserComposerAttachment[] = [];
 function noopChangeAttachments() {}
 function noopClearDraft() {}
+const getTerminalDraftRevision = () => 0;
 
 // Stable reference so the keyboard-action handler doesn't re-register each render.
 const PROJECT_PICK_ACTIONS: readonly KeyboardActionId[] = [
@@ -520,13 +521,16 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   const wirePayload = splitComposerAttachmentsForSubmit(attachments, {
     format: attachmentSubmitFormat,
   });
-  const uploadedImageAttachments =
+  const imagePayload =
     wirePayload.images.length > 0
-      ? await uploadImageAttachments({ client: input.resolveClient(), images: wirePayload.images })
-      : undefined;
+      ? await prepareImageAttachmentsForSend({
+          client: input.resolveClient(),
+          images: wirePayload.images,
+        })
+      : {};
   const mergedAttachments = [
     ...(wirePayload.attachments ?? []),
-    ...(uploadedImageAttachments ?? []),
+    ...(imagePayload.attachments ?? []),
   ];
   let navigated = false;
   const delivery: { outcome: SubmitOutcome } = { outcome: "background" };
@@ -545,6 +549,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     initialPrompt: text,
     clientMessageId: `${input.draftId}:initial-message`,
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
   const execute = async (): Promise<AgentSnapshotPayload> => {
@@ -1654,7 +1659,7 @@ export function NewWorkspaceScreen({
     },
   });
 
-  const importSession = useImportSession({ serverId: selectedServerId });
+  const importSession = useImportSession({ serverId: selectedServerId, newWorkspace: true });
 
   const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
   const composer = isTerminalLaunch ? (
@@ -1681,6 +1686,7 @@ export function NewWorkspaceScreen({
       attachments={NO_TERMINAL_ATTACHMENTS}
       onChangeAttachments={noopChangeAttachments}
       cwd={workingDirectory ?? ""}
+      getDraftRevision={getTerminalDraftRevision}
       clearDraft={noopClearDraft}
       autoFocus={terminalTakesPrompt}
       autoFocusKey={launchFocusKey}
@@ -1712,6 +1718,7 @@ export function NewWorkspaceScreen({
       onForgeChangeRequestDetected={handleForgeChangeRequestDetected}
       onForgeChangeRequestAutoAttach={handleForgeChangeRequestAutoAttach}
       cwd={workingDirectory ?? ""}
+      getDraftRevision={chatDraft.getRevision}
       clearDraft={handleClearDraft}
       autoFocus
       autoFocusKey={launchFocusKey}

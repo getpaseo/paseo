@@ -1,4 +1,4 @@
-// Bundles @getpaseo/cli into a thin ESM entrypoint plus lazy code-split command chunks.
+// Bundles @getpaseo/cli into thin ESM entrypoints plus lazy code-split command chunks.
 // Keeps @getpaseo/server/daemon-files bundled for zero-Zod thin RPC startup while leaving
 // @getpaseo/server and its heavy subpaths external so daemon spawning and heavy commands
 // resolve from the installed @getpaseo/server package.
@@ -29,6 +29,8 @@ await rm(outDir, { recursive: true, force: true });
 await build({
   entryPoints: {
     index: path.join(packageRoot, "src/index.ts"),
+    // Electron imports runCli to supply its own argv and handle the exit code.
+    run: path.join(packageRoot, "src/run.ts"),
   },
   outdir: outDir,
   bundle: true,

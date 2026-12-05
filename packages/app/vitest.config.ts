@@ -20,6 +20,23 @@ const resolvePackageEntry = (packageName: string) => {
 export default defineConfig({
   plugins: [
     {
+      name: "bundle-expo-runtime",
+      // Expo initializes import.meta through a literal require of TypeScript.
+      // Bundle that boundary so Node need not resolve Metro's extensionless require.
+      async transform(_source, id) {
+        if (!id.endsWith("/expo/src/winter/runtime.ts")) return;
+        const result = await build({
+          entryPoints: [id],
+          bundle: true,
+          format: "esm",
+          platform: "neutral",
+          define: { __DEV__: "false" },
+          write: false,
+        });
+        return { code: result.outputFiles[0].text, map: null };
+      },
+    },
+    {
       name: "markdown-wasm-commonjs-export",
       transform(source, id) {
         // The ESM package contains a CommonJS WASM factory. Metro handles the
@@ -132,11 +149,16 @@ export default defineConfig({
           name: "browser",
           fileParallelism: false,
           include: ["src/**/*.browser.{test,spec}.{ts,tsx}"],
+          setupFiles: [path.resolve(__dirname, "vitest.browser.setup.ts")],
           browser: {
             enabled: true,
             provider: playwright({
-              // Exercise real WebGL glyph rendering on GPU-less CI runners.
-              launchOptions: { args: ["--enable-unsafe-swiftshader"] },
+              launchOptions: {
+                args: [
+                  // Exercise real WebGL glyph rendering on GPU-less CI runners.
+                  "--enable-unsafe-swiftshader",
+                ],
+              },
             }),
             headless: true,
             connectTimeout: 180_000,
@@ -210,6 +232,9 @@ export default defineConfig({
       // Loaded by the reanimated-web-style-helpers plugin, which the dependency scan does not see.
       "react-native-web/dist/exports/StyleSheet/compiler/createReactDOMStyle",
       "react-native-web/dist/exports/StyleSheet/preprocess",
+      // Dynamically imported by the excluded react-native-enriched-markdown package;
+      // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
+      "katex",
     ],
     exclude: [
       "react-native-enriched-markdown",

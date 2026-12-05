@@ -13,13 +13,15 @@ import {
   recordScroll,
   releaseDrag,
 } from "./model";
+import { NATIVE_KEYBOARD_DISMISS_MODE } from "./native-dismiss-mode";
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
 
 /**
- * Owns the chat history's flick-to-dismiss behavior. The native stream only
- * forwards the LegendList scroll lifecycle; removing this hook and those three
- * calls removes the feature completely.
+ * Owns how the chat history closes the keyboard: a flick toward older messages,
+ * a drag into the keyboard on iOS, and a tap on content that no control claims.
+ * The native stream spreads the two keyboard props and forwards the LegendList
+ * scroll lifecycle; removing this hook and those calls removes the feature.
  */
 export function useScrollKeyboardDismiss() {
   const { shift } = useKeyboardShift();
@@ -53,5 +55,13 @@ export function useScrollKeyboardDismiss() {
     Keyboard.dismiss();
   });
 
-  return { onScroll, onScrollBeginDrag, onScrollEndDrag };
+  return {
+    keyboardDismissMode: NATIVE_KEYBOARD_DISMISS_MODE,
+    // "handled" lets links, tool calls, and copy buttons act on the first tap
+    // while the keyboard is open. A tap that no child claims still closes it.
+    keyboardShouldPersistTaps: "handled" as const,
+    onScroll,
+    onScrollBeginDrag,
+    onScrollEndDrag,
+  };
 }

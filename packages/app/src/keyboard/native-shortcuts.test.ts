@@ -407,6 +407,45 @@ describe("press modifiers", () => {
       mod: false,
     });
   });
+
+  it("trusts explicit boolean flags on non-touch pointer events over stale held keys", async () => {
+    const { createHeldModifierTracker, readPressModifiers } =
+      await import("./internal/press-modifiers");
+    const held = createHeldModifierTracker();
+    // Simulate a missed key-up (e.g. OS overlay or native menu swallowing release).
+    held.handleKeyDown(modifierKey("Shift", "ShiftLeft", { shiftKey: true }));
+    held.handleKeyDown(modifierKey("Meta", "MetaLeft", { shiftKey: true, metaKey: true }));
+
+    const mouseClick = {
+      nativeEvent: { shiftKey: false, metaKey: false, ctrlKey: false, pointerType: "mouse" },
+    };
+    expect(readPressModifiers(mouseClick, { isMac: true, held })).toEqual({
+      shift: false,
+      mod: false,
+    });
+
+    // Touch-synthesized clicks on web may report false modifier flags while a hardware key is held.
+    const touchPointerClick = {
+      nativeEvent: { shiftKey: false, metaKey: false, ctrlKey: false, pointerType: "touch" },
+    };
+    expect(readPressModifiers(touchPointerClick, { isMac: true, held })).toEqual({
+      shift: true,
+      mod: true,
+    });
+
+    const touchCapabilityClick = {
+      nativeEvent: {
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        sourceCapabilities: { firesTouchEvents: true },
+      },
+    };
+    expect(readPressModifiers(touchCapabilityClick, { isMac: true, held })).toEqual({
+      shift: true,
+      mod: true,
+    });
+  });
 });
 
 describe("non-TextInput native focus registration", () => {

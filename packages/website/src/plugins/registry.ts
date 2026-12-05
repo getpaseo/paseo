@@ -1,13 +1,16 @@
 import type { TFunction } from "i18next";
 import type { z } from "zod";
-import {
-  isGitHubHost,
-  parseGitHubRemoteIdentity,
-  parseGitRemoteLocation,
-} from "@getpaseo/protocol/git-remote";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import {
+  pluginAuthorCount,
+  pluginFundingLinks,
   pluginMediaKind,
+  pluginReleasesUrl,
+  pluginReportBugUrl,
+  pluginRevisions,
+  pluginSafeHttpsUrl,
+  pluginSafeLinks,
+  selectRelatedPlugins,
   type PublishedPluginDetailSchema,
   type PublishedPluginSchema,
 } from "@getpaseo/protocol/plugin-registry";
@@ -18,6 +21,14 @@ import { CATEGORIES, type CategorySlug } from "./categories";
 import type { InstallCounts, InstallWindow } from "./installs";
 export { CATEGORIES, type CategorySlug };
 export type { InstallCounts, InstallWindow };
+export {
+  pluginAuthorCount,
+  pluginFundingLinks,
+  pluginRevisions,
+  pluginSafeHttpsUrl,
+  pluginSafeLinks,
+  selectRelatedPlugins,
+};
 export type Plugin = z.infer<typeof PublishedPluginSchema>;
 export type PluginDetail = z.infer<typeof PublishedPluginDetailSchema>;
 /** What a plugin page and card say about the plugin, in the reader's language. */
@@ -30,6 +41,8 @@ export interface Author {
   name: string;
   github: string;
   npm?: string;
+  bio?: string;
+  website?: string;
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
 export function getCategory(slug: string): CategorySlug | null {
@@ -71,6 +84,8 @@ export function getAuthor(plugin: Plugin): Author {
     github: author.github,
     name: author.name ?? author.github,
     npm: author.npm,
+    bio: author.bio,
+    website: pluginSafeHttpsUrl(author.website),
   };
 }
 export function getPluginsByAuthor(plugins: Plugin[], owner: string): Plugin[] {
@@ -91,11 +106,22 @@ export function npmUrl(plugin: Plugin): string | undefined {
 }
 /** A new issue on the plugin's GitHub repository; absent when the source is hosted elsewhere. */
 export function reportBugUrl(plugin: Plugin): string | undefined {
-  const location = parseGitRemoteLocation(plugin.repository.url);
-  if (!location || !isGitHubHost(location.host)) return undefined;
-  // A monorepo source points at the plugin's folder; issues belong to the repository.
-  const repository = parseGitHubRemoteIdentity(location.path.split("/").slice(0, 2).join("/"));
-  return repository ? `https://github.com/${repository.repo}/issues/new` : undefined;
+  return pluginReportBugUrl(plugin.repository.url);
+}
+/** GitHub releases URL when the source is on GitHub; absent otherwise. */
+export function githubReleasesUrl(plugin: Plugin): string | undefined {
+  return pluginReleasesUrl(plugin.repository.url);
+}
+/** Formats an ISO date string like "Sep 26, 2026" in the active locale. */
+export function formatPluginDate(iso: string, locale: Locale): string {
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat(locale, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(timestamp));
 }
 export function authorNpmUrl(author: Author): string | undefined {
   return author.npm ? `https://www.npmjs.com/~${author.npm}` : undefined;

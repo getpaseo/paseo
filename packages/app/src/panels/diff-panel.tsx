@@ -16,6 +16,7 @@ import { useChangesPreferences } from "@/hooks/use-changes-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor, type PanelPresentation } from "@/panels/panel-registry";
+import { commitDiffTabLabel } from "@/panels/tab-labels";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -228,7 +229,7 @@ function useCommitDiffPanelDescriptor(
 ): PanelDescriptor {
   const { t } = useTranslation();
   return {
-    label: target.sha.slice(0, 7),
+    label: commitDiffTabLabel(target.sha),
     subtitle: t("panels.diff.commitSubtitle"),
     tooltip: target.sha,
     titleState: "ready",

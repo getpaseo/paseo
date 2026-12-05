@@ -8,19 +8,23 @@ import { useHorizontalScrollOptional } from "@/contexts/horizontal-scroll-contex
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { usePanelStore } from "@/stores/panel-store";
 import { canBeginMobilePanelGesture, isMobilePanelGestureCurrent } from "./model";
-import { useMobilePanelsRuntime } from "./provider";
+import { useMobilePanelGestureRefs, useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
 
-/** A horizontal surface takes the current touch before either panel opens. */
+/**
+ * A horizontal scroller keeps the touches that start on it: no mobile panel opens or closes under
+ * it, and once it scrolls a parent pan such as a sheet's cannot take the touch.
+ */
 export function usePanelAwareHorizontalScrollGesture() {
-  const { leftOpenGestureRef, rightOpenGestureRef } = useMobilePanelsRuntime();
-  return useMemo(
-    () =>
-      Gesture.Native()
-        .blocksExternalGesture(leftOpenGestureRef, rightOpenGestureRef)
-        .disallowInterruption(true),
-    [leftOpenGestureRef, rightOpenGestureRef],
-  );
+  const panelGestures = useMobilePanelGestureRefs();
+  const explorerCloseGesture = useFileExplorerCloseGestureRef();
+  return useMemo(() => {
+    const blocked = explorerCloseGesture ? [...panelGestures, explorerCloseGesture] : panelGestures;
+    return Gesture.Native()
+      .blocksExternalGesture(...blocked)
+      .disallowInterruption(true)
+      .shouldCancelWhenOutside(false);
+  }, [explorerCloseGesture, panelGestures]);
 }
 
 function isCurrentSelection(startedRevision: number): boolean {
