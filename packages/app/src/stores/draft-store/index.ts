@@ -564,20 +564,15 @@ export const useDraftStore = create<DraftStore>()(
   ),
 );
 
-/**
- * Merges a serialized `paseo-drafts` payload written by another window/tab into
- * this window's draft store so drafts and their active attachment references stay
- * intact even if the originating window closes.
- */
-export function applyPersistedDraftStorageUpdate(rawValue: string | null): boolean {
+function parsePersistedDraftEnvelope(rawValue: string | null): DraftStoreState | null {
   if (!rawValue) {
-    return false;
+    return null;
   }
   let parsedEnvelope: unknown;
   try {
     parsedEnvelope = JSON.parse(rawValue);
   } catch {
-    return false;
+    return null;
   }
   if (
     typeof parsedEnvelope !== "object" ||
@@ -586,11 +581,29 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     parsedEnvelope.version !== DRAFT_STORE_VERSION ||
     !("state" in parsedEnvelope)
   ) {
-    return false;
+    return null;
   }
   const parsedState = DraftStoreStateSchema.safeParse(parsedEnvelope.state);
-  if (!parsedState.success) {
+  return parsedState.success ? parsedState.data : null;
+}
+
+/**
+ * Merges a serialized `paseo-drafts` payload written by another window/tab into
+ * this window's draft store so drafts and their active attachment references stay
+ * intact even if the originating window closes.
+ */
+export function applyPersistedDraftStorageUpdate(rawValue: string | null): boolean {
+  const incoming = parsePersistedDraftEnvelope(rawValue);
+  if (!incoming) {
     return false;
+  }
+
+  // Flush any locally staged keystrokes for keys present in the incoming update so
+  // recent typing is compared at its current timestamp instead of being overwritten.
+  for (const draftKey of Object.keys(incoming.drafts)) {
+    if (stagedDraftText.has(draftKey)) {
+      useDraftStore.getState().flushDraftText(draftKey);
+    }
   }
 
   const state = useDraftStore.getState();
@@ -598,7 +611,7 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     drafts: state.drafts,
     createModalDraft: state.createModalDraft,
   };
-  const merged = mergeDraftStoreStates(current, parsedState.data);
+  const merged = mergeDraftStoreStates(current, incoming);
   if (merged === current) {
     return false;
   }
