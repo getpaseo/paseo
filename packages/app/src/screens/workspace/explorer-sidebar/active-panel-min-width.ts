@@ -1,10 +1,26 @@
 import { useMemo } from "react";
-import { useFilePanelChoiceSnapshot, useTabFilePanelChoice } from "@/file-panels";
+import { type FilePanel, useFilePanelChoiceSnapshot, useTabFilePanelChoice } from "@/file-panels";
 import { useInstalledPlugin } from "@/plugins/registry";
+import type { InstalledPlugin } from "@/plugins/types";
 import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resolution";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { SplitPane } from "@/stores/workspace-layout-store";
-import type { WorkspaceTab } from "@/workspace-tabs/model";
+import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
+
+export function resolveActiveExplorerPanelMinWidth(input: {
+  target: WorkspaceTabTarget | null;
+  plugin: InstalledPlugin | null;
+  filePanel: FilePanel | null;
+}): number | undefined {
+  if (!input.target) return undefined;
+  if (input.target.kind === "plugin") {
+    return resolvePluginWorkspacePanel(input.plugin, input.target)?.minWidth;
+  }
+  if (input.target.kind === "file" && input.filePanel && !input.filePanel.builtin) {
+    return input.filePanel.contribution.minWidth;
+  }
+  return undefined;
+}
 
 /**
  * Resolves the registered `minWidth` for the active Explorer tab across plugin workspace panels,
@@ -41,11 +57,9 @@ export function useExplorerActivePanelMinWidth(input: {
   const fileChoice = useTabFilePanelChoice(fileIdentity);
   const { activePanel } = useFilePanelChoiceSnapshot(fileChoice);
 
-  if (pluginTarget) {
-    return resolvePluginWorkspacePanel(installedPlugin, pluginTarget)?.minWidth;
-  }
-  if (activeTarget?.target.kind === "file" && activePanel && !activePanel.builtin) {
-    return activePanel.contribution.minWidth;
-  }
-  return undefined;
+  return resolveActiveExplorerPanelMinWidth({
+    target: activeTarget?.target ?? null,
+    plugin: installedPlugin,
+    filePanel: activePanel,
+  });
 }
