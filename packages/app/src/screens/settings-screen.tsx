@@ -49,6 +49,7 @@ import { OpenLocationSection } from "@/screens/settings/open-location/open-locat
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
 import { ChatSection } from "@/screens/settings/chat/chat-section";
 import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
+import { TextComposerSection } from "@/screens/settings/general/text-composer-section";
 import { SendingSection } from "@/screens/settings/general/sending-section";
 import {
   useAppSettings,
@@ -1683,7 +1684,12 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           return (
             <>
               <GeneralSection settings={settings} handleLanguageChange={handleLanguageChange} />
-              {isDesktopApp ? <IntegrationsSection /> : null}
+              {isDesktopApp ? (
+                <>
+                  <TextComposerSection />
+                  <IntegrationsSection />
+                </>
+              ) : null}
             </>
           );
         case "hosts":

@@ -1,3 +1,4 @@
+import { NativeComposerSuggestions } from "../../native-composer-suggestions.js";
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
@@ -2583,6 +2584,29 @@ class ClaudeContextUsageState {
 }
 
 class ClaudeAgentSession implements AgentSession {
+  private composerSuggestionsLaunched = false;
+  private composerSuggestionsSupported: boolean | undefined;
+  private readonly composerSuggestions = new NativeComposerSuggestions({
+    enabledChanged: (enabled) => {
+      const query = this.query;
+      if (!query) return;
+      if (!this.composerSuggestionsLaunched) return;
+      if (
+        "setPromptSuggestionsPaused" in query &&
+        typeof query.setPromptSuggestionsPaused === "function"
+      ) {
+        void Promise.resolve(query.setPromptSuggestionsPaused(!enabled)).catch(() =>
+          query.applyFlagSettings({ promptSuggestionEnabled: enabled }).catch(() => {}),
+        );
+      } else {
+        void query.applyFlagSettings({ promptSuggestionEnabled: enabled }).catch(() => {});
+      }
+    },
+  });
+  subscribeComposerSuggestions = (
+    listener: Parameters<NativeComposerSuggestions["subscribe"]>[0],
+  ) => this.composerSuggestions.subscribe(listener);
+
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
 
@@ -2859,6 +2883,7 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
+    this.composerSuggestions.clear();
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (slashCommand?.commandName === REWIND_COMMAND_NAME) {
       const turnId = this.createTurnId("foreground");
@@ -3485,6 +3510,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
+    this.composerSuggestions.close();
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -4052,6 +4078,17 @@ class ClaudeAgentSession implements AgentSession {
       if (this.closed) {
         throw new Error("Claude session is closed");
       }
+      // Native suggestions need a launch flag. Never retire background work just to
+      // enable this optional UI feature; retry when the runtime can safely restart.
+      if (
+        this.query &&
+        this.composerSuggestions.enabled &&
+        !this.composerSuggestionsLaunched &&
+        this.composerSuggestionsSupported !== false &&
+        !this.activeForegroundQuery &&
+        this.runtimeSafety.canStopRuntime()
+      )
+        this.queryRestartNeeded = true;
       // Controls use the running turn's query. Pending launch settings take effect
       // after that turn finishes, when its active query handle has been cleared.
       if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
@@ -4256,6 +4293,27 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
+  private async prepareComposerSuggestions(
+    launch: Parameters<typeof probeClaudeLaunchVersion>[0],
+  ): Promise<Pick<ClaudeOptions, "promptSuggestions">> {
+    if (this.composerSuggestions.enabled && this.composerSuggestionsSupported === undefined) {
+      try {
+        const result = await probeClaudeLaunchVersion(launch);
+        const match = result.stdout.match(/(\d+)\.(\d+)\.(\d+)/);
+        this.composerSuggestionsSupported =
+          !!match &&
+          (Number(match[1]) > 2 ||
+            (Number(match[1]) === 2 &&
+              (Number(match[2]) > 1 || (Number(match[2]) === 1 && Number(match[3]) >= 280))));
+      } catch {
+        this.composerSuggestionsSupported = false;
+      }
+    }
+    this.composerSuggestionsLaunched =
+      this.composerSuggestions.enabled && this.composerSuggestionsSupported === true;
+    return this.composerSuggestionsLaunched ? { promptSuggestions: true } : {};
+  }
+
   private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
     const { thinking, effort } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
@@ -4286,7 +4344,15 @@ class ClaudeAgentSession implements AgentSession {
       sessionBinding.resume = this.claudeSessionId;
     }
 
+    const composerOptions = await this.prepareComposerSuggestions({
+      executable: claudeBinary,
+      cwd: this.config.cwd,
+      env: sdkEnv,
+      runtimeSettings: this.runtimeSettings,
+      launchEnv: this.launchEnv,
+    });
     const base: ClaudeOptions = {
+      ...composerOptions,
       cwd: this.config.cwd,
       includePartialMessages: true,
       permissionMode,
@@ -4794,6 +4860,10 @@ class ClaudeAgentSession implements AgentSession {
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
       if (!this.ownsQuery(activeQuery)) return true;
+      if (message.type === "prompt_suggestion") {
+        this.composerSuggestions.accept(message.suggestion);
+        return false;
+      }
       this.processingSdkMessages++;
       try {
         const backgroundWork = this.runtimeSafety.observe(message);
@@ -6118,6 +6188,7 @@ class ClaudeAgentSession implements AgentSession {
       }
     }
     const tagged = turnId ? { ...event, turnId } : event;
+    this.composerSuggestions.observe(tagged);
     this.logger.trace(
       {
         agentId: this.agentId,

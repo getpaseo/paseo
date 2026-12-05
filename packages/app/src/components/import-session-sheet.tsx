@@ -20,6 +20,7 @@ import {
   SheetHeaderIconButton,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
+import { LocationField } from "@/add-project-flow/location-field";
 import { Button } from "@/components/ui/button";
 import { ImportSessionList } from "@/components/import-session-list";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -268,10 +269,12 @@ function ProviderErrorBannerRow({
 function ScopeSubtitle({
   hostLabel,
   isScoped,
+  directory,
   onShowAll,
 }: {
   hostLabel: string;
   isScoped: boolean;
+  directory?: string | null;
   onShowAll: () => void;
 }) {
   const { t } = useTranslation();
@@ -279,7 +282,7 @@ function ScopeSubtitle({
     <View style={styles.subtitleRow}>
       <Text style={styles.subtitleText} numberOfLines={1} testID="import-session-scope">
         {isScoped
-          ? t("importSession.scope.workspace")
+          ? (directory ?? t("importSession.scope.workspace"))
           : t("importSession.scope.host", { host: hostLabel })}
       </Text>
       {isScoped ? (
@@ -526,15 +529,20 @@ export function ImportSessionSheet({
   const [pageLimit, setPageLimit] = useState(PER_PROVIDER_LIMIT);
   const [selectedProvider, setSelectedProvider] = useState<string>(ALL_FILTER_VALUE);
 
-  const scopeCwd = isShowingAllDirectories ? null : (cwd ?? null);
+  const [selectedDirectory, setSelectedDirectory] = useState<string | null>(null);
+  useEffect(() => {
+    setSelectedDirectory(null);
+  }, [serverId]);
+  const scopeCwd = selectedDirectory ?? (isShowingAllDirectories ? null : (cwd ?? null));
   const supportsSearch = useHostFeature(serverId, "importSessionSearch");
   const query = useDebouncedValue(supportsSearch ? searchInput : "", SEARCH_DEBOUNCE_MS).trim();
 
   useEffect(() => {
     if (visible) return;
+    setSelectedDirectory(null);
     setIsShowingAllDirectories(false);
     setSearchInput("");
-  }, [visible]);
+  }, [visible, serverId]);
 
   // A narrower or wider list starts at page one; keeping a grown limit would
   // fetch 200 rows for a query that matches three.
@@ -712,7 +720,7 @@ export function ImportSessionSheet({
         entryCwd: entry.cwd,
         workspaceCwd: cwd,
         workspaceId,
-        isScopedListing: scopeCwd !== null,
+        isScopedListing: scopeCwd !== null && selectedDirectory === null,
         newWorkspace,
       });
       const agent = await client.importAgent({
@@ -775,7 +783,10 @@ export function ImportSessionSheet({
     [pageLimit, query, queryClient, scopeCwd, serverId],
   );
 
-  const handleShowAll = useCallback(() => setIsShowingAllDirectories(true), []);
+  const handleShowAll = useCallback(() => {
+    setSelectedDirectory(null);
+    setIsShowingAllDirectories(true);
+  }, []);
   const handleLoadMore = useCallback(() => setPageLimit(nextPageLimit), []);
 
   const hosts = useHosts();
@@ -791,6 +802,7 @@ export function ImportSessionSheet({
         <ScopeSubtitle
           hostLabel={hostLabel}
           isScoped={scopeCwd !== null}
+          directory={selectedDirectory}
           onShowAll={handleShowAll}
         />
       ),
@@ -816,7 +828,17 @@ export function ImportSessionSheet({
         />
       ),
     }),
-    [handleRefresh, handleShowAll, hostLabel, isRefreshing, scopeCwd, supportsSearch, t, visible],
+    [
+      handleRefresh,
+      handleShowAll,
+      hostLabel,
+      isRefreshing,
+      scopeCwd,
+      selectedDirectory,
+      supportsSearch,
+      t,
+      visible,
+    ],
   );
 
   const isSnapshotUnsupported = requiresHostUpgrade;
@@ -845,6 +867,22 @@ export function ImportSessionSheet({
     totalAlreadyImportedCount,
     providerLabelById,
   });
+  const showDirectoryFilter = filterProviders.length > 0;
+  const recommendedDirectories = useMemo(
+    () => [
+      ...new Set([
+        ...(cwd ? [cwd] : []),
+        ...directoryProjects.map((project) => project.rootPath),
+        ...aggregatedEntries
+          .filter(
+            (entry) =>
+              selectedProvider === ALL_FILTER_VALUE || entry.providerId === selectedProvider,
+          )
+          .map((entry) => entry.cwd),
+      ]),
+    ],
+    [cwd, directoryProjects, aggregatedEntries, selectedProvider],
+  );
   const showFilter = filterProviders.length > 1;
   const showLoadMore = hasMoreSessions(queries, pageLimit);
   const showListHeader = hasListHeader({
@@ -859,7 +897,7 @@ export function ImportSessionSheet({
   });
   const listHeader = useMemo(
     () =>
-      showListHeader ? (
+      showListHeader || showDirectoryFilter ? (
         <View style={styles.listHeaderContent}>
           {showFilter ? (
             <View ref={filterAnchorRef} collapsable={false} style={styles.filterTriggerWrap}>
@@ -895,6 +933,20 @@ export function ImportSessionSheet({
               />
             </View>
           ) : null}
+          {showDirectoryFilter ? (
+            <LocationField
+              hostId={serverId}
+              label={t("importSession.filters.directory")}
+              accessibilityLabel={t("importSession.filters.directory")}
+              location={scopeCwd ?? ""}
+              destination={scopeCwd ?? t("importSession.filters.allDirectories")}
+              recommendedPaths={recommendedDirectories}
+              useExactRecommendedPaths
+              onChange={setSelectedDirectory}
+              disabled={!client}
+              testID="import-session-directory-trigger"
+            />
+          ) : null}
           <SheetStatusMessages
             isClientReady={Boolean(client)}
             isSnapshotUnsupported={isSnapshotUnsupported}
@@ -910,6 +962,11 @@ export function ImportSessionSheet({
       ) : null,
     [
       showListHeader,
+      showDirectoryFilter,
+      serverId,
+      scopeCwd,
+      recommendedDirectories,
+      t,
       showFilter,
       filterTriggerStyle,
       handleFilterOpen,

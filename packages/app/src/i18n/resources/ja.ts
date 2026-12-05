@@ -495,6 +495,8 @@ export const ja: TranslationResources = {
       workspace: "このワークスペース",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "すべて",
     },
     status: {
@@ -2914,6 +2916,7 @@ export const ja: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "一般",
       sending: "送信",
       setup: {

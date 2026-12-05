@@ -569,6 +569,10 @@ export type ConnectionState =
 
 export type DaemonEvent =
   | {
+      type: "agent.composer_suggestion";
+      payload: Extract<SessionOutboundMessage, { type: "agent.composer_suggestion" }>["payload"];
+    }
+  | {
       type: "agent_update";
       agentId: string;
       payload: Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
@@ -4066,6 +4070,31 @@ export class DaemonClientCore {
     if (!payload.accepted) {
       throw new Error(payload.error ?? "detachAgent rejected");
     }
+  }
+
+  async setAgentComposerSuggestions(
+    agentId: string,
+    readerId: string,
+    enabled: boolean,
+  ): Promise<boolean> {
+    const requestId = this.createRequestId();
+    const payload = await this.sendRequest({
+      requestId,
+      message: {
+        type: "agent.composer_suggestions.set.request",
+        agentId,
+        readerId,
+        enabled,
+        requestId,
+      },
+      options: { skipQueue: true },
+      select: (message) =>
+        message.type === "agent.composer_suggestions.set.response" &&
+        message.payload.requestId === requestId
+          ? message.payload
+          : null,
+    });
+    return payload.accepted;
   }
 
   async updateAgent(
@@ -8985,6 +9014,8 @@ export class DaemonClientCore {
           workspaceId: msg.payload.workspaceId,
           payload: msg.payload,
         };
+      case "agent.composer_suggestion":
+        return { type: "agent.composer_suggestion", payload: msg.payload };
       case "agent_stream":
         return {
           type: "agent_stream",

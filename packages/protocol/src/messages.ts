@@ -2376,6 +2376,28 @@ export const AgentForkContextRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const SetAgentComposerSuggestionsRequestSchema = z.object({
+  type: z.literal("agent.composer_suggestions.set.request"),
+  agentId: z.string(),
+  readerId: z.string().min(1).max(100),
+  enabled: z.boolean(),
+  requestId: z.string(),
+});
+
+export const SetAgentComposerSuggestionsResponseSchema = z.object({
+  type: z.literal("agent.composer_suggestions.set.response"),
+  payload: z.object({ requestId: z.string(), agentId: z.string(), accepted: z.boolean() }),
+});
+
+export const AgentComposerSuggestionSchema = z.object({
+  type: z.literal("agent.composer_suggestion"),
+  payload: z.object({
+    agentId: z.string(),
+    subscriptionId: z.string().optional(),
+    suggestion: z.object({ text: z.string().max(1000), sourceTurnId: z.string() }).nullable(),
+  }),
+});
+
 export const SetAgentModeRequestMessageSchema = z.object({
   type: z.literal("set_agent_mode_request"),
   agentId: z.string(),
@@ -3970,6 +3992,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
+  SetAgentComposerSuggestionsRequestSchema,
   SetAgentModeRequestMessageSchema,
   SetAgentModelRequestMessageSchema,
   SetAgentThinkingRequestMessageSchema,
@@ -4492,6 +4515,7 @@ export const ServerInfoStatusPayloadSchema = z
         importSessionWorkspaceTarget: z.boolean().optional(),
         // COMPAT(importSessionSearch): added in v0.8.0, remove gate after 2027-03-02.
         importSessionSearch: z.boolean().optional(),
+        nativeComposerSuggestions: z.boolean().optional(),
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after
         // 2027-01-17 once the supported daemon floor is >= v0.2.0.
         // Daemon advertises pluggable non-GitHub forge support (the forge registry);
@@ -8364,6 +8388,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetDaemonConfigResponseMessageSchema,
   ReadProjectConfigResponseMessageSchema,
   WriteProjectConfigResponseMessageSchema,
+  SetAgentComposerSuggestionsResponseSchema,
+  AgentComposerSuggestionSchema,
   SetAgentModeResponseMessageSchema,
   SetAgentModelResponseMessageSchema,
   SetAgentThinkingResponseMessageSchema,

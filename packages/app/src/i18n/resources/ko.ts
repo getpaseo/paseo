@@ -491,6 +491,8 @@ export const ko: TranslationResources = {
       workspace: "이 워크스페이스",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "전체",
     },
     status: {
@@ -2902,6 +2904,7 @@ export const ko: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "일반",
       sending: "전송",
       setup: {

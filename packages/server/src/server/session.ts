@@ -3573,11 +3573,64 @@ export class Session {
     }
   }
 
+  private composerSuggestionSubscriptions = new Map<
+    string,
+    { owner: OwnedSubscription; readerKey: string }
+  >();
+
+  private async setComposerSuggestions(
+    msg: Extract<SessionInboundMessage, { type: "agent.composer_suggestions.set.request" }>,
+  ): Promise<void> {
+    const readerKey = `${msg.agentId}:${msg.readerId}`;
+    const source = this.delivery.currentSource;
+    for (const subscription of this.composerSuggestionSubscriptions.values()) {
+      if (subscription.readerKey === readerKey && subscription.owner.source === source)
+        await subscription.owner.release();
+    }
+    let accepted = !msg.enabled;
+    if (msg.enabled && this.composerSuggestionSubscriptions.size < 64) {
+      let stop: (() => void) | null = null;
+      const owner = this.delivery.begin(
+        "composer-suggestions",
+        undefined,
+        (id) => {
+          this.composerSuggestionSubscriptions.delete(id);
+          stop?.();
+        },
+        readerKey,
+      );
+      try {
+        stop = this.agentManager.subscribeComposerSuggestions(msg.agentId, (suggestion) =>
+          owner.emit({
+            type: "agent.composer_suggestion",
+            payload: { agentId: msg.agentId, suggestion },
+          }),
+        );
+        if (stop) {
+          this.composerSuggestionSubscriptions.set(owner.id, { owner, readerKey });
+          accepted = true;
+        } else await owner.release();
+      } catch (error) {
+        await owner.release();
+        this.sessionLogger.debug(
+          { err: error, agentId: msg.agentId },
+          "Native suggestions unavailable",
+        );
+      }
+    }
+    this.emit({
+      type: "agent.composer_suggestions.set.response",
+      payload: { requestId: msg.requestId, agentId: msg.agentId, accepted },
+    });
+  }
+
   private dispatchConfigMessage(
     msg: SessionInboundMessage,
     source?: object,
   ): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.composer_suggestions.set.request":
+        return this.setComposerSuggestions(msg);
       case "set_agent_mode_request":
         return this.agentConfigSession.handleSetAgentModeRequest(msg);
       case "set_agent_model_request":

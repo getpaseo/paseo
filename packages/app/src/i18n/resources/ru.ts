@@ -494,6 +494,8 @@ export const ru: TranslationResources = {
       workspace: "Это рабочее пространство",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "Все",
     },
     status: {
@@ -2933,6 +2935,7 @@ export const ru: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "Основные",
       sending: "Отправка",
       setup: {

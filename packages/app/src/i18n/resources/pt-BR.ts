@@ -494,6 +494,8 @@ export const ptBR: TranslationResources = {
       workspace: "Este workspace",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "Tudo",
     },
     status: {
@@ -2930,6 +2932,7 @@ export const ptBR: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "Geral",
       sending: "Envio",
       setup: {
