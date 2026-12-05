@@ -21,7 +21,7 @@ export const PUBLISH_WORKSPACES = [
 
 const PUBLISH_ATTEMPTS = 4;
 const PUBLISH_BACKOFF_MS = 15_000;
-const VISIBILITY_ATTEMPTS = 12;
+const VISIBILITY_ATTEMPTS = 121;
 const VISIBILITY_POLL_MS = 5_000;
 const VIEW_ATTEMPTS = 3;
 
@@ -110,7 +110,9 @@ function isNotFoundOutput(text) {
 }
 
 function isAlreadyPublishedConflict(text) {
-  return /EPUBLISHCONFLICT|cannot publish over the previously published versions/i.test(text);
+  return /\bE409\b|EPUBLISHCONFLICT|cannot publish over the previously published versions/i.test(
+    text,
+  );
 }
 
 function isTransientNpmError(text) {
@@ -119,10 +121,29 @@ function isTransientNpmError(text) {
   );
 }
 
-async function isPackageVersionPublished(pkg, version, { runNpm, sleep }) {
+async function defaultVersionCheck(pkg, version) {
+  try {
+    const response = await fetch(
+      `https://registry.npmjs.org/${encodeURIComponent(pkg)}/${encodeURIComponent(version)}`,
+      { signal: AbortSignal.timeout(15_000) },
+    );
+    if (response.status === 404) return { status: 1, stdout: "", stderr: "E404" };
+    if (!response.ok) return { status: 1, stdout: "", stderr: `HTTP ${response.status}` };
+    const data = await response.json();
+    return { status: 0, stdout: JSON.stringify(data.version), stderr: "" };
+  } catch (error) {
+    return { status: 1, stdout: "", stderr: `FETCH_ERROR ${error.message}` };
+  }
+}
+
+async function isPackageVersionPublished(
+  pkg,
+  version,
+  { checkVersion, sleep, transientAsMissing = false },
+) {
   const spec = `${pkg}@${version}`;
   for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
-    const result = runNpm(["view", spec, "version", "--json"]);
+    const result = await checkVersion(pkg, version);
     if (result.status === 0) {
       try {
         const parsed = JSON.parse(result.stdout.trim());
@@ -147,28 +168,49 @@ async function isPackageVersionPublished(pkg, version, { runNpm, sleep }) {
       continue;
     }
 
+    if (transientAsMissing && isTransientNpmError(combined)) return false;
     throw new Error(`Failed checking whether ${spec} is published:\n${combined}`);
   }
   return false;
 }
 
-async function waitForPackageVisibility(pkg, version, { runNpm, sleep }) {
+async function waitForPackageVisibility(
+  pkg,
+  version,
+  {
+    checkVersion,
+    sleep,
+    visibilityAttempts = VISIBILITY_ATTEMPTS,
+    visibilityPollMs = VISIBILITY_POLL_MS,
+  },
+) {
   const spec = `${pkg}@${version}`;
-  for (let attempt = 1; attempt <= VISIBILITY_ATTEMPTS; attempt += 1) {
-    if (await isPackageVersionPublished(pkg, version, { runNpm, sleep })) {
+  for (let attempt = 1; attempt <= visibilityAttempts; attempt += 1) {
+    if (
+      await isPackageVersionPublished(pkg, version, {
+        checkVersion,
+        sleep,
+        transientAsMissing: true,
+      })
+    ) {
       return;
     }
-    if (attempt < VISIBILITY_ATTEMPTS) {
-      console.log(`Waiting for ${spec} to appear on npm (${attempt}/${VISIBILITY_ATTEMPTS})...`);
-      await sleep(VISIBILITY_POLL_MS);
+    if (attempt < visibilityAttempts) {
+      console.log(`Waiting for ${spec} to appear on npm (${attempt}/${visibilityAttempts})...`);
+      await sleep(visibilityPollMs);
     }
   }
-  throw new Error(`${spec} did not become visible on npm after ${VISIBILITY_ATTEMPTS} checks.`);
+  throw new Error(`${spec} did not become visible on npm after ${visibilityAttempts} checks.`);
 }
 
-async function publishOnePackage(pkg, version, { beta, canary, dryRun, otp }, { runNpm, sleep }) {
+async function publishOnePackage(
+  pkg,
+  version,
+  { beta, canary, dryRun, otp },
+  { runNpm, sleep, checkVersion },
+) {
   const spec = `${pkg}@${version}`;
-  if (!dryRun && (await isPackageVersionPublished(pkg, version, { runNpm, sleep }))) {
+  if (!dryRun && (await isPackageVersionPublished(pkg, version, { checkVersion, sleep }))) {
     if (canary) throw new Error(`Canary ${spec} is already published; choose a fresh suffix.`);
     console.log(`Already published ${spec}; skipping.`);
     return;
@@ -192,16 +234,13 @@ async function publishOnePackage(pkg, version, { beta, canary, dryRun, otp }, { 
       if (result.stdout) {
         process.stdout.write(result.stdout);
       }
-      if (!dryRun) {
-        await waitForPackageVisibility(pkg, version, { runNpm, sleep });
-      }
+      if (result.stderr) process.stderr.write(result.stderr);
       return;
     }
 
     const combined = outputOf(result);
     if (!dryRun && !canary && isAlreadyPublishedConflict(combined)) {
-      await waitForPackageVisibility(pkg, version, { runNpm, sleep });
-      console.log(`Confirmed ${spec} is published after conflict response.`);
+      console.log(`Publish conflict for ${spec}; verifying after the publish wave.`);
       return;
     }
 
@@ -218,7 +257,11 @@ async function publishOnePackage(pkg, version, { beta, canary, dryRun, otp }, { 
   }
 }
 
-async function syncBetaDistTags(version, { otp }, { runNpm, sleep }) {
+async function syncBetaDistTags(
+  version,
+  { otp },
+  { runNpm, sleep, distTagAttempts = VISIBILITY_ATTEMPTS, distTagPollMs = VISIBILITY_POLL_MS },
+) {
   let distTags = {};
   for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
     const result = runNpm(["view", "@getpaseo/cli", "dist-tags", "--json"]);
@@ -246,14 +289,19 @@ async function syncBetaDistTags(version, { otp }, { runNpm, sleep }) {
     if (otp) {
       distTagArgs.push(`--otp=${otp}`);
     }
-    for (let attempt = 1; attempt <= PUBLISH_ATTEMPTS; attempt += 1) {
+    for (let attempt = 1; attempt <= distTagAttempts; attempt += 1) {
       const result = runNpm(distTagArgs, { interactive: true });
       if (result.status === 0) {
+        if (result.stdout) process.stdout.write(result.stdout);
+        if (result.stderr) process.stderr.write(result.stderr);
         break;
       }
       const combined = outputOf(result);
-      if (attempt < PUBLISH_ATTEMPTS && isTransientNpmError(combined)) {
-        await sleep(attempt * PUBLISH_BACKOFF_MS);
+      if (
+        attempt < distTagAttempts &&
+        (isTransientNpmError(combined) || isNotFoundOutput(combined) || /\bE409\b/.test(combined))
+      ) {
+        await sleep(distTagPollMs);
         continue;
       }
       throw new Error(`Failed to move beta dist-tag for ${spec}:\n${combined}`);
@@ -321,7 +369,7 @@ export function prepareCanary(suffix, target, directory = rootDir) {
   }
 }
 
-async function publishCanary(options, version, { dryRun, otp }, { runNpm, sleep }) {
+async function publishCanary(options, version, { dryRun, otp }, deps) {
   validateCanary(options.canarySuffix, options.package);
   if (
     options.beta ||
@@ -332,8 +380,10 @@ async function publishCanary(options, version, { dryRun, otp }, { runNpm, sleep 
   }
   const packages = options.package === "all" ? PUBLISH_WORKSPACES : [options.package];
   for (const pkg of packages) {
-    await publishOnePackage(pkg, version, { canary: true, dryRun, otp }, { runNpm, sleep });
+    await publishOnePackage(pkg, version, { canary: true, dryRun, otp }, deps);
   }
+  if (!dryRun)
+    await Promise.all(packages.map((pkg) => waitForPackageVisibility(pkg, version, deps)));
 }
 
 function validatePublishOptions(options) {
@@ -342,10 +392,22 @@ function validatePublishOptions(options) {
   }
 }
 
-export async function publishReleasePackages(options = {}, deps = {}) {
-  validatePublishOptions(options);
+function makeRuntime(deps) {
   const runNpm = deps.runNpm ?? defaultRunNpm;
   const sleep = deps.sleep ?? defaultSleep;
+  const runtime = {
+    ...deps,
+    runNpm,
+    sleep,
+    checkVersion: deps.checkVersion ?? defaultVersionCheck,
+  };
+  return runtime;
+}
+
+export async function publishReleasePackages(options = {}, deps = {}) {
+  validatePublishOptions(options);
+  const runtime = makeRuntime(deps);
+  const { runNpm, sleep } = runtime;
   let beta = Boolean(options.beta);
   const dryRun = Boolean(options.dryRun);
   const otp = typeof options.otp === "string" ? options.otp.trim() : "";
@@ -353,7 +415,7 @@ export async function publishReleasePackages(options = {}, deps = {}) {
     options.version ?? JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
 
   if (options.canarySuffix !== undefined) {
-    return publishCanary(options, version, { dryRun, otp }, { runNpm, sleep });
+    return publishCanary(options, version, { dryRun, otp }, runtime);
   }
 
   const parsed = parseReleaseVersion(version);
@@ -376,12 +438,16 @@ export async function publishReleasePackages(options = {}, deps = {}) {
   if (beta && !dryRun) await assertBetaNotSuperseded(version, { runNpm, sleep });
 
   for (const pkg of PUBLISH_WORKSPACES) {
-    await publishOnePackage(pkg, version, { beta, dryRun, otp }, { runNpm, sleep });
+    await publishOnePackage(pkg, version, { beta, dryRun, otp }, runtime);
   }
 
   if (!beta && !dryRun) {
-    await syncBetaDistTags(version, { otp }, { runNpm, sleep });
+    await syncBetaDistTags(version, { otp }, runtime);
   }
+  if (!dryRun)
+    await Promise.all(
+      PUBLISH_WORKSPACES.map((pkg) => waitForPackageVisibility(pkg, version, runtime)),
+    );
 }
 
 if (isMainModule(import.meta.url)) {

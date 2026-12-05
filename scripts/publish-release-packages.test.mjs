@@ -7,8 +7,17 @@ import {
   PUBLISH_WORKSPACES,
   getNpmStdio,
   prepareCanary,
-  publishReleasePackages,
+  publishReleasePackages as publish,
 } from "./publish-release-packages.mjs";
+
+function publishReleasePackages(options, deps = {}) {
+  return publish(options, {
+    ...deps,
+    checkVersion:
+      deps.checkVersion ??
+      ((pkg, version) => deps.runNpm(["view", `${pkg}@${version}`, "version", "--json"])),
+  });
+}
 
 const noSleep = () => Promise.resolve();
 
@@ -516,4 +525,98 @@ test("rejects a package selector without a canary suffix before invoking npm", a
     /canary suffix/i,
   );
   assert.equal(called, false);
+});
+
+test("publishes the whole wave before checking visibility through extended lag", async () => {
+  const published = new Set();
+  const checks = new Map();
+  await publishReleasePackages(
+    { version: "0.17.0-beta.2", beta: true },
+    {
+      sleep: noSleep,
+      runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
+        if (args[0] === "publish") {
+          published.add(args[1].slice(12));
+          return ok();
+        }
+        if (args[0] === "view") {
+          if (published.size < 7) return fail("E404");
+          const count = (checks.get(args[1]) ?? 0) + 1;
+          checks.set(args[1], count);
+          return count > 15 ? ok(JSON.stringify("0.17.0-beta.2")) : fail("E404");
+        }
+        throw new Error("unexpected call");
+      },
+    },
+  );
+  assert.equal(published.size, 7);
+  assert.equal(checks.size, 7);
+});
+
+test("surfaces successful publish and dist-tag notices and retries indexing errors", async () => {
+  const published = new Set();
+  const attempts = new Map();
+  let stderr = "";
+  const write = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr += chunk;
+    return true;
+  };
+  try {
+    await publishReleasePackages(
+      { version: "0.17.0" },
+      {
+        sleep: noSleep,
+        runNpm(args) {
+          if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
+          if (args[0] === "view") return published.has(args[1]) ? ok('"0.17.0"') : fail("E404");
+          if (args[0] === "publish") {
+            published.add(`${args[1].slice(12)}@0.17.0`);
+            return { ...ok(), stderr: "Signed provenance statement\n" };
+          }
+          const count = (attempts.get(args[2]) ?? 0) + 1;
+          attempts.set(args[2], count);
+          if (count < 3) return fail(count === 1 ? "E404" : "E409");
+          return { ...ok(), stderr: "dist-tag notice\n" };
+        },
+      },
+    );
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.match(stderr, /Signed provenance statement/);
+  assert.match(stderr, /dist-tag notice/);
+  assert.deepEqual([...attempts.values()], Array(7).fill(3));
+});
+
+test("final visibility checks run concurrently and exhaust the configured window", async () => {
+  let published = 0;
+  let checks = 0;
+  let sleeps = 0;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-canary.123", canarySuffix: "canary.123", package: "all" },
+        {
+          visibilityAttempts: 4,
+          sleep: async () => {
+            sleeps++;
+          },
+          checkVersion: async () => {
+            if (published === 7) checks++;
+            return fail("E404");
+          },
+          runNpm(args) {
+            assert.equal(args[0], "publish");
+            published++;
+            return ok();
+          },
+        },
+      ),
+    /did not become visible/,
+  );
+  assert.equal(published, 7);
+  assert.equal(checks, 28);
+  assert.equal(sleeps, 21);
 });
