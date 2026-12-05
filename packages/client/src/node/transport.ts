@@ -244,16 +244,20 @@ export function createHostTransportFactory(
         transport: factory({ ...attemptOptions, url: socketTarget.url }),
         describeError: (error) => {
           const detail = sshTunnel?.failureDetail() ?? "";
-          return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
-            detail,
-          )
-            ? Object.assign(
-                new Error(
-                  "SSH authentication or host verification failed. Check the SSH configuration on this daemon.",
-                ),
-                { code: "authentication_failed" },
-              )
-            : error;
+          let reason: string;
+          if (/host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(detail)) {
+            reason = "SSH host key verification failed";
+          } else if (/permission denied|authentication failed/i.test(detail)) {
+            reason = "SSH authentication failed";
+          } else {
+            return error;
+          }
+          return Object.assign(
+            new Error(`${reason}. Check the SSH configuration on this daemon.`),
+            {
+              code: "ssh_authentication_failed",
+            },
+          );
         },
       };
     });
