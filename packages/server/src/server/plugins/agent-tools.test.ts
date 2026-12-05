@@ -45,3 +45,11 @@ test("agent tool schemas survive the process boundary and catalog round trip", (
     restored.safeParse({ title: "", state: "unknown", nested: { enabled: true } }).success,
   ).toBe(false);
 });
+
+test("alwaysLoad crosses the process boundary only when a tool sets it", () => {
+  const base = { description: "Close", input: z.object({}), execute: () => ({ text: "done" }) };
+  const eager = defineAgentTool({ ...base, name: "wrap_up", alwaysLoad: true });
+  const deferred = defineAgentTool({ ...base, name: "note" });
+  expect(JSON.parse(JSON.stringify(serializeAgentTool(eager))).alwaysLoad).toBe(true);
+  expect(serializeAgentTool(deferred)).not.toHaveProperty("alwaysLoad");
+});

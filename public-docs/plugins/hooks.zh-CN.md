@@ -543,6 +543,7 @@ declare function defineAgentTool<Input extends z.ZodType>(tool: {
   name: string;
   title?: string;
   description: string;
+  alwaysLoad?: boolean;
   input: Input;
   execute(
     input: z.output<Input>,
@@ -575,6 +576,11 @@ Paseo 会将该值格式化为供模型读取的文本。设置 `isError: true` 
 Paseo 通过 Agent 工具传输提供附加的工具，按 Provider 的支持情况使用 MCP 或原生注册。
 同一份定义和回调适用于这两种方式。附加的工具遵循[与 Paseo 工具相同的限制](/docs/mcp#limit-paseo-tools-by-provider)。
 只有该 Agent 能看到这些工具。
+
+Claude Code 会把 MCP 工具延迟到工具搜索之后加载：在 Agent 搜索之前，它只能看到被延迟工具的名称，看不到描述。
+如果 Agent 必须从一开始就知道某个工具（例如需要在特定时刻主动调用的工具），请为它设置 `alwaysLoad: true`。
+Paseo 会为该工具加上 Claude Code 的 `anthropic/alwaysLoad` 工具元数据，使其描述始终留在上下文中，
+其他 Paseo 工具仍保持延迟加载。预先加载所有工具的 Provider 会忽略此选项。
 
 名称必须匹配 `/^[a-z][a-z0-9_]*$/`，且不超过 64 个字符。如果名称与同一 Agent 的 Paseo
 工具或另一插件的工具冲突，会话打开会失败，并指出双方。一个插件内的重复名称也会导致

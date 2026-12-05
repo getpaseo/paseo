@@ -13,6 +13,9 @@ export type AgentMcpServerOptions = PaseoToolHostDependencies;
 
 type McpToolContext = ServerContext;
 
+/** Claude Code reads this tool `_meta` key to exempt one tool from tool search deferral. */
+const CLAUDE_ALWAYS_LOAD_META = { "anthropic/alwaysLoad": true } as const;
+
 function toMcpToolResult(result: PaseoToolResult): CallToolResult {
   const modelVisibleResult = addModelVisibleStructuredContent(result);
   return {
@@ -40,6 +43,7 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
       {
         title: tool.title,
         description: tool.description,
+        ...(tool.alwaysLoad ? { _meta: { ...CLAUDE_ALWAYS_LOAD_META } } : {}),
         // Paseo declares tool schemas through the `zod` root entry; the SDK types
         // its input schema through the `zod/v4` core entry. Both are the same zod
         // runtime, but the two entry points carry distinct type identities, so a
