@@ -4870,12 +4870,22 @@ export class AgentManager {
     }
   }
 
-  private checkPromptAdmission(agent: ActiveManagedAgent): Promise<unknown> | undefined {
-    return this.pluginLifecycle?.before("agent.prompt.before", {
-      agentId: agent.id,
-      provider: agent.provider,
-      model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
-    });
+  private checkPromptAdmission(
+    agent: ActiveManagedAgent,
+    promptStart: ForegroundPromptStart | undefined,
+  ): Promise<void> | undefined {
+    const session = agent.session;
+    if (!this.pluginLifecycle || promptStart?.admittedSession === session) return undefined;
+    return this.pluginLifecycle
+      .before("agent.prompt.before", {
+        agentId: agent.id,
+        provider: agent.provider,
+        model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+      })
+      .then(() => {
+        if (promptStart) promptStart.admittedSession = session;
+        return undefined;
+      });
   }
 
   private async startPendingForegroundTurn(params: {
@@ -4894,7 +4904,7 @@ export class AgentManager {
     let effectivePrompt = prompt;
     let providerDispatched = false;
     try {
-      const admission = this.checkPromptAdmission(agent);
+      const admission = this.checkPromptAdmission(agent, promptStart);
       if (admission) {
         pendingRun.checkingPromptAdmission = true;
         try {
@@ -5486,7 +5496,7 @@ export class AgentManager {
     if (!expectedTurnId || !agent.session.steerActiveTurn) {
       return { status: "unavailable" };
     }
-    const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
+    const result = await this.runSteerAdmission(agent, expectedTurnId, undefined, async () => {
       const admission = await agent.session.steerActiveTurn!(prompt, {
         ...toProviderSteerOptions(options),
         expectedTurnId,
@@ -5532,7 +5542,7 @@ export class AgentManager {
     }
 
     const result = agent.session.steerActiveTurn
-      ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+      ? await this.runSteerAdmission(agent, expectedTurnId, promptStart, async () => {
           const admission = await agent.session.steerActiveTurn!(prompt, {
             ...toProviderSteerOptions(options),
             expectedTurnId,
@@ -5592,11 +5602,12 @@ export class AgentManager {
   private async runSteerAdmission<T>(
     agent: ActiveManagedAgent,
     expectedTurnId: string,
+    promptStart: ForegroundPromptStart | undefined,
     operation: () => Promise<T>,
   ): Promise<T> {
     return this.runForegroundMutation(agent.id, async () => {
       this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
-      await this.checkPromptAdmission(agent);
+      await this.checkPromptAdmission(agent, promptStart);
       await this.drainSessionEvents(agent.id);
       this.agentStreamCoalescer.flushFor(agent.id);
       await this.timeline.settled({ agentId: agent.id });
@@ -5699,7 +5710,7 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         }
-        await this.checkPromptAdmission(agent);
+        await this.checkPromptAdmission(agent, promptStart);
         assertAdmission?.(agent);
         agent.pendingTurnClaim = "replacement";
         agent.lifecycle = "running";
