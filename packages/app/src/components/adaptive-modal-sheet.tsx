@@ -23,6 +23,7 @@ import {
   useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -693,7 +694,21 @@ function CompactSheetBody({
   );
 }
 
-export function AdaptiveModalSheet({
+export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
+  const panelActive = useRetainedPanelActive();
+  const active = !isWeb || panelActive;
+  const { visible, onClose } = props;
+
+  useEffect(() => {
+    if (!active && visible) onClose();
+  }, [active, visible, onClose]);
+
+  // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
+  // so a chat that freezes on the next commit cannot strand the overlay above another screen.
+  return active ? <AdaptiveModalSheetPresentation {...props} /> : null;
+}
+
+function AdaptiveModalSheetPresentation({
   header,
   showCloseButton = true,
   visible,
