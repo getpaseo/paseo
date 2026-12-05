@@ -313,7 +313,13 @@ export const MutableDaemonConfigSchema = z
         maxProcessConcurrency: z.number().int().positive(),
       })
       .optional(),
-    app: z.object({ baseUrl: z.string() }).optional(),
+    app: z
+      .object({
+        baseUrl: z.string(),
+        // COMPAT(defaultSidebarView): optional while older daemons omit it.
+        defaultSidebarView: z.string().trim().min(1).optional(),
+      })
+      .optional(),
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
     usage: z.object({ enabled: z.boolean() }).optional(),
