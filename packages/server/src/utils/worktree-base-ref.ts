@@ -7,10 +7,11 @@ interface Snapshot {
   upstreams: Map<string, string>;
   heads: Map<string, string>;
   remotes: string[];
+  fetchSpecs: Map<string, string[]>;
 }
 
 async function readRefs(cwd: string): Promise<Snapshot> {
-  const [refsResult, remotesResult] = await Promise.all([
+  const [refsResult, remotesResult, fetchSpecsResult] = await Promise.all([
     runGitCommand(
       [
         "for-each-ref",
@@ -22,6 +23,10 @@ async function readRefs(cwd: string): Promise<Snapshot> {
       { cwd },
     ),
     runGitCommand(["remote"], { cwd }),
+    runGitCommand(["config", "--get-regexp", "^remote\\..*\\.fetch$"], {
+      cwd,
+      acceptExitCodes: [0, 1],
+    }),
   ]);
   const refs = new Set<string>();
   const upstreams = new Map<string, string>();
@@ -47,18 +52,27 @@ async function readRefs(cwd: string): Promise<Snapshot> {
       heads.set(ref.slice("refs/remotes/".length, -"/HEAD".length), target);
     }
   }
-  return { refs, upstreams, heads, remotes };
+  const fetchSpecs = new Map<string, string[]>();
+  for (const line of fetchSpecsResult.stdout.split("\n")) {
+    const separator = line.indexOf(" ");
+    if (separator === -1) continue;
+    const remote = line.slice("remote.".length, separator - ".fetch".length);
+    fetchSpecs.set(remote, [...(fetchSpecs.get(remote) ?? []), line.slice(separator + 1)]);
+  }
+  return { refs, upstreams, heads, remotes, fetchSpecs };
 }
 function tracked(s: Snapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
   return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
 }
 function remoteForBranch(s: Snapshot, branch: string): string | undefined {
-  const origin = `refs/remotes/origin/${branch}`;
-  if (s.refs.has(origin)) return origin;
-  const matches = s.remotes
-    .map((remote) => `refs/remotes/${remote}/${branch}`)
-    .filter((ref) => s.refs.has(ref));
+  const cached = (remote: string) => {
+    const ref = trackingRefFor(s.fetchSpecs.get(remote) ?? [], { remote, branch });
+    return ref && s.refs.has(ref) ? ref : undefined;
+  };
+  const origin = cached("origin");
+  if (origin) return origin;
+  const matches = s.remotes.map(cached).filter((ref): ref is string => !!ref);
   return matches.length === 1 ? matches[0] : undefined;
 }
 async function currentBranch(cwd: string): Promise<string | null> {
@@ -197,8 +211,23 @@ export async function resolveRemoteBranchBaseRef(
   { remote, branch }: RemoteBranch,
 ): Promise<string | null> {
   if (isInvalidBaseInput(branch)) return null;
+  const destination = trackingRefFor(await remoteFetchSpecs(cwd, remote), { remote, branch });
+  if (!destination) return null;
+  await fetchRemoteRef(cwd, remote, `refs/heads/${branch}`, destination);
+  const result = await runGitCommand(["show-ref", "--verify", "--quiet", destination], {
+    cwd,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0 ? destination : null;
+}
+
+/**
+ * The tracking ref a remote's fetch mapping keeps for one of its branches. Without a mapping for
+ * the branch it is the conventional `refs/remotes/<remote>/<branch>`. Returns null when several
+ * refs track the branch, or when the candidate ref tracks a different remote branch.
+ */
+function trackingRefFor(specs: string[], { remote, branch }: RemoteBranch): string | null {
   const source = `refs/heads/${branch}`;
-  const specs = await remoteFetchSpecs(cwd, remote);
   const destinations = new Set(
     specs
       .map(parseRefspec)
@@ -209,13 +238,7 @@ export async function resolveRemoteBranchBaseRef(
   if (destinations.size > 1) return null;
   const destination = [...destinations][0] ?? `refs/remotes/${remote}/${branch}`;
   const trackedSources = specs.map((spec) => sourceForRefspec(spec, destination)).filter(Boolean);
-  if (trackedSources.some((candidate) => candidate !== source)) return null;
-  await fetchRemoteRef(cwd, remote, source, destination);
-  const result = await runGitCommand(["show-ref", "--verify", "--quiet", destination], {
-    cwd,
-    acceptExitCodes: [0, 1, 128],
-  });
-  return result.exitCode === 0 ? destination : null;
+  return trackedSources.every((candidate) => candidate === source) ? destination : null;
 }
 
 async function fetchRemoteRef(
