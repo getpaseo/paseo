@@ -61,8 +61,13 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
-import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard";
+import { isNative } from "@/constants/platform";
+import { usesDesktopPopoverSpacing } from "@/constants/presentation";
+import {
+  hasSoftwareKeyboard,
+  useHardwareKeyboardPresent,
+  type KeyboardInputEvent,
+} from "@/keyboard";
 import {
   buildProviderQualifiedDescription,
   buildSelectedTriggerLabel,
@@ -105,7 +110,7 @@ const DESKTOP_PROVIDER_VIEW_BASE_HEIGHT = 80;
 const DESKTOP_MODEL_ROW_HEIGHT = 40;
 
 /** Fixed picker row heights so virtualized lists can mount directly at the selected row via `getItemLayout`. */
-export const MODEL_PICKER_ROW_HEIGHT = isWeb ? 36 : 44;
+export const MODEL_PICKER_ROW_HEIGHT = usesDesktopPopoverSpacing ? 36 : 44;
 export const MODEL_PICKER_HEADING_HEIGHT = 32;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
@@ -386,7 +391,7 @@ export function useModelBrowser({
   selectedProvider,
   selectedModel,
   isLoading,
-  autoFocusSearch = isWeb,
+  autoFocusSearch = !hasSoftwareKeyboard,
   profiles = null,
   serverId = null,
 }: ModelBrowserInput): ModelBrowserState {
@@ -1649,7 +1654,7 @@ function ModelSearchEmptyState() {
 // React Native Web blurs the focused input on every scroll in "on-drag" mode, including wheel
 // scrolls and the scroll that reveals an arrowed-to row. That moves focus out of search, so
 // typing stops and Enter lands on the header's Back button. Only a native keyboard needs it.
-const MODEL_LIST_KEYBOARD_DISMISS_MODE = isNative ? "on-drag" : "none";
+const MODEL_LIST_KEYBOARD_DISMISS_MODE = hasSoftwareKeyboard ? "on-drag" : "none";
 
 interface ModelBrowserKeyboardBinding {
   view: ModelBrowserView;
