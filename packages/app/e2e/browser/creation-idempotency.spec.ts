@@ -1807,3 +1807,140 @@ for (const correction of ["delete", "edit"] as const) {
     }
   });
 }
+
+test("a peer with a cached failure observes another tab's pending retry before editing it", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const frames = await loadSessionMessageReaders();
+  const peer = await page.context().newPage();
+  let primaryRequests = 0;
+  let peerRequests = 0;
+  let observations = 0;
+  await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = browser.connectToServer();
+    browser.onMessage((frame) => {
+      if (frames.client(frame)?.type === "agent.create.request") primaryRequests++;
+      server.send(frame);
+    });
+    server.onMessage((frame) => browser.send(frame));
+  });
+  await peer.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = browser.connectToServer();
+    browser.onMessage((frame) => {
+      const message = frames.client(frame);
+      if (message?.type === "agent.create.request") peerRequests++;
+      if (message?.type === "creation.subscribe.request") observations++;
+      server.send(frame);
+    });
+    server.onMessage((frame) => browser.send(frame));
+  });
+  const client = await connectNewWorkspaceDaemonClient();
+  try {
+    await creation.openAgentDraft();
+    const draftTab = (await page
+      .locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible')
+      .getAttribute("data-testid"))!;
+    await page.waitForFunction(
+      (id) =>
+        (localStorage.getItem("workspace-layout-state") ?? "").includes(
+          id.slice("workspace-tab-".length),
+        ),
+      draftTab,
+    );
+    await peer.goto(page.url());
+    await peer.getByTestId(draftTab).filter({ visible: true }).click();
+    await startup.fail();
+    await fillComposerDraft(peer, "The shared original task");
+    await peer.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect(
+      peer
+        .getByText(/Creation startup failed for test/)
+        .filter({ visible: true })
+        .first(),
+    ).toBeVisible();
+    await startup.hold();
+    await fillComposerDraft(page, "The shared original task");
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect.poll(() => primaryRequests).toBe(1);
+    const before = observations;
+    await fillComposerDraft(peer, "An edited task while the other tab is starting");
+    await peer.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect.poll(() => observations).toBeGreaterThan(before);
+    expect(peerRequests).toBe(1);
+    expect((await client.fetchAgents()).entries).toHaveLength(0);
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    expect(peerRequests).toBe(1);
+  } finally {
+    await startup.release();
+    await peer.close();
+    await client.close();
+  }
+});
+
+test("consumed plugin metadata clears in a peer before its next new-workspace task", async ({
+  creation,
+  composerMetadata,
+  startup,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const peer = await page.context().newPage();
+  const frames = await loadSessionMessageReaders();
+  const submitted: unknown[] = [];
+  await peer.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = browser.connectToServer();
+    browser.onMessage((frame) => {
+      const message = frames.client(frame);
+      if (message?.type === "workspace.create.request") submitted.push(message.agent);
+      server.send(frame);
+    });
+    server.onMessage((frame) => browser.send(frame));
+  });
+  const client = await connectNewWorkspaceDaemonClient();
+  try {
+    await creation.openWorkspaceForm("local", { approvePlugins: ["composer-metadata"] });
+    await peer.goto(page.url());
+    await expect(composerLocator(peer)).toBeEditable();
+    await composerMetadata.set({ "composer-metadata.tag": "first-task-only" });
+    await peer.waitForFunction(
+      () =>
+        (
+          globalThis as typeof globalThis & {
+            metadataComposer?: { agent: { metadata: Record<string, unknown> } };
+          }
+        ).metadataComposer?.agent.metadata["composer-metadata.tag"] === "first-task-only",
+    );
+    await creation.submitPrompt("Consume the tagged task", "Create");
+    await startup.release();
+    await creation.expectPromptVisible("Consume the tagged task");
+    await peer.waitForFunction(() => {
+      const composer = (
+        globalThis as typeof globalThis & {
+          metadataComposer?: { context: string; agent: { metadata: Record<string, unknown> } };
+        }
+      ).metadataComposer;
+      return (
+        composer?.context === "new-workspace" &&
+        composer.agent.metadata["composer-metadata.tag"] === undefined
+      );
+    });
+    await fillComposerDraft(peer, "A new task without the old metadata");
+    await peer.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(
+      peer
+        .getByTestId("user-message")
+        .filter({ visible: true, hasText: "A new task without the old metadata" }),
+    ).toBeVisible();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).not.toHaveProperty("metadata");
+    expect((await client.fetchAgents()).entries).toHaveLength(2);
+  } finally {
+    await startup.release();
+    await peer.close();
+    await client.close();
+  }
+});

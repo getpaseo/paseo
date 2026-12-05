@@ -58,6 +58,7 @@ export interface DraftStoreState {
   drafts: Record<string, DraftRecord>;
   createModalDraft: DraftRecord | null;
   metadataByDraftKey?: Record<string, Record<string, JsonValue>>;
+  metadataVersionByDraftKey?: Record<string, number>;
   creationIdByDraftKey?: Record<string, string | null>;
   creationVersionByDraftKey?: Record<string, number>;
 }
@@ -146,6 +147,7 @@ export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject(
   drafts: z.record(z.string(), DraftRecordSchema),
   createModalDraft: DraftRecordSchema.nullable(),
   metadataByDraftKey: z.record(z.string(), z.record(z.string(), z.json())).optional(),
+  metadataVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
   creationIdByDraftKey: z.record(z.string(), z.string().nullable()).optional(),
   creationVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
 });
@@ -295,18 +297,35 @@ function isIncomingDraftRecordNewer(
   return incoming.version > local.version;
 }
 
-/** Missing snapshot entries do not revoke another window's retained scopes. */
-function mergePersistedDraftMap<T>(
-  local: Record<string, T> | undefined,
-  incoming: Record<string, T> | undefined,
-): Record<string, T> | undefined {
-  let next = local;
-  for (const [key, value] of Object.entries(incoming ?? {})) {
-    if (equal(local?.[key], value)) continue;
-    if (!next || next === local) next = { ...local };
-    next[key] = value;
+/** A version without a value is a clear; omitted unversioned scopes are untouched. */
+function mergeDraftMetadata(local: DraftStoreState, incoming: DraftStoreState) {
+  let metadata = local.metadataByDraftKey;
+  let versions = local.metadataVersionByDraftKey;
+  const values = incoming.metadataByDraftKey;
+  if (!values) return { metadata, versions };
+  const localVersions = local.metadataVersionByDraftKey ?? {};
+  const incomingVersions = incoming.metadataVersionByDraftKey ?? {};
+  const keys = new Set([...Object.keys(values), ...Object.keys(incomingVersions)]);
+  for (const key of keys) {
+    const previousVersion = localVersions[key] ?? 0;
+    const nextVersion = incomingVersions[key] ?? 0;
+    if (nextVersion < previousVersion || (nextVersion === previousVersion && nextVersion > 0))
+      continue;
+    const value = values[key];
+    if (value === undefined && nextVersion === 0) continue;
+    if (!equal(metadata?.[key], value)) {
+      if (!metadata || metadata === local.metadataByDraftKey)
+        metadata = { ...local.metadataByDraftKey };
+      if (value === undefined) delete metadata[key];
+      else metadata[key] = value;
+    }
+    if (nextVersion > previousVersion) {
+      if (!versions || versions === local.metadataVersionByDraftKey)
+        versions = { ...local.metadataVersionByDraftKey };
+      versions[key] = nextVersion;
+    }
   }
-  return next;
+  return { metadata, versions };
 }
 
 function mergeCreationOwners(local: DraftStoreState, incoming: DraftStoreState) {
@@ -368,12 +387,13 @@ export function mergeDraftStoreStates(
     createModalChanged = true;
   }
 
-  const metadata = mergePersistedDraftMap(local.metadataByDraftKey, incoming.metadataByDraftKey);
+  const { metadata, versions: metadataVersions } = mergeDraftMetadata(local, incoming);
   const { owners, versions } = mergeCreationOwners(local, incoming);
   if (
     !draftsChanged &&
     !createModalChanged &&
     metadata === local.metadataByDraftKey &&
+    metadataVersions === local.metadataVersionByDraftKey &&
     owners === local.creationIdByDraftKey &&
     versions === local.creationVersionByDraftKey
   ) {
@@ -384,6 +404,7 @@ export function mergeDraftStoreStates(
     drafts: nextDrafts,
     createModalDraft: nextCreateModalDraft,
     ...(metadata ? { metadataByDraftKey: metadata } : {}),
+    ...(metadataVersions ? { metadataVersionByDraftKey: metadataVersions } : {}),
     ...(owners ? { creationIdByDraftKey: owners } : {}),
     ...(versions ? { creationVersionByDraftKey: versions } : {}),
   };

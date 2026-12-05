@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -100,6 +101,7 @@ interface DraftStoreRuntimeState {
    * with an emptied prompt: a plugin's choice outlives the text until the draft is sent.
    */
   metadataByDraftKey: Record<string, Record<string, JsonValue>>;
+  metadataVersionByDraftKey: Record<string, number>;
   creationIdByDraftKey: Record<string, string | null>;
   creationVersionByDraftKey: Record<string, number>;
 }
@@ -176,6 +178,7 @@ function persistedDraftState({
   drafts,
   createModalDraft,
   metadataByDraftKey,
+  metadataVersionByDraftKey,
   creationIdByDraftKey,
   creationVersionByDraftKey,
 }: DraftStore) {
@@ -183,6 +186,7 @@ function persistedDraftState({
     drafts,
     createModalDraft,
     metadataByDraftKey,
+    metadataVersionByDraftKey,
     creationIdByDraftKey,
     creationVersionByDraftKey,
   };
@@ -367,6 +371,7 @@ export const useDraftStore = create<DraftStore>()(
       attachmentFocusRequestByDraftKey: {},
       textReplacementRequestByDraftKey: {},
       metadataByDraftKey: {},
+      metadataVersionByDraftKey: {},
       creationIdByDraftKey: {},
       creationVersionByDraftKey: {},
 
@@ -600,8 +605,16 @@ export const useDraftStore = create<DraftStore>()(
       patchDraftMetadata: ({ draftKey, patch }) => {
         set((state) => {
           const next = applyMetadataPatch(state.metadataByDraftKey[draftKey] ?? {}, patch);
+          if (equal(state.metadataByDraftKey[draftKey] ?? {}, next)) return state;
           const { [draftKey]: _previous, ...others } = state.metadataByDraftKey;
           return {
+            metadataVersionByDraftKey: {
+              ...state.metadataVersionByDraftKey,
+              [draftKey]: Math.max(
+                Date.now(),
+                (state.metadataVersionByDraftKey[draftKey] ?? 0) + 1,
+              ),
+            },
             metadataByDraftKey:
               Object.keys(next).length > 0 ? { ...others, [draftKey]: next } : others,
           };
@@ -612,7 +625,16 @@ export const useDraftStore = create<DraftStore>()(
         set((state) => {
           if (!(draftKey in state.metadataByDraftKey)) return state;
           const { [draftKey]: _removed, ...others } = state.metadataByDraftKey;
-          return { metadataByDraftKey: others };
+          return {
+            metadataByDraftKey: others,
+            metadataVersionByDraftKey: {
+              ...state.metadataVersionByDraftKey,
+              [draftKey]: Math.max(
+                Date.now(),
+                (state.metadataVersionByDraftKey[draftKey] ?? 0) + 1,
+              ),
+            },
+          };
         });
       },
 
@@ -737,6 +759,7 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     drafts: state.drafts,
     createModalDraft: state.createModalDraft,
     metadataByDraftKey: state.metadataByDraftKey,
+    metadataVersionByDraftKey: state.metadataVersionByDraftKey,
     creationIdByDraftKey: state.creationIdByDraftKey,
     creationVersionByDraftKey: state.creationVersionByDraftKey,
   };
@@ -768,6 +791,7 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     drafts: merged.drafts,
     createModalDraft: merged.createModalDraft,
     metadataByDraftKey: merged.metadataByDraftKey ?? state.metadataByDraftKey,
+    metadataVersionByDraftKey: merged.metadataVersionByDraftKey ?? state.metadataVersionByDraftKey,
     creationIdByDraftKey: merged.creationIdByDraftKey ?? state.creationIdByDraftKey,
     creationVersionByDraftKey: merged.creationVersionByDraftKey ?? state.creationVersionByDraftKey,
     ...(textReplacementChanged

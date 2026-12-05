@@ -1972,3 +1972,207 @@ it("keeps modern admission across an unsent automatic replay and reload", async 
   expect(transmissions).toBe(2);
   sdk.close();
 });
+
+it("refreshes a peer's cached failure before allowing an edited retry", async () => {
+  const disk = storage();
+  const a = creationsFor(disk);
+  const b = creationsFor(disk);
+  const original = { ...request, initialPrompt: "Original shared task" };
+  let sends = 0;
+  const fail = async ({
+    idempotencyKey,
+    onEvent,
+  }: {
+    idempotencyKey: string;
+    onEvent: (snapshot: CreationSnapshot) => void;
+  }) => {
+    sends++;
+    onEvent({ ...failure({ kind: "agent", idempotencyKey, unknown: false }), revision: sends * 2 });
+    throw new Error("Conclusive failure");
+  };
+  await expect(
+    a.submit({ ...scope, kind: "agent", request: original, send: fail }),
+  ).rejects.toThrow("Conclusive failure");
+  await expect(
+    b.submit({ ...scope, kind: "agent", request: original, send: fail }),
+  ).rejects.toThrow("Conclusive failure");
+  await expect(
+    a.submit({
+      ...scope,
+      kind: "agent",
+      request: original,
+      send: async () => {
+        sends++;
+        throw new Error("Response lost");
+      },
+    }),
+  ).rejects.toThrow("Response lost");
+  await expect(
+    b.submit({
+      ...scope,
+      kind: "agent",
+      request: { ...original, initialPrompt: "Edited shared task" },
+      send: async () => {
+        sends++;
+      },
+    }),
+  ).rejects.toThrow(DraftCreationOutcomeUnknownError);
+  expect(sends).toBe(3);
+});
+
+it("serializes concurrent admissions from independently mounted controllers", async () => {
+  const disk = storage();
+  const controllers = [creationsFor(disk), creationsFor(disk)];
+  let sends = 0;
+  const results = await Promise.allSettled(
+    controllers.map((controller, index) =>
+      controller.submit({
+        ...scope,
+        kind: "agent",
+        request: { ...request, initialPrompt: `Concurrent task ${index}` },
+        send: async () => {
+          sends++;
+          throw new Error("Response lost");
+        },
+      }),
+    ),
+  );
+  expect(sends).toBe(1);
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+});
+
+it("does not let an older operation's progress replace a newer peer admission", async () => {
+  const disk = storage();
+  const a = creationsFor(disk);
+  const b = creationsFor(disk);
+  const released = deferredValue<void>();
+  const failed = deferredValue<void>();
+  let later!: () => void;
+  const first = a.submit({
+    ...scope,
+    kind: "agent",
+    request,
+    send: async ({ idempotencyKey, onEvent }) => {
+      onEvent(failure({ kind: "agent", idempotencyKey, unknown: false }));
+      failed.resolve();
+      later = () =>
+        onEvent({
+          ...failure({ kind: "agent", idempotencyKey, unknown: false }),
+          phase: "completed",
+          revision: 3,
+          error: null,
+        });
+      await released.promise;
+    },
+  });
+  await failed.promise;
+  // Reading in B waits for the failure checkpoint through the shared admission lock.
+  await a.worktreeSlug({ ...scope, proposed: "progress-barrier" });
+  await expect(
+    b.submit({
+      ...scope,
+      kind: "agent",
+      request: { ...request, initialPrompt: "Peer retry" },
+      send: async () => {
+        throw new Error("Peer response lost");
+      },
+    }),
+  ).rejects.toThrow("Peer response lost");
+  later();
+  released.resolve();
+  await first;
+  await expect(
+    creationsFor(disk).submit({
+      ...scope,
+      kind: "agent",
+      request: { ...request, initialPrompt: "Third idea" },
+      send: async () => "must not send",
+    }),
+  ).rejects.toThrow(DraftCreationOutcomeUnknownError);
+});
+
+it("does not roll back a peer's pending admission when an older local request was not sent", async () => {
+  const disk = storage();
+  const a = creationsFor(disk);
+  const b = creationsFor(disk);
+  const queued = deferredValue<void>();
+  const release = deferredValue<void>();
+  const first = a.submit({
+    ...scope,
+    kind: "agent",
+    request,
+    send: async () => {
+      queued.resolve();
+      await release.promise;
+      throw new NotSentError("Local frame canceled");
+    },
+  });
+  const rejected = expect(first).rejects.toThrow("Local frame canceled");
+  await queued.promise;
+  await expect(
+    b.submit({
+      ...scope,
+      kind: "agent",
+      request,
+      send: async () => {
+        throw new Error("Peer response lost");
+      },
+    }),
+  ).rejects.toThrow("Peer response lost");
+  release.resolve();
+  await rejected;
+  await expect(
+    creationsFor(disk).submit({
+      ...scope,
+      kind: "agent",
+      request: { ...request, initialPrompt: "Edited after cancellation" },
+      send: async () => "must not send",
+    }),
+  ).rejects.toThrow(DraftCreationOutcomeUnknownError);
+});
+
+it("retains shared completion when another tab's identical retry was not sent", async () => {
+  const disk = storage();
+  const a = creationsFor(disk);
+  const b = creationsFor(disk);
+  const active = deferredValue<void>();
+  const finish = deferredValue<void>();
+  const queued = deferredValue<void>();
+  const cancel = deferredValue<void>();
+  const first = a.submit({
+    ...scope,
+    kind: "agent",
+    request,
+    send: async ({ idempotencyKey, onEvent }) => {
+      active.resolve();
+      await finish.promise;
+      onEvent({
+        ...failure({ kind: "agent", idempotencyKey, unknown: false }),
+        phase: "completed",
+        revision: 3,
+        error: null,
+      });
+    },
+  });
+  await active.promise;
+  const second = b.submit({
+    ...scope,
+    kind: "agent",
+    request,
+    send: async () => {
+      queued.resolve();
+      await cancel.promise;
+      throw new NotSentError("Peer canceled");
+    },
+  });
+  const rejected = expect(second).rejects.toThrow("Peer canceled");
+  await queued.promise;
+  finish.resolve();
+  await first;
+  cancel.resolve();
+  await rejected;
+  const values = await disk.getItem(
+    `draft-creation:${JSON.stringify([scope.serverId, scope.draftId])}`,
+  );
+  expect(JSON.parse(values!).attempt.outcome).toBe("completed");
+});

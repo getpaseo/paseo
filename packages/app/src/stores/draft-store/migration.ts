@@ -102,6 +102,7 @@ export const PersistedDraftStoreSchema = z.strictObject({
   drafts: z.record(z.string(), PersistedDraftRecordSchema).optional(),
   createModalDraft: PersistedDraftRecordSchema.nullable().optional(),
   metadataByDraftKey: z.record(z.string(), z.record(z.string(), z.json())).optional(),
+  metadataVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
   creationIdByDraftKey: z.record(z.string(), z.string().nullable()).optional(),
   creationVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
 });
@@ -256,6 +257,9 @@ export async function migratePersistedState(
     drafts: migrateNewWorkspaceDraftKeys(nextDrafts),
     createModalDraft,
     ...(input.metadataByDraftKey ? { metadataByDraftKey: input.metadataByDraftKey } : {}),
+    ...(input.metadataVersionByDraftKey
+      ? { metadataVersionByDraftKey: input.metadataVersionByDraftKey }
+      : {}),
     ...(input.creationIdByDraftKey ? { creationIdByDraftKey: input.creationIdByDraftKey } : {}),
     ...(input.creationVersionByDraftKey
       ? { creationVersionByDraftKey: input.creationVersionByDraftKey }

@@ -305,8 +305,7 @@ async function submitAgentWithWorkspaceReceipt(input: {
       request: input.request,
       observe: (kind, key, onEvent) =>
         input.client.waitForCreation(kind, key, (snapshot) => {
-          onEvent(snapshot);
-          onSnapshot(snapshot);
+          if (onEvent(snapshot)) onSnapshot(snapshot);
         }),
     });
     return (

@@ -20,6 +20,7 @@ describe("a draft's plugin metadata", () => {
     useDraftStore.setState({
       drafts: {},
       metadataByDraftKey: {},
+      metadataVersionByDraftKey: {},
       creationIdByDraftKey: {},
       createModalDraft: null,
       textReplacementRequestByDraftKey: {},
@@ -164,7 +165,12 @@ describe("a draft's plugin metadata", () => {
 });
 
 it("allocates a fresh creation identity for an explicit content draft after retirement and reload", async () => {
-  useDraftStore.setState({ drafts: {}, metadataByDraftKey: {}, creationIdByDraftKey: {} });
+  useDraftStore.setState({
+    drafts: {},
+    metadataByDraftKey: {},
+    metadataVersionByDraftKey: {},
+    creationIdByDraftKey: {},
+  });
   const input = { serverId, draftKey, proposedId: "explicit-fork-route" };
   const original = await prepareDraftCreation(input);
   const store = useDraftStore.getState();
@@ -191,7 +197,12 @@ it("allocates a fresh creation identity for an explicit content draft after reti
 });
 
 it("reclaims a prepared ID retired before admission without overriding a newer owner", async () => {
-  useDraftStore.setState({ drafts: {}, metadataByDraftKey: {}, creationIdByDraftKey: {} });
+  useDraftStore.setState({
+    drafts: {},
+    metadataByDraftKey: {},
+    metadataVersionByDraftKey: {},
+    creationIdByDraftKey: {},
+  });
   const input = { serverId, draftKey, proposedId: "explicit-route-to-claim" };
   const prepared = await prepareDraftCreation(input);
   useDraftStore.getState().clearDraftCreationId(input);
@@ -212,6 +223,7 @@ describe("cross-window draft storage sync", () => {
       createModalDraft: null,
       creationIdByDraftKey: {},
       metadataByDraftKey: {},
+      metadataVersionByDraftKey: {},
       textReplacementRequestByDraftKey: {},
     });
   });
@@ -341,6 +353,7 @@ describe("cross-window creation ownership", () => {
       drafts: {},
       createModalDraft: null,
       metadataByDraftKey: {},
+      metadataVersionByDraftKey: {},
       creationIdByDraftKey: {},
       textReplacementRequestByDraftKey: {},
     });
@@ -442,6 +455,7 @@ it("rejects stale retirement snapshots after a newer creation is admitted", asyn
     drafts: {},
     createModalDraft: null,
     metadataByDraftKey: {},
+    metadataVersionByDraftKey: {},
     creationIdByDraftKey: {},
     creationVersionByDraftKey: {},
   });
@@ -483,4 +497,46 @@ it("rejects stale retirement snapshots after a newer creation is admitted", asyn
     }),
   );
   expect(useDraftStore.getState().getDraftCreationId(input)).toBe(admitted);
+});
+
+it("propagates consumed metadata and patch deletions without resurrecting them from an older peer", () => {
+  useDraftStore.setState({
+    drafts: {},
+    createModalDraft: null,
+    metadataByDraftKey: {},
+    metadataVersionByDraftKey: {},
+  });
+  useDraftStore.getState().editDraftText({ draftKey, text: "First task" });
+  useDraftStore.getState().patchDraftMetadata({ draftKey, patch: { "plugin.review": true } });
+  const olderState = useDraftStore.getState();
+  const older = useDraftStore.persist.getOptions().partialize!(olderState);
+  useDraftStore.getState().clearDraftInput({ draftKey, lifecycle: "sent" });
+  useDraftStore.getState().clearDraftMetadata({ draftKey });
+  const consumed = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
+  useDraftStore.setState(olderState);
+  useDraftStore.getState().patchDraftMetadata({ draftKey: "unrelated", patch: { keep: true } });
+  expect(
+    applyPersistedDraftStorageUpdate(
+      JSON.stringify({ version: DRAFT_STORE_VERSION, state: consumed }),
+    ),
+  ).toBe(true);
+  expect(useDraftStore.getState().metadataByDraftKey).toEqual({ unrelated: { keep: true } });
+  applyPersistedDraftStorageUpdate(JSON.stringify({ version: DRAFT_STORE_VERSION, state: older }));
+  useDraftStore.getState().editDraftText({ draftKey, text: "Next task" });
+  expect(
+    useDraftStore.persist.getOptions().partialize!(useDraftStore.getState()).metadataByDraftKey?.[
+      draftKey
+    ],
+  ).toBeUndefined();
+  useDraftStore.getState().patchDraftMetadata({ draftKey, patch: { flag: true } });
+  const selected = useDraftStore.getState();
+  useDraftStore.getState().patchDraftMetadata({ draftKey, patch: { flag: null } });
+  const cleared = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
+  useDraftStore.setState(selected);
+  expect(
+    applyPersistedDraftStorageUpdate(
+      JSON.stringify({ version: DRAFT_STORE_VERSION, state: cleared }),
+    ),
+  ).toBe(true);
+  expect(useDraftStore.getState().metadataByDraftKey[draftKey]).toBeUndefined();
 });
