@@ -83,7 +83,12 @@ function deferredTransport(
       if (closed) runCleanups();
     },
   };
-  void open(scope)
+  // Open inside a microtask so the handlers below attach before Node runs its nextTick queue.
+  // A connect that fails synchronously (EHOSTDOWN, EHOSTUNREACH) emits its socket error from
+  // that queue. If a reconnect timer opens the socket, the error runs ahead of promise callbacks
+  // and finds no `error` listener, and the daemon crashes.
+  void Promise.resolve()
+    .then(() => open(scope))
     .then((opened) => {
       if (!opened) return;
       const { describeError = (error: unknown) => error } = opened;
