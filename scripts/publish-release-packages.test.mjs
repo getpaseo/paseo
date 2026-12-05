@@ -381,3 +381,60 @@ test("refuses an older beta retry before it can move any newer beta tag backward
   );
   assert.ok(calls.every((args) => args[0] === "view"));
 });
+
+test("canary publishes selected workspaces only with the canary tag", async () => {
+  for (const target of ["@getpaseo/highlight", "all"]) {
+    const calls = [];
+    const version = "0.17.0-canary.123";
+    const published = new Set();
+    await publishReleasePackages(
+      { version, canarySuffix: "canary.123", package: target },
+      {
+        sleep: noSleep,
+        runNpm(args) {
+          calls.push(args);
+          if (args[0] === "view" && args[2] === "version") {
+            return published.has(args[1]) ? ok(JSON.stringify(version)) : fail("E404");
+          }
+          if (args[0] === "publish") {
+            published.add(
+              `${args.find((arg) => arg.startsWith("--workspace=")).slice(12)}@${version}`,
+            );
+            return ok();
+          }
+          throw new Error(`Unexpected npm call: ${args.join(" ")}`);
+        },
+      },
+    );
+    const publishes = calls.filter((args) => args[0] === "publish");
+    assert.deepEqual(
+      publishes.map((args) => args[1].slice(12)),
+      target === "all" ? PUBLISH_WORKSPACES : [target],
+    );
+    for (const args of publishes) assert.deepEqual(args.slice(-2), ["--tag", "canary"]);
+    assert.ok(calls.every((args) => args[0] !== "dist-tag" && args[2] !== "dist-tags"));
+  }
+});
+
+test("canary rejects unsafe suffixes and non-leaf targets", async () => {
+  for (const suffix of ["", "beta.1", "canary.1;echo", "canary..1"]) {
+    await assert.rejects(
+      () =>
+        publishReleasePackages({
+          version: `0.17.0-${suffix}`,
+          canarySuffix: suffix,
+          package: "all",
+        }),
+      /canary/i,
+    );
+  }
+  await assert.rejects(
+    () =>
+      publishReleasePackages({
+        version: "0.17.0-canary.1",
+        canarySuffix: "canary.1",
+        package: "@getpaseo/cli",
+      }),
+    /package/i,
+  );
+});
