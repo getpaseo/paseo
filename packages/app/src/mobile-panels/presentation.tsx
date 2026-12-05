@@ -1,5 +1,5 @@
 import { useId, useMemo, type ComponentProps, type ReactNode } from "react";
-import { Pressable, StyleSheet } from "react-native";
+import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
@@ -17,7 +17,7 @@ interface MobilePanelOverlayProps {
   presentation?: "overlay" | "dock";
   dockVisible?: boolean;
   frameStyle?: ComponentProps<typeof Animated.View>["style"];
-  panelStyle?: ComponentProps<typeof Animated.View>["style"];
+  panelStyle?: StyleProp<ViewStyle>;
 }
 
 export function MobilePanelOverlay({
@@ -29,22 +29,97 @@ export function MobilePanelOverlay({
   dockVisible = false,
   frameStyle,
 }: MobilePanelOverlayProps) {
-  const { leftPanelWidth, position, windowWidth } = useMobilePanelsRuntime();
-  const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
   const overlayOpen = useIsMobilePanelActive(panel);
   const docked = presentation === "dock";
   const isOpen = docked ? dockVisible : overlayOpen;
   const hostId = useId();
+
+  if (docked) {
+    // In dock mode the overlay layers never animate via Reanimated. Mounting plain Views keeps
+    // the sidebar root out of ReanimatedCommitHook's per-commit ShadowTree cloning on Android;
+    // `frameStyle` may still carry an animated width (Explorer sidebar), so keep Animated.View on
+    // the outer frame only when `frameStyle` is provided.
+    let dockPointerEvents: "auto" | "box-none" | "none" = "box-none";
+    if (isWeb) {
+      dockPointerEvents = isOpen ? "auto" : "none";
+    }
+    const content = (
+      <View style={styles.dockedPanel}>
+        <View pointerEvents={isOpen ? "auto" : "none"} style={[styles.dockedPanel, panelStyle]}>
+          <WindowChromeRootRegion corners="both">{children}</WindowChromeRootRegion>
+        </View>
+      </View>
+    );
+    if (frameStyle) {
+      return (
+        <Animated.View
+          accessibilityElementsHidden={!isOpen}
+          collapsable={false}
+          importantForAccessibility={isOpen ? "auto" : "no-hide-descendants"}
+          nativeID={`${panel}-gesture-host-${hostId}`}
+          pointerEvents={dockPointerEvents}
+          style={[styles.dock, frameStyle, !dockVisible && { display: "none" }]}
+        >
+          {content}
+        </Animated.View>
+      );
+    }
+    return (
+      <View
+        accessibilityElementsHidden={!isOpen}
+        collapsable={false}
+        importantForAccessibility={isOpen ? "auto" : "no-hide-descendants"}
+        nativeID={`${panel}-gesture-host-${hostId}`}
+        pointerEvents={dockPointerEvents}
+        style={[styles.dock, !dockVisible && { display: "none" }]}
+      >
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <MobilePanelOverlayAnimated
+      closeGesture={closeGesture}
+      panel={panel}
+      panelStyle={panelStyle}
+      frameStyle={frameStyle}
+      isOpen={isOpen}
+      hostId={hostId}
+    >
+      {children}
+    </MobilePanelOverlayAnimated>
+  );
+}
+
+function MobilePanelOverlayAnimated({
+  children,
+  closeGesture,
+  panel,
+  panelStyle,
+  frameStyle,
+  isOpen,
+  hostId,
+}: {
+  children: ReactNode;
+  closeGesture: GestureType;
+  panel: OverlayPanel;
+  panelStyle?: ComponentProps<typeof Animated.View>["style"];
+  frameStyle?: ComponentProps<typeof Animated.View>["style"];
+  isOpen: boolean;
+  hostId: string;
+}) {
+  const { leftPanelWidth, position, windowWidth } = useMobilePanelsRuntime();
+  const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
   const isLeft = panel === "agent-list";
   const width = isLeft ? leftPanelWidth : windowWidth;
 
   const sidebarAnimatedStyle = useAnimatedStyle(() => {
-    if (docked) return { transform: [{ translateX: 0 }] };
     const frame = getMobilePanelFrame(position.value, width);
     return {
       transform: [{ translateX: isLeft ? frame.leftTranslateX : frame.rightTranslateX }],
     };
-  }, [docked, isLeft, width]);
+  }, [isLeft, width]);
 
   const backdropAnimatedStyle = useAnimatedStyle(() => {
     const frame = getMobilePanelFrame(position.value, width);
@@ -52,7 +127,6 @@ export function MobilePanelOverlay({
   }, [isLeft, width]);
 
   const overlayAnimatedStyle = useAnimatedStyle(() => {
-    if (docked) return { opacity: 1, display: "flex" as const, pointerEvents: "box-none" as const };
     const isVisible = isLeft ? position.value < 0 : position.value > 0;
     if (isWeb) {
       return { display: isVisible ? ("flex" as const) : ("none" as const) };
@@ -63,7 +137,7 @@ export function MobilePanelOverlay({
       opacity: isVisible ? 1 : 0,
       pointerEvents: isVisible ? ("box-none" as const) : ("none" as const),
     };
-  }, [docked, isLeft]);
+  }, [isLeft]);
 
   const positionedPanelStyle = isLeft ? styles.leftPanel : styles.rightPanel;
   const backdropStyle = useMemo(
@@ -71,14 +145,8 @@ export function MobilePanelOverlay({
     [backdropAnimatedStyle],
   );
   const combinedPanelStyle = useMemo(
-    () => [
-      docked ? styles.dockedPanel : styles.panel,
-      !docked && positionedPanelStyle,
-      !docked && { width },
-      panelStyle,
-      sidebarAnimatedStyle,
-    ],
-    [docked, panelStyle, positionedPanelStyle, sidebarAnimatedStyle, width],
+    () => [styles.panel, positionedPanelStyle, { width }, panelStyle, sidebarAnimatedStyle],
+    [panelStyle, positionedPanelStyle, sidebarAnimatedStyle, width],
   );
   let overlayPointerEvents: "auto" | "box-none" | "none";
   if (!isWeb) {
@@ -97,20 +165,16 @@ export function MobilePanelOverlay({
         importantForAccessibility={isOpen ? "auto" : "no-hide-descendants"}
         nativeID={`${panel}-gesture-host-${hostId}`}
         pointerEvents={overlayPointerEvents}
-        style={[
-          docked ? styles.dock : styles.overlay,
-          frameStyle,
-          docked && !dockVisible && { display: "none" },
-        ]}
+        style={[styles.overlay, frameStyle]}
       >
-        <Animated.View style={[docked ? styles.dockedPanel : styles.overlay, overlayAnimatedStyle]}>
+        <Animated.View style={[styles.overlay, overlayAnimatedStyle]}>
           <Pressable
             accessible={false}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             onPress={showMobileAgent}
             pointerEvents={isOpen ? "auto" : "none"}
-            style={[StyleSheet.absoluteFill, docked && { display: "none" }]}
+            style={StyleSheet.absoluteFill}
             testID={isOpen ? `${panel}-backdrop` : undefined}
           >
             <Animated.View pointerEvents="none" style={backdropStyle} />
