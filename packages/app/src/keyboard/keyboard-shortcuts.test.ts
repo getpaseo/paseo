@@ -643,6 +643,94 @@ describe("keyboard-shortcuts", () => {
 
       expect(result.match?.action).toBe("workspace.pane.focus.down");
     });
+
+    it.each([
+      {
+        combo: "J",
+        event: { key: "j", code: "KeyJ" },
+      },
+      {
+        combo: "Shift+J",
+        event: { key: "J", code: "KeyJ", shiftKey: true },
+      },
+    ])(
+      "preserves editable: false when rebound to printable $combo instead of firing while typing",
+      ({ combo, event }) => {
+        const bindings = buildEffectiveBindings({ [PANE_FOCUS_DOWN_BINDING]: combo });
+
+        for (const focusScope of ["message-input", "editable"] as const) {
+          const blocked = resolveShortcut({
+            event,
+            context: { isMac: true, focusScope },
+            bindings,
+          });
+          expect(blocked.match).toBeNull();
+        }
+
+        const outside = resolveShortcut({
+          event,
+          context: { isMac: true, focusScope: "other" },
+          bindings,
+        });
+        expect(outside.match?.action).toBe("workspace.pane.focus.down");
+      },
+    );
+  });
+
+  describe("printable-key editable guard enforcement (D522)", () => {
+    it.each([
+      { combo: "J", event: { key: "j", code: "KeyJ" } },
+      { combo: "Shift+J", event: { key: "J", code: "KeyJ", shiftKey: true } },
+      { combo: "Space", event: { key: " ", code: "Space" } },
+      { combo: "-", event: { key: "-", code: "Minus" } },
+    ])(
+      "enforces editable: false when a shortcut without an editable guard is rebound to $combo",
+      ({ combo, event }) => {
+        const bindings = buildEffectiveBindings({ "workspace-tab-new-cmd-t-mac": combo });
+
+        for (const focusScope of ["message-input", "editable"] as const) {
+          expect(
+            resolveShortcut({
+              event,
+              context: { isMac: true, focusScope },
+              bindings,
+            }).match,
+          ).toBeNull();
+        }
+
+        expect(
+          resolveShortcut({
+            event,
+            context: { isMac: true, focusScope: "other" },
+            bindings,
+          }).match?.action,
+        ).toBe("workspace.tab.menu.open");
+      },
+    );
+
+    it("does not enforce editable: false when rebound to non-printable keys like Shift+Tab or Enter", () => {
+      const tabBindings = buildEffectiveBindings({
+        "workspace-tab-new-cmd-t-mac": "Shift+Tab",
+      });
+      expect(
+        resolveShortcut({
+          event: { key: "Tab", code: "Tab", shiftKey: true },
+          context: { isMac: true, focusScope: "editable" },
+          bindings: tabBindings,
+        }).match?.action,
+      ).toBe("workspace.tab.menu.open");
+
+      const enterBindings = buildEffectiveBindings({
+        "workspace-tab-new-cmd-t-mac": "Enter",
+      });
+      expect(
+        resolveShortcut({
+          event: { key: "Enter", code: "Enter" },
+          context: { isMac: true, focusScope: "editable" },
+          bindings: enterBindings,
+        }).match?.action,
+      ).toBe("workspace.tab.menu.open");
+    });
   });
 
   it("prefers advancing chord candidates over single-combo matches on the same prefix", () => {

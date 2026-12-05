@@ -298,6 +298,123 @@ describe("hardware source adapter", () => {
     detach();
     expect(blurListeners.size).toBe(0);
   });
+
+  it("diffs claims reactively against KeybindingRegistry + ActionScopeStore and claims chord continuations", async () => {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { createActionScopeStore } = await import("./internal/action-scope-store");
+    const { createActionRegistry } = await import("./internal/action-registry");
+    const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
+
+    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const keybindingRegistry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let chordCompleted = 0;
+    actionRegistry.registerAction({
+      id: "inbox/reply.send",
+      title: "Send Reply",
+      run: () => {
+        chordCompleted += 1;
+      },
+    });
+    actionRegistry.registerAction({
+      id: "inbox/archive",
+      title: "Archive",
+      run: () => {},
+    });
+
+    keybindingRegistry.registerBindings([
+      {
+        id: "inbox-reply-alt",
+        actionId: "inbox/reply.send",
+        combo: "Alt+M",
+        when: { scope: "inbox/compose" },
+      },
+      {
+        // Printable Shift-only key receives editable: false (D522), so it is NOT claimed over a focused text control.
+        id: "inbox-archive-printable",
+        actionId: "inbox/archive",
+        combo: "Shift+R",
+        when: { scope: "inbox/compose" },
+      },
+      {
+        id: "inbox-chord",
+        actionId: "inbox/reply.send",
+        combo: "Cmd+K J",
+      },
+    ]);
+
+    const claimSnapshots: string[][] = [];
+    const source = createHardwareKeyboardSource(
+      {
+        subscribe: () => () => {},
+        setOverlayKeys() {},
+        setClaimedShortcuts(shortcuts) {
+          claimSnapshots.push(
+            shortcuts
+              .map(({ code, shift, alt }) => [alt && "Alt", shift && "Shift", code])
+              .map((parts) => parts.filter(Boolean).join("+"))
+              .sort(),
+          );
+        },
+      },
+      { keybindingRegistry, scopeStore },
+    );
+
+    const detach = source.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    });
+
+    // Initial attach emits [].
+    expect(claimSnapshots).toEqual([[]]);
+
+    // Activating an unrelated scope produces identical claims -> diff skips setClaimedShortcuts!
+    const releaseUnrelated = scopeStore.activate("inbox/other");
+    expect(claimSnapshots).toHaveLength(1);
+    releaseUnrelated();
+    expect(claimSnapshots).toHaveLength(1);
+
+    // Activating inbox/compose claims Alt+KeyM (and skips Shift+R because editable: false).
+    const releaseCompose = scopeStore.activate("inbox/compose");
+    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"]]);
+
+    // Entering chord step 1 on Cmd+K claims the step-1 continuation key J so the text field does not type "j".
+    keybindingRegistry.dispatchKeyDown({
+      key: "k",
+      code: "KeyK",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"], ["KeyJ"]]);
+
+    // Completing the chord resets to idle claims (Alt+KeyM).
+    keybindingRegistry.dispatchKeyDown({
+      key: "j",
+      code: "KeyJ",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(chordCompleted).toBe(1);
+    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"], ["KeyJ"], ["Alt+KeyM"]]);
+
+    releaseCompose();
+    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"], ["KeyJ"], ["Alt+KeyM"], []]);
+
+    // Detaching when already [] skips redundant setClaimedShortcuts([]).
+    detach();
+    expect(claimSnapshots).toHaveLength(5);
+    keybindingRegistry.dispose();
+  });
 });
 
 function modifierKey(
