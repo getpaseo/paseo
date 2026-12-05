@@ -133,9 +133,18 @@ test("OMP import uses the runtime's custom agent directory without a configured 
     expect.objectContaining({ providerHandleId: sessionFile }),
   ]);
 });
-test.each([{ profileArgs: ["--profile", "work"] }, { profileArgs: ["--profile=work"] }])(
-  "replays an OMP screenshot from the command-selected profile ($profileArgs)",
-  async ({ profileArgs }) => {
+test.each([
+  { profileArgs: ["--profile", "work"], usesProfileEnv: false },
+  {
+    profileArgs: ["--profile=work"],
+    usesProfileEnv: false,
+  },
+  ...(process.platform === "win32"
+    ? []
+    : [{ profileArgs: ["--profile", "work"], usesProfileEnv: true }]),
+])(
+  "replays an OMP screenshot from the command-selected profile ($profileArgs, profile .env: $usesProfileEnv)",
+  async ({ profileArgs, usesProfileEnv }) => {
     const configRoot = await mkdtemp(path.join(tmpdir(), "paseo-omp-profile-"));
     onTestFinished(() => rm(configRoot, { recursive: true, force: true }));
     const agentDir = path.join(configRoot, "profiles", "work", "agent");
@@ -143,8 +152,15 @@ test.each([{ profileArgs: ["--profile", "work"] }, { profileArgs: ["--profile=wo
     const png = Buffer.from(ONE_PIXEL_PNG, "base64");
     const hash = createHash("sha256").update(png).digest("hex");
     await mkdir(path.dirname(sessionFile), { recursive: true });
-    await mkdir(path.join(agentDir, "blobs"), { recursive: true });
-    await writeFile(path.join(agentDir, "blobs", hash), png);
+    const dataHome = path.join(configRoot, "data");
+    const blobDirectory = usesProfileEnv
+      ? path.join(dataHome, "omp", "profiles", "work", "blobs")
+      : path.join(agentDir, "blobs");
+    if (usesProfileEnv) {
+      await writeFile(path.join(agentDir, "..", ".env"), `XDG_DATA_HOME="${dataHome}"\n`);
+    }
+    await mkdir(blobDirectory, { recursive: true });
+    await writeFile(path.join(blobDirectory, hash), png);
     await writeFile(
       sessionFile,
       [
@@ -167,7 +183,7 @@ test.each([{ profileArgs: ["--profile", "work"] }, { profileArgs: ["--profile=wo
     const env = {
       PI_CONFIG_DIR: path.relative(homedir(), configRoot),
       OMP_PROFILE: "unrelated",
-      XDG_DATA_HOME: configRoot,
+      XDG_DATA_HOME: usesProfileEnv ? "" : configRoot,
     };
     const command: [string, ...string[]] = ["omp", ...profileArgs];
     const client = new OmpAgentClient({

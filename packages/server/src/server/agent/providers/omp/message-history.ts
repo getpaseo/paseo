@@ -243,7 +243,9 @@ export class OmpHistoryMapper {
     };
     return [
       event,
-      ...(await renderOmpToolResultImages(images, this.provider, {
+      ...(await renderOmpToolResultImages({
+        images,
+        provider: this.provider,
         blobDirectory: this.blobDirectory,
       })),
     ];

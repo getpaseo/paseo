@@ -72,6 +72,7 @@ import {
   formatOmpVersionSupport,
   mergeOmpRuntimeSettings,
   readOmpCommandProfile,
+  resolveOmpBlobDirectory,
   resolveOmpDiagnosticPaths,
   resolveOmpLaunchMode,
   resolveOmpProviderOptions,
@@ -122,11 +123,7 @@ import { readOmpHistoryTodoState, streamOmpHistory } from "./history.js";
 import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "./todo-mapper.js";
 import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";
-import {
-  renderOmpToolResultImages,
-  resolveOmpBlobDirectory,
-  splitOmpToolResultImages,
-} from "./tool-result-images.js";
+import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
 import { handleOmpHostToolRuntimeEvent, OmpHostToolRouter } from "./host-tools.js";
 import { OmpSubagentIndex } from "./subagent-index.js";
 import { OmpQuestionUi } from "./question-ui.js";
@@ -1105,7 +1102,11 @@ export class OmpAgentSession implements AgentSession {
       runtimeSession: this.runtimeSession,
       provider: this.provider,
       bridgedTools: this.hostTools?.bridge?.toolIdentities(),
-      blobDirectory: resolveOmpBlobDirectory(this.runtimeSession.environment, this.commandProfile),
+      blobDirectory: await resolveOmpBlobDirectory({
+        env: this.runtimeSession.environment,
+        cwd: this.config.cwd,
+        commandProfile: this.commandProfile,
+      }),
     });
     this.lastReply ??= replay.lastReply;
     const stats = await this.runtimeSession.getSessionStats().catch((error: unknown) => {
@@ -2283,7 +2284,7 @@ export class OmpAgentSession implements AgentSession {
     const status = failed ? "failed" : "completed";
     this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
     if (images.length > 0) {
-      this.emitAsync(() => renderOmpToolResultImages(images, this.provider, { turnId }));
+      this.emitAsync(() => renderOmpToolResultImages({ images, provider: this.provider, turnId }));
     }
     if (event.toolName === "task") {
       this.subagentCardTracker.delete(event.toolCallId);
@@ -2812,14 +2813,11 @@ export class OmpAgentClient implements AgentClient {
         sessionFile,
         this.provider,
         persistenceMetadata.bridgedTools,
-        resolveOmpBlobDirectory(
-          {
-            ...process.env,
-            ...this.runtimeSettings?.env,
-            ...launchContext?.env,
-          },
-          readOmpCommandProfile(this.runtimeSettings?.command),
-        ),
+        await resolveOmpBlobDirectory({
+          env: { ...process.env, ...this.runtimeSettings?.env, ...launchContext?.env },
+          cwd: resumeConfig.config.cwd,
+          commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
+        }),
       );
     }
 

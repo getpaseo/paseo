@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import {
   MAX_PROVIDER_IMAGE_BYTES,
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
 } from "../provider-image-output.js";
-import { resolveOmpDiagnosticPaths } from "./provider-config.js";
 import { OmpImageContentSchema, type OmpImageContent } from "./rpc-types.js";
 import type { OmpToolResult } from "./tool-call-detail.js";
 
@@ -34,30 +33,25 @@ export function splitOmpToolResultImages(result: OmpToolResult): {
   return { result: { ...result, content }, images };
 }
 
-export async function renderOmpToolResultImages(
-  images: OmpImageContent[],
-  provider: string,
-  options: { turnId?: string; blobDirectory?: string } = {},
-): Promise<AgentStreamEvent[]> {
+export async function renderOmpToolResultImages(options: {
+  images: OmpImageContent[];
+  provider: string;
+  turnId?: string;
+  blobDirectory?: string;
+}): Promise<AgentStreamEvent[]> {
+  const { images, provider, turnId, blobDirectory } = options;
   const events: AgentStreamEvent[] = [];
   for (const image of images) {
     const item = await renderProviderImageOutputAsAssistantMarkdown(image, {
       materialize: async ({ data, mimeType }) =>
         materializeProviderImage({
-          data: data.startsWith("blob:")
-            ? await readOmpImageBlob(data, options.blobDirectory)
-            : data,
+          data: data.startsWith("blob:") ? await readOmpImageBlob(data, blobDirectory) : data,
           mimeType,
         }),
     });
-    if (item) events.push({ type: "timeline", provider, turnId: options.turnId, item });
+    if (item) events.push({ type: "timeline", provider, turnId, item });
   }
   return events;
-}
-
-export function resolveOmpBlobDirectory(env: NodeJS.ProcessEnv, commandProfile?: string): string {
-  const profileEnv = commandProfile === undefined ? env : { ...env, OMP_PROFILE: commandProfile };
-  return join(dirname(resolveOmpDiagnosticPaths(profileEnv).agentDb), "blobs");
 }
 
 // OMP 18 replaces inline image bytes in the transcript with a content hash.

@@ -664,6 +664,11 @@ describe("FrameTransport deflate-raw E2E", () => {
           await client.connect();
           try {
             await client.ping();
+            // The send acknowledgment can arrive before the foreground turn ends.
+            const promptAgent = await client.createAgent({
+              provider: "claude",
+              cwd: daemon.staticDir,
+            });
             const measure = async (name: string, fn: () => Promise<void>): Promise<Measurement> => {
               metered.stats.reset();
               const cpu0 = process.cpuUsage();
@@ -704,7 +709,7 @@ describe("FrameTransport deflate-raw E2E", () => {
             );
             rows.push(
               await measure("Base64 PNG in JSON prompt (150 KB raw)", async () => {
-                await client.sendMessage(timelineAgent.id, "Inspect screenshot", {
+                await client.sendMessage(promptAgent.id, "Inspect screenshot", {
                   images: [{ data: base64Image, mimeType: "image/png" }],
                 });
               }),
