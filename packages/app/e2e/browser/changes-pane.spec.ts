@@ -272,6 +272,10 @@ test.afterEach(async () => {
 
 test("Changes without a comparison base explains how to view pending changes", async ({ page }) => {
   const workspace = await createWorkspaceWithManyTinyDiffs(2, "dev");
+  // A sole branch such as dev is the repository default. With several custom branches, no
+  // remote and a detached HEAD, nothing says which branch to compare against.
+  execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
+  execFileSync("git", ["checkout", "--detach"], { cwd: workspace.repoPath, stdio: "ignore" });
   await openWorkspaceChangesTree(page, workspace);
   await expect(
     page.getByText("Comparison base is unavailable. Select Uncommitted to view pending changes."),
