@@ -53,7 +53,8 @@ import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/inde
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
-import { registerDialogHandlers } from "./features/dialogs.js";
+import { registerDialogHandlers, showExternalProtocolPrompt } from "./features/dialogs.js";
+import { createExternalProtocolPolicy } from "./features/external-protocol-policy.js";
 import {
   registerNotificationHandlers,
   ensureNotificationCenterRegistration,
@@ -388,7 +389,17 @@ if (process.platform === "linux") {
   });
 }
 
-const externalUrlOpener = createExternalUrlOpener({ open: shell.openExternal });
+const externalProtocolPolicy = createExternalProtocolPolicy({
+  userDataPath: app.getPath("userData"),
+  prompt: showExternalProtocolPrompt,
+  onStorageError: (error) => {
+    log.warn("[external-protocol] failed to read or persist allowed protocols", error);
+  },
+});
+const externalUrlOpener = createExternalUrlOpener({
+  open: shell.openExternal,
+  policy: externalProtocolPolicy,
+});
 
 let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   argv: process.argv,
@@ -916,9 +927,13 @@ async function createWindow(
   setupDefaultContextMenu(mainWindow);
   setupDragDropPrevention(mainWindow);
   mainWindow.webContents.setWindowOpenHandler((details) =>
-    externalUrlOpener.handleWindowOpen(details, (error) => {
-      log.warn("[window] failed to open external link", error);
-    }),
+    externalUrlOpener.handleWindowOpen(
+      details,
+      (error) => {
+        log.warn("[window] failed to open external link", error);
+      },
+      { parentWindow: mainWindow },
+    ),
   );
   mainWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (
@@ -1125,6 +1140,8 @@ async function bootstrap(): Promise<void> {
       appScheme: APP_SCHEME,
       devServerUrl: DEV_SERVER_URL,
     }),
+    externalProtocolPolicy,
+    resolveParentWindow: (contents) => BrowserWindow.fromWebContents(contents),
   });
   try {
     const profiles = await profileCatalog.list();
@@ -1178,6 +1195,12 @@ async function bootstrap(): Promise<void> {
   registerDialogHandlers();
   registerNotificationHandlers();
   ipcMain.handle("paseo:opener:openUrl", (_event, value: unknown) => externalUrlOpener.open(value));
+  ipcMain.handle("paseo:opener:listAllowedProtocols", () =>
+    externalProtocolPolicy.listAllowedProtocols(),
+  );
+  ipcMain.handle("paseo:opener:resetAllowedProtocols", () =>
+    externalProtocolPolicy.resetAllowedProtocols(),
+  );
   registerEditorTargetHandlers();
   registerBrowserAutomationIpc();
   browserProxy.registerIpc();

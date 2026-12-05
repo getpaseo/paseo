@@ -2871,6 +2871,15 @@ export const zhCN: TranslationResources = {
           "任何已连接的主机都可以在 Paseo 内运行插件代码，并访问您连接的其他主机。仅在信任您连接的每个主机时开启此选项。",
         confirmAction: "开启",
       },
+      externalAppLinks: {
+        label: "外部应用链接",
+        empty: "打开自定义应用链接前先询问",
+        allowed: "始终允许：{{schemes}}",
+        reset: "重置",
+        resetSuccess: "已重置外部应用链接授权",
+        loadFailed: "无法加载已允许的外部应用链接",
+        resetFailed: "无法重置已允许的外部应用链接",
+      },
       browserData: {
         title: "浏览器数据",
         profilesTitle: "浏览器配置文件",

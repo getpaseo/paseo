@@ -1704,6 +1704,7 @@ async function main() {
         url: target.url,
         artifactDir,
         externalOpenLog,
+        evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
       });
     const checkFocusIsolation = (browserClient, callerAgentId, typingAgent) =>
       runBrowserFocusIsolationRegression({

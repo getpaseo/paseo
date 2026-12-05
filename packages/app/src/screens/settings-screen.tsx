@@ -79,8 +79,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
+import { ExternalAppLinksRow } from "@/desktop/components/external-app-links-row";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
-import { isElectronRuntime } from "@/desktop/host";
+import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
@@ -359,6 +360,11 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
         </View>
         {isNative ? null : <ShowSetupAgainRow />}
         <PluginExecutionBypassRow />
+        {isElectronRuntime() &&
+        getDesktopHost()?.opener?.listAllowedProtocols &&
+        getDesktopHost()?.opener?.resetAllowedProtocols ? (
+          <ExternalAppLinksRow />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );

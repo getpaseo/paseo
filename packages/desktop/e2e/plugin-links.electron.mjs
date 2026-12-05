@@ -2,6 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect } from "@playwright/test";
 
+const VSCODE_LOCATION_URL = "vscode://vscode-remote/ssh-remote+qa-box/home/user/repo";
+const VSCODE_WINDOW_OPEN_URL = "vscode://vscode-remote/ssh-remote+qa-box/home/user/other";
+const CURSOR_CANCELLED_URL = "cursor://file/tmp/cancelled.ts";
+const BLOCKED_FILE_URL = "file:///etc/passwd";
+const BLOCKED_MSDT_URL = "ms-msdt:/id%20PCWDiagnostic";
+
 export function seedPluginLinks(paseoHome, workspaceId, url, remoteWorkspaceId) {
   const directory = path.join(paseoHome, "link-plugin");
   fs.mkdirSync(directory, { recursive: true });
@@ -18,12 +24,21 @@ import { openExternalUrl } from "@getpaseo/plugin/client";
 import { ExternalLink } from "@getpaseo/plugin/client/ui";
 function Links({ navigation }) {
   const [result, setResult] = useState("Ready");
+  const [showSandboxEscape, setShowSandboxEscape] = useState(false);
   return <View>
     <Text>{result}</Text>
     <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(url)}, "_blank", "noopener,noreferrer"); }}><Text>Open with window.open</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => Linking.openURL(${JSON.stringify(url)})}><Text>Open with Linking</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={async () => { try { await openExternalUrl(${JSON.stringify(url)}); setResult("Opened externally"); } catch (error) { setResult(String(error)); } }}><Text>Open externally</Text></Pressable>
     {ExternalLink ? <ExternalLink href={${JSON.stringify(url)}}>Documentation link</ExternalLink> : null}
+    <Pressable accessibilityRole="button" onPress={() => { window.location.href = ${JSON.stringify(VSCODE_LOCATION_URL)}; }}><Text>Open vscode via location</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(VSCODE_WINDOW_OPEN_URL)}, "paseo-remote-editor"); }}><Text>Open vscode via window.open</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.location.href = ${JSON.stringify(CURSOR_CANCELLED_URL)}; }}><Text>Open cursor via location</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.location.href = ${JSON.stringify(BLOCKED_FILE_URL)}; }}><Text>Open blocked file via location</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(BLOCKED_FILE_URL)}, "_blank"); }}><Text>Open blocked file via window.open</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(BLOCKED_MSDT_URL)}, "_blank"); }}><Text>Open blocked ms-msdt via window.open</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => setShowSandboxEscape(true)}><Text>Trigger sandboxed iframe external link</Text></Pressable>
+    {showSandboxEscape ? <iframe title="sandbox-escape" sandbox="allow-scripts" src="data:text/html,${encodeURIComponent('<script>window.location.href="vscode://sandbox/escape";</script>')}" style={{ width: 1, height: 1, border: 0 }} /> : null}
     <Pressable accessibilityRole="button" onPress={() => navigation.openBrowser({ url: ${JSON.stringify(url)}, workspaceId: ${JSON.stringify(remoteWorkspaceId)}, serverId: "plugin-links-remote" })}><Text>Open remote workspace browser</Text></Pressable>
     <Text>{navigation.openBrowser ? "Browser available" : "Browser unavailable"}</Text>
     <Pressable accessibilityRole="button" onPress={() => navigation.openBrowser({ url: ${JSON.stringify(url)}, workspaceId: ${JSON.stringify(workspaceId)} })}><Text>Open workspace browser</Text></Pressable>
@@ -47,6 +62,7 @@ export async function runPluginLinksRegression({
   url,
   artifactDir,
   externalOpenLog,
+  evaluateMain,
 }) {
   const pluginEntry = page.getByRole("button", { name: "Plugin links QA", exact: true });
   await expect(pluginEntry).toBeVisible({ timeout: 90_000 });
@@ -75,7 +91,21 @@ export async function runPluginLinksRegression({
   await clickPluginLink(page, "Open externally");
   await expect(page.getByText("Opened externally", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Documentation link", exact: true }).click();
-  await expectExternalLinkHandoffs({ externalOpenLog, url, popups });
+  await expectExternalLinkHandoffs({
+    externalOpenLog,
+    expectedUrls: [url, url, url, url],
+    popups,
+  });
+
+  const externalProtocolPrompts = await runCustomProtocolConsentChecks({
+    page,
+    pluginEntry,
+    externalOpenLog,
+    baseUrls: [url, url, url, url],
+    popups,
+    evaluateMain,
+  });
+
   await expect(page.getByText("Browser available", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open workspace browser", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/workspace/${workspaceId}`));
@@ -90,21 +120,158 @@ export async function runPluginLinksRegression({
   return {
     remoteWorkspaceId,
     externalPopups: popups.length,
+    externalProtocolPrompts,
     workspaceId,
     url,
   };
+}
+
+async function runCustomProtocolConsentChecks({
+  page,
+  pluginEntry,
+  externalOpenLog,
+  baseUrls,
+  popups,
+  evaluateMain,
+}) {
+  if (!evaluateMain) {
+    return [];
+  }
+
+  await evaluateMain(`
+    const electron = process.mainModule.require("electron");
+    globalThis.__paseoTestOriginalShowMessageBox = electron.dialog.showMessageBox.bind(electron.dialog);
+    globalThis.__paseoTestExternalPrompts = [];
+    electron.dialog.showMessageBox = async (winOrOptions, maybeOptions) => {
+      const options = maybeOptions ?? winOrOptions;
+      globalThis.__paseoTestExternalPrompts.push({
+        title: options.title,
+        message: options.message,
+        detail: options.detail,
+        buttons: options.buttons,
+        defaultId: options.defaultId,
+        cancelId: options.cancelId,
+        checkboxLabel: options.checkboxLabel,
+        checkboxChecked: options.checkboxChecked,
+      });
+      if (typeof options.detail === "string" && options.detail.startsWith("vscode://")) {
+        return { response: 1, checkboxChecked: true };
+      }
+      return { response: 0, checkboxChecked: false };
+    };
+  `);
+
+  try {
+    // 1. window.location.href = "vscode://..." prompts once, remembers vscode:, and reaches the OS.
+    await clickPluginLink(page, "Open vscode via location");
+    await expect
+      .poll(() => evaluateMain("return globalThis.__paseoTestExternalPrompts.length;"))
+      .toBe(1);
+    const afterFirstVscode = [...baseUrls, VSCODE_LOCATION_URL];
+    await expectExternalLinkHandoffs({
+      externalOpenLog,
+      expectedUrls: afterFirstVscode,
+      popups,
+    });
+
+    // 2. window.open("vscode://...") reuses remembered vscode: without a second prompt or popup.
+    await clickPluginLink(page, "Open vscode via window.open");
+    const afterSecondVscode = [...afterFirstVscode, VSCODE_WINDOW_OPEN_URL];
+    await expectExternalLinkHandoffs({
+      externalOpenLog,
+      expectedUrls: afterSecondVscode,
+      popups,
+    });
+    expect(await evaluateMain("return globalThis.__paseoTestExternalPrompts.length;")).toBe(1);
+
+    // 3. Cancelled custom scheme prompts once and never reaches the OS.
+    await clickPluginLink(page, "Open cursor via location");
+    await expect
+      .poll(() => evaluateMain("return globalThis.__paseoTestExternalPrompts.length;"))
+      .toBe(2);
+
+    // 4. Hard-blocked schemes and sandboxed iframes never prompt, open a popup, or reach the OS.
+    await clickPluginLink(page, "Open blocked file via location");
+    await clickPluginLink(page, "Open blocked file via window.open");
+    await clickPluginLink(page, "Open blocked ms-msdt via window.open");
+    await clickPluginLink(page, "Trigger sandboxed iframe external link");
+    await page.waitForTimeout(400);
+    expect(await evaluateMain("return globalThis.__paseoTestExternalPrompts.length;")).toBe(2);
+    await expectExternalLinkHandoffs({
+      externalOpenLog,
+      expectedUrls: afterSecondVscode,
+      popups,
+    });
+
+    // 5. Resetting remembered approvals in Desktop Settings clears vscode: so the next open prompts again.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const sidebar = page.locator('[data-testid="settings-sidebar"]:visible');
+    await sidebar.waitFor({ state: "visible" });
+    await sidebar.getByRole("button", { name: "General", exact: true }).click();
+
+    const row = page.getByTestId("settings-external-app-links-row");
+    await expect(row).toContainText("Always allowed: vscode:");
+    const resetButton = page.getByTestId("settings-external-app-links-reset");
+    await resetButton.click();
+    await expect(row).toContainText("Ask before opening custom app links");
+
+    await page.locator('[data-testid="settings-back-to-workspace"]:visible').click();
+    await pluginEntry.click();
+
+    await clickPluginLink(page, "Open vscode via location");
+    await expect
+      .poll(() => evaluateMain("return globalThis.__paseoTestExternalPrompts.length;"))
+      .toBe(3);
+    const afterResetVscode = [...afterSecondVscode, VSCODE_LOCATION_URL];
+    await expectExternalLinkHandoffs({
+      externalOpenLog,
+      expectedUrls: afterResetVscode,
+      popups,
+    });
+
+    const prompts = await evaluateMain("return globalThis.__paseoTestExternalPrompts;");
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toMatchObject({
+      detail: VSCODE_LOCATION_URL,
+      checkboxLabel: "Always allow vscode: links",
+      buttons: ["Cancel", "Open"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    expect(prompts[1]).toMatchObject({
+      detail: CURSOR_CANCELLED_URL,
+      checkboxLabel: "Always allow cursor: links",
+    });
+    expect(prompts[2]).toMatchObject({
+      detail: VSCODE_LOCATION_URL,
+      checkboxLabel: "Always allow vscode: links",
+    });
+    return prompts;
+  } finally {
+    await page
+      .evaluate(() => window.paseoDesktop?.opener?.resetAllowedProtocols?.())
+      .catch(() => undefined);
+    await evaluateMain(`
+      const electron = process.mainModule.require("electron");
+      if (globalThis.__paseoTestOriginalShowMessageBox) {
+        electron.dialog.showMessageBox = globalThis.__paseoTestOriginalShowMessageBox;
+        delete globalThis.__paseoTestOriginalShowMessageBox;
+      }
+      delete globalThis.__paseoTestExternalPrompts;
+    `);
+  }
 }
 
 function clickPluginLink(page, name) {
   return page.getByRole("button", { name, exact: true }).click();
 }
 
-async function expectExternalLinkHandoffs({ externalOpenLog, url, popups }) {
+async function expectExternalLinkHandoffs({ externalOpenLog, expectedUrls, popups }) {
   expect(popups).toHaveLength(0);
   if (externalOpenLog) {
     await expect
-      .poll(() => fs.readFileSync(externalOpenLog, "utf8").trim().split("\n"))
-      .toEqual([url, url, url, url]);
+      .poll(() => fs.readFileSync(externalOpenLog, "utf8").trim().split("\n").filter(Boolean))
+      .toEqual(expectedUrls);
   }
 }
 
