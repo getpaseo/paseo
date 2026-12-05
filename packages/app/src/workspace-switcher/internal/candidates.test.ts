@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildWorkspaceSwitcherCandidates,
   DEFAULT_WORKSPACE_SWITCHER_LIMIT,
+  isWorkspaceCandidateEligible,
   type SwitcherWorkspaceCandidate,
 } from "./candidates";
 
@@ -124,5 +125,14 @@ describe("buildWorkspaceSwitcherCandidates", () => {
     });
 
     expect(candidates.map((item) => item.workspaceKey)).toEqual(["host-b:shared", "host-a:shared"]);
+  });
+
+  it("validates live eligibility before committing a frozen candidate", () => {
+    expect(isWorkspaceCandidateEligible({ background: false, archivingAt: null })).toBe(true);
+    expect(
+      isWorkspaceCandidateEligible({ background: false, archivingAt: "2026-12-05T00:00:00Z" }),
+    ).toBe(false);
+    expect(isWorkspaceCandidateEligible({ background: true, archivingAt: null })).toBe(false);
+    expect(isWorkspaceCandidateEligible(null)).toBe(false);
   });
 });

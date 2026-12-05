@@ -422,4 +422,65 @@ describe("BrowserKeyboard", () => {
       },
     ]);
   });
+
+  test("forwards Escape keyDown to cancel a pending hold shortcut while guest keeps focus", () => {
+    const { attach, keyboard } = createBrowserKeyboard();
+    const guest = new FakeBrowserContents(113);
+    const host = new FakeBrowserContents(114);
+    attach({ browserId: "browser-a", contents: guest, hostContents: host });
+
+    // Plain Escape before any forwarded shortcut stays with the guest page.
+    expect(guest.input(electronInput({ type: "keyDown", code: "Escape", key: "Escape" }))).toBe(
+      false,
+    );
+    expect(host.sent).toEqual([]);
+
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "Tab",
+      control: true,
+      key: "Tab",
+      meta: false,
+      repeat: false,
+      shift: false,
+    });
+
+    // Escape during the hold window cancels the host session and stops forwarding the later release.
+    expect(
+      guest.input(electronInput({ type: "keyDown", code: "Escape", key: "Escape", control: true })),
+    ).toBe(true);
+    guest.input(
+      electronInput({ type: "keyUp", code: "ControlLeft", key: "Control", control: false }),
+    );
+
+    expect(host.sent).toEqual([
+      {
+        channel: "paseo:event:browser-shortcut-input",
+        payload: {
+          alt: false,
+          browserId: "browser-a",
+          code: "Tab",
+          control: true,
+          key: "Tab",
+          meta: false,
+          repeat: false,
+          shift: false,
+        },
+      },
+      {
+        channel: "paseo:event:browser-shortcut-input",
+        payload: {
+          alt: false,
+          browserId: "browser-a",
+          code: "Escape",
+          control: true,
+          key: "Escape",
+          meta: false,
+          repeat: false,
+          shift: false,
+        },
+      },
+    ]);
+  });
 });

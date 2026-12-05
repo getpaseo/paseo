@@ -162,6 +162,27 @@ test("switches workspaces by visit MRU with fast tap-release, hold cycling, Esc 
       await expect(hud).toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`/workspace/${betaId}$`));
     });
+
+    await test.step("skips navigation if a listed workspace is archived while the HUD is open", async () => {
+      const panel = await openCommandCenter(page);
+      await panel.getByTestId("command-center-input").fill("Switch recent workspace");
+      await page.keyboard.press("Enter");
+
+      const hud = page.getByTestId("workspace-switcher-hud");
+      await expect(hud).toBeVisible();
+      const archivedRow = hud.getByTestId(`workspace-switcher-row-${serverId}:${alphaId}`);
+      await expect(archivedRow).toBeVisible();
+
+      // Archive Alpha from another client while the frozen HUD stays open.
+      const archived = await project.client.archiveWorkspace(alphaId);
+      expect(archived.error).toBeNull();
+      await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${alphaId}`)).toHaveCount(0);
+
+      // Selecting the stale row closes the HUD cleanly without navigating away from Beta.
+      await archivedRow.click();
+      await expect(hud).toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/workspace/${betaId}$`));
+    });
   } finally {
     await project.cleanup();
   }

@@ -165,15 +165,15 @@ export class BrowserKeyboard {
     this.policiesByHostWebContentsId.delete(hostWebContentsId);
   }
 
-  private handleGuestInput(
+  private handlePendingHoldInput(
     guest: BrowserKeyboardGuest,
-    registration: { browserId: string; hostWebContentsId: number },
+    browserId: string,
     event: BrowserKeyboardInputEvent,
     input: Electron.Input,
-  ): void {
+  ): boolean {
     if (input.type === "keyUp") {
       if (!guest.awaitingKeyUp) {
-        return;
+        return true;
       }
       if (!input.control && !input.alt && !input.meta) {
         guest.awaitingKeyUp = false;
@@ -181,7 +181,7 @@ export class BrowserKeyboard {
       if (!guest.hostContents.isDestroyed()) {
         guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, {
           alt: input.alt,
-          browserId: registration.browserId,
+          browserId,
           code: input.code,
           control: input.control,
           key: input.key,
@@ -191,6 +191,41 @@ export class BrowserKeyboard {
           shift: input.shift,
         });
       }
+      return true;
+    }
+
+    if (
+      guest.awaitingKeyUp &&
+      input.type === "keyDown" &&
+      (input.code === "Escape" || input.key === "Escape")
+    ) {
+      event.preventDefault();
+      guest.awaitingKeyUp = false;
+      if (!guest.hostContents.isDestroyed()) {
+        guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, {
+          alt: input.alt,
+          browserId,
+          code: "Escape",
+          control: input.control,
+          key: "Escape",
+          meta: input.meta,
+          repeat: input.isAutoRepeat,
+          shift: input.shift,
+        });
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private handleGuestInput(
+    guest: BrowserKeyboardGuest,
+    registration: { browserId: string; hostWebContentsId: number },
+    event: BrowserKeyboardInputEvent,
+    input: Electron.Input,
+  ): void {
+    if (this.handlePendingHoldInput(guest, registration.browserId, event, input)) {
       return;
     }
 

@@ -4,7 +4,11 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { buildProjects } from "@/utils/projects";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
-import { buildWorkspaceSwitcherCandidates, type SwitcherWorkspaceCandidate } from "./candidates";
+import {
+  buildWorkspaceSwitcherCandidates,
+  isWorkspaceCandidateEligible,
+  type SwitcherWorkspaceCandidate,
+} from "./candidates";
 
 function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
   const hostRuntime = getHostRuntimeStore();
@@ -71,6 +75,21 @@ function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
   }
 
   return candidates;
+}
+
+export function isWorkspaceCandidateStillLive(target: ActiveWorkspaceSelection): boolean {
+  const workspaces = useSessionStore.getState().sessions[target.serverId]?.workspaces;
+  if (!workspaces) return false;
+  const mapKey = resolveWorkspaceMapKeyByIdentity({
+    workspaces,
+    workspaceId: target.workspaceId,
+  });
+  const descriptor = mapKey ? workspaces.get(mapKey) : undefined;
+  if (!descriptor) return false;
+  return isWorkspaceCandidateEligible({
+    background: descriptor.background ?? false,
+    archivingAt: descriptor.archivingAt ?? null,
+  });
 }
 
 export function readWorkspaceSwitcherCandidates(input: {

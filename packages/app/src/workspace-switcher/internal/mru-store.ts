@@ -107,8 +107,12 @@ export function createWorkspaceMruStore(
       .then((stored) => {
         const parsed = parseStoredOrder(stored, maxEntries);
         if (stored !== null && parsed === null) {
-          void storage.clear().catch(() => {});
-          return;
+          if (order.length > 0) {
+            persist(order);
+          } else {
+            void storage.clear().catch(() => {});
+          }
+          return undefined;
         }
         if (!parsed || parsed.length === 0) return;
         const hadPreHydrationVisits = order.length > 0;

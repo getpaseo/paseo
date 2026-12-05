@@ -39,6 +39,12 @@ function compareByActivityRecency(
   return left.title.localeCompare(right.title);
 }
 
+export function isWorkspaceCandidateEligible(
+  workspace: Pick<SwitcherWorkspaceCandidate, "background" | "archivingAt"> | null | undefined,
+): boolean {
+  return workspace != null && !workspace.background && workspace.archivingAt === null;
+}
+
 /**
  * Builds the frozen candidate list for a workspace switcher session:
  * 1. Anchors the active workspace at index 0 so index 1 is always the previous workspace.
@@ -57,7 +63,7 @@ export function buildWorkspaceSwitcherCandidates(input: {
   const eligibleByKey = new Map<string, SwitcherWorkspaceCandidate>();
   const eligibleList: SwitcherWorkspaceCandidate[] = [];
   for (const workspace of input.availableWorkspaces) {
-    if (workspace.background || workspace.archivingAt !== null) continue;
+    if (!isWorkspaceCandidateEligible(workspace)) continue;
     if (eligibleByKey.has(workspace.workspaceKey)) continue;
     eligibleByKey.set(workspace.workspaceKey, workspace);
     eligibleList.push(workspace);

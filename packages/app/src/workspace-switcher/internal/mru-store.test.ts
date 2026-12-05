@@ -29,6 +29,10 @@ class InMemoryWorkspaceMruStorage implements WorkspaceMruStorage {
     this.saved = null;
   }
 
+  resolveDelayedRaw(raw: string | null) {
+    this.finishRead?.(raw);
+  }
+
   resolveDelayedRead(entries: ActiveWorkspaceSelection[] | null) {
     this.finishRead?.(entries ? JSON.stringify(entries) : null);
   }
@@ -110,6 +114,19 @@ describe("workspace MRU store", () => {
 
     expect(store.getOrder()).toEqual([]);
     expect(storage.getSavedEntries()).toBeNull();
+  });
+
+  it("preserves a visit recorded during startup when delayed hydration reads corrupt storage", async () => {
+    const storage = new InMemoryWorkspaceMruStorage(null, { delayed: true });
+    const store = createWorkspaceMruStore(storage);
+    const hydration = store.hydrate();
+
+    store.recordVisit({ serverId: "host-a", workspaceId: "ws-live" });
+    storage.resolveDelayedRaw("{corrupt-json");
+    await hydration;
+
+    expect(store.getOrder()).toEqual([{ serverId: "host-a", workspaceId: "ws-live" }]);
+    expect(storage.getSavedEntries()).toEqual([{ serverId: "host-a", workspaceId: "ws-live" }]);
   });
 
   it("caps persisted visit history at maxEntries", () => {

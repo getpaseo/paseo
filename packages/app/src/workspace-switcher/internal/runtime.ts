@@ -11,10 +11,13 @@ import {
   type SwitcherReleaseModifier,
   type WorkspaceSwitcherSnapshot,
 } from "./session";
-import { readWorkspaceSwitcherCandidates } from "./snapshot";
+import { isWorkspaceCandidateStillLive, readWorkspaceSwitcherCandidates } from "./snapshot";
 
 export const workspaceSwitcherSession = createWorkspaceSwitcherSession({
   onCommit(target) {
+    if (!isWorkspaceCandidateStillLive(target)) {
+      return;
+    }
     navigateToWorkspace({
       serverId: target.serverId,
       workspaceId: target.workspaceId,
