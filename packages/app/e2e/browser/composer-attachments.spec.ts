@@ -52,6 +52,7 @@ import {
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { copyPluginFixture } from "../support/helpers/plugin-fixture";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { addConnectedHostAndReload } from "../support/helpers/hosts";
 
 const MINIMAL_PNG = Buffer.from(
@@ -124,6 +125,7 @@ test.describe("Composer attachments", () => {
         port: sourceHost.port,
         primaryLabel: "Primary",
       });
+      await approveClientPluginsInUi(page, ["test-attachment-source", "test-attachment-source"]);
       await waitForSidebarHydration(page);
       await switchWorkspaceViaSidebar({
         page,
@@ -147,12 +149,26 @@ test.describe("Composer attachments", () => {
         name: "Search Conversation context on Secondary",
       });
       await expect(approveRemoteSearch).toBeVisible();
-      await expect(page.getByText(/Readable results will be copied to this app/)).toBeVisible();
+      const disclosure = page.getByText(
+        "Readable results will be copied to this app. Your selected snapshot goes to the destination host when you send.",
+        { exact: true },
+      );
+      await expect(disclosure).toBeVisible();
+      await expect(approveRemoteSearch).not.toContainText("Readable results");
+      const disclosureLineCount = await disclosure.evaluate((element) => {
+        const range = element.ownerDocument.createRange();
+        range.selectNodeContents(element);
+        const lineTops = new Set<number>();
+        for (const rect of range.getClientRects()) lineTops.add(rect.top);
+        return lineTops.size;
+      });
+      expect(disclosureLineCount).toBeGreaterThan(1);
       await expect(page.getByText("Example conversation")).toHaveCount(0);
       traffic.expectSearchNotStarted();
 
       await approveRemoteSearch.click();
       await expect(page.getByPlaceholder("Search conversations")).toBeVisible();
+      await expect(disclosure).toHaveCount(0);
       const result = page.getByRole("button", { name: /^Example conversation/ });
       await expect(result).toBeVisible({ timeout: 30_000 });
       await expect(result).toContainText("Example workspace");

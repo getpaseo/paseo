@@ -202,6 +202,15 @@ export function usePluginAttachmentPicker(
       ) : undefined,
     [hostLabel],
   );
+  const remoteConsentHeader = useMemo(
+    () => (
+      <Text style={styles.remoteConsent}>
+        Readable results will be copied to this app. Your selected snapshot goes to the destination
+        host when you send.
+      </Text>
+    ),
+    [],
+  );
   if (!active) return { menuItems, newAgentShortcutItems, picker: null };
   if (active.remote && approvedRemoteKey !== active.key) {
     return {
@@ -213,14 +222,13 @@ export function usePluginAttachmentPicker(
             {
               id: "browse",
               label: `Search ${active.plugin.i18n.resolve(active.source.title, active.plugin.locale)} on ${active.hostLabel}`,
-              description:
-                "Readable results will be copied to this app. Your selected snapshot goes to the destination host when you send.",
             },
           ]}
           value=""
           onSelect={handleApproveRemote}
           keepOpenOnSelect
           title={`Use ${active.hostLabel} as the source?`}
+          stickyHeader={remoteConsentHeader}
           open
           onOpenChange={handleOpenChange}
           desktopPlacement="top-start"
@@ -256,6 +264,12 @@ export function usePluginAttachmentPicker(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  remoteConsent: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
   sourceHost: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
