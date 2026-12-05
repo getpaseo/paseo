@@ -20,6 +20,9 @@ import {
   promptShimInstallScript,
   promptShimRestoreScript,
 } from "./dialog-handling.js";
+import { bindFrameOwners } from "./frame-sessions.js";
+import { FrameTargets } from "./frame-targets.js";
+import { FrameGoneError, isFrameGone, type ChildFrame } from "./frames.js";
 import { BrowserTabClosedError, executeAutomationCommand, hasPaintedPixels } from "./service.js";
 import {
   guardHostPointerFocus,
@@ -38,6 +41,9 @@ import {
 const MAX_CONSOLE_MESSAGES_PER_TAB = 200;
 const consoleMessagesByContentsId = new Map<number, BrowserAutomationConsoleLogEntry[]>();
 const cdpQueuesByContentsId = new Map<number, CdpSessionQueue>();
+const frameSessionQueuesByContentsId = new Map<number, CdpSessionQueue>();
+const frameTargetsByContentsId = new Map<number, FrameTargets>();
+const FRAME_WATCH_INTERVAL_MS = 100;
 const dialogMonitorsByContentsId = new Map<number, DialogMonitor>();
 const observedContentsIds = new Set<number>();
 
@@ -75,15 +81,33 @@ export class HostSnapshotEngineRegistry {
 
 const hostSnapshotEngines = new HostSnapshotEngineRegistry();
 
+type DebuggerMessageListener = (
+  event: unknown,
+  method: string,
+  params?: Record<string, unknown>,
+  sessionId?: string,
+) => void;
+
 interface WebContentsDebugger {
   isAttached(): boolean;
   attach(protocolVersion?: string): void;
-  sendCommand(command: string, params?: Record<string, unknown>): Promise<unknown>;
-  on?(
-    event: "message",
-    listener: (event: unknown, method: string, params?: Record<string, unknown>) => void,
-  ): void;
+  sendCommand(
+    command: string,
+    params?: Record<string, unknown>,
+    sessionId?: string,
+  ): Promise<unknown>;
+  on?(event: "message", listener: DebuggerMessageListener): void;
   on?(event: "detach", listener: () => void): void;
+}
+
+interface AutomationWebFrame {
+  readonly frameTreeNodeId: number;
+  readonly processId: number;
+  readonly parent: AutomationWebFrame | null;
+  readonly framesInSubtree: AutomationWebFrame[];
+  readonly detached: boolean;
+  isDestroyed(): boolean;
+  executeJavaScript(code: string): Promise<unknown>;
 }
 
 interface ConsoleMessageEmitter {
@@ -104,6 +128,7 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   removeListener(event: "destroyed", listener: () => void): void;
   readonly id: number;
   readonly debugger: WebContentsDebugger;
+  readonly mainFrame: AutomationWebFrame;
   getURL(): string;
   getTitle(): string;
   canGoBack(): boolean;
@@ -132,7 +157,8 @@ export function adaptWebContents(
   observeConsoleMessages(contents, contentsId);
   const cdpQueue = getCdpQueue(contentsId);
   const dialogMonitor = getDialogMonitor(contents, contentsId, cdpQueue);
-  return {
+  const frameTargets = getFrameTargets(contents, contentsId, cdpQueue);
+  const adapter: TabContents = {
     id: contentsId,
     getURL: () => contents.getURL(),
     getTitle: () => contents.getTitle(),
@@ -141,6 +167,7 @@ export function adaptWebContents(
     isLoading: () => contents.isLoading(),
     isDestroyed: () => contents.isDestroyed(),
     executeJavaScript: (code: string) => contents.executeJavaScript(code),
+    getChildFrames: () => listChildFrames(contents.mainFrame),
     loadURL: (url: string) => contents.loadURL(url),
     goBack: () => contents.goBack(),
     goForward: () => contents.goForward(),
@@ -169,7 +196,88 @@ export function adaptWebContents(
         }
         return contents.debugger.sendCommand(command, params ?? {});
       }),
+    withFrameDebugSessions: (task) =>
+      getFrameSessionQueue(contentsId).run(() => frameTargets.withSessions(task)),
+    enableFocusEmulation: () => frameTargets.enableFocusEmulation(),
   };
+  adapter.bindFrameOwners = () => bindFrameOwners(adapter);
+  return adapter;
+}
+
+function listChildFrames(mainFrame: AutomationWebFrame): ChildFrame[] {
+  const mainId = mainFrame.frameTreeNodeId;
+  return mainFrame.framesInSubtree.flatMap((frame): ChildFrame[] => {
+    if (frame.isDestroyed() || frame.detached || frame.frameTreeNodeId === mainId) {
+      return [];
+    }
+    const parent = frame.parent;
+    if (!parent) {
+      return [];
+    }
+    return [
+      {
+        id: frame.frameTreeNodeId,
+        parentId: parent.frameTreeNodeId === mainId ? null : parent.frameTreeNodeId,
+        isOutOfProcess: frame.processId !== parent.processId,
+        executeJavaScript: (code) => executeInFrame(frame, code),
+      },
+    ];
+  });
+}
+
+// Electron rejects a script in a frame that was destroyed, or detached by a navigation that
+// replaced its document, with a generic error; this tells that apart from a script failing.
+//
+// Electron never settles a script whose frame is destroyed while it runs (an out-of-process frame
+// torn down by its page navigating), so the frame is watched and the call fails once it is gone.
+async function executeInFrame(frame: AutomationWebFrame, code: string): Promise<unknown> {
+  const gone = () => frame.isDestroyed() || frame.detached;
+  if (gone()) {
+    throw new FrameGoneError();
+  }
+  let watch: ReturnType<typeof setInterval> | undefined;
+  const vanished = new Promise<never>((_resolve, reject) => {
+    watch = setInterval(() => {
+      if (gone()) reject(new FrameGoneError());
+    }, FRAME_WATCH_INTERVAL_MS);
+  });
+  try {
+    return await Promise.race([frame.executeJavaScript(code), vanished]);
+  } catch (error) {
+    // Electron's own error for a frame disposed mid-call; page exceptions pass through as they are.
+    if (!isFrameGone(error) && (gone() || String(error).includes("Render frame was disposed"))) {
+      throw new FrameGoneError(error);
+    }
+    throw error;
+  } finally {
+    clearInterval(watch);
+  }
+}
+
+function getFrameTargets(
+  contents: BrowserAutomationWebContents,
+  contentsId: number,
+  cdpQueue: CdpSessionQueue,
+): FrameTargets {
+  const existing = frameTargetsByContentsId.get(contentsId);
+  if (existing) {
+    return existing;
+  }
+  const targets = new FrameTargets(contents.debugger, cdpQueue, (message, error) =>
+    console.warn(message, error),
+  );
+  frameTargetsByContentsId.set(contentsId, targets);
+  return targets;
+}
+
+function getFrameSessionQueue(contentsId: number): CdpSessionQueue {
+  const existing = frameSessionQueuesByContentsId.get(contentsId);
+  if (existing) {
+    return existing;
+  }
+  const queue = new CdpSessionQueue();
+  frameSessionQueuesByContentsId.set(contentsId, queue);
+  return queue;
 }
 
 function captureViewportFrame(
@@ -235,6 +343,8 @@ function observeConsoleMessages(contents: BrowserAutomationWebContents, contents
     observedContentsIds.delete(contentsId);
     consoleMessagesByContentsId.delete(contentsId);
     cdpQueuesByContentsId.delete(contentsId);
+    frameSessionQueuesByContentsId.delete(contentsId);
+    frameTargetsByContentsId.delete(contentsId);
     dialogMonitorsByContentsId.delete(contentsId);
   });
 }

@@ -5,6 +5,7 @@ import {
   HostSnapshotEngineRegistry,
   registerBrowserAutomationIpc,
 } from "./ipc.js";
+import { FrameGoneError, type FrameDebugSession, type FrameExecutionContext } from "./frames.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 class FakeImage implements TabImage {
@@ -23,9 +24,30 @@ class FakeImage implements TabImage {
   }
 }
 
+type FakeDebuggerMessageListener = (
+  event: unknown,
+  method: string,
+  params?: Record<string, unknown>,
+  sessionId?: string,
+) => void;
+
+interface FakeDebuggerEvent {
+  method: string;
+  params: Record<string, unknown>;
+  sessionId?: string;
+}
+
 class FakeDebugger {
   public attachedProtocolVersions: string[] = [];
-  public commands: Array<{ command: string; params: Record<string, unknown> }> = [];
+  public commands: Array<{
+    command: string;
+    params: Record<string, unknown>;
+    sessionId?: string;
+  }> = [];
+  // Events Chromium reports while it handles a command, before the command answers.
+  public eventsDuringCommand:
+    | ((command: string, sessionId: string | undefined) => FakeDebuggerEvent[])
+    | null = null;
   public blockCommands = false;
   public readonly blockedCommandNames = new Set<string>();
   public readonly failedCommandNames = new Set<string>();
@@ -33,9 +55,8 @@ class FakeDebugger {
   public readonly promptDialogs: unknown[] = [];
   public failPromptDrain = false;
   public beforeCommand: ((command: string) => void) | null = null;
-  private messageListener:
-    | ((event: unknown, method: string, params?: Record<string, unknown>) => void)
-    | null = null;
+  public failWhen: ((command: string, sessionId: string | undefined) => Error | null) | null = null;
+  public readonly messageListeners = new Set<FakeDebuggerMessageListener>();
   private detachListener: (() => void) | null = null;
   private readonly blockedCommands: Array<() => void> = [];
 
@@ -47,10 +68,18 @@ class FakeDebugger {
     this.attachedProtocolVersions.push(protocolVersion ?? "");
   }
 
-  public async sendCommand(command: string, params?: Record<string, unknown>): Promise<unknown> {
-    this.commands.push({ command, params: params ?? {} });
+  public async sendCommand(
+    command: string,
+    params?: Record<string, unknown>,
+    sessionId?: string,
+  ): Promise<unknown> {
+    this.commands.push({ command, params: params ?? {}, ...(sessionId ? { sessionId } : {}) });
     this.beforeCommand?.(command);
-    const commandError = this.failedCommandErrors.get(command);
+    for (const event of this.eventsDuringCommand?.(command, sessionId) ?? []) {
+      this.emitMessage(event.method, event.params, event.sessionId);
+    }
+    const commandError =
+      this.failWhen?.(command, sessionId) ?? this.failedCommandErrors.get(command);
     if (commandError) {
       throw commandError;
     }
@@ -76,22 +105,27 @@ class FakeDebugger {
 
   public on(
     event: "message" | "detach",
-    listener:
-      | ((event: unknown, method: string, params?: Record<string, unknown>) => void)
-      | (() => void),
+    listener: FakeDebuggerMessageListener | (() => void),
   ): void {
     if (event === "detach") {
-      this.detachListener = listener;
+      this.detachListener = listener as () => void;
       return;
     }
-    this.messageListener = listener;
+    this.messageListeners.add(listener);
   }
 
-  public emitMessage(method: string, params?: Record<string, unknown>): void {
-    if (!this.messageListener) {
+  public removeListener(event: "message", listener: FakeDebuggerMessageListener): void {
+    expect(event).toBe("message");
+    this.messageListeners.delete(listener);
+  }
+
+  public emitMessage(method: string, params?: Record<string, unknown>, sessionId?: string): void {
+    if (this.messageListeners.size === 0) {
       throw new Error("Debugger message listener was not registered");
     }
-    this.messageListener({}, method, params);
+    for (const listener of this.messageListeners) {
+      listener({}, method, params, sessionId);
+    }
   }
 
   public emitDetach(): void {
@@ -116,7 +150,45 @@ type ConsoleMessageListener = (
   sourceId: unknown,
 ) => void;
 
+class FakeWebFrame {
+  public readonly scripts: string[] = [];
+  public readonly frames: FakeWebFrame[] = [];
+  public detached = false;
+  public destroyed = false;
+  public failure: Error | null = null;
+  // Scripts never settle, as Electron leaves them when the frame is destroyed mid-script.
+  public hangs = false;
+
+  public constructor(
+    public readonly frameTreeNodeId: number,
+    public readonly parent: FakeWebFrame | null = null,
+    public readonly processId = parent?.processId ?? 1,
+  ) {
+    parent?.frames.push(this);
+  }
+
+  public get framesInSubtree(): FakeWebFrame[] {
+    return [this, ...this.frames.flatMap((frame) => frame.framesInSubtree)];
+  }
+
+  public isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  public async executeJavaScript(code: string): Promise<unknown> {
+    this.scripts.push(code);
+    if (this.hangs) {
+      return new Promise(() => {});
+    }
+    if (this.failure) {
+      throw this.failure;
+    }
+    return `ran in frame ${this.frameTreeNodeId}`;
+  }
+}
+
 class FakeWebContents {
+  public readonly mainFrame = new FakeWebFrame(1);
   public backgroundThrottling = true;
   public getBackgroundThrottling(): boolean {
     return this.backgroundThrottling;
@@ -241,6 +313,277 @@ class FakeWebContents {
 }
 
 describe("browser automation IPC adapter", () => {
+  test("lists every live frame below the main frame with its parent and scripts it in place", async () => {
+    const contents = new FakeWebContents(9001);
+    const payment = new FakeWebFrame(2, contents.mainFrame, 2);
+    const verify = new FakeWebFrame(3, payment);
+    const sameSite = new FakeWebFrame(6, contents.mainFrame);
+    const closed = new FakeWebFrame(4, contents.mainFrame);
+    closed.destroyed = true;
+    const removed = new FakeWebFrame(5, contents.mainFrame);
+    removed.detached = true;
+    const tab = adaptWebContents(contents);
+
+    const frames = tab.getChildFrames();
+
+    expect(
+      frames.map(({ id, parentId, isOutOfProcess }) => ({ id, parentId, isOutOfProcess })),
+    ).toEqual([
+      { id: 2, parentId: null, isOutOfProcess: true },
+      { id: 3, parentId: 2, isOutOfProcess: false },
+      { id: 6, parentId: null, isOutOfProcess: false },
+    ]);
+    await expect(frames[1].executeJavaScript("document.title")).resolves.toBe("ran in frame 3");
+    expect(verify.scripts).toEqual(["document.title"]);
+    expect(payment.scripts).toEqual([]);
+    expect(sameSite.scripts).toEqual([]);
+    expect(contents.mainFrame.scripts).toEqual([]);
+  });
+
+  test("keeps out-of-process iframe sessions attached across commands and lists their main worlds", async () => {
+    const contents = new FakeWebContents(9002);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    const tab = adaptWebContents(contents);
+
+    const contexts = await tab.withFrameDebugSessions?.(async (opened) => {
+      await opened[2].send("DOM.describeNode", { objectId: "node" });
+      return contextsOf(opened);
+    });
+    await tab.withFrameDebugSessions?.(async () => undefined);
+
+    expect(contexts).toEqual([
+      [{ id: 1, frameId: "MAIN" }],
+      [{ id: 3, frameId: "PAYMENT" }],
+      [
+        { id: 5, frameId: "VERIFY" },
+        { id: 6, frameId: "VERIFY-2" },
+      ],
+    ]);
+    const enableAndDisable = [
+      { command: "Runtime.enable", params: {} },
+      { command: "Runtime.enable", params: {}, sessionId: "payment" },
+      { command: "Runtime.enable", params: {}, sessionId: "verify" },
+    ];
+    const disable = enableAndDisable.map((entry) => ({ ...entry, command: "Runtime.disable" }));
+    expect(contents.debugger.commands).toEqual([
+      { command: "Target.setAutoAttach", params: IFRAME_AUTO_ATTACH },
+      { command: "Target.setAutoAttach", params: IFRAME_AUTO_ATTACH, sessionId: "payment" },
+      { command: "Target.setAutoAttach", params: IFRAME_AUTO_ATTACH, sessionId: "verify" },
+      ...enableAndDisable,
+      { command: "DOM.describeNode", params: { objectId: "node" }, sessionId: "verify" },
+      ...disable,
+      ...enableAndDisable,
+      ...disable,
+    ]);
+    // Auto-attach stays on, so no session is ever detached and no filtered disable is sent.
+    expect(contents.debugger.commands.map((entry) => entry.command)).not.toContain(
+      "Target.detachFromTarget",
+    );
+    expect(contents.debugger.messageListeners.size).toBe(1);
+  });
+
+  test("uses the session a frame attaches with after it navigates, and drops the one it left", async () => {
+    const contents = new FakeWebContents(9003);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    const tab = adaptWebContents(contents);
+    await tab.withFrameDebugSessions?.(async () => undefined);
+
+    // A cross-site navigation swaps the frame's process: its session and its child's detach, and
+    // the new document attaches under a new session while no command is running.
+    contents.debugger.emitMessage("Target.detachedFromTarget", { sessionId: "payment" }, "");
+    contents.debugger.emitMessage(
+      "Target.attachedToTarget",
+      { sessionId: "payment-2", targetInfo: { type: "iframe" } },
+      "",
+    );
+    const contexts = await tab.withFrameDebugSessions?.(async (opened) => {
+      await opened[1].send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 2 });
+      return contextsOf(opened);
+    });
+
+    expect(contexts).toEqual([[{ id: 1, frameId: "MAIN" }], [{ id: 7, frameId: "PAYMENT-2" }]]);
+    expect(contents.debugger.commands.at(-3)).toEqual({
+      command: "Input.dispatchMouseEvent",
+      params: { type: "mouseMoved", x: 1, y: 2 },
+      sessionId: "payment-2",
+    });
+  });
+
+  test("skips a frame session that detaches while its frames are being listed", async () => {
+    const contents = new FakeWebContents(9004);
+    contents.debugger.eventsDuringCommand = (command, sessionId) =>
+      command === "Runtime.enable" && sessionId === "verify"
+        ? [
+            {
+              method: "Target.detachedFromTarget",
+              params: { sessionId: "verify" },
+              sessionId: "payment",
+            },
+          ]
+        : oopifTargetEvents(command, sessionId);
+    contents.debugger.failWhen = (command, sessionId) =>
+      command === "Runtime.enable" && sessionId === "verify"
+        ? new Error("No session with given id")
+        : null;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const tab = adaptWebContents(contents);
+
+    try {
+      const contexts = await tab.withFrameDebugSessions?.(async (opened) => contextsOf(opened));
+
+      expect(contexts).toEqual([[{ id: 1, frameId: "MAIN" }], [{ id: 3, frameId: "PAYMENT" }]]);
+      expect(warn).not.toHaveBeenCalled();
+      expect(
+        contents.debugger.commands.filter((entry) => entry.command === "Runtime.disable"),
+      ).toEqual([
+        { command: "Runtime.disable", params: {} },
+        { command: "Runtime.disable", params: {}, sessionId: "payment" },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("reports a frame session that fails while still attached", async () => {
+    const contents = new FakeWebContents(9005);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    contents.debugger.failWhen = (command, sessionId) =>
+      command === "Runtime.enable" && sessionId === "verify" ? new Error("Internal error") : null;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const tab = adaptWebContents(contents);
+
+    try {
+      const count = await tab.withFrameDebugSessions?.(async (opened) => opened.length);
+
+      expect(count).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        "[browser-automation] Runtime.enable failed for a frame session",
+        expect.objectContaining({ message: "Internal error" }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("emulates focus in every out-of-process frame, including ones that attach later", async () => {
+    const contents = new FakeWebContents(9006);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    const tab = adaptWebContents(contents);
+
+    await tab.enableFocusEmulation?.();
+    contents.debugger.emitMessage(
+      "Target.attachedToTarget",
+      { sessionId: "late", targetInfo: { type: "iframe" } },
+      "",
+    );
+    await tab.withFrameDebugSessions?.(async () => undefined);
+
+    const emulated = contents.debugger.commands
+      .filter((entry) => entry.command === "Emulation.setFocusEmulationEnabled")
+      .map((entry) => [entry.sessionId ?? "page", entry.params]);
+    expect(emulated).toEqual([
+      ["page", { enabled: true }],
+      ["payment", { enabled: true }],
+      ["verify", { enabled: true }],
+      ["late", { enabled: true }],
+    ]);
+  });
+
+  test("emulates focus on the page again when the debugger reattaches", async () => {
+    const contents = new FakeWebContents(9009);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    const tab = adaptWebContents(contents);
+    await tab.enableFocusEmulation?.();
+
+    contents.debugger.emitDetach();
+    const before = contents.debugger.commands.length;
+    await tab.withFrameDebugSessions?.(async () => undefined);
+
+    const emulated = contents.debugger.commands
+      .slice(before)
+      .filter((entry) => entry.command === "Emulation.setFocusEmulationEnabled")
+      .map((entry) => entry.sessionId ?? "page");
+    expect(emulated.sort()).toEqual(["page", "payment", "verify"]);
+  });
+
+  test("reports a command on a frame session that detached as the frame being gone", async () => {
+    const contents = new FakeWebContents(9010);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    const tab = adaptWebContents(contents);
+    contents.debugger.failWhen = (command, sessionId) => {
+      if (command === "Input.dispatchMouseEvent" && sessionId === "payment") {
+        return new Error("No session with given id");
+      }
+      if (command === "DOM.describeNode" && sessionId === "payment") {
+        return new Error("Internal error");
+      }
+      return null;
+    };
+
+    const errors = await tab.withFrameDebugSessions?.(async (opened) => [
+      await errorOf(opened[1].send("Input.dispatchMouseEvent")),
+      await errorOf(opened[1].send("DOM.describeNode")),
+    ]);
+
+    expect(errors?.[0]).toBeInstanceOf(FrameGoneError);
+    expect(errors?.[1]).not.toBeInstanceOf(FrameGoneError);
+    expect(errors?.[1]).toMatchObject({ message: "Internal error" });
+  });
+
+  test("attaches frame sessions again after the debugger detaches, with one listener", async () => {
+    const contents = new FakeWebContents(9007);
+    contents.debugger.eventsDuringCommand = oopifTargetEvents;
+    const tab = adaptWebContents(contents);
+    await tab.withFrameDebugSessions?.(async () => undefined);
+
+    contents.debugger.emitDetach();
+    const count = await tab.withFrameDebugSessions?.(async (opened) => opened.length);
+
+    expect(count).toBe(3);
+    expect(
+      contents.debugger.commands.filter(
+        (entry) => entry.command === "Target.setAutoAttach" && entry.sessionId === undefined,
+      ),
+    ).toHaveLength(2);
+    expect(contents.debugger.messageListeners.size).toBe(1);
+  });
+
+  test("fails a script whose frame is destroyed while it runs, which Electron never settles", async () => {
+    const contents = new FakeWebContents(9011);
+    const trap = new FakeWebFrame(2, contents.mainFrame, 2);
+    trap.hangs = true;
+    const [frame] = adaptWebContents(contents).getChildFrames();
+
+    const running = frame.executeJavaScript("1");
+    // The page navigates and tears the out-of-process frame down mid-script.
+    trap.destroyed = true;
+
+    await expect(running).rejects.toBeInstanceOf(FrameGoneError);
+  });
+
+  test("reports a frame that was removed or destroyed as gone", async () => {
+    const contents = new FakeWebContents(9008);
+    const removed = new FakeWebFrame(2, contents.mainFrame, 2);
+    const destroyedMidScript = new FakeWebFrame(3, contents.mainFrame, 3);
+    destroyedMidScript.failure = new Error(
+      "Render frame was disposed before WebFrameMain could be accessed",
+    );
+    const tab = adaptWebContents(contents);
+    const [removedFrame, destroyedFrame] = tab.getChildFrames();
+    removed.detached = true;
+
+    await expect(removedFrame.executeJavaScript("1")).rejects.toBeInstanceOf(FrameGoneError);
+    await expect(destroyedFrame.executeJavaScript("1")).rejects.toBeInstanceOf(FrameGoneError);
+    // A page's own exception passes through, even when it reads like a lifecycle message.
+    for (const message of ["SyntaxError: Unexpected token", "The selected record is detached"]) {
+      destroyedMidScript.failure = new Error(message);
+      await expect(destroyedFrame.executeJavaScript("1")).rejects.toThrow(message);
+      await expect(destroyedFrame.executeJavaScript("1")).rejects.not.toBeInstanceOf(
+        FrameGoneError,
+      );
+    }
+  });
+
   test("isolates snapshot refs by host window and releases them on destruction", () => {
     const registry = new HostSnapshotEngineRegistry();
     const firstHost = new FakeHostWebContents(1);
@@ -801,6 +1144,63 @@ describe("browser automation IPC adapter", () => {
     }
   });
 });
+
+async function errorOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+function contextsOf(sessions: FrameDebugSession[]): FrameExecutionContext[][] {
+  return sessions.map((session) => session.contexts);
+}
+
+const IFRAME_AUTO_ATTACH = {
+  autoAttach: true,
+  waitForDebuggerOnStart: false,
+  flatten: true,
+  filter: [{ type: "iframe" }],
+};
+
+/**
+ * A page with a payment OOPIF whose own OOPIF is a verification frame, plus a worker that must
+ * not get a frame session. Each session reports its default and non-default contexts. Like
+ * Electron, events from the page itself carry an empty session id.
+ */
+function oopifTargetEvents(command: string, sessionId: string | undefined): FakeDebuggerEvent[] {
+  const attached = (childSessionId: string, type: string) => ({
+    method: "Target.attachedToTarget",
+    params: { sessionId: childSessionId, targetInfo: { type } },
+    sessionId: sessionId ?? "",
+  });
+  const context = (id: number, isDefault: boolean, frameId: string) => ({
+    method: "Runtime.executionContextCreated",
+    params: { context: { id, auxData: { isDefault, frameId } } },
+    sessionId: sessionId ?? "",
+  });
+  if (command === "Target.setAutoAttach" && sessionId === undefined) {
+    return [attached("payment", "iframe"), attached("worker", "worker")];
+  }
+  if (command === "Target.setAutoAttach" && sessionId === "payment") {
+    return [attached("verify", "iframe")];
+  }
+  if (command === "Runtime.enable" && sessionId === undefined) {
+    return [context(1, true, "MAIN"), context(2, false, "MAIN")];
+  }
+  if (command === "Runtime.enable" && sessionId === "payment") {
+    return [context(3, true, "PAYMENT")];
+  }
+  if (command === "Runtime.enable" && sessionId === "payment-2") {
+    return [context(7, true, "PAYMENT-2")];
+  }
+  if (command === "Runtime.enable" && sessionId === "verify") {
+    return [context(5, true, "VERIFY"), context(6, true, "VERIFY-2")];
+  }
+  return [];
+}
 
 class FakeHostWebContents {
   private destroyedListener: (() => void) | null = null;

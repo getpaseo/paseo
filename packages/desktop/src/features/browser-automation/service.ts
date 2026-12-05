@@ -13,14 +13,39 @@ import type {
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserWorkspaceScope } from "../browser-webviews/registry.js";
 import { waitForActionableTarget, type ActionabilityResult } from "./actionability.js";
-import type { PointerFocusGuardResult } from "./focus-guard.js";
-import { BrowserSnapshotEngine } from "./snapshot-engine.js";
 import {
+  isInputRootedInFrame,
+  resolveFocusedFrameTarget,
+  resolveFrameInputTarget,
+  sendFrameInput,
+  type FrameInputChannels,
+  type FrameInputTarget,
+} from "./frame-input.js";
+import type { PointerFocusGuardResult } from "./focus-guard.js";
+import type { CdpCommandSender } from "./cdp-session-queue.js";
+import { locateFrames } from "./frame-sessions.js";
+import {
+  isFrameGone,
+  isTargetLossError,
+  type ChildFrame,
+  type FrameDebugSession,
+} from "./frames.js";
+import {
+  BrowserSnapshotEngine,
+  SnapshotNavigatedError,
+  type BrowserAriaSnapshot,
+  type BrowserRefTarget,
+} from "./snapshot-engine.js";
+import {
+  cdpKeyDefinition,
+  dispatchTrustedCdpKey,
   dispatchTrustedClick,
-  dispatchTrustedDrag,
   dispatchTrustedHover,
   dispatchTrustedKey,
   dispatchTrustedScroll,
+  moveTrustedPointerPressed,
+  pressTrustedPointer,
+  releaseTrustedPointer,
   type ClickInputOptions,
   type IsolatedKeyboardInputEvent,
 } from "./trusted-input.js";
@@ -34,6 +59,7 @@ export interface TabContents {
   isLoading(): boolean;
   isDestroyed(): boolean;
   executeJavaScript(code: string): Promise<unknown>;
+  getChildFrames(): ChildFrame[];
   loadURL(url: string): Promise<void>;
   goBack(): void;
   goForward(): void;
@@ -53,6 +79,14 @@ export interface TabContents {
     task: () => Promise<T>,
   ): Promise<{ result: T; dialogs: BrowserAutomationDialogEvent[] }>;
   sendDebugCommand?(command: string, params?: Record<string, unknown>): Promise<unknown>;
+  // Runs the task with CDP sessions for the page (first) and every out-of-process iframe, each
+  // listing its frames' main-world execution contexts. Calls on one tab run one at a time.
+  withFrameDebugSessions?<T>(task: (sessions: FrameDebugSession[]) => Promise<T>): Promise<T>;
+  // Records which <iframe> owns each child frame in its parent document (see bindFrameOwners).
+  bindFrameOwners?(): Promise<void>;
+  // Emulates a focused page in the tab and in every out-of-process frame, now and for frames that
+  // appear later, so restoring host focus after pointer input does not blur the guest.
+  enableFocusEmulation?(): Promise<void>;
 }
 
 export interface TabImage {
@@ -101,6 +135,29 @@ const ALLOWED_PAGE_URL_PROTOCOLS = new Set(["http:", "https:"]);
 const MAX_EVALUATE_RESULT_JSON_LENGTH = 80_000;
 const MAX_EVALUATE_RESULT_PREVIEW_LENGTH = 79_000;
 const MAX_EVALUATE_ERROR_MESSAGE_LENGTH = 2_000;
+// The title returned beside a snapshot is bounded, and room for it is kept in the snapshot's
+// rendered-text cap, so the two together stay within it. Both it and the URL are read once the
+// walk is done and before the engine confirms the walked document is still the page's.
+const MAX_SNAPSHOT_TITLE_LENGTH = 1_000;
+// Releasing the button outside the viewport ends a press without a click on the pressed element,
+// once no element holds the pointer: a page that captured it on pointerdown would get the release,
+// and the click, on the capturing element wherever the button is let go. The capturing element can
+// sit in a closed shadow root no script can reach, so the document element takes the capture over
+// (a pointer has one capturing element) and lets it go. Chromium's mouse is pointer 1.
+const CANCEL_RELEASE_POINT = { x: -1, y: -1 };
+const RELEASE_POINTER_CAPTURE_SCRIPT = String.raw`(() => {
+  const root = document.documentElement;
+  root.setPointerCapture(1);
+  root.releasePointerCapture(1);
+  return true;
+})()`;
+
+// Best effort: a source frame that is gone, or where the button is no longer down, holds no
+// capture.
+async function releasePointerCapture(source: BrowserRefTarget): Promise<void> {
+  await runInRefFrame(source, RELEASE_POINTER_CAPTURE_SCRIPT).catch(() => undefined);
+}
+
 let pixelCaptureQueue: Promise<void> = Promise.resolve();
 
 function fail(
@@ -603,10 +660,31 @@ async function executeSnapshot(
   }
 
   return withDialogCapture(target.contents, async () => {
-    const snapshot = await snapshotEngine.snapshot({
-      browserId: target.browserId,
-      page: target.contents,
-    });
+    let snapshot: BrowserAriaSnapshot;
+    let page = { url: "", title: "" };
+    try {
+      snapshot = await snapshotEngine.snapshot({
+        browserId: target.browserId,
+        page: target.contents,
+        reservedTextLength: MAX_SNAPSHOT_TITLE_LENGTH,
+        onWalked: () => {
+          page = {
+            url: target.contents.getURL(),
+            title: target.contents.getTitle().slice(0, MAX_SNAPSHOT_TITLE_LENGTH),
+          };
+        },
+      });
+    } catch (error) {
+      if (error instanceof SnapshotNavigatedError) {
+        return fail(
+          requestId,
+          "browser_timeout",
+          "The page kept navigating while the snapshot was taken. Retry once it settles.",
+          true,
+        );
+      }
+      throw error;
+    }
     const workspaceId = registry.getBrowserScope(target.browserId)?.workspaceId;
 
     return {
@@ -616,8 +694,8 @@ async function executeSnapshot(
         command: "snapshot",
         browserId: target.browserId,
         ...(workspaceId ? { workspaceId } : {}),
-        url: target.contents.getURL(),
-        title: target.contents.getTitle(),
+        url: page.url,
+        title: page.title,
         ...snapshot,
       },
     };
@@ -641,25 +719,30 @@ async function executeClick(
     if (!target.contents.sendDebugCommand) {
       return fail(requestId, "browser_unsupported", "browser_click requires trusted browser input");
     }
-    const elementExpression = snapshotEngine.runtimeElementExpression({
+    const resolved = snapshotEngine.resolveRefTarget({
       browserId: target.browserId,
+      page: target.contents,
       ref,
     });
-    if (typeof elementExpression !== "string") {
+    if (!resolved.ok) {
       return staleRefFailure(requestId, ref);
     }
-    const actionable = await waitForActionableTarget({
-      page: target.contents,
-      elementExpression,
-    });
+    const actionable = await waitForActionableTarget({ target: resolved.target });
     if (!actionable.ok) {
       return actionabilityFailure(requestId, ref, actionable);
     }
     const guarded = await withPointerFocusGuard(requestId, target.contents, () =>
-      dispatchTrustedClick(cdpSender(target.contents), actionable.target.point, options),
+      sendFrameInput(
+        frameInputChannels(target.contents),
+        refInputTarget(resolved.target, actionable),
+        (send, point) => dispatchTrustedClick(send, point, options),
+      ),
     );
     if (!guarded.ok) {
       return guarded.failure;
+    }
+    if (!guarded.value.ok) {
+      return staleRefFailure(requestId, ref);
     }
     return {
       requestId,
@@ -749,21 +832,26 @@ async function executeHover(
     if (!target.contents.sendDebugCommand) {
       return fail(requestId, "browser_unsupported", "browser_hover requires trusted browser input");
     }
-    const elementExpression = snapshotEngine.runtimeElementExpression({
+    const resolved = snapshotEngine.resolveRefTarget({
       browserId: target.browserId,
+      page: target.contents,
       ref,
     });
-    if (typeof elementExpression !== "string") {
+    if (!resolved.ok) {
       return staleRefFailure(requestId, ref);
     }
-    const actionable = await waitForActionableTarget({
-      page: target.contents,
-      elementExpression,
-    });
+    const actionable = await waitForActionableTarget({ target: resolved.target });
     if (!actionable.ok) {
       return actionabilityFailure(requestId, ref, actionable);
     }
-    await dispatchTrustedHover(cdpSender(target.contents), actionable.target.point);
+    const hovered = await sendFrameInput(
+      frameInputChannels(target.contents),
+      refInputTarget(resolved.target, actionable),
+      dispatchTrustedHover,
+    );
+    if (!hovered.ok) {
+      return staleRefFailure(requestId, ref);
+    }
     return {
       requestId,
       ok: true,
@@ -795,36 +883,71 @@ async function executeDrag(
     if (!target.contents.sendDebugCommand) {
       return fail(requestId, "browser_unsupported", "browser_drag requires trusted browser input");
     }
-    const sourceExpression = snapshotEngine.runtimeElementExpression({
+    const resolvedSource = snapshotEngine.resolveRefTarget({
       browserId: target.browserId,
+      page: target.contents,
       ref: sourceRef,
     });
-    const targetExpression = snapshotEngine.runtimeElementExpression({
+    const resolvedDropTarget = snapshotEngine.resolveRefTarget({
       browserId: target.browserId,
+      page: target.contents,
       ref: targetRef,
     });
-    if (typeof sourceExpression !== "string" || typeof targetExpression !== "string") {
+    if (!resolvedSource.ok || !resolvedDropTarget.ok) {
       return staleRefFailure(requestId, `${sourceRef}/${targetRef}`);
     }
-    const source = await waitForActionableTarget({
-      page: target.contents,
-      elementExpression: sourceExpression,
-    });
+    if (resolvedSource.target.inputRootId !== resolvedDropTarget.target.inputRootId) {
+      return fail(
+        requestId,
+        "browser_unsupported",
+        "browser_drag cannot drag between frames that run in different processes.",
+      );
+    }
+    // Checked without scrolling, so a drop target already gone fails before anything is pressed.
+    if (!(await refStillResolves(resolvedDropTarget.target))) {
+      return staleRefFailure(requestId, targetRef);
+    }
+    const source = await waitForActionableTarget({ target: resolvedSource.target });
     if (!source.ok) {
       return actionabilityFailure(requestId, sourceRef, source);
     }
-    const dropTarget = await waitForActionableTarget({
-      page: target.contents,
-      elementExpression: targetExpression,
-    });
-    if (!dropTarget.ok) {
-      return actionabilityFailure(requestId, targetRef, dropTarget);
-    }
+    // The source is pressed before the drop target is made actionable: that can scroll the
+    // document, which would move the source away from a point saved earlier. A drop target lost
+    // after the press releases the button away from the source, so the source is not clicked.
+    const dropLevel = resolvedDropTarget.target.inputRootLevel;
     const guarded = await withPointerFocusGuard(requestId, target.contents, () =>
-      dispatchTrustedDrag(cdpSender(target.contents), source.target.point, dropTarget.target.point),
+      sendFrameInput(
+        frameInputChannels(target.contents),
+        refInputTarget(resolvedSource.target, source),
+        async (send, sourcePoint) => {
+          await pressTrustedPointer(send, sourcePoint);
+          let releasePoint = CANCEL_RELEASE_POINT;
+          try {
+            const drop = await waitForActionableTarget({ target: resolvedDropTarget.target });
+            if (drop.ok) {
+              const dropPoint = drop.framePoints[dropLevel];
+              await moveTrustedPointerPressed(send, sourcePoint, dropPoint);
+              releasePoint = dropPoint;
+            }
+            return drop;
+          } finally {
+            if (releasePoint === CANCEL_RELEASE_POINT) {
+              await releasePointerCapture(resolvedSource.target);
+            }
+            await releaseTrustedPointer(send, releasePoint);
+          }
+        },
+      ),
     );
     if (!guarded.ok) {
       return guarded.failure;
+    }
+    if (!guarded.value.ok) {
+      return staleRefFailure(requestId, `${sourceRef}/${targetRef}`);
+    }
+    const dropTarget = guarded.value.value;
+    if (!dropTarget.ok) {
+      return actionabilityFailure(requestId, targetRef, dropTarget);
     }
     return {
       requestId,
@@ -886,16 +1009,17 @@ async function executeEvaluate(
     return target;
   }
   return withDialogCapture(target.contents, async () => {
-    let elementExpression: string | undefined;
+    let refTarget: BrowserRefTarget | undefined;
     if (ref) {
-      const expression = snapshotEngine.runtimeElementExpression({
+      const resolved = snapshotEngine.resolveRefTarget({
         browserId: target.browserId,
+        page: target.contents,
         ref,
       });
-      if (typeof expression !== "string") {
+      if (!resolved.ok) {
         return staleRefFailure(requestId, ref);
       }
-      elementExpression = expression;
+      refTarget = resolved.target;
     }
 
     const syntaxError = functionSyntaxError(functionSource);
@@ -905,10 +1029,16 @@ async function executeEvaluate(
 
     let rawResult: unknown;
     try {
-      rawResult = await target.contents.executeJavaScript(
-        buildEvaluateScript(functionSource, elementExpression),
+      // A ref's function runs in the frame that owns the element, cross-origin or not.
+      const frame = refTarget?.frames[0] ?? target.contents;
+      rawResult = await frame.executeJavaScript(
+        buildEvaluateScript(functionSource, refTarget?.elementExpression),
       );
     } catch (error) {
+      // The owning frame navigating or closing mid-call is a stale ref, not a page error.
+      if (refTarget && (isFrameGone(error) || !(await refStillResolves(refTarget)))) {
+        return staleRefFailure(requestId, ref ?? "unknown");
+      }
       return fail(requestId, "browser_unknown_error", evaluateErrorMessage(error));
     }
 
@@ -957,28 +1087,37 @@ async function executeScroll(
       );
     }
 
-    let point: { x: number; y: number };
+    let pointerTarget: FrameInputTarget;
     if (ref) {
-      const elementExpression = snapshotEngine.runtimeElementExpression({
+      const resolved = snapshotEngine.resolveRefTarget({
         browserId: target.browserId,
+        page: target.contents,
         ref,
       });
-      if (typeof elementExpression !== "string") {
+      if (!resolved.ok) {
         return staleRefFailure(requestId, ref);
       }
-      const actionable = await waitForActionableTarget({
-        page: target.contents,
-        elementExpression,
-      });
+      const actionable = await waitForActionableTarget({ target: resolved.target });
       if (!actionable.ok) {
         return actionabilityFailure(requestId, ref, actionable);
       }
-      point = actionable.target.point;
+      pointerTarget = refInputTarget(resolved.target, actionable);
     } else {
-      point = await readViewportCenter(target.contents);
+      pointerTarget = await resolveFrameInputTarget({
+        page: target.contents,
+        point: await readViewportCenter(target.contents),
+      });
     }
 
-    await dispatchTrustedScroll(cdpSender(target.contents), point, deltaX, deltaY);
+    const scrolled = await sendFrameInput(
+      frameInputChannels(target.contents),
+      pointerTarget,
+      (send, point) => dispatchTrustedScroll(send, point, deltaX, deltaY),
+    );
+    if (!scrolled.ok) {
+      return staleRefFailure(requestId, ref ?? "at the viewport center");
+    }
+    const point = pointerTarget.framePoints[pointerTarget.framePoints.length - 1];
     return {
       requestId,
       ok: true,
@@ -1025,6 +1164,13 @@ function actionabilityFailure(
   if (result.reason === "stale_ref") {
     return staleRefFailure(requestId, ref);
   }
+  if (result.reason === "unsupported") {
+    return fail(
+      requestId,
+      "browser_unsupported",
+      `Browser element ${ref} is inside a frame with a 3D, perspective, or motion-path transform, which pointer input cannot be mapped through.`,
+    );
+  }
   return fail(
     requestId,
     "browser_timeout",
@@ -1033,17 +1179,38 @@ function actionabilityFailure(
   );
 }
 
+function frameInputChannels(contents: TabContents): FrameInputChannels {
+  return {
+    pageSession: cdpSender(contents),
+    ...(contents.withFrameDebugSessions
+      ? { withFrameDebugSessions: contents.withFrameDebugSessions.bind(contents) }
+      : {}),
+  };
+}
+
+function refInputTarget(
+  refTarget: BrowserRefTarget,
+  actionable: Extract<ActionabilityResult, { ok: true }>,
+): FrameInputTarget {
+  return {
+    frames: refTarget.frames,
+    framePoints: actionable.framePoints,
+    inputRootLevel: refTarget.inputRootLevel,
+  };
+}
+
 function cdpSender(contents: TabContents): NonNullable<TabContents["sendDebugCommand"]> {
   return contents.sendDebugCommand?.bind(contents) as NonNullable<TabContents["sendDebugCommand"]>;
 }
 
 async function enablePageFocusEmulation(contents: TabContents): Promise<void> {
-  if (!contents.sendDebugCommand) {
+  // Suppress guest blur so restoring host focus does not close page menus; failure is tolerable.
+  if (contents.enableFocusEmulation) {
+    await contents.enableFocusEmulation().catch(() => undefined);
     return;
   }
-  // Suppress guest blur so restoring host focus does not close page menus; failure is tolerable.
   await contents
-    .sendDebugCommand("Emulation.setFocusEmulationEnabled", { enabled: true })
+    .sendDebugCommand?.("Emulation.setFocusEmulationEnabled", { enabled: true })
     .catch(() => undefined);
 }
 
@@ -1156,37 +1323,38 @@ async function executeType(
     return target;
   }
   return withDialogCapture(target.contents, async () => {
-    let actionable: ActionabilityResult | null = null;
-    if (ref) {
-      const elementExpression = snapshotEngine.runtimeElementExpression({
-        browserId: target.browserId,
-        ref,
-      });
-      if (typeof elementExpression !== "string") {
-        return staleRefFailure(requestId, ref);
-      }
-      actionable = await waitForActionableTarget({
-        page: target.contents,
-        elementExpression,
-        editable: true,
-      });
-      if (!actionable.ok) {
-        return actionabilityFailure(requestId, ref, actionable);
-      }
-      const focusOutcome = await focusElementForKeyboardInput(target.contents, elementExpression);
-      if (focusOutcome === "stale_ref") {
-        return staleRefFailure(requestId, ref);
-      }
-      if (focusOutcome === "not_focused") {
-        return fail(
-          requestId,
-          "browser_timeout",
-          `Browser element ${ref} did not accept focus for typing. Click it first and try again.`,
-          true,
-        );
-      }
+    const keyboard = await resolveKeyboardTarget({
+      requestId,
+      contents: target.contents,
+      browserId: target.browserId,
+      ref,
+      editable: true,
+      snapshotEngine,
+    });
+    if ("failure" in keyboard) {
+      return keyboard.failure;
     }
-    await target.contents.insertText(text);
+    const outcome = await sendKeyboardInput(target.contents, keyboard, true, async (send) => {
+      if (send) {
+        // Electron's insertText with focus in an out-of-process frame crashes the page's
+        // renderer, so the text goes to that frame's own target, which commits it there only.
+        await send("Input.insertText", { text });
+      } else {
+        await target.contents.insertText(text);
+      }
+    });
+    if (outcome === "not_focused") {
+      return fail(
+        requestId,
+        "browser_timeout",
+        `Browser element ${ref} did not accept focus for typing. Click it first and try again.`,
+        true,
+      );
+    }
+    if (outcome !== "sent") {
+      return keyboardTargetLost(requestId, ref);
+    }
+    const actionable = keyboard.actionable;
     return {
       requestId,
       ok: true,
@@ -1194,7 +1362,7 @@ async function executeType(
         command: "type",
         browserId: target.browserId,
         ...(ref ? { ref } : {}),
-        ...(actionable?.ok ? { x: actionable.target.point.x, y: actionable.target.point.y } : {}),
+        ...(actionable ? { x: actionable.target.point.x, y: actionable.target.point.y } : {}),
       },
     };
   });
@@ -1214,28 +1382,37 @@ async function executeKeypress(
     return target;
   }
   return withDialogCapture(target.contents, async () => {
-    let actionable: ActionabilityResult | null = null;
-    if (ref) {
-      const elementExpression = snapshotEngine.runtimeElementExpression({
-        browserId: target.browserId,
-        ref,
-      });
-      if (typeof elementExpression !== "string") {
-        return staleRefFailure(requestId, ref);
-      }
-      actionable = await waitForActionableTarget({
-        page: target.contents,
-        elementExpression,
-      });
-      if (!actionable.ok) {
-        return actionabilityFailure(requestId, ref, actionable);
-      }
-      const focusOutcome = await focusElementForKeyboardInput(target.contents, elementExpression);
-      if (focusOutcome === "stale_ref") {
-        return staleRefFailure(requestId, ref);
-      }
+    const keyboard = await resolveKeyboardTarget({
+      requestId,
+      contents: target.contents,
+      browserId: target.browserId,
+      ref,
+      editable: false,
+      snapshotEngine,
+    });
+    if ("failure" in keyboard) {
+      return keyboard.failure;
     }
-    dispatchTrustedKey((event) => target.contents.sendInputEvent(event), key);
+    const cdpKey = isInputRootedInFrame(keyboard.input) ? cdpKeyDefinition(key) : null;
+    if (isInputRootedInFrame(keyboard.input) && !cdpKey) {
+      return fail(
+        requestId,
+        "browser_unsupported",
+        `browser_keypress cannot send ${JSON.stringify(key)} into a frame that runs in another process. Use a single printable character or a named key such as Enter, Tab, Escape, or ArrowDown.`,
+      );
+    }
+    const outcome = await sendKeyboardInput(target.contents, keyboard, false, async (send) => {
+      if (send && cdpKey) {
+        await dispatchTrustedCdpKey(send, cdpKey);
+      } else {
+        dispatchTrustedKey((event) => target.contents.sendInputEvent(event), key);
+      }
+    });
+    // A keypress goes to whatever holds focus, so an element that declines focus still gets it.
+    if (outcome !== "sent") {
+      return keyboardTargetLost(requestId, ref);
+    }
+    const actionable = keyboard.actionable;
     return {
       requestId,
       ok: true,
@@ -1244,10 +1421,108 @@ async function executeKeypress(
         browserId: target.browserId,
         key,
         ...(ref ? { ref } : {}),
-        ...(actionable?.ok ? { x: actionable.target.point.x, y: actionable.target.point.y } : {}),
+        ...(actionable ? { x: actionable.target.point.x, y: actionable.target.point.y } : {}),
       },
     };
   });
+}
+
+interface KeyboardTarget {
+  input: FrameInputTarget;
+  refTarget: BrowserRefTarget | null;
+  actionable: Extract<ActionabilityResult, { ok: true }> | null;
+}
+
+// With a ref, keys go to the ref's frame once the element has focus. Without one, they go to the
+// frame that holds focus, which may run in another process.
+async function resolveKeyboardTarget(input: {
+  requestId: string;
+  contents: TabContents;
+  browserId: string;
+  ref: string | undefined;
+  editable: boolean;
+  snapshotEngine: BrowserSnapshotEngine;
+}): Promise<KeyboardTarget | { failure: FailurePayload }> {
+  const { requestId, ref } = input;
+  if (!ref) {
+    // Emulated focus lets each frame report whether it holds focus while the window does not.
+    if (input.contents.getChildFrames().length > 0) {
+      await enablePageFocusEmulation(input.contents);
+    }
+    const focused = await resolveFocusedFrameTarget(input.contents);
+    if (!focused) {
+      return {
+        failure: fail(
+          requestId,
+          "browser_timeout",
+          "Could not tell which frame holds keyboard focus. Retry, or pass the element's ref.",
+          true,
+        ),
+      };
+    }
+    return { input: focused, refTarget: null, actionable: null };
+  }
+  const resolved = input.snapshotEngine.resolveRefTarget({
+    browserId: input.browserId,
+    page: input.contents,
+    ref,
+  });
+  if (!resolved.ok) {
+    return { failure: staleRefFailure(requestId, ref) };
+  }
+  const actionable = await waitForActionableTarget({
+    target: resolved.target,
+    ...(input.editable ? { editable: true } : {}),
+  });
+  if (!actionable.ok) {
+    return { failure: actionabilityFailure(requestId, ref, actionable) };
+  }
+  return {
+    input: refInputTarget(resolved.target, actionable),
+    refTarget: resolved.target,
+    actionable,
+  };
+}
+
+// Focuses the ref's element, then sends the keys: through the page's widget (`send` is null), or
+// through the CDP target of the out-of-process frame that roots the element's input. The focus
+// and the keys go out together while the tab's frame sessions are held, so another command on the
+// tab cannot move focus in between.
+async function sendKeyboardInput(
+  contents: TabContents,
+  keyboard: KeyboardTarget,
+  requireFocus: boolean,
+  dispatch: (send: CdpCommandSender | null) => Promise<void>,
+): Promise<"sent" | "not_focused" | "stale_ref" | "lost"> {
+  const focusThenDispatch = async (send: CdpCommandSender | null) => {
+    if (keyboard.refTarget) {
+      const focus = await focusElementForKeyboardInput(keyboard.refTarget);
+      if (focus === "stale_ref" || (focus === "not_focused" && requireFocus)) {
+        return focus;
+      }
+    }
+    await dispatch(send);
+    return "sent" as const;
+  };
+  if (!isInputRootedInFrame(keyboard.input)) {
+    return focusThenDispatch(null);
+  }
+  const sent = await sendFrameInput(frameInputChannels(contents), keyboard.input, (send) =>
+    focusThenDispatch(send),
+  );
+  return sent.ok ? sent.value : "lost";
+}
+
+function keyboardTargetLost(requestId: string, ref: string | undefined): FailurePayload {
+  if (ref) {
+    return staleRefFailure(requestId, ref);
+  }
+  return fail(
+    requestId,
+    "browser_timeout",
+    "The focused frame navigated or closed before the input was sent. Retry.",
+    true,
+  );
 }
 
 async function executeNavigate(
@@ -1389,14 +1664,6 @@ interface CdpRuntimeEvaluateResult {
   };
 }
 
-interface CdpDescribeNodeResult {
-  node?: {
-    backendNodeId?: number;
-    nodeId?: number;
-    nodeName?: string;
-  };
-}
-
 async function getCdpLayoutMetrics(contents: TabContents): Promise<{
   viewportWidth: number;
   viewportHeight: number;
@@ -1510,28 +1777,23 @@ async function executeUpload(
     if (!target.contents.sendDebugCommand) {
       return fail(requestId, "browser_unsupported", "browser_upload requires CDP");
     }
-    const expression = snapshotEngine.runtimeElementExpression({
+    const resolved = snapshotEngine.resolveRefTarget({
       browserId: target.browserId,
+      page: target.contents,
       ref: input.ref,
     });
-    if (typeof expression !== "string") {
+    if (!resolved.ok) {
       return staleRefFailure(requestId, input.ref);
     }
-    const evaluated = (await target.contents.sendDebugCommand("Runtime.evaluate", {
-      expression,
-      objectGroup: "paseo-browser-automation",
-      returnByValue: false,
-    })) as CdpRuntimeEvaluateResult;
-    const objectId = evaluated.result?.objectId;
-    if (!objectId || evaluated.result?.subtype === "null") {
-      return staleRefFailure(requestId, input.ref);
-    }
-    const described = (await target.contents.sendDebugCommand("DOM.describeNode", {
-      objectId,
-    })) as CdpDescribeNodeResult;
-    const backendNodeId = described.node?.backendNodeId;
-    if (typeof backendNodeId !== "number" || backendNodeId <= 0) {
-      return staleRefFailure(requestId, input.ref);
+    if (resolved.target.frames.length > 1) {
+      return uploadIntoChildFrame({
+        requestId,
+        browserId: target.browserId,
+        contents: target.contents,
+        refTarget: resolved.target,
+        ref: input.ref,
+        filePaths: resolveWorkspaceFilePaths(input.filePaths, uploadRoot, cwd),
+      });
     }
     const filePaths = resolveWorkspaceFilePaths(input.filePaths, uploadRoot, cwd);
     if (!filePaths) {
@@ -1541,11 +1803,15 @@ async function executeUpload(
         "browser_upload only accepts files inside the agent workspace.",
       );
     }
-
-    await target.contents.sendDebugCommand("DOM.setFileInputFiles", {
-      backendNodeId,
-      files: filePaths,
-    });
+    const uploaded = await setFileInputFiles(
+      cdpSender(target.contents),
+      undefined,
+      resolved.target.elementExpression,
+      filePaths,
+    );
+    if (!uploaded) {
+      return staleRefFailure(requestId, input.ref);
+    }
     return {
       requestId,
       ok: true,
@@ -1557,6 +1823,85 @@ async function executeUpload(
       },
     };
   });
+}
+
+// The page's CDP session evaluates in the main frame unless given a context, so the owning frame's
+// context is located first, in the page session or the session of the out-of-process frame that
+// renders it, and the element is resolved there.
+async function uploadIntoChildFrame(input: {
+  requestId: string;
+  browserId: string;
+  contents: TabContents;
+  refTarget: BrowserRefTarget;
+  ref: string;
+  filePaths: string[] | null;
+}): Promise<AutomationCommandPayload> {
+  const { requestId, contents, refTarget, ref, filePaths } = input;
+  if (!filePaths) {
+    return fail(
+      requestId,
+      "browser_unsupported",
+      "browser_upload only accepts files inside the agent workspace.",
+    );
+  }
+  if (!contents.withFrameDebugSessions) {
+    return fail(requestId, "browser_unsupported", "browser_upload into a frame requires CDP");
+  }
+  const uploaded = await contents
+    .withFrameDebugSessions(async (sessions) => {
+      const owner = (await locateFrames(sessions, [{ key: 0, frame: refTarget.frames[0] }])).get(0);
+      return owner
+        ? setFileInputFiles(owner.send, owner.contextId, refTarget.elementExpression, filePaths)
+        : false;
+    })
+    .catch((error: unknown) => {
+      // The frame's session or context went away after it was located.
+      if (isFrameGone(error)) {
+        return false;
+      }
+      throw error;
+    });
+  if (!uploaded) {
+    return staleRefFailure(requestId, ref);
+  }
+  return {
+    requestId,
+    ok: true,
+    result: { command: "upload", browserId: input.browserId, ref, filePaths },
+  };
+}
+
+// Resolves the element in a context of a session and sets its files. False when the element no
+// longer resolves there, or its document went away before the files were set. The files are set
+// through the remote object, which CDP rejects once its context is gone; a backend node id would
+// let them land on a detached node and report success. The object is released either way.
+async function setFileInputFiles(
+  send: CdpCommandSender,
+  contextId: number | undefined,
+  elementExpression: string,
+  files: string[],
+): Promise<boolean> {
+  const evaluated = (await send("Runtime.evaluate", {
+    expression: elementExpression,
+    ...(contextId === undefined ? {} : { contextId }),
+    objectGroup: "paseo-browser-automation",
+    returnByValue: false,
+  })) as CdpRuntimeEvaluateResult;
+  const objectId = evaluated.result?.objectId;
+  if (!objectId || evaluated.result?.subtype === "null") {
+    return false;
+  }
+  try {
+    await send("DOM.setFileInputFiles", { objectId, files });
+    return true;
+  } catch (error) {
+    if (isFrameGone(error) || isTargetLossError(error)) {
+      return false;
+    }
+    throw error;
+  } finally {
+    await send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+  }
 }
 
 function resolveWorkspaceFilePaths(
@@ -1750,12 +2095,15 @@ function buildEvaluateScript(
 	  })(() => (${functionSource}))`;
 }
 
+// Focuses in the frame that owns the element; focusing an element in a child frame also makes
+// that frame the focused frame, where trusted keys and inserted text land.
 async function focusElementForKeyboardInput(
-  contents: TabContents,
-  elementExpression: string,
+  refTarget: BrowserRefTarget,
 ): Promise<"focused" | "not_focused" | "stale_ref"> {
-  const result = await contents.executeJavaScript(String.raw`(() => {
-    const element = ${elementExpression};
+  const result = await runInRefFrame(
+    refTarget,
+    String.raw`(() => {
+    const element = ${refTarget.elementExpression};
     if (!element || !element.isConnected) return { staleRef: true };
     if (typeof element.focus === 'function') {
       element.focus({ preventScroll: true });
@@ -1796,7 +2144,8 @@ async function focusElementForKeyboardInput(
       }
     }
     return { focused: true };
-  })()`);
+  })()`,
+  );
   if (!result || typeof result !== "object") {
     return "stale_ref";
   }
@@ -1805,6 +2154,30 @@ async function focusElementForKeyboardInput(
     return "stale_ref";
   }
   return record.focused === true ? "focused" : "not_focused";
+}
+
+async function refStillResolves(refTarget: BrowserRefTarget): Promise<boolean> {
+  try {
+    const value = await refTarget.frames[0].executeJavaScript(
+      `(${refTarget.elementExpression}) !== null`,
+    );
+    return value === true;
+  } catch {
+    return false;
+  }
+}
+
+// Runs a script in the frame that owns a ref. A frame that is gone answers null, which every
+// caller reads as a stale ref.
+async function runInRefFrame(refTarget: BrowserRefTarget, script: string): Promise<unknown> {
+  try {
+    return await refTarget.frames[0].executeJavaScript(script);
+  } catch (error) {
+    if (isFrameGone(error)) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 function readString(value: unknown): string | null {

@@ -1,12 +1,31 @@
+import { FRAME_OWNER_FUNCTIONS } from "./frames.js";
+
 export const ARIA_SNAPSHOT_SCRIPT_MARKER = "__PASEO_ARIA_SNAPSHOT__";
+
+// One snapshot spans the main frame and every child frame, so each frame gets what is left of
+// these limits and numbers its refs after the refs the earlier frames took. maxTextLength covers
+// every string the page controls: text, names, roles, state attributes, and the title.
+export interface AriaSnapshotBudget {
+  maxNodes: number;
+  maxRefs: number;
+  maxTextLength: number;
+  refStart: number;
+  // Identifies the snapshot whose ref table a frame holds, so a ref resolves only against the
+  // table the latest snapshot wrote.
+  snapshotId: string;
+}
 
 // Adapted from Playwright's injected ARIA snapshot model.
 // Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
-export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
+export function buildAriaSnapshotScript(budget: AriaSnapshotBudget): string {
+  return String.raw`(() => {
   const MARKER = ${JSON.stringify(ARIA_SNAPSHOT_SCRIPT_MARKER)};
-  const MAX_NODES = 1500;
-  const MAX_REFS = 500;
-  const MAX_TEXT_LENGTH = 80000;
+  const MAX_NODES = ${JSON.stringify(budget.maxNodes)};
+  const MAX_REFS = ${JSON.stringify(budget.maxRefs)};
+  const MAX_TEXT_LENGTH = ${JSON.stringify(budget.maxTextLength)};
+  const REF_START = ${JSON.stringify(budget.refStart)};
+  const SNAPSHOT_ID = ${JSON.stringify(budget.snapshotId)};
+  const MAX_TOKEN_LENGTH = 32;
   const ACTIONABLE_ROLES = new Set([
     'button',
     'checkbox',
@@ -159,12 +178,16 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
       current.ariaLabel === fingerprint.ariaLabel;
   }
 
+  // Each ref keeps its element and full fingerprint here, in the frame. Only the ref name leaves
+  // the page, so a long label cannot grow the result beyond the text budget.
   function ensureRuntime() {
     const runtime = {
+      snapshotId: SNAPSHOT_ID,
       refs: new Map(),
-      resolve(ref, fingerprint) {
-        const element = this.refs.get(ref);
-        if (!element || !element.isConnected || !fingerprintMatches(element, fingerprint)) {
+      resolve(ref, snapshotId) {
+        const entry = this.snapshotId === snapshotId ? this.refs.get(ref) : null;
+        const element = entry && entry.element;
+        if (!element || !element.isConnected || !fingerprintMatches(element, entry.fingerprint)) {
           return { ok: false, reason: 'stale_ref' };
         }
         return { ok: true, element };
@@ -195,17 +218,21 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
     return attrs;
   }
 
+  ${FRAME_OWNER_FUNCTIONS}
+
   function textNode(text) {
     return { kind: 'text', text };
   }
 
+  // Everything a node carries out of the page comes out of the text budget: the role (a page can
+  // set any role attribute, so it is clipped to a token's length too), the name, and the state
+  // attributes.
   function elementNode(element, role, name) {
     return {
       kind: 'role',
-      role: role || 'generic',
-      name,
-      tagName: element.tagName.toLowerCase(),
-      attributes: stateAttributes(element, role),
+      role: cappedText((role || 'generic').slice(0, MAX_TOKEN_LENGTH)),
+      name: cappedText(name),
+      attributes: stateAttributes(element, role).map(cappedText).filter(Boolean),
       children: []
     };
   }
@@ -260,7 +287,8 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
       if (truncated) break;
     }
 
-    if (domNode.tagName.toLowerCase() === 'iframe') {
+    const isFrame = domNode.tagName.toLowerCase() === 'iframe';
+    if (isFrame) {
       iframeCount += 1;
     }
 
@@ -270,13 +298,15 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
     if (!role && children.length === 0) return null;
     const snapshotNode = role ? elementNode(domNode, role, name) : { kind: 'group', children: [] };
     snapshotNode.children = children;
+    if (isFrame && role) {
+      const frameId = frameIdOf(domNode);
+      if (frameId !== null) snapshotNode.frameId = frameId;
+    }
     if (role && isActionable(domNode, role) && refCount < MAX_REFS) {
-      const ref = '@e' + (refCount + 1);
-      const fingerprint = fingerprintFor(domNode, role, name);
+      const ref = '@e' + (REF_START + refCount + 1);
       refCount += 1;
-      runtime.refs.set(ref, domNode);
+      runtime.refs.set(ref, { element: domNode, fingerprint: fingerprintFor(domNode, role, name) });
       snapshotNode.ref = ref;
-      snapshotNode.fingerprint = fingerprint;
     } else if (role && isActionable(domNode, role)) {
       truncated = true;
     }
@@ -286,8 +316,7 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
   const root = {
     kind: 'role',
     role: 'document',
-    name: normalizeText(document.title),
-    tagName: 'document',
+    name: cappedText(normalizeText(document.title)),
     attributes: [],
     children: []
   };
@@ -300,12 +329,9 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
   return JSON.stringify({
     marker: MARKER,
     root,
-    refs: Array.from(runtime.refs.entries()).map(([ref, element]) => {
-      const role = roleFor(element) || 'generic';
-      const name = nameFor(element, role);
-      return { ref, fingerprint: fingerprintFor(element, role, name) };
-    }),
+    refs: Array.from(runtime.refs.keys()),
     truncated,
-    stats: { nodeCount, refCount, textLength: 0, iframeCount, maxDepth }
+    stats: { nodeCount, refCount, textLength: MAX_TEXT_LENGTH - textBudget, iframeCount, maxDepth }
   });
 })()`;
+}

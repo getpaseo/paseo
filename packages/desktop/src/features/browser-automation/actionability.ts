@@ -1,4 +1,10 @@
-import type { SnapshotPage } from "./snapshot-engine.js";
+import {
+  FRAME_GEOMETRY_FUNCTION,
+  FRAME_OWNER_FUNCTIONS,
+  isFrameGone,
+  type ScriptFrame,
+} from "./frames.js";
+import type { BrowserRefTarget } from "./snapshot-engine.js";
 
 export interface ActionablePoint {
   x: number;
@@ -15,26 +21,121 @@ export interface ActionableTarget {
   };
 }
 
+// `target` is in main-frame viewport coordinates. `framePoints` holds the same point in the
+// viewport of each frame on the ref's frame path, innermost first.
+// "unsupported" means a frame on the path is transformed in a way points cannot be mapped through.
 export type ActionabilityResult =
+  | { ok: true; target: ActionableTarget; framePoints: ActionablePoint[] }
+  | { ok: false; reason: "stale_ref" | "timeout" | "unsupported"; detail?: string };
+
+type ProjectionFailureReason = "stale_ref" | "obscured" | "unsupported";
+
+type ProjectionResult =
+  | { ok: true; target: ActionableTarget; framePoints: ActionablePoint[] }
+  | { ok: false; reason: ProjectionFailureReason; detail: string };
+
+type FrameProjectionResult =
   | { ok: true; target: ActionableTarget }
-  | { ok: false; reason: "stale_ref" | "timeout"; detail?: string };
+  | { ok: false; reason: ProjectionFailureReason; detail: string };
 
 const DEFAULT_ACTIONABILITY_TIMEOUT_MS = 5_000;
+const PROJECTION_RETRY_INTERVAL_MS = 25;
 
+// Checks the element inside the frame that owns it, then maps its point through each ancestor
+// <iframe> into main-frame viewport coordinates, scrolling ancestors and checking that each
+// <iframe> is visible and uncovered on the way. Retries until the deadline while a frame is
+// hidden or covered.
 export async function waitForActionableTarget(input: {
-  page: SnapshotPage;
-  elementExpression: string;
+  target: BrowserRefTarget;
   editable?: boolean;
   timeoutMs?: number;
 }): Promise<ActionabilityResult> {
-  const result = await input.page.executeJavaScript(
-    buildActionabilityScript({
-      elementExpression: input.elementExpression,
-      editable: input.editable === true,
-      timeoutMs: input.timeoutMs ?? DEFAULT_ACTIONABILITY_TIMEOUT_MS,
-    }),
-  );
-  return readActionabilityResult(result);
+  const timeoutMs = input.timeoutMs ?? DEFAULT_ACTIONABILITY_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const [owner, ...ancestors] = input.target.frames;
+  let remainingMs = timeoutMs;
+  for (;;) {
+    const result = await runInFrame(
+      owner,
+      (value) => readActionabilityResult(value),
+      () =>
+        buildActionabilityScript({
+          elementExpression: input.target.elementExpression,
+          editable: input.editable === true,
+          timeoutMs: remainingMs,
+        }),
+    );
+    if (!result.ok || ancestors.length === 0) {
+      return result;
+    }
+    const projected = await projectToMainFrame(input.target, result.target);
+    if (projected.ok) {
+      return projected;
+    }
+    if (projected.reason !== "obscured") {
+      return { ok: false, reason: projected.reason, detail: projected.detail };
+    }
+    if (Date.now() >= deadline) {
+      return { ok: false, reason: "timeout", detail: projected.detail };
+    }
+    await delay(PROJECTION_RETRY_INTERVAL_MS);
+    remainingMs = Math.max(0, deadline - Date.now());
+  }
+}
+
+// Each parent finds the <iframe> for its child by the child's frame id in its owner record, never
+// by window.frames order, so removing a sibling frame cannot redirect the point to another frame.
+async function projectToMainFrame(
+  refTarget: BrowserRefTarget,
+  target: ActionableTarget,
+): Promise<ProjectionResult> {
+  let projected = target;
+  const framePoints = [target.point];
+  for (let level = 0; level < refTarget.chain.length; level += 1) {
+    const result = await runInFrame(refTarget.frames[level + 1], readProjectionResult, () =>
+      buildProjectionScript({ frameId: refTarget.chain[level].id, target: projected }),
+    );
+    if (!result.ok) {
+      return result;
+    }
+    projected = result.target;
+    framePoints.push(projected.point);
+  }
+  return { ok: true, target: projected, framePoints };
+}
+
+// Runs a script in a frame; a frame that is gone yields a stale ref rather than an error.
+async function runInFrame<T>(
+  frame: ScriptFrame,
+  read: (value: unknown) => T,
+  script: () => string,
+): Promise<T | { ok: false; reason: "stale_ref"; detail: string }> {
+  try {
+    return read(await frame.executeJavaScript(script()));
+  } catch (error) {
+    if (isFrameGone(error)) {
+      return { ok: false, reason: "stale_ref", detail: "frame is gone" };
+    }
+    throw error;
+  }
+}
+
+function readProjectionResult(value: unknown): FrameProjectionResult {
+  if (!value || typeof value !== "object") {
+    return { ok: false, reason: "stale_ref", detail: "frame did not answer" };
+  }
+  const record = value as Record<string, unknown>;
+  if (record.ok === true && isActionableTarget(record.target)) {
+    return { ok: true, target: record.target };
+  }
+  const detail = typeof record.detail === "string" ? record.detail : "not actionable";
+  const reason =
+    record.reason === "obscured" || record.reason === "unsupported" ? record.reason : "stale_ref";
+  return { ok: false, reason, detail };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function readActionabilityResult(value: unknown): ActionabilityResult {
@@ -43,7 +144,7 @@ function readActionabilityResult(value: unknown): ActionabilityResult {
   }
   const record = value as Record<string, unknown>;
   if (record.ok === true && isActionableTarget(record.target)) {
-    return { ok: true, target: record.target };
+    return { ok: true, target: record.target, framePoints: [record.target.point] };
   }
   if (record.ok === false) {
     const reason = record.reason;
@@ -197,5 +298,84 @@ function buildActionabilityScript(input: {
     }
 
     return { ok: false, reason: 'timeout', detail };
+  })()`;
+}
+
+// Runs in a parent frame. Maps a point and rect from the child frame's viewport into this frame's
+// viewport (see FRAME_GEOMETRY_FUNCTION), scrolls the <iframe> into view when the point falls
+// outside, and requires the <iframe> and its ancestors to be visible and this frame's hit test to
+// reach the <iframe>.
+function buildProjectionScript(input: { frameId: number; target: ActionableTarget }): string {
+  return String.raw`(() => {
+    ${FRAME_OWNER_FUNCTIONS}
+    ${FRAME_GEOMETRY_FUNCTION}
+    const frameElement = frameOwnerFor(${JSON.stringify(input.frameId)});
+    if (!frameElement) {
+      return { ok: false, reason: 'stale_ref', detail: 'frame element is gone' };
+    }
+    const box = frameElement.getBoundingClientRect();
+    const visible =
+      box.width > 0 &&
+      box.height > 0 &&
+      (typeof frameElement.checkVisibility !== 'function' ||
+        frameElement.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+          checkOpacity: true,
+          checkVisibilityCSS: true,
+        }));
+    if (!visible) {
+      return { ok: false, reason: 'obscured', detail: 'frame is not visible' };
+    }
+    const target = ${JSON.stringify(input.target)};
+    const project = () => {
+      const geometry = frameGeometry(frameElement);
+      if (!geometry) return null;
+      const { x, y, width, height } = target.rect;
+      const corners = [
+        geometry.toParent({ x, y }),
+        geometry.toParent({ x: x + width, y }),
+        geometry.toParent({ x, y: y + height }),
+        geometry.toParent({ x: x + width, y: y + height }),
+      ];
+      const xs = corners.map((corner) => corner.x);
+      const ys = corners.map((corner) => corner.y);
+      return {
+        point: geometry.toParent(target.point),
+        rect: {
+          x: Math.min(...xs),
+          y: Math.min(...ys),
+          width: Math.max(...xs) - Math.min(...xs),
+          height: Math.max(...ys) - Math.min(...ys),
+        },
+      };
+    };
+    const inViewport = (point) =>
+      point.x >= 0 && point.y >= 0 && point.x < window.innerWidth && point.y < window.innerHeight;
+    let projected = project();
+    if (!projected) {
+      return { ok: false, reason: 'unsupported', detail: 'frame transform cannot be mapped' };
+    }
+    if (!inViewport(projected.point)) {
+      frameElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      projected = project();
+    }
+    if (projected && !inViewport(projected.point)) {
+      window.scrollBy(
+        projected.point.x - window.innerWidth / 2,
+        projected.point.y - window.innerHeight / 2,
+      );
+      projected = project();
+    }
+    if (!projected) {
+      return { ok: false, reason: 'unsupported', detail: 'frame transform cannot be mapped' };
+    }
+    if (!inViewport(projected.point)) {
+      return { ok: false, reason: 'obscured', detail: 'outside the viewport' };
+    }
+    if (document.elementFromPoint(projected.point.x, projected.point.y) !== frameElement) {
+      return { ok: false, reason: 'obscured', detail: 'covered' };
+    }
+    return { ok: true, target: projected };
   })()`;
 }

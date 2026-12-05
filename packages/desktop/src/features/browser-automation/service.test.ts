@@ -11,6 +11,13 @@ import type {
   BrowserAutomationExecuteRequest,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserWorkspaceScope } from "../browser-webviews/registry.js";
+import type { CdpCommandSender } from "./cdp-session-queue.js";
+import {
+  FrameGoneError,
+  type ChildFrame,
+  type FrameDebugSession,
+  type FrameExecutionContext,
+} from "./frames.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
 import type {
   AutomationExecutionContext,
@@ -67,14 +74,21 @@ class FakeTab implements TabContents {
 
   public destroyed = false;
   public bodyText = "";
-  public snapshotNodes: Array<{
-    role: string;
-    name: string;
-    tagName: string;
-    ref?: string;
-    attributes?: string[];
-    children?: unknown[];
-  }> = [];
+  public snapshotNodes: FakeSnapshotNode[] = [];
+  public childFrames: FakeFrame[] = [];
+  public readonly frames = new FakeFrameGeometry();
+  public frameDebugSessions: FakeFrameDebugSession[] | null = null;
+  public readonly nonces = new Set<string>();
+  public readonly resolvesRefs = true;
+  // The child frame whose <iframe> holds focus in this document.
+  // What the focused-frame script answers: "here", a child frame's id, or null for an <iframe>
+  // whose frame has no recorded id.
+  public focusedFrameId: FocusAnswer = "here";
+  public runtimeSnapshotId: string | null = null;
+  public ownerBindings = 0;
+  // Scripts and CDP commands in the order they ran, for ordering checks.
+  public readonly timeline: string[] = [];
+  public enableFocusEmulation?: () => Promise<void>;
   public actionScriptResult: unknown = true;
   public evaluateScriptResult: unknown = { ok: true, resultJson: "null" };
   public evaluateScriptThrows = false;
@@ -102,7 +116,8 @@ class FakeTab implements TabContents {
   };
   public fullPageScreenshotData = "fullPagePng";
   public documentNodeId = 1;
-  public queriedNodeId = 2;
+  // Thrown by DOM.setFileInputFiles, as CDP does for an object whose document went away.
+  public fileInputError: Error | null = null;
   public canNavigateBack = true;
   public canNavigateForward = false;
   public keypressTargetEditable = false;
@@ -115,7 +130,7 @@ class FakeTab implements TabContents {
   public constructor(
     public readonly id: number,
     private readonly initialUrl: string,
-    private readonly title: string,
+    public title: string,
   ) {}
 
   public getURL(): string {
@@ -144,6 +159,10 @@ class FakeTab implements TabContents {
 
   public async executeJavaScript(code: string): Promise<unknown> {
     this.scripts.push(code);
+    const framing = answerFramingScript(this, code);
+    if (framing.handled) {
+      return framing.value;
+    }
     if (code.includes("requestAnimationFrame") && this.paintDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, this.paintDelayMs));
     }
@@ -152,6 +171,12 @@ class FakeTab implements TabContents {
     }
     if (code.includes("__PASEO_ARIA_SNAPSHOT__")) {
       return JSON.stringify(snapshotResult(this.snapshotNodes));
+    }
+    if (isFrameHitScript(code)) {
+      return this.frames.hit(code);
+    }
+    if (isProjectionScript(code)) {
+      return this.frames.project(code);
     }
     if (code.includes("Timed out waiting") || code.includes("performance.now()")) {
       if (this.rejectEditableActionability && code.includes("const requiresEditable = true")) {
@@ -175,6 +200,28 @@ class FakeTab implements TabContents {
       return this.evaluateScriptResult;
     }
     return this.actionScriptResult;
+  }
+
+  public getChildFrames(): ChildFrame[] {
+    return this.childFrames;
+  }
+
+  public async bindFrameOwners(): Promise<void> {
+    this.ownerBindings += 1;
+  }
+
+  public async withFrameDebugSessions<T>(
+    task: (sessions: FrameDebugSession[]) => Promise<T>,
+  ): Promise<T> {
+    if (!this.frameDebugSessions) {
+      throw new Error("No frame debug sessions configured");
+    }
+    this.actions.push("frame-sessions:open");
+    try {
+      return await task(this.frameDebugSessions);
+    } finally {
+      this.actions.push("frame-sessions:close");
+    }
   }
 
   public async loadURL(url: string): Promise<void> {
@@ -236,6 +283,7 @@ class FakeTab implements TabContents {
   ): Promise<unknown> {
     this.actions.push(`debug:${command}`);
     this.debugCommands.push({ command, ...(params ? { params } : {}) });
+    this.timeline.push(`page:${command}${params?.type ? `:${String(params.type)}` : ""}`);
     if (command === "Emulation.setFocusEmulationEnabled" && this.failFocusEmulation) {
       throw new Error("Emulation domain unavailable");
     }
@@ -266,8 +314,8 @@ class FakeTab implements TabContents {
     if (command === "Runtime.evaluate") {
       return { result: { objectId: "object-1" } };
     }
-    if (command === "DOM.describeNode") {
-      return { node: { backendNodeId: this.queriedNodeId, nodeName: "INPUT" } };
+    if (command === "DOM.setFileInputFiles" && this.fileInputError) {
+      throw this.fileInputError;
     }
     return {};
   }
@@ -323,6 +371,267 @@ class FakeTab implements TabContents {
     for (const waiter of this.captureStartWaiters.splice(0)) {
       waiter();
     }
+  }
+}
+
+interface FakeSnapshotNode {
+  role: string;
+  name: string;
+  tagName: string;
+  ref?: string;
+  attributes?: string[];
+  // On an <iframe>: the id of the child frame its owner record names.
+  frameId?: number;
+  children?: unknown[];
+}
+
+interface FakePoint {
+  x: number;
+  y: number;
+}
+
+function isProjectionScript(code: string): boolean {
+  return code.includes("const frameElement = frameOwnerFor(");
+}
+
+function isFrameHitScript(code: string): boolean {
+  return code.includes("const local = geometry.toChild(point)");
+}
+
+function isFocusedFrameScript(code: string): boolean {
+  return code.includes("frameIdOf(active)");
+}
+
+// Adds or removes a frame-location nonce the way the page-side script does.
+function applyNonceScript(nonces: Set<string>, code: string): boolean {
+  const match = code.match(/nonces\.(add|delete)\("([^"]+)"\)/);
+  if (!match || !code.includes("__PASEO_BROWSER_FRAME_NONCES__")) {
+    return false;
+  }
+  if (match[1] === "add") nonces.add(match[2]);
+  else nonces.delete(match[2]);
+  return true;
+}
+
+type FocusAnswer = number | "here" | null;
+
+interface FramingWorld {
+  // The snapshot id this document's ref runtime carries: the last walk's, until it navigates.
+  runtimeSnapshotId: string | null;
+  nonces: Set<string>;
+  focusedFrameId: FocusAnswer;
+  timeline: string[] | null;
+}
+
+// Answers the scripts every frame's document handles alike: frame-location nonces, the focused
+// <iframe>, and recording each actionability check on the shared timeline.
+function answerFramingScript(
+  world: FramingWorld,
+  code: string,
+): { handled: true; value: unknown } | { handled: false } {
+  if (applyNonceScript(world.nonces, code)) {
+    return { handled: true, value: true };
+  }
+  if (code.includes("__PASEO_ARIA_SNAPSHOT__")) {
+    world.runtimeSnapshotId = code.match(/const SNAPSHOT_ID = "([^"]+)"/)?.[1] ?? null;
+  }
+  if (code.includes("__PASEO_BROWSER_AUTOMATION__ || {}).snapshotId")) {
+    return { handled: true, value: world.runtimeSnapshotId };
+  }
+  if (isFocusedFrameScript(code)) {
+    return { handled: true, value: world.focusedFrameId };
+  }
+  if (code.includes("performance.now()")) {
+    world.timeline?.push(`actionability:${code.match(/resolve\("(@e\d+)"/)?.[1] ?? "?"}`);
+  }
+  return { handled: false };
+}
+
+/**
+ * The <iframe> elements of one frame's document, by the id of the frame each hosts: where each
+ * child's content box sits in this frame's viewport. Answers the host's projection script the
+ * way the page would.
+ */
+class FakeFrameGeometry {
+  public readonly projections: string[] = [];
+  private readonly origins = new Map<number, FakePoint>();
+  private readonly failures: Array<{ reason: string; detail: string }> = [];
+  // What the document shows under any point: the frame there and the point in its viewport.
+  public frameUnderPoint: { frameId: number; point: FakePoint } | null = null;
+
+  public hit(code: string): unknown {
+    expect(code).toMatch(/const point = \{"x":\d+(\.\d+)?,"y":\d+(\.\d+)?\};/);
+    return this.frameUnderPoint;
+  }
+
+  public place(frameId: number, origin: FakePoint): void {
+    this.origins.set(frameId, origin);
+  }
+
+  public remove(frameId: number): void {
+    this.origins.delete(frameId);
+  }
+
+  public obscureNext(detail: string): void {
+    this.failures.push({ reason: "obscured", detail });
+  }
+
+  public failNext(reason: string, detail: string): void {
+    this.failures.push({ reason, detail });
+  }
+
+  public project(code: string): unknown {
+    this.projections.push(code);
+    const frameId = Number(code.match(/const frameElement = frameOwnerFor\((\d+)\)/)?.[1]);
+    const target = JSON.parse(code.match(/const target = (\{.*\});/)?.[1] ?? "null") as {
+      point: FakePoint;
+      rect: FakePoint & { width: number; height: number };
+    };
+    const origin = this.origins.get(frameId);
+    if (!origin) {
+      return { ok: false, reason: "stale_ref", detail: "frame element is gone" };
+    }
+    const failure = this.failures.shift();
+    if (failure) {
+      return { ok: false, ...failure };
+    }
+    return {
+      ok: true,
+      target: {
+        point: { x: origin.x + target.point.x, y: origin.y + target.point.y },
+        rect: { ...target.rect, x: origin.x + target.rect.x, y: origin.y + target.rect.y },
+      },
+    };
+  }
+}
+
+/** A child frame of the fake tab, cross-origin or not: it only answers scripts run in it. */
+class FakeFrame implements ChildFrame {
+  public readonly scripts: string[] = [];
+  public readonly frames = new FakeFrameGeometry();
+  public readonly nonces = new Set<string>();
+  public snapshotNodes: FakeSnapshotNode[] = [];
+  public actionabilityResult: unknown = {
+    ok: true,
+    target: { point: { x: 15, y: 10 }, rect: { x: 5, y: 5, width: 20, height: 10 } },
+  };
+  public actionScriptResult: unknown = { ok: true };
+  public evaluateInPage: ((script: string) => unknown) | null = null;
+  // What the focused-frame script answers: "here", a child frame's id, or null for an <iframe>
+  // whose frame has no recorded id.
+  public focusedFrameId: FocusAnswer = "here";
+  public runtimeSnapshotId: string | null = null;
+  // What document.hasFocus() reports here.
+  public hasFocus = false;
+  // Whether element expressions evaluated over CDP in this frame's context find the element.
+  public resolvesRefs = true;
+  // Rejects every script from now on, as a destroyed frame does.
+  public failure: Error | null = null;
+  public timeline: string[] | null = null;
+
+  public constructor(
+    public readonly id: number,
+    public readonly parentId: number | null,
+    public readonly isOutOfProcess = false,
+  ) {}
+
+  public async executeJavaScript(code: string): Promise<unknown> {
+    this.scripts.push(code);
+    if (this.failure) {
+      throw this.failure;
+    }
+    if (code === "document.hasFocus()") {
+      return this.hasFocus;
+    }
+    const framing = answerFramingScript(this, code);
+    if (framing.handled) {
+      return framing.value;
+    }
+    if (isFrameHitScript(code)) {
+      return this.frames.hit(code);
+    }
+    if (code.includes("__PASEO_ARIA_SNAPSHOT__")) {
+      return JSON.stringify(snapshotResult(this.snapshotNodes));
+    }
+    if (isProjectionScript(code)) {
+      return this.frames.project(code);
+    }
+    if (code.includes("performance.now()")) {
+      return this.actionabilityResult;
+    }
+    if (code.includes("element.focus({ preventScroll: true })")) {
+      return { focused: true };
+    }
+    if (code.includes("__PASEO_BROWSER_EVALUATE__")) {
+      return this.evaluateInPage ? this.evaluateInPage(code) : { ok: true, resultJson: '"frame"' };
+    }
+    if (code.endsWith(") !== null")) {
+      return this.resolvesRefs;
+    }
+    return this.actionScriptResult;
+  }
+
+  public ranScript(...parts: string[]): boolean {
+    return this.scripts.some((script) => parts.every((part) => script.includes(part)));
+  }
+}
+
+interface FakeWorld {
+  readonly nonces: Set<string>;
+  readonly resolvesRefs: boolean;
+}
+
+/**
+ * A CDP session (the page's, or an out-of-process iframe's): each listed context is the main
+ * world of one fake frame, which answers the frame-location nonce reads and element lookups.
+ */
+class FakeFrameDebugSession implements FrameDebugSession {
+  public readonly commands: Array<{ command: string; params?: Record<string, unknown> }> = [];
+  public readonly send: CdpCommandSender;
+  public readonly contexts: FrameExecutionContext[];
+  public failCommand: string | null = null;
+  // What failCommand throws; a FrameGoneError stands for a session that detached mid-command.
+  public failure: (command: string) => Error = (command) => new Error(`${command} failed`);
+  public timeline: string[] | null = null;
+
+  public constructor(
+    private readonly worlds: Array<{ id: number; frameId: string; world: FakeWorld }>,
+    private readonly name = "frame",
+  ) {
+    this.contexts = worlds.map(({ id, frameId }) => ({ id, frameId }));
+    this.send = async (command, params) => {
+      this.commands.push({ command, ...(params ? { params } : {}) });
+      this.timeline?.push(
+        `${this.name}:${command}${params?.type ? `:${String(params.type)}` : ""}`,
+      );
+      if (command === this.failCommand) {
+        throw this.failure(command);
+      }
+      const world = this.worlds.find((entry) => entry.id === params?.contextId)?.world;
+      if (command === "Runtime.evaluate" && String(params?.expression).includes("NONCES")) {
+        return { result: { value: [...(world?.nonces ?? [])] } };
+      }
+      if (command === "Runtime.evaluate") {
+        return world?.resolvesRefs
+          ? { result: { objectId: "frame-object" } }
+          : { result: { subtype: "null" } };
+      }
+      return {};
+    };
+  }
+
+  public inputCommands() {
+    return this.commands.filter((entry) => entry.command.startsWith("Input."));
+  }
+
+  public commandsBesidesLocating() {
+    return this.commands.filter(
+      (entry) =>
+        !(
+          entry.command === "Runtime.evaluate" &&
+          String(entry.params?.expression).includes("NONCES")
+        ),
+    );
   }
 }
 
@@ -468,22 +777,7 @@ function formElements() {
 }
 
 function snapshotResult(nodes: FakeTab["snapshotNodes"]) {
-  const refs = nodes.flatMap((node) =>
-    node.ref
-      ? [
-          {
-            ref: node.ref,
-            fingerprint: {
-              role: node.role,
-              name: node.name,
-              tagName: node.tagName,
-              type: "",
-              ariaLabel: "",
-            },
-          },
-        ]
-      : [],
-  );
+  const refs = nodes.flatMap((node) => (node.ref ? [node.ref] : []));
   return {
     marker: "__PASEO_ARIA_SNAPSHOT__",
     root: {
@@ -498,9 +792,8 @@ function snapshotResult(nodes: FakeTab["snapshotNodes"]) {
         name: node.name,
         tagName: node.tagName,
         attributes: node.attributes ?? [],
-        ...(node.ref
-          ? { ref: node.ref, fingerprint: refs.find((ref) => ref.ref === node.ref)?.fingerprint }
-          : {}),
+        ...(node.ref ? { ref: node.ref } : {}),
+        ...(node.frameId === undefined ? {} : { frameId: node.frameId }),
         children: node.children ?? [],
       })),
     },
@@ -2312,15 +2605,37 @@ describe("executeAutomationCommand", () => {
             returnByValue: false,
           },
         },
-        { command: "DOM.describeNode", params: { objectId: "object-1" } },
         {
           command: "DOM.setFileInputFiles",
-          params: { backendNodeId: 2, files: [canonicalFilePath] },
+          params: { objectId: "object-1", files: [canonicalFilePath] },
         },
+        { command: "Runtime.releaseObject", params: { objectId: "object-1" } },
       ]);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  test("upload is stale when the document navigates before its files are set", async () => {
+    await withWorkspaceFile("a.txt", async (workspaceRoot) => {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = [
+        { role: "textbox", tagName: "input", name: "Upload", ref: "@e1" },
+      ];
+      browser.tab.fileInputError = new Error("Cannot find context with specified id");
+      await browser.snapshot();
+
+      const result = await browser.execute(
+        { command: "upload", args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["a.txt"] } },
+        { uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+      expect(browser.tab.debugCommands.at(-1)).toEqual({
+        command: "Runtime.releaseObject",
+        params: { objectId: "object-1" },
+      });
+    });
   });
 
   test("upload rejects symlinks escaping uploadRoot, outside cwd, directories, and missing files", async () => {
@@ -2638,5 +2953,930 @@ describe("executeAutomationCommand", () => {
       },
     });
     expect(browser.tab.insertedText).toEqual([]);
+  });
+});
+
+/** A tab whose page embeds a payment frame at (100, 200) and a nested frame inside it. */
+function browserWithPaymentFrame() {
+  const browser = new BrowserAutomationHarness();
+  browser.tab.snapshotNodes = [
+    { role: "button", tagName: "button", name: "Edit cart", ref: "@e1" },
+    { role: "iframe", tagName: "iframe", name: "Payment", frameId: 7 },
+  ];
+  const payment = new FakeFrame(7, null, true);
+  payment.snapshotNodes = [
+    { role: "textbox", tagName: "input", name: "Card number", ref: "@e2" },
+    { role: "combobox", tagName: "select", name: "Country", ref: "@e3" },
+    { role: "button", tagName: "button", name: "Pay", ref: "@e4" },
+    { role: "iframe", tagName: "iframe", name: "Verify", frameId: 8 },
+  ];
+  const verify = new FakeFrame(8, 7, true);
+  verify.snapshotNodes = [{ role: "button", tagName: "button", name: "Confirm", ref: "@e5" }];
+  browser.tab.childFrames = [verify, payment];
+  browser.tab.frames.place(7, { x: 100, y: 200 });
+  payment.frames.place(8, { x: 4, y: 6 });
+  const sessions = {
+    page: new FakeFrameDebugSession([{ id: 1, frameId: "MAIN", world: browser.tab }], "page"),
+    payment: new FakeFrameDebugSession([{ id: 3, frameId: "PAYMENT", world: payment }], "payment"),
+    verify: new FakeFrameDebugSession([{ id: 5, frameId: "VERIFY", world: verify }], "verify"),
+  };
+  browser.tab.frameDebugSessions = [sessions.page, sessions.payment, sessions.verify];
+  return { browser, payment, verify, sessions };
+}
+
+function sessionMouseEvents(session: FakeFrameDebugSession) {
+  return session.commands
+    .filter((entry) => entry.command === "Input.dispatchMouseEvent")
+    .map((entry) => ({ type: entry.params?.type, x: entry.params?.x, y: entry.params?.y }));
+}
+
+function mouseEvents(tab: FakeTab) {
+  return tab.debugCommands
+    .filter((entry) => entry.command === "Input.dispatchMouseEvent")
+    .map((entry) => ({ type: entry.params?.type, x: entry.params?.x, y: entry.params?.y }));
+}
+
+async function withWorkspaceFile<T>(
+  name: string,
+  task: (workspaceRoot: string, filePath: string) => Promise<T>,
+): Promise<T> {
+  const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-frame-upload-"));
+  try {
+    const workspaceRoot = joinPath(tempRoot, "workspace");
+    mkdirSync(workspaceRoot, { recursive: true });
+    const filePath = joinPath(workspaceRoot, name);
+    writeFileSync(filePath, "file");
+    writeFileSync(joinPath(tempRoot, "secret.txt"), "secret");
+    return await task(workspaceRoot, realpathSync(filePath));
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+describe("executeAutomationCommand in child frames", () => {
+  test("snapshot binds frame owners and nests frame content under its iframe", async () => {
+    const { browser } = browserWithPaymentFrame();
+
+    const snapshot = await browser.snapshot();
+
+    expect(browser.tab.ownerBindings).toBe(1);
+    expect(snapshot).toMatchObject({
+      ok: true,
+      result: {
+        snapshot: [
+          '- document "Fixture"',
+          '  - button "Edit cart" [ref=@e1]',
+          '  - iframe "Payment"',
+          '    - textbox "Card number" [ref=@e2]',
+          '    - combobox "Country" [ref=@e3]',
+          '    - button "Pay" [ref=@e4]',
+          '    - iframe "Verify"',
+          '      - button "Confirm" [ref=@e5]',
+        ].join("\n"),
+        truncated: false,
+        stats: { refCount: 5 },
+      },
+    });
+  });
+
+  test("snapshot pairs the URL with the controls of the document it walked", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    const walk = payment.executeJavaScript.bind(payment);
+    let navigated = false;
+    payment.executeJavaScript = async (code) => {
+      if (code.includes("__PASEO_ARIA_SNAPSHOT__") && !navigated) {
+        // The page navigates on its own while its frame is walked.
+        navigated = true;
+        browser.tab.loadedUrls.push("https://example.com/after");
+        browser.tab.snapshotNodes = [
+          { role: "button", tagName: "button", name: "Continue", ref: "@e1" },
+        ];
+        browser.tab.childFrames = [];
+        browser.tab.runtimeSnapshotId = null;
+      }
+      return walk(code);
+    };
+
+    const snapshot = await browser.snapshot();
+
+    expect(snapshot).toMatchObject({
+      ok: true,
+      result: {
+        url: "https://example.com/after",
+        snapshot: '- document "Fixture"\n  - button "Continue" [ref=@e1]',
+      },
+    });
+  });
+
+  test("snapshot asks for a retry when the page navigates during every walk of its frames", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    const walk = payment.executeJavaScript.bind(payment);
+    payment.executeJavaScript = async (code) => {
+      if (code.includes("__PASEO_ARIA_SNAPSHOT__")) {
+        browser.tab.runtimeSnapshotId = null;
+      }
+      return walk(code);
+    };
+
+    const snapshot = await browser.snapshot();
+
+    expect(snapshot).toMatchObject({
+      ok: false,
+      error: { code: "browser_timeout", retryable: true },
+    });
+  });
+
+  test("snapshot bounds the title it returns beside the snapshot", async () => {
+    const { browser } = browserWithPaymentFrame();
+    browser.tab.title = "T".repeat(4_096);
+
+    const snapshot = await browser.snapshot();
+
+    expect(snapshot).toMatchObject({ ok: true, result: { title: "T".repeat(1_000) } });
+  });
+
+  test("click checks the ref in its frame and clicks through that frame's own CDP target", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toEqual({
+      requestId: "req-click",
+      ok: true,
+      result: { command: "click", browserId: BROWSER_A, ref: "@e4", x: 115, y: 210 },
+    });
+    expect(payment.ranScript("performance.now()", 'resolve("@e4"')).toBe(true);
+    expect(containsScript(browser.tab, "performance.now()")).toBe(false);
+    // The parent finds the <iframe> by the frame's id in its owner record, not by window.frames.
+    expect(browser.tab.frames.projections).toEqual([
+      expect.stringContaining("const frameElement = frameOwnerFor(7);"),
+    ]);
+    expect(sessionMouseEvents(sessions.payment)).toEqual([
+      { type: "mouseMoved", x: 15, y: 10 },
+      { type: "mousePressed", x: 15, y: 10 },
+      { type: "mouseReleased", x: 15, y: 10 },
+    ]);
+    expect(mouseEvents(browser.tab)).toEqual([]);
+    expect(payment.nonces.size).toBe(0);
+    expect(browser.tab.focusGuardEvents).toEqual(["acquire", "release"]);
+    expect(browser.tab.actions).toEqual([
+      "debug:Emulation.setFocusEmulationEnabled",
+      "frame-sessions:open",
+      "frame-sessions:close",
+    ]);
+  });
+
+  test("pointer input enables focus emulation through the tab, which covers its frames", async () => {
+    const { browser } = browserWithPaymentFrame();
+    browser.tab.enableFocusEmulation = async () => {
+      browser.tab.actions.push("focus-emulation");
+    };
+    await browser.snapshot();
+
+    await browser.execute({ command: "click", args: { browserId: BROWSER_A, ref: "@e4" } });
+
+    expect(browser.tab.actions).toEqual([
+      "focus-emulation",
+      "frame-sessions:open",
+      "frame-sessions:close",
+    ]);
+  });
+
+  test("hover in a nested out-of-process frame goes to the innermost frame's target", async () => {
+    const { browser, verify, sessions } = browserWithPaymentFrame();
+    verify.actionabilityResult = {
+      ok: true,
+      target: { point: { x: 1, y: 2 }, rect: { x: 0, y: 0, width: 2, height: 4 } },
+    };
+    await browser.snapshot();
+
+    const hover = await browser.execute({
+      command: "hover",
+      args: { browserId: BROWSER_A, ref: "@e5" },
+    });
+
+    expect(hover).toMatchObject({ ok: true, result: { x: 105, y: 208 } });
+    expect(sessionMouseEvents(sessions.verify)).toEqual([{ type: "mouseMoved", x: 1, y: 2 }]);
+    expect(sessionMouseEvents(sessions.payment)).toEqual([]);
+  });
+
+  test("overlapping commands on one frame each find its target", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const [click, hover] = await Promise.all([
+      browser.execute({ command: "click", args: { browserId: BROWSER_A, ref: "@e4" } }),
+      browser.execute({ command: "hover", args: { browserId: BROWSER_A, ref: "@e2" } }),
+    ]);
+
+    expect(click).toMatchObject({ ok: true });
+    expect(hover).toMatchObject({ ok: true });
+    expect(sessionMouseEvents(sessions.payment)).toHaveLength(4);
+    expect(payment.nonces.size).toBe(0);
+  });
+
+  test("a same-process frame takes pointer input through the page at main-frame coordinates", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = [
+      { role: "iframe", tagName: "iframe", name: "Same site", frameId: 9 },
+    ];
+    const sameSite = new FakeFrame(9, null, false);
+    sameSite.snapshotNodes = [{ role: "button", tagName: "button", name: "Save", ref: "@e1" }];
+    browser.tab.childFrames = [sameSite];
+    browser.tab.frames.place(9, { x: 30, y: 40 });
+    await browser.snapshot();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e1" },
+    });
+
+    expect(click).toMatchObject({ ok: true, result: { x: 45, y: 50 } });
+    expect(mouseEvents(browser.tab)).toEqual([
+      { type: "mouseMoved", x: 45, y: 50 },
+      { type: "mousePressed", x: 45, y: 50 },
+      { type: "mouseReleased", x: 45, y: 50 },
+    ]);
+  });
+
+  test("a frame transformed beyond 2D is refused before any input", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    browser.tab.frames.failNext("unsupported", "frame transform cannot be mapped");
+    await browser.snapshot();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_unsupported" } });
+    expect(sessionMouseEvents(sessions.payment)).toEqual([]);
+  });
+
+  test("drag presses the source before resolving the drop target, then releases on it", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    const timeline: string[] = [];
+    payment.timeline = timeline;
+    sessions.payment.timeline = timeline;
+    await browser.snapshot();
+    payment.actionabilityResult = {
+      ok: true,
+      target: { point: { x: 20, y: 30 }, rect: { x: 10, y: 20, width: 20, height: 20 } },
+    };
+
+    const drag = await browser.execute({
+      command: "drag",
+      args: { browserId: BROWSER_A, sourceRef: "@e2", targetRef: "@e4" },
+    });
+
+    expect(drag).toMatchObject({
+      ok: true,
+      result: { sourceX: 120, sourceY: 230, targetX: 120, targetY: 230 },
+    });
+    expect(timeline.filter((entry) => !entry.includes("Runtime.evaluate"))).toEqual([
+      "actionability:@e2",
+      "payment:Input.dispatchMouseEvent:mouseMoved",
+      "payment:Input.dispatchMouseEvent:mousePressed",
+      "actionability:@e4",
+      "payment:Input.dispatchMouseEvent:mouseMoved",
+      "payment:Input.dispatchMouseEvent:mouseMoved",
+      "payment:Input.dispatchMouseEvent:mouseReleased",
+    ]);
+    expect(browser.tab.focusGuardEvents).toEqual(["acquire", "release"]);
+    expect(payment.ranScript("releasePointerCapture(1)")).toBe(false);
+  });
+
+  test("drag checks the drop target before pressing, so a removed one costs no input", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+    payment.resolvesRefs = false;
+
+    const drag = await browser.execute({
+      command: "drag",
+      args: { browserId: BROWSER_A, sourceRef: "@e2", targetRef: "@e4" },
+    });
+
+    expect(drag).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(sessionMouseEvents(sessions.payment)).toEqual([]);
+    expect(payment.ranScript("performance.now()")).toBe(false);
+  });
+
+  test("drag releases outside the viewport when the drop target goes stale after the press", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+    let checks = 0;
+    const live = payment.actionabilityResult;
+    payment.executeJavaScript = ((original) => async (code: string) => {
+      if (code.includes("performance.now()")) {
+        checks += 1;
+        return checks === 1 ? live : { ok: false, reason: "stale_ref" };
+      }
+      return original(code);
+    })(payment.executeJavaScript.bind(payment));
+
+    const drag = await browser.execute({
+      command: "drag",
+      args: { browserId: BROWSER_A, sourceRef: "@e2", targetRef: "@e4" },
+    });
+
+    expect(drag).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    // Pointer capture is released in the source's document, then the button off the source, so
+    // the source gets no click.
+    expect(payment.ranScript("releasePointerCapture(1)")).toBe(true);
+    expect(sessionMouseEvents(sessions.payment)).toEqual([
+      { type: "mouseMoved", x: 15, y: 10 },
+      { type: "mousePressed", x: 15, y: 10 },
+      { type: "mouseReleased", x: -1, y: -1 },
+    ]);
+  });
+
+  test("drag between frames in different processes is refused without input", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const drag = await browser.execute({
+      command: "drag",
+      args: { browserId: BROWSER_A, sourceRef: "@e1", targetRef: "@e4" },
+    });
+
+    expect(drag).toMatchObject({ ok: false, error: { code: "browser_unsupported" } });
+    expect(mouseEvents(browser.tab)).toEqual([]);
+    expect(sessionMouseEvents(sessions.payment)).toEqual([]);
+  });
+
+  test("scroll with a frame ref wheels on that frame's target", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const scroll = await browser.execute({
+      command: "scroll",
+      args: { browserId: BROWSER_A, ref: "@e2", deltaX: 0, deltaY: 300 },
+    });
+
+    expect(scroll).toMatchObject({ ok: true, result: { ref: "@e2", x: 115, y: 210 } });
+    expect(sessionMouseEvents(sessions.payment)).toEqual([{ type: "mouseWheel", x: 15, y: 10 }]);
+    expect(mouseEvents(browser.tab)).toEqual([]);
+  });
+
+  test("scroll without a ref binds owners and wheels the frame under the viewport center", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    browser.tab.frames.frameUnderPoint = { frameId: 7, point: { x: 50, y: 60 } };
+
+    const scroll = await browser.execute({
+      command: "scroll",
+      args: { browserId: BROWSER_A, deltaX: 0, deltaY: 120 },
+    });
+
+    expect(browser.tab.ownerBindings).toBe(1);
+    expect(scroll).toMatchObject({ ok: true, result: { x: 640, y: 400, deltaY: 120 } });
+    expect(sessionMouseEvents(sessions.payment)).toEqual([{ type: "mouseWheel", x: 50, y: 60 }]);
+    expect(mouseEvents(browser.tab)).toEqual([]);
+  });
+
+  test("scroll without a ref wheels the page when no frame content is under the center", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+
+    await browser.execute({
+      command: "scroll",
+      args: { browserId: BROWSER_A, deltaX: 0, deltaY: 120 },
+    });
+
+    expect(mouseEvents(browser.tab)).toEqual([{ type: "mouseWheel", x: 640, y: 400 }]);
+    expect(sessionMouseEvents(sessions.payment)).toEqual([]);
+  });
+
+  test("click is stale when the frame's own CDP target is gone", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    browser.tab.frameDebugSessions = [sessions.page, sessions.verify];
+    await browser.snapshot();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(mouseEvents(browser.tab)).toEqual([]);
+    expect(sessionMouseEvents(sessions.verify)).toEqual([]);
+    expect(browser.tab.focusGuardEvents).toEqual(["acquire", "release"]);
+  });
+
+  test("click retries while the parent page covers or hides the frame", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    browser.tab.frames.obscureNext("covered");
+    browser.tab.frames.obscureNext("frame is not visible");
+    await browser.snapshot();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toMatchObject({ ok: true, result: { x: 115, y: 210 } });
+    expect(browser.tab.frames.projections).toHaveLength(3);
+    expect(sessionMouseEvents(sessions.payment)).toHaveLength(3);
+  });
+
+  test("fill and select change the element inside the frame that owns it", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const fill = await browser.execute({
+      command: "fill",
+      args: { browserId: BROWSER_A, ref: "@e2", value: "4242 4242" },
+    });
+    const select = await browser.execute({
+      command: "select",
+      args: { browserId: BROWSER_A, ref: "@e3", value: "KR" },
+    });
+
+    expect(fill).toMatchObject({ ok: true, result: { command: "fill", ref: "@e2" } });
+    expect(select).toMatchObject({
+      ok: true,
+      result: { command: "select", ref: "@e3", value: "KR" },
+    });
+    expect(payment.ranScript('"4242 4242"', 'resolve("@e2"')).toBe(true);
+    expect(payment.ranScript('"KR"', 'resolve("@e3"')).toBe(true);
+    expect(containsScript(browser.tab, '"4242 4242"')).toBe(false);
+    expect(containsScript(browser.tab, '"KR"')).toBe(false);
+  });
+
+  test("type and keypress in an out-of-process frame go to that frame's target", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const typed = await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, ref: "@e2", text: "4242" },
+    });
+    const pressed = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, ref: "@e2", key: "/" },
+    });
+
+    expect(typed).toMatchObject({ ok: true, result: { ref: "@e2", x: 115, y: 210 } });
+    expect(pressed).toMatchObject({ ok: true, result: { ref: "@e2", key: "/" } });
+    expect(payment.ranScript("element.focus({ preventScroll: true })", 'resolve("@e2"')).toBe(true);
+    expect(containsScript(browser.tab, "element.focus({ preventScroll: true })")).toBe(false);
+    expect(browser.tab.insertedText).toEqual([]);
+    expect(browser.tab.inputEvents).toEqual([]);
+    expect(sessions.payment.inputCommands()).toEqual([
+      { command: "Input.insertText", params: { text: "4242" } },
+      {
+        command: "Input.dispatchKeyEvent",
+        params: {
+          type: "keyDown",
+          key: "/",
+          code: "Slash",
+          windowsVirtualKeyCode: 191,
+          text: "/",
+          unmodifiedText: "/",
+        },
+      },
+      {
+        command: "Input.dispatchKeyEvent",
+        params: { type: "keyUp", key: "/", code: "Slash", windowsVirtualKeyCode: 191 },
+      },
+    ]);
+    expect(mouseEvents(browser.tab)).toEqual([]);
+  });
+
+  test("type and keypress without a ref go to the out-of-process frame that holds focus", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    browser.tab.focusedFrameId = 7;
+
+    const typed = await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, text: "Z" },
+    });
+    const pressed = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, key: "Z" },
+    });
+
+    expect(typed).toMatchObject({ ok: true, result: { command: "type" } });
+    expect(pressed).toMatchObject({ ok: true, result: { command: "keypress", key: "Z" } });
+    expect(browser.tab.ownerBindings).toBe(2);
+    expect(browser.tab.insertedText).toEqual([]);
+    expect(browser.tab.inputEvents).toEqual([]);
+    expect(sessions.payment.inputCommands().map((entry) => entry.params)).toEqual([
+      { text: "Z" },
+      expect.objectContaining({ type: "keyDown", key: "Z", code: "KeyZ" }),
+      expect.objectContaining({ type: "keyUp", key: "Z", code: "KeyZ" }),
+    ]);
+  });
+
+  test("type without a ref finds a focused frame the page cannot see, inside a closed shadow root", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    // The page's active element is a closed shadow host; only the frame reports focus.
+    payment.hasFocus = true;
+
+    const typed = await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, text: "Z" },
+    });
+
+    expect(typed).toMatchObject({ ok: true });
+    expect(browser.tab.insertedText).toEqual([]);
+    expect(sessions.payment.inputCommands()).toEqual([
+      { command: "Input.insertText", params: { text: "Z" } },
+    ]);
+  });
+
+  test("type and keypress without a ref refuse to guess when the focused frame cannot be named", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    browser.tab.focusedFrameId = null;
+
+    const typed = await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, text: "Z" },
+    });
+    const pressed = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, key: "Z" },
+    });
+
+    for (const result of [typed, pressed]) {
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "browser_timeout", retryable: true },
+      });
+    }
+    expect(browser.tab.insertedText).toEqual([]);
+    expect(browser.tab.inputEvents).toEqual([]);
+    expect(sessions.payment.inputCommands()).toEqual([]);
+  });
+
+  test("click is stale when the frame's session detaches between lookup and input", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    sessions.payment.failCommand = "Input.dispatchMouseEvent";
+    sessions.payment.failure = () => new FrameGoneError(new Error("No session with given id"));
+    await browser.snapshot();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(browser.tab.focusGuardEvents).toEqual(["acquire", "release"]);
+  });
+
+  test("type and keypress without a ref use the page's input while the main frame holds focus", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+
+    await browser.execute({ command: "type", args: { browserId: BROWSER_A, text: "hi" } });
+    await browser.execute({ command: "keypress", args: { browserId: BROWSER_A, key: "Tab" } });
+
+    expect(browser.tab.insertedText).toEqual(["hi"]);
+    expect(browser.tab.inputEvents.map((event) => event.type)).toEqual(["keyDown", "keyUp"]);
+    expect(sessions.payment.inputCommands()).toEqual([]);
+  });
+
+  test("keypress refuses a key it cannot spell out for an out-of-process frame", async () => {
+    const { browser, payment, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    const pressed = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, ref: "@e2", key: "MediaPlayPause" },
+    });
+
+    expect(pressed).toMatchObject({ ok: false, error: { code: "browser_unsupported" } });
+    expect(sessions.payment.inputCommands()).toEqual([]);
+    expect(payment.ranScript("element.focus({ preventScroll: true })")).toBe(false);
+  });
+
+  test("type and keypress in a same-process frame focus it and use the page's input", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = [
+      { role: "iframe", tagName: "iframe", name: "Same site", frameId: 9 },
+    ];
+    const sameSite = new FakeFrame(9, null, false);
+    sameSite.snapshotNodes = [{ role: "textbox", tagName: "input", name: "Note", ref: "@e1" }];
+    browser.tab.childFrames = [sameSite];
+    browser.tab.frames.place(9, { x: 30, y: 40 });
+    await browser.snapshot();
+
+    const typed = await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, ref: "@e1", text: "hi" },
+    });
+    const pressed = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, ref: "@e1", key: "Tab" },
+    });
+
+    expect(typed).toMatchObject({ ok: true, result: { ref: "@e1" } });
+    expect(pressed).toMatchObject({ ok: true, result: { ref: "@e1", key: "Tab" } });
+    expect(sameSite.ranScript("element.focus({ preventScroll: true })", 'resolve("@e1"')).toBe(
+      true,
+    );
+    expect(browser.tab.insertedText).toEqual(["hi"]);
+    expect(browser.tab.inputEvents.map((event) => event.type)).toEqual(["keyDown", "keyUp"]);
+  });
+
+  test("type into an out-of-process frame whose target is gone reports a stale ref", async () => {
+    const { browser, sessions } = browserWithPaymentFrame();
+    await browser.snapshot();
+    browser.tab.frameDebugSessions = [sessions.page];
+
+    const typed = await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, ref: "@e2", text: "4242" },
+    });
+
+    expect(typed).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(browser.tab.insertedText).toEqual([]);
+  });
+
+  test("evaluate with a frame ref runs in that frame without eval and passes the element", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    const frameRuntime = {
+      __PASEO_BROWSER_AUTOMATION__: {
+        resolve: (ref: string) => ({ ok: true, element: { id: `card-for-${ref}` } }),
+      },
+    };
+    payment.evaluateInPage = pageRunningInjectedScripts({
+      allowEval: false,
+      globals: { window: frameRuntime },
+    });
+    await browser.snapshot();
+
+    const result = await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, ref: "@e2", function: "(element) => element.id" },
+    });
+
+    expect(result).toEqual({
+      requestId: "req-evaluate",
+      ok: true,
+      result: {
+        command: "evaluate",
+        browserId: BROWSER_A,
+        resultJson: '"card-for-@e2"',
+        truncated: false,
+      },
+    });
+    expect(containsScript(browser.tab, "__PASEO_BROWSER_EVALUATE__")).toBe(false);
+  });
+
+  test("evaluate is stale when its frame is destroyed or navigates mid-call", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+    payment.evaluateInPage = () => {
+      throw new Error("Script failed to execute");
+    };
+    payment.resolvesRefs = false;
+
+    const navigated = await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, ref: "@e2", function: "(element) => element.value" },
+    });
+    payment.failure = new FrameGoneError();
+    const destroyed = await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, ref: "@e2", function: "(element) => element.value" },
+    });
+
+    expect(navigated).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(destroyed).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+  });
+
+  test("evaluate keeps a failure in a live frame as a page error", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+    payment.evaluateInPage = () => {
+      throw new Error("Script failed to execute");
+    };
+
+    const result = await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, ref: "@e2", function: "(element) => element.value" },
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: "browser_unknown_error" } });
+  });
+
+  test("evaluate without a ref still runs in the main frame", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+
+    await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, function: "() => document.title" },
+    });
+
+    expect(containsScript(browser.tab, "__PASEO_BROWSER_EVALUATE__")).toBe(true);
+    expect(payment.ranScript("__PASEO_BROWSER_EVALUATE__")).toBe(false);
+  });
+
+  test("refs in a frame that was removed are stale and send no input", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+    browser.tab.childFrames = [];
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+    const evaluate = await browser.execute({
+      command: "evaluate",
+      args: { browserId: BROWSER_A, ref: "@e2", function: "(element) => element.value" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(evaluate).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(payment.scripts.filter((script) => !script.includes("__PASEO_ARIA_SNAPSHOT__"))).toEqual(
+      [],
+    );
+    expect(mouseEvents(browser.tab)).toEqual([]);
+  });
+
+  test("refs in a frame that is destroyed mid-command are stale", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+    payment.failure = new FrameGoneError();
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+    const fill = await browser.execute({
+      command: "fill",
+      args: { browserId: BROWSER_A, ref: "@e2", value: "x" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(fill).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+  });
+
+  test("refs in a frame whose document navigated are stale", async () => {
+    const { browser, payment } = browserWithPaymentFrame();
+    await browser.snapshot();
+    payment.actionabilityResult = {
+      ok: false,
+      reason: "stale_ref",
+      detail: "ref no longer resolves",
+    };
+    payment.actionScriptResult = { ok: false, reason: "stale_ref" };
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+    const fill = await browser.execute({
+      command: "fill",
+      args: { browserId: BROWSER_A, ref: "@e2", value: "x" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(fill).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(mouseEvents(browser.tab)).toEqual([]);
+  });
+
+  test("refs are stale when the iframe element left its parent document", async () => {
+    const { browser } = browserWithPaymentFrame();
+    await browser.snapshot();
+    browser.tab.frames.remove(7);
+
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    expect(mouseEvents(browser.tab)).toEqual([]);
+  });
+
+  test("upload resolves the frame's file input in the context that renders it, then releases it", async () => {
+    await withWorkspaceFile("receipt.pdf", async (workspaceRoot, filePath) => {
+      const { browser, payment } = browserWithPaymentFrame();
+      const other = new FakeFrame(11, 7, false);
+      const pageSession = new FakeFrameDebugSession([
+        { id: 1, frameId: "MAIN", world: browser.tab },
+      ]);
+      const frameSession = new FakeFrameDebugSession([
+        { id: 3, frameId: "OTHER", world: other },
+        { id: 4, frameId: "PAYMENT", world: payment },
+      ]);
+      browser.tab.frameDebugSessions = [pageSession, frameSession];
+      await browser.snapshot();
+
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e2", filePaths: ["receipt.pdf"] },
+        },
+        { uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toEqual({
+        requestId: "req-upload",
+        ok: true,
+        result: { command: "upload", browserId: BROWSER_A, ref: "@e2", filePaths: [filePath] },
+      });
+      expect(frameSession.commandsBesidesLocating()).toEqual([
+        {
+          command: "Runtime.evaluate",
+          params: {
+            expression: expect.stringContaining('resolve("@e2"'),
+            contextId: 4,
+            objectGroup: "paseo-browser-automation",
+            returnByValue: false,
+          },
+        },
+        {
+          command: "DOM.setFileInputFiles",
+          params: { objectId: "frame-object", files: [filePath] },
+        },
+        { command: "Runtime.releaseObject", params: { objectId: "frame-object" } },
+      ]);
+      expect(pageSession.commandsBesidesLocating()).toEqual([]);
+      expect(browser.tab.debugCommands).toEqual([]);
+      expect(payment.nonces.size).toBe(0);
+      expect(browser.tab.actions).toEqual(["frame-sessions:open", "frame-sessions:close"]);
+    });
+  });
+
+  test("upload releases the element even when setting its files fails", async () => {
+    await withWorkspaceFile("receipt.pdf", async (workspaceRoot) => {
+      const { browser, sessions } = browserWithPaymentFrame();
+      sessions.payment.failCommand = "DOM.setFileInputFiles";
+      await browser.snapshot();
+
+      await expect(
+        browser.execute(
+          {
+            command: "upload",
+            args: { browserId: BROWSER_A, ref: "@e2", filePaths: ["receipt.pdf"] },
+          },
+          { uploadRoot: workspaceRoot },
+        ),
+      ).rejects.toThrow("DOM.setFileInputFiles failed");
+      expect(sessions.payment.commandsBesidesLocating().at(-1)).toEqual({
+        command: "Runtime.releaseObject",
+        params: { objectId: "frame-object" },
+      });
+    });
+  });
+
+  test("upload into a frame is stale when its session detaches after the lookup", async () => {
+    await withWorkspaceFile("receipt.pdf", async (workspaceRoot) => {
+      const { browser, sessions } = browserWithPaymentFrame();
+      sessions.payment.failCommand = "DOM.setFileInputFiles";
+      sessions.payment.failure = () => new FrameGoneError(new Error("No session with given id"));
+      await browser.snapshot();
+
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e2", filePaths: ["receipt.pdf"] },
+        },
+        { uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+    });
+  });
+
+  test("upload into a frame is stale when no session renders the frame", async () => {
+    await withWorkspaceFile("a.txt", async (workspaceRoot) => {
+      const { browser, sessions } = browserWithPaymentFrame();
+      browser.tab.frameDebugSessions = [sessions.page];
+      await browser.snapshot();
+
+      const result = await browser.execute(
+        { command: "upload", args: { browserId: BROWSER_A, ref: "@e2", filePaths: ["a.txt"] } },
+        { uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toMatchObject({ ok: false, error: { code: "browser_stale_ref" } });
+      expect(sessions.page.commandsBesidesLocating()).toEqual([]);
+    });
+  });
+
+  test("upload into a frame rejects files outside the workspace before touching the frame", async () => {
+    await withWorkspaceFile("a.txt", async (workspaceRoot) => {
+      const { browser, payment } = browserWithPaymentFrame();
+      await browser.snapshot();
+      const scriptsBefore = payment.scripts.length;
+
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e2", filePaths: ["../secret.txt"] },
+        },
+        { uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toMatchObject({ ok: false, error: { code: "browser_unsupported" } });
+      expect(payment.scripts).toHaveLength(scriptsBefore);
+      expect(browser.tab.actions).toEqual([]);
+    });
   });
 });

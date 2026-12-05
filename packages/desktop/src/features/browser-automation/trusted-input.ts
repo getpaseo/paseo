@@ -96,43 +96,57 @@ export async function dispatchTrustedHover(
   });
 }
 
-export async function dispatchTrustedDrag(
+// A drag in three steps, so the drop target can be resolved (and scrolled to) while the source is
+// held: press on the source, move to the drop point, release there.
+export async function pressTrustedPointer(
   send: CdpCommandSender,
-  source: ActionablePoint,
-  target: ActionablePoint,
+  point: ActionablePoint,
 ): Promise<void> {
   await send("Input.dispatchMouseEvent", {
     type: "mouseMoved",
-    x: source.x,
-    y: source.y,
+    x: point.x,
+    y: point.y,
     button: "none",
   });
   await send("Input.dispatchMouseEvent", {
     type: "mousePressed",
-    x: source.x,
-    y: source.y,
+    x: point.x,
+    y: point.y,
     button: "left",
     buttons: 1,
     clickCount: 1,
   });
+}
+
+export async function moveTrustedPointerPressed(
+  send: CdpCommandSender,
+  from: ActionablePoint,
+  to: ActionablePoint,
+): Promise<void> {
   await send("Input.dispatchMouseEvent", {
     type: "mouseMoved",
-    x: (source.x + target.x) / 2,
-    y: (source.y + target.y) / 2,
+    x: (from.x + to.x) / 2,
+    y: (from.y + to.y) / 2,
     button: "left",
     buttons: 1,
   });
   await send("Input.dispatchMouseEvent", {
     type: "mouseMoved",
-    x: target.x,
-    y: target.y,
+    x: to.x,
+    y: to.y,
     button: "left",
     buttons: 1,
   });
+}
+
+export async function releaseTrustedPointer(
+  send: CdpCommandSender,
+  point: ActionablePoint,
+): Promise<void> {
   await send("Input.dispatchMouseEvent", {
     type: "mouseReleased",
-    x: target.x,
-    y: target.y,
+    x: point.x,
+    y: point.y,
     button: "left",
     buttons: 0,
     clickCount: 1,
@@ -179,6 +193,107 @@ export function dispatchTrustedKey(send: KeyboardInputSender, key: string): void
     keyCode,
     skipIfUnhandled: true,
   });
+}
+
+export interface CdpKeyDefinition {
+  key: string;
+  code: string;
+  windowsVirtualKeyCode: number;
+  text?: string;
+}
+
+// US layout: the character, its physical key, that key's Windows virtual key code, and the
+// character the key types with Shift.
+const PRINTABLE_KEYS: ReadonlyArray<readonly [string, string, number, string]> = [
+  ["`", "Backquote", 192, "~"],
+  ["1", "Digit1", 49, "!"],
+  ["2", "Digit2", 50, "@"],
+  ["3", "Digit3", 51, "#"],
+  ["4", "Digit4", 52, "$"],
+  ["5", "Digit5", 53, "%"],
+  ["6", "Digit6", 54, "^"],
+  ["7", "Digit7", 55, "&"],
+  ["8", "Digit8", 56, "*"],
+  ["9", "Digit9", 57, "("],
+  ["0", "Digit0", 48, ")"],
+  ["-", "Minus", 189, "_"],
+  ["=", "Equal", 187, "+"],
+  ["[", "BracketLeft", 219, "{"],
+  ["]", "BracketRight", 221, "}"],
+  ["\\", "Backslash", 220, "|"],
+  [";", "Semicolon", 186, ":"],
+  ["'", "Quote", 222, '"'],
+  [",", "Comma", 188, "<"],
+  [".", "Period", 190, ">"],
+  ["/", "Slash", 191, "?"],
+  ...Array.from({ length: 26 }, (_, index) => {
+    const upper = String.fromCharCode(65 + index);
+    return [upper.toLowerCase(), `Key${upper}`, 65 + index, upper] as const;
+  }),
+];
+
+const NAMED_KEYS: Record<string, CdpKeyDefinition> = {
+  Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+  Tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
+  Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+  Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+  Delete: { key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 },
+  Insert: { key: "Insert", code: "Insert", windowsVirtualKeyCode: 45 },
+  Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+  Home: { key: "Home", code: "Home", windowsVirtualKeyCode: 36 },
+  End: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
+  PageUp: { key: "PageUp", code: "PageUp", windowsVirtualKeyCode: 33 },
+  PageDown: { key: "PageDown", code: "PageDown", windowsVirtualKeyCode: 34 },
+  ...Object.fromEntries(
+    Array.from({ length: 12 }, (_, index) => [
+      `F${index + 1}`,
+      { key: `F${index + 1}`, code: `F${index + 1}`, windowsVirtualKeyCode: 112 + index },
+    ]),
+  ),
+};
+
+// The names Electron's sendInputEvent accepts for the same keys.
+const KEY_ALIASES: Record<string, string> = {
+  Return: "Enter",
+  Esc: "Escape",
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+  " ": "Space",
+};
+
+const CDP_KEYS: ReadonlyMap<string, CdpKeyDefinition> = new Map([
+  ...Object.entries(NAMED_KEYS),
+  ...Object.entries(KEY_ALIASES).map(([alias, name]) => [alias, NAMED_KEYS[name]] as const),
+  ...PRINTABLE_KEYS.flatMap(([character, code, windowsVirtualKeyCode, shifted]) => [
+    [character, { key: character, code, windowsVirtualKeyCode, text: character }] as const,
+    [shifted, { key: shifted, code, windowsVirtualKeyCode, text: shifted }] as const,
+  ]),
+]);
+
+// The DOM identity a key gets in a frame that takes CDP key events, or null for keys this map does
+// not cover; Electron's sendInputEvent reaches only the page's widget, never an out-of-process
+// frame, so such frames need the key spelled out.
+export function cdpKeyDefinition(key: string): CdpKeyDefinition | null {
+  return CDP_KEYS.get(key) ?? null;
+}
+
+export async function dispatchTrustedCdpKey(
+  send: CdpCommandSender,
+  definition: CdpKeyDefinition,
+): Promise<void> {
+  const { text, ...identity } = definition;
+  await send("Input.dispatchKeyEvent", {
+    type: text === undefined ? "rawKeyDown" : "keyDown",
+    ...identity,
+    ...(text === undefined ? {} : { text, unmodifiedText: text }),
+  });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...identity });
 }
 
 function modifierMask(modifiers: InputModifier[] | undefined): number {

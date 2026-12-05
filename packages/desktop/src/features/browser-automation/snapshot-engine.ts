@@ -1,8 +1,22 @@
-import { ARIA_SNAPSHOT_SCRIPT, ARIA_SNAPSHOT_SCRIPT_MARKER } from "./aria-snapshot-script.js";
+import { randomUUID } from "node:crypto";
 
-export interface SnapshotPage {
+import { ARIA_SNAPSHOT_SCRIPT_MARKER, buildAriaSnapshotScript } from "./aria-snapshot-script.js";
+import { CdpSessionQueue } from "./cdp-session-queue.js";
+import {
+  framePath,
+  inputRootLevel,
+  isFrameGone,
+  type ChildFrame,
+  type FramePath,
+  type ScriptFrame,
+} from "./frames.js";
+
+export interface SnapshotPage extends ScriptFrame {
   getURL(): string;
-  executeJavaScript(code: string): Promise<unknown>;
+  getChildFrames(): ChildFrame[];
+  // Records which <iframe> owns each child frame in its parent document (see FRAME_OWNERS_KEY).
+  // Without it, the snapshot leaves child frames out.
+  bindFrameOwners?(): Promise<void>;
 }
 
 export interface BrowserAriaSnapshot {
@@ -25,36 +39,44 @@ interface SnapshotNode {
   role?: string;
   name?: string;
   text?: string;
-  tagName?: string;
   attributes?: string[];
   ref?: string;
-  fingerprint?: BrowserRefFingerprint;
+  // On an <iframe> node: the id of the child frame it hosts.
+  frameId?: number;
   children?: SnapshotNode[];
-}
-
-interface BrowserRefFingerprint {
-  role: string;
-  name: string;
-  tagName: string;
-  type: string;
-  ariaLabel: string;
 }
 
 interface RawAriaSnapshot {
   marker: string;
   root: SnapshotNode;
-  refs: BrowserRefMetadata[];
+  refs: string[];
   truncated: boolean;
   stats: BrowserAriaSnapshotStats;
 }
 
+// The element and its fingerprint stay in the owning frame's ref table; this is how to reach it.
 interface BrowserRefMetadata {
   ref: string;
-  fingerprint: BrowserRefFingerprint;
+  // The child frame that owns the element, or null for the main frame.
+  frameId: number | null;
+  snapshotId: string;
 }
 
 interface BrowserRefState {
   refs: Map<string, BrowserRefMetadata>;
+}
+
+// Where a ref's element lives: the frame that owns it first, then each ancestor frame up to and
+// including the tab's main frame.
+export interface BrowserRefTarget {
+  frames: FramePath;
+  // The child frames on the path, innermost first, so chain[level] is frames[level].
+  chain: ChildFrame[];
+  // The level in `frames` that takes pointer input for the element, and that frame's id, or
+  // null when it is the main frame. See inputRootLevel.
+  inputRootLevel: number;
+  inputRootId: number | null;
+  elementExpression: string;
 }
 
 export type BrowserRefActionResult =
@@ -63,30 +85,142 @@ export type BrowserRefActionResult =
 type BrowserRefFailure = Extract<BrowserRefActionResult, { ok: false }>;
 
 type BrowserRefResolveResult = { ok: true; metadata: BrowserRefMetadata } | BrowserRefFailure;
+export type BrowserRefTargetResult = { ok: true; target: BrowserRefTarget } | BrowserRefFailure;
+
+interface FrameNode {
+  node: SnapshotNode;
+  depth: number;
+}
+
+interface SnapshotComposition {
+  refs: BrowserRefMetadata[];
+  stats: BrowserAriaSnapshotStats;
+  truncated: boolean;
+}
 
 const TRUNCATION_MARKER = '- text: "Snapshot truncated."';
 const MAX_RENDERED_TEXT_LENGTH = 80_000;
+const MAX_SNAPSHOT_NODES = 1_500;
+const MAX_SNAPSHOT_REFS = 500;
+const MAX_SNAPSHOT_TEXT_LENGTH = 80_000;
+const MAX_SNAPSHOT_ATTEMPTS = 3;
+const MAIN_SNAPSHOT_ID_EXPRESSION =
+  "(window.__PASEO_BROWSER_AUTOMATION__ || {}).snapshotId || null";
+
+// The tab navigated during every attempt at a snapshot.
+export class SnapshotNavigatedError extends Error {
+  public constructor() {
+    super("The page navigated while the snapshot was taken");
+    this.name = "SnapshotNavigatedError";
+  }
+}
 
 export class BrowserSnapshotEngine {
   private readonly statesByBrowserId = new Map<string, BrowserRefState>();
+  private readonly snapshotQueues = new Map<string, CdpSessionQueue>();
+  // Bumped by clearBrowser, when the tab navigates or closes.
+  private readonly epochs = new Map<string, number>();
 
-  async snapshot(input: { browserId: string; page: SnapshotPage }): Promise<BrowserAriaSnapshot> {
-    const rawSnapshot = parseAriaSnapshot(await input.page.executeJavaScript(ARIA_SNAPSHOT_SCRIPT));
-    const rendered = renderSnapshot(rawSnapshot.root);
-    const capped = capRenderedSnapshot(rendered, rawSnapshot.truncated);
-    this.statesByBrowserId.set(input.browserId, {
-      refs: new Map(rawSnapshot.refs.map((ref) => [ref.ref, ref])),
+  // One snapshot at a time per browser: each rewrites the ref tables in every frame it walks, so
+  // two that overlap would leave the first holding refs the second has replaced. The queue
+  // outlives clearBrowser. A walk the tab navigated during, through a command (clearBrowser) or on
+  // its own, is taken again instead of publishing refs for a document that is gone; a tab that
+  // keeps navigating fails with SnapshotNavigatedError. `reservedTextLength` is text the caller returns
+  // beside the snapshot, which comes out of the same rendered-text cap. `onWalked` runs after each
+  // walk and before the check that the walked document is still there, so whatever it reads about
+  // the page (its URL, its title) belongs to that document when the snapshot is returned.
+  async snapshot(input: {
+    browserId: string;
+    page: SnapshotPage;
+    reservedTextLength?: number;
+    onWalked?: () => void;
+  }): Promise<BrowserAriaSnapshot> {
+    let queue = this.snapshotQueues.get(input.browserId);
+    if (!queue) {
+      queue = new CdpSessionQueue();
+      this.snapshotQueues.set(input.browserId, queue);
+    }
+    return queue.run(async () => {
+      for (let attempt = 1; attempt <= MAX_SNAPSHOT_ATTEMPTS; attempt += 1) {
+        const epoch = this.epochOf(input.browserId);
+        const taken = await this.takeSnapshot(input);
+        if (taken.current && epoch === this.epochOf(input.browserId)) {
+          this.statesByBrowserId.set(input.browserId, taken.state);
+          return taken.snapshot;
+        }
+      }
+      throw new SnapshotNavigatedError();
     });
+  }
+
+  private async takeSnapshot(input: {
+    page: SnapshotPage;
+    reservedTextLength?: number;
+    onWalked?: () => void;
+  }): Promise<{ snapshot: BrowserAriaSnapshot; state: BrowserRefState; current: boolean }> {
+    const snapshotId = randomUUID();
+    // Owners are bound before any document is walked, so each <iframe> node names its frame by
+    // the browser's frame tree. An <iframe> added after this has no frame in the snapshot.
+    if (input.page.getChildFrames().length > 0) {
+      await input.page.bindFrameOwners?.().catch(() => undefined);
+    }
+    const main = parseAriaSnapshot(
+      await input.page.executeJavaScript(
+        buildAriaSnapshotScript({
+          maxNodes: MAX_SNAPSHOT_NODES,
+          maxRefs: MAX_SNAPSHOT_REFS,
+          maxTextLength: MAX_SNAPSHOT_TEXT_LENGTH,
+          refStart: 0,
+          snapshotId,
+        }),
+      ),
+    );
+    const composition: SnapshotComposition = {
+      refs: main.refs.map((ref) => ({ ref, frameId: null, snapshotId })),
+      stats: { ...main.stats },
+      truncated: main.truncated,
+    };
+    if (collectFrameNodes(main.root).length > 0) {
+      await attachChildFrames({
+        frames: input.page.getChildFrames(),
+        parentId: null,
+        root: main.root,
+        depth: 0,
+        composition,
+        snapshotId,
+      });
+    }
+    input.onWalked?.();
+    // The main document can navigate during the walk, which would pair the tab's new URL with the
+    // old document's controls. Its ref runtime carries this walk's id only if it is the document
+    // that was walked.
+    const current =
+      (await input.page.executeJavaScript(MAIN_SNAPSHOT_ID_EXPRESSION).catch(() => null)) ===
+      snapshotId;
+    const rendered = renderSnapshot(main.root);
+    const capped = capRenderedSnapshot(
+      rendered,
+      composition.truncated,
+      MAX_RENDERED_TEXT_LENGTH - (input.reservedTextLength ?? 0),
+    );
     return {
-      format: "aria-yaml",
-      snapshot: capped.snapshot,
-      truncated: capped.truncated,
-      stats: {
-        ...rawSnapshot.stats,
-        refCount: rawSnapshot.refs.length,
-        textLength: capped.snapshot.length,
+      current,
+      state: { refs: new Map(composition.refs.map((ref) => [ref.ref, ref])) },
+      snapshot: {
+        format: "aria-yaml",
+        snapshot: capped.snapshot,
+        truncated: capped.truncated,
+        stats: {
+          ...composition.stats,
+          refCount: composition.refs.length,
+          textLength: capped.snapshot.length,
+        },
       },
     };
+  }
+
+  private epochOf(browserId: string): number {
+    return this.epochs.get(browserId) ?? 0;
   }
 
   async fill(input: {
@@ -109,14 +243,33 @@ export class BrowserSnapshotEngine {
 
   clearBrowser(browserId: string): void {
     this.statesByBrowserId.delete(browserId);
+    this.epochs.set(browserId, this.epochOf(browserId) + 1);
   }
 
-  runtimeElementExpression(input: { browserId: string; ref: string }): string | BrowserRefFailure {
+  resolveRefTarget(input: {
+    browserId: string;
+    page: SnapshotPage;
+    ref: string;
+  }): BrowserRefTargetResult {
     const resolved = this.resolveRef(input);
     if (!resolved.ok) {
       return resolved;
     }
-    return buildRuntimeElementExpression(resolved.metadata);
+    const chain = frameChain(input.page, resolved.metadata.frameId);
+    if (!chain) {
+      return { ok: false, reason: "stale_ref" };
+    }
+    const level = inputRootLevel(chain);
+    return {
+      ok: true,
+      target: {
+        frames: framePath(chain, input.page),
+        chain,
+        inputRootLevel: level,
+        inputRootId: chain[level]?.id ?? null,
+        elementExpression: buildRuntimeElementExpression(resolved.metadata),
+      },
+    };
   }
 
   private async runRefScript(
@@ -127,8 +280,19 @@ export class BrowserSnapshotEngine {
     if (!resolved.ok) {
       return resolved;
     }
-    const result = await input.page.executeJavaScript(buildScript(resolved.metadata));
-    return readActionResult(result, true);
+    const chain = frameChain(input.page, resolved.metadata.frameId);
+    if (!chain) {
+      return { ok: false, reason: "stale_ref" };
+    }
+    const owner = chain[0] ?? input.page;
+    try {
+      return readActionResult(await owner.executeJavaScript(buildScript(resolved.metadata)), true);
+    } catch (error) {
+      if (isFrameGone(error)) {
+        return { ok: false, reason: "stale_ref" };
+      }
+      throw error;
+    }
   }
 
   private resolveRef(input: { browserId: string; ref: string }): BrowserRefResolveResult {
@@ -142,6 +306,117 @@ export class BrowserSnapshotEngine {
     }
     return { ok: true, metadata };
   }
+}
+
+// The child frames from the owner up to the main frame's child, innermost first; empty for the
+// main frame. Null when the owner, or any frame between it and the main frame, is gone.
+function frameChain(page: SnapshotPage, frameId: number | null): ChildFrame[] | null {
+  if (frameId === null) {
+    return [];
+  }
+  const childFrames = page.getChildFrames();
+  const chain: ChildFrame[] = [];
+  let currentId: number | null = frameId;
+  while (currentId !== null) {
+    const id: number = currentId;
+    const frame = childFrames.find((candidate) => candidate.id === id);
+    if (!frame || chain.includes(frame)) {
+      return null;
+    }
+    chain.push(frame);
+    currentId = frame.parentId;
+  }
+  return chain;
+}
+
+// Snapshots each child frame into the <iframe> node that hosts it, in document order, out of the
+// budget the frames before it left. A frame that is hidden, detached, or navigating mid-snapshot
+// is left out; the rest of the snapshot stands.
+async function attachChildFrames(input: {
+  frames: ChildFrame[];
+  parentId: number | null;
+  root: SnapshotNode;
+  depth: number;
+  composition: SnapshotComposition;
+  snapshotId: string;
+}): Promise<void> {
+  const { composition, snapshotId } = input;
+  const frameNodes = collectFrameNodes(input.root);
+  if (frameNodes.length === 0) {
+    return;
+  }
+  for (const frameNode of frameNodes) {
+    const child = input.frames.find(
+      (frame) => frame.parentId === input.parentId && frame.id === frameNode.node.frameId,
+    );
+    if (!child) {
+      continue;
+    }
+    const remainingNodes = MAX_SNAPSHOT_NODES - composition.stats.nodeCount;
+    const remainingText = MAX_SNAPSHOT_TEXT_LENGTH - composition.stats.textLength;
+    if (remainingNodes <= 0 || remainingText <= 0) {
+      composition.truncated = true;
+      return;
+    }
+    const snapshot = await child
+      .executeJavaScript(
+        buildAriaSnapshotScript({
+          maxNodes: remainingNodes,
+          maxRefs: Math.max(0, MAX_SNAPSHOT_REFS - composition.refs.length),
+          maxTextLength: remainingText,
+          refStart: composition.refs.length,
+          snapshotId,
+        }),
+      )
+      .then(parseAriaSnapshot)
+      .catch(() => null);
+    if (!snapshot) {
+      continue;
+    }
+    const frameDepth = input.depth + frameNode.depth;
+    frameNode.node.children = [
+      ...(frameNode.node.children ?? []),
+      ...(snapshot.root.children ?? []),
+    ];
+    composition.refs.push(...snapshot.refs.map((ref) => ({ ref, frameId: child.id, snapshotId })));
+    composition.truncated ||= snapshot.truncated;
+    composition.stats = {
+      ...composition.stats,
+      nodeCount: composition.stats.nodeCount + snapshot.stats.nodeCount,
+      textLength: composition.stats.textLength + snapshot.stats.textLength,
+      iframeCount: (composition.stats.iframeCount ?? 0) + (snapshot.stats.iframeCount ?? 0),
+      maxDepth: Math.max(
+        composition.stats.maxDepth ?? 0,
+        frameDepth + (snapshot.stats.maxDepth ?? 0),
+      ),
+    };
+    await attachChildFrames({
+      frames: input.frames,
+      parentId: child.id,
+      root: frameNode.node,
+      depth: frameDepth,
+      composition,
+      snapshotId,
+    });
+  }
+}
+
+function collectFrameNodes(root: SnapshotNode): FrameNode[] {
+  const found: FrameNode[] = [];
+  function visit(node: SnapshotNode, depth: number): void {
+    if (node.frameId !== undefined) {
+      found.push({ node, depth });
+      return;
+    }
+    const childDepth = node.kind === "group" ? depth : depth + 1;
+    for (const child of node.children ?? []) {
+      visit(child, childDepth);
+    }
+  }
+  for (const child of root.children ?? []) {
+    visit(child, 1);
+  }
+  return found;
 }
 
 function readActionResult(value: unknown, staleWhenFalse: boolean): BrowserRefActionResult {
@@ -184,7 +459,7 @@ function parseAriaSnapshot(value: unknown): RawAriaSnapshot {
 function emptySnapshot(): RawAriaSnapshot {
   return {
     marker: ARIA_SNAPSHOT_SCRIPT_MARKER,
-    root: { kind: "role", role: "document", name: "", tagName: "document", children: [] },
+    root: { kind: "role", role: "document", name: "", children: [] },
     refs: [],
     truncated: false,
     stats: { nodeCount: 0, refCount: 0, textLength: 0, iframeCount: 0, maxDepth: 0 },
@@ -205,11 +480,8 @@ function parseSnapshotNode(value: unknown): SnapshotNode | null {
     ...(readString(record.role) ? { role: readString(record.role) ?? undefined } : {}),
     ...(readString(record.name) ? { name: readString(record.name) ?? undefined } : {}),
     ...(readString(record.text) ? { text: readString(record.text) ?? undefined } : {}),
-    ...(readString(record.tagName) ? { tagName: readString(record.tagName) ?? undefined } : {}),
     ...(readString(record.ref) ? { ref: readString(record.ref) ?? undefined } : {}),
-    ...(parseFingerprint(record.fingerprint)
-      ? { fingerprint: parseFingerprint(record.fingerprint) ?? undefined }
-      : {}),
+    ...parseFrameId(record.frameId),
     attributes: readStringArray(record.attributes),
     children: Array.isArray(record.children)
       ? record.children.flatMap((child): SnapshotNode[] => {
@@ -220,35 +492,13 @@ function parseSnapshotNode(value: unknown): SnapshotNode | null {
   };
 }
 
-function parseRefs(value: unknown): BrowserRefMetadata[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value.flatMap((item): BrowserRefMetadata[] => {
-    if (!item || typeof item !== "object") {
-      return [];
-    }
-    const record = item as Record<string, unknown>;
-    const ref = readString(record.ref);
-    const fingerprint = parseFingerprint(record.fingerprint);
-    return ref && fingerprint ? [{ ref, fingerprint }] : [];
-  });
+function parseFrameId(value: unknown): Pick<SnapshotNode, "frameId"> {
+  const frameId = readNumber(value);
+  return frameId === null ? {} : { frameId };
 }
 
-function parseFingerprint(value: unknown): BrowserRefFingerprint | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  const role = readString(record.role);
-  const name = readString(record.name);
-  const tagName = readString(record.tagName);
-  const type = readString(record.type);
-  const ariaLabel = readString(record.ariaLabel);
-  if (role === null || name === null || tagName === null || type === null || ariaLabel === null) {
-    return null;
-  }
-  return { role, name, tagName, type, ariaLabel };
+function parseRefs(value: unknown): string[] {
+  return readStringArray(value).filter((ref) => /^@e\d+$/.test(ref));
 }
 
 function parseStats(value: unknown): BrowserAriaSnapshotStats {
@@ -295,14 +545,15 @@ function renderNode(node: SnapshotNode, depth: number): string[] {
 function capRenderedSnapshot(
   snapshot: string,
   alreadyTruncated: boolean,
+  maxLength: number,
 ): { snapshot: string; truncated: boolean } {
-  if (snapshot.length <= MAX_RENDERED_TEXT_LENGTH && !alreadyTruncated) {
+  if (snapshot.length <= maxLength && !alreadyTruncated) {
     return { snapshot, truncated: false };
   }
-  if (snapshot.length + 1 + TRUNCATION_MARKER.length <= MAX_RENDERED_TEXT_LENGTH) {
+  if (snapshot.length + 1 + TRUNCATION_MARKER.length <= maxLength) {
     return { snapshot: `${snapshot}\n${TRUNCATION_MARKER}`, truncated: true };
   }
-  const availableLength = MAX_RENDERED_TEXT_LENGTH - TRUNCATION_MARKER.length - 1;
+  const availableLength = maxLength - TRUNCATION_MARKER.length - 1;
   const capped = snapshot.slice(0, Math.max(0, availableLength)).replace(/\n[^\n]*$/, "");
   return { snapshot: `${capped}\n${TRUNCATION_MARKER}`, truncated: true };
 }
@@ -363,7 +614,7 @@ function buildRuntimeElementExpression(metadata: BrowserRefMetadata): string {
 }
 
 function buildResolveExpression(metadata: BrowserRefMetadata): string {
-  return `window.__PASEO_BROWSER_AUTOMATION__?.resolve(${JSON.stringify(metadata.ref)}, ${JSON.stringify(metadata.fingerprint)}) ?? { ok: false, reason: 'stale_ref' }`;
+  return `window.__PASEO_BROWSER_AUTOMATION__?.resolve(${JSON.stringify(metadata.ref)}, ${JSON.stringify(metadata.snapshotId)}) ?? { ok: false, reason: 'stale_ref' }`;
 }
 
 function readString(value: unknown): string | null {

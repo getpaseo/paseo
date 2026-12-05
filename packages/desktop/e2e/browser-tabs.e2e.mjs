@@ -19,6 +19,7 @@ import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
+import { runBrowserIframesRegression } from "./browser-iframes.electron.mjs";
 import {
   buildFocusFixture,
   FOCUS_FIXTURE_PATH,
@@ -1748,6 +1749,21 @@ async function main() {
       console.log("Desktop browser focus isolation regression passed.");
       return;
     }
+    const checkIframes = (browserClient) =>
+      runBrowserIframesRegression({
+        call: (name, args) => callBrowserTool(browserClient, name, args),
+        client: browserClient,
+        workspaceDir: path.join(workspaceRoot, "workspace-1"),
+        evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+      });
+    if (process.env.PASEO_DESKTOP_BROWSER_IFRAMES_ONLY === "1") {
+      const callerAgentId = await createCallerAgent(daemonPort);
+      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const iframes = await checkIframes(client);
+      writeJson(path.join(artifactDir, "result.json"), { iframes });
+      console.log(`Desktop browser iframe regression passed: ${JSON.stringify(iframes)}`);
+      return;
+    }
     if (process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1") {
       const callerAgentId = await createCallerAgent(daemonPort);
       client = await connectBrowserToolClient(daemonPort, callerAgentId);
@@ -1811,6 +1827,7 @@ async function main() {
       workspaceDir: path.join(workspaceRoot, "workspace-1"),
       runtimeDir,
     });
+    const iframes = await checkIframes(client);
     const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
     const workspaceSwitcher = await runWorkspaceSwitcherDesktopRegression({
       page,
@@ -1838,6 +1855,7 @@ async function main() {
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
       localUploadContainment,
+      iframes,
       focusIsolation,
       workspaceSwitcher,
       permissions,
