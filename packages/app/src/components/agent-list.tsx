@@ -626,7 +626,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   rowHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   rowPressed: {
     backgroundColor: theme.colors.surface2,

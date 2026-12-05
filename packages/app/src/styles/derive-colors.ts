@@ -19,6 +19,14 @@ const SURFACE_STATE_STEPS = {
   light: { hover: 1.15, selected: 1.35 },
 } as const;
 
+// Light `surface0` sits at max luminance (`#ffffff`) and `surface3` sits at 1.27:1 (`#e4e4e7`).
+// Stepping `surfaceSelected` to 1.35 would cross past `surface3` and invert match highlights and
+// keycaps inside active rows; 1.11 / 1.21 keeps `surface0 < surfaceHover < surfaceSelected < surface3`.
+const PAGE_SURFACE_STATE_STEPS = {
+  dark: SURFACE_STATE_STEPS.dark,
+  light: { hover: 1.11, selected: 1.21 },
+} as const;
+
 // The 1px line under each open folder in a tree, measured on the sidebar. It starts above the
 // selected fill so a hovered row does not swallow it. Light needs the larger step to read as the
 // same weight.
@@ -45,17 +53,33 @@ const NEUTRAL_FILL_MIN_STEP = 1.25;
 const TERTIARY_TEXT_FADE = 0.35;
 const TERTIARY_TEXT_FLOOR = 2.55;
 
-/** Hover and selected fills for a row that sits on `surface`. */
+function deriveStates(
+  surface: string,
+  foreground: string,
+  steps: { hover: number; selected: number },
+): { hover: string; selected: string } {
+  return {
+    hover: stepContrast(surface, foreground, steps.hover),
+    selected: stepContrast(surface, foreground, steps.selected),
+  };
+}
+
+/** Hover and selected fills for a row that sits on `surfaceSidebar`. */
 export function deriveSurfaceStates(
   surface: string,
   foreground: string,
   scheme: ColorScheme,
 ): { hover: string; selected: string } {
-  const steps = SURFACE_STATE_STEPS[scheme];
-  return {
-    hover: stepContrast(surface, foreground, steps.hover),
-    selected: stepContrast(surface, foreground, steps.selected),
-  };
+  return deriveStates(surface, foreground, SURFACE_STATE_STEPS[scheme]);
+}
+
+/** Hover and selected fills for a row or chip that sits on `surface0`. */
+export function derivePageSurfaceStates(
+  surface: string,
+  foreground: string,
+  scheme: ColorScheme,
+): { hover: string; selected: string } {
+  return deriveStates(surface, foreground, PAGE_SURFACE_STATE_STEPS[scheme]);
 }
 
 /**

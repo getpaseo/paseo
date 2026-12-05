@@ -602,7 +602,7 @@ const ResultRow = memo(function ResultRow({
             active ||
             state.pressed ||
             Boolean((state as PressableStateCallbackType & { hovered?: boolean }).hovered)
-              ? "surface1"
+              ? "surfaceSelected"
               : "surface0"
           }
         />
@@ -1202,7 +1202,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.border,
   },
   row: { paddingHorizontal: theme.spacing[4], justifyContent: "center" },
-  activeRow: { backgroundColor: theme.colors.surface1 },
+  activeRow: { backgroundColor: theme.colors.surfaceSelected },
   rowContent: {
     flexDirection: "row",
     alignItems: "center",

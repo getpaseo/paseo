@@ -129,6 +129,24 @@ describe.each(themes)("$name", ({ theme }) => {
     ).toBeGreaterThanOrEqual(SELECTED_OVER_HOVER_STEP);
   });
 
+  it("separates a hovered and a selected page row from the page", () => {
+    expect(contrastRatio(colors.surface0, colors.surfaceHover)).toBeGreaterThanOrEqual(HOVER_STEP);
+    expect(contrastRatio(colors.surface0, colors.surfaceSelected)).toBeGreaterThanOrEqual(
+      SELECTED_STEP,
+    );
+    expect(contrastRatio(colors.surfaceHover, colors.surfaceSelected)).toBeGreaterThanOrEqual(
+      SELECTED_OVER_HOVER_STEP,
+    );
+  });
+
+  it.each(["surfaceSidebar", "surfaceSidebarHover", "surfaceSidebarSelected"] as const)(
+    "keeps interactionHighlight visible on %s",
+    (surface) => {
+      const painted = paintedOver(colors[surface], colors.interactionHighlight);
+      expect(contrastRatio(colors[surface], painted)).toBeGreaterThanOrEqual(1.1);
+    },
+  );
+
   it("draws tree guides at the same strength on the sidebar", () => {
     const painted = paintedOver(colors.surfaceSidebar, colors.treeGuide);
     expect(contrastRatio(colors.surfaceSidebar, painted)).toBeCloseTo(
@@ -150,6 +168,10 @@ describe.each(themes)("$name", ({ theme }) => {
     const onSelected = contrastRatio(colors.foreground, colors.surfaceSidebarSelected);
     expect(onSelected).toBeGreaterThanOrEqual(SELECTED_TEXT_FLOOR);
     expect(onSelected).toBeGreaterThanOrEqual(onSidebar * SELECTED_TEXT_KEEPS);
+    const onPage = contrastRatio(colors.foreground, colors.surface0);
+    const onPageSelected = contrastRatio(colors.foreground, colors.surfaceSelected);
+    expect(onPageSelected).toBeGreaterThanOrEqual(SELECTED_TEXT_FLOOR);
+    expect(onPageSelected).toBeGreaterThanOrEqual(onPage * SELECTED_TEXT_KEEPS);
   });
 
   it("keeps the neutral fill apart from the page and readable under text", () => {
@@ -159,6 +181,7 @@ describe.each(themes)("$name", ({ theme }) => {
     expect(contrastRatio(colors.foreground, colors.surface3)).toBeGreaterThanOrEqual(
       NEUTRAL_FILL_TEXT_FLOOR,
     );
+    expect(contrastRatio(colors.surface3, colors.surface4)).toBeGreaterThanOrEqual(1.15);
   });
 
   it("keeps terminal text readable on the terminal background", () => {
@@ -243,4 +266,15 @@ describe("built-in themes", () => {
       ).toBeGreaterThanOrEqual(1.09);
     },
   );
+
+  it("keeps Pure Black upper surface ramp separated for highlights, keycaps, and meters", () => {
+    const pureBlack = themes.find(({ name }) => name === "pureBlack")?.theme.colors;
+    expect(pureBlack).toBeDefined();
+    if (!pureBlack) return;
+    expect(contrastRatio(pureBlack.surfaceSelected, pureBlack.surface3)).toBeGreaterThanOrEqual(
+      1.25,
+    );
+    expect(contrastRatio(pureBlack.borderAccent, pureBlack.surface3)).toBeGreaterThanOrEqual(1.15);
+    expect(contrastRatio(pureBlack.surface3, pureBlack.surface4)).toBeGreaterThanOrEqual(1.35);
+  });
 });

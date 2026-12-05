@@ -1,7 +1,7 @@
 import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
-import { deriveSurfaceStates, deriveTreeGuide } from "./derive-colors";
+import { derivePageSurfaceStates, deriveSurfaceStates, deriveTreeGuide } from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -225,6 +225,8 @@ export interface LightThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
   surfaceSidebarHover?: string;
   surfaceSidebarSelected?: string;
@@ -264,6 +266,7 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
+  const surfaceStates = derivePageSurfaceStates(tint.surface0, tint.foreground, "light");
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
   return {
     surface0: tint.surface0,
@@ -271,6 +274,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
@@ -354,6 +359,8 @@ export interface DarkThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
   surfaceSidebarHover?: string;
   surfaceSidebarSelected?: string;
@@ -393,6 +400,7 @@ const darkTerminalAnsi = {
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
   const ring = tint.ring ?? tint.accent;
+  const surfaceStates = derivePageSurfaceStates(tint.surface0, foreground, "dark");
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
   return {
     surface0: tint.surface0,
@@ -400,6 +408,8 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
@@ -732,8 +742,8 @@ const pureBlackDarkColors = buildDarkSemanticColors({
   surface0: "#000000",
   surface1: "#0a0a0a",
   surface2: "#181818",
-  surface3: "#202020",
-  surface4: "#2d2d2d",
+  surface3: "#303030",
+  surface4: "#454545",
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",

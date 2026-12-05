@@ -197,7 +197,7 @@ export function WorkspaceTabOptionRow({
                 <WorkspaceTabIcon
                   presentation={presentation}
                   active={selected || active}
-                  backdrop={optionActive ? "surface1" : "surface0"}
+                  backdrop={optionActive ? "surfaceSelected" : "surface0"}
                 />
               </View>
               <View style={styles.optionContent}>
@@ -254,7 +254,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   optionRowActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   optionLeadingSlot: {
     width: 16,
