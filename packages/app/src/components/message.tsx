@@ -1853,7 +1853,6 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 }: ExpandableBadgeProps) {
   const { t } = useTranslation();
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
-  const { finePointer } = usePointerCapabilities();
   const [isHovered, setIsHovered] = useState(false);
   const [isOpenFileHovered, setIsOpenFileHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
@@ -1973,8 +1972,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     <View
       style={containerStyle}
       testID={testID}
-      onPointerEnter={finePointer ? handleHoverIn : undefined}
-      onPointerLeave={finePointer ? handleHoverOut : undefined}
+      onPointerEnter={isWeb ? handleHoverIn : undefined}
+      onPointerLeave={isWeb ? handleHoverOut : undefined}
     >
       <View style={[pressableStyle, expandableBadgeStylesheet.headerRow]}>
         <Pressable
