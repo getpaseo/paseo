@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { getMenuSheetBottomPadding } from "./menu-sheet-layout";
+import {
+  getMenuSheetBottomPadding,
+  resolveSheetCanvasScrollContentHeight,
+  resolveSheetCanvasStaticContentHeight,
+} from "./menu-sheet-layout";
 
 describe("getMenuSheetBottomPadding", () => {
   it("keeps breathing room below the last row when there is no system inset", () => {
@@ -18,5 +22,82 @@ describe("getMenuSheetBottomPadding", () => {
         breathingRoom: 4,
       }),
     ).toBe(52);
+  });
+});
+
+describe("resolveSheetCanvasScrollContentHeight", () => {
+  it("adds non-scroll chrome (header, footer, safe area) to scroll content height for flex scrollers", () => {
+    expect(
+      resolveSheetCanvasScrollContentHeight({
+        frameHeight: 600,
+        bodyHeight: 500,
+        contentEndY: 500,
+        scrollLayoutHeight: 400,
+        scrollContentHeight: 1100,
+        intrinsicScrollHeight: false,
+      }),
+    ).toEqual({ height: 1300, intrinsicScrollHeight: false });
+  });
+
+  it("shrinks smoothly for short flex lists without clipping fixed chrome", () => {
+    expect(
+      resolveSheetCanvasScrollContentHeight({
+        frameHeight: 600,
+        bodyHeight: 500,
+        contentEndY: 500,
+        scrollLayoutHeight: 400,
+        scrollContentHeight: 90,
+        intrinsicScrollHeight: false,
+      }),
+    ).toEqual({ height: 290, intrinsicScrollHeight: false });
+  });
+
+  it("hugs fixed-height scrollers without counting unused maxHeight space", () => {
+    const initial = resolveSheetCanvasScrollContentHeight({
+      frameHeight: 675,
+      bodyHeight: 675,
+      contentEndY: 200,
+      scrollLayoutHeight: 120,
+      scrollContentHeight: 400,
+      intrinsicScrollHeight: false,
+    });
+    expect(initial).toEqual({ height: 200, intrinsicScrollHeight: true });
+
+    // Once settled at 200px, bodyHeight equals contentEndY and must keep hugging 200px.
+    const settled = resolveSheetCanvasScrollContentHeight({
+      frameHeight: 200,
+      bodyHeight: 200,
+      contentEndY: 200,
+      scrollLayoutHeight: 120,
+      scrollContentHeight: 400,
+      intrinsicScrollHeight: initial.intrinsicScrollHeight,
+    });
+    expect(settled).toEqual({ height: 200, intrinsicScrollHeight: true });
+
+    // If the same mounted scroller switches from fixed-height to flex during a re-measure at
+    // maxHeight, clear the intrinsic latch so the sheet grows with the expanded flex body.
+    expect(
+      resolveSheetCanvasScrollContentHeight({
+        frameHeight: 675,
+        bodyHeight: 675,
+        contentEndY: 675,
+        scrollLayoutHeight: 595,
+        scrollContentHeight: 400,
+        intrinsicScrollHeight: settled.intrinsicScrollHeight,
+        measuring: true,
+      }),
+    ).toEqual({ height: 480, intrinsicScrollHeight: false });
+  });
+});
+
+describe("resolveSheetCanvasStaticContentHeight", () => {
+  it("sums sheet header, static content height, and bottom safe area", () => {
+    expect(
+      resolveSheetCanvasStaticContentHeight({
+        headerHeight: 44,
+        staticHeight: 120,
+        safeAreaBottom: 48,
+      }),
+    ).toBe(212);
   });
 });

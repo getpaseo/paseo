@@ -1,6 +1,6 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View, type ViewStyle } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
@@ -346,5 +346,144 @@ describe("scrollable menu surface on window resize", () => {
         return row.top >= surface.top && row.bottom <= surface.bottom + 1;
       })
       .toBe(true);
+  });
+});
+
+const BOUNDED_MAX_HEIGHT = 440;
+const RAW_ROOT_STYLE: ViewStyle = { flex: 1, minHeight: 0 };
+const RAW_SCROLL_STYLE: ViewStyle = { flex: 1 };
+const RAW_HEADER_STYLE: ViewStyle = { height: 48, justifyContent: "center" };
+const RAW_FOOTER_STYLE: ViewStyle = { height: 48, justifyContent: "center" };
+const RAW_ROW_STYLE: ViewStyle = { height: 40, justifyContent: "center" };
+const RAW_SHORT_STYLE: ViewStyle = { height: 96, justifyContent: "center" };
+const RAW_OVERFLOW_STYLE: ViewStyle = { height: 900 };
+
+function mountBoundedRawCanvas(body: ReactNode): void {
+  mount(
+    <View style={AWAY_FROM_EDGE}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open panel">
+          <Text>Open panel</Text>
+        </MenuTrigger>
+        <MenuSurface
+          scrollable={false}
+          minWidth={280}
+          maxWidth={420}
+          maxHeight={BOUNDED_MAX_HEIGHT}
+          testID="panel"
+        >
+          {body}
+        </MenuSurface>
+      </MenuRoot>
+    </View>,
+  );
+  act(() => element("pill").click());
+}
+
+describe("bounded non-scrollable menu surface (raw canvas)", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("hugs short content with 0px outer padding", async () => {
+    mountBoundedRawCanvas(
+      <View testID="raw-short" style={RAW_SHORT_STYLE}>
+        <Text>Short</Text>
+      </View>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel").getBoundingClientRect();
+    const shortBox = element("raw-short").getBoundingClientRect();
+    // 1px border on each side, 0px outer padding.
+    expect(panel.height).toBeLessThan(150);
+    expect(Math.abs(shortBox.top - panel.top - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panel.bottom - shortBox.bottom - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(shortBox.left - panel.left - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panel.right - shortBox.right - 1)).toBeLessThanOrEqual(1);
+  });
+
+  it("caps tall header + ScrollView + footer at maxHeight, pins header/footer, and scrolls body", async () => {
+    mountBoundedRawCanvas(
+      <View style={RAW_ROOT_STYLE}>
+        <View testID="raw-header" style={RAW_HEADER_STYLE}>
+          <Text>Fixed Header</Text>
+        </View>
+        <ScrollView testID="raw-scroll" style={RAW_SCROLL_STYLE}>
+          {Array.from({ length: 30 }, (_, index) => (
+            <View key={index} testID={`raw-row-${index}`} style={RAW_ROW_STYLE}>
+              <Text>{`Row ${index}`}</Text>
+            </View>
+          ))}
+        </ScrollView>
+        <View testID="raw-footer" style={RAW_FOOTER_STYLE}>
+          <Text>Fixed Footer</Text>
+        </View>
+      </View>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel");
+    const panelRect = panel.getBoundingClientRect();
+    const headerBefore = element("raw-header").getBoundingClientRect();
+    const footerBefore = element("raw-footer").getBoundingClientRect();
+    expect(panelRect.height).toBeLessThanOrEqual(BOUNDED_MAX_HEIGHT + 1);
+    expect(panelRect.height).toBeGreaterThan(400);
+    expect(Math.abs(headerBefore.top - panelRect.top - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panelRect.bottom - footerBefore.bottom - 1)).toBeLessThanOrEqual(1);
+
+    const scroller = scrollerInside(panel);
+    const lastRow = element("raw-row-29");
+    expect(lastRow.getBoundingClientRect().bottom).toBeGreaterThan(footerBefore.top);
+
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+
+    await expect
+      .poll(() => {
+        const row = lastRow.getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
+        return row.top >= scrollerRect.top - 1 && row.bottom <= scrollerRect.bottom + 1;
+      })
+      .toBe(true);
+
+    // Header and footer remain pinned in place after scrolling.
+    expect(element("raw-header").getBoundingClientRect().top).toBe(headerBefore.top);
+    expect(element("raw-footer").getBoundingClientRect().bottom).toBe(footerBefore.bottom);
+  });
+
+  it("clips tall non-scrolling content at maxHeight and respects shorter viewports", async () => {
+    mountBoundedRawCanvas(
+      <View testID="raw-overflow" style={RAW_OVERFLOW_STYLE}>
+        <Text>Tall static</Text>
+      </View>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel");
+    expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(BOUNDED_MAX_HEIGHT + 1);
+    expect(getComputedStyle(panel).overflowY).toBe("hidden");
+
+    await page.viewport(1280, 360);
+    await expect.poll(() => panel.getBoundingClientRect().height).toBeLessThanOrEqual(360 - 16 + 1);
   });
 });
