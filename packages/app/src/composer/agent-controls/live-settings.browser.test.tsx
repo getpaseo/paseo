@@ -488,4 +488,68 @@ describe("live agent settings sheet (browser geometry & races)", () => {
     expect(mediumLeft).toBeGreaterThan(initialLeft);
     expect(mediumLeft).toBeLessThan(draggedLeft);
   });
+
+  it("scrolls an overflowing pills row horizontally inside the sheet and selects a clipped option while keeping vertical sheet scroll", async () => {
+    const calls = setupSession();
+    const sevenChoices = [
+      { value: "default", label: "Option One" },
+      { value: "opt-2", label: "Option Two" },
+      { value: "opt-3", label: "Option Three" },
+      { value: "opt-4", label: "Option Four" },
+      { value: "opt-5", label: "Option Five" },
+      { value: "opt-6", label: "Option Six" },
+      { value: "opt-7", label: "Option Seven" },
+    ];
+    pushServerUpdate({
+      controls: [
+        CONTROLS[0],
+        {
+          type: "select",
+          key: "service_tier",
+          label: "Speed",
+          defaultValue: "default",
+          choices: sevenChoices,
+        },
+      ],
+    });
+    renderSheet();
+
+    const track = await screen.findByTestId("agent-feature-service_tier");
+    const firstPill = screen.getByTestId("agent-feature-service_tier-default");
+    const lastPill = screen.getByTestId("agent-feature-service_tier-opt-7");
+    await nextPaint();
+
+    // All seven pills sit on one horizontal line inside the recessed track.
+    expect(Math.round(firstPill.getBoundingClientRect().top)).toBe(
+      Math.round(lastPill.getBoundingClientRect().top),
+    );
+
+    const horizontalScroller = track.parentElement?.parentElement;
+    expect(horizontalScroller).toBeTruthy();
+    if (!horizontalScroller) throw new Error("Missing horizontal scroller around pills control");
+    expect(horizontalScroller.scrollWidth).toBeGreaterThan(horizontalScroller.clientWidth);
+    expect(lastPill.getBoundingClientRect().right).toBeGreaterThan(
+      horizontalScroller.getBoundingClientRect().right,
+    );
+
+    // Scroll horizontally to reveal the clipped trailing option and select it.
+    horizontalScroller.scrollLeft = horizontalScroller.scrollWidth;
+    await nextPaint();
+    expect(lastPill.getBoundingClientRect().right).toBeLessThanOrEqual(
+      horizontalScroller.getBoundingClientRect().right + 2,
+    );
+
+    fireEvent.click(lastPill);
+    expect(calls.map((call) => [call.kind, call.value])).toEqual([
+      ["options", { service_tier: "opt-7" }],
+    ]);
+
+    // Vertical scroll on the outer sheet still advances when content overflows.
+    const sheetScroller = screen.getByTestId("agent-controls-settings-list");
+    if (sheetScroller.scrollHeight > sheetScroller.clientHeight) {
+      sheetScroller.scrollTop = 40;
+      await nextPaint();
+      expect(sheetScroller.scrollTop).toBeGreaterThan(0);
+    }
+  });
 });
