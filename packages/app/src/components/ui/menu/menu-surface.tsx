@@ -559,10 +559,13 @@ function MenuSheetCanvasBody({
   const hasHeader = Boolean(headerTitle);
   const metricsRef = useRef({
     frameHeight: null as number | null,
+    bodyHeight: null as number | null,
+    contentEndY: null as number | null,
     scrollLayoutHeight: null as number | null,
     scrollContentHeight: null as number | null,
     headerHeight: hasHeader ? (null as number | null) : 0,
     staticHeight: null as number | null,
+    intrinsicScrollHeight: false,
   });
 
   useEffect(() => {
@@ -587,17 +590,33 @@ function MenuSheetCanvasBody({
   );
 
   const tryCommitScroll = useCallback(() => {
-    const { frameHeight, scrollLayoutHeight, scrollContentHeight } = metricsRef.current;
-    if (frameHeight === null || scrollLayoutHeight === null || scrollContentHeight === null) {
+    const {
+      frameHeight,
+      bodyHeight,
+      contentEndY,
+      scrollLayoutHeight,
+      scrollContentHeight,
+      intrinsicScrollHeight,
+    } = metricsRef.current;
+    if (
+      frameHeight === null ||
+      bodyHeight === null ||
+      contentEndY === null ||
+      scrollLayoutHeight === null ||
+      scrollContentHeight === null
+    ) {
       return;
     }
-    commitContentHeight(
-      resolveSheetCanvasScrollContentHeight({
-        frameHeight,
-        scrollLayoutHeight,
-        scrollContentHeight,
-      }),
-    );
+    const resolved = resolveSheetCanvasScrollContentHeight({
+      frameHeight,
+      bodyHeight,
+      contentEndY,
+      scrollLayoutHeight,
+      scrollContentHeight,
+      intrinsicScrollHeight,
+    });
+    metricsRef.current.intrinsicScrollHeight = resolved.intrinsicScrollHeight;
+    commitContentHeight(resolved.height);
   }, [commitContentHeight]);
 
   const tryCommitStatic = useCallback(() => {
@@ -618,12 +637,14 @@ function MenuSheetCanvasBody({
       registerScroll() {
         scrollCountRef.current += 1;
         if (scrollCountRef.current === 1) {
+          metricsRef.current.intrinsicScrollHeight = false;
           scrollMeasuring.value = true;
         }
         setScrollCount(scrollCountRef.current);
         return () => {
           scrollCountRef.current = Math.max(0, scrollCountRef.current - 1);
           if (scrollCountRef.current === 0) {
+            metricsRef.current.intrinsicScrollHeight = false;
             scrollMeasuring.value = false;
           }
           setScrollCount(scrollCountRef.current);
@@ -643,6 +664,7 @@ function MenuSheetCanvasBody({
 
   useEffect(() => {
     if (!hasScrollView) {
+      metricsRef.current.intrinsicScrollHeight = false;
       metricsRef.current.scrollLayoutHeight = null;
       metricsRef.current.scrollContentHeight = null;
       tryCommitStatic();
@@ -652,6 +674,22 @@ function MenuSheetCanvasBody({
   const handleFrameLayout = useCallback(
     (event: LayoutChangeEvent) => {
       metricsRef.current.frameHeight = event.nativeEvent.layout.height;
+      if (hasScrollView) tryCommitScroll();
+    },
+    [hasScrollView, tryCommitScroll],
+  );
+
+  const handleBodyLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.bodyHeight = event.nativeEvent.layout.height;
+      if (hasScrollView) tryCommitScroll();
+    },
+    [hasScrollView, tryCommitScroll],
+  );
+
+  const handleContentEndLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.contentEndY = event.nativeEvent.layout.y;
       if (hasScrollView) tryCommitScroll();
     },
     [hasScrollView, tryCommitScroll],
@@ -733,12 +771,16 @@ function MenuSheetCanvasBody({
             <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
           </View>
         ) : null}
-        <View style={bodyContainerStyle}>
+        <View onLayout={handleBodyLayout} style={bodyContainerStyle}>
           <View
             onLayout={hasScrollView ? undefined : handleStaticLayout}
             style={staticMeasureStyle}
           >
-            <MenuPage depth={depth} raw={hasScrollView ? "fill" : true}>
+            <MenuPage
+              depth={depth}
+              raw={hasScrollView ? "fill" : true}
+              onContentEndLayout={handleContentEndLayout}
+            >
               {children}
             </MenuPage>
           </View>

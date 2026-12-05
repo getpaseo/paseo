@@ -193,6 +193,42 @@ function RevealResultsPill({ openPopover }) {
   );
 }
 
+function FixedScrollPopover({ theme, close }) {
+  return (
+    <View>
+      <View testID="fixed-scroll-header" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
+        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Fixed viewport</Text>
+      </View>
+      <ScrollView testID="fixed-scroll-body" style={{ height: 120 }}>
+        {Array.from({ length: 16 }, (_, index) => (
+          <View key={index} style={{ height: 28, justifyContent: "center", paddingHorizontal: 14 }}>
+            <Text style={{ color: theme.colors.foreground }}>{"Fixed row " + index}</Text>
+          </View>
+        ))}
+      </ScrollView>
+      <View testID="fixed-scroll-footer" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close fixed viewport"
+          onPress={close}
+        >
+          <Text style={{ color: theme.colors.foreground }}>Close fixed</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function FixedScrollPill({ openPopover }) {
+  return (
+    <ComposerPill
+      icon="PanelTop"
+      label="Fixed scroll"
+      onPress={() => openPopover(FixedScrollPopover)}
+    />
+  );
+}
+
 function LivePopover({ theme, close }) {
   return (
     <View style={{ padding: 12, gap: 8 }}>
@@ -264,6 +300,7 @@ export default function contribute(client) {
   const removeInbox = client.addComposerPillItem({ id: "inbox", title: "Inbox decisions", Component: InboxPill });
   const removeTall = client.addComposerPillItem({ id: "tall", title: "All decisions", Component: TallDecisionsPill });
   const removeReveal = client.addComposerPillItem({ id: "reveal", title: "Reveal results", Component: RevealResultsPill });
+  const removeFixed = client.addComposerPillItem({ id: "fixed", title: "Fixed viewport", Component: FixedScrollPill });
 
   const live = client.addComposerPill({
     id: "live-popover",
@@ -324,6 +361,7 @@ export default function contribute(client) {
     removeInbox();
     removeTall();
     removeReveal();
+    removeFixed();
     live.remove();
     dynamicMenu.remove();
   };
@@ -457,6 +495,33 @@ async function expectRevealedScrollerPreservesCompactState(page: Page, pluginId:
   await expect(page.getByText("Result item 23", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Close reveal popover", exact: true }).click();
+  await expect(scroll).toHaveCount(0);
+}
+
+async function expectCompactSheetHugsFixedScrollPopover(page: Page, pluginId: string) {
+  const fixedPill = page.getByRole("button", { name: "Fixed scroll", exact: true });
+  await expect(fixedPill).toBeVisible();
+  await fixedPill.click();
+
+  const sheetContent = page.getByTestId(`plugin-composer-pill-${pluginId}-fixed-popover-content`);
+  const scroll = page.getByTestId("fixed-scroll-body");
+  await expect(sheetContent).toBeVisible();
+  await expectStill(sheetContent);
+
+  const sheetBox = (await sheetContent.boundingBox())!;
+  const footerBox = (await page.getByTestId("fixed-scroll-footer").boundingBox())!;
+  // A 120px fixed-height ScrollView with short header/footer must hug its own ~200-260px height
+  // rather than expanding to the 80% sheet cap (675px).
+  expect(sheetBox.height).toBeLessThan(340);
+  expect(
+    Math.abs(sheetBox.y + sheetBox.height - (footerBox.y + footerBox.height)),
+  ).toBeLessThanOrEqual(2);
+  await scroll.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.getByText("Fixed row 15", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Close fixed viewport", exact: true }).click();
   await expect(scroll).toHaveCount(0);
 }
 
@@ -604,6 +669,11 @@ test("declarative addComposerPillItem + ComposerPill and imperative pill fixes w
     await test.step("compact raw-canvas sheet preserves plugin state when revealing a ScrollView via user action", async () => {
       await page.setViewportSize(COMPACT);
       await expectRevealedScrollerPreservesCompactState(page, PLUGIN_ID);
+    });
+
+    await test.step("compact raw-canvas sheet hugs a fixed-height ScrollView without expanding to 80%", async () => {
+      await page.setViewportSize(COMPACT);
+      await expectCompactSheetHugsFixedScrollPopover(page, PLUGIN_ID);
     });
   } finally {
     await client.removePlugin(PLUGIN_ID).catch(() => undefined);

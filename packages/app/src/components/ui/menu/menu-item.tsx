@@ -10,6 +10,7 @@ import {
   Pressable,
   Text,
   View,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
@@ -80,11 +81,21 @@ function resolveMenuPageStyle(raw: boolean | "fill") {
 export function MenuPage({
   depth,
   raw = false,
+  onContentEndLayout,
   children,
-}: PropsWithChildren<{ depth: number; raw?: boolean | "fill" }>): ReactElement {
+}: PropsWithChildren<{
+  depth: number;
+  raw?: boolean | "fill";
+  onContentEndLayout?: (event: LayoutChangeEvent) => void;
+}>): ReactElement {
   return (
     <MenuDepthProvider value={depth}>
-      <View style={resolveMenuPageStyle(raw)}>{children}</View>
+      <View style={resolveMenuPageStyle(raw)}>
+        {children}
+        {onContentEndLayout ? (
+          <View pointerEvents="none" style={styles.rawEndMarker} onLayout={onContentEndLayout} />
+        ) : null}
+      </View>
     </MenuDepthProvider>
   );
 }
@@ -468,6 +479,10 @@ const styles = StyleSheet.create((theme) => ({
   rawFillPage: {
     flex: 1,
     minHeight: 0,
+  },
+  rawEndMarker: {
+    height: 0,
+    flexShrink: 0,
   },
   labelContainer: {
     paddingHorizontal: theme.spacing[3],

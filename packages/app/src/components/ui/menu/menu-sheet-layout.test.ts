@@ -26,24 +26,54 @@ describe("getMenuSheetBottomPadding", () => {
 });
 
 describe("resolveSheetCanvasScrollContentHeight", () => {
-  it("adds non-scroll chrome (header, footer, safe area) to scroll content height", () => {
+  it("adds non-scroll chrome (header, footer, safe area) to scroll content height for flex scrollers", () => {
     expect(
       resolveSheetCanvasScrollContentHeight({
         frameHeight: 600,
+        bodyHeight: 500,
+        contentEndY: 500,
         scrollLayoutHeight: 400,
         scrollContentHeight: 1100,
+        intrinsicScrollHeight: false,
       }),
-    ).toBe(1300);
+    ).toEqual({ height: 1300, intrinsicScrollHeight: false });
   });
 
-  it("shrinks smoothly for short lists without clipping fixed chrome", () => {
+  it("shrinks smoothly for short flex lists without clipping fixed chrome", () => {
     expect(
       resolveSheetCanvasScrollContentHeight({
         frameHeight: 600,
+        bodyHeight: 500,
+        contentEndY: 500,
         scrollLayoutHeight: 400,
         scrollContentHeight: 90,
+        intrinsicScrollHeight: false,
       }),
-    ).toBe(290);
+    ).toEqual({ height: 290, intrinsicScrollHeight: false });
+  });
+
+  it("hugs fixed-height scrollers without counting unused maxHeight space", () => {
+    const initial = resolveSheetCanvasScrollContentHeight({
+      frameHeight: 675,
+      bodyHeight: 675,
+      contentEndY: 200,
+      scrollLayoutHeight: 120,
+      scrollContentHeight: 400,
+      intrinsicScrollHeight: false,
+    });
+    expect(initial).toEqual({ height: 200, intrinsicScrollHeight: true });
+
+    // Once settled at 200px, bodyHeight equals contentEndY and must keep hugging 200px.
+    expect(
+      resolveSheetCanvasScrollContentHeight({
+        frameHeight: 200,
+        bodyHeight: 200,
+        contentEndY: 200,
+        scrollLayoutHeight: 120,
+        scrollContentHeight: 400,
+        intrinsicScrollHeight: initial.intrinsicScrollHeight,
+      }),
+    ).toEqual({ height: 200, intrinsicScrollHeight: true });
   });
 });
 

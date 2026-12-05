@@ -7,11 +7,30 @@ export function getMenuSheetBottomPadding(input: {
 
 export function resolveSheetCanvasScrollContentHeight(input: {
   frameHeight: number;
+  bodyHeight: number;
+  contentEndY: number;
   scrollLayoutHeight: number;
   scrollContentHeight: number;
-}): number {
+  intrinsicScrollHeight: boolean;
+}): { height: number; intrinsicScrollHeight: boolean } {
+  const hostChrome = Math.max(0, input.frameHeight - input.bodyHeight);
+  // Measure at maxHeight first: when the plugin tree stops short of the host body (for example a
+  // fixed-height ScrollView), its laid-out height (`contentEndY`) already includes the exact
+  // viewport height it chose, so adding scrollContentHeight would create dead space below it.
+  const intrinsic =
+    input.intrinsicScrollHeight ||
+    (input.contentEndY > 0 && input.bodyHeight - input.contentEndY > 1);
+  if (intrinsic) {
+    return {
+      height: hostChrome + Math.max(0, input.contentEndY),
+      intrinsicScrollHeight: true,
+    };
+  }
   const nonScrollHeight = Math.max(0, input.frameHeight - input.scrollLayoutHeight);
-  return nonScrollHeight + Math.max(0, input.scrollContentHeight);
+  return {
+    height: nonScrollHeight + Math.max(0, input.scrollContentHeight),
+    intrinsicScrollHeight: false,
+  };
 }
 
 export function resolveSheetCanvasStaticContentHeight(input: {
