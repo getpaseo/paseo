@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { capturePrCheckoutState, createPullRequest, getCurrentBranch } from "./checkout-git.js";
 import { createGitHubService } from "../services/github-service.js";
+import { flushGitCommandTrace } from "./git-command-trace.js";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -70,6 +72,89 @@ it.each(["branch-tag-collision", "equals-in-url"])(
     }
   },
 );
+
+it("rejects a push-only rewrite of an explicitly approved push URL without publishing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-rewrite-"));
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    const { remote: other } = initializeRepo(root, "other");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    git(repo, "config", "remote.origin.pushurl", remote);
+    git(repo, "config", `url.${other}.pushInsteadOf`, remote);
+    const approved = await capturePrCheckoutState(repo, "main");
+    expect(approved.pushUrls).toEqual([remote]);
+    const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+
+    await expect(
+      createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        { ...createGitHubService(), createPullRequest: create },
+      ),
+    ).rejects.toThrow("Approved push URL cannot be preserved");
+    expect(create).not.toHaveBeenCalled();
+    for (const destination of [remote, other]) {
+      expect(git(root, "--git-dir", destination, "for-each-ref", "refs/heads/feature")).toBe("");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps HTTP push credentials out of failures and the Git trace", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-redaction-"));
+  const server = createServer((_request, response) => response.writeHead(500).end());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing local test server");
+    const { repo } = initializeRepo(root, "parent");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    const host = `127.0.0.1:${address.port}`;
+    git(repo, "config", "remote.origin.pushurl", `http://test-user:sentinel-password@${host}/repo`);
+    const approved = await capturePrCheckoutState(repo, "main");
+    const tracePath = join(root, "git-trace.jsonl");
+    vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+    const error = await createPullRequest(repo, {
+      title: "Approved",
+      head: approved.head,
+      base: approved.base,
+      approvedHeadSha: approved.headSha,
+      approvedPushUrls: approved.pushUrls,
+      approvedOriginConfig: approved.originConfig,
+    }).then(
+      () => {
+        throw new Error("Expected push to fail");
+      },
+      (failure: unknown) => String(failure),
+    );
+    expect(error).toContain(`http://${host}/repo`);
+    expect(error).not.toContain("test-user");
+    expect(error).not.toContain("sentinel-password");
+    await flushGitCommandTrace();
+    const trace = readFileSync(tracePath, "utf8");
+    expect(trace).toContain(`http://${host}/repo`);
+    expect(trace).not.toContain("test-user");
+    expect(trace).not.toContain("sentinel-password");
+  } finally {
+    await flushGitCommandTrace();
+    vi.unstubAllEnvs();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it.each(["local", "symbolic"])(
   "does not rewind a local branch through a %s upstream mapping",

@@ -4806,40 +4806,90 @@ async function submodulePrPushConfig(
 
 async function pushApprovedPullRequest(
   cwd: string,
-  args: string[],
-  config: Array<[string, string]>,
-  approvedHeadBranch?: string,
+  destination: string,
+  head: string,
+  headSha: string,
+  originSettings: Map<string, string>,
 ): Promise<void> {
-  const push = (overrides: Array<[string, string]>) =>
-    runGitCommand(args, { cwd, timeout: 120_000, envOverlay: approvedPushConfigEnv(overrides) });
-  const recurse = approvedHeadBranch
-    ? await getGitConfigValue(cwd, "push.recurseSubmodules")
-    : null;
+  // A literal URL keeps the parent's SHA refspec out of recursive child pushes.
+  const target = originSettings.has("vcs")
+    ? `${originSettings.get("vcs")}::${destination}`
+    : destination;
+  const receivePack = originSettings.get("receivepack");
+  const push = async (overrides: Array<[string, string]>) => {
+    const config: Array<[string, string]> = [
+      ...overrides,
+      // The approved URL is already expanded. Longer identity rules prevent
+      // shorter rewrite rules from changing it; conflicts are checked below.
+      [`url.${target}.insteadOf`, target],
+      [`url.${target}.pushInsteadOf`, target],
+    ];
+    for (const key of ["proxy", "proxyauthmethod"]) {
+      const value = originSettings.get(key);
+      if (value !== undefined) config.push([`http.${destination}.${key}`, value]);
+    }
+    const envOverlay = approvedPushConfigEnv(config);
+    await assertApprovedPushUrl(cwd, target, envOverlay);
+    await runGitCommand(
+      [
+        "push",
+        ...(receivePack !== undefined ? [`--receive-pack=${receivePack}`] : []),
+        "--",
+        target,
+        `${headSha}:refs/heads/${head}`,
+      ],
+      { cwd, timeout: 120_000, envOverlay },
+    );
+  };
+  const recurse = await getGitConfigValue(cwd, "push.recurseSubmodules");
   const implicitRecursion =
-    approvedHeadBranch && recurse === null
+    recurse === null
       ? await runGitCommand(["config", "--bool", "--get", "submodule.recurse"], {
           cwd,
           acceptExitCodes: [0, 1],
         })
       : null;
   if (
-    !approvedHeadBranch ||
-    (recurse !== "on-demand" && recurse !== "only" && implicitRecursion?.stdout.trim() !== "true")
+    recurse !== "on-demand" &&
+    recurse !== "only" &&
+    implicitRecursion?.stdout.trim() !== "true"
   ) {
-    await push(config);
+    await push([]);
     return;
   }
   // A URL push does not propagate its SHA refspec into children. Give Git
   // the same named child ref regardless of the child checkout's HEAD.
   const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-submodule-"));
   try {
-    await push([
-      ...config,
-      ["push.default", "nothing"],
-      ...(await submodulePrPushConfig(cwd, approvedHeadBranch, scratch)),
-    ]);
+    await push([["push.default", "nothing"], ...(await submodulePrPushConfig(cwd, head, scratch))]);
   } finally {
     await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function assertApprovedPushUrl(
+  cwd: string,
+  target: string,
+  envOverlay: Record<string, string>,
+): Promise<void> {
+  const { stdout, truncated } = await runGitCommand(
+    ["config", "--includes", "--null", "--get-regexp", "^url\\..*\\.(insteadof|pushinsteadof)$"],
+    // GIT_CONFIG would make this read a different file from git push.
+    { cwd, envOverlay: { ...envOverlay, GIT_CONFIG: undefined } },
+  );
+  if (truncated)
+    throw new Error("Unable to verify the approved push URL against Git's URL configuration");
+  // A URL operand uses both rewrite families, unlike an explicit pushurl.
+  // The full-length identity rules beat shorter prefixes, but an existing
+  // full-length tie could still redirect the push, depending on config order.
+  for (const entry of stdout.split("\0")) {
+    const separator = entry.indexOf("\n");
+    if (separator < 0 || entry.slice(separator + 1) !== target) continue;
+    const key = entry.slice(0, separator);
+    const replacement = key.slice("url.".length, key.lastIndexOf("."));
+    if (replacement !== target) {
+      throw new Error("Approved push URL cannot be preserved by Git's URL configuration");
+    }
   }
 }
 
@@ -4924,60 +4974,22 @@ export async function createPullRequest(
   const originSettings = new Map(
     options.approvedOriginConfig?.map(([key, value]) => [key.toLowerCase(), value]),
   );
-  for (const destination of options.approvedPushUrls ?? ["origin"]) {
-    const remote = `paseo-approved-${randomUUID()}`;
-    const remoteConfig: Array<[string, string]> = options.approvedOriginConfig
-      ? [
-          [`remote.${remote}.url`, destination],
-          [`remote.${remote}.pushurl`, destination],
-          // This URL is already expanded by remote get-url. An identity rule
-          // at the full destination takes precedence over shorter rewrites.
-          [`url.${destination}.insteadOf`, destination],
-          [`url.${destination}.pushInsteadOf`, destination],
-          ...options.approvedOriginConfig.map(([key, value]): [string, string] => [
-            `remote.${remote}.${key}`,
-            value,
-          ]),
-        ]
-      : [];
-    if (remoteConfig.length) {
-      const resolved = await runGitCommand(["ls-remote", "--get-url", remote], {
-        cwd,
-        envOverlay: approvedPushConfigEnv(remoteConfig),
-      });
-      if (resolved.stdout.trim() !== destination)
-        throw new Error("Approved push URL cannot be preserved by Git's URL configuration");
-    }
-    const pushArgs = options.approvedHeadSha
-      ? [
-          "push",
-          ...(originSettings.has("receivepack")
-            ? [`--receive-pack=${originSettings.get("receivepack")}`]
-            : []),
-          "--",
-          // An unconfigured URL keeps the superproject's SHA refspec out of
-          // recursive pushes. Submodules use their own remotes/refspecs.
-          originSettings.has("vcs") ? `${originSettings.get("vcs")}::${destination}` : destination,
-          `${options.approvedHeadSha}:refs/heads/${head}`,
-        ]
-      : ["push", "-u", "origin", head];
-    const pushConfig = [
-      ...remoteConfig,
-      ...["proxy", "proxyauthmethod"].flatMap(
-        (key): Array<[string, string]> =>
-          originSettings.has(key) ? [[`http.${destination}.${key}`, originSettings.get(key)!]] : [],
-      ),
-    ];
-    // Unlike -c name=value, this preserves '=' inside URL-bearing keys.
-    await pushApprovedPullRequest(
-      cwd,
-      pushArgs,
-      pushConfig,
-      options.approvedHeadSha ? head : undefined,
-    );
-  }
   if (options.approvedHeadSha) {
+    if (!options.approvedPushUrls?.length) {
+      throw new Error("Approved PR creation requires a captured push URL");
+    }
+    for (const destination of options.approvedPushUrls) {
+      await pushApprovedPullRequest(
+        cwd,
+        destination,
+        head,
+        options.approvedHeadSha,
+        originSettings,
+      );
+    }
     await trackApprovedPrPush(cwd, head, options.approvedHeadSha);
+  } else {
+    await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
   }
 
   const result = await forgeService.createPullRequest({
