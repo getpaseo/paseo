@@ -47,7 +47,7 @@ interface MatchedSegment {
 
 type RewrittenSegment = PromptSegment & { mentions?: MatchedSegment["mentions"] };
 
-const LEADING_SLASH_COMMAND = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/;
+const LEADING_SLASH_COMMAND = /^\/([^\s]+)(?:\s+([\s\S]*))?$/;
 const SLASH_TOKEN = /(^|\s)\/([^\s]+)/g;
 const TRAILING_PUNCTUATION = /[.,!?;:)\]}]+$/;
 const OPENING_FENCE = /^ {0,3}(`{3,}|~{3,})/;
@@ -389,11 +389,13 @@ export async function prepareOpenCodePrompt(
     .trim();
 
   const leading = userText.match(LEADING_SLASH_COMMAND);
-  if (leading?.[1] === "compact" || leading?.[1] === "summarize") {
+  const hasAttachments = files.length > 0 || segments.some((segment) => !segment.isUserText);
+  const isCompactionCommand = leading?.[1] === "compact" || leading?.[1] === "summarize";
+  if (!hasAttachments && isCompactionCommand) {
     return { kind: "compact" };
   }
 
-  if (!hasSlashCandidate(segments)) {
+  if (!leading && !hasSlashCandidate(segments)) {
     return { kind: "prompt", text: joinSegments(segments), files };
   }
 
@@ -402,7 +404,7 @@ export async function prepareOpenCodePrompt(
     available.filter((item) => item.kind === "skill").map((item) => item.name),
   );
 
-  if (leading) {
+  if (leading && !isCompactionCommand) {
     const selected = available.find((item) => item.name === leading[1]);
     if (selected && selected.kind !== "skill") {
       const commandSegments = stripLeadingCommandFromSegments(segments, selected.name);

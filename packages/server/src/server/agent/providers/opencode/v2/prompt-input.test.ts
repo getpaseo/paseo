@@ -4,7 +4,9 @@ import { prepareOpenCodePrompt } from "./prompt-input.js";
 
 const COMMANDS: readonly AgentSlashCommand[] = [
   { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
+  { name: "summarize", description: "Summarize", argumentHint: "", kind: "command" },
   { name: "review", description: "Review", argumentHint: "", kind: "command" },
+  { name: "nested/docs", description: "Nested command", argumentHint: "", kind: "command" },
   { name: "docs", description: "Docs skill", argumentHint: "", kind: "skill" },
   { name: "grill-with-docs", description: "Grill", argumentHint: "", kind: "skill" },
   { name: "mcp:tool", description: "MCP skill", argumentHint: "", kind: "skill" },
@@ -162,6 +164,44 @@ describe("prepareOpenCodePrompt", () => {
       text: "Explain `ls /docs` and:\n```sh\nls /docs\n```\nThen use @docs.",
       files: [],
       skills: [{ id: "docs", mention: { start: 52, end: 57, text: "@docs" } }],
+    });
+  });
+
+  test("dispatches slash-separated subdirectory commands while keeping unmatched leading paths literal", async () => {
+    expect(await prepareOpenCodePrompt("/nested/docs details /docs", async () => COMMANDS)).toEqual(
+      {
+        kind: "command",
+        name: "nested/docs",
+        text: "details @docs",
+        files: [],
+        skills: [{ id: "docs", mention: { start: 8, end: 13, text: "@docs" } }],
+      },
+    );
+
+    expect(await prepareOpenCodePrompt("/docs/api.md", async () => COMMANDS)).toEqual({
+      kind: "prompt",
+      text: "/docs/api.md",
+      files: [],
+    });
+  });
+
+  test("preserves the regular prompt path when /compact or /summarize carries chat history", async () => {
+    const result = await prepareOpenCodePrompt(
+      [
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "chat_history",
+          text: "Previous conversation transcript",
+        },
+        { type: "text", text: "/compact" },
+      ],
+      async () => COMMANDS,
+    );
+    expect(result).toEqual({
+      kind: "prompt",
+      text: "Previous conversation transcript\n/compact",
+      files: [],
     });
   });
 });
