@@ -1,26 +1,8 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { createAssistantImageAcquisitionCache } from "@/assistant-image/acquisition-cache";
-import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
-import { persistAttachmentFromBytes } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
+import { acquireDaemonUploadedImage, daemonUploadedImageCacheKey } from "./daemon-uploaded-image";
 import type { DaemonUploadedImageAttachment } from "@/types/stream";
-
-const uploadedImageCache = createAssistantImageAcquisitionCache<AttachmentMetadata>({
-  capacity: 200,
-  onRetain: (attachment) => retainAttachmentForGarbageCollection(attachment.id),
-});
-
-function buildCacheKey(serverId: string | undefined, image: DaemonUploadedImageAttachment): string {
-  return [serverId ?? "local", image.id, image.path].join("\u0000");
-}
-
-function buildLocalAttachmentId(serverId: string | undefined, uploadId: string): string {
-  const safeServer = (serverId ?? "local").replace(/[^a-zA-Z0-9_-]/g, "_");
-  const safeUpload = uploadId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `daemon-upload-${safeServer}-${safeUpload}`;
-}
 
 /**
  * Loads a daemon-stored uploaded image through `client.readFile` (binary chunked stream),
@@ -33,7 +15,8 @@ export function useDaemonUploadedImage(input: {
   serverId?: string;
 }): AttachmentMetadata | null {
   const { image, client, serverId } = input;
-  const cacheKey = buildCacheKey(serverId, image);
+  const { id, path, mimeType, fileName } = image;
+  const cacheKey = daemonUploadedImageCacheKey(serverId, image);
   const [resolved, setResolved] = useState<{ key: string; metadata: AttachmentMetadata } | null>(
     null,
   );
@@ -42,20 +25,11 @@ export function useDaemonUploadedImage(input: {
     if (!client) {
       return;
     }
-    const target = resolveFilePreviewReadTarget({ path: image.path });
-    if (!target) {
-      return;
-    }
-
     let cancelled = false;
-    const retained = uploadedImageCache.acquireRetained(cacheKey, async () => {
-      const file = await client.readFile(target.cwd, target.path);
-      return await persistAttachmentFromBytes({
-        id: buildLocalAttachmentId(serverId, image.id),
-        bytes: file.bytes,
-        mimeType: image.mimeType || file.mime,
-        fileName: image.fileName,
-      });
+    const retained = acquireDaemonUploadedImage({
+      client,
+      image: { id, path, mimeType, fileName },
+      serverId,
     });
 
     void retained.promise
@@ -67,8 +41,8 @@ export function useDaemonUploadedImage(input: {
       })
       .catch((error) => {
         console.warn("[attachments] Failed to load uploaded user message image", {
-          id: image.id,
-          path: image.path,
+          id,
+          path,
           error,
         });
       });
@@ -77,7 +51,7 @@ export function useDaemonUploadedImage(input: {
       cancelled = true;
       retained.release();
     };
-  }, [cacheKey, client, image.fileName, image.id, image.mimeType, image.path, serverId]);
+  }, [cacheKey, client, fileName, id, mimeType, path, serverId]);
 
   return resolved?.key === cacheKey ? resolved.metadata : null;
 }
