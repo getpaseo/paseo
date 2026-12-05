@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import { flushSync } from "react-dom";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { View } from "react-native";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useAnchorLayoutObserver } from "@/components/ui/anchor";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { placeAboveAnchor, type AnchorAtRest, type PopoverFrameProps } from "./placement";
 
 type AnchorRect = Omit<AnchorAtRest, "height">;
@@ -18,10 +18,19 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
   };
 }
 
+function isSameAnchorRect(current: AnchorRect, next: AnchorRect): boolean {
+  return (
+    current.x === next.x &&
+    current.y === next.y &&
+    current.width === next.width &&
+    current.hostHeight === next.hostHeight
+  );
+}
+
 /**
- * The composer resizes as its text wraps and as the window resizes. ResizeObserver callbacks run
- * after layout and before paint, so committing the new placement synchronously there paints the
- * popover against the composer's new rect in the same frame.
+ * The composer moves as its text wraps, sidebars toggle or resize, and the window resizes.
+ * `useAnchorLayoutObserver` with `sync: true` runs after layout and before paint, so the popover
+ * repaints against the composer's new rect in the same frame.
  */
 export function PopoverFrame({
   anchorRef,
@@ -37,19 +46,24 @@ export function PopoverFrame({
   const frameRef = useRef<View>(null);
   const [anchor, setAnchor] = useState<AnchorRect>(anchorAtRest);
 
-  useLayoutEffect(() => {
+  const syncAnchor = useCallback(() => {
     const anchorElement = anchorRef.current as unknown as HTMLElement | null;
     // The frame's parent is the portal layer, which covers the host.
     const host = (frameRef.current as unknown as HTMLElement | null)?.parentElement;
-    if (!anchorElement || !host) return undefined;
-    setAnchor(rectWithin(anchorElement, host));
-    const observer = new ResizeObserver(() => {
-      flushSync(() => setAnchor(rectWithin(anchorElement, host)));
-    });
-    observer.observe(anchorElement);
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, [anchorAtRest, anchorRef]);
+    if (!anchorElement || !host) return;
+    const next = rectWithin(anchorElement, host);
+    setAnchor((current) => (isSameAnchorRect(current, next) ? current : next));
+  }, [anchorRef]);
+
+  useLayoutEffect(syncAnchor, [anchorAtRest, syncAnchor]);
+
+  useAnchorLayoutObserver({
+    enabled: true,
+    anchorRef,
+    hostRef: frameRef,
+    onLayoutChange: syncAnchor,
+    sync: true,
+  });
 
   const style = inlineUnistylesStyle({
     position: "absolute" as const,

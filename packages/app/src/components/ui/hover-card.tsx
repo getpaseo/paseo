@@ -12,7 +12,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
+import { View, type Role, type StyleProp, type ViewStyle } from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal } from "@gorhom/portal";
@@ -21,7 +21,17 @@ import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
-import { computePosition, type Alignment, type Placement, type Rect } from "./anchor";
+import {
+  computePosition,
+  isSameHostSurfacePosition,
+  readElementRectSync,
+  readViewportSize,
+  toHostSurfacePosition,
+  useAnchorLayoutObserver,
+  type Alignment,
+  type HostSurfacePosition,
+  type Placement,
+} from "./anchor";
 
 const CLOSE_GRACE_MS = 100;
 
@@ -225,13 +235,11 @@ function WebHoverCard({
     document.addEventListener("focusout", focusLeft);
     trigger.addEventListener("keydown", activateClosedTrigger);
     document.addEventListener("scroll", scrolled, true);
-    window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("focusin", focusEntered);
       document.removeEventListener("focusout", focusLeft);
       trigger.removeEventListener("keydown", activateClosedTrigger);
       document.removeEventListener("scroll", scrolled, true);
-      window.removeEventListener("resize", close);
     };
   }, [clearGraceTimer, keyPressed, open, openNow, scheduleClose]);
 
@@ -327,24 +335,6 @@ export function HoverCardContent(props: HoverCardContentProps): ReactElement | n
   );
 }
 
-// A card above its trigger holds its bottom edge, so content that loads while it is open grows it
-// upward without a correction. Anchored by its top, it would paint over the trigger until placed.
-type CardPosition = { left: number; top: number } | { left: number; bottom: number };
-
-function isSamePosition(current: CardPosition | null, next: CardPosition): boolean {
-  if (!current || current.left !== next.left) return false;
-  return "top" in current
-    ? "top" in next && current.top === next.top
-    : "bottom" in next && current.bottom === next.bottom;
-}
-
-function readDomRect(view: View | null): Rect | null {
-  const element = view as unknown as HTMLElement | null;
-  if (!element) return null;
-  const { x, y, width, height } = element.getBoundingClientRect();
-  return { x, y, width, height };
-}
-
 // Rendered inside the portal so the card is placed in the commit that mounts it: the first
 // painted frame already sits beside the trigger. Web-only, like the rest of the open card.
 function HoverCardSurface({
@@ -365,15 +355,38 @@ function HoverCardSurface({
   contentRef: RefObject<View | null>;
 }): ReactElement {
   const overlayRef = useRef<View>(null);
-  const [position, setPosition] = useState<CardPosition | null>(null);
+  const surfaceRef = useRef<View>(null);
+  const [position, setPosition] = useState<HostSurfacePosition | null>(null);
+
+  const setSurfaceRef = useCallback(
+    (node: View | null) => {
+      const previous = surfaceRef.current;
+      surfaceRef.current = node;
+      if (node) {
+        contentRef.current = node;
+      } else if (contentRef.current === previous) {
+        contentRef.current = null;
+      }
+    },
+    [contentRef],
+  );
 
   const place = useCallback(() => {
-    const triggerRect = readDomRect(triggerRef.current);
-    const overlayRect = readDomRect(overlayRef.current);
-    const content = contentRef.current as unknown as HTMLElement | null;
+    const triggerRect = readElementRectSync(triggerRef.current);
+    const overlayRect = readElementRectSync(overlayRef.current);
+    const content = surfaceRef.current as unknown as HTMLElement | null;
     if (!triggerRect || !overlayRect || !content) return;
-    const { width, height } = Dimensions.get("window");
-    const { x, y, actualPlacement } = computePosition({
+    if (
+      (triggerRect.width === 0 && triggerRect.height === 0) ||
+      overlayRect.width === 0 ||
+      overlayRect.height === 0 ||
+      content.offsetWidth === 0 ||
+      content.offsetHeight === 0
+    ) {
+      return;
+    }
+    const { width, height } = readViewportSize();
+    const placed = computePosition({
       triggerRect,
       contentSize: { width: content.offsetWidth, height: content.offsetHeight },
       displayArea: { x: 0, y: 0, width, height },
@@ -382,15 +395,20 @@ function HoverCardSurface({
       alignment,
       offset,
     });
-    const left = x - overlayRect.x;
-    const next: CardPosition =
-      actualPlacement === "top"
-        ? { left, bottom: overlayRect.height - (y + content.offsetHeight - overlayRect.y) }
-        : { left, top: y - overlayRect.y };
-    setPosition((current) => (isSamePosition(current, next) ? current : next));
-  }, [alignment, contentRef, offset, placement, triggerRef]);
+    const next = toHostSurfacePosition(placed, content.offsetHeight, overlayRect);
+    setPosition((current) => (isSameHostSurfacePosition(current, next) ? current : next));
+  }, [alignment, offset, placement, triggerRef]);
 
   useLayoutEffect(place, [place]);
+
+  useAnchorLayoutObserver({
+    enabled: true,
+    anchorRef: triggerRef,
+    hostRef: overlayRef,
+    surfaceRef,
+    onLayoutChange: place,
+    sync: true,
+  });
 
   const frameStyle = useMemo(
     () => ({ position: "absolute" as const, ...(position ?? { top: -9999, left: -9999 }) }),
@@ -405,11 +423,10 @@ function HoverCardSurface({
       style={[styles.portalOverlay, { zIndex: layer }]}
     >
       <FloatingSurface
-        ref={contentRef}
+        ref={setSurfaceRef}
         entering={FadeIn.duration(80)}
         exiting={FadeOut.duration(80)}
         collapsable={false}
-        onLayout={place}
         role={role}
         accessibilityLabel={accessibilityLabel}
         testID={testID}

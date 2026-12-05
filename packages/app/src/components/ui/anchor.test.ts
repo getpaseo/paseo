@@ -4,7 +4,11 @@ import {
   fitSurfaceWidth,
   getTransformOrigin,
   holdSurfaceEdge,
+  isSameHostSurfacePosition,
+  isSameRect,
+  isSameSize,
   surfaceFrameStyles,
+  toHostSurfacePosition,
   type Rect,
 } from "./anchor";
 
@@ -165,5 +169,51 @@ describe("fitSurfaceWidth", () => {
       minWidth: 134,
       maxWidth: 134,
     });
+  });
+});
+
+describe("toHostSurfacePosition", () => {
+  it("converts a top-placed surface to host-relative left and bottom coordinates", () => {
+    const hostRect: Rect = { x: 320, y: 0, width: 960, height: 800 };
+    const placed = position({
+      displayArea: { x: 0, y: 0, width: 1280, height: 800 },
+      triggerRect: { x: 1107, y: 743, width: 28, height: 28 },
+      contentSize: { width: 300, height: 90 },
+      placement: "top",
+      alignment: "center",
+      offset: 8,
+    });
+    expect(toHostSurfacePosition(placed, 90, hostRect)).toEqual({ left: 651, bottom: 65 });
+  });
+
+  it("converts a bottom-placed surface to host-relative left and top coordinates", () => {
+    const hostRect: Rect = { x: 320, y: 40, width: 960, height: 760 };
+    const placed = position({
+      displayArea: { x: 0, y: 0, width: 1280, height: 800 },
+      triggerRect: { x: 400, y: 100, width: 40, height: 20 },
+      contentSize: { width: 200, height: 100 },
+      placement: "bottom",
+      alignment: "start",
+      offset: 4,
+    });
+    expect(toHostSurfacePosition(placed, 100, hostRect)).toEqual({ left: 80, top: 84 });
+  });
+});
+
+describe("geometry equality helpers", () => {
+  it("compares host surface positions, rects, and sizes by value", () => {
+    expect(isSameHostSurfacePosition({ left: 10, bottom: 20 }, { left: 10, bottom: 20 })).toBe(
+      true,
+    );
+    expect(isSameHostSurfacePosition({ left: 10, bottom: 20 }, { left: 10, top: 20 })).toBe(false);
+    expect(isSameHostSurfacePosition(null, { left: 10, top: 20 })).toBe(false);
+
+    expect(isSameRect(TRIGGER, { ...TRIGGER })).toBe(true);
+    expect(isSameRect(TRIGGER, { ...TRIGGER, x: 101 })).toBe(false);
+    expect(isSameRect(null, null)).toBe(true);
+    expect(isSameRect(TRIGGER, null)).toBe(false);
+
+    expect(isSameSize(CONTENT, { ...CONTENT })).toBe(true);
+    expect(isSameSize(CONTENT, { ...CONTENT, width: 201 })).toBe(false);
   });
 });

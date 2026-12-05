@@ -62,6 +62,11 @@ import {
   type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
 import { FloatingSurface } from "@/components/ui/floating";
+import {
+  readElementRectSync,
+  readViewportSize,
+  useAnchorLayoutObserver,
+} from "@/components/ui/anchor";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
@@ -804,48 +809,104 @@ function useAnchorMeasure(
   searchQuery: string,
   windowHeight: number,
   setters: MeasuredAnchorSetters,
+  onLayoutUpdate: () => void,
 ) {
   const { setReferenceLeft, setReferenceTop, setReferenceWidth, setReferenceAtOrigin } = setters;
+  const enabled = isOpen && !isMobile;
+  const lastGeometryRef = useRef<{
+    x: number;
+    y: number;
+    width: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  } | null>(null);
+
+  const measureNow = useCallback((): boolean => {
+    const referenceEl = anchorRef.current;
+    if (!referenceEl) return false;
+    const viewport = readViewportSize();
+    const syncRect = readElementRectSync(referenceEl);
+    if (syncRect) {
+      if (syncRect.width === 0 && syncRect.height === 0) return false;
+      const prev = lastGeometryRef.current;
+      const changed =
+        !prev ||
+        prev.x !== syncRect.x ||
+        prev.y !== syncRect.y ||
+        prev.width !== syncRect.width ||
+        prev.viewportWidth !== viewport.width ||
+        prev.viewportHeight !== viewport.height;
+      if (!changed) return false;
+      lastGeometryRef.current = {
+        x: syncRect.x,
+        y: syncRect.y,
+        width: syncRect.width,
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+      };
+      applyMeasuredAnchor(
+        { setReferenceLeft, setReferenceTop, setReferenceWidth, setReferenceAtOrigin },
+        syncRect.x,
+        syncRect.y,
+        syncRect.width,
+      );
+      return true;
+    }
+    referenceEl.measureInWindow((x, y, width) => {
+      applyMeasuredAnchor(
+        { setReferenceLeft, setReferenceTop, setReferenceWidth, setReferenceAtOrigin },
+        x,
+        y,
+        width,
+      );
+    });
+    return true;
+  }, [anchorRef, setReferenceLeft, setReferenceTop, setReferenceWidth, setReferenceAtOrigin]);
+
   useEffect(() => {
-    if (!isOpen || isMobile) {
+    if (!enabled) {
+      lastGeometryRef.current = null;
       setReferenceLeft(null);
       setReferenceAtOrigin(false);
       setReferenceTop(null);
       return;
     }
 
-    const referenceEl = anchorRef.current;
-    if (!referenceEl) {
+    if (!anchorRef.current) {
+      lastGeometryRef.current = null;
       setReferenceAtOrigin(false);
       setReferenceTop(null);
       return;
     }
 
-    const measure = () => {
-      referenceEl.measureInWindow((x, y, width) => {
-        applyMeasuredAnchor(
-          { setReferenceLeft, setReferenceTop, setReferenceWidth, setReferenceAtOrigin },
-          x,
-          y,
-          width,
-        );
-      });
-    };
-
-    measure();
-    const raf = requestAnimationFrame(measure);
+    measureNow();
+    const raf = requestAnimationFrame(() => {
+      measureNow();
+    });
     return () => cancelAnimationFrame(raf);
   }, [
     anchorRef,
-    isMobile,
-    isOpen,
+    enabled,
+    measureNow,
     searchQuery,
     windowHeight,
     setReferenceLeft,
     setReferenceTop,
-    setReferenceWidth,
     setReferenceAtOrigin,
   ]);
+
+  const handleLayoutChange = useCallback(() => {
+    if (measureNow()) {
+      onLayoutUpdate();
+    }
+  }, [measureNow, onLayoutUpdate]);
+
+  useAnchorLayoutObserver({
+    enabled,
+    anchorRef,
+    onLayoutChange: handleLayoutChange,
+    sync: false,
+  });
 }
 
 function applySetOpen(
@@ -1540,12 +1601,24 @@ export function Combobox({
     setReferenceWidth,
   });
 
-  useAnchorMeasure(isOpen, isMobile, anchorRef, searchQuery, windowHeight, {
-    setReferenceLeft,
-    setReferenceTop,
-    setReferenceWidth,
-    setReferenceAtOrigin,
-  });
+  const handleAnchorLayoutUpdate = useCallback(() => {
+    void update();
+  }, [update]);
+
+  useAnchorMeasure(
+    isOpen,
+    isMobile,
+    anchorRef,
+    searchQuery,
+    windowHeight,
+    {
+      setReferenceLeft,
+      setReferenceTop,
+      setReferenceWidth,
+      setReferenceAtOrigin,
+    },
+    handleAnchorLayoutUpdate,
+  );
 
   const floatingTop = toNumericStyleValue(floatingStyles.top);
   const floatingLeft = toNumericStyleValue(floatingStyles.left);

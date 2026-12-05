@@ -15,7 +15,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Dimensions,
   Platform,
   Pressable,
   View,
@@ -30,7 +29,12 @@ import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { isNative, isWeb } from "@/constants/platform";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
-import { holdSurfaceEdge, surfaceFrameStyles, type SurfacePosition } from "./anchor";
+import {
+  holdSurfaceEdge,
+  surfaceFrameStyles,
+  useAnchorGeometry,
+  type SurfacePosition,
+} from "./anchor";
 
 type Side = "top" | "bottom" | "left" | "right";
 type Align = "start" | "center" | "end";
@@ -121,21 +125,6 @@ function useControllableOpenState({
     [isControlled, onOpenChange],
   );
   return [value, setValue];
-}
-
-function measureElement(element: TooltipTriggerElement): Promise<Rect> {
-  if (isWeb && element instanceof HTMLElement) {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    return Promise.resolve({ x, y, width, height });
-  }
-  if ("measureInWindow" in element) {
-    return new Promise((resolve) => {
-      element.measureInWindow((x, y, width, height) => {
-        resolve({ x, y, width, height });
-      });
-    });
-  }
-  throw new Error("A DOM tooltip trigger requires the web platform");
 }
 
 function resolveActualSide(args: {
@@ -474,34 +463,23 @@ export function TooltipContent({
   maxWidth?: number;
 }>): ReactElement | null {
   const ctx = useTooltipContext("TooltipContent");
-  const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
-  const [position, setPosition] = useState<SurfacePosition | null>(null);
+  const isActive = ctx.open && ctx.enabled;
+  const { triggerRect, viewport: viewportSize } = useAnchorGeometry({
+    enabled: isActive,
+    anchorRef: ctx.triggerRef,
+    sync: true,
+  });
 
   useEffect(() => {
-    if (!ctx.open || !ctx.enabled || !ctx.triggerRef.current) {
-      setTriggerRect(null);
+    if (!isActive) {
       setContentSize(null);
-      setPosition(null);
-      return () => {};
     }
+  }, [isActive]);
 
-    let cancelled = false;
-
-    void measureElement(ctx.triggerRef.current).then((rect) => {
-      if (!cancelled) setTriggerRect(rect);
-      return undefined;
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [ctx.enabled, ctx.open, ctx.triggerRef]);
-
-  useEffect(() => {
-    if (!triggerRect || !contentSize) return;
-    const { width: screenWidth, height: screenHeight } = Dimensions.get("window");
-    const displayArea = { x: 0, y: 0, width: screenWidth, height: screenHeight };
+  const position = useMemo<SurfacePosition | null>(() => {
+    if (!triggerRect || !contentSize) return null;
+    const displayArea = { x: 0, y: 0, width: viewportSize.width, height: viewportSize.height };
     const result = computePosition({
       triggerRect,
       contentSize,
@@ -510,13 +488,11 @@ export function TooltipContent({
       align,
       offset,
     });
-    setPosition(
-      holdSurfaceEdge(
-        { x: result.x, y: result.y, actualPlacement: result.actualSide },
-        contentSize.height,
-      ),
+    return holdSurfaceEdge(
+      { x: result.x, y: result.y, actualPlacement: result.actualSide },
+      contentSize.height,
     );
-  }, [triggerRect, contentSize, side, align, offset]);
+  }, [triggerRect, contentSize, viewportSize.width, viewportSize.height, side, align, offset]);
 
   const handleLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {

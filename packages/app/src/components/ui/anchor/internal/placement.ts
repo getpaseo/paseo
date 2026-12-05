@@ -1,4 +1,5 @@
 import type { View, ViewStyle } from "react-native";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 /**
  * Where a floating surface goes relative to the thing that opened it. Menus, hover cards, and
@@ -29,6 +30,18 @@ export function measureElement(element: View): Promise<Rect> {
       resolve({ x, y, width, height });
     });
   });
+}
+
+export function isSameRect(a: Rect | null, b: Rect | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+export function isSameSize(a: Size | null, b: Size | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.width === b.width && a.height === b.height;
 }
 
 /**
@@ -182,6 +195,35 @@ export function computePosition({
 export type SurfacePosition = { left: number; top: number } | { left: number; bottomEdge: number };
 
 /**
+ * Where a placed surface sits directly inside a host container (such as a portal overlay whose
+ * origin may be offset from the window). A surface above its trigger holds its bottom edge so
+ * content that loads while open grows upward without shifting over the trigger.
+ */
+export type HostSurfacePosition = { left: number; top: number } | { left: number; bottom: number };
+
+export function toHostSurfacePosition(
+  placed: { x: number; y: number; actualPlacement: Placement },
+  contentHeight: number,
+  hostRect: Rect,
+): HostSurfacePosition {
+  const left = placed.x - hostRect.x;
+  if (placed.actualPlacement === "top") {
+    return { left, bottom: hostRect.height - (placed.y + contentHeight - hostRect.y) };
+  }
+  return { left, top: placed.y - hostRect.y };
+}
+
+export function isSameHostSurfacePosition(
+  current: HostSurfacePosition | null,
+  next: HostSurfacePosition,
+): boolean {
+  if (!current || current.left !== next.left) return false;
+  return "top" in current
+    ? "top" in next && current.top === next.top
+    : "bottom" in next && current.bottom === next.bottom;
+}
+
+/**
  * A surface above its trigger is held by its bottom edge, the edge that faces the trigger. When
  * its content grows after it paints, it extends upward, away from the trigger. Held by its top,
  * it would paint over the trigger until the next placement lands, a frame later on native.
@@ -211,18 +253,18 @@ export function surfaceFrameStyles(position: SurfacePosition | null): {
   const fill: ViewStyle = { position: "absolute", top: 0, left: 0, right: 0 };
   if (!position) {
     return {
-      holder: { ...fill, bottom: 0 },
+      holder: inlineUnistylesStyle({ ...fill, bottom: 0 }),
       surface: { position: "absolute", top: -9999, left: -9999 },
     };
   }
   if ("top" in position) {
     return {
-      holder: { ...fill, bottom: 0 },
+      holder: inlineUnistylesStyle({ ...fill, bottom: 0 }),
       surface: { position: "absolute", top: position.top, left: position.left },
     };
   }
   return {
-    holder: { ...fill, height: position.bottomEdge },
+    holder: inlineUnistylesStyle({ ...fill, height: position.bottomEdge }),
     surface: { position: "absolute", bottom: 0, left: position.left },
   };
 }
