@@ -424,13 +424,29 @@ function detectConflict(
   return null;
 }
 
+interface RankedBinding {
+  binding: EffectiveKeybinding;
+  rank: number;
+}
+
+/** The innermost active scope first, then a user-set binding over a default, then the earliest. */
+function byPrecedence(left: RankedBinding, right: RankedBinding): number {
+  return (
+    right.rank - left.rank ||
+    Number(right.binding.isOverridden) - Number(left.binding.isOverridden) ||
+    left.binding.registeredAt - right.binding.registeredAt
+  );
+}
+
 // --- Registry ---
 
 /**
  * Runtime keybindings merged with user overrides. A key press goes to the
  * matching bindings by rank: the innermost active scope first, then a
  * user-set binding over a default, then the earliest registered. Each binding dispatches its action through the
- * `ActionRegistry`; a binding whose action declines falls through to the next.
+ * `ActionRegistry`; a binding whose action declines falls through to the next. A chord starts on
+ * keys another binding completes only when the chord ranks first, so a plugin's default chord
+ * cannot take a core key the user never changed.
  *
  * The same binding id may be registered once per host, such as one plugin
  * loaded from two hosts. The first registration is effective; when it
@@ -575,17 +591,12 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     return declared.some((combo) => combo.code === "Digit");
   }
 
-  /** Tries each candidate by rank until one's action takes the key. */
+  /** Tries each candidate by precedence until one's action takes the key. */
   function dispatchFirst(
-    candidates: ReadonlyArray<{ binding: EffectiveKeybinding; rank: number }>,
+    candidates: readonly RankedBinding[],
     event: KeyboardShortcutInput,
   ): EffectiveKeybinding | null {
-    const ordered = [...candidates].sort(
-      (left, right) =>
-        right.rank - left.rank ||
-        Number(right.binding.isOverridden) - Number(left.binding.isOverridden) ||
-        left.binding.registeredAt - right.binding.registeredAt,
-    );
+    const ordered = [...candidates].sort(byPrecedence);
     for (const { binding } of ordered) {
       const index = suppliesIndex(binding) ? (parseDigit(event) ?? undefined) : undefined;
       const handled = actions.dispatch(
@@ -693,8 +704,8 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
           ? effectiveList
           : chordState.candidateIds.flatMap((id) => effectiveById.get(id) ?? []);
 
-      const completing: Array<{ binding: EffectiveKeybinding; rank: number }> = [];
-      const advancing: EffectiveKeybinding[] = [];
+      const completing: RankedBinding[] = [];
+      const advancing: RankedBinding[] = [];
       for (const binding of pool) {
         const combo = binding.parsedChord[step];
         if (!combo || !matchesCombo(combo, event, context.isMac)) continue;
@@ -703,14 +714,24 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
         if (binding.parsedChord.length === step + 1) {
           completing.push({ binding, rank });
         } else if (step > 0 || actions.canDispatch(binding.actionId)) {
-          advancing.push(binding);
+          advancing.push({ binding, rank });
         }
       }
 
-      // A chord start reserves its prefix over a single-key binding on the same keys.
+      // A chord start reserves its prefix over a binding the same keys complete, unless that
+      // binding takes precedence and its action can run.
       if (step === 0 && advancing.length > 0) {
-        setChord(1, advancing);
-        return CHORD_PENDING;
+        const chord = advancing.toSorted(byPrecedence)[0];
+        const single = completing
+          .filter((candidate) => actions.canDispatch(candidate.binding.actionId))
+          .toSorted(byPrecedence)[0];
+        if (!single || byPrecedence(chord, single) < 0) {
+          setChord(
+            1,
+            advancing.map((candidate) => candidate.binding),
+          );
+          return CHORD_PENDING;
+        }
       }
       const matched = dispatchFirst(completing, event);
       if (matched) {
@@ -718,7 +739,10 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
         return handledBy(matched);
       }
       if (advancing.length > 0) {
-        setChord(step + 1, advancing);
+        setChord(
+          step + 1,
+          advancing.map((candidate) => candidate.binding),
+        );
         return CHORD_PENDING;
       }
       if (clearChord()) notify();

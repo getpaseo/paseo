@@ -406,6 +406,15 @@ describe("SidebarSelectionHost", () => {
     });
     expect(fallbackArchiveCount).toBe(1);
     expect(useSidebarSelectionStore.getState().active).toBe(true);
+
+    // A dialog over select mode hides both select mode and the global fallback, so the archive
+    // shortcut archives nothing rather than the open workspace.
+    const dialog = core?.scopes.activate("paseo/dialog", { covers: true });
+    act(() => {
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(false);
+    });
+    dialog?.release();
+    expect(fallbackArchiveCount).toBe(1);
   });
 
   it("keeps the selection bar visible when an Undo toast is already displayed in the sidebar", () => {

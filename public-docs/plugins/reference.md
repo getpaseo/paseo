@@ -2858,6 +2858,15 @@ function DecisionPanel() {
     </Pressable>
   );
 }
+
+function DecisionList({ decisions, active }: { decisions: string[]; active: boolean }) {
+  const [index, setIndex] = useState(0);
+  const list = useActionScope("list", { active });
+  useActionHandler("decision.next", () => setIndex((current) => (current + 1) % decisions.length), {
+    scope: list,
+  });
+  return <Text>{decisions[index]}</Text>;
+}
 ```
 
 The [shortcuts example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/shortcuts)
@@ -2922,13 +2931,19 @@ Scopes and handlers in a screen, panel, or popover are active only while it is:
 - a panel while its pane is focused;
 - a popover while it is open.
 
+Sidebar items and views, settings screens, composer pills, and timeline items are not screens,
+panels, or popovers, and Paseo activates no scope for them. Handle actions in a screen, panel, or
+popover, or give the action a `run`.
+
 When several active handlers can take an action, the handler of the most recently activated scope
 runs. A popover opened over a screen therefore takes the keys while it is open, and the screen gets
 them back when it closes. Two lists on one screen each activate the same scope name, and only the
-list whose `active` is `true` takes the keys.
+list whose `active` is `true` takes the keys. Pass each list's scope to its handler as `scope`, as
+`DecisionList` does above.
 
-A dialog, a menu, or the Command Center hides the scopes beneath it while it is open. Scopes that
-a component activates inside a [Modal](#modal) stay active.
+A dialog, a menu, or the Command Center hides the scopes and handlers beneath it while it is open,
+and the action's `run` still runs. Scopes that a component activates inside a [Modal](#modal) stay
+active.
 
 An action ID that the plugin did not add throws at render.
 

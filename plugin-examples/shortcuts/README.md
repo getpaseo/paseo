@@ -13,6 +13,8 @@ paseo plugin add /absolute/path/to/paseo/plugin-examples/shortcuts
   dialog stops the keys while it is open (`client/inbox.tsx`, `client/decision-list.tsx`).
 - The **Recent decisions** sidebar row opens a popover with its own list. While it is open, J and K
   move the popover's list (`client/recent.tsx`).
+- **Next decision** in the Command Center moves the active list, like J. The action has no `run`,
+  so the row reaches the list's handler once the Command Center closes.
 - **Compare decisions** in the Command Center opens two decision panels side by side.
   **Mod+Enter** submits the decision in the focused pane only (`client/decision-panel.tsx`).
 

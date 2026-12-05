@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { ActionRegistryProvider } from "@/actions";
 import { KeybindingRegistryProvider } from "@/keyboard";
 import type { ShortcutOverrides } from "@/keyboard/shortcut-override-store";
@@ -31,8 +32,8 @@ export function createRecordingCoreRegistries(overrides: ShortcutOverrides = {})
 
 /**
  * The app's registries for a component test, without the override storage
- * `CoreActionsProvider` reads. Every menu, dialog and the Command Center needs
- * them to hide the scopes beneath while open.
+ * `CoreActionsProvider` reads. Every overlay that registers keys, such as a
+ * menu, dialog or the Command Center, needs them to cover the app while open.
  */
 export function CoreRegistriesProvider({
   registries,
@@ -49,4 +50,13 @@ export function CoreRegistriesProvider({
       </KeybindingRegistryProvider>
     </ActionRegistryProvider>
   );
+}
+
+/** A React root whose tree sits inside the app's registries, as every screen does in the app. */
+export function createRegistriesRoot(container: Element): Root {
+  const root = createRoot(container);
+  return {
+    render: (node) => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>),
+    unmount: () => root.unmount(),
+  };
 }

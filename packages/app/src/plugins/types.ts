@@ -11,6 +11,7 @@ import type {
   PluginAgentPanelParams,
   PluginAgentPanelProps,
   PluginFilePanelContribution as SDKPluginFilePanelContribution,
+  PluginCommandCenterActionItem,
   PluginCommandCenterItemContribution as SDKPluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution as SDKPluginClientSlashCommandContribution,
   PluginComposerItemContribution,
@@ -38,7 +39,9 @@ import type { ComponentType } from "react";
 type PluginFilePanelContribution = SDKPluginFilePanelContribution<PluginText>;
 type PluginAttachmentSourceContribution = SDKPluginAttachmentSourceContribution<PluginText>;
 type PluginThemeContribution = SDKPluginThemeContribution<PluginText>;
-type PluginCommandCenterItemContribution = SDKPluginCommandCenterItemContribution<PluginText>;
+type PluginCommandCenterItemContribution =
+  | SDKPluginCommandCenterItemContribution<PluginText>
+  | PluginCommandCenterActionItem;
 type PluginClientSlashCommandContribution = SDKPluginClientSlashCommandContribution<PluginText>;
 type PluginComposerPillContribution = SDKPluginComposerPillContribution<PluginText>;
 type PluginComposerPillItemContribution = SDKPluginComposerPillItemContribution<PluginText>;

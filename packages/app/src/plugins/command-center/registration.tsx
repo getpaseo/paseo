@@ -1,7 +1,6 @@
 import { usePathname } from "expo-router";
 import { useEffect, useMemo } from "react";
-import { useCommandCenterActions } from "@/command-center/provider";
-import { useActionRegistry } from "@/actions";
+import { useCommandCenterActionRunner, useCommandCenterActions } from "@/command-center/provider";
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useToast } from "@/contexts/toast-context";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -63,7 +62,7 @@ export function PluginCommandCenterActions() {
     [serverId],
   );
   const toast = useToast();
-  const actionRegistry = useActionRegistry();
+  const actionRunner = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const actions = useMemo(() => {
     if (!client || !serverId || !stateSource) return [];
@@ -77,12 +76,11 @@ export function PluginCommandCenterActions() {
         toast.error(error instanceof Error ? error.message : String(error));
       },
       shortcutKeys: (actionId) => displayKeysFor(bindings, actionId, getDisplayPlatform()),
-      dispatch: (actionId) => {
-        actionRegistry.dispatch(actionId);
-      },
+      canDispatch: actionRunner.canDispatch,
+      dispatch: actionRunner.dispatch,
     });
   }, [
-    actionRegistry,
+    actionRunner,
     bindings,
     client,
     handedAgentId,

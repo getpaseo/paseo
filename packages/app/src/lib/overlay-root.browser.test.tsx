@@ -5,6 +5,14 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hasOpenDomPopover, keyBelongsToDomPopover } from "@/keyboard/internal/dom-popover";
+import { createRegistriesRoot } from "@/core-actions/testing";
+import {
+  ActionRegistryProvider,
+  ActionScope,
+  createActionRegistry,
+  createActionScopeStore,
+  useActionHandler,
+} from "@/actions";
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -18,7 +26,7 @@ function OverlayHarness({ active, showScope }: { active: boolean; showScope: boo
     onKeyDown: () => false,
   });
   return showScope ? (
-    <div data-testid="scope" ref={setScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+    <div data-testid="scope" ref={setScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
       <input data-testid="overlay-input" />
     </div>
   ) : null;
@@ -39,7 +47,7 @@ function InnerOverlay({
     restoreFocusRef,
   });
   return active ? (
-    <div ref={setScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+    <div ref={setScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
       <input data-testid="overlay-search" />
     </div>
   ) : null;
@@ -157,7 +165,7 @@ describe("useOverlayRegistration in the browser", () => {
     opener = document.createElement("button");
     opener.textContent = "Open";
     document.body.append(opener, container);
-    root = createRoot(container);
+    root = createRegistriesRoot(container);
     opener.focus();
   });
 
@@ -311,11 +319,11 @@ describe("useOverlayRegistration in the browser", () => {
       return (
         <div>
           {which === "first" ? (
-            <div ref={firstScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+            <div ref={firstScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
               <input data-testid="first-input" />
             </div>
           ) : (
-            <div ref={secondScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+            <div ref={secondScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
               <input data-testid="second-input" />
             </div>
           )}
@@ -402,7 +410,7 @@ describe("useOverlayRegistration in the browser", () => {
         <>
           <div
             data-testid="lower-scope"
-            ref={setLowerScope as RefCallback<HTMLDivElement>}
+            ref={setLowerScope.ref as RefCallback<HTMLDivElement>}
             tabIndex={-1}
           >
             <button data-testid="lower-first" type="button">
@@ -414,7 +422,7 @@ describe("useOverlayRegistration in the browser", () => {
           </div>
           <div
             data-testid="upper-scope"
-            ref={setUpperScope as RefCallback<HTMLDivElement>}
+            ref={setUpperScope.ref as RefCallback<HTMLDivElement>}
             tabIndex={-1}
           >
             <button data-testid="upper-close" type="button">
@@ -554,7 +562,7 @@ function LayerHarness({ active, child }: { active: boolean; child: boolean }) {
 it("keeps the opening layer across rerenders and captures a new layer on reopening", () => {
   const container = document.createElement("div");
   document.body.append(container);
-  const root = createRoot(container);
+  const root = createRegistriesRoot(container);
   function render(active: boolean, child: boolean) {
     flushSync(() => root.render(<LayerHarness active={active} child={child} />));
     return container.textContent;
@@ -570,4 +578,101 @@ it("keeps the opening layer across rerenders and captures a new layer on reopeni
     root.unmount();
     container.remove();
   }
+});
+
+const ARCHIVE = "test/workspace.archive";
+
+function CoveringOverlay({
+  manageFocus,
+  inside,
+  ran,
+}: {
+  manageFocus: boolean;
+  inside: boolean;
+  ran: string[];
+}) {
+  const overlay = useOverlayRegistration({
+    name: "paseo/dialog",
+    keys: ["Escape"],
+    active: true,
+    layer: 20,
+    manageFocus,
+    onKeyDown: () => false,
+  });
+  return (
+    <div ref={overlay.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
+      <ActionScope activation={overlay.actionScope}>
+        <ArchiveHandler name="inside" ran={ran} enabled={inside} />
+      </ActionScope>
+    </div>
+  );
+}
+
+function ArchiveHandler({ name, ran, enabled }: { name: string; ran: string[]; enabled: boolean }) {
+  useActionHandler(
+    ARCHIVE,
+    () => {
+      ran.push(name);
+    },
+    { enabled },
+  );
+  return null;
+}
+
+describe("an overlay registration covers the app while it holds focus", () => {
+  function setup() {
+    const scopes = createActionScopeStore();
+    const actions = createActionRegistry({ scopes });
+    actions.registerAction({ id: ARCHIVE, title: "Archive" });
+    const ran: string[] = [];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const show = (overlay: "none" | "dialog" | "dialog with handler" | "keys only") =>
+      flushSync(() =>
+        root.render(
+          <ActionRegistryProvider actions={actions} scopes={scopes}>
+            <ArchiveHandler name="beneath" ran={ran} enabled />
+            {overlay === "none" ? null : (
+              <CoveringOverlay
+                manageFocus={overlay !== "keys only"}
+                inside={overlay === "dialog with handler"}
+                ran={ran}
+              />
+            )}
+          </ActionRegistryProvider>,
+        ),
+      );
+    const teardown = () => {
+      root.unmount();
+      container.remove();
+    };
+    return { actions, ran, show, teardown };
+  }
+
+  it("hides a handler mounted in no scope beneath a dialog, and keeps the one inside it", () => {
+    const { actions, ran, show, teardown } = setup();
+    try {
+      show("dialog");
+      expect(actions.dispatch(ARCHIVE)).toBe(false);
+      show("dialog with handler");
+      actions.dispatch(ARCHIVE);
+      show("none");
+      actions.dispatch(ARCHIVE);
+      expect(ran).toEqual(["inside", "beneath"]);
+    } finally {
+      teardown();
+    }
+  });
+
+  it("leaves the app uncovered when the registration only claims keys", () => {
+    const { actions, ran, show, teardown } = setup();
+    try {
+      show("keys only");
+      actions.dispatch(ARCHIVE);
+      expect(ran).toEqual(["beneath"]);
+    } finally {
+      teardown();
+    }
+  });
 });

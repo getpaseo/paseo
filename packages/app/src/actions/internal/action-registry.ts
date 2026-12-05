@@ -1,4 +1,8 @@
-import type { ActionScopeStore, ScopeActivation } from "./action-scope-store";
+import type {
+  ActionScopeStore,
+  ScopeActivation,
+  ScopeVisibilityOptions,
+} from "./action-scope-store";
 
 const ACTION_ID_RE = /^[a-z][a-z0-9-]*\/[a-z0-9][a-z0-9._-]*$/i;
 
@@ -100,7 +104,7 @@ export interface ActionRegistryOptions {
   onError?: (error: unknown, info: ActionErrorInfo) => void;
 }
 
-export interface ActionDispatchInput {
+export interface ActionDispatchInput extends ScopeVisibilityOptions {
   index?: number;
 }
 
@@ -114,7 +118,7 @@ export interface ActionRegistry {
   getAction(actionId: string): RegisteredAction | null;
   listActions(): readonly RegisteredAction[];
   /** Whether a dispatch now would reach an enabled handler or a `run`. */
-  canDispatch(actionId: string): boolean;
+  canDispatch(actionId: string, options?: ScopeVisibilityOptions): boolean;
   /**
    * Tries mounted handlers, innermost active scope first, then each owner's
    * `run` in the injected order. Returns whether one took the action.
@@ -217,10 +221,13 @@ export function createActionRegistry(options: ActionRegistryOptions): ActionRegi
    * Enabled handlers whose scope activation is active: innermost first,
    * unscoped last, earliest registration first among equals.
    */
-  function eligibleHandlers(actionId: string): StoredHandler[] {
+  function eligibleHandlers(
+    actionId: string,
+    visibility: ScopeVisibilityOptions | undefined,
+  ): StoredHandler[] {
     const ranked: Array<{ entry: StoredHandler; rank: number }> = [];
     for (const entry of handlersById.get(actionId) ?? []) {
-      const rank = entry.scope === null ? 0 : scopes.depthOf(entry.scope);
+      const rank = scopes.depthOf(entry.scope, visibility);
       if (rank === null) continue;
       if (!entry.enabled()) continue;
       ranked.push({ entry, rank });
@@ -320,12 +327,14 @@ export function createActionRegistry(options: ActionRegistryOptions): ActionRegi
       return [...definitionsById].map(([id, definitions]) => toRegisteredAction(id, definitions));
     },
 
-    canDispatch(actionId) {
-      return eligibleHandlers(actionId).length > 0 || eligibleRunners(actionId).length > 0;
+    canDispatch(actionId, visibility) {
+      return (
+        eligibleHandlers(actionId, visibility).length > 0 || eligibleRunners(actionId).length > 0
+      );
     },
 
     dispatch(actionId, input) {
-      for (const entry of eligibleHandlers(actionId)) {
+      for (const entry of eligibleHandlers(actionId, input)) {
         if (invoke(entry.handler, invocationFor(actionId, null, input))) {
           return true;
         }

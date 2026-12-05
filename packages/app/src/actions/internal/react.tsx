@@ -1,4 +1,11 @@
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ActionHandler, ActionRegistry } from "./action-registry";
 import type { ActionScopeStore, ScopeActivation } from "./action-scope-store";
 
@@ -43,8 +50,8 @@ export interface UseActionScopeOptions {
   active: boolean;
   /**
    * For an overlay, such as a dialog, menu or the Command Center: while open,
-   * it hides every scope not mounted inside it. Wrap its content in
-   * `ActionScope` so the scopes inside stay active.
+   * it hides every scope not mounted inside it and every handler mounted in no
+   * scope. Wrap its content in `ActionScope` so the scopes inside stay active.
    */
   covers?: boolean;
 }
@@ -65,7 +72,9 @@ export function useActionScope(
   const covers = options.covers ?? false;
   const parent = enclosingScope ?? null;
   const active = options.active && (covers || enclosingScope !== null);
-  useEffect(() => {
+  // Layout effects, here and in `useActionHandler`: a scope the screen shows as active takes keys
+  // before the screen paints, so a key pressed right after a click reaches it.
+  useLayoutEffect(() => {
     if (!active) return;
     const next = scopes.activate(name, { parent, covers });
     setActivation(next);
@@ -91,9 +100,11 @@ export function ActionScope({
 }
 
 /**
- * The content of an open overlay, such as a dialog, menu or the Command
- * Center. While mounted it hides every scope that is not mounted inside it,
- * so a key the surface beneath binds does nothing until the overlay closes.
+ * The content of an open overlay that registers no keys, such as the mobile
+ * menu sheet. While mounted it hides every scope not mounted inside it and
+ * every handler mounted in no scope, so a key the surface beneath binds does
+ * nothing until the overlay closes. An overlay that registers keys gets its
+ * cover from `useOverlayRegistration` instead.
  */
 export function ActionCover({ name, children }: { name: string; children: ReactNode }) {
   const activation = useActionScope(name, { active: true, covers: true });
@@ -129,7 +140,7 @@ export function useActionHandler(
   enabledRef.current = options.enabled;
   const idsKey = typeof actionIds === "string" ? actionIds : actionIds.join(" ");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (scope === null || idsKey === "") return;
     const isEnabled = () => {
       const enabled = enabledRef.current;

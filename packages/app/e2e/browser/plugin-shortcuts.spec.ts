@@ -83,6 +83,12 @@ test.describe("Plugin shortcuts", () => {
         await expectSelection(page, "Done", "Rename the CLI");
       });
 
+      await test.step("the Next decision row in the Command Center moves the active list", async () => {
+        await activateList(page, "Open");
+        await (await findCommandCenterRow(page, "Next decision")).click();
+        await expectSelection(page, "Open", "Ship the release");
+      });
+
       await test.step("the Command Center row and the popover badge show the keys", async () => {
         const row = await findCommandCenterRow(page, "Open Inbox");
         await expect(row).toContainText("Ctrl+Shift+I");

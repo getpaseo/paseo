@@ -20,7 +20,6 @@ import { useToast } from "@/contexts/toast-context";
 import { getDesktopHost } from "@/desktop/host";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
-import { useActionRegistry } from "@/actions";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -38,7 +37,7 @@ import {
 } from "@/utils/host-routes";
 import type { CommandCenterContribution, CommandCenterIconProps } from "./contributions";
 import { getCommandCenterIcon } from "./icon";
-import { useCommandCenterActions } from "./provider";
+import { useCommandCenterActionRunner, useCommandCenterActions } from "./provider";
 import { buildGroupingContribution } from "./root-contributions";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
@@ -120,7 +119,7 @@ function SwitchWorkspaceIcon({ size }: CommandCenterIconProps) {
 }
 
 export function CommandCenterRootActions() {
-  const actionRegistry = useActionRegistry();
+  const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const { t } = useTranslation();
   const toast = useToast();

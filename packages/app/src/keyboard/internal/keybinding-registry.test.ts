@@ -390,8 +390,8 @@ describe("KeybindingRegistry chords", () => {
     const { registry, actions, runnable, press, ran } = createHarness();
     runnable("paseo/command-center.toggle");
     registry.registerBindings([
-      { id: "single-cmd-k", actionId: "paseo/command-center.toggle", combo: "Cmd+K" },
       { id: "chord-cmd-k-j", actionId: "inbox/chord.panel", combo: "Cmd+K J" },
+      { id: "single-cmd-k", actionId: "paseo/command-center.toggle", combo: "Cmd+K" },
     ]);
 
     expect(press(CMD_K)).toMatchObject({ handled: true, chordPending: false });
@@ -412,6 +412,32 @@ describe("KeybindingRegistry chords", () => {
     expect(press(CMD_K).chordPending).toBe(true);
     expect(press(KEY_J).handled).toBe(true);
     expect(chordRuns).toEqual(["chord"]);
+    registry.dispose();
+  });
+
+  it("keeps a core key from a later default chord, and gives it to a chord the user set", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("paseo/command-center.toggle");
+    runnable("inbox/chord.panel");
+    registry.registerBinding({
+      id: "single-cmd-k",
+      actionId: "paseo/command-center.toggle",
+      combo: "Cmd+K",
+    });
+    registry.registerBinding({
+      id: "chord-cmd-k-j",
+      actionId: "inbox/chord.panel",
+      combo: "Cmd+K J",
+      owner: "plugin",
+    });
+
+    expect(press(CMD_K)).toMatchObject({ handled: true, chordPending: false });
+    expect(ran).toEqual(["paseo/command-center.toggle"]);
+
+    registry.setOverrides({ "chord-cmd-k-j": "Cmd+K L" });
+    expect(press(CMD_K).chordPending).toBe(true);
+    expect(press({ key: "l", code: "KeyL" }).handled).toBe(true);
+    expect(ran).toEqual(["paseo/command-center.toggle", "inbox/chord.panel"]);
     registry.dispose();
   });
 

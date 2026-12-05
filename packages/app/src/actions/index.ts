@@ -23,6 +23,7 @@ export type {
   ActiveScopes,
   ScopeActivation,
   ScopeActivationOptions,
+  ScopeVisibilityOptions,
 } from "./internal/action-scope-store";
 export {
   ActionCover,

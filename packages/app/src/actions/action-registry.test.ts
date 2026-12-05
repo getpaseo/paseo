@@ -165,6 +165,50 @@ describe("ActionScopeStore overlays", () => {
     expect(calls).toEqual(["list"]);
     list.release();
   });
+
+  it("hides a handler mounted in no scope while an overlay is open, and still runs the action's run", () => {
+    const { registry, scopes } = createHarness();
+    const calls: string[] = [];
+    registry.registerAction({
+      id: "paseo/workspace.archive",
+      title: "Archive",
+      run: () => void calls.push("run"),
+    });
+    // Like the archive handler for the open workspace, which no surface scope encloses.
+    registry.registerHandler("paseo/workspace.archive", () => void calls.push("open workspace"));
+
+    const menu = scopes.activate("paseo/menu", { covers: true });
+    expect(registry.dispatch("paseo/workspace.archive")).toBe(true);
+    expect(registry.dispatch("paseo/workspace.archive", { beneath: "paseo/menu" })).toBe(true);
+
+    menu.release();
+    expect(registry.dispatch("paseo/workspace.archive")).toBe(true);
+    expect(calls).toEqual(["run", "open workspace", "open workspace"]);
+  });
+
+  it("runs the handler beneath a named overlay, as the Command Center does for the row the user picked", () => {
+    const { registry, scopes } = createHarness();
+    const calls: string[] = [];
+    const list = scopes.activate("inbox/list");
+    registry.registerHandler("inbox/item.next", () => void calls.push("list"), { scope: list });
+    const dialog = scopes.activate("paseo/dialog", { covers: true });
+    const commandCenter = scopes.activate("paseo/command-center", { covers: true });
+    registry.registerHandler("inbox/item.next", () => void calls.push("dialog"), {
+      scope: scopes.activate("inbox/list", { parent: dialog }),
+    });
+
+    const beneath = { beneath: "paseo/command-center" };
+    expect(registry.canDispatch("inbox/item.next")).toBe(false);
+    expect(registry.canDispatch("inbox/item.next", beneath)).toBe(true);
+    expect(registry.dispatch("inbox/item.next", beneath)).toBe(true);
+    // The dialog the Command Center opened over still hides the screen beneath it.
+    expect(calls).toEqual(["dialog"]);
+    expect(scopes.getActiveScopes()).toEqual(["paseo/command-center"]);
+
+    commandCenter.release();
+    dialog.release();
+    list.release();
+  });
 });
 
 describe("ActionRegistry", () => {

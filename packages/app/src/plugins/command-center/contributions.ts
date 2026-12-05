@@ -21,6 +21,8 @@ export interface PluginCommandCenterSource {
   reportError(error: unknown): void;
   /** The keys a row shows for a registry action id, if it has any. */
   shortcutKeys(actionId: string): ShortcutKey[][] | null;
+  /** Whether a registry action can run now; a row for one that cannot is left out. */
+  canDispatch(actionId: string): boolean;
   /** Runs a registry action the way its keys do. */
   dispatch(actionId: string): void;
 }
@@ -41,6 +43,7 @@ export function buildPluginCommandCenterContributions(
         if (action.context === "workspace" && !source.workspaceId) continue;
         if (action.context === "agent" && (!source.workspaceId || !source.agentId)) continue;
         const actionId = pluginRegistryId(plugin.id, action.id);
+        if (!source.canDispatch(actionId)) continue;
         contributions.push({
           id: `${plugin.id}:${item.id}`,
           group: `plugin:${plugin.id}`,

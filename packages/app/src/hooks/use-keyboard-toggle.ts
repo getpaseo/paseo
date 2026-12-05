@@ -27,3 +27,18 @@ export function useKeyboardToggle({
       (action.canOpen() || (open && (searchFocused || !hasFocusedTextInput()))),
   });
 }
+
+/**
+ * Mount inside an open popover or dialog: the keyboard action that opened it closes it. The open
+ * overlay covers its trigger, so the trigger's `useKeyboardToggle` handler cannot.
+ */
+export function KeyboardToggleClose({
+  actionId,
+  onClose,
+}: {
+  actionId: string | undefined;
+  onClose: () => void;
+}): null {
+  useActionHandler(actionId ?? [], onClose);
+  return null;
+}

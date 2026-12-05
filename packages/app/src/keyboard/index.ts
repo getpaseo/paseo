@@ -1,4 +1,4 @@
-export { useOverlayRegistration } from "./internal/overlay-registration";
+export { useOverlayRegistration, type OverlayHandle } from "./internal/overlay";
 export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,

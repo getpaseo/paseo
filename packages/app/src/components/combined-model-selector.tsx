@@ -174,6 +174,7 @@ function DesktopCombinedModelSelector({
         onEditProfile={onEditProfile ? actions.handleEditProfile : undefined}
         onRetryProvider={onRetryProvider}
         isRetryingProvider={isRetryingProvider}
+        toggleActionId={toggleAction?.id}
       />
     </>
   );

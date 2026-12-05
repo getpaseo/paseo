@@ -369,6 +369,7 @@ describe("a Command Center item reaching an agent's composer by id", () => {
     const reported: unknown[] = [];
     const [item] = buildPluginCommandCenterContributions({
       shortcutKeys: () => null,
+      canDispatch: () => true,
       dispatch() {},
       plugins: [installed],
       state: createPluginClientStateSource(serverId),

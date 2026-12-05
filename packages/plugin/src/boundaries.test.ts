@@ -1397,6 +1397,8 @@ describe("plugin actions and shortcuts SDK boundary", () => {
         type PluginActionEvent,
         type PluginActionScope,
         type PluginClientContext,
+        type PluginCommandCenterActionItem,
+        type PluginCommandCenterItemContribution,
         type PluginKeybindingContribution,
         type PluginWorkspacePanelProps,
       } from "@getpaseo/plugin/client";
@@ -1457,11 +1459,22 @@ describe("plugin actions and shortcuts SDK boundary", () => {
           }),
         ];
         const binding: PluginKeybindingContribution = { action: "open", combo: "Mod+Shift+I" };
+        const row: PluginCommandCenterActionItem = { id: "next", action: "decision.next" };
+        // Items written before action rows keep their title.
+        const command: PluginCommandCenterItemContribution = {
+          id: "legacy",
+          title: " Legacy ",
+          icon: "Inbox",
+          context: "global",
+          onSelect() {},
+        };
+        void command.title.trim();
         removers.push(
           client.addKeybinding(binding),
           client.addKeybinding({ action: "decision.next", combo: "J", when: { scope: "list" } }),
           client.addKeybinding({ id: "decision.next-arrow", action: "decision.next", combo: "ArrowDown", when: { scope: "list" } }),
           client.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: ["decisions"] }),
+          client.addCommandCenterItem(row),
           client.addWorkspacePanel({ id: "decisions", title: "Decisions", icon: "Inbox", Component: DecisionPanel }),
         );
         // @ts-expect-error a global action's run receives no workspace

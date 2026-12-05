@@ -194,6 +194,7 @@ describe("plugin Command Center contributions", () => {
       },
       reportError() {},
       shortcutKeys: () => null,
+      canDispatch: () => true,
       dispatch() {},
     };
 
@@ -253,6 +254,7 @@ describe("plugin Command Center contributions", () => {
         throw error;
       },
       shortcutKeys: () => null,
+      canDispatch: () => true,
       dispatch() {},
     });
 
@@ -267,6 +269,7 @@ describe("plugin Command Center contributions", () => {
   it("runs an action row through the action, with the action's title and keys", () => {
     const dispatched: string[] = [];
     const rows = buildPluginCommandCenterContributions({
+      canDispatch: () => true,
       plugins: [plugin(() => undefined)],
       state: stateSource(),
       workspaceId: workspace.id,
@@ -296,6 +299,27 @@ describe("plugin Command Center contributions", () => {
     expect(dispatched).toEqual(["plugin-review/open"]);
   });
 
+  it("leaves out an action row while nothing can run its action", () => {
+    const rows = buildPluginCommandCenterContributions({
+      plugins: [plugin(() => undefined)],
+      state: stateSource(),
+      workspaceId: workspace.id,
+      agentId: null,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      shortcutKeys: () => null,
+      canDispatch: (actionId) => actionId !== "plugin-review/open",
+      dispatch() {},
+    });
+
+    expect(rows.map((row) => row.id)).not.toContain("review:open-review");
+  });
+
   it("removes every contribution when its installation disappears", () => {
     expect(
       buildPluginCommandCenterContributions({
@@ -311,6 +335,7 @@ describe("plugin Command Center contributions", () => {
         },
         reportError() {},
         shortcutKeys: () => null,
+        canDispatch: () => true,
         dispatch() {},
       }),
     ).toEqual([]);

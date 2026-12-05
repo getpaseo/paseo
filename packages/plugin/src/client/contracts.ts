@@ -357,7 +357,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   /** Adds keys that run one of this plugin's actions. Users can change them in Settings. */
   addKeybinding(contribution: PluginKeybindingContribution): PluginCleanup;
   addCommandCenterItem(
-    contribution: PluginCommandCenterItemContribution<PluginText>,
+    contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
   addHeaderButton(
@@ -598,7 +598,6 @@ export interface PluginCommandCenterActionItem {
 }
 
 export type PluginCommandCenterItemContribution<Text extends PluginText = string> =
-  | PluginCommandCenterActionItem
   | (PluginCommandCenterItemBase<Text> & {
       context: "global";
       onSelect(context: PluginGlobalCommandContext): void | Promise<void>;

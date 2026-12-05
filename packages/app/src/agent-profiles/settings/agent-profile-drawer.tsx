@@ -317,7 +317,7 @@ function AgentProfileDrawerContent({
     [onClose, state.isSubmitting],
   );
 
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
     active: true,
     layer: drawerLayer,
@@ -366,7 +366,7 @@ function AgentProfileDrawerContent({
   const drawerPanel = (
     <WindowChromeRegion corners="top-right">
       <OverlayLayerProvider layer={drawerLayer}>
-        <View ref={setOverlayScope} style={drawerStyle} testID="agent-profile-drawer">
+        <View ref={overlayHandle.ref} style={drawerStyle} testID="agent-profile-drawer">
           <DrawerHeader
             serverId={serverId}
             mode={mode}

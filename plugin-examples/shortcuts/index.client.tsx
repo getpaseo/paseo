@@ -62,5 +62,7 @@ export default function contribute(client: PluginClientContext) {
 
   client.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: ["decisions"] });
   client.addCommandCenterItem({ id: "compare", action: "decision.compare" });
+  // Runs the mounted list's handler, the same one J reaches.
+  client.addCommandCenterItem({ id: "next-decision", action: "decision.next" });
   return () => {};
 }

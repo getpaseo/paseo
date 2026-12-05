@@ -1050,6 +1050,7 @@ describe("reaching the handle outside a panel", () => {
     const errors: unknown[] = [];
     const contributions = buildPluginCommandCenterContributions({
       shortcutKeys: () => null,
+      canDispatch: () => true,
       dispatch() {},
       plugins: [installedPlugin()],
       state: createPluginClientStateSource(SERVER_ID),

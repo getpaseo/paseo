@@ -1,4 +1,6 @@
 import React from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -107,4 +109,37 @@ describe("useActionScope", () => {
     registries.actions.dispatch(NEXT);
     expect(ran).toEqual(["inside"]);
   });
+
+  it("takes a key in the same commit that shows the list active", () => {
+    const registries = createRegistries();
+    const ran: string[] = [];
+    const root = createRoot(document.createElement("div"));
+    const app = (active: boolean) => (
+      <ActionRegistryProvider {...registries}>
+        <Surface active>
+          <ActiveList active={active} ran={ran} />
+        </Surface>
+      </ActionRegistryProvider>
+    );
+    flushSync(() => root.render(app(false)));
+
+    // A click that activates the list commits synchronously, and the key comes before any later task.
+    flushSync(() => root.render(app(true)));
+    registries.actions.dispatch(NEXT);
+
+    expect(ran).toEqual(["list"]);
+    root.unmount();
+  });
 });
+
+function ActiveList({ active, ran }: { active: boolean; ran: string[] }) {
+  const scope = useActionScope("inbox/list", { active });
+  useActionHandler(
+    NEXT,
+    () => {
+      ran.push("list");
+    },
+    { scope },
+  );
+  return null;
+}
