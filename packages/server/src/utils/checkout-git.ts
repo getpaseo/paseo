@@ -1,4 +1,4 @@
-import { resolveBaseRefInput } from "./worktree-base-ref.js";
+import { resolveBaseRefInput, resolveTrackedRemoteBranch } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { resolve, dirname, basename } from "path";
 import {
@@ -1740,13 +1740,15 @@ function normalizeComparisonBaseRefName(input: string): ComparisonBaseRefName {
   return { localName, originRef: `origin/${localName}` };
 }
 
-function resolveMergeTargetBranch(baseRef: string): string {
-  const remotePrefix = "refs/remotes/";
-  const originPrefix = `${remotePrefix}origin/`;
-  if (baseRef.startsWith(remotePrefix) && !baseRef.startsWith(originPrefix)) {
+async function resolveMergeTargetBranch(cwd: string, baseRef: string): Promise<string> {
+  if (!baseRef.startsWith("refs/remotes/")) return branchNameFromRef(baseRef);
+  // The local target is the branch origin serves into this ref, which Git's fetch mapping names
+  // independently of the ref's own spelling.
+  const remoteBranch = await resolveTrackedRemoteBranch(cwd, baseRef);
+  if (remoteBranch?.remote !== "origin") {
     throw new Error(`No local merge target is recorded for base ref ${baseRef}`);
   }
-  return branchNameFromRef(baseRef);
+  return remoteBranch.branch;
 }
 
 async function doesGitRefExist(
@@ -4155,7 +4157,7 @@ export async function mergeToBase(
   if (isExactCommitBaseRef(baseRef)) {
     throw new Error(`No local merge target is recorded for base ref ${baseRef}`);
   }
-  const normalizedBaseRef = resolveMergeTargetBranch(baseRef);
+  const normalizedBaseRef = await resolveMergeTargetBranch(cwd, baseRef);
   const currentWorktreeRoot = (await getWorktreeRoot(cwd, context)) ?? cwd;
   if (normalizedBaseRef === currentBranch) {
     throw new Error("Cannot merge a branch into itself");

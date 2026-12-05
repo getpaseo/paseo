@@ -2561,6 +2561,9 @@ const x = 1;
   });
 
   it("rejects merging a branch into its own same-named remote base", async () => {
+    execFileSync("git", ["remote", "add", "origin", "https://example.invalid/repo.git"], {
+      cwd: repoDir,
+    });
     execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repoDir });
     await expect(mergeToBase(repoDir, { baseRef: "refs/remotes/origin/main" })).rejects.toThrow(
       "Cannot merge a branch into itself",

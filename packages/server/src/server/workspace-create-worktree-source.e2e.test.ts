@@ -560,7 +560,7 @@ async function createRestorableWorkspace(baseRef: string) {
     await daemon.close();
     await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  createDivergentBases(repoDir);
+  createDivergentBases(repoDir, tempRoot);
   await client.connect();
   const created = await client.createWorkspace({
     source: {
@@ -588,16 +588,19 @@ async function createRestorableWorkspace(baseRef: string) {
 
 type RestorableWorkspace = Awaited<ReturnType<typeof createRestorableWorkspace>>;
 
-function createDivergentBases(repoDir: string): void {
+function createDivergentBases(repoDir: string, tempRoot: string): void {
   const root = runGit(repoDir, "rev-parse", "HEAD");
   // Same displayed name, three different commit streams.
   commitFile(repoDir, "local.txt", "local base\n");
-  runGit(repoDir, "switch", "--detach", root);
-  commitFile(repoDir, "origin.txt", "origin base\n");
-  runGit(repoDir, "update-ref", "refs/remotes/origin/main", "HEAD");
-  runGit(repoDir, "switch", "--detach", root);
-  commitFile(repoDir, "upstream.txt", "upstream base\n");
-  runGit(repoDir, "update-ref", "refs/remotes/upstream/main", "HEAD");
+  for (const remote of ["origin", "upstream"]) {
+    const remoteDir = path.join(tempRoot, `${remote}.git`);
+    runGit(tempRoot, "init", "--bare", "-b", "main", remoteDir);
+    runGit(repoDir, "remote", "add", remote, remoteDir);
+    runGit(repoDir, "switch", "--detach", root);
+    commitFile(repoDir, `${remote}.txt`, `${remote} base\n`);
+    runGit(repoDir, "push", remote, "HEAD:refs/heads/main");
+    runGit(repoDir, "fetch", remote);
+  }
   runGit(repoDir, "switch", "main");
 }
 

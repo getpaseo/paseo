@@ -178,6 +178,42 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       );
     });
 
+    it("merges into the branch a renamed tracking base fetches, not its suffix", async () => {
+      const remote = join(tempDir, "remote.git");
+      execFileSync("git", ["clone", "--bare", repoDir, remote]);
+      execFileSync("git", ["remote", "add", "origin", remote], { cwd: repoDir });
+      execFileSync(
+        "git",
+        ["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/mirror/main"],
+        { cwd: repoDir },
+      );
+      execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+      execFileSync("git", ["branch", "mirror/main", "main"], { cwd: repoDir });
+      const readTip = (ref: string) =>
+        execFileSync("git", ["rev-parse", ref], { cwd: repoDir, encoding: "utf8" }).trim();
+      const mirrorTip = readTip("refs/heads/mirror/main");
+      const result = await createWorktreePrimitive({
+        cwd: repoDir,
+        worktreeSlug: "mapped-base",
+        paseoHome,
+        source: {
+          kind: "branch-off",
+          baseBranch: "refs/remotes/origin/mirror/main",
+          branchName: "feature/mapped-base",
+        },
+      });
+      writeFileSync(join(result.worktreePath, "change.txt"), "feature work\n");
+      execFileSync("git", ["add", "change.txt"], { cwd: result.worktreePath });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature"], {
+        cwd: result.worktreePath,
+      });
+
+      await mergeToBase(result.worktreePath, {}, { paseoHome });
+
+      expect(readTip("refs/heads/main")).toBe(readTip("refs/heads/feature/mapped-base"));
+      expect(readTip("refs/heads/mirror/main")).toBe(mirrorTip);
+    });
+
     it("creates a worktree for the current branch (main)", async () => {
       const projectHash = await deriveWorktreeProjectHash(repoDir);
       const result = await createLegacyWorktreeForTest({

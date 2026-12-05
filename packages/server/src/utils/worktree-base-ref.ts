@@ -232,33 +232,45 @@ async function fetchRemoteRef(
   }
 }
 
-async function remoteSourceRef(
+/**
+ * The remote branch a tracking ref holds, from the remote's fetch mapping. Returns null for refs
+ * outside a configured remote and for refs that several remote branches map to.
+ */
+export async function resolveTrackedRemoteBranch(
   cwd: string,
-  remote: string,
-  destination: string,
-): Promise<string | null> {
+  trackingRef: string,
+): Promise<RemoteBranch | null> {
+  if (!trackingRef.startsWith("refs/remotes/")) return null;
+  const { stdout } = await runGitCommand(["remote"], { cwd });
+  const remote = stdout
+    .split("\n")
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .find((name) => trackingRef.startsWith(`refs/remotes/${name}/`));
+  if (!remote) return null;
   const sources = new Set(
     (await remoteFetchSpecs(cwd, remote))
-      .map((spec) => sourceForRefspec(spec, destination))
+      .map((spec) => sourceForRefspec(spec, trackingRef))
       .filter((source): source is string => !!source),
   );
   if (sources.size > 1) return null;
-  return [...sources][0] ?? `refs/heads/${destination.slice(`refs/remotes/${remote}/`.length)}`;
+  const source = [...sources][0];
+  const branch = source
+    ? source.slice("refs/heads/".length)
+    : trackingRef.slice(`refs/remotes/${remote}/`.length);
+  return { remote, branch };
 }
 
 export async function refreshRemoteBaseRef(cwd: string, qualifiedRef: string): Promise<void> {
-  if (!qualifiedRef.startsWith("refs/remotes/")) return;
   try {
-    const { stdout } = await runGitCommand(["remote"], { cwd });
-    const remote = stdout
-      .split("\n")
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length)
-      .find((name) => qualifiedRef.startsWith(`refs/remotes/${name}/`));
-    if (!remote) return;
-    const source = await remoteSourceRef(cwd, remote, qualifiedRef);
-    if (!source) return;
-    await fetchRemoteRef(cwd, remote, source, qualifiedRef);
+    const remoteBranch = await resolveTrackedRemoteBranch(cwd, qualifiedRef);
+    if (!remoteBranch) return;
+    await fetchRemoteRef(
+      cwd,
+      remoteBranch.remote,
+      `refs/heads/${remoteBranch.branch}`,
+      qualifiedRef,
+    );
   } catch {
     // Offline and authentication failures leave the cached ref usable.
   }
