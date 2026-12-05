@@ -12,6 +12,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type PressableStateCallbackType,
+  type ScrollView as NativeScrollView,
 } from "react-native";
 import {
   memo,
@@ -33,7 +34,7 @@ import { ArchivedBadge } from "@/components/archived-badge";
 import { StatusIcon } from "@/components/status-icon";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import type { Theme } from "@/styles/theme";
+import { SPACING, type Theme } from "@/styles/theme";
 import { HighlightedText, type HighlightedTextProps } from "@/components/ui/highlighted-text";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -45,6 +46,7 @@ import {
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
 import { Button } from "@/components/ui/button";
+import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { Shortcut } from "@/components/ui/shortcut";
 import {
@@ -1133,14 +1135,20 @@ function CommandCenterTabPill({
   option,
   selected,
   onSelect,
+  onLayoutPill,
 }: {
   option: CommandCenterTabOption;
   selected: boolean;
   onSelect(tab: CommandCenterTab): void;
+  onLayoutPill(tab: CommandCenterTab, event: LayoutChangeEvent): void;
 }) {
   const handlePress = useCallback(() => {
     if (!selected) onSelect(option.value);
   }, [onSelect, option.value, selected]);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => onLayoutPill(option.value, event),
+    [onLayoutPill, option.value],
+  );
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   return (
     <Button
@@ -1151,6 +1159,7 @@ function CommandCenterTabPill({
       aria-selected={selected}
       testID={option.testID}
       onPress={handlePress}
+      onLayout={handleLayout}
       style={styles.tabPill}
     >
       {option.label}
@@ -1167,23 +1176,81 @@ function CommandCenterTabPills({
   value: CommandCenterTab;
   onValueChange(tab: CommandCenterTab): void;
 }) {
+  const scrollRef = useRef<NativeScrollView>(null);
+  const viewportWidthRef = useRef(0);
+  const scrollOffsetRef = useRef(0);
+  const pillLayoutsRef = useRef<Partial<Record<CommandCenterTab, { x: number; width: number }>>>(
+    {},
+  );
+
+  const revealTab = useCallback((tab: CommandCenterTab) => {
+    const layout = pillLayoutsRef.current[tab];
+    const scroll = scrollRef.current;
+    const viewportWidth = viewportWidthRef.current;
+    if (!layout || !scroll || viewportWidth <= 0) return;
+    const edgeMargin = SPACING[4];
+    const nextOffset = getScrollOffsetToRevealItem({
+      currentOffset: scrollOffsetRef.current,
+      viewportHeight: Math.floor(viewportWidth),
+      itemTop: Math.max(0, Math.floor(layout.x) - edgeMargin),
+      itemHeight: Math.ceil(layout.width) + edgeMargin * 2,
+    });
+    const clampedOffset = Math.ceil(nextOffset);
+    if (Math.abs(clampedOffset - scrollOffsetRef.current) < 1) return;
+    scrollOffsetRef.current = clampedOffset;
+    scroll.scrollTo({ x: clampedOffset, animated: false });
+  }, []);
+
+  useEffect(() => {
+    revealTab(value);
+  }, [revealTab, value]);
+
+  const handleViewportLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      viewportWidthRef.current = event.nativeEvent.layout.width;
+      revealTab(value);
+    },
+    [revealTab, value],
+  );
+
+  const handlePillLayout = useCallback(
+    (tab: CommandCenterTab, event: LayoutChangeEvent) => {
+      const { x, width } = event.nativeEvent.layout;
+      pillLayoutsRef.current[tab] = { x, width };
+      if (tab === value) {
+        revealTab(tab);
+      }
+    },
+    [revealTab, value],
+  );
+
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollOffsetRef.current = event.nativeEvent.contentOffset.x;
+  }, []);
+
   return (
     <ScrollView
+      ref={scrollRef}
       horizontal
       showsHorizontalScrollIndicator={false}
       keyboardShouldPersistTaps={KEYBOARD_SHOULD_PERSIST_TAPS}
+      scrollEventThrottle={16}
+      onLayout={handleViewportLayout}
+      onScroll={handleScroll}
       style={styles.tabScroll}
-      contentContainerStyle={styles.tabList}
       testID="command-center-tabs"
     >
-      {options.map((option) => (
-        <CommandCenterTabPill
-          key={option.value}
-          option={option}
-          selected={option.value === value}
-          onSelect={onValueChange}
-        />
-      ))}
+      <View style={styles.tabList}>
+        {options.map((option) => (
+          <CommandCenterTabPill
+            key={option.value}
+            option={option}
+            selected={option.value === value}
+            onSelect={onValueChange}
+            onLayoutPill={handlePillLayout}
+          />
+        ))}
+      </View>
     </ScrollView>
   );
 }
@@ -1243,6 +1310,7 @@ const styles = StyleSheet.create((theme) => ({
   tabList: {
     flexDirection: "row",
     alignItems: "center",
+    flexShrink: 0,
     gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[4],
   },

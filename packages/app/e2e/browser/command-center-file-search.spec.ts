@@ -173,7 +173,7 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
       await expectCommandCenterTabs(panel, ["All", "Workspaces", "Files", "Actions"]);
     });
 
-    await test.step("overflowing filter tabs scroll horizontally on narrow viewports", async () => {
+    await test.step("overflowing filter tabs scroll into view on narrow viewports", async () => {
       const originalViewport = page.viewportSize() ?? { width: 1280, height: 720 };
       await page.setViewportSize({ width: 280, height: 640 });
       try {
@@ -183,11 +183,14 @@ test("command center tabs rotate with Tab and never move the header", async ({ p
           clientWidth: el.clientWidth,
         }));
         expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+        await page.keyboard.press("Shift+Tab");
+        await expectCommandCenterTab(panel, "Actions");
         const actionsTab = panel.getByTestId("command-center-tab-actions");
-        await actionsTab.scrollIntoViewIfNeeded();
+        await expect(actionsTab).toBeInViewport({ ratio: 1 });
+        await page.keyboard.press("Tab");
+        await expectCommandCenterTab(panel, "All");
         const scrollLeft = await tabsBar.evaluate((el) => el.scrollLeft);
-        expect(scrollLeft).toBeGreaterThan(0);
-        await selectCommandCenterTab(panel, "Actions");
+        expect(scrollLeft).toBe(0);
       } finally {
         await page.setViewportSize(originalViewport);
       }
