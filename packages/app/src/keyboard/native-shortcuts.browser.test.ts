@@ -22,6 +22,8 @@ describe("DOM source adapter", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
     const event = new KeyboardEvent("keydown", {
       key: "j",

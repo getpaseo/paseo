@@ -32,5 +32,6 @@ export {
   useActionHandler,
   useActionRegistry,
   useActionScope,
+  useActionScopeStore,
 } from "./internal/react";
 export type { UseActionHandlerOptions, UseActionScopeOptions } from "./internal/react";

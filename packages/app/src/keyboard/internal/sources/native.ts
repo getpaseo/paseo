@@ -1,3 +1,4 @@
+import type { ActiveScopes } from "@/actions";
 import type { KeyCombo } from "../../shortcut-string";
 import { focusSurfaces } from "../focus-surfaces";
 import { evaluateWhen } from "../when";
@@ -55,6 +56,7 @@ function addClaimedCombo(claimed: Map<string, ClaimedShortcut>, combo: KeyCombo)
 function claimedShortcuts(
   policy: KeyboardPolicyInput | null,
   commandCenterOpen: boolean,
+  activeScopes: ActiveScopes,
 ): ClaimedShortcut[] {
   if (!policy?.enabled) return [];
   const context = {
@@ -76,11 +78,7 @@ function claimedShortcuts(
     const completes = binding.parsedChord.length === step + 1;
     if (completes && !binding.preventDefault) continue;
     if (!isClaimableCombo(combo, step > 0)) continue;
-    // A pending chord's candidates already passed `when`, with the scope stack,
-    // when the registry accepted the first key. A first key is checked here
-    // without the scope stack, so a binding that needs a named scope never
-    // claims one.
-    if (step === 0 && !evaluateWhen(binding.when, context, [])) continue;
+    if (!evaluateWhen(binding.when, context, activeScopes)) continue;
     addClaimedCombo(claimed, combo);
   }
   return [...claimed.values()];
@@ -98,12 +96,15 @@ export function createHardwareKeyboardSource(source: HardwareKeySource) {
     attach(handlers: KeyboardSourceHandlers): () => void {
       const updateKeys = () => source.setOverlayKeys(overlays.getKeys());
       updateClaims = () =>
-        source.setClaimedShortcuts(claimedShortcuts(policy, handlers.commandCenterOpen()));
+        source.setClaimedShortcuts(
+          claimedShortcuts(policy, handlers.commandCenterOpen(), handlers.activeScopes()),
+        );
       updateKeys();
       updateClaims();
       const unsubscribeOverlays = overlays.subscribe(updateKeys);
       const unsubscribeFocus = focusSurfaces.subscribe(() => updateClaims());
       const unsubscribeCommandCenter = handlers.subscribeCommandCenter(() => updateClaims());
+      const unsubscribeScopes = handlers.subscribeScopes(() => updateClaims());
       const unsubscribeHardware = source.subscribe((input) => {
         const event = { ...input, preventDefault() {}, stopPropagation() {} };
         if (input.phase === "up") {
@@ -120,6 +121,7 @@ export function createHardwareKeyboardSource(source: HardwareKeySource) {
         unsubscribeHardware();
         unsubscribeFocus();
         unsubscribeCommandCenter();
+        unsubscribeScopes();
         unsubscribeOverlays();
         updateClaims = () => {};
         source.setOverlayKeys([]);

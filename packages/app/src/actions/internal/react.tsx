@@ -46,6 +46,10 @@ export function useActionRegistry(): ActionRegistry {
   return useActionRegistries().actions;
 }
 
+export function useActionScopeStore(): ActionScopeStore {
+  return useActionRegistries().scopes;
+}
+
 export interface UseActionScopeOptions {
   active: boolean;
   /**

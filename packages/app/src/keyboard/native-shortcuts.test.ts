@@ -144,6 +144,8 @@ describe("hardware source adapter", () => {
         blur() {},
         commandCenterOpen: () => false,
         subscribeCommandCenter: () => () => {},
+        activeScopes: () => [],
+        subscribeScopes: () => () => {},
       });
       const down = {
         ...keyboardEvent("k", "KeyK", isMac),
@@ -192,6 +194,8 @@ describe("hardware source adapter", () => {
         commandCenterListeners.add(listener);
         return () => commandCenterListeners.delete(listener);
       },
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
     const setCommandCenterOpen = (open: boolean) => {
       commandCenterOpen = open;
@@ -273,6 +277,8 @@ describe("hardware source adapter", () => {
       },
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
     for (const listener of blurListeners) listener();
     expect(blurCalls).toBe(1);
@@ -310,6 +316,8 @@ describe("hardware source adapter", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
 
     publish(0);
@@ -323,7 +331,7 @@ describe("hardware source adapter", () => {
     releaseComposer();
   });
 
-  it("claims the next key of a chord that only a named scope enables", async () => {
+  it("claims the next key of a chord only while its named scope is visible", async () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
@@ -357,6 +365,8 @@ describe("hardware source adapter", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => core.scopes.getActiveScopes(),
+      subscribeScopes: (listener) => core.scopes.subscribe(listener),
     });
 
     const result = core.keybindings.dispatchKeyDown(keyboardEvent("j", "KeyJ"), {
@@ -367,6 +377,11 @@ describe("hardware source adapter", () => {
     });
     expect(result.chordPending).toBe(true);
     publish();
+    expect(claimed).toEqual(["KeyK"]);
+    // Command Center covers the list, so K goes to its search field.
+    const commandCenter = core.scopes.activate("paseo/command-center", { covers: true });
+    expect(claimed).toEqual([]);
+    commandCenter.release();
     expect(claimed).toEqual(["KeyK"]);
 
     detach();
@@ -402,6 +417,8 @@ describe("hardware source adapter", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
 
     publish(1);
@@ -435,6 +452,8 @@ describe("hardware source adapter", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     };
     const releaseComposer = focusSurfaces.declare("message-input");
 

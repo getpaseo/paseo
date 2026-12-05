@@ -1,3 +1,4 @@
+import type { ActiveScopes } from "@/actions";
 import type { KeyboardFocusScope } from "../key-event";
 import type { KeyboardInputEvent } from "../overlays";
 export interface KeyboardSourceInput {
@@ -11,6 +12,9 @@ export interface KeyboardSourceHandlers {
   blur(): void;
   commandCenterOpen(): boolean;
   subscribeCommandCenter(listener: () => void): () => void;
+  /** The named action scopes no overlay hides, which a binding's `when` can require. */
+  activeScopes(): ActiveScopes;
+  subscribeScopes(listener: () => void): () => void;
 }
 export function nativeKeyboardInput(
   event: KeyboardInputEvent,

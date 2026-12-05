@@ -368,6 +368,8 @@ describe("Electron guest source through shared resolution", () => {
         blur() {},
         commandCenterOpen: () => false,
         subscribeCommandCenter: () => () => {},
+        activeScopes: () => [],
+        subscribeScopes: () => () => {},
       },
     );
     receive({
@@ -431,6 +433,8 @@ describe("Electron guest source through shared resolution", () => {
         blur() {},
         commandCenterOpen: () => false,
         subscribeCommandCenter: () => () => {},
+        activeScopes: () => [],
+        subscribeScopes: () => () => {},
       },
     );
 

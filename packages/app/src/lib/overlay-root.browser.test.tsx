@@ -516,6 +516,8 @@ describe("DOM source through the shared resolver", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
     const event = new KeyboardEvent("keydown", {
       key: "j",

@@ -1,3 +1,4 @@
+import { useActionScopeStore } from "@/actions";
 import { isWeb } from "@/constants/platform";
 import { usesDesktopBindings } from "./internal/conventions";
 import { createKeyboardPipeline } from "./internal/pipeline";
@@ -40,6 +41,7 @@ export interface KeyboardShortcutsOptions {
 export function useKeyboardShortcuts(options: KeyboardShortcutsOptions) {
   const { enabled, isMobile, badgeModifierKey } = options;
   const keybindings = useKeybindingRegistry();
+  const scopes = useActionScopeStore();
   const bindings = useKeybindings();
   const pathname = usePathname();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
@@ -169,11 +171,13 @@ export function useKeyboardShortcuts(options: KeyboardShortcutsOptions) {
         useKeyboardShortcutsStore.subscribe((state, previous) => {
           if (state.commandCenterOpen !== previous.commandCenterOpen) listener();
         }),
+      activeScopes: () => scopes.getActiveScopes(),
+      subscribeScopes: (listener) => scopes.subscribe(listener),
     });
     return () => {
       detach();
       heldModifiers.reset();
       pipeline.dispose();
     };
-  }, [enabled, pipeline, handleKeyDown, handleKeyUp, handleBlur]);
+  }, [enabled, pipeline, handleKeyDown, handleKeyUp, handleBlur, scopes]);
 }
