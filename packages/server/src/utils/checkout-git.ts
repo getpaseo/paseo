@@ -39,11 +39,16 @@ import {
   ForgeCliMissingError,
   ForgeCommandError,
 } from "../services/forge-cli-command.js";
+import type { CheckoutReadSession } from "./checkout-read-session.js";
+import { areEquivalentPaths, normalizePathForComparison } from "./path.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
-import { unquoteGitPath } from "./git-quoted-path.js";
-import { isPaseoOwnedWorktreeCwd, resolvePaseoWorktreesBaseRoot } from "./worktree.js";
+import {
+  isPaseoOwnedWorktreeCwd,
+  readWorktreeRegistration,
+  resolvePaseoWorktreesBaseRoot,
+} from "./worktree.js";
 import {
   branchNameFromRef,
   findPaseoWorktreeRootForCwd,
@@ -633,30 +638,6 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
-function normalizeNumstatPath(pathField: string): string {
-  if (/^"(?:\\.|[^"\\])*"$/.test(pathField)) {
-    return unquoteGitPath(pathField);
-  }
-
-  const braceRenameMatch = pathField.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
-  if (braceRenameMatch) {
-    const [, prefix, , renamed, suffix] = braceRenameMatch;
-    // Moving out of a directory prints `src/{nested => }/a.ts`, so an empty
-    // destination leaves a separator from each side behind.
-    if (!renamed) {
-      return unquoteGitPath(`${prefix}${suffix.slice(1)}`);
-    }
-    return unquoteGitPath(`${prefix}${renamed}${suffix}`);
-  }
-
-  const inlineRenameMatch = pathField.match(/^(.*) => (.*)$/);
-  if (inlineRenameMatch) {
-    return unquoteGitPath(inlineRenameMatch[2] ?? pathField);
-  }
-
-  return unquoteGitPath(pathField);
-}
-
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
 export const GIT_PATCH_FORMAT_ARGS = [
   "--no-ext-diff",
@@ -686,6 +667,32 @@ function isUnbornHeadDiffError(error: unknown): boolean {
   );
 }
 
+// With -z, a rename has an empty path in the counts field followed by the old
+// and new paths as separate NUL fields. Every other path is stored verbatim.
+function readNumstatEntry(
+  field: string,
+  fields: Iterator<string, undefined>,
+): { path: string; stat: FileStat } | null {
+  const parts = field.split("\t");
+  if (parts.length < 3) return null;
+  let path = parts.slice(2).join("\t");
+  if (!path) {
+    fields.next();
+    path = fields.next().value ?? "";
+    if (!path) return null;
+  }
+  if (parts[0] === "-" || parts[1] === "-") {
+    return { path, stat: { additions: 0, deletions: 0, isBinary: true } };
+  }
+  const additions = Number.parseInt(parts[0], 10);
+  const deletions = Number.parseInt(parts[1], 10);
+  const stat =
+    Number.isNaN(additions) || Number.isNaN(deletions)
+      ? null
+      : { additions, deletions, isBinary: false };
+  return { path, stat };
+}
+
 async function getTrackedNumstatByPath(
   cwd: string,
   refs: CheckoutDiffRefs,
@@ -705,39 +712,10 @@ async function getTrackedNumstatByPath(
   );
 
   const stats = new Map<string, FileStat>();
-  const records = result.stdout.split("\0");
-  for (let index = 0; index < records.length; index += 1) {
-    const parts = records[index].split("\t");
-    if (parts.length < 3) {
-      continue;
-    }
-
-    const additionsField = parts[0] ?? "";
-    const deletionsField = parts[1] ?? "";
-    let path = parts.slice(2).join("\t");
-    if (!path) {
-      // A rename has an empty path here, followed by separate old/new NUL fields.
-      path = records[index + 2];
-      index += 2;
-    }
-
-    if (!path) {
-      continue;
-    }
-
-    if (additionsField === "-" || deletionsField === "-") {
-      stats.set(path, { additions: 0, deletions: 0, isBinary: true });
-      continue;
-    }
-
-    const additions = Number.parseInt(additionsField, 10);
-    const deletions = Number.parseInt(deletionsField, 10);
-    if (Number.isNaN(additions) || Number.isNaN(deletions)) {
-      stats.set(path, null);
-      continue;
-    }
-
-    stats.set(path, { additions, deletions, isBinary: false });
+  const fields = result.stdout.split("\0").values();
+  for (const field of fields) {
+    const entry = readNumstatEntry(field, fields);
+    if (entry) stats.set(entry.path, entry.stat);
   }
 
   return stats;
@@ -975,6 +953,7 @@ export interface CheckoutContext {
   worktreesRoot?: string;
   logger?: Pick<Logger, "trace" | "warn">;
   facts?: CheckoutSnapshotFacts | null;
+  readSession?: CheckoutReadSession;
   runGitCommand?: RunGitCommand;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
   // Several lookups read the same keys; this keeps each to one process.
@@ -1157,6 +1136,22 @@ async function getMainRepoRootFromCommonDir(
     return dirname(normalized);
   }
 
+  const session = context?.readSession;
+  if (session) {
+    return session.readMainCheckout(
+      normalizePathForComparison(normalized, process.platform === "win32"),
+      async () => {
+        const { entries } = await readWorktreeRegistration(
+          cwd,
+          normalized,
+          session,
+          getRunGitCommand(context),
+        );
+        return selectMainCheckout(entries, normalized, context);
+      },
+    );
+  }
+
   const { stdout: worktreeOut } = await getRunGitCommand(context)(
     ["worktree", "list", "--porcelain"],
     {
@@ -1164,7 +1159,14 @@ async function getMainRepoRootFromCommonDir(
       envOverlay: READ_ONLY_GIT_ENV,
     },
   );
-  const worktrees = parseWorktreeList(worktreeOut);
+  return selectMainCheckout(parseWorktreeList(worktreeOut), normalized, context);
+}
+
+async function selectMainCheckout(
+  worktrees: readonly Pick<GitWorktreeEntry, "path" | "isBare">[],
+  normalized: string,
+  context?: CheckoutContext,
+): Promise<string> {
   const paseoPaths = new Set(
     (
       await Promise.all(
@@ -1312,6 +1314,8 @@ async function getPaseoWorktreeForCwd(
     paseoHome: options.context?.paseoHome,
     worktreesRoot: options.context?.worktreesRoot,
     knownGitCommonDir: options.knownGitCommonDir,
+    readSession: options.context?.readSession,
+    runGitCommand: options.context?.runGitCommand,
   });
   if (!ownership.allowed) {
     return { isPaseoOwnedWorktree: false };
@@ -2061,7 +2065,8 @@ interface CheckoutInspectionContext {
 
 async function inspectCheckoutContext(
   cwd: string,
-  context?: CheckoutContext,
+  context: CheckoutContext | undefined,
+  options: { includeAbsoluteGitDir: boolean },
 ): Promise<CheckoutInspectionContext | null> {
   const root = await getWorktreeRoot(cwd, context);
   if (!root) {
@@ -2071,7 +2076,7 @@ async function inspectCheckoutContext(
   const [currentBranch, remoteUrl, absoluteGitDir, gitCommonDir] = await Promise.all([
     getCurrentBranch(cwd, context),
     getOriginRemoteUrl(cwd, context),
-    resolveAbsoluteGitDir(cwd, context),
+    options.includeAbsoluteGitDir ? resolveAbsoluteGitDir(cwd, context) : null,
     resolveGitCommonDir(cwd, context),
   ]);
   const paseoWorktree = await getPaseoWorktreeForCwd(cwd, {
@@ -2177,20 +2182,6 @@ function buildPullRequestLookupTargetFromPushConfig(
   };
 }
 
-function buildPullRequestLookupTargetFromMetadata(
-  metadata: PaseoWorktreeMetadata | null,
-  currentBranch: string,
-): PullRequestStatusLookupTarget | null {
-  const target = getPaseoWorktreeChangeRequestHintForBranch(metadata, currentBranch);
-  if (!target) {
-    return null;
-  }
-  return {
-    headRef: target.headRef,
-    ...(target.headRepositoryOwner ? { headRepositoryOwner: target.headRepositoryOwner } : {}),
-  };
-}
-
 function buildInitialPullRequestLookupTarget(input: {
   currentBranch: string | null;
   branchRemoteName: string | null;
@@ -2270,12 +2261,9 @@ async function resolveFactsPullRequestLookupTarget(input: {
   context?: CheckoutContext;
 }): Promise<PullRequestStatusLookupTarget | null> {
   const { cwd, inspected, metadata, context } = input;
-  const metadataTarget = inspected.currentBranch
-    ? buildPullRequestLookupTargetFromMetadata(metadata, inspected.currentBranch)
+  const hint = inspected.currentBranch
+    ? getPaseoWorktreeChangeRequestHintForBranch(metadata, inspected.currentBranch)
     : null;
-  if (metadataTarget) {
-    return metadataTarget;
-  }
 
   let target = buildInitialPullRequestLookupTarget({
     currentBranch: inspected.currentBranch,
@@ -2285,6 +2273,16 @@ async function resolveFactsPullRequestLookupTarget(input: {
     originRemoteUrl: inspected.remoteUrl,
     resolvedBaseRef: input.resolvedBaseRef,
   });
+  if (hint) {
+    // A branch-only hint can predate the first push. Use the configured upstream owner
+    // only when it describes this head and the hint does not identify a particular PR.
+    const owner =
+      hint.headRepositoryOwner ??
+      (hint.changeRequestNumber === undefined && target?.headRef === hint.headRef
+        ? target.headRepositoryOwner
+        : undefined);
+    return { headRef: hint.headRef, ...(owner ? { headRepositoryOwner: owner } : {}) };
+  }
   if (
     inspected.currentBranch &&
     target?.headRef === inspected.currentBranch &&
@@ -2316,7 +2314,7 @@ async function collectCheckoutSnapshotFacts(
   cwd: string,
   context: CheckoutContext,
 ): Promise<CheckoutSnapshotFacts> {
-  const inspected = await inspectCheckoutContext(cwd, context);
+  const inspected = await inspectCheckoutContext(cwd, context, { includeAbsoluteGitDir: true });
   if (!inspected) {
     return { isGit: false };
   }
@@ -2551,6 +2549,60 @@ async function getUntrackedDiffText(
   };
 }
 
+export type CheckoutIdentity =
+  | { isGit: false }
+  | {
+      isGit: true;
+      repoRoot: string;
+      mainRepoRoot: string | null;
+      currentBranch: string | null;
+      remoteUrl: string | null;
+      isPaseoOwnedWorktree: boolean;
+    };
+
+/**
+ * What a checkout is, without the state of its files. Reports the same identity fields as
+ * `getCheckoutStatus` but never scans the working tree (`status`), compares against a base, or
+ * counts commits, so reading many checkouts in the background stays cheap.
+ */
+export async function getCheckoutIdentity(
+  cwd: string,
+  context?: CheckoutContext,
+): Promise<CheckoutIdentity> {
+  const inspected = await inspectCheckoutContext(cwd, context, { includeAbsoluteGitDir: false });
+  if (!inspected) {
+    return { isGit: false };
+  }
+  const { worktreeRoot, currentBranch, remoteUrl, paseoWorktree } = inspected;
+  const mainRepoRoot = await getMainRepoRootFromCommonDir(
+    cwd,
+    inspected.gitCommonDir,
+    context,
+  ).catch(() => null);
+  // `getCheckoutStatus` reports a worktree as Paseo-owned only when it also resolves a base.
+  const isPaseoOwnedWorktree =
+    paseoWorktree.isPaseoOwnedWorktree &&
+    Boolean(
+      storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot)) ??
+      (await resolveBaseRef(cwd, context)),
+    );
+  const isLinkedCheckout = mainRepoRoot !== null && !areEquivalentPaths(mainRepoRoot, worktreeRoot);
+  let reportedMainRepoRoot: string | null = null;
+  if (isPaseoOwnedWorktree) {
+    reportedMainRepoRoot = mainRepoRoot ?? worktreeRoot;
+  } else if (isLinkedCheckout) {
+    reportedMainRepoRoot = mainRepoRoot;
+  }
+  return {
+    isGit: true,
+    repoRoot: worktreeRoot,
+    mainRepoRoot: reportedMainRepoRoot,
+    currentBranch,
+    remoteUrl,
+    isPaseoOwnedWorktree,
+  };
+}
+
 export async function getCheckoutStatus(
   cwd: string,
   context?: CheckoutContext,
@@ -2676,105 +2728,49 @@ function mapNameStatusLetter(letter: string): CheckoutCommitFileStatus | undefin
   }
 }
 
-// A `--raw` line: `:<srcmode> <dstmode> <srcsha> <dstsha> <STATUS>\t<path>`
-// (rename/copy add a second path: `R100\t<old>\t<new>`). The status token is the
-// last space-separated field before the first tab. Keyed on the destination path.
-function parseRawStatusLine(line: string, statuses: Map<string, CheckoutCommitFileStatus>): void {
-  const tabParts = line.split("\t");
-  const meta = tabParts[0] ?? "";
-  const statusToken = meta.slice(meta.lastIndexOf(" ") + 1);
-  const letter = statusToken.charAt(0);
-  const status = mapNameStatusLetter(letter);
-  if (!status) {
-    return;
-  }
-  const path =
-    letter === "R" || letter === "C" ? (tabParts[tabParts.length - 1] ?? "") : (tabParts[1] ?? "");
-  if (!path) {
-    return;
-  }
-  statuses.set(unquoteGitPath(path), status);
-}
-
-// A `--numstat` line: `<adds>\t<dels>\t<path>` (renames use `old => new`, binary
-// files report `-` for both counts). Keyed on the (normalized) destination path.
-function parseNumstatLine(
-  line: string,
-  stats: Map<string, { additions: number; deletions: number }>,
-): void {
-  const parts = line.split("\t");
-  if (parts.length < 3) {
-    return;
-  }
-  const additionsField = parts[0] ?? "";
-  const deletionsField = parts[1] ?? "";
-  const path = normalizeNumstatPath(parts.slice(2).join("\t"));
-  if (!path) {
-    return;
-  }
-  if (additionsField === "-" || deletionsField === "-") {
-    stats.set(path, { additions: 0, deletions: 0 });
-    return;
-  }
-  const additions = Number.parseInt(additionsField, 10);
-  const deletions = Number.parseInt(deletionsField, 10);
-  if (Number.isNaN(additions) || Number.isNaN(deletions)) {
-    return;
-  }
-  stats.set(path, { additions, deletions });
-}
-
-// Parses the single combined `git log ... --raw --numstat -M` stream. Each record
-// (split on the record separator) starts with the NUL-field-separated header line,
-// then a blank line, then the interleaved `--raw` (status) and `--numstat` (counts)
-// blocks. We merge both by destination path so each file carries counts + status.
+// Git writes the commit header, raw status records, then numstat records.
+// Consume path fields with their record so their contents cannot be mistaken
+// for a new commit header or Git's human-readable rename notation.
 function parseCheckoutCommitRecords(stdout: string): ParsedCheckoutCommit[] {
-  const records = stdout.split(COMMIT_RECORD_SEPARATOR).filter((record) => record.length > 0);
+  const fields = stdout.split(COMMIT_FIELD_SEPARATOR).values();
   const commits: ParsedCheckoutCommit[] = [];
-  for (const record of records) {
-    const lines = record.split("\n");
-    const fields = (lines[0] ?? "").split(COMMIT_FIELD_SEPARATOR);
-    if (fields.length < 5) {
+  const statuses = new Map<string, CheckoutCommitFileStatus>();
+  let commit: ParsedCheckoutCommit | undefined;
+  for (const field of fields) {
+    if (field.startsWith(COMMIT_RECORD_SEPARATOR)) {
+      commit = {
+        sha: field.slice(1),
+        shortSha: fields.next().value ?? "",
+        authorName: fields.next().value ?? "",
+        authorDate: fields.next().value ?? "",
+        subject: fields.next().value ?? "",
+        files: [],
+      };
+      commits.push(commit);
+      statuses.clear();
       continue;
     }
-    const sha = (fields[0] ?? "").trim();
-    if (!sha) {
+    if (!commit || !field) continue;
+    // Git separates the header from the first raw record with a newline.
+    if (field.startsWith(":") || field.startsWith("\n:")) {
+      const letter = field[field.lastIndexOf(" ") + 1];
+      if (letter === "R" || letter === "C") fields.next();
+      const path = fields.next().value;
+      const status = mapNameStatusLetter(letter);
+      if (path && status) statuses.set(path, status);
       continue;
     }
-
-    const stats = new Map<string, { additions: number; deletions: number }>();
-    const statuses = new Map<string, CheckoutCommitFileStatus>();
-    for (let index = 1; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      if (!line) {
-        continue;
-      }
-      if (line.startsWith(":")) {
-        parseRawStatusLine(line, statuses);
-      } else {
-        parseNumstatLine(line, stats);
-      }
-    }
-
-    const files: CheckoutCommitFile[] = [];
-    for (const [path, stat] of stats) {
+    const entry = readNumstatEntry(field, fields);
+    if (entry?.stat) {
+      const { path, stat } = entry;
       const status = statuses.get(path);
-      files.push({
+      commit.files.push({
         path,
         additions: stat.additions,
         deletions: stat.deletions,
         ...(status ? { status } : {}),
       });
     }
-
-    commits.push({
-      sha,
-      shortSha: (fields[1] ?? "").trim(),
-      authorName: fields[2] ?? "",
-      authorDate: (fields[3] ?? "").trim(),
-      subject: fields[4] ?? "",
-      files,
-    });
   }
   return commits;
 }
@@ -2803,6 +2799,9 @@ async function getCheckoutCommitRecords({
     "log",
     revision,
     "--diff-merges=first-parent",
+    // Signature diagnostics would prefix the NUL-delimited commit header.
+    "--no-show-signature",
+    "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",
     "--numstat",

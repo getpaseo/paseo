@@ -1,30 +1,26 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  type ComponentType,
-} from "react";
+import { createContext, useCallback, useContext, useMemo, type ComponentType } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Maximize2 } from "lucide-react-native";
+import { Ellipsis, Maximize2 } from "lucide-react-native";
 import {
   SheetBottomInset,
   SheetDragArea,
   SheetHeaderIconButton,
+  SheetHeaderMenuButton,
   SheetHeaderView,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
+import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import type { PanelIconProps } from "@/panels/panel-registry";
 import { getPanelRegistration } from "@/panels/panel-registry";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
+import { usePanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { useViewedAgent } from "@/timeline/use-viewed-agent";
+import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
+import { useWorkspaceFileActions, WorkspaceFileActionItems } from "@/workspace/file-actions";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { useSheetPaneHost } from "./host";
@@ -77,6 +73,12 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
     workspaceId: host.workspaceId,
     tabId: tab.tabId,
   });
+  const attributes = usePanelInstanceAttributes({
+    serverId: host.serverId,
+    workspaceId: host.workspaceId,
+    tabId: tab.tabId,
+  });
+  const title = attributes.title ?? descriptor.label;
 
   const openTabInFront = useWorkspaceLayoutStore((state) => state.openTabInFront);
   const { workspaceKey } = host;
@@ -84,23 +86,29 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
     () => openTabInFront(workspaceKey, sheet),
     [openTabInFront, sheet, workspaceKey],
   );
+  const filePath = tab.target.kind === "file" ? tab.target.path : null;
   const header = useMemo<SheetHeader>(
     () => ({
-      title: descriptor.label,
+      title,
       leading: <ThemedPanelIcon icon={descriptor.icon} size={16} />,
       back: onBack ? { onPress: onBack } : undefined,
       // The sheet is for looking; the full-screen glyph takes the tab out of the sheet and into
       // the switcher, where it gets its composer back.
-      actions: sheet.policy.openAsTab ? (
-        <SheetHeaderIconButton
-          icon={Maximize2}
-          label={t("workspace.sheet.openAsTab")}
-          onPress={handleOpenAsTab}
-          testID="sheet-tab-open-as-tab"
-        />
-      ) : undefined,
+      actions: (
+        <>
+          {filePath === null ? null : <SheetFileMenu path={filePath} onClose={onClose} />}
+          {sheet.policy.openAsTab ? (
+            <SheetHeaderIconButton
+              icon={Maximize2}
+              label={t("workspace.sheet.openAsTab")}
+              onPress={handleOpenAsTab}
+              testID="sheet-tab-open-as-tab"
+            />
+          ) : null}
+        </>
+      ),
     }),
-    [descriptor.icon, descriptor.label, handleOpenAsTab, onBack, sheet.policy.openAsTab, t],
+    [descriptor.icon, title, filePath, handleOpenAsTab, onBack, onClose, sheet.policy.openAsTab, t],
   );
 
   const tabDescriptor = useMemo<WorkspaceTabDescriptor>(
@@ -120,7 +128,7 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
   );
   const exit = useMemo<SheetPaneExit>(() => ({ close: onClose, opener }), [onClose, opener]);
   const isPaneFocused = isTop && host.isWorkspaceFocused;
-  useViewedSheetAgent({
+  useViewedAgent({
     sourceId: `${workspaceKey}:sheet:${tab.tabId}`,
     serverId: host.serverId,
     agentId: isPaneFocused && tab.target.kind === "agent" ? tab.target.agentId : null,
@@ -136,7 +144,7 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
         <SheetBottomInset
           style={styles.body}
           role="dialog"
-          aria-label={descriptor.label}
+          aria-label={title}
           testID="sheet-tab-body"
         >
           <WorkspacePaneContent
@@ -150,33 +158,34 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
   );
 }
 
-/**
- * The agent of the sheet on top is viewed, alongside the pane under it: its timeline catches up
- * and stays live. The workspace only publishes the agents of its panes.
- */
-function useViewedSheetAgent({
-  sourceId,
-  serverId,
-  agentId,
-}: {
-  sourceId: string;
-  serverId: string;
-  agentId: string | null;
-}) {
-  const viewedTimelineSync = useSessionStore(
-    (state) => state.sessions[serverId]?.viewedTimelineSync ?? null,
+/** A file sheet's `…` menu. */
+function SheetFileMenu({ path, onClose }: { path: string; onClose: () => void }) {
+  const { t } = useTranslation();
+  const { serverId, workspaceId } = useSheetPaneHost();
+  const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId) ?? "";
+  const fileActions = useWorkspaceFileActions({
+    serverId,
+    workspaceId,
+    workspaceRoot,
+    // The sheet covers the Explorer.
+    onRevealInFiles: onClose,
+  });
+  return (
+    <DropdownMenu compactMode="sheet">
+      <SheetHeaderMenuButton
+        icon={Ellipsis}
+        label={t("workspace.fileActions.moreActions")}
+        testID="sheet-file-menu-trigger"
+      />
+      <DropdownMenuContent align="end" width={220} testID="sheet-file-menu">
+        <WorkspaceFileActionItems
+          actions={fileActions.actionsFor(path, "file")}
+          revealTargetName={fileActions.revealTargetName}
+          testIDBase="sheet-file-menu"
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
-  useEffect(() => {
-    if (!agentId) return;
-    void getHostRuntimeStore()
-      .prepareAgentTimeline(serverId, agentId)
-      .catch(() => undefined);
-  }, [agentId, serverId]);
-  useLayoutEffect(() => {
-    if (!agentId || !viewedTimelineSync) return;
-    viewedTimelineSync.replaceVisibleAgentIds(sourceId, [agentId]);
-    return () => viewedTimelineSync.replaceVisibleAgentIds(sourceId, []);
-  }, [agentId, sourceId, viewedTimelineSync]);
 }
 
 /**

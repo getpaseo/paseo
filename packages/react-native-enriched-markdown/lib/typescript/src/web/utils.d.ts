@@ -18,4 +18,6 @@ export declare function indexTaskItems(node: ASTNode, counter?: {
  * Mutates the AST in-place (safe: called once on the freshly-parsed result).
  */
 export declare function markInlineImages(node: ASTNode): void;
+/** Returns true when the parsed AST contains at least one LaTeX math node. */
+export declare function hasMathNode(node: ASTNode): boolean;
 //# sourceMappingURL=utils.d.ts.map

@@ -14,11 +14,11 @@ Paseo runs Antigravity through the official Agent Client Protocol (`agy acp`) on
 
 Antigravity is built into Paseo and enabled by default. You do not need a plugin or extra configuration.
 
-1. Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) version 1.5.0 or later on your daemon host.
+1. Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) version 1.5.1 or later on your daemon host.
 2. Run `agy` in a terminal and sign in.
 3. In Paseo, choose **Antigravity** when you start an agent.
 
-If `agy` is outside your daemon PATH, use a [command override](/docs/custom-providers#custom-binary) and keep `acp` and `--disable-telemetry` in the arguments.
+If `agy` is outside your daemon PATH, use a [command override](/docs/custom-providers#custom-binary) and keep `acp` in the arguments.
 
 ## Permissions
 
@@ -31,7 +31,21 @@ Paseo connects to `agy acp` and shows the permission modes that the CLI provides
 | Accept edits | Antigravity approves workspace edits automatically and still asks about commands that require approval.                 |
 | Plan         | Antigravity plans before it acts.                                                                                       |
 
-Scheduled runs can use **Full access** without a person to approve each tool call. Finish or stop the current turn before you switch to or from **Full access**.
+Finish or stop the current turn before you switch to or from **Full access**.
+
+## Sign-in and terms
+
+The Antigravity [Terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) permit running the unmodified harness through its supported interfaces. This includes the `agy acp` connection that Paseo uses, and Antigravity agents that another agent starts as subagents.
+
+Personal Google sign-in (`oauth-personal`) uses the quota of your Antigravity plan. Configure API-key authentication (`GEMINI_API_KEY` or `agent-platform`) if you want pay-as-you-go billing, or if your agents reach the limits of your plan.
+
+## Usage
+
+Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy -p "/usage" --output-format json`. This command starts no model turn and uses no model quota, but each run refreshes your quota on Google's backend.
+
+Paseo runs the command only when you select **Refresh** on the Antigravity card or **Refresh all**. It never runs the command when the daemon starts, when you open Usage, or on a schedule. Until your first refresh after the daemon starts, the card says that usage is not checked yet. After a refresh, the card keeps the result until you refresh again.
+
+API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota.
 
 ## Sessions and tools
 
@@ -47,7 +61,7 @@ In Paseo, open **Settings → Providers → Antigravity** and select **Diagnosti
 
 ### New models are missing
 
-Paseo reads the model list from `agy` when the daemon starts and when you select **Refresh**. If your account gets new models after that, open **Settings → Providers → Antigravity** and select **Refresh**.
+Paseo discovers Antigravity models and thinking levels once on first startup (or after you update the `agy` CLI) and caches the catalog on disk across daemon restarts without background polling. When your account gains new models, open **Settings → Providers → Antigravity** and select **Refresh**.
 
 ### Paseo shows different models than `agy models`
 

@@ -54,14 +54,6 @@ export interface HostPickerHost {
   label: string;
 }
 
-export function HostStatusDotSlot({ serverId }: { serverId: string }): ReactElement {
-  return (
-    <View style={styles.statusDotSlot}>
-      <HostStatusDot serverId={serverId} />
-    </View>
-  );
-}
-
 export interface HostPickerOptionProps {
   serverId: string;
   label: string;
@@ -232,6 +224,7 @@ export interface HostPickerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   anchorRef: React.RefObject<View | null>;
+  restoreFocusRef?: ComboboxProps["restoreFocusRef"];
   includeAllHost?: boolean;
   includeAddHost?: boolean;
   onAddHost?: () => void;
@@ -254,6 +247,7 @@ export function HostPicker({
   open,
   onOpenChange,
   anchorRef,
+  restoreFocusRef,
   includeAllHost,
   includeAddHost,
   onAddHost,
@@ -404,6 +398,7 @@ export function HostPicker({
         open={open}
         onOpenChange={onOpenChange}
         anchorRef={anchorRef}
+        restoreFocusRef={restoreFocusRef}
         desktopPlacement={desktopPlacement}
         desktopMinWidth={desktopMinWidth}
       />
@@ -412,12 +407,6 @@ export function HostPicker({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  statusDotSlot: {
-    width: theme.iconSize.sm,
-    height: theme.iconSize.sm,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   rowEnvelope: {
     position: "relative",
   },
@@ -440,7 +429,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
   },
   rowHighlighted: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   hostBody: {
     flex: 1,

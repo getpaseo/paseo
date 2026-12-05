@@ -99,6 +99,31 @@ const { stdout } = await execCommand(launch.command, [...launch.args, "--version
 });
 ```
 
+### Run sessions behind a launch wrap
+
+A [launch wrap](./hooks.md#launch-wraps) from `agent.open.before` reaches your provider as
+`session.open`'s `config.wrap`. To support it:
+
+1. Set `launchWrap: true` on the registration. Paseo publishes `launchWrap: true` in the provider
+   snapshot, so plugins can choose your provider before it connects.
+2. Add `session.launch_wrap` to the connection's supported capabilities. Paseo sends `config.wrap`
+   only to a connection that negotiated it, and fails a wrapped open on any other connection.
+3. Start the session's process with the `wrap` option. `spawnProcess` then starts
+   `[...wrap, command, ...args]` and handles Windows launchers for the wrap's executable:
+
+```ts
+const child = spawnProcess(launch.command, [...launch.args, "serve"], {
+  wrap: input.config.wrap,
+  env: launch.env,
+  cwd: input.config.cwd,
+  stdio: "pipe",
+});
+```
+
+Start every process that does the session's work behind the wrap. If one process serves several
+sessions, start a separate one for a wrapped session. `runAcpProvider({ command })` does all of this
+for an ACP agent.
+
 ## Return models, modes, and thinking options
 
 Paseo requests the catalog before creating a session. Return the choices needed by the agent form:
@@ -134,6 +159,47 @@ Return an empty array for a category the agent does not expose. The selected `mo
 
 The catalog describes choices available before a session exists. Session-specific controls come
 later through `session.config`.
+
+### Stop a request Paseo cancels
+
+Paseo gives each catalog refresh a deadline. When it stops waiting for a request, it sends
+`request.cancel` with that request's `requestId`. Stop the work and release what it started, such
+as a process you spawned to read the catalog. Paseo ignores any event you emit for that request
+afterward. Sessions on the same connection keep running.
+
+Add `request.cancel` to your supported capabilities. Paseo sends the input only to a connection
+that offers it:
+
+```ts
+const pending = new Map<string, AbortController>();
+
+if (input.type === "catalog") {
+  const controller = new AbortController();
+  pending.set(input.requestId, controller);
+  void readCatalog({ signal: controller.signal })
+    .then(
+      (catalog) => {
+        if (!controller.signal.aborted)
+          emit({ type: "catalog", requestId: input.requestId, catalog });
+      },
+      (error) => {
+        if (!controller.signal.aborted)
+          emit({
+            type: "request.failed",
+            requestId: input.requestId,
+            error: { message: String(error) },
+          });
+      },
+    )
+    .finally(() => pending.delete(input.requestId));
+}
+if (input.type === "request.cancel") {
+  pending.get(input.requestId)?.abort();
+}
+```
+
+A cancel can arrive after the request finished. Ignore a `requestId` you no longer track.
+`runAcpProvider` offers the capability and stops the catalog probe's process.
 
 ## Open a session
 
@@ -708,6 +774,31 @@ Return `metadata` to add fields to the session request's `_meta`.
 If your plugin previously saved a different persistence format, return its native `sessionId`.
 Paseo gives its own saved session ID precedence and writes the ACP persistence format after opening.
 
+Use `turnEnd` when an agent reports a failure as ordinary reply text and still returns a successful
+stop reason. It receives the ACP `stopReason` and `lastAssistantMessage`, the text of the assistant
+message that ended the reply. `lastAssistantMessage` is absent when a tool call, tool call update,
+thought, or plan came after the last message.
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+
+export const vendorFailures: AcpTransformer = {
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn") return null;
+    const match = /^vendor fatal: (.+)$/.exec(lastAssistantMessage ?? "");
+    return match ? { state: "failed", error: { message: match[1] } } : null;
+  },
+};
+```
+
+Return `{ state: "failed", error }` to fail the turn instead of completing it. `error` takes
+`message`, and optionally `code` and `diagnostic`. Paseo calls `turnEnd` for every reply that was not
+canceled, including replies to follow-up prompts, so it can run more than once in a turn. When a
+follow-up fails while later ones are still queued, Paseo shows the failure as a notice, sends the
+queued prompts, and lets the last reply decide the turn. The
+[Antigravity transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)
+uses this for executor errors.
+
 A `configure` transformer can inspect the agent's current choices with `catalog()` and pass a
 translated change to `apply(change)`. Applying a change this way uses the shared ACP configuration
 mapping and skips the transformers for that change.
@@ -721,6 +812,12 @@ Set `acpOptions.autoAcceptMode` to offer an unattended mode backed by a specific
 The adapter selects an unambiguous ACP `allow_once` action without opening a Paseo approval.
 Set `default: true` to make this the default for new sessions. The adapter requires an idle
 session without pending approvals before it switches to or from this mode.
+
+Set `acpOptions.includeToolCall` for an agent that sends tool calls on the session's stream that
+are not the session's own, such as a subagent's calls relayed to ask for approval. Paseo asks the
+predicate once per call, on its first update. An excluded call still gets its approval prompt, with
+the input from its earlier updates, but adds no timeline row, does not split the streamed reply,
+and does not keep the turn open.
 
 Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level` choices only for
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options

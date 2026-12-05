@@ -1,5 +1,6 @@
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
+import { compareNames, compareText } from "@/utils/collation";
 
 export interface WorkspaceStructureHostPlacement {
   serverId: string;
@@ -48,10 +49,6 @@ interface ProjectDraft {
   hosts: Map<string, WorkspaceStructureHostPlacement>;
   workspaces: WorkspaceSortItem[];
 }
-
-// Sorting large directories calls this repeatedly. Supplying options to localeCompare
-// constructs a collator for each comparison.
-const compareNames = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
 
 /** The single app boundary that turns host-local projects into grouped display projects. */
 export function buildWorkspaceStructureProjects(input: {
@@ -119,7 +116,7 @@ export function buildWorkspaceStructureProjects(input: {
     .sort(
       (left, right) =>
         compareNames(left.projectName, right.projectName) ||
-        left.viewKey.localeCompare(right.viewKey),
+        compareText(left.viewKey, right.viewKey),
     );
 }
 
@@ -210,7 +207,7 @@ function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {
 function compareWorkspaceStructureItems(left: WorkspaceSortItem, right: WorkspaceSortItem): number {
   return (
     compareNames(left.workspaceName, right.workspaceName) ||
-    left.workspaceKey.localeCompare(right.workspaceKey)
+    compareText(left.workspaceKey, right.workspaceKey)
   );
 }
 

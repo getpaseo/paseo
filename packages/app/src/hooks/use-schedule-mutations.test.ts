@@ -43,7 +43,7 @@ describe("schedule mutation cache updates", () => {
     const current: FetchAggregatedSchedulesResult = {
       status: "loaded",
       data: [schedule()],
-      hostErrors: [],
+      hostWarnings: [],
     };
 
     const result = updateAggregatedSchedulesData(current, pauseSchedules);
@@ -51,7 +51,7 @@ describe("schedule mutation cache updates", () => {
     expect(result).toEqual({
       status: "loaded",
       data: [schedule({ status: "paused" })],
-      hostErrors: [],
+      hostWarnings: [],
     });
   });
 
@@ -69,7 +69,7 @@ describe("schedule mutation cache updates", () => {
     const loaded: FetchAggregatedSchedulesResult = {
       status: "loaded",
       data: [schedule()],
-      hostErrors: [],
+      hostWarnings: [],
     };
     queryClient.setQueryData(connectingKey, connecting);
     queryClient.setQueryData(loadedKey, loaded);
@@ -85,7 +85,7 @@ describe("schedule mutation cache updates", () => {
     expect(queryClient.getQueryData(loadedKey)).toEqual({
       status: "loaded",
       data: [schedule({ status: "paused" })],
-      hostErrors: [],
+      hostWarnings: [],
     });
   });
 });

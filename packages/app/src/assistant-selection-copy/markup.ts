@@ -13,6 +13,10 @@ export const MARKDOWN_COPY_ALT_ATTRIBUTE = "data-paseo-markdown-alt";
 /** Set by the Markdown library's web admonition renderer on the box and on its generated title. */
 export const MARKDOWN_ADMONITION_TYPE_ATTRIBUTE = "data-enrm-admonition-type";
 export const MARKDOWN_ADMONITION_TITLE_ATTRIBUTE = "data-enrm-admonition-title";
+/** Set by the Markdown library's web KaTeX renderer on rendered math elements. */
+export const MARKDOWN_MATH_SOURCE_ATTRIBUTE = "data-math-source";
+export const MARKDOWN_MATH_DISPLAY_ATTRIBUTE = "data-display";
+export const KATEX_MATHML_SELECTOR = ".katex-mathml, annotation, annotation-xml";
 
 /**
  * Trailing line breaks, with any indentation that followed the last one.
