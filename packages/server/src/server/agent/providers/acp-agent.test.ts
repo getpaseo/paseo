@@ -926,6 +926,54 @@ describe("ACPAgentSession terminal tools", () => {
     });
   });
 
+  test.each([false, true])(
+    "retains shell output and exit status when ACP releases a linked terminal (clear content: %s)",
+    async (clearContent) => {
+      const session = createSession();
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const sessionId = "session-1";
+      asInternals<ACPSessionInternals>(session).sessionId = sessionId;
+      const { terminalId } = await session.createTerminal({
+        sessionId,
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('hello'); process.exitCode = 3"],
+        cwd: process.cwd(),
+      });
+      try {
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "shell-1",
+            title: "Shell",
+            kind: "execute",
+            status: "in_progress",
+            content: [{ type: "terminal", terminalId }],
+          },
+        });
+        await session.waitForTerminalExit({ sessionId, terminalId });
+        await session.releaseTerminal({ sessionId, terminalId });
+        await session.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "shell-1",
+            status: "completed",
+            ...(clearContent ? { content: [] } : {}),
+            rawOutput: "Exited with code 3.Final output:\n\nhello",
+          },
+        });
+        expect(events.at(-1)).toMatchObject({
+          type: "timeline",
+          item: { type: "tool_call", detail: { type: "shell", output: "hello", exitCode: 3 } },
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("surfaces spawn errors through terminal output and waitForTerminalExit", async () => {
     const child = createTerminalChildStub();
     vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
