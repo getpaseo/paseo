@@ -23,6 +23,8 @@ describe("open-project-routing", () => {
       parseOpenProjectPathFromArgv({
         argv: [
           "/Applications/Paseo.app/Contents/MacOS/Paseo",
+          "--disable-gpu",
+          "--ozone-platform=x11",
           "--allow-file-access-from-files",
           "--no-sandbox",
           projectPath,
@@ -60,7 +62,12 @@ describe("open-project-routing", () => {
 
     expect(
       parseOpenProjectPathFromArgv({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--open-project", projectPath],
+        argv: [
+          "/Applications/Paseo.app/Contents/MacOS/Paseo",
+          "--disable-gpu",
+          "--open-project",
+          projectPath,
+        ],
         isDefaultApp: false,
       }),
     ).toBe(projectPath);
