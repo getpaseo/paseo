@@ -441,6 +441,31 @@ describe("KeybindingRegistry chords", () => {
     registry.dispose();
   });
 
+  it("continues a chord the user set past a shorter default chord on the same keys", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("paseo/theme.cycle");
+    runnable("inbox/chord.panel");
+    registry.registerBinding({ id: "theme-cycle", actionId: "paseo/theme.cycle", combo: "Cmd+Y" });
+    registry.registerBinding({
+      id: "chord-cmd-g-j",
+      actionId: "inbox/chord.panel",
+      combo: "Cmd+G J",
+      owner: "plugin",
+    });
+    registry.setOverrides({ "theme-cycle": "Cmd+G J K" });
+
+    expect(press({ key: "g", code: "KeyG", metaKey: true }).chordPending).toBe(true);
+    expect(press(KEY_J).chordPending).toBe(true);
+    expect(press({ key: "k", code: "KeyK" }).handled).toBe(true);
+    expect(ran).toEqual(["paseo/theme.cycle"]);
+
+    registry.setOverrides({});
+    press({ key: "g", code: "KeyG", metaKey: true });
+    expect(press(KEY_J).handled).toBe(true);
+    expect(ran).toEqual(["paseo/theme.cycle", "inbox/chord.panel"]);
+    registry.dispose();
+  });
+
   it("drops a pending chord when its binding is rebound or replaced", () => {
     const { registry, runnable, press, ran } = createHarness();
     runnable("inbox/chord.run");
