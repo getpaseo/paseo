@@ -31,6 +31,10 @@ import {
   type TunnelWireConnection,
 } from "./tunnel-transport.js";
 
+// Every daemon-backed test starts real daemons (two for routed pairs). Windows CI runners take
+// 4-8s for that, past Vitest's 5s default.
+const DAEMON_TEST_TIMEOUT_MS = 30_000;
+
 const cleanup: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -250,7 +254,7 @@ async function cuttableForwarder(port: number) {
   };
 }
 
-describe("openTunnelWireConnection", () => {
+describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => {
   test("direct TCP: tunnel_hello reaches the daemon and carries HTTP", async () => {
     const port = await httpTarget("direct ok");
     const b = await daemon();
@@ -416,35 +420,39 @@ async function socks5HttpGet(socksPort: number, host: string, port: number): Pro
   return Buffer.concat(replies).toString("utf8");
 }
 
-test("a routed browser proxy serves B's localhost through A over SOCKS5 and recovers when the tunnel drops", async () => {
-  const port = await httpTarget("served by B");
-  const pair = await routedPair();
-  const forwarder = await cuttableForwarder(pair.a.port);
-  const tickets: string[] = [];
-  const manager = createBrowserProxyManager({
-    verifySocketOwner: async () => true,
-    getSessionForPartition: () => fakeElectronSession(),
-    requestTicket: async (serverId) => {
-      tickets.push(serverId);
-      return await pair.mintTicket();
-    },
-  });
-  cleanup.push(() => manager.disposeAll());
+test(
+  "a routed browser proxy serves B's localhost through A over SOCKS5 and recovers when the tunnel drops",
+  async () => {
+    const port = await httpTarget("served by B");
+    const pair = await routedPair();
+    const forwarder = await cuttableForwarder(pair.a.port);
+    const tickets: string[] = [];
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      getSessionForPartition: () => fakeElectronSession(),
+      requestTicket: async (serverId) => {
+        tickets.push(serverId);
+        return await pair.mintTicket();
+      },
+    });
+    cleanup.push(() => manager.disposeAll());
 
-  const ready = await manager.ensureHostProxy({
-    serverId: pair.serverId,
-    target: { via: `tcp://${forwarder.endpoint}`, serverId: pair.serverId },
-  });
-  expect(ready).toMatchObject({ status: "ready", socksPort: expect.any(Number) });
-  expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
+    const ready = await manager.ensureHostProxy({
+      serverId: pair.serverId,
+      target: { via: `tcp://${forwarder.endpoint}`, serverId: pair.serverId },
+    });
+    expect(ready).toMatchObject({ status: "ready", socksPort: expect.any(Number) });
+    expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
 
-  forwarder.cut();
-  await expect.poll(() => manager.getHostProxyStatus(pair.serverId)?.status).toBe("reconnecting");
+    forwarder.cut();
+    await expect.poll(() => manager.getHostProxyStatus(pair.serverId)?.status).toBe("reconnecting");
 
-  expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
-  expect(manager.getHostProxyStatus(pair.serverId)).toMatchObject({
-    status: "ready",
-    socksPort: ready.socksPort,
-  });
-  expect(tickets).toEqual([pair.serverId, pair.serverId]);
-});
+    expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
+    expect(manager.getHostProxyStatus(pair.serverId)).toMatchObject({
+      status: "ready",
+      socksPort: ready.socksPort,
+    });
+    expect(tickets).toEqual([pair.serverId, pair.serverId]);
+  },
+  DAEMON_TEST_TIMEOUT_MS,
+);
