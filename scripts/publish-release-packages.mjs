@@ -169,6 +169,7 @@ async function waitForPackageVisibility(pkg, version, { runNpm, sleep }) {
 async function publishOnePackage(pkg, version, { beta, canary, dryRun, otp }, { runNpm, sleep }) {
   const spec = `${pkg}@${version}`;
   if (!dryRun && (await isPackageVersionPublished(pkg, version, { runNpm, sleep }))) {
+    if (canary) throw new Error(`Canary ${spec} is already published; choose a fresh suffix.`);
     console.log(`Already published ${spec}; skipping.`);
     return;
   }
@@ -198,7 +199,7 @@ async function publishOnePackage(pkg, version, { beta, canary, dryRun, otp }, { 
     }
 
     const combined = outputOf(result);
-    if (!dryRun && isAlreadyPublishedConflict(combined)) {
+    if (!dryRun && !canary && isAlreadyPublishedConflict(combined)) {
       await waitForPackageVisibility(pkg, version, { runNpm, sleep });
       console.log(`Confirmed ${spec} is published after conflict response.`);
       return;
@@ -293,19 +294,31 @@ function validateCanary(suffix, target) {
   }
 }
 
-function prepareCanary(suffix, target) {
+export function prepareCanary(suffix, target, directory = rootDir) {
   validateCanary(suffix, target);
-  const packagePath = path.join(rootDir, "package.json");
+  const packagePath = path.join(directory, "package.json");
   const rootPackage = JSON.parse(readFileSync(packagePath, "utf8"));
   const base = parseReleaseVersion(rootPackage.version).version.split("-")[0];
-  rootPackage.version = `${base}-${suffix}`;
+  const version = `${base}-${suffix}`;
+  rootPackage.version = version;
   writeFileSync(packagePath, `${JSON.stringify(rootPackage, null, 2)}\n`);
-  const result = spawnSync(
-    process.execPath,
-    [path.join(rootDir, "scripts/sync-workspace-versions.mjs")],
-    { stdio: "inherit" },
-  );
-  if (result.status !== 0) throw new Error("Failed to synchronize canary versions.");
+  for (const workspace of rootPackage.workspaces) {
+    const workspacePath = path.join(directory, workspace, "package.json");
+    const pkg = JSON.parse(readFileSync(workspacePath, "utf8"));
+    if (!PUBLISH_WORKSPACES.includes(pkg.name)) continue;
+    pkg.version = version;
+    for (const section of [
+      "dependencies",
+      "devDependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ]) {
+      for (const name of Object.keys(pkg[section] ?? {})) {
+        if (PUBLISH_WORKSPACES.includes(name)) pkg[section][name] = version;
+      }
+    }
+    writeFileSync(workspacePath, `${JSON.stringify(pkg, null, 2)}\n`);
+  }
 }
 
 async function publishCanary(options, version, { dryRun, otp }, { runNpm, sleep }) {

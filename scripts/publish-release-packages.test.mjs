@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 import {
   PUBLISH_WORKSPACES,
   getNpmStdio,
+  prepareCanary,
   publishReleasePackages,
 } from "./publish-release-packages.mjs";
 
@@ -321,8 +324,7 @@ test("marks publish and dist-tag invocations interactive and forwards --otp when
   }
 });
 
-test("published workspaces identify their repository and directory", async () => {
-  const { readFileSync } = await import("node:fs");
+test("published workspaces identify their repository and directory", () => {
   for (const workspace of PUBLISH_WORKSPACES) {
     const directory = `packages/${workspace.split("/")[1]}`;
     const pkg = JSON.parse(readFileSync(new URL(`../${directory}/package.json`, import.meta.url)));
@@ -436,5 +438,63 @@ test("canary rejects unsafe suffixes and non-leaf targets", async () => {
         package: "@getpaseo/cli",
       }),
     /package/i,
+  );
+});
+
+test("canary stamping leaves private app versions intact and updates published dependencies", () => {
+  mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
+  const dir = mkdtempSync(path.join(process.cwd(), ".artifacts", "canary-test-"));
+  try {
+    const write = (file, value) => {
+      const target = path.join(dir, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, JSON.stringify(value));
+    };
+    write("package.json", {
+      version: "0.17.0",
+      workspaces: ["packages/app", "packages/highlight", "packages/client"],
+    });
+    write("packages/app/package.json", { name: "@getpaseo/app", private: true, version: "0.17.0" });
+    write("packages/highlight/package.json", { name: "@getpaseo/highlight", version: "0.17.0" });
+    write("packages/client/package.json", {
+      name: "@getpaseo/client",
+      version: "0.17.0",
+      dependencies: { "@getpaseo/highlight": "0.17.0" },
+    });
+    prepareCanary("canary.123", "all", dir);
+    const read = (file) => JSON.parse(readFileSync(path.join(dir, file), "utf8"));
+    assert.equal(read("packages/app/package.json").version, "0.17.0");
+    assert.equal(read("packages/highlight/package.json").version, "0.17.0-canary.123");
+    assert.equal(
+      read("packages/client/package.json").dependencies["@getpaseo/highlight"],
+      "0.17.0-canary.123",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("canary rejects an existing version rather than reporting a successful publish", async () => {
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-canary.1", canarySuffix: "canary.1", package: "@getpaseo/highlight" },
+        { runNpm: () => ok(JSON.stringify("0.17.0-canary.1")), sleep: noSleep },
+      ),
+    /already published/i,
+  );
+});
+
+test("canary reports a publish conflict instead of accepting an existing version", async () => {
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-canary.1", canarySuffix: "canary.1", package: "@getpaseo/highlight" },
+        {
+          runNpm: (args) => (args[0] === "view" ? fail("E404") : fail("EPUBLISHCONFLICT")),
+          sleep: noSleep,
+        },
+      ),
+    /EPUBLISHCONFLICT/,
   );
 });
