@@ -108,6 +108,7 @@ function transformSourceItem(
     };
     if (item.timelineCursor) projected.timelineCursor = item.timelineCursor;
     if (item.turnId) projected.turnId = item.turnId;
+    if (pluginItem.staysVisibleWhenCollapsed === true) projected.staysVisibleWhenCollapsed = true;
     return projected;
   });
 }

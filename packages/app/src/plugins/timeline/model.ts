@@ -67,6 +67,12 @@ function parseTransformResult(value: unknown): PluginTimelineTransformResult {
     if (!isTimelineData(Reflect.get(item, "data"), new Set())) {
       throw new Error(`transformed timeline item ${kind} data must be JSON-compatible`);
     }
+    const staysVisible = Reflect.get(item, "staysVisibleWhenCollapsed");
+    if (staysVisible !== undefined && typeof staysVisible !== "boolean") {
+      throw new Error(
+        `invalid transformed timeline item staysVisibleWhenCollapsed: ${String(staysVisible)}`,
+      );
+    }
   }
   return { items: items as PluginTimelineItem[] };
 }
@@ -85,14 +91,20 @@ export function transformTimelineItem(
         const output = transform({ item: input.item, phase: input.phase });
         if (output === undefined) continue;
         const parsed = parseTransformResult(output);
-        return parsed.items.map((transformedItem, index) => ({
-          type: "plugin",
-          id: transformedItem.id ?? `${input.sourceId}/${index}`,
-          kind: transformedItem.kind,
-          version: transformedItem.version,
-          data: JSON.parse(JSON.stringify(transformedItem.data)) as PluginTimelineData,
-          pluginId: plugin.id,
-        }));
+        return parsed.items.map((transformedItem, index) => {
+          const installed: InstalledPluginTimelineItem = {
+            type: "plugin",
+            id: transformedItem.id ?? `${input.sourceId}/${index}`,
+            kind: transformedItem.kind,
+            version: transformedItem.version,
+            data: JSON.parse(JSON.stringify(transformedItem.data)) as PluginTimelineData,
+            pluginId: plugin.id,
+          };
+          if (transformedItem.staysVisibleWhenCollapsed === true) {
+            installed.staysVisibleWhenCollapsed = true;
+          }
+          return installed;
+        });
       } catch (error) {
         console.warn(
           `[Plugins] Timeline transformer failed: ${plugin.id}/${transformer.id}`,
