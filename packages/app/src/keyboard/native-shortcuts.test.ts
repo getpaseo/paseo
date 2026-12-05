@@ -415,6 +415,55 @@ describe("hardware source adapter", () => {
     expect(claimSnapshots).toHaveLength(5);
     keybindingRegistry.dispose();
   });
+
+  it("keeps editable: false registry bindings unclaimed even when scopeStore reports a non-editable focusScope", async () => {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { createActionScopeStore } = await import("./internal/action-scope-store");
+    const { createActionRegistry } = await import("./internal/action-registry");
+    const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
+
+    const scopeStore = createActionScopeStore({
+      mac: true,
+      desktop: true,
+      focusScope: "browser",
+      editable: false,
+    });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const keybindingRegistry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    keybindingRegistry.registerBinding({
+      id: "non-editable-alt-arrow",
+      actionId: "paseo/pane.focus.left",
+      combo: "Alt+Shift+ArrowLeft",
+      when: { mac: true, editable: false },
+    });
+
+    let claimed: string[] = [];
+    const source = createHardwareKeyboardSource(
+      {
+        subscribe: () => () => {},
+        setOverlayKeys() {},
+        setClaimedShortcuts(shortcuts) {
+          claimed = shortcuts.map((s) => s.code);
+        },
+      },
+      { keybindingRegistry, scopeStore },
+    );
+
+    const detach = source.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    });
+
+    // Claims evaluate with editable: true (generic TextInput), so editable: false must stay unclaimed.
+    expect(claimed).toEqual([]);
+
+    detach();
+    keybindingRegistry.dispose();
+  });
 });
 
 function modifierKey(
