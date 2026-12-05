@@ -279,13 +279,14 @@ function PillsControl({ item, disabled }: { item: SelectItem; disabled: boolean 
   const handleChange = useCallback((value: string) => run(() => item.onChange(value)), [item, run]);
   return (
     <View style={styles.pills}>
-      <SegmentedControl
-        options={options}
-        value={item.value}
-        onValueChange={handleChange}
-        wrap
-        testID={item.testID}
-      />
+      <SheetScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillsScroll}>
+        <SegmentedControl
+          options={options}
+          value={item.value}
+          onValueChange={handleChange}
+          testID={item.testID}
+        />
+      </SheetScrollView>
     </View>
   );
 }
@@ -639,6 +640,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   pills: {
     padding: theme.spacing[2],
+  },
+  pillsScroll: {
+    flexGrow: 0,
   },
   sliderCard: {
     paddingHorizontal: theme.spacing[4],

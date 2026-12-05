@@ -13,17 +13,14 @@ import {
   Pressable,
   type PressableStateCallbackType,
   Text,
-  type TextStyle,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { createReviewEditorScope } from "./editor";
 import { isWeb } from "@/constants/platform";
@@ -407,7 +404,6 @@ export function InlineReviewEditor({
 }) {
   const { t } = useTranslation();
   const inputRef = useRef<EditingTextInputHandle | null>(null);
-  const [isFocused, setIsFocused] = useState(false);
   const trimmedBody = body.trim();
   const canSave = trimmedBody.length > 0;
 
@@ -415,12 +411,6 @@ export function InlineReviewEditor({
     inputRef.current?.focus();
   }, []);
 
-  const handleFocus = useCallback(() => {
-    setIsFocused(true);
-  }, []);
-  const handleBlur = useCallback(() => {
-    setIsFocused(false);
-  }, []);
   const handleSave = useCallback(() => onSave(trimmedBody), [onSave, trimmedBody]);
 
   useEffect(() => {
@@ -457,25 +447,18 @@ export function InlineReviewEditor({
     };
   }, [canSave, handleSave, onCancel]);
 
-  const inputStyle = useMemo<StyleProp<TextStyle>>(
-    () => [styles.editorInput, isFocused && styles.editorInputFocused],
-    [isFocused],
-  );
-
   return (
     <View style={styles.editorBlock} testID={testID}>
-      <TextInput
+      <FormTextInput
         ref={inputRef}
         accessibilityLabel={t("review.comment.label")}
         testID={testID ? `${testID}-input` : undefined}
         placeholder={t("review.comment.placeholder")}
-        placeholderTextColor={styles.placeholderColor.color}
         multiline
         initialValue={body}
         onChangeText={onChangeBody}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        style={inputStyle}
+        frameStyle={styles.editorFrame}
+        inputStyle={styles.editorInput}
       />
       <View style={styles.editorActions}>
         <Button
@@ -538,9 +521,6 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 10,
     elevation: 10,
   },
-  placeholderColor: {
-    color: theme.colors.foregroundMuted,
-  },
   threadContainer: {
     flex: 1,
     minWidth: 0,
@@ -602,28 +582,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     gap: theme.spacing[3],
   },
-  editorInput: {
+  editorFrame: {
     flex: 1,
     minHeight: 0,
-    color: theme.colors.foreground,
     backgroundColor: theme.colors.surface1,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
+  },
+  editorInput: {
     fontSize: theme.fontSize.content,
     lineHeight: theme.fontSize.content * 1.4,
-    textAlignVertical: "top",
-    ...(isWeb
-      ? {
-          outlineWidth: 0,
-          outlineColor: "transparent",
-        }
-      : {}),
-  },
-  editorInputFocused: {
-    borderColor: theme.colors.accent,
   },
   editorActions: {
     flexDirection: "row",

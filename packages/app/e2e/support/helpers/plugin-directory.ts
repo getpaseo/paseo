@@ -500,12 +500,11 @@ async function sampleFramesDuring(
       }
       return match;
     };
-    const findOverviewCard = (tabsEl: Element | null, stacked: boolean): Element | null => {
+    const findOverviewCard = (tabsEl: Element | null): Element | null => {
       if (!tabsEl) return null;
-      const container = stacked
-        ? (tabsEl.closest('[style*="overflow"]')?.parentElement ??
-          tabsEl.parentElement?.parentElement?.parentElement)
-        : tabsEl.parentElement?.parentElement;
+      const container =
+        tabsEl.closest('[style*="overflow"]')?.parentElement ??
+        tabsEl.parentElement?.parentElement?.parentElement;
       if (!container) return null;
       const visibleChildren = Array.from(container.children).filter(isVisible);
       return visibleChildren[visibleChildren.length - 1] ?? null;
@@ -519,7 +518,7 @@ async function sampleFramesDuring(
       const skeletonEl = queryVisible('[data-testid="plugin-overview-skeleton"]');
       const licenseRect = roundRect(findVisibleText("License"));
       const relatedRect = roundRect(findVisibleText("Related plugins"));
-      const overviewCard = findOverviewCard(tabsEl, stacked);
+      const overviewCard = findOverviewCard(tabsEl);
       const overviewRect = roundRect(overviewCard);
 
       samples.push({

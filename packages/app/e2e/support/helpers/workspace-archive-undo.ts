@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect } from "../fixtures";
 import type { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { getServerId } from "./server-id";
 import { expectWorkspaceAbsentFromSidebar } from "./sidebar";
 
@@ -135,12 +136,8 @@ interface SessionRequest {
 }
 
 function parseSessionRequest(message: string | Buffer): SessionRequest | null {
-  try {
-    const envelope = JSON.parse(typeof message === "string" ? message : message.toString("utf8"));
-    return envelope?.type === "session" ? envelope.message : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: SessionRequest }>(message);
+  return envelope?.type === "session" ? (envelope.message ?? null) : null;
 }
 
 export interface GatedTeardown {

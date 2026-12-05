@@ -13,7 +13,8 @@ import {
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { DetailsSheet } from "./details-sheet";
 import { MetricsList } from "./metrics-list";
@@ -24,7 +25,8 @@ const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.for
 
 /**
  * The turn footer's stats button: what the provider reported about this turn, in a hover card on
- * web, a tooltip opened by press on native wide screens, and a sheet on compact screens.
+ * desktop, a tooltip opened by press on wide native screens, and a sheet on compact screens and
+ * touch-first browsers.
  */
 export const TurnMetricsButton = memo(function TurnMetricsButton({
   metrics,
@@ -32,7 +34,8 @@ export const TurnMetricsButton = memo(function TurnMetricsButton({
   metrics: AgentMetric[];
 }) {
   const isCompact = useIsCompactFormFactor();
-  if (isCompact) return <TurnMetricsSheetButton metrics={metrics} />;
+  const { finePointer } = usePointerCapabilities();
+  if (isCompact || (isWeb && !finePointer)) return <TurnMetricsSheetButton metrics={metrics} />;
   if (isNative) return <TurnMetricsTooltipButton metrics={metrics} />;
   return <TurnMetricsHoverCardButton metrics={metrics} />;
 });

@@ -43,6 +43,7 @@ const theme = {
   colors: {
     accent: "#20744A",
     borderAccent: "#2F3534",
+    borderFocus: "#424645",
   },
   fontSize: {
     xs: 10,
@@ -200,7 +201,7 @@ describe("control geometry", () => {
       borderColor: "#2F3534",
     });
     expect(geometry.controlActive).toEqual({
-      borderColor: "#2F3534",
+      borderColor: "#424645",
       outlineColor: "#20744A",
       outlineOffset: 1,
       outlineStyle: "solid",
@@ -249,13 +250,30 @@ describe("control geometry", () => {
           borderWidth * 2,
       ).toBe(geometry.fieldControlMd.minHeight[layout]);
     }
+
+    // Inline actions (clear, password reveal) take the full touch target on touch without
+    // adding height beyond the field's text line box.
+    expect(geometry.fieldInlineActionMd.width).toEqual({ xs: TOUCH_TARGET, md: 24 });
+    expect(geometry.fieldInlineActionMd.height).toEqual({ xs: TOUCH_TARGET, md: 24 });
+    expect(
+      geometry.fieldInlineActionMd.height.xs + geometry.fieldInlineActionMd.marginVertical.xs * 2,
+    ).toBe(geometry.fieldTextMd.lineHeight);
+    expect(geometry.fieldInlineActionSm.width).toEqual({ xs: 32, md: 20 });
+    expect(geometry.fieldInlineActionSm.height).toEqual({ xs: 32, md: 20 });
+    expect(
+      geometry.fieldInlineActionSm.height.xs + geometry.fieldInlineActionSm.marginVertical.xs * 2,
+    ).toBe(geometry.fieldTextSm.lineHeight);
   });
 
-  it("keeps segmented controls ghost with button-radius segments in a button-sized track", () => {
+  it("keeps segmented controls in an inset pill track sized to match buttons", () => {
     const geometry = createControlGeometry(theme);
 
-    expect(geometry.segmentedContainerSm.padding).toBe(0);
-    expect(geometry.segmentedContainerMd.padding).toBe(0);
+    expect(geometry.segmentedContainerSm.padding).toBe(2);
+    expect(geometry.segmentedContainerMd.padding).toBe(2);
+    expect(geometry.segmentedContainerSm.gap).toBe(2);
+    expect(geometry.segmentedContainerMd.gap).toBe(2);
+    expect(geometry.segmentedContainerSm.borderRadius).toBe(geometry.buttonSm.borderRadius);
+    expect(geometry.segmentedContainerMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedSegmentSm.borderRadius).toBe(geometry.buttonSm.borderRadius);
     expect(geometry.segmentedSegmentMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedContainerSm.minHeight).toEqual(geometry.buttonSm.minHeight);

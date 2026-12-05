@@ -3258,3 +3258,345 @@ describe("OpenCode v2 rewind", () => {
     expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: true })]);
   });
 });
+
+describe("OpenCode v2 slash commands and skill mentions", () => {
+  function createSkillHarness() {
+    const harness = new V2Harness();
+    const location = { directory: "/tmp/project" };
+    let commandListCalls = 0;
+    let skillListCalls = 0;
+    harness.api.command.list = async () => {
+      commandListCalls += 1;
+      return {
+        location,
+        data: [{ name: "review", description: "Review changes", source: "command" }],
+      } as unknown as Awaited<ReturnType<V2Api["command"]["list"]>>;
+    };
+    harness.api.skill.list = async () => {
+      skillListCalls += 1;
+      return {
+        location,
+        data: [
+          { id: "grill-with-docs", description: "Grill with docs" },
+          { id: "review-docs", description: "Review docs" },
+          { id: "docs", description: "Docs skill" },
+          { id: "mcp:check", description: "MCP skill with colon" },
+        ],
+      } as unknown as Awaited<ReturnType<V2Api["skill"]["list"]>>;
+    };
+    const sentPrompts: Array<Parameters<V2Api["session"]["prompt"]>[0]> = [];
+    const sentCommands: Array<Parameters<V2Api["session"]["command"]>[0]> = [];
+    const sentCompacts: Array<Parameters<V2Api["session"]["compact"]>[0]> = [];
+    const origPrompt = harness.prompt;
+    harness.prompt = async (input, options) => {
+      sentPrompts.push(input);
+      await origPrompt(input, options);
+    };
+    harness.api.session.command = async (input) => {
+      sentCommands.push(input);
+      if (harness.autoComplete) harness.finishExecution();
+    };
+    harness.api.session.compact = async (input) => {
+      sentCompacts.push(input);
+      if (harness.autoComplete) harness.finishExecution();
+    };
+    return {
+      harness,
+      sentPrompts,
+      sentCommands,
+      sentCompacts,
+      get commandListCalls() {
+        return commandListCalls;
+      },
+      get skillListCalls() {
+        return skillListCalls;
+      },
+    };
+  }
+
+  test("resolves inline skill mention on idle turn with @mention and exact offset", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("Answer briefly: what is 2+2? /grill-with-docs");
+      expect(h.sentPrompts).toHaveLength(1);
+      const sent = h.sentPrompts[0]!;
+      expect(sent.text).toBe("Answer briefly: what is 2+2? @grill-with-docs");
+      expect(sent.skills).toEqual([
+        {
+          id: "grill-with-docs",
+          mention: { start: 29, end: 45, text: "@grill-with-docs" },
+        },
+      ]);
+      expect(sent.text.slice(29, 45)).toBe("@grill-with-docs");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves leading skill with prose, standalone skill, and trailing-space-only skill", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("/grill-with-docs check the plan");
+      expect(h.sentPrompts[0]).toMatchObject({
+        text: "@grill-with-docs check the plan",
+        skills: [
+          {
+            id: "grill-with-docs",
+            mention: { start: 0, end: 16, text: "@grill-with-docs" },
+          },
+        ],
+      });
+
+      await session.run("/grill-with-docs ");
+      expect(h.sentPrompts[1]).toMatchObject({
+        text: "Use the grill-with-docs skill.",
+        skills: [{ id: "grill-with-docs" }],
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves multiple skills, punctuation boundaries, colon IDs, and deduplicates by id", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run(
+        "Use /grill-with-docs, /mcp:check. Then /review-docs! Repeat /grill-with-docs.",
+      );
+      const sent = h.sentPrompts[0]!;
+      expect(sent.text).toBe(
+        "Use @grill-with-docs, @mcp:check. Then @review-docs! Repeat @grill-with-docs.",
+      );
+      expect(sent.skills).toEqual([
+        { id: "grill-with-docs", mention: { start: 4, end: 20, text: "@grill-with-docs" } },
+        { id: "mcp:check", mention: { start: 22, end: 32, text: "@mcp:check" } },
+        { id: "review-docs", mention: { start: 39, end: 51, text: "@review-docs" } },
+      ]);
+      for (const skill of sent.skills ?? []) {
+        expect(sent.text.slice(skill.mention!.start, skill.mention!.end)).toBe(skill.mention!.text);
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves skills alongside attachments without scanning chat_history or text attachments", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run([
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "chat_history",
+          text: "Previous chat mentioned /review-docs",
+        },
+        { type: "text", text: "/grill-with-docs inspect this image" },
+        { type: "image", mimeType: "image/png", data: "AAAA" },
+        {
+          type: "text",
+          mimeType: "text/plain",
+          text: "Attached note with /docs",
+        },
+      ]);
+      const sent = h.sentPrompts[0]!;
+      expect(sent.files).toEqual([{ uri: "data:image/png;base64,AAAA" }]);
+      expect(sent.text).toContain("Previous chat mentioned /review-docs");
+      expect(sent.text).toContain("Attached note with /docs");
+      expect(sent.text).toContain("@grill-with-docs inspect this image");
+      expect(sent.skills).toHaveLength(1);
+      const [skill] = sent.skills!;
+      expect(skill?.id).toBe("grill-with-docs");
+      expect(sent.text.slice(skill!.mention!.start, skill!.mention!.end)).toBe("@grill-with-docs");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("leaves file paths untouched and skips command lookup when no slash mention candidate exists", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("Compare /docs/api.md and src/docs/index.ts with /docs.ts");
+      expect(h.sentPrompts[0]?.text).toBe(
+        "Compare /docs/api.md and src/docs/index.ts with /docs.ts",
+      );
+      expect(h.sentPrompts[0]?.skills).toBeUndefined();
+      // /docs.ts is a single-segment candidate so lookup ran once; /docs/api.md alone skips lookup.
+      const callsBeforePathOnly = h.skillListCalls;
+      await session.run("Read /docs/api.md and packages/app/index.ts");
+      expect(h.skillListCalls).toBe(callsBeforePathOnly);
+      expect(h.sentPrompts[1]?.text).toBe("Read /docs/api.md and packages/app/index.ts");
+      expect(h.sentPrompts[1]?.skills).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("attaches skills selected inside leading command arguments and ignores code blocks", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("/review src/index.ts /docs");
+      expect(h.sentCommands).toEqual([
+        {
+          sessionID: "session",
+          name: "review",
+          text: "src/index.ts @docs",
+          files: [],
+          skills: [{ id: "docs", mention: { start: 13, end: 18, text: "@docs" } }],
+        },
+      ]);
+
+      const fenced = "Explain:\n```sh\nls /docs\n```";
+      await session.run(fenced);
+      expect(h.sentPrompts[0]?.text).toBe(fenced);
+      expect(h.sentPrompts[0]?.skills).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("steers leading and inline skills natively into a running turn", async () => {
+    const h = createSkillHarness();
+    h.harness.autoComplete = false;
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("Work");
+      await expect.poll(() => h.harness.prompts).toEqual(["Work"]);
+
+      await expect(
+        session.steerActiveTurn!("/grill-with-docs the plan", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      expect(h.sentPrompts[1]).toMatchObject({
+        text: "@grill-with-docs the plan",
+        skills: [
+          {
+            id: "grill-with-docs",
+            mention: { start: 0, end: 16, text: "@grill-with-docs" },
+          },
+        ],
+        delivery: "steer",
+      });
+
+      await expect(
+        session.steerActiveTurn!("Also apply /review-docs.", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      expect(h.sentPrompts[2]).toMatchObject({
+        text: "Also apply @review-docs.",
+        skills: [
+          {
+            id: "review-docs",
+            mention: { start: 11, end: 23, text: "@review-docs" },
+          },
+        ],
+        delivery: "steer",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("returns unavailable on steer for /compact, /summarize, and provider commands", async () => {
+    const h = createSkillHarness();
+    h.harness.autoComplete = false;
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("Work");
+      await expect.poll(() => h.harness.prompts).toEqual(["Work"]);
+
+      await expect(
+        session.steerActiveTurn!("/compact", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        session.steerActiveTurn!("  /summarize  ", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        session.steerActiveTurn!("/review now", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      expect(h.sentPrompts).toHaveLength(1);
+      expect(h.sentCommands).toHaveLength(0);
+      expect(h.sentCompacts).toHaveLength(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("returns unavailable when the active turn ends during async skill resolution on steer", async () => {
+    const h = createSkillHarness();
+    h.harness.autoComplete = false;
+    let releaseSkills!: () => void;
+    const origSkillList = h.harness.api.skill.list;
+    h.harness.api.skill.list = async (input) => {
+      await new Promise<void>((resolve) => {
+        releaseSkills = resolve;
+      });
+      return origSkillList(input);
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      let completed = false;
+      const unsubscribe = session.subscribe((event) => {
+        if (event.type === "turn_completed") completed = true;
+      });
+      try {
+        const { turnId } = await session.startTurn("Work");
+        await expect.poll(() => h.harness.prompts).toEqual(["Work"]);
+
+        const steering = session.steerActiveTurn!("Use /grill-with-docs", {
+          expectedTurnId: turnId,
+        });
+        await expect.poll(() => Boolean(releaseSkills)).toBe(true);
+        h.harness.finishExecution();
+        await expect.poll(() => completed).toBe(true);
+        releaseSkills();
+
+        await expect(steering).resolves.toEqual({ status: "unavailable" });
+        expect(h.sentPrompts).toHaveLength(1);
+      } finally {
+        unsubscribe();
+      }
+    } finally {
+      await session.close();
+    }
+  });
+});

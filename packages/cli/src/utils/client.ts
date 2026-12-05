@@ -1,8 +1,10 @@
+import { hostname } from "node:os";
 import {
   createLeanHostClient,
   parseHostTarget,
   type DaemonClientCore,
 } from "@getpaseo/client/node/lean";
+import type { HelloClientInfo, HelloClientPlatform } from "@getpaseo/protocol/daemon-clients";
 import {
   waitForDaemonReady,
   resolvePaseoHome,
@@ -33,7 +35,13 @@ export function resolveClientPaseoHome(
 ): string {
   return target.kind === "instance" ? target.home : resolvePaseoHome(env);
 }
-const DEFAULT_TIMEOUT = 15000;
+export function defaultConnectTimeout(target: DaemonTarget, directTimeout = 15_000): number {
+  if (target.kind === "endpoint") {
+    const host = parseHostTarget(target.host);
+    if (host.kind === "socket" && host.offer) return 90_000;
+  }
+  return directTimeout;
+}
 type TransportTarget =
   | { type: "tcp"; url: string }
   | { type: "ipc"; url: string; socketPath: string };
@@ -210,8 +218,36 @@ export function resolveDaemonCredential(
   return token ? { kind: "localCredential", token } : null;
 }
 
+function mapNodePlatform(platform: NodeJS.Platform): HelloClientPlatform {
+  if (platform === "darwin") return "macos";
+  if (platform === "linux") return "linux";
+  if (platform === "win32") return "windows";
+  return "unknown";
+}
+
+function mapNodeOsName(platform: NodeJS.Platform): string | undefined {
+  if (platform === "darwin") return "macOS";
+  if (platform === "linux") return "Linux";
+  if (platform === "win32") return "Windows";
+  return undefined;
+}
+
+function resolveCliClientInfo(): HelloClientInfo {
+  const name = hostname()
+    .replace(/\.local$/i, "")
+    .trim()
+    .slice(0, 128);
+  const osName = mapNodeOsName(process.platform);
+  return {
+    appKind: "cli",
+    platform: mapNodePlatform(process.platform),
+    ...(name ? { name } : {}),
+    ...(osName ? { osName } : {}),
+  };
+}
+
 async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonClient> {
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
+  const timeout = options.timeout ?? defaultConnectTimeout(options.target);
   const host =
     options.target.kind === "endpoint"
       ? options.target.host
@@ -228,6 +264,7 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
+    clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
     ...(credential?.kind === "password" ? { password: credential.password } : {}),
     ...(credential?.kind === "localCredential"

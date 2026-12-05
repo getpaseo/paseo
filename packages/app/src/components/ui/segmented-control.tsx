@@ -31,8 +31,6 @@ interface SegmentedControlProps<T extends string> {
   hideLabels?: boolean;
   /** Share the container's width equally between the segments, for a control that heads a surface. */
   fill?: boolean;
-  /** Let the segments run onto more lines when they do not fit on one. */
-  wrap?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -59,7 +57,6 @@ export function SegmentedControl<T extends string>({
   size: sizeProp,
   hideLabels = false,
   fill = false,
-  wrap = false,
   style,
   testID,
 }: SegmentedControlProps<T>) {
@@ -75,8 +72,8 @@ export function SegmentedControl<T extends string>({
   const iconSize = controlIconSize[size];
 
   const containerStyle = useMemo(
-    () => [styles.container, containerSizeStyle, wrap && styles.containerWrap, style],
-    [containerSizeStyle, style, wrap],
+    () => [styles.container, containerSizeStyle, style],
+    [containerSizeStyle, style],
   );
 
   return (
@@ -191,11 +188,7 @@ const styles = StyleSheet.create((theme) => {
     container: {
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: "transparent",
-      gap: theme.spacing[1],
-    },
-    containerWrap: {
-      flexWrap: "wrap",
+      backgroundColor: theme.colors.surface2,
     },
     containerSm: {
       ...geometry.segmentedContainerSm,
@@ -209,6 +202,8 @@ const styles = StyleSheet.create((theme) => {
       justifyContent: "center",
       flexShrink: 0,
       gap: theme.spacing[1],
+      borderWidth: theme.borderWidth[1],
+      borderColor: "transparent",
     },
     segmentSm: {
       ...geometry.segmentedSegmentSm,
@@ -223,10 +218,16 @@ const styles = StyleSheet.create((theme) => {
       minWidth: 0,
     },
     segmentSelected: {
-      backgroundColor: theme.colors.surface3,
+      backgroundColor: theme.colors.surfaceSegmentThumb,
+      borderColor: theme.colors.borderSegmentThumb,
+      shadowColor: theme.shadow.sm.shadowColor,
+      shadowOffset: { width: 0, height: 1 },
+      shadowRadius: 2,
+      shadowOpacity: 1,
+      elevation: 1,
     },
     segmentHover: {
-      backgroundColor: theme.colors.surface2,
+      backgroundColor: theme.colors.interactionHighlight,
     },
     segmentPressed: {
       backgroundColor: theme.colors.surface3,

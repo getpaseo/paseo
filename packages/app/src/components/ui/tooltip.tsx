@@ -25,10 +25,11 @@ import {
 } from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import { holdSurfaceEdge, surfaceFrameStyles, type SurfacePosition } from "./anchor";
 
@@ -50,6 +51,8 @@ interface TooltipContextValue {
   triggerRef: React.RefObject<TooltipTriggerElement | null>;
   enabled: boolean;
   openOnPress: boolean;
+  /** A mouse-like pointer drives the UI, so entering and leaving the trigger opens and closes it. */
+  opensOnHover: boolean;
   delayDuration: number;
 }
 
@@ -257,9 +260,12 @@ export function Tooltip({
     onOpenChange,
   });
 
-  const isCompact = useIsCompactFormFactor();
   const active = useRetainedPanelActive();
-  const opensOnPress = isNative || isCompact;
+  // Where nothing hovers, a press opens the tooltip instead.
+  const opensOnPress = useRevealsWithoutHover();
+  // A touch fires compatibility mouse events around its tap, which would close the tooltip the tap
+  // just opened.
+  const { finePointer: opensOnHover } = usePointerCapabilities();
   const enabled = active && (opensOnPress ? enabledOnMobile : enabledOnDesktop);
 
   // Remove the portal in the inactive commit, before the retained chat freezes.
@@ -275,9 +281,10 @@ export function Tooltip({
       triggerRef,
       enabled,
       openOnPress: opensOnPress,
+      opensOnHover,
       delayDuration,
     }),
-    [isOpen, setIsOpen, enabled, opensOnPress, delayDuration],
+    [isOpen, setIsOpen, enabled, opensOnPress, opensOnHover, delayDuration],
   );
 
   return <TooltipContext.Provider value={value}>{children}</TooltipContext.Provider>;
@@ -345,17 +352,17 @@ export function TooltipTrigger({
   const handleHoverIn = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverIn)) onHoverIn(e);
-      scheduleOpen();
+      if (ctx.opensOnHover) scheduleOpen();
     },
-    [onHoverIn, scheduleOpen],
+    [ctx.opensOnHover, onHoverIn, scheduleOpen],
   );
 
   const handleHoverOut = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverOut)) onHoverOut(e);
-      close();
+      if (ctx.opensOnHover) close();
     },
-    [onHoverOut, close],
+    [ctx.opensOnHover, onHoverOut, close],
   );
 
   const handleFocus = useCallback(
@@ -531,6 +538,26 @@ export function TooltipContent({
   const contentStyle = useMemo(() => [styles.content, style], [style]);
 
   const handleDismiss = useCallback(() => ctx.setOpen(false), [ctx]);
+
+  // A tooltip opened by a tap has no pointer leaving to close it, and the web measures its anchor
+  // once. It closes on a tap elsewhere, and when the page scrolls it would sit over other content.
+  const closesOnTouchDismiss = isWeb && ctx.openOnPress && ctx.open;
+  useEffect(() => {
+    if (!closesOnTouchDismiss) return;
+    const dismissOutsideTrigger = (event: Event) => {
+      const trigger = ctx.triggerRef.current;
+      if (trigger instanceof HTMLElement && event.target instanceof Node) {
+        if (trigger.contains(event.target)) return;
+      }
+      handleDismiss();
+    };
+    window.addEventListener("scroll", handleDismiss, { capture: true, passive: true });
+    window.addEventListener("pointerdown", dismissOutsideTrigger, { capture: true });
+    return () => {
+      window.removeEventListener("scroll", handleDismiss, { capture: true });
+      window.removeEventListener("pointerdown", dismissOutsideTrigger, { capture: true });
+    };
+  }, [closesOnTouchDismiss, ctx.triggerRef, handleDismiss]);
 
   if (!ctx.open || !ctx.enabled) return null;
 

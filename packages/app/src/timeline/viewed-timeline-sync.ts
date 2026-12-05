@@ -30,7 +30,7 @@ import {
   processTimelineResponse,
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
-import { replaceWithCanonicalStream } from "@/types/stream";
+import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
@@ -297,6 +297,33 @@ function finalizeProcessedTimeline(input: {
   if (input.result.initResolution === "resolve") resolveInitDeferred(input.initKey);
 }
 
+function settleRecoveredTurn(input: {
+  session: SessionState | undefined;
+  payload: TimelineResponsePayload;
+  result: ProcessTimelineResponseOutput;
+  synchronized: boolean;
+}): ProcessTimelineResponseOutput {
+  const { session, payload, result, synchronized } = input;
+  if (!synchronized || result.head.length === 0) return result;
+
+  const agentId = payload.agentId;
+  const turn = (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))?.turn;
+  const heldTurn = session?.agentTimelineUnsettledTurn.get(agentId);
+  if (turn?.phase !== "idle" || !heldTurn) return result;
+  if (result.sideEffects.some(({ type }) => type === "catch_up")) return result;
+
+  // A turn end that happened offline is not a timeline row. Commit the live rows
+  // from that turn if the response covers all of them.
+  const covered = result.head.every(
+    ({ timelineCursor, turnId }) =>
+      (turnId ?? null) === heldTurn.turnId &&
+      timelineCursor?.epoch === payload.epoch &&
+      timelineCursor.seq <= payload.window.maxSeq,
+  );
+  if (!covered) return result;
+  return { ...result, commit: "apply", tail: flushHeadToTail(result.tail, result.head), head: [] };
+}
+
 function applyAuthoritativeTimelineResponse(input: {
   serverId: string;
   payload: TimelineResponsePayload;
@@ -333,12 +360,20 @@ function applyAuthoritativeTimelineResponse(input: {
     hasNewer: payload.hasNewer,
     error: payload.error,
   });
-  commitProcessedTimeline({ serverId, payload, result, timeline, currentCursor, synchronized });
+  const settledResult = settleRecoveredTurn({ session, payload, result, synchronized });
+  commitProcessedTimeline({
+    serverId,
+    payload,
+    result: settledResult,
+    timeline,
+    currentCursor,
+    synchronized,
+  });
   finalizeProcessedTimeline({
     serverId,
     agentId,
     initKey,
-    result,
+    result: settledResult,
     recoverGap: input.recoverGap,
   });
   return true;

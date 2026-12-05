@@ -391,8 +391,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.spacing[3],
     paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
   },
-  documentActive: { backgroundColor: theme.colors.surface1 },
-  documentPressFeedback: { backgroundColor: theme.colors.surface1 },
+  documentActive: { backgroundColor: theme.colors.surfaceHover },
+  documentPressFeedback: { backgroundColor: theme.colors.surfaceSelected },
   canvasInteraction: {
     backgroundColor: "transparent",
     borderColor: "transparent",
