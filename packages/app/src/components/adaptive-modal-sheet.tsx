@@ -1,5 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -23,6 +23,7 @@ import {
   useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -693,7 +694,36 @@ function CompactSheetBody({
   );
 }
 
-export function AdaptiveModalSheet({
+export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
+  const panelActive = useRetainedPanelActive();
+  const { visible, onClose, onDismiss } = props;
+  const dismissalPending = useRef(false);
+
+  const finishDismissal = useCallback(() => {
+    if (!dismissalPending.current) return;
+    dismissalPending.current = false;
+    onDismiss?.();
+  }, [onDismiss]);
+
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    if (visible) dismissalPending.current = true;
+    if (panelActive) return;
+
+    // Complete dismissal when the inactive commit removes the portal, including when
+    // a close animation was already running. Compact portal cleanup can also report dismissal.
+    if (visible) onClose();
+    finishDismissal();
+  }, [panelActive, visible, onClose, finishDismissal]);
+
+  // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
+  // so a chat that freezes on the next commit cannot strand the overlay above another screen.
+  return !isWeb || panelActive ? (
+    <AdaptiveModalSheetPresentation {...props} onDismiss={isWeb ? finishDismissal : onDismiss} />
+  ) : null;
+}
+
+function AdaptiveModalSheetPresentation({
   header,
   showCloseButton = true,
   visible,
