@@ -39,7 +39,14 @@ export default defineConfig({
       resolveId(source) {
         if (source === "lucide-react-native") return LUCIDE_CATALOG_ID;
         const icon = /^lucide-react-native\/icons\/([\w-]+)$/.exec(source);
-        if (icon) return `${LUCIDE_ICON_ID_PREFIX}${icon[1]}`;
+        if (!icon) return;
+        // A misspelled icon file fails here as it does in Metro.
+        const file = path.resolve(
+          resolvePackageEntry("lucide-react-native"),
+          `dist/esm/icons/${icon[1]}.mjs`,
+        );
+        if (!fs.existsSync(file)) throw new Error(`lucide-react-native has no icon "${icon[1]}"`);
+        return `${LUCIDE_ICON_ID_PREFIX}${icon[1]}`;
       },
       load(id) {
         if (id.startsWith(LUCIDE_ICON_ID_PREFIX)) {
