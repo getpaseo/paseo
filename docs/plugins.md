@@ -433,7 +433,9 @@ query cache. Explicit SDK targets follow the [host API contract](../public-docs/
 
 Workspace panels, Command Center items, and client slash commands are client contributions. The
 daemon transports their compiled bundle without interpreting placement or callbacks. Panel props
-contain workspace and agent IDs. Required-selector hooks read normalized client state synchronously
+carry `workspaceId`, validated read-only `params` (with host-enforced `agentId` on agent panels),
+`revision`, and `tab`; optional `identity(params)` sets the coalescing key on the persisted
+`plugin` target. Required-selector hooks read normalized client state synchronously
 and use shallow equality, so a panel does not subscribe to fields it does not render. Command
 callbacks materialize their snapshots only when invoked. Contribution discovery and panel opening
 never fetch active context through plugin RPC. Snapshot DTOs are deeply readonly and frozen at
@@ -442,8 +444,8 @@ runtime so plugin code cannot mutate normalized app state or a memoized selectio
 current installed-plugin catalog. A missing contribution renders unavailable inside the tab.
 Panels declare `locations: ["workspace", "explorer"]` to opt into Explorer hosting; omission means
 workspace only. Location controls hosting, not context. An agent panel target keeps its `agentId`
-when moved between hosts. Explorer configuration can create workspace-context panels and remove
-existing agent-context instances, but it cannot create an agent panel without an agent-aware command.
+and `params` when moved between hosts. UI launchers only offer workspace-context panels whose
+`params` schema accepts `{}`.
 
 `AgentChat` renders the agent tab's own chain (`AgentPanelContent` in
 `packages/app/src/panels/agent-panel.tsx`) through `packages/app/src/agent-embed`. The chain takes
@@ -801,6 +803,20 @@ image, binary) with its stat from a bounded sniff, which is how Source claims te
 read. See the [public file panel reference](../public-docs/plugins/reference.md#file-panels) for
 the author API, selection, `DocumentFrame`, and the version requirement. The examples live in
 `plugin-examples/pdf-panel` and `plugin-examples/markdown-panel`.
+
+## HtmlFrame
+
+`HtmlFrame` (`packages/app/src/html-frame`) runs HTML in a sandboxed frame for plugins; the
+[public reference](../public-docs/plugins/reference.md#htmlframe) owns the author API. It reuses the
+file preview hardening: `file-panels/html-preview-csp.ts` builds the policy,
+`html-preview-navigation.ts` guards the native WebView. Web uses a `sandbox="allow-scripts"`
+`srcdoc` iframe verified with a per-mount bootstrap token before flushing queued host messages,
+native wraps the WebView in a sized `View` so inline auto-height frames work inside scrolling lists,
+and one bootstrap script (`bootstrap.ts`) gives the page the same `window.parent.postMessage`
+contract on both. A `srcdoc` iframe inherits its embedder's CSP. Neither the daemon's web UI
+(`web-ui.ts`), nor the desktop `paseo://` protocol handler, nor `index.html` sets one, so allowed
+CDN scripts load; a reverse proxy that adds a `Content-Security-Policy` header to the app page would
+also bind the frame and block them.
 
 ## Contribute buttons
 

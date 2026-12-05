@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { Check, Eye, EyeOff, Link2 } from "lucide-react-native";
+import { Check, Eye, EyeOff, Form, Link, Link2 } from "lucide-react-native";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations } from "@/runtime/host-runtime";
 import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";
@@ -212,11 +212,17 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
       {
         value: "form",
         label: t("pairing.direct.modes.form"),
+        icon: ({ color, size }) => <Form color={color} size={size} />,
         testID: "direct-mode-form",
         disabled: !formAvailable,
         ...(formAvailable ? {} : { tooltip: t("pairing.direct.modes.uriOnlyLink") }),
       },
-      { value: "uri", label: t("pairing.direct.modes.uri"), testID: "direct-mode-uri" },
+      {
+        value: "uri",
+        label: t("pairing.direct.modes.uri"),
+        icon: ({ color, size }) => <Link color={color} size={size} />,
+        testID: "direct-mode-uri",
+      },
     ],
     [formAvailable, t],
   );

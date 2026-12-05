@@ -251,11 +251,15 @@ describe("control geometry", () => {
     }
   });
 
-  it("keeps segmented controls ghost with button-radius segments in a button-sized track", () => {
+  it("keeps segmented controls in an inset pill track sized to match buttons", () => {
     const geometry = createControlGeometry(theme);
 
-    expect(geometry.segmentedContainerSm.padding).toBe(0);
-    expect(geometry.segmentedContainerMd.padding).toBe(0);
+    expect(geometry.segmentedContainerSm.padding).toBe(2);
+    expect(geometry.segmentedContainerMd.padding).toBe(2);
+    expect(geometry.segmentedContainerSm.gap).toBe(2);
+    expect(geometry.segmentedContainerMd.gap).toBe(2);
+    expect(geometry.segmentedContainerSm.borderRadius).toBe(geometry.buttonSm.borderRadius);
+    expect(geometry.segmentedContainerMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedSegmentSm.borderRadius).toBe(geometry.buttonSm.borderRadius);
     expect(geometry.segmentedSegmentMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedContainerSm.minHeight).toEqual(geometry.buttonSm.minHeight);

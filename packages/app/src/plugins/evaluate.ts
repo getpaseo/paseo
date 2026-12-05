@@ -17,6 +17,7 @@ import { type PluginCleanup } from "@getpaseo/plugin";
 import {
   type PluginClientContext,
   type PluginAgentPanelContribution,
+  type PluginPanelParamsSchema,
   type PluginWorkspacePanelContribution as WorkspacePanelInput,
   type PluginScreenProps,
   type PluginScreenTitle,
@@ -77,6 +78,14 @@ function normalizePanelLocations(
     throw new Error(`Workspace panel ${panelId} has duplicate locations`);
   }
   return normalized;
+}
+
+function normalizePanelMinWidth(label: string, minWidth: unknown): number | undefined {
+  if (minWidth === undefined) return undefined;
+  if (typeof minWidth !== "number" || !Number.isFinite(minWidth) || minWidth <= 0) {
+    throw new Error(`${label} minWidth must be a positive finite number`);
+  }
+  return minWidth;
 }
 
 function isComponentType(value: unknown): boolean {
@@ -255,7 +264,14 @@ export function runPluginClientBundle(
       () => ids.delete(normalizedId),
     );
   }
-  function registerPanel(contribution: PluginWorkspacePanelContribution): PluginCleanup {
+  type EvaluatedPanelRegistrationInput =
+    | (Omit<Extract<PluginWorkspacePanelContribution, { context: "workspace" }>, "paramsSchema"> & {
+        params?: PluginPanelParamsSchema;
+      })
+    | (Omit<Extract<PluginWorkspacePanelContribution, { context: "agent" }>, "paramsSchema"> & {
+        params?: PluginPanelParamsSchema;
+      });
+  function registerPanel(contribution: EvaluatedPanelRegistrationInput): PluginCleanup {
     const normalizedId = requireId(contribution.id, "workspace panel id");
     if (workspacePanelIds.has(normalizedId)) {
       throw new Error(`Duplicate workspace panel: ${normalizedId}`);
@@ -266,18 +282,48 @@ export function runPluginClientBundle(
     if (typeof contribution.Component !== "function") {
       throw new Error(`Workspace panel ${normalizedId} is not a component`);
     }
+    let paramsSchema: PluginPanelParamsSchema | undefined;
+    if (contribution.params !== undefined) {
+      if (!contribution.params || typeof contribution.params.safeParse !== "function") {
+        throw new Error(`Workspace panel ${normalizedId} has invalid params schema`);
+      }
+      paramsSchema = contribution.params;
+    }
+    if (contribution.identity !== undefined && typeof contribution.identity !== "function") {
+      throw new Error(`Workspace panel ${normalizedId} has invalid identity function`);
+    }
     const locations = normalizePanelLocations(normalizedId, contribution.locations);
+    const minWidth = normalizePanelMinWidth(
+      `Workspace panel ${normalizedId}`,
+      contribution.minWidth,
+    );
     workspacePanelIds.add(normalizedId);
-    return register(
-      collector.workspacePanels,
-      {
-        ...contribution,
-        id: normalizedId,
-        title,
-        icon,
-        locations,
-      },
-      () => workspacePanelIds.delete(normalizedId),
+    const evaluated: EvaluatedPlugin["workspacePanels"][number] =
+      contribution.context === "agent"
+        ? {
+            id: normalizedId,
+            title,
+            icon,
+            context: "agent",
+            locations,
+            ...(minWidth !== undefined ? { minWidth } : {}),
+            ...(paramsSchema ? { paramsSchema } : {}),
+            ...(contribution.identity ? { identity: contribution.identity } : {}),
+            Component: contribution.Component,
+          }
+        : {
+            id: normalizedId,
+            title,
+            icon,
+            context: "workspace",
+            locations,
+            ...(minWidth !== undefined ? { minWidth } : {}),
+            ...(paramsSchema ? { paramsSchema } : {}),
+            ...(contribution.identity ? { identity: contribution.identity } : {}),
+            Component: contribution.Component,
+          };
+    return register(collector.workspacePanels, evaluated, () =>
+      workspacePanelIds.delete(normalizedId),
     );
   }
   const pluginContext: PluginClientContext = {
@@ -444,6 +490,7 @@ export function runPluginClientBundle(
       }
       if (typeof contribution.Component !== "function")
         throw new Error(`File panel ${panelId} is not a component`);
+      const minWidth = normalizePanelMinWidth(`File panel ${panelId}`, contribution.minWidth);
       filePanelIds.add(panelId);
       return register(
         collector.filePanels,
@@ -452,6 +499,7 @@ export function runPluginClientBundle(
           id: panelId,
           title,
           icon,
+          ...(minWidth !== undefined ? { minWidth } : {}),
           files: {
             extensions: [...files.extensions],
             ...(files.filenames ? { filenames: [...files.filenames] } : {}),
@@ -460,17 +508,31 @@ export function runPluginClientBundle(
         () => filePanelIds.delete(panelId),
       );
     },
-    addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>) {
-      return registerPanel({ ...contribution, context: "agent" });
+    addAgentPanel(
+      contribution:
+        | PluginAgentPanelContribution<PluginText, PluginPanelParamsSchema>
+        | PluginAgentPanelContribution<PluginText>,
+    ) {
+      return registerPanel({
+        ...contribution,
+        context: "agent",
+      } as Parameters<typeof registerPanel>[0]);
     },
-    addWorkspacePanel(input: WorkspacePanelInput<PluginText>) {
+    addWorkspacePanel(
+      input:
+        | WorkspacePanelInput<PluginText, PluginPanelParamsSchema>
+        | WorkspacePanelInput<PluginText>,
+    ) {
       // COMPAT(pluginAgentPanelAlias): added in v0.13.0, remove after 2027-04-23
       if (input.context === "agent") return pluginContext.addAgentPanel(input);
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       if (input.context !== undefined && input.context !== "workspace") {
         throw new Error(`Workspace panel ${input.id} has invalid context`);
       }
-      return registerPanel({ ...input, context: "workspace" });
+      return registerPanel({
+        ...input,
+        context: "workspace",
+      } as Parameters<typeof registerPanel>[0]);
     },
     addCommandCenterItem(contribution: PluginCommandCenterItemContribution) {
       const normalizedId = requireId(contribution.id, "Command Center item id");

@@ -230,6 +230,7 @@ function buttonPages(
         id: buttonPageId(key, itemPath),
         title: item.title,
         hoverIntent: item.behavior.kind === "menu",
+        scrollable: item.behavior.kind === "menu",
         content: render(item.behavior, itemPath),
       },
       ...buttonPages(key, item.behavior, itemPath, render),
@@ -336,6 +337,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
           side={composer ? "top" : "bottom"}
           align={composer ? "start" : "end"}
           offset={composer ? 12 : 4}
+          scrollable={button.behavior.kind === "menu"}
           pages={pages}
         >
           <ButtonSurfaceBody view={view} behavior={button.behavior} path={ROOT_PATH} />
@@ -525,6 +527,7 @@ function buttonsMenu(entries: readonly RegisteredPluginButton[]): PluginButtonsM
         id: buttonPageId(entry.key, ROOT_PATH),
         title: entry.button.title,
         hoverIntent: false,
+        scrollable: behavior.kind === "menu",
         content: render(behavior, ROOT_PATH),
       },
       ...buttonPages(entry.key, behavior, ROOT_PATH, render),
@@ -540,6 +543,7 @@ function OverflowSurface({ entries }: { entries: readonly RegisteredPluginButton
     <PluginPopoverSurface
       sheetTitle={t("workspace.git.actions.moreActions")}
       align="end"
+      scrollable
       pages={menu.pages}
     >
       {menu.rows}

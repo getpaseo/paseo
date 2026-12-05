@@ -1930,19 +1930,19 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
   },
   comboboxItemHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   comboboxItemHoveredElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemPressed: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemPressedElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemDisabled: {
     opacity: 0.55,

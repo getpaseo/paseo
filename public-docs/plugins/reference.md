@@ -1228,6 +1228,13 @@ of its items, else the first host.
 `Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
 closes the popover.
 
+Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
+(`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
+80% screen height with host bottom safe-area clearance on compact layouts). Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from
+`@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`)
+so one layout works identically in desktop popovers and mobile bottom sheets.
+
 Render the item with the sidebar kit from `@getpaseo/plugin/client/ui`:
 
 | Component          | Props and behavior                                                                                                                                                                                                                                                                                 |
@@ -1245,7 +1252,7 @@ import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
   return (
-    <Pressable onPress={() => openScreen({ screenId: "sync" })}>
+    <Pressable style={{ padding: 12 }} onPress={() => openScreen({ screenId: "sync" })}>
       <Text style={{ color: theme.colors.foreground }}>Open sync history</Text>
     </Pressable>
   );
@@ -1579,10 +1586,12 @@ would fight Paseo's gestures. They accept React Native props and refs.
   a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
   the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
   can lose the swipe to a panel on iOS and Android.
-- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
-  below.
+- **Every scroller in a modal or popover.** In a compact sheet, the list shares the sheet's drag, as described
+  below. Popovers have no host scroll wrapper, so wrap scrollable popover bodies in `<ScrollView>` or
+  `<FlatList>` (`style={{ flex: 1 }}` inside a `<View style={{ flex: 1, minHeight: 0 }}>` container);
+  they render ordinary scrollers in desktop popovers and sheet-aware scrollers in compact bottom sheets.
 
-A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+A vertical scroller outside a modal or popover behaves the same from either import. Do not import bottom-sheet
 or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
@@ -2177,23 +2186,44 @@ export default function contribute(client: PluginClientContext) {
 
 `addWorkspacePanel` and `addAgentPanel` fields:
 
-| Field       | Required | Meaning                                                       |
-| ----------- | -------- | ------------------------------------------------------------- |
-| `id`        | Yes      | Plugin-local panel ID.                                        |
-| `title`     | Yes      | Workspace-tab title.                                          |
-| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).    |
-| `locations` | No       | `workspace` and/or `explorer`. Defaults to `workspace`.       |
-| `Component` | Yes      | React Native component matching the selected context's props. |
+| Field       | Required | Meaning                                                                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Yes      | Plugin-local panel ID.                                                                                                                          |
+| `title`     | Yes      | Workspace-tab title.                                                                                                                            |
+| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                                      |
+| `locations` | No       | `workspace` and/or `explorer`. Defaults to `workspace`.                                                                                         |
+| `minWidth`  | No       | Positive finite minimum width in px when shown in desktop Explorer. Ignored on mobile overlays and capped so the main workspace keeps >= 360px. |
+| `params`    | No       | Zod schema validating flat `string \| number \| undefined` caller inputs (`agentId` is added by the host for `addAgentPanel`).                  |
+| `identity`  | No       | `(params) => string` coalescing key. Tabs with the same key reuse one tab; omit for one tab per workspace (or per `agentId`).                   |
+| `Component` | Yes      | React Native component receiving `PluginWorkspacePanelProps<Params>` or `PluginAgentPanelProps<ExtraParams>`.                                   |
 
 Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, `navigation`,
-`openScreen`, `workspaceId`, read-only `params`, `revision`, and `tab`. Workspace panels have empty
-`PluginWorkspacePanelParams`; agent panels have `PluginAgentPanelParams` containing `agentId`.
-`openScreen({ screenId, params })` opens one of this plugin's screens on the panel's host; unknown
-screen IDs throw. `openScreen` on panels requires a Paseo app newer than 0.19.1; set
-[`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.
-`revision` increments whenever params are re-sent to the same tab, including an
-identical request. `tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires
-Paseo 0.19.0 or later.
+`openScreen`, `workspaceId`, read-only `params`, `revision`, and `tab`:
+
+- **`params`** are caller-sent, read-only inputs and retargeting hints validated by the panel's `params` schema. Workspace panels default to `{}`; agent panels always include required `agentId: string` alongside any schema fields. Panels whose `params` schema rejects `{}` are omitted from parameterless UI tab launchers.
+- **`identity(params)`** controls tab coalescing. When omitted, a workspace panel keeps one tab per workspace and an agent panel keeps one tab per `agentId`. When provided, tabs with the same key coalesce and different keys open separate tabs; any param excluded from `identity(params)` acts as a retargeting hint.
+- **`revision`** increments every time `workspaceLayout.open` delivers or re-sends `params` to the same tab (with `"reveal"` or `"background"`), including an identical request.
+- **`tab.state`** is panel-owned, opaque persisted JSON (never passed to `workspaceLayout.open`), preserved across in-place `params` updates, `revision` bumps, and app reloads. `tab.id` is the tab's ID in the [workspace layout](#workspace-layout). It requires Paseo 0.19.0 or later.
+- **`openScreen({ screenId, params })`** opens one of this plugin's screens on the panel's host; unknown screen IDs throw. `openScreen` on panels requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.
+
+```tsx
+const prParams = z.object({
+  prNumber: z.number(),
+  commentId: z.string().optional(), // excluded from identity -> retargeting hint
+});
+
+client.addWorkspacePanel({
+  id: "pr",
+  title: "Pull Request",
+  icon: "GitPullRequest",
+  params: prParams,
+  identity: (p) => String(p.prNumber),
+  Component({ params, revision, tab }) {
+    // params is Readonly<{ prNumber: number; commentId?: string }>
+    return null;
+  },
+});
+```
 
 `visible` is `true` while the user can see the tab: it is its pane's active tab, its pane is shown,
 and its workspace is on screen. It turns `false` when the user switches tabs, hides the Explorer, or
@@ -2362,9 +2392,12 @@ has this command, a `/aside` slash command, and an outline panel that follows th
 For example, closing a terminal tab kills the terminal. `focus`, `close`, and `closePane` do nothing
 when no tab or pane has the id.
 
-A `target` is `{ panelId, params? }`. By default, `open` reveals: if a tab of the same panel and
-identity is open, Paseo focuses it where it is and sends it the params again with a new `revision`.
-`placement` only decides where a tab that is not open yet goes. To move an open tab, call `move`.
+A `target` is `{ panelId, params? }`. `params` must be a flat record of `string`, finite `number`,
+or `undefined` values (validated against the panel's registered Zod schema; invalid params throw
+`Panel "<id>" does not accept these params`). By default, `open` reveals: if a tab of the same panel
+and `identity` key is open, Paseo focuses it where it is, updates its `params` in place, preserves
+`tab.state`, and increments `revision`. `placement` only decides where a tab that is not open yet
+goes. To move an open tab, call `move`.
 
 | `placement`                              | Where the tab goes                                                                                                                                                                      |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2392,7 +2425,9 @@ have loaded.
 ### Panel IDs
 
 A panel ID is `<pluginId>/<panelId>`. A bare ID means your own panel. Reads always return the
-qualified form. A workspace panel takes no params, and an agent panel takes `{ agentId }`.
+qualified form. Without a `params` schema, a workspace panel accepts `{}` and an agent panel accepts
+`{ agentId }`; with `params`, the panel accepts the schema's flat fields (plus `agentId` for agent
+panels).
 
 Paseo's own panels use the `paseo` namespace:
 
@@ -2513,13 +2548,14 @@ export default function contribute(client: PluginClientContext) {
 `addFilePanel` takes a `PluginFilePanelContribution` and returns an idempotent cleanup function.
 Paseo also removes the registration when the client entry is unloaded.
 
-| Field       | Required | Meaning                                                                                 |
-| ----------- | -------- | --------------------------------------------------------------------------------------- |
-| `id`        | Yes      | Plugin-local ID matching `^[a-z][a-z0-9-]*$`.                                           |
-| `title`     | Yes      | Non-empty label in the picker, the Open with menu, and Settings → Chat & panes → Files. |
-| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                              |
-| `files`     | Yes      | `{ extensions: readonly string[]; filenames?: readonly string[] }`.                     |
-| `Component` | Yes      | Component receiving `PluginFilePanelProps`.                                             |
+| Field       | Required | Meaning                                                                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Yes      | Plugin-local ID matching `^[a-z][a-z0-9-]*$`.                                                                                                   |
+| `title`     | Yes      | Non-empty label in the picker, the Open with menu, and Settings → Chat & panes → Files.                                                         |
+| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                                      |
+| `files`     | Yes      | `{ extensions: readonly string[]; filenames?: readonly string[] }`.                                                                             |
+| `minWidth`  | No       | Positive finite minimum width in px when shown in desktop Explorer. Ignored on mobile overlays and capped so the main workspace keeps >= 360px. |
+| `Component` | Yes      | Component receiving `PluginFilePanelProps`.                                                                                                     |
 
 Extensions have no leading dot and match without case sensitivity. Filenames match the exact
 basename, including case. Selectors contain no paths, globs, or wildcards. Use `extensions: []`
@@ -2675,6 +2711,55 @@ Complete directory examples:
 
 - [PDF panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/pdf-panel): `useFileUrl` with `Loading` and `DocumentFrame`.
 - [Markdown panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-panel): a bundled CodeMirror editor that reads once, saves with `writeText`, and resolves conflicts, with read-only native text.
+
+## HtmlFrame {#htmlframe}
+
+Import `HtmlFrame` from `@getpaseo/plugin/client/ui` to run agent-written or third-party HTML in an
+isolated frame on every platform. It is for any surface, not only file panels.
+
+```tsx
+import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
+
+const ref = useRef<HtmlFrameHandle>(null);
+<HtmlFrame
+  ref={ref}
+  html={html}
+  csp={{ resourceDomains: ["https://cdn.jsdelivr.net/npm/"] }}
+  onMessage={(message) => console.log(message)}
+/>;
+```
+
+| Prop                  | Meaning                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | A document or a fragment. Paseo puts a doctype, the policy, a viewport and a bootstrap script before it.                                 |
+| `csp.resourceDomains` | Origins for scripts, styles, images, fonts and media: `https://host[:port][/path/]`, optional leading `*.`.                              |
+| `csp.connectDomains`  | Origins for fetch, XHR, WebSocket and EventSource: `https://…` or `wss://…`. Default none.                                               |
+| `autoHeight`          | `{ min, max }` in px (default `{ min: 80, max: 1400 }`), or `false` to use `height`. Use `fill` or a fixed `height` for `100vh` layouts. |
+| `height`, `fill`      | A fixed height (when `autoHeight` is omitted or `false`, or starting height with `autoHeight`), or fill the parent (`flex: 1`).          |
+| `scrollEnabled`       | Scroll inside the frame. Default off when auto-sizing (on if the content outgrows `max`), on otherwise.                                  |
+| `active`              | `false` unmounts the frame on web and native and keeps a placeholder of the last height.                                                 |
+| `onContentHeight`     | Receives `{ height }` in px, before clamping.                                                                                            |
+| `onMessage`           | Every JSON value the page posts with `window.parent.postMessage(value, "*")`.                                                            |
+| `onError`             | Receives a discriminated `HtmlFrameErrorEvent` (`type`: `"csp"`, `"script"`, `"message"`, `"navigation"`, or `"load"`) with `message`.   |
+| `onLoad`, `testID`    | Load callback and test identifier.                                                                                                       |
+
+`ref.postMessage(value)` delivers a JSON value to the page as a `message` event whose `source` is
+`window.parent`. Both directions allow 4 MB per message. A message posted before the page loads is
+held until it has, but the page may register its listener later, so have the page announce itself
+first.
+
+The page cannot use storage, cookies, popups, forms, downloads or navigation, and has no network
+beyond the `csp` origins. It sees `document.documentElement.dataset.paseoPlatform` set to `"ios"`,
+`"android"` or `"web"`. Only `https` and `wss` origins are accepted; wildcard-only, scheme-only,
+`http`, IP-address and quoted entries are dropped and reported through `onError` (`type: "csp"`). A
+page that navigates itself cannot be stopped before the request on web: on web the frame is replaced
+with an empty page, queued messages are dropped, and `onError` reports `type: "navigation"`; on
+native the navigation is refused. Anything the page can read inside the frame, it can send to an
+origin in `connectDomains`, so list only origins the user approved.
+
+**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
+(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
 
 ## Command Center items
 
@@ -3086,7 +3171,7 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover.
+`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
@@ -3109,7 +3194,7 @@ import { Text, View } from "react-native";
 
 function ReviewSummary({ theme }: PluginPopoverProps) {
   return (
-    <View>
+    <View style={{ padding: 12 }}>
       <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
     </View>
   );
@@ -3260,8 +3345,13 @@ Render a React Native icon or indicator within the supplied size. Paseo bounds t
 owns all pointer interaction. The icon component can use plugin hooks.
 
 `PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
-Render the body only; Paseo owns anchoring, scrolling, padding, and sheet presentation. Content can
-use `usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
+Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
+sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
+your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui`
+(`Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer` inside `<View style={{ flex: 1, minHeight: 0 }}>`)
+so one layout works identically in desktop popovers and mobile bottom sheets. Content can use
+`usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
 
 The target context is one of:
 

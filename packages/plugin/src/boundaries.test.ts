@@ -245,8 +245,137 @@ describe("plugin panel SDK boundary", () => {
         client.addScreen({ id: "details", title: "Details", Component: Screen });
         client.addWorkspacePanel({ id: "old-workspace", title: "Old", icon: "File", context: "workspace", Component: OldWorkspace });
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
-        client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", Component: OldWorkspace });
-        client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", Component: Agent });
+        client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", locations: ["explorer"], minWidth: 480, Component: OldWorkspace });
+        client.addAgentPanel({ id: "agent", title: "Agent", icon: "File", locations: ["explorer"], minWidth: 520, Component: Agent });
+        client.addFilePanel({ id: "pdf", title: "PDF", icon: "File", files: { extensions: ["pdf"] }, minWidth: 480, Component: () => null });
+        // @ts-expect-error minWidth must be a number
+        client.addWorkspacePanel({ id: "bad-width-ws", title: "Bad", icon: "File", minWidth: "480", Component: OldWorkspace });
+        // @ts-expect-error minWidth must be a number
+        client.addAgentPanel({ id: "bad-width-agent", title: "Bad", icon: "File", minWidth: "520", Component: Agent });
+        // @ts-expect-error minWidth must be a number
+        client.addFilePanel({ id: "bad-width-file", title: "Bad", icon: "File", files: { extensions: ["pdf"] }, minWidth: "480", Component: () => null });
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("infers author-defined params and identity on workspace and agent panels", () => {
+    expect(
+      typeErrors(`
+      import {
+        type PluginAgentPanelProps,
+        type PluginClientContext,
+        type PluginPanelTargetParams,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      import { z } from "zod";
+      const prSchema = z.object({ prNumber: z.number(), commentId: z.string().optional() });
+      function ExternalPrPanel({ params, revision }: PluginWorkspacePanelProps<z.infer<typeof prSchema>>) {
+        const pr: number = params.prNumber;
+        const comment: string | undefined = params.commentId;
+        const rev: number = revision;
+        // @ts-expect-error params are read-only
+        params.prNumber = 2;
+        void rev;
+        void comment;
+        return null;
+      }
+      function ExternalAgentReview({ params }: PluginAgentPanelProps<{ file: string; line?: number }>) {
+        const agentId: string = params.agentId;
+        const file: string = params.file;
+        const line: number | undefined = params.line;
+        // @ts-expect-error params are read-only
+        params.agentId = "other";
+        void agentId;
+        void file;
+        void line;
+        return null;
+      }
+      function MismatchedWorkspace({ params }: PluginWorkspacePanelProps<{ wrong: string }>) {
+        void params.wrong;
+        return null;
+      }
+      function contribute(client: PluginClientContext) {
+        const targetParams: PluginPanelTargetParams = { a: "x", b: 1, c: undefined };
+        void targetParams;
+        client.addWorkspacePanel({
+          id: "pr",
+          title: "PR",
+          icon: "GitPullRequest",
+          params: prSchema,
+          identity: (p) => String(p.prNumber),
+          Component: ({ params, revision, tab }) => {
+            const n: number = params.prNumber;
+            const c: string | undefined = params.commentId;
+            const r: number = revision;
+            void tab.id;
+            void n;
+            void c;
+            void r;
+            return null;
+          },
+        });
+        client.addWorkspacePanel({
+          id: "pr-external",
+          title: "PR",
+          icon: "GitPullRequest",
+          params: prSchema,
+          Component: ExternalPrPanel,
+        });
+        client.addAgentPanel({
+          id: "agent-review",
+          title: "Review",
+          icon: "Scan",
+          params: z.object({ file: z.string(), line: z.number().optional() }),
+          identity: (p) => \`\${p.agentId}:\${p.file}\`,
+          Component: ({ params }) => {
+            const agentId: string = params.agentId;
+            const file: string = params.file;
+            const line: number | undefined = params.line;
+            void agentId;
+            void file;
+            void line;
+            return null;
+          },
+        });
+        client.addAgentPanel({
+          id: "agent-review-external",
+          title: "Review",
+          icon: "Scan",
+          params: z.object({ file: z.string(), line: z.number().optional() }),
+          Component: ExternalAgentReview,
+        });
+        client.addWorkspacePanel({
+          id: "nested-bad",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error params values must be flat string | number | undefined
+          params: z.object({ nested: z.object({ a: z.string() }) }),
+          Component: () => null,
+        });
+        client.addAgentPanel({
+          id: "bool-bad",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error params values must be flat string | number | undefined
+          params: z.object({ flag: z.boolean() }),
+          Component: () => null,
+        });
+        client.addWorkspacePanel({
+          id: "mismatched-schema",
+          title: "Bad",
+          icon: "File",
+          params: prSchema,
+          // @ts-expect-error Component params must match the registered params schema
+          Component: MismatchedWorkspace,
+        });
+        client.addWorkspacePanel({
+          id: "missing-schema",
+          title: "Bad",
+          icon: "File",
+          // @ts-expect-error cannot require custom params without registering a params schema
+          Component: MismatchedWorkspace,
+        });
       }
     `),
     ).toEqual([]);
@@ -1212,6 +1341,82 @@ describe("composer pill item SDK boundary", () => {
         // @ts-expect-error onPress is required on ComposerPill
         void (<ComposerPill icon="Inbox" label="Inbox" />);
         return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("HtmlFrame SDK boundary", () => {
+  it("exposes HtmlFrame and its evolvable event, CSP, and handle contracts from client UI", () => {
+    expect(
+      typeErrors(`
+      import { useRef } from "react";
+      import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
+      import {
+        HtmlFrame,
+        type HtmlFrameContentHeightEvent,
+        type HtmlFrameCsp,
+        type HtmlFrameErrorEvent,
+        type HtmlFrameHandle,
+        type HtmlFrameProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function Surface(_props: PluginSurfaceProps) {
+        const ref = useRef<HtmlFrameHandle>(null);
+        const csp: HtmlFrameCsp = {
+          resourceDomains: ["https://cdn.jsdelivr.net/npm/"],
+          connectDomains: ["https://api.example.com", "wss://live.example.com"],
+        };
+        const onContentHeight = (event: HtmlFrameContentHeightEvent) => {
+          const px: number = event.height;
+          void px;
+        };
+        const onError = (event: HtmlFrameErrorEvent) => {
+          if (event.type === "csp") {
+            const list: "resourceDomains" | "connectDomains" = event.list;
+            const entry: string | undefined = event.entry;
+            void [list, entry];
+          } else if (event.type === "message") {
+            const direction: "inbound" | "outbound" = event.direction;
+            void direction;
+          } else if (
+            event.type === "script" ||
+            event.type === "navigation" ||
+            event.type === "load"
+          ) {
+            const text: string = event.message;
+            void text;
+          }
+        };
+        const props: HtmlFrameProps = {
+          html: "<p>hi</p>",
+          csp,
+          autoHeight: { min: 80, max: 600 },
+          onContentHeight,
+          onError,
+          onMessage: (message) => {
+            ref.current?.postMessage({ ack: message });
+          },
+        };
+        return (
+          <>
+            <HtmlFrame ref={ref} {...props} />
+            <HtmlFrame html="<p>fixed</p>" height={240} />
+            <HtmlFrame html="<p>fill</p>" fill />
+            {/* @ts-expect-error html is required */}
+            <HtmlFrame height={200} />
+            {/* @ts-expect-error onError receives a discriminated event object, not a bare string */}
+            <HtmlFrame html="<p>x</p>" onError={(message: string) => void message} />
+            {/* @ts-expect-error onContentHeight receives an object with height, not a bare number */}
+            <HtmlFrame html="<p>x</p>" onContentHeight={(height: number) => void height} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Surface });
+        return () => {};
       }
     `),
     ).toEqual([]);
