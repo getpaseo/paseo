@@ -16,11 +16,49 @@ export interface WorkspaceCommandCenterLabelChoice {
   icon?: CommandCenterIcon;
 }
 
+export interface WorkspaceFileSearchContributionInput {
+  sectionTitle: string;
+  title: string;
+  placeholder: string;
+  icon?: CommandCenterIcon;
+  shortcutKeys?: ShortcutKey[][];
+}
+
+/**
+ * Single owner of the `Search files` Command Center action and sub-list definition. Registered
+ * whenever a workspace route is active (even while the workspace directory is still loading), so
+ * the `Search files` action and `Cmd+P` share the exact same availability rule and sub-list.
+ */
+export function buildWorkspaceFileSearchContribution(
+  input: WorkspaceFileSearchContributionInput,
+): CommandCenterContribution {
+  return {
+    id: "search-files",
+    group: "workspace",
+    groupRank: -1,
+    rank: 0.5,
+    keywords: ["search", "files", "find", "open", "quick", "path"],
+    visibility: "always",
+    presentation: {
+      kind: "action",
+      title: input.title,
+      sectionTitle: input.sectionTitle,
+      icon: input.icon,
+      shortcutKeys: input.shortcutKeys,
+      testId: "command-center-search-files",
+    },
+    sublist: {
+      kind: "workspace-files",
+      id: COMMAND_CENTER_FILES_SUBLIST_ID,
+      title: input.title,
+      placeholder: input.placeholder,
+    },
+  };
+}
+
 export interface WorkspaceCommandCenterLabels {
   section: string;
   newAgent: string;
-  searchFiles: string;
-  searchFilesPlaceholder: string;
   newTerminal: string;
   newBrowser: string;
   splitRight: string;
@@ -67,7 +105,6 @@ export interface WorkspaceCommandCenterLabels {
 
 export interface WorkspaceCommandCenterIcons {
   newAgent?: CommandCenterIcon;
-  searchFiles?: CommandCenterIcon;
   newTerminal?: CommandCenterIcon;
   newBrowser?: CommandCenterIcon;
   splitRight?: CommandCenterIcon;
@@ -564,28 +601,6 @@ function buildCreationContributions(
       action: { id: "workspace.agent.new", scope: "workspace" },
       visibility: "always",
     }),
-    {
-      id: "search-files",
-      group: "workspace",
-      groupRank: -1,
-      rank: 0.5,
-      keywords: ["search", "files", "find", "open", "quick", "path"],
-      visibility: "always",
-      presentation: {
-        kind: "action",
-        title: source.labels.searchFiles,
-        sectionTitle: source.labels.section,
-        icon: source.icons.searchFiles,
-        shortcutKeys: source.shortcuts.searchFiles,
-        testId: "command-center-search-files",
-      },
-      sublist: {
-        kind: "workspace-files",
-        id: COMMAND_CENTER_FILES_SUBLIST_ID,
-        title: source.labels.searchFiles,
-        placeholder: source.labels.searchFilesPlaceholder,
-      },
-    },
   ];
   const primary = source.gitActions.primary;
   if (primary) contributions.push(buildGitContribution(source, primary, 1, "always"));

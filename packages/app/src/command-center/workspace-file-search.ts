@@ -60,6 +60,9 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   const client = useSessionStore((state) =>
     serverId ? (state.sessions[serverId]?.client ?? null) : null,
   );
+  const hasHydratedWorkspaces = useSessionStore((state) =>
+    serverId ? state.sessions[serverId]?.hasHydratedWorkspaces === true : false,
+  );
   const [state, setState] = useState<WorkspaceFileSearchState>(EMPTY_STATE);
   const sourceKey = useMemo(
     () => (serverId && workspaceId && cwd && client ? `${serverId}\0${workspaceId}\0${cwd}` : null),
@@ -68,6 +71,9 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   const requestKey = useMemo(
     () => (input.enabled && sourceKey ? `${sourceKey}\0${input.query}` : null),
     [input.enabled, input.query, sourceKey],
+  );
+  const waitingForDirectory = Boolean(
+    input.enabled && serverId && workspaceId && !cwd && !hasHydratedWorkspaces,
   );
 
   useEffect(() => {
@@ -146,7 +152,9 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
 
   return {
     entries: requestKey && state.sourceKey === sourceKey ? state.entries : [],
-    loading: Boolean(requestKey) && (state.requestKey !== requestKey || state.loading),
+    loading:
+      waitingForDirectory ||
+      (Boolean(requestKey) && (state.requestKey !== requestKey || state.loading)),
     error: state.requestKey === requestKey ? state.error : null,
     openFile,
   };

@@ -3,6 +3,7 @@ import type { GitAction, GitActions } from "@/git/policy";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import {
   buildWorkspaceCommandCenterContributions,
+  buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterSource,
 } from "./workspace-contributions";
 
@@ -38,8 +39,6 @@ function source(gitActions: GitActions): {
       labels: {
         section: "Workspace actions",
         newAgent: "New agent",
-        searchFiles: "Search files",
-        searchFilesPlaceholder: "Search files...",
         newTerminal: "New terminal",
         newBrowser: "New browser",
         splitRight: "Split pane right",
@@ -143,19 +142,23 @@ describe("workspace command center contributions", () => {
   });
 
   it("offers Search files as an always-visible sub-list action", () => {
-    const fixture = source({ primary: null, secondary: [], menu: [] });
-    fixture.value.shortcuts.searchFiles = [["mod", "P"]];
-
-    const searchFiles = buildWorkspaceCommandCenterContributions(fixture.value).find(
-      (item) => item.id === "search-files",
-    );
+    const searchFiles = buildWorkspaceFileSearchContribution({
+      sectionTitle: "Workspace actions",
+      title: "Search files",
+      placeholder: "Search files...",
+      shortcutKeys: [["mod", "P"]],
+    });
 
     expect(searchFiles).toMatchObject({
       id: "search-files",
+      group: "workspace",
+      groupRank: -1,
+      rank: 0.5,
       visibility: "always",
       presentation: {
         kind: "action",
         title: "Search files",
+        sectionTitle: "Workspace actions",
         shortcutKeys: [["mod", "P"]],
         testId: "command-center-search-files",
       },

@@ -562,7 +562,7 @@ function useCommandCenterState(
         return true;
       }
       if (pressed === "Tab") {
-        if (activeSublist) return true;
+        if (activeSublist) return false;
         setTab(rotateCommandCenterTab(tab, event.shiftKey ? "previous" : "next", tabs));
         return true;
       }
@@ -980,6 +980,9 @@ function SectionRow({ row }: { row: Extract<CommandCenterListRow, { kind: "secti
 // Backspace stays off deliberately — on web it returns a tab to All when the field is empty,
 // but a registered command would stop the search field deleting text.
 
+const ROOT_OVERLAY_KEYS = ["Escape", "Enter", "ArrowUp", "ArrowDown", "Tab"] as const;
+const SUBLIST_OVERLAY_KEYS = ["Escape", "Enter", "ArrowUp", "ArrowDown"] as const;
+
 const TAB_PLACEHOLDER_KEYS = {
   all: "shell.commandCenter.placeholder",
   workspaces: "shell.commandCenter.workspacePlaceholder",
@@ -1107,6 +1110,16 @@ export function CommandCenter() {
   const submit = useCallback(() => state.key({ key: "Enter" }), [state]);
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
+      // Let a focused button inside the overlay (such as the sub-list Back button reached via Tab)
+      // handle Enter natively instead of confirming the active list row.
+      if (
+        isWeb &&
+        event.key === "Enter" &&
+        typeof document !== "undefined" &&
+        document.activeElement?.getAttribute("role") === "button"
+      ) {
+        return false;
+      }
       if (!state.key(event)) return false;
       event.preventDefault();
       return true;
@@ -1114,7 +1127,7 @@ export function CommandCenter() {
     [state],
   );
   const setOverlayScope = useOverlayRegistration({
-    keys: ["Escape", "Enter", "ArrowUp", "ArrowDown", "Tab"],
+    keys: state.activeSublist ? SUBLIST_OVERLAY_KEYS : ROOT_OVERLAY_KEYS,
     active: state.open,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
