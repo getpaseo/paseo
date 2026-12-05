@@ -80,6 +80,7 @@ import type {
   AgentForkContextResponseMessage,
   GitSetupOptions,
   CheckoutStatusResponse,
+  WorkspaceGitBlobResponsePayload,
   CheckoutCommit,
   CheckoutWorktree,
   ParsedDiffFile,
@@ -5789,6 +5790,32 @@ export class DaemonClientCore {
       throw new Error(payload.error.message);
     }
     return { baseRef: payload.baseRef, commits: payload.commits };
+  }
+
+  async readGitBlob(
+    cwd: string,
+    ref: string,
+    path: string,
+    maxBytes?: number,
+    requestId?: string,
+  ): Promise<WorkspaceGitBlobResponsePayload> {
+    if (!this.lastServerInfoMessage) throw new DaemonConnectionError("Transport not connected");
+    if (this.lastServerInfoMessage.features?.gitImageDiff !== true) {
+      throw new Error("Update the host to read git blobs.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.git.blob.response">({
+        requestId,
+        message: {
+          type: "workspace.git.blob.request",
+          cwd,
+          ref,
+          path,
+          maxBytes,
+        },
+        timeout: 60000,
+      });
+    return payload;
   }
 
   /** Every git worktree of the repository `cwd` is in, whoever created it. */
