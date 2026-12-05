@@ -257,7 +257,7 @@ function EntryNameInputRow({
   return (
     <View style={[workspaceTreeRowStyles.row, { paddingLeft: treeRowPaddingLeft(depth) }]}>
       <TreeIndentGuides depth={depth} />
-      <View style={styles.entryInfo}>
+      <View style={styles.entryInfo} testID="file-explorer-draft-row">
         <View style={styles.entryIcon}>
           {kind === "directory" ? (
             <TreeChevron expanded={false} />
@@ -277,9 +277,9 @@ function EntryNameInputRow({
               ? t("workspace.fileExplorer.draft.folderPlaceholder")
               : t("workspace.fileExplorer.draft.filePlaceholder")
           }
+          placeholderTone="extraMuted"
           autoCapitalize="none"
           autoCorrect={false}
-          placeholderTextColor={styles.draftPlaceholder.color}
           style={styles.draftInput}
           selectTextOnFocus={Boolean(initialName)}
           testID="file-explorer-name-input"
@@ -1929,13 +1929,17 @@ const styles = StyleSheet.create((theme) => ({
   },
   draftInput: {
     flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
     fontSize: theme.fontSize.base,
     paddingVertical: 0,
-    paddingHorizontal: 0,
-  },
-  draftPlaceholder: {
-    color: theme.colors.foregroundExtraMuted,
+    paddingHorizontal: theme.spacing[1.5],
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   previewHeaderText: {
     flex: 1,

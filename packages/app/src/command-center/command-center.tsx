@@ -105,12 +105,6 @@ import {
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 
-const ThemedBottomSheetTextInput = withUnistyles(TextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
-const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
   color: theme.colors.foregroundMuted,
@@ -1063,7 +1057,7 @@ export function CommandCenter() {
         <OverlayLayerProvider layer={modalLayer}>
           <View style={styles.header} testID="command-center-header">
             <View style={styles.searchRow}>
-              <ThemedBottomSheetTextInput
+              <TextInput
                 testID="command-center-input"
                 ref={bottomSheetInputRef}
                 initialValue={state.query}
@@ -1098,7 +1092,7 @@ export function CommandCenter() {
           <View ref={setOverlayScope} testID="command-center-panel" style={styles.panel}>
             <View style={styles.header} testID="command-center-header">
               <View style={styles.searchRow}>
-                <ThemedTextInput
+                <TextInput
                   testID="command-center-input"
                   ref={state.inputRef}
                   initialValue={state.query}

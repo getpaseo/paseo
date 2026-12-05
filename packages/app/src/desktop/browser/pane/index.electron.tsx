@@ -24,6 +24,7 @@ import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import {
   ArrowLeft,
   ArrowRight,
@@ -1802,7 +1803,6 @@ export function BrowserPane({
             onFocus={handleUrlBarFocus}
             onSubmitEditing={handleNavigateDraftUrl}
             placeholder={t("workspace.browser.controls.enterUrl")}
-            placeholderTextColor={theme.colors.foregroundMuted}
             ref={urlInputRef}
             style={urlInputStyle}
             initialValue={draftUrl}
@@ -1971,14 +1971,13 @@ function BrowserElementAnnotationCard({
         <Text numberOfLines={1} style={styles.annotationElement}>
           {elementLabel}
         </Text>
-        <ThemedAnnotationInput
+        <FormTextInput
           accessibilityLabel={t("workspace.browser.annotate.placeholder")}
           autoFocus
           multiline
+          numberOfLines={3}
           onChangeText={setComment}
           placeholder={t("workspace.browser.annotate.placeholder")}
-          style={styles.annotationInput}
-          uniProps={annotationInputMapping}
           initialValue={comment}
         />
         <View style={styles.annotationActions}>
@@ -2021,12 +2020,8 @@ function useElementBounds(element: HTMLElement | null): ViewStyle | null {
 }
 
 const ThemedCloseIcon = withUnistyles(X);
-const ThemedAnnotationInput = withUnistyles(TextInput);
 const iconForegroundMutedMapping = (theme: { colors: { foregroundMuted: string } }) => ({
   color: theme.colors.foregroundMuted,
-});
-const annotationInputMapping = (theme: { colors: { foregroundMuted: string } }) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
 });
 
 const styles = StyleSheet.create((theme) => ({
@@ -2180,18 +2175,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     marginBottom: theme.spacing[2],
-  },
-  annotationInput: {
-    minHeight: 64,
-    fontSize: theme.fontSize.base,
-    color: theme.colors.foreground,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[2],
-    textAlignVertical: "top",
   },
   annotationActions: {
     flexDirection: "row",
