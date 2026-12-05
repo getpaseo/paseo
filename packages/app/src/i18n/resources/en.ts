@@ -3332,6 +3332,8 @@ export const en = {
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",
+      captureRefused: "This shortcut works while typing, so it needs Ctrl, Cmd or Alt.",
+      collidesWith: "Also used by {{actions}}",
       unassigned: "Not set",
       actions: {
         menu: "Actions for {{name}}",

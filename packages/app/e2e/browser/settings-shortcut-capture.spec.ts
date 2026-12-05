@@ -1,0 +1,58 @@
+import { expect, test } from "../support/fixtures";
+import {
+  cancelRebinding,
+  openShortcutSettings,
+  pressCapturedKeys,
+  saveRebinding,
+  shortcutRow,
+  startRebinding,
+} from "../support/helpers/shortcut-settings";
+
+// Linux Chromium is not mac: Toggle command center is Ctrl+K and Toggle left
+// sidebar is Ctrl+B.
+const COMMAND_CENTER = "Toggle command center";
+const LEFT_SIDEBAR = "Toggle left sidebar";
+const MODE_CYCLE = "Cycle agent mode";
+
+test.describe("Settings → Shortcuts capture", () => {
+  test("refuses a key that can never fire, warns on a collision and lets the user's choice win", async ({
+    page,
+  }) => {
+    await openShortcutSettings(page);
+
+    await test.step("refuses a plain key for a shortcut that only works while typing", async () => {
+      await startRebinding(page, MODE_CYCLE);
+      await pressCapturedKeys(page, "Shift+M");
+
+      const row = shortcutRow(page, MODE_CYCLE);
+      await expect(row.getByRole("alert")).toHaveText(
+        "This shortcut works while typing, so it needs Ctrl, Cmd or Alt.",
+      );
+      await expect(row.getByText("End with a number from 1 to 9.")).toBeHidden();
+      await expect(row.getByRole("button", { name: "Done" })).toBeDisabled();
+
+      await pressCapturedKeys(page, "Backspace", "Control+M");
+      await expect(row.getByRole("alert")).toBeHidden();
+      await expect(row.getByRole("button", { name: "Done" })).toBeEnabled();
+
+      await cancelRebinding(page, MODE_CYCLE);
+      await expect(row.getByText("Press shortcut...")).toBeHidden();
+    });
+
+    await test.step("warns on a collision on both rows and still saves", async () => {
+      await startRebinding(page, COMMAND_CENTER);
+      await pressCapturedKeys(page, "Control+B");
+      await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(`Also used by ${LEFT_SIDEBAR}`);
+      await saveRebinding(page, COMMAND_CENTER);
+
+      await expect(shortcutRow(page, COMMAND_CENTER)).toContainText(`Also used by ${LEFT_SIDEBAR}`);
+      await expect(shortcutRow(page, LEFT_SIDEBAR)).toContainText(`Also used by ${COMMAND_CENTER}`);
+    });
+
+    await test.step("runs the user's shortcut, not the default it shares keys with", async () => {
+      await page.keyboard.press("Control+b");
+
+      await expect(page.getByTestId("command-center-panel")).toBeVisible();
+    });
+  });
+});

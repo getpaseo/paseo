@@ -172,6 +172,11 @@ function clausesOverlap(left: WhenClause, right: WhenClause): boolean {
   return [...allowedFocusScopes(left)].some((focusScope) => rightFocus.has(focusScope));
 }
 
+/** Whether some focus state and platform state in `when` lets it hold. */
+export function whenCanHold(when: When | undefined): boolean {
+  return toWhenClauses(when).some((clause) => allowedFocusScopes(clause).size > 0);
+}
+
 /**
  * Whether two predicates can hold at the same time, for static conflict
  * warnings. Distinct named scopes count as disjoint: when both are active, the

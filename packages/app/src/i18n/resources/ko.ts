@@ -3198,6 +3198,8 @@ export const ko: TranslationResources = {
       unavailableOnMobile: "키보드 단축키는 데스크톱에서만 사용할 수 있습니다",
       capturePrompt: "단축키를 누르세요...",
       captureIndexPrompt: "마지막에 1부터 9까지의 숫자를 입력하세요.",
+      captureRefused: "이 단축키는 입력 중에 동작하므로 Ctrl, Cmd 또는 Alt가 필요합니다.",
+      collidesWith: "{{actions}}에서도 사용 중",
       unassigned: "설정되지 않음",
       actions: {
         menu: "{{name}} 작업",

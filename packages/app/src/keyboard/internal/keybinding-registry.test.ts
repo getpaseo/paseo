@@ -619,3 +619,75 @@ describe("KeybindingRegistry conflicts", () => {
     registry.dispose();
   });
 });
+
+describe("KeybindingRegistry capture feedback", () => {
+  const modeCycle = {
+    id: "mode-cycle-shift-tab",
+    actionId: "paseo/message-input.mode-cycle",
+    combo: "Shift+Tab",
+    when: { commandCenter: false, focusScope: "message-input" },
+  } as const;
+
+  it("says a printable combo for a typing-only binding can never fire", () => {
+    const { registry } = createHarness();
+    registry.registerBinding(modeCycle);
+
+    expect(registry.checkCapture("mode-cycle-shift-tab", "Shift+M", { mac: true }).canFire).toBe(
+      false,
+    );
+    expect(registry.checkCapture("mode-cycle-shift-tab", "Shift+Tab", { mac: true }).canFire).toBe(
+      true,
+    );
+    expect(registry.checkCapture("mode-cycle-shift-tab", "Mod+M", { mac: true }).canFire).toBe(
+      true,
+    );
+    registry.dispose();
+  });
+
+  it("lets a printable combo through when the binding also applies outside typing", () => {
+    const { registry } = createHarness();
+    registry.registerBinding({
+      id: "model-toggle",
+      actionId: "paseo/message-input.model-toggle",
+      combo: "Mod+/",
+      when: { focusScope: ["message-input", "editable", "other"] },
+    });
+
+    expect(registry.checkCapture("model-toggle", "M", { mac: true }).canFire).toBe(true);
+    registry.dispose();
+  });
+
+  it("names the bindings a captured combo shares a context with", () => {
+    const { registry } = createHarness();
+    registry.registerBindings([
+      { id: "sidebar", actionId: "paseo/sidebar.toggle", combo: "Mod+B" },
+      { id: "theme", actionId: "paseo/theme.cycle", combo: "Mod+Shift+T" },
+    ]);
+
+    const check = registry.checkCapture("theme", "Mod+B", { mac: true });
+    expect(check.canFire).toBe(true);
+    expect(check.conflicts.map((c) => c.conflictingBinding.actionId)).toEqual([
+      "paseo/sidebar.toggle",
+    ]);
+    registry.dispose();
+  });
+
+  it("fires a user-set binding ahead of a default registered earlier on the same key", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("paseo/sidebar.toggle");
+    runnable("paseo/theme.cycle");
+    registry.registerBindings([
+      { id: "sidebar", actionId: "paseo/sidebar.toggle", combo: "Cmd+B" },
+      { id: "theme", actionId: "paseo/theme.cycle", combo: "Cmd+Shift+T" },
+    ]);
+    const cmdB = { key: "b", code: "KeyB", metaKey: true };
+
+    expect(press(cmdB).binding?.id).toBe("sidebar");
+    registry.setOverrides({ theme: "Cmd+B" });
+    expect(press(cmdB).binding?.id).toBe("theme");
+    registry.setOverrides({});
+    expect(press(cmdB).binding?.id).toBe("sidebar");
+    expect(ran).toEqual(["paseo/sidebar.toggle", "paseo/theme.cycle", "paseo/sidebar.toggle"]);
+    registry.dispose();
+  });
+});

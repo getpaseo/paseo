@@ -19,15 +19,23 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
-import { buildShortcutSections, type ShortcutRow as ShortcutRowModel } from "@/core-actions";
+import {
+  buildShortcutSections,
+  type ShortcutRow as ShortcutRowModel,
+  type ShortcutSection,
+} from "@/core-actions";
 import {
   getDisplayPlatform,
   isCaptureComplete,
   normalizeCapturedCombo,
   useHardwareKeyboardPresent,
+  useKeybindingRegistry,
   useKeybindings,
   useOverlayRegistration,
+  type CaptureCheck,
   type EffectiveKeybinding,
+  type KeybindingConflict,
+  type KeybindingRegistry,
 } from "@/keyboard";
 import {
   comboStringToShortcutKeys,
@@ -39,6 +47,92 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getDesktopHost } from "@/desktop/host";
 
 const EMPTY_CAPTURED_COMBOS: string[] = [];
+
+/** What a row says about its keys beyond showing them. */
+type ShortcutNotice = { kind: "refused" } | { kind: "collision"; actionLabels: readonly string[] };
+
+function conflictQueryOptions() {
+  const platform = getDisplayPlatform();
+  return { mac: platform.isMac, desktop: platform.usesDesktopBindings };
+}
+
+function collisionNoticeFor(
+  conflicts: readonly KeybindingConflict[],
+  actionId: string,
+  labelForAction: ReadonlyMap<string, string>,
+): ShortcutNotice | null {
+  const actionLabels = [
+    ...new Set(
+      conflicts
+        .map((conflict) => conflict.conflictingBinding.actionId)
+        .filter((other) => other !== actionId)
+        .map((other) => labelForAction.get(other) ?? other),
+    ),
+  ];
+  return actionLabels.length > 0 ? { kind: "collision", actionLabels } : null;
+}
+
+function labelsByAction(
+  sections: readonly ShortcutSection[],
+  t: (key: string) => string,
+): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const section of sections) {
+    for (const row of section.rows) labels.set(row.id, t(row.labelKey));
+  }
+  return labels;
+}
+
+/** The collision notice each row shows for the bindings as they stand, by action id. */
+function collisionNoticesFor(
+  registry: KeybindingRegistry,
+  sections: readonly ShortcutSection[],
+  labelForAction: ReadonlyMap<string, string>,
+): ReadonlyMap<string, ShortcutNotice> {
+  const notices = new Map<string, ShortcutNotice>();
+  for (const section of sections) {
+    for (const row of section.rows) {
+      const notice = collisionNoticeFor(
+        registry.findConflictsForBinding(row.binding.id, conflictQueryOptions()),
+        row.id,
+        labelForAction,
+      );
+      if (notice !== null) notices.set(row.id, notice);
+    }
+  }
+  return notices;
+}
+
+/** What the row being captured says about the keys pressed so far. */
+function captureNoticeFor(
+  check: CaptureCheck,
+  actionId: string,
+  labelForAction: ReadonlyMap<string, string>,
+): ShortcutNotice | null {
+  return check.canFire
+    ? collisionNoticeFor(check.conflicts, actionId, labelForAction)
+    : { kind: "refused" };
+}
+
+function ShortcutNoticeText({ rowId, notice }: { rowId: string; notice: ShortcutNotice }) {
+  const { t } = useTranslation();
+  if (notice.kind === "refused") {
+    return (
+      <Text
+        style={styles.refusedText}
+        accessibilityRole="alert"
+        testID={`shortcut-notice-${rowId}`}
+      >
+        {t("settings.shortcuts.captureRefused")}
+      </Text>
+    );
+  }
+  return (
+    <Text style={styles.collisionText} testID={`shortcut-notice-${rowId}`}>
+      {t("settings.shortcuts.collidesWith", { actions: notice.actionLabels.join(", ") })}
+    </Text>
+  );
+}
 
 function findBinding(
   bindings: readonly EffectiveKeybinding[],
@@ -89,6 +183,9 @@ interface ShortcutRowContainerProps {
   isCapturing: boolean;
   capturedCombos: string[];
   heldModifiers: string | null;
+  notice: ShortcutNotice | null;
+  /** Whether the captured keys can be saved. */
+  canSave: boolean;
   onStartCapture: (bindingId: string) => void;
   onSaveCapture: () => void;
   onCancelCapture: () => void;
@@ -102,6 +199,8 @@ function ShortcutRowContainer({
   isCapturing,
   capturedCombos,
   heldModifiers,
+  notice,
+  canSave,
   onStartCapture,
   onSaveCapture,
   onCancelCapture,
@@ -120,6 +219,8 @@ function ShortcutRowContainer({
       isCapturing={isCapturing}
       capturedCombos={capturedCombos}
       heldModifiers={heldModifiers}
+      notice={notice}
+      canSave={canSave}
       onRebind={handleRebind}
       onDone={onSaveCapture}
       onCancel={onCancelCapture}
@@ -235,6 +336,8 @@ function ShortcutRow({
   isCapturing,
   capturedCombos,
   heldModifiers,
+  notice,
+  canSave,
   onRebind,
   onDone,
   onCancel,
@@ -246,6 +349,8 @@ function ShortcutRow({
   isCapturing: boolean;
   capturedCombos: string[];
   heldModifiers: string | null;
+  notice: ShortcutNotice | null;
+  canSave: boolean;
   onRebind: () => void;
   onDone: () => void;
   onCancel: () => void;
@@ -269,47 +374,50 @@ function ShortcutRow({
   const bindLabel = displayChord === null ? "bind" : "rebind";
 
   return (
-    <View style={rowStyle}>
-      <Text style={styles.rowLabel}>{t(row.labelKey)}</Text>
-      <View style={styles.rowActions}>
-        <View style={styles.rowKeys}>
-          <ShortcutRowKeys
-            displayChord={displayChord}
-            isCapturing={isCapturing}
-            capturedCombos={capturedCombos}
-            heldModifiers={heldModifiers}
-          />
-          {showDone && !captureComplete && (
-            <Text style={styles.capturingText}>{t("settings.shortcuts.captureIndexPrompt")}</Text>
+    <View style={rowStyle} testID={`shortcut-row-${row.id}`}>
+      <View style={styles.rowMain}>
+        <Text style={styles.rowLabel}>{t(row.labelKey)}</Text>
+        <View style={styles.rowActions}>
+          <View style={styles.rowKeys}>
+            <ShortcutRowKeys
+              displayChord={displayChord}
+              isCapturing={isCapturing}
+              capturedCombos={capturedCombos}
+              heldModifiers={heldModifiers}
+            />
+            {showDone && !captureComplete && (
+              <Text style={styles.capturingText}>{t("settings.shortcuts.captureIndexPrompt")}</Text>
+            )}
+          </View>
+          {isCapturing ? (
+            <>
+              {showDone && (
+                <Button variant="ghost" disabled={!captureComplete || !canSave} onPress={onDone}>
+                  {t("settings.shortcuts.actions.done")}
+                </Button>
+              )}
+              <Button variant="ghost" onPress={onCancel}>
+                {t("settings.shortcuts.actions.cancel")}
+              </Button>
+            </>
+          ) : (
+            // Fixed slot, occupied or not, so the keys column keeps one rail on
+            // every row instead of sliding with whatever actions the row offers.
+            <View style={styles.menuSlot}>
+              <ShortcutActionsMenu
+                row={row}
+                bindLabel={bindLabel}
+                showClear={showClear}
+                showReset={showReset}
+                onRebind={onRebind}
+                onClear={onClear}
+                onReset={onReset}
+              />
+            </View>
           )}
         </View>
-        {isCapturing ? (
-          <>
-            {showDone && (
-              <Button variant="ghost" disabled={!captureComplete} onPress={onDone}>
-                {t("settings.shortcuts.actions.done")}
-              </Button>
-            )}
-            <Button variant="ghost" onPress={onCancel}>
-              {t("settings.shortcuts.actions.cancel")}
-            </Button>
-          </>
-        ) : (
-          // Fixed slot, occupied or not, so the keys column keeps one rail on
-          // every row instead of sliding with whatever actions the row offers.
-          <View style={styles.menuSlot}>
-            <ShortcutActionsMenu
-              row={row}
-              bindLabel={bindLabel}
-              showClear={showClear}
-              showReset={showReset}
-              onRebind={onRebind}
-              onClear={onClear}
-              onReset={onReset}
-            />
-          </View>
-        )}
       </View>
+      {notice !== null && <ShortcutNoticeText rowId={row.id} notice={notice} />}
     </View>
   );
 }
@@ -326,9 +434,26 @@ export function KeyboardShortcutsSection() {
   const capturing = useKeyboardShortcutsStore((s) => s.capturingShortcut);
 
   const isFocused = useIsFocused();
+  const registry = useKeybindingRegistry();
   const bindings = useKeybindings();
-  const sections = buildShortcutSections(bindings, getDisplayPlatform());
+  const sections = useMemo(() => buildShortcutSections(bindings, getDisplayPlatform()), [bindings]);
   const capturingBinding = findBinding(bindings, capturingBindingId);
+  const labelForAction = useMemo(() => labelsByAction(sections, t), [sections, t]);
+  const collisionNotices = useMemo(
+    () => collisionNoticesFor(registry, sections, labelForAction),
+    [registry, sections, labelForAction],
+  );
+  const captureCheck = useMemo(
+    () =>
+      capturingBinding !== null && capturedCombos.length > 0
+        ? registry.checkCapture(
+            capturingBinding.id,
+            capturedCombos.join(" "),
+            conflictQueryOptions(),
+          )
+        : null,
+    [registry, capturingBinding, capturedCombos],
+  );
 
   const cancelCapture = useCallback(() => {
     setCapturedCombos([]);
@@ -348,12 +473,16 @@ export function KeyboardShortcutsSection() {
   );
 
   const saveCapture = useCallback(() => {
-    if (capturingBinding === null || !isCaptureComplete(capturingBinding, capturedCombos)) {
+    if (
+      capturingBinding === null ||
+      !isCaptureComplete(capturingBinding, capturedCombos) ||
+      captureCheck?.canFire !== true
+    ) {
       return;
     }
     void setOverride(capturingBinding.id, capturedCombos.join(" "));
     cancelCapture();
-  }, [capturingBinding, capturedCombos, setOverride, cancelCapture]);
+  }, [capturingBinding, capturedCombos, captureCheck, setOverride, cancelCapture]);
 
   useEffect(() => {
     if (!isFocused && capturingBindingId !== null) {
@@ -435,6 +564,10 @@ export function KeyboardShortcutsSection() {
                 // `in`, not a truthiness check: an unassigned shortcut stores
                 // null, and Reset has to stay available to undo it.
                 const hasOverride = bindingId in overrides;
+                const captureNotice =
+                  captureCheck === null
+                    ? null
+                    : captureNoticeFor(captureCheck, row.id, labelForAction);
 
                 return (
                   <View key={row.id}>
@@ -446,6 +579,12 @@ export function KeyboardShortcutsSection() {
                         capturingBindingId === bindingId ? capturedCombos : EMPTY_CAPTURED_COMBOS
                       }
                       heldModifiers={capturingBindingId === bindingId ? heldModifiers : null}
+                      notice={
+                        capturingBindingId === bindingId
+                          ? captureNotice
+                          : (collisionNotices.get(row.id) ?? null)
+                      }
+                      canSave={capturingBindingId !== bindingId || captureCheck?.canFire === true}
                       onStartCapture={startCapture}
                       onSaveCapture={saveCapture}
                       onCancelCapture={cancelCapture}
@@ -466,11 +605,13 @@ export function KeyboardShortcutsSection() {
 
 const styles = StyleSheet.create((theme) => ({
   row: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[3],
+  },
+  rowMain: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[3],
   },
   rowCapturing: {
     backgroundColor: theme.colors.surface2,
@@ -512,6 +653,16 @@ const styles = StyleSheet.create((theme) => ({
   unassignedText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foregroundMuted,
+  },
+  refusedText: {
+    marginTop: theme.spacing[1],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.palette.red[300],
+  },
+  collisionText: {
+    marginTop: theme.spacing[1],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.statusWarning,
   },
   separator: {
     height: 1,

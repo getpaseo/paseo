@@ -3141,6 +3141,8 @@ export const zhCN: TranslationResources = {
       unavailableOnMobile: "键盘快捷键仅在桌面端可用",
       capturePrompt: "按下快捷键...",
       captureIndexPrompt: "请以 1 到 9 的数字结尾。",
+      captureRefused: "此快捷键在输入时生效，因此需要配合 Ctrl、Cmd 或 Alt。",
+      collidesWith: "同时用于：{{actions}}",
       unassigned: "未设置",
       actions: {
         menu: "{{name}} 的操作",

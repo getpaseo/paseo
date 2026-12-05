@@ -3215,6 +3215,8 @@ export const ar: TranslationResources = {
       unavailableOnMobile: "اختصارات لوحة المفاتيح متاحة فقط على سطح المكتب",
       capturePrompt: "اضغط على الاختصار...",
       captureIndexPrompt: "اختم برقم من 1 إلى 9.",
+      captureRefused: "يعمل هذا الاختصار أثناء الكتابة، لذا يتطلب Ctrl أو Cmd أو Alt.",
+      collidesWith: "يُستخدم أيضًا في: {{actions}}",
       unassigned: "غير معين",
       actions: {
         menu: "إجراءات {{name}}",

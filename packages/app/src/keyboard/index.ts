@@ -26,6 +26,7 @@ export {
   DuplicateKeybindingError,
 } from "./internal/keybinding-registry";
 export type {
+  CaptureCheck,
   DisplayPlatform,
   EffectiveKeybinding,
   KeybindingConflict,

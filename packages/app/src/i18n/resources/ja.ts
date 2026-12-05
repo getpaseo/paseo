@@ -3209,6 +3209,8 @@ export const ja: TranslationResources = {
       unavailableOnMobile: "キーボードショートカットはデスクトップでのみ利用できます",
       capturePrompt: "ショートカットを押してください...",
       captureIndexPrompt: "最後に1〜9の数字を入力してください。",
+      captureRefused: "このショートカットは入力中に使うため、Ctrl、Cmd、Altのいずれかが必要です。",
+      collidesWith: "{{actions}} でも使われています",
       unassigned: "未設定",
       actions: {
         menu: "{{name}} のアクション",

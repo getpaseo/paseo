@@ -17,6 +17,7 @@ import {
 import {
   rankWhen,
   toWhenClauses,
+  whenCanHold,
   whenClausesOverlap,
   whenMatchesPlatform,
   type When,
@@ -92,6 +93,14 @@ export interface KeybindingConflict {
   readonly kind: "exact" | "prefix";
 }
 
+/** What Settings tells the user about a combo they captured for a binding. */
+export interface CaptureCheck {
+  /** `false` when no key press in any focus state can run the binding with this combo. */
+  readonly canFire: boolean;
+  /** The bindings that would share a key press with it. */
+  readonly conflicts: readonly KeybindingConflict[];
+}
+
 export type { DisplayPlatform };
 
 export interface KeybindingRegistryOptions {
@@ -123,6 +132,8 @@ export interface KeybindingRegistry {
     target: string | KeybindingConflictCandidate,
     options?: ConflictQueryOptions,
   ): readonly KeybindingConflict[];
+  /** Previews `combo` as the user's choice for `bindingId`, with the guards `setOverrides` applies. */
+  checkCapture(bindingId: string, combo: string, options?: ConflictQueryOptions): CaptureCheck;
   subscribe(listener: () => void): () => void;
   dispose(): void;
 }
@@ -417,8 +428,8 @@ function detectConflict(
 
 /**
  * Runtime keybindings merged with user overrides. A key press goes to the
- * matching bindings by rank: the innermost active scope first, then the
- * earliest registered. Each binding dispatches its action through the
+ * matching bindings by rank: the innermost active scope first, then a
+ * user-set binding over a default, then the earliest registered. Each binding dispatches its action through the
  * `ActionRegistry`; a binding whose action declines falls through to the next.
  *
  * The same binding id may be registered once per host, such as one plugin
@@ -571,7 +582,9 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
   ): EffectiveKeybinding | null {
     const ordered = [...candidates].sort(
       (left, right) =>
-        right.rank - left.rank || left.binding.registeredAt - right.binding.registeredAt,
+        right.rank - left.rank ||
+        Number(right.binding.isOverridden) - Number(left.binding.isOverridden) ||
+        left.binding.registeredAt - right.binding.registeredAt,
     );
     for (const { binding } of ordered) {
       const index = suppliesIndex(binding) ? (parseDigit(event) ?? undefined) : undefined;
@@ -593,6 +606,40 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
       preventDefault: binding.preventDefault,
       stopPropagation: binding.stopPropagation,
       binding,
+    };
+  }
+
+  /** The binding a conflict query asks about, or `null` when there is nothing to compare. */
+  function subjectFor(target: string | KeybindingConflictCandidate): EffectiveKeybinding | null {
+    if (typeof target === "string") {
+      return effectiveById.get(target) ?? null;
+    }
+    if (target.combo === "") return null;
+    let parsedChord: KeyCombo[];
+    try {
+      parsedChord = parseBindingChord(target.combo);
+    } catch {
+      return null;
+    }
+    const existing = target.id !== undefined ? effectiveById.get(target.id) : undefined;
+    const isOverride = target.isOverride === true || existing !== undefined;
+    const baseWhen = target.when ?? registrationsById.get(target.id ?? "")?.[0]?.input.when;
+    const when = isOverride
+      ? whenForOverride(baseWhen, parsedChord)
+      : guardPrintable(baseWhen, parsedChord);
+    return {
+      id: target.id ?? "",
+      actionId: target.actionId ?? existing?.actionId ?? "",
+      owner: null,
+      combo: target.combo,
+      defaultCombo: existing?.defaultCombo ?? target.combo,
+      parsedChord,
+      ...(when !== undefined ? { when } : {}),
+      preventDefault: true,
+      stopPropagation: true,
+      holdRelease: false,
+      isOverridden: isOverride,
+      registeredAt: 0,
     };
   }
 
@@ -690,43 +737,26 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     },
 
     findConflictsForBinding(target, queryOptions) {
-      let subject: EffectiveKeybinding;
-      if (typeof target === "string") {
-        const existing = effectiveById.get(target);
-        if (!existing) return [];
-        subject = existing;
-      } else {
-        if (target.combo === "") return [];
-        let parsedChord: KeyCombo[];
-        try {
-          parsedChord = parseBindingChord(target.combo);
-        } catch {
-          return [];
-        }
-        const existing = target.id !== undefined ? effectiveById.get(target.id) : undefined;
-        const isOverride = target.isOverride === true || existing !== undefined;
-        const baseWhen = target.when ?? registrationsById.get(target.id ?? "")?.[0]?.input.when;
-        const when = isOverride
-          ? whenForOverride(baseWhen, parsedChord)
-          : guardPrintable(baseWhen, parsedChord);
-        subject = {
-          id: target.id ?? "",
-          actionId: target.actionId ?? existing?.actionId ?? "",
-          owner: null,
-          combo: target.combo,
-          defaultCombo: existing?.defaultCombo ?? target.combo,
-          parsedChord,
-          ...(when !== undefined ? { when } : {}),
-          preventDefault: true,
-          stopPropagation: true,
-          holdRelease: false,
-          isOverridden: isOverride,
-          registeredAt: 0,
-        };
-      }
+      const subject = subjectFor(target);
+      if (subject === null) return [];
       return effectiveList.flatMap(
         (candidate) => detectConflict(subject, candidate, queryOptions) ?? [],
       );
+    },
+
+    checkCapture(bindingId, combo, queryOptions) {
+      const subject = subjectFor({ id: bindingId, combo, isOverride: true });
+      if (subject === null) return { canFire: false, conflicts: [] };
+      const platforms = queryOptions?.mac !== undefined ? [queryOptions.mac] : [true, false];
+      const canFire = platforms.some((mac) =>
+        whenCanHold(whenOnPlatform(subject.when, mac, queryOptions?.desktop)),
+      );
+      const conflicts = canFire
+        ? effectiveList.flatMap(
+            (candidate) => detectConflict(subject, candidate, queryOptions) ?? [],
+          )
+        : [];
+      return { canFire, conflicts };
     },
 
     subscribe(listener) {

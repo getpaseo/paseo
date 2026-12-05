@@ -1648,3 +1648,18 @@ describe("fast workspace switcher shortcuts", () => {
     ).toBe("J");
   });
 });
+
+describe("shipped bindings collisions", () => {
+  it("never share a key press with another shipped binding, so Settings warns only about the user's choices", () => {
+    const { keybindings } = createRecordingCoreRegistries({});
+    for (const mac of [true, false]) {
+      for (const desktop of [true, false]) {
+        const conflicts = keybindings.getConflicts({ mac, desktop }).map((conflict) => {
+          return `${conflict.binding.id} ~ ${conflict.conflictingBinding.id}`;
+        });
+        expect(conflicts, `mac=${mac} desktop=${desktop}`).toEqual([]);
+      }
+    }
+    keybindings.dispose();
+  });
+});
