@@ -10,6 +10,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { Dirent } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -1324,5 +1326,127 @@ describe("filesystem threads held by concurrent searches", () => {
     const peak = await peakPendingFilesystemRequests(searchWhileTyping);
 
     expect(peak).toBe(1);
+  });
+});
+
+// A read on a dead network mount never returns, and a JS timeout cannot free the thread it holds.
+// A stalled read therefore keeps its slot until the OS call settles, the folder is skipped in the
+// meantime, and a search answers with what it found instead of hanging.
+describe("stalled folder reads", () => {
+  const READ_TIMEOUT_MS = 150;
+  const DEADLINE_MS = 2_000;
+  let scanRoot: string;
+  let stalledReads: Array<() => void>;
+  let mountRecovered: boolean;
+  let startedReads: string[];
+  let inFlightReads: number;
+  let peakInFlightReads: number;
+
+  beforeEach(() => {
+    scanRoot = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-scan-stalled-")));
+    stalledReads = [];
+    mountRecovered = false;
+    startedReads = [];
+    inFlightReads = 0;
+    peakInFlightReads = 0;
+  });
+
+  afterEach(async () => {
+    // Settle every stalled read so its slot returns to the other tests in this file.
+    await recoverMount();
+    rmSync(scanRoot, { recursive: true, force: true });
+  });
+
+  function makeFolders(names: string[]): void {
+    for (const name of names)
+      mkdirSync(path.join(scanRoot, name, "inner-match"), { recursive: true });
+  }
+
+  // The real filesystem, except that folders in `stalled` never answer until the test settles them.
+  // After the mount recovers, they answer like any other folder.
+  function recoverMount(): Promise<void> {
+    mountRecovered = true;
+    stalledReads.forEach((settle) => settle());
+    return new Promise((resolve) => setImmediate(resolve));
+  }
+
+  function readDirectoryStallingOn(stalled: string[]) {
+    const stalledPaths = new Set(stalled.map((name) => path.join(scanRoot, name)));
+    return async function readDirectory(directory: string): Promise<Dirent[]> {
+      startedReads.push(path.basename(directory));
+      inFlightReads += 1;
+      peakInFlightReads = Math.max(peakInFlightReads, inFlightReads);
+      try {
+        if (mountRecovered || !stalledPaths.has(directory))
+          return await fsPromises.readdir(directory, { withFileTypes: true });
+        return await new Promise<Dirent[]>((resolve) => {
+          stalledReads.push(() => resolve([]));
+        });
+      } finally {
+        inFlightReads -= 1;
+      }
+    };
+  }
+
+  function search(options: {
+    readDirectory: (directory: string) => Promise<Dirent[]>;
+    deadlineMs?: number;
+  }) {
+    return searchDirectoryEntries({
+      root: scanRoot,
+      query: "match",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      blankQueryBehavior: "children",
+      readTimeoutMs: READ_TIMEOUT_MS,
+      deadlineMs: options.deadlineMs ?? DEADLINE_MS,
+      readDirectory: options.readDirectory,
+    }).then((entries) => entries.map((entry) => entry.path));
+  }
+
+  it("skips a stalled folder, keeps its healthy siblings, and reads it again once it settles", async () => {
+    makeFolders(["a-stalled", "b-healthy"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+
+    const first = await search({ readDirectory });
+    const stalledStartsAfterFirst = startedReads.filter((name) => name === "a-stalled").length;
+    const second = await search({ readDirectory });
+    const stalledStartsAfterSecond = startedReads.filter((name) => name === "a-stalled").length;
+
+    await recoverMount();
+    const third = await search({ readDirectory });
+
+    expect({
+      first,
+      second,
+      stalledStartsAfterFirst,
+      stalledStartsAfterSecond,
+      stalledStartsAfterThird: startedReads.filter((name) => name === "a-stalled").length,
+      third,
+    }).toEqual({
+      first: ["b-healthy/inner-match"],
+      second: ["b-healthy/inner-match"],
+      stalledStartsAfterFirst: 1,
+      stalledStartsAfterSecond: 1,
+      stalledStartsAfterThird: 2,
+      third: ["a-stalled/inner-match", "b-healthy/inner-match"],
+    });
+  });
+
+  it("never runs more than two reads at once and answers with partial results at the deadline", async () => {
+    makeFolders(["a-stalled", "b-stalled", "c-match", "d-match"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled", "b-stalled"]);
+
+    const found = await search({ readDirectory, deadlineMs: 1_000 });
+
+    expect({
+      found,
+      peakInFlightReads,
+      startedStalled: startedReads.filter((name) => name.endsWith("stalled")),
+    }).toEqual({
+      found: ["c-match", "d-match"],
+      peakInFlightReads: 2,
+      startedStalled: ["a-stalled", "b-stalled"],
+    });
   });
 });
