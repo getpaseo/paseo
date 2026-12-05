@@ -29,9 +29,14 @@ export type WorkspaceAttachmentScope =
 
 interface WorkspaceAttachmentsStoreState {
   attachmentsByScope: Record<string, readonly WorkspaceComposerAttachment[]>;
+  reviewRecoveryByDraftScope?: Record<
+    string,
+    { workspaceScopeKey: string; reviewDraftKeys: string[]; editable: boolean }
+  >;
 }
 
 interface WorkspaceAttachmentsStoreActions {
+  allowDraftReviewEdits: (input: { draftId: string; workspaceScopeKey: string }) => void;
   setWorkspaceAttachments: (input: {
     scopeKey: string;
     attachments: readonly WorkspaceComposerAttachment[];
@@ -122,9 +127,22 @@ export function appendWorkspaceAttachment(
 const CONTEXT_STORAGE_KEY = "draft-workspace-context";
 const ContextStateSchema: z.ZodType<WorkspaceAttachmentsStoreState> = z.object({
   attachmentsByScope: z.record(z.string(), z.array(WorkspaceContextSchema)),
+  reviewRecoveryByDraftScope: z
+    .record(
+      z.string(),
+      z.object({
+        workspaceScopeKey: z.string(),
+        reviewDraftKeys: z.array(z.string()),
+        editable: z.boolean(),
+      }),
+    )
+    .optional(),
 });
 function persistedContext(state: WorkspaceAttachmentsStoreState): WorkspaceAttachmentsStoreState {
   return {
+    ...(Object.keys(state.reviewRecoveryByDraftScope ?? {}).length
+      ? { reviewRecoveryByDraftScope: state.reviewRecoveryByDraftScope }
+      : {}),
     attachmentsByScope: Object.fromEntries(
       Object.entries(state.attachmentsByScope).filter(([key]) =>
         key.startsWith("workspace-attachments:draft="),
@@ -137,34 +155,79 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
     createValidatedPersistStorage(storage, ContextStateSchema),
   );
   const touched = new Set<string>();
+  const published = new Set<string>();
   let hydration: Promise<void> | undefined;
   let hydrationError: unknown;
   let hydrated = false;
   const store = create<WorkspaceAttachmentsStore>()(
     persist<WorkspaceAttachmentsStore, [], [], WorkspaceAttachmentsStoreState>(
-      (set) => ({
+      (set, get) => ({
         attachmentsByScope: {},
-        setWorkspaceAttachments: ({ scopeKey, attachments }) => {
-          touched.add(scopeKey);
+        reviewRecoveryByDraftScope: {},
+        allowDraftReviewEdits: ({ draftId, workspaceScopeKey }) => {
+          const scope = buildDraftWorkspaceAttachmentScopeKey(draftId);
           set((state) => {
-            const current = state.attachmentsByScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS;
-            if (areWorkspaceAttachmentsEqual(current, attachments)) {
-              return state;
-            }
-            if (attachments.length === 0) {
-              if (!state.attachmentsByScope[scopeKey]) {
-                return state;
-              }
-              const next = { ...state.attachmentsByScope };
-              delete next[scopeKey];
-              return { attachmentsByScope: next };
-            }
+            const recovery = state.reviewRecoveryByDraftScope?.[scope];
+            if (!recovery || recovery.workspaceScopeKey !== workspaceScopeKey) return state;
             return {
-              attachmentsByScope: {
-                ...state.attachmentsByScope,
-                [scopeKey]: attachments,
+              reviewRecoveryByDraftScope: {
+                ...state.reviewRecoveryByDraftScope,
+                [scope]: { ...recovery, editable: true },
               },
             };
+          });
+          if (published.has(workspaceScopeKey))
+            get().setWorkspaceAttachments({
+              scopeKey: workspaceScopeKey,
+              attachments:
+                get().attachmentsByScope[workspaceScopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS,
+            });
+        },
+        setWorkspaceAttachments: ({ scopeKey, attachments }) => {
+          touched.add(scopeKey);
+          published.add(scopeKey);
+          set((state) => {
+            let byScope = state.attachmentsByScope;
+            let recoveries = state.reviewRecoveryByDraftScope;
+            // Editable fallbacks follow the publisher, including an empty snapshot after
+            // deletion. Keep that snapshot if the Changes pane subsequently unmounts.
+            for (const [draftScope, recovery] of Object.entries(
+              state.reviewRecoveryByDraftScope ?? {},
+            )) {
+              if (!recovery.editable || recovery.workspaceScopeKey !== scopeKey) continue;
+              const saved = byScope[draftScope] ?? EMPTY_WORKSPACE_ATTACHMENTS;
+              const reviews = attachments.filter((attachment) => attachment.kind === "review");
+              const remaining = saved.filter(
+                (attachment) =>
+                  attachment.kind !== "review" ||
+                  !recovery.reviewDraftKeys.includes(attachment.reviewDraftKey),
+              );
+              const next = [...remaining, ...reviews];
+              if (!areWorkspaceAttachmentsEqual(saved, next)) {
+                if (byScope === state.attachmentsByScope) byScope = { ...state.attachmentsByScope };
+                if (next.length) byScope[draftScope] = next;
+                else delete byScope[draftScope];
+              }
+              const keys = reviews.map((review) => review.reviewDraftKey);
+              if (
+                keys.length !== recovery.reviewDraftKeys.length ||
+                keys.some((key, index) => key !== recovery.reviewDraftKeys[index])
+              ) {
+                if (!recoveries || recoveries === state.reviewRecoveryByDraftScope)
+                  recoveries = { ...state.reviewRecoveryByDraftScope };
+                recoveries[draftScope] = { ...recovery, reviewDraftKeys: keys };
+              }
+            }
+            const current = byScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS;
+            if (!areWorkspaceAttachmentsEqual(current, attachments)) {
+              byScope = { ...byScope };
+              if (attachments.length) byScope[scopeKey] = attachments;
+              else delete byScope[scopeKey];
+            }
+            return byScope === state.attachmentsByScope &&
+              recoveries === state.reviewRecoveryByDraftScope
+              ? state
+              : { attachmentsByScope: byScope, reviewRecoveryByDraftScope: recoveries };
           });
         },
         addWorkspaceAttachment: ({ scopeKey, attachment }) => {
@@ -185,13 +248,18 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
         },
         clearWorkspaceAttachments: ({ scopeKey }) => {
           touched.add(scopeKey);
+          published.delete(scopeKey);
           set((state) => {
-            if (!state.attachmentsByScope[scopeKey]) {
+            if (
+              !state.attachmentsByScope[scopeKey] &&
+              !state.reviewRecoveryByDraftScope?.[scopeKey]
+            )
               return state;
-            }
             const next = { ...state.attachmentsByScope };
             delete next[scopeKey];
-            return { attachmentsByScope: next };
+            const editable = { ...state.reviewRecoveryByDraftScope };
+            delete editable[scopeKey];
+            return { attachmentsByScope: next, reviewRecoveryByDraftScope: editable };
           });
         },
       }),
@@ -209,8 +277,16 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
         merge: (saved, current) => {
           const parsed = ContextStateSchema.safeParse(saved);
           const restored = parsed.success ? { ...parsed.data.attachmentsByScope } : {};
-          for (const key of touched) delete restored[key];
-          return { ...current, attachmentsByScope: { ...restored, ...current.attachmentsByScope } };
+          const editable = parsed.success ? { ...parsed.data.reviewRecoveryByDraftScope } : {};
+          for (const key of touched) {
+            delete restored[key];
+            delete editable[key];
+          }
+          return {
+            ...current,
+            attachmentsByScope: { ...restored, ...current.attachmentsByScope },
+            reviewRecoveryByDraftScope: { ...editable, ...current.reviewRecoveryByDraftScope },
+          };
         },
         onRehydrateStorage: () => (_state, error) => {
           hydrationError = error;
@@ -226,15 +302,52 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
       });
       await hydration;
       if (hydrationError !== undefined) throw hydrationError;
+      for (const scopeKey of published) {
+        if (
+          Object.values(store.getState().reviewRecoveryByDraftScope ?? {}).some(
+            (recovery) => recovery.editable && recovery.workspaceScopeKey === scopeKey,
+          )
+        )
+          store.getState().setWorkspaceAttachments({
+            scopeKey,
+            attachments:
+              store.getState().attachmentsByScope[scopeKey] ?? EMPTY_WORKSPACE_ATTACHMENTS,
+          });
+      }
     }
   };
   return Object.assign(store, {
     hydrate,
+    reset: () => {
+      published.clear();
+      store.setState({ attachmentsByScope: {}, reviewRecoveryByDraftScope: {} });
+    },
     checkpointDraftContext: async (input: {
       draftId: string;
       attachments: readonly WorkspaceComposerAttachment[];
+      workspaceScopeKey?: string;
     }) => {
       await hydrate();
+      const scope = buildDraftWorkspaceAttachmentScopeKey(input.draftId);
+      const recovery = { ...store.getState().reviewRecoveryByDraftScope };
+      const previous = recovery[scope];
+      const source = input.workspaceScopeKey;
+      const sourceKeys = new Set(
+        (source ? (store.getState().attachmentsByScope[source] ?? []) : [])
+          .filter((attachment) => attachment.kind === "review")
+          .map((attachment) => attachment.reviewDraftKey),
+      );
+      if (previous && previous.workspaceScopeKey === source)
+        for (const key of previous.reviewDraftKeys) sourceKeys.add(key);
+      const keys = input.attachments.flatMap((attachment) =>
+        attachment.kind === "review" && sourceKeys.has(attachment.reviewDraftKey)
+          ? [attachment.reviewDraftKey]
+          : [],
+      );
+      if (source && keys.length)
+        recovery[scope] = { workspaceScopeKey: source, reviewDraftKeys: keys, editable: false };
+      else delete recovery[scope];
+      store.setState({ reviewRecoveryByDraftScope: recovery });
       store.getState().setWorkspaceAttachments({
         scopeKey: buildDraftWorkspaceAttachmentScopeKey(input.draftId),
         attachments: input.attachments,
@@ -331,5 +444,5 @@ export function useWorkspaceAttachmentsForScopes(
 }
 
 export function resetWorkspaceAttachmentsStore(): void {
-  useWorkspaceAttachmentsStore.setState({ attachmentsByScope: {} });
+  useWorkspaceAttachmentsStore.reset();
 }

@@ -370,3 +370,95 @@ it("deduplicates independently restored review context without losing changed co
   expect(submitted).toEqual([review, changed, context]);
   expect(submitted[0]).toBe(restored);
 });
+
+it.each(["delete", "edit"])(
+  "uses %s corrections after a failed start while retaining frozen context for uncertain starts",
+  async (correction) => {
+    const values = new Map<string, string>();
+    const disk = {
+      getItem: async (key: string) => values.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        values.set(key, value);
+      },
+      removeItem: async (key: string) => {
+        values.delete(key);
+      },
+    };
+    const store = createWorkspaceAttachmentsStore(disk);
+    await store.hydrate();
+    const original = reviewAttachment("Original feedback");
+    const edited = reviewAttachment("Corrected feedback");
+    const history = chatHistoryAttachment("keep-history");
+    const unrelated = reviewAttachment("Review from another source");
+    const draftScope = buildDraftWorkspaceAttachmentScopeKey("failed-review");
+    const pendingScope = buildDraftWorkspaceAttachmentScopeKey("uncertain-review");
+    const workspaceScope = "workspace-live";
+    store.getState().setWorkspaceAttachments({ scopeKey: workspaceScope, attachments: [original] });
+    await store.checkpointDraftContext({
+      draftId: "failed-review",
+      attachments: [history, unrelated, original],
+      workspaceScopeKey: workspaceScope,
+    });
+    await store.checkpointDraftContext({ draftId: "uncertain-review", attachments: [original] });
+    store
+      .getState()
+      .allowDraftReviewEdits({ draftId: "failed-review", workspaceScopeKey: workspaceScope });
+    await store.checkpoint();
+    const restored = createWorkspaceAttachmentsStore(disk);
+    await restored.hydrate();
+    restored.getState().setWorkspaceAttachments({
+      scopeKey: workspaceScope,
+      attachments: correction === "delete" ? [] : [edited],
+    });
+    expect(
+      collectWorkspaceAttachmentsForScopes({
+        attachmentsByScope: restored.getState().attachmentsByScope,
+        scopeKeys: [draftScope, workspaceScope],
+      }),
+    ).toEqual(correction === "delete" ? [history, unrelated] : [history, unrelated, edited]);
+    expect(restored.getState().attachmentsByScope[pendingScope]).toEqual([original]);
+    restored.getState().clearWorkspaceAttachments({ scopeKey: workspaceScope });
+    expect(restored.getState().attachmentsByScope[draftScope]).toEqual(
+      correction === "delete" ? [history, unrelated] : [history, unrelated, edited],
+    );
+    restored
+      .getState()
+      .setWorkspaceAttachments({ scopeKey: workspaceScope, attachments: [edited] });
+    await restored.checkpointDraftContext({
+      draftId: "failed-review",
+      attachments: [history, unrelated, edited],
+      workspaceScopeKey: workspaceScope,
+    });
+    restored.getState().setWorkspaceAttachments({ scopeKey: workspaceScope, attachments: [] });
+    expect(restored.getState().attachmentsByScope[draftScope]).toEqual([
+      history,
+      unrelated,
+      edited,
+    ]);
+  },
+);
+
+it("keeps review edits frozen until failure is conclusive, then retains the current fallback after Changes closes", async () => {
+  const store = createWorkspaceAttachmentsStore({
+    getItem: async () => null,
+    setItem: async () => {},
+    removeItem: async () => {},
+  });
+  await store.hydrate();
+  const scopeKey = "workspace-live";
+  const draftScope = buildDraftWorkspaceAttachmentScopeKey("pending-edit");
+  const original = reviewAttachment("Original pending review");
+  const corrected = reviewAttachment("Edited while pending");
+  store.getState().setWorkspaceAttachments({ scopeKey, attachments: [original] });
+  await store.checkpointDraftContext({
+    draftId: "pending-edit",
+    attachments: [original],
+    workspaceScopeKey: scopeKey,
+  });
+  store.getState().setWorkspaceAttachments({ scopeKey, attachments: [corrected] });
+  expect(store.getState().attachmentsByScope[draftScope]).toEqual([original]);
+  store.getState().allowDraftReviewEdits({ draftId: "pending-edit", workspaceScopeKey: scopeKey });
+  expect(store.getState().attachmentsByScope[draftScope]).toEqual([corrected]);
+  store.getState().clearWorkspaceAttachments({ scopeKey });
+  expect(store.getState().attachmentsByScope[draftScope]).toEqual([corrected]);
+});

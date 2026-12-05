@@ -33,13 +33,14 @@ import {
   validateDraftSubmission,
 } from "@/composer/draft/workspace-tab-core";
 import { DRAFT_CAPABILITIES } from "@/composer/draft/timeline";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import type {
   DaemonClient,
   CreateAgentRequestOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
 import {
+  buildWorkspaceAttachmentScopeKey,
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -248,6 +249,11 @@ async function submitDraftCreateRequest(input: {
         await useWorkspaceAttachmentsStore.checkpointDraftContext({
           draftId: input.draftId,
           attachments: attempt.workspaceContext,
+          workspaceScopeKey: buildWorkspaceAttachmentScopeKey({
+            serverId: input.serverId,
+            workspaceId,
+            cwd,
+          }),
         });
       } else {
         await useWorkspaceAttachmentsStore.checkpoint();
@@ -259,6 +265,7 @@ async function submitDraftCreateRequest(input: {
     request,
     client,
     draftStoreKey: input.draftStoreKey,
+    contextDraftId: input.draftId,
   });
 
   return {
@@ -269,6 +276,7 @@ async function submitDraftCreateRequest(input: {
 
 async function submitAgentWithWorkspaceReceipt(input: {
   draftStoreKey: string;
+  contextDraftId: string;
   persistConfig: () => Promise<void>;
   serverId: string;
   draftId: string;
@@ -276,31 +284,53 @@ async function submitAgentWithWorkspaceReceipt(input: {
   request: CreateAgentRequestOptions;
   client: DaemonClient;
 }): Promise<AgentSnapshotPayload> {
-  const reconciled = await draftCreations.reconcileWorkspace({
-    serverId: input.serverId,
-    draftId: input.draftId,
-    workspaceId: input.workspaceId,
-    request: input.request,
-    observe: (kind, key, onEvent) => input.client.waitForCreation(kind, key, onEvent),
-  });
-  return (
-    reconciled ??
-    (await draftCreations.submit({
+  let allowsReviewEdits = false;
+  const onSnapshot = (snapshot: CreationSnapshot) => {
+    if (snapshot.phase !== "failed" || snapshot.outcomeUnknown !== false) return;
+    allowsReviewEdits = true;
+    useWorkspaceAttachmentsStore.getState().allowDraftReviewEdits({
+      draftId: input.contextDraftId,
+      workspaceScopeKey: buildWorkspaceAttachmentScopeKey({
+        serverId: input.serverId,
+        workspaceId: input.workspaceId,
+        cwd: "",
+      }),
+    });
+  };
+  try {
+    const reconciled = await draftCreations.reconcileWorkspace({
       serverId: input.serverId,
       draftId: input.draftId,
-      kind: "agent",
-      onAdmitted: async () => {
-        await claimDraftCreation({
-          serverId: input.serverId,
-          draftKey: input.draftStoreKey,
-          expectedId: input.draftId,
-        });
-        await input.persistConfig();
-      },
+      workspaceId: input.workspaceId,
       request: input.request,
-      send: (options) => input.client.createAgent({ ...input.request, ...options }),
-    }))
-  );
+      observe: (kind, key, onEvent) =>
+        input.client.waitForCreation(kind, key, (snapshot) => {
+          onEvent(snapshot);
+          onSnapshot(snapshot);
+        }),
+    });
+    return (
+      reconciled ??
+      (await draftCreations.submit({
+        serverId: input.serverId,
+        draftId: input.draftId,
+        kind: "agent",
+        onEvent: onSnapshot,
+        onAdmitted: async () => {
+          await claimDraftCreation({
+            serverId: input.serverId,
+            draftKey: input.draftStoreKey,
+            expectedId: input.draftId,
+          });
+          await input.persistConfig();
+        },
+        request: input.request,
+        send: (options) => input.client.createAgent({ ...input.request, ...options }),
+      }))
+    );
+  } finally {
+    if (allowsReviewEdits) await useWorkspaceAttachmentsStore.checkpoint();
+  }
 }
 
 function buildDraftAgentSnapshot(input: {

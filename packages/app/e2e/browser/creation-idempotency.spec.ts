@@ -1,5 +1,5 @@
 import { gotoWorkspace } from "../support/helpers/launcher";
-import { createAgentTabFromMenu } from "../support/helpers/workspace-tabs";
+import { createAgentTabFromMenu, openChangesPanel } from "../support/helpers/workspace-tabs";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
@@ -11,7 +11,7 @@ import { draftCreationKey } from "../../src/composer/draft/creation-key";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { chooseModel, reselectModel } from "../support/helpers/model-memory";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gotoAppShell } from "../support/helpers/app";
@@ -1639,10 +1639,25 @@ test("a second window synchronizes draft text and retains an unresolved creation
     const route = page.url();
     await peer.goto(route);
     await expect(composerLocator(peer)).toBeEditable();
+    const ownerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    const stale = await peer.evaluate((key) => {
+      const saved = JSON.parse(localStorage.getItem("paseo-drafts")!);
+      saved.state.creationIdByDraftKey[key] = null;
+      saved.state.creationVersionByDraftKey = {
+        ...saved.state.creationVersionByDraftKey,
+        [key]: 1,
+      };
+      saved.state.drafts["other-window-task"] = {
+        input: { text: "Unrelated peer edit", attachments: [] },
+        lifecycle: "active",
+        updatedAt: Date.now(),
+        version: 1,
+      };
+      return JSON.stringify(saved);
+    }, ownerKey);
     await creation.submitPrompt("Original cross-window start", "Create");
     await delay.waitForCreateRequest();
     await expect(composerLocator(peer)).toHaveValue("Original cross-window start");
-    const ownerKey = JSON.stringify([getServerId(), "new-workspace"]);
     await page.waitForFunction(
       (key) =>
         typeof JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] ===
@@ -1655,6 +1670,17 @@ test("a second window synchronizes draft text and retains an unresolved creation
       ownerKey,
     );
     expect(typeof owner).toBe("string");
+    // A stale tab saves another draft with the preceding launch's retirement snapshot.
+    await peer.evaluate((saved) => localStorage.setItem("paseo-drafts", saved), stale);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) =>
+            JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key],
+          ownerKey,
+        ),
+      )
+      .toBe(owner);
     await fillComposerDraft(peer, "Edited in the second window");
     await peer.waitForFunction(
       () =>
@@ -1688,3 +1714,96 @@ test("a second window synchronizes draft text and retains an unresolved creation
     await client.close();
   }
 });
+
+for (const correction of ["delete", "edit"] as const) {
+  test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback`, async ({
+    page,
+    startup,
+  }) => {
+    test.setTimeout(120_000);
+    const project = await seedWorkspace({ repoPrefix: "review-failed-retry-" });
+    const submitted: unknown[] = [];
+    const frames = await loadSessionMessageReaders();
+    await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+      const server = browser.connectToServer();
+      browser.onMessage((frame) => {
+        const message = frames.client(frame);
+        if (message?.type === "agent.create.request") submitted.push(message);
+        server.send(frame);
+      });
+      server.onMessage((frame) => browser.send(frame));
+    });
+    try {
+      writeFileSync(
+        path.join(project.repoPath, "README.md"),
+        "# Changed review content\nNew line for feedback.\n",
+      );
+      await gotoWorkspace(page, project.workspaceId);
+      await createAgentTabFromMenu(page);
+      const draftTab = (await page
+        .locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible')
+        .getAttribute("data-testid"))!;
+      await openChangesPanel(page);
+      const body = page.getByTestId("diff-file-0-body");
+      await expect(body).toBeVisible();
+      const bounds = await body.boundingBox();
+      if (!bounds) throw new Error("No diff body bounds");
+      const fontSize = await page
+        .getByTestId("git-diff-canvas")
+        .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+      await page.mouse.move(bounds.x + 20, bounds.y + Math.round(fontSize * 1.5) * 1.5);
+      await page.getByRole("button", { name: "Add review comment" }).click();
+      await page.getByTestId("inline-review-editor-input").fill("Original feedback");
+      await page.getByTestId("inline-review-editor-save").click();
+      await page.getByTestId(draftTab).filter({ visible: true }).click();
+      await startup.fail();
+      await fillComposerDraft(page, "Start with review feedback");
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await expect(
+        page
+          .getByText(/Creation startup failed for test/)
+          .filter({ visible: true })
+          .first(),
+      ).toBeVisible();
+      expect(submitted[0]).toMatchObject({
+        attachments: [{ type: "review", comments: [{ body: "Original feedback" }] }],
+      });
+      await page
+        .getByTestId("workspace-tab-working_diff")
+        .filter({ visible: true })
+        .first()
+        .click();
+      if (correction === "delete") {
+        await page
+          .getByTestId(/^review-comment-delete-/)
+          .filter({ visible: true })
+          .click();
+      } else {
+        await page
+          .getByTestId(/^review-comment-edit-/)
+          .filter({ visible: true })
+          .click();
+        await page.getByTestId("inline-review-editor-input").fill("Corrected feedback");
+        await page.getByTestId("inline-review-editor-save").click();
+      }
+      await page.getByTestId(draftTab).filter({ visible: true }).click();
+      await fillComposerDraft(page, "Retry corrected review");
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await expect(
+        page
+          .getByTestId("user-message")
+          .filter({ visible: true, hasText: "Retry corrected review" }),
+      ).toBeVisible();
+      expect(submitted).toHaveLength(2);
+      if (correction === "delete") expect(submitted[1]).not.toHaveProperty("attachments");
+      else
+        expect(submitted[1]).toMatchObject({
+          attachments: [{ type: "review", comments: [{ body: "Corrected feedback" }] }],
+        });
+      expect((await project.client.fetchAgents()).entries).toHaveLength(1);
+    } finally {
+      await startup.release();
+      await project.cleanup();
+    }
+  });
+}

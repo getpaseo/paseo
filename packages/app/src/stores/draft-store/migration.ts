@@ -103,6 +103,7 @@ export const PersistedDraftStoreSchema = z.strictObject({
   createModalDraft: PersistedDraftRecordSchema.nullable().optional(),
   metadataByDraftKey: z.record(z.string(), z.record(z.string(), z.json())).optional(),
   creationIdByDraftKey: z.record(z.string(), z.string().nullable()).optional(),
+  creationVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
 });
 type PersistedDraftRecord = z.infer<typeof PersistedDraftRecordSchema>;
 
@@ -256,5 +257,8 @@ export async function migratePersistedState(
     createModalDraft,
     ...(input.metadataByDraftKey ? { metadataByDraftKey: input.metadataByDraftKey } : {}),
     ...(input.creationIdByDraftKey ? { creationIdByDraftKey: input.creationIdByDraftKey } : {}),
+    ...(input.creationVersionByDraftKey
+      ? { creationVersionByDraftKey: input.creationVersionByDraftKey }
+      : {}),
   };
 }

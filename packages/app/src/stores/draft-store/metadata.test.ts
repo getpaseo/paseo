@@ -421,11 +421,66 @@ describe("cross-window creation ownership", () => {
       applyPersistedDraftStorageUpdate(
         JSON.stringify({
           version: DRAFT_STORE_VERSION,
-          state: { drafts: {}, createModalDraft: null, creationIdByDraftKey: { [scope]: null } },
+          state: {
+            drafts: {},
+            createModalDraft: null,
+            creationIdByDraftKey: { [scope]: null },
+            creationVersionByDraftKey: {
+              [scope]: (useDraftStore.getState().creationVersionByDraftKey[scope] ?? 0) + 1,
+            },
+          },
         }),
       ),
     ).toBe(true);
     expect(useDraftStore.getState().creationIdByDraftKey[scope]).toBeNull();
     expect(useDraftStore.getState().metadataByDraftKey[draftKey]).toEqual({ enabled: true });
   });
+});
+
+it("rejects stale retirement snapshots after a newer creation is admitted", async () => {
+  useDraftStore.setState({
+    drafts: {},
+    createModalDraft: null,
+    metadataByDraftKey: {},
+    creationIdByDraftKey: {},
+    creationVersionByDraftKey: {},
+  });
+  const input = { serverId, draftKey, proposedId: "new-start" };
+  useDraftStore.getState().clearDraftCreationId(input);
+  const stale = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
+  const admitted = await prepareDraftCreation(input);
+  const state = useDraftStore.getState();
+  const key = JSON.stringify([serverId, draftKey]);
+  const revision = state.creationVersionByDraftKey?.[key];
+  expect(
+    applyPersistedDraftStorageUpdate(
+      JSON.stringify({
+        version: DRAFT_STORE_VERSION,
+        state: {
+          ...stale,
+          drafts: {
+            unrelated: {
+              input: { text: "Peer edit", attachments: [] },
+              lifecycle: "active",
+              updatedAt: Date.now(),
+              version: 1,
+            },
+          },
+        },
+      }),
+    ),
+  ).toBe(true);
+  expect(useDraftStore.getState().getDraftCreationId(input)).toBe(admitted);
+  expect(useDraftStore.getState().creationVersionByDraftKey[key]).toBe(revision);
+  expect(await prepareDraftCreation({ ...input, proposedId: "must-not-replace-pending" })).toBe(
+    admitted,
+  );
+  // An older build's unversioned null is not proof that this admission completed.
+  applyPersistedDraftStorageUpdate(
+    JSON.stringify({
+      version: DRAFT_STORE_VERSION,
+      state: { drafts: {}, createModalDraft: null, creationIdByDraftKey: { [key]: null } },
+    }),
+  );
+  expect(useDraftStore.getState().getDraftCreationId(input)).toBe(admitted);
 });

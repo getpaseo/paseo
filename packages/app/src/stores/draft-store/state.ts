@@ -59,6 +59,7 @@ export interface DraftStoreState {
   createModalDraft: DraftRecord | null;
   metadataByDraftKey?: Record<string, Record<string, JsonValue>>;
   creationIdByDraftKey?: Record<string, string | null>;
+  creationVersionByDraftKey?: Record<string, number>;
 }
 
 export const AttachmentMetadataSchema = z.strictObject({
@@ -146,6 +147,7 @@ export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject(
   createModalDraft: DraftRecordSchema.nullable(),
   metadataByDraftKey: z.record(z.string(), z.record(z.string(), z.json())).optional(),
   creationIdByDraftKey: z.record(z.string(), z.string().nullable()).optional(),
+  creationVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
 });
 
 export function isAttachmentMetadata(value: unknown): value is AttachmentMetadata {
@@ -307,6 +309,33 @@ function mergePersistedDraftMap<T>(
   return next;
 }
 
+function mergeCreationOwners(local: DraftStoreState, incoming: DraftStoreState) {
+  let owners = local.creationIdByDraftKey;
+  let versions = local.creationVersionByDraftKey;
+  for (const [key, id] of Object.entries(incoming.creationIdByDraftKey ?? {})) {
+    const localVersion = local.creationVersionByDraftKey?.[key] ?? 0;
+    const incomingVersion = incoming.creationVersionByDraftKey?.[key] ?? 0;
+    const previous = local.creationIdByDraftKey?.[key];
+    if (incomingVersion < localVersion) continue;
+    if (previous !== undefined && incomingVersion === localVersion && id !== previous) {
+      // COMPAT(creationOwnerVersions): added in v0.19.2, remove after 2027-06-06.
+      // Unversioned snapshots cannot retire or replace an already known active owner.
+      if (incomingVersion > 0 || previous !== null) continue;
+    }
+    if (id !== previous) {
+      if (!owners || owners === local.creationIdByDraftKey)
+        owners = { ...local.creationIdByDraftKey };
+      owners[key] = id;
+    }
+    if (incomingVersion > localVersion) {
+      if (!versions || versions === local.creationVersionByDraftKey)
+        versions = { ...local.creationVersionByDraftKey };
+      versions[key] = incomingVersion;
+    }
+  }
+  return { owners, versions };
+}
+
 /**
  * Joins persisted draft state from another window with local state by taking the
  * newest record per draft key (including `"sent"` / `"abandoned"` tombstones).
@@ -340,12 +369,13 @@ export function mergeDraftStoreStates(
   }
 
   const metadata = mergePersistedDraftMap(local.metadataByDraftKey, incoming.metadataByDraftKey);
-  const owners = mergePersistedDraftMap(local.creationIdByDraftKey, incoming.creationIdByDraftKey);
+  const { owners, versions } = mergeCreationOwners(local, incoming);
   if (
     !draftsChanged &&
     !createModalChanged &&
     metadata === local.metadataByDraftKey &&
-    owners === local.creationIdByDraftKey
+    owners === local.creationIdByDraftKey &&
+    versions === local.creationVersionByDraftKey
   ) {
     return local;
   }
@@ -355,5 +385,6 @@ export function mergeDraftStoreStates(
     createModalDraft: nextCreateModalDraft,
     ...(metadata ? { metadataByDraftKey: metadata } : {}),
     ...(owners ? { creationIdByDraftKey: owners } : {}),
+    ...(versions ? { creationVersionByDraftKey: versions } : {}),
   };
 }

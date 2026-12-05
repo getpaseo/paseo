@@ -101,6 +101,7 @@ interface DraftStoreRuntimeState {
    */
   metadataByDraftKey: Record<string, Record<string, JsonValue>>;
   creationIdByDraftKey: Record<string, string | null>;
+  creationVersionByDraftKey: Record<string, number>;
 }
 
 type DraftStore = DraftStoreState & DraftStoreRuntimeState & DraftStoreActions;
@@ -176,8 +177,15 @@ function persistedDraftState({
   createModalDraft,
   metadataByDraftKey,
   creationIdByDraftKey,
+  creationVersionByDraftKey,
 }: DraftStore) {
-  return { drafts, createModalDraft, metadataByDraftKey, creationIdByDraftKey };
+  return {
+    drafts,
+    createModalDraft,
+    metadataByDraftKey,
+    creationIdByDraftKey,
+    creationVersionByDraftKey,
+  };
 }
 
 export function flushDraftPersistStorage(): Promise<void> {
@@ -360,6 +368,7 @@ export const useDraftStore = create<DraftStore>()(
       textReplacementRequestByDraftKey: {},
       metadataByDraftKey: {},
       creationIdByDraftKey: {},
+      creationVersionByDraftKey: {},
 
       getDraftCreationId: (input) => {
         const ids = get().creationIdByDraftKey;
@@ -371,9 +380,19 @@ export const useDraftStore = create<DraftStore>()(
       ensureDraftCreationId: (input) => {
         const scopeKey = JSON.stringify([input.serverId, input.draftKey]);
         const id = get().getDraftCreationId(input) ?? input.proposedId;
-        if (get().creationIdByDraftKey[scopeKey] !== id) {
+        if (
+          get().creationIdByDraftKey[scopeKey] !== id ||
+          get().creationVersionByDraftKey[scopeKey] === undefined
+        ) {
           set((state) => ({
             creationIdByDraftKey: { ...state.creationIdByDraftKey, [scopeKey]: id },
+            creationVersionByDraftKey: {
+              ...state.creationVersionByDraftKey,
+              [scopeKey]: Math.max(
+                Date.now(),
+                (state.creationVersionByDraftKey[scopeKey] ?? 0) + 1,
+              ),
+            },
           }));
         }
         return id;
@@ -383,6 +402,14 @@ export const useDraftStore = create<DraftStore>()(
           creationIdByDraftKey: {
             ...state.creationIdByDraftKey,
             [JSON.stringify([input.serverId, input.draftKey])]: null,
+          },
+          creationVersionByDraftKey: {
+            ...state.creationVersionByDraftKey,
+            [JSON.stringify([input.serverId, input.draftKey])]: Math.max(
+              Date.now(),
+              (state.creationVersionByDraftKey[JSON.stringify([input.serverId, input.draftKey])] ??
+                0) + 1,
+            ),
           },
         })),
 
@@ -711,6 +738,7 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     createModalDraft: state.createModalDraft,
     metadataByDraftKey: state.metadataByDraftKey,
     creationIdByDraftKey: state.creationIdByDraftKey,
+    creationVersionByDraftKey: state.creationVersionByDraftKey,
   };
   const merged = mergeDraftStoreStates(current, incoming);
   if (merged === current) {
@@ -741,6 +769,7 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     createModalDraft: merged.createModalDraft,
     metadataByDraftKey: merged.metadataByDraftKey ?? state.metadataByDraftKey,
     creationIdByDraftKey: merged.creationIdByDraftKey ?? state.creationIdByDraftKey,
+    creationVersionByDraftKey: merged.creationVersionByDraftKey ?? state.creationVersionByDraftKey,
     ...(textReplacementChanged
       ? { textReplacementRequestByDraftKey: nextTextReplacementRequests }
       : {}),
