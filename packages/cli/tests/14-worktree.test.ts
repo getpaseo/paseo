@@ -93,6 +93,7 @@ try {
     assert(result.stdout.includes("--cwd"), "help should mention --cwd option");
     assert(result.stdout.includes("<name>"), "help should mention required name argument");
     assert(result.stdout.includes("--force"), "help should mention --force option");
+    assert.match(result.stdout, /\bkeep(?:s|ing)?\s+the branch\b/i);
     console.log("✓ worktree archive --help shows options\n");
   }
 
