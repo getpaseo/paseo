@@ -7,6 +7,7 @@ import type {
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
+import { COMMAND_CENTER_FILES_SUBLIST_ID } from "./sublist";
 
 export interface WorkspaceCommandCenterLabelChoice {
   name: string;
@@ -18,6 +19,8 @@ export interface WorkspaceCommandCenterLabelChoice {
 export interface WorkspaceCommandCenterLabels {
   section: string;
   newAgent: string;
+  searchFiles: string;
+  searchFilesPlaceholder: string;
   newTerminal: string;
   newBrowser: string;
   splitRight: string;
@@ -64,6 +67,7 @@ export interface WorkspaceCommandCenterLabels {
 
 export interface WorkspaceCommandCenterIcons {
   newAgent?: CommandCenterIcon;
+  searchFiles?: CommandCenterIcon;
   newTerminal?: CommandCenterIcon;
   newBrowser?: CommandCenterIcon;
   splitRight?: CommandCenterIcon;
@@ -95,6 +99,7 @@ export interface WorkspaceCommandCenterIcons {
 
 export interface WorkspaceCommandCenterShortcuts {
   newAgent?: ShortcutKey[][];
+  searchFiles?: ShortcutKey[][];
   newTerminal?: ShortcutKey[][];
   splitRight?: ShortcutKey[][];
   splitDown?: ShortcutKey[][];
@@ -559,6 +564,28 @@ function buildCreationContributions(
       action: { id: "workspace.agent.new", scope: "workspace" },
       visibility: "always",
     }),
+    {
+      id: "search-files",
+      group: "workspace",
+      groupRank: -1,
+      rank: 0.5,
+      keywords: ["search", "files", "find", "open", "quick", "path"],
+      visibility: "always",
+      presentation: {
+        kind: "action",
+        title: source.labels.searchFiles,
+        sectionTitle: source.labels.section,
+        icon: source.icons.searchFiles,
+        shortcutKeys: source.shortcuts.searchFiles,
+        testId: "command-center-search-files",
+      },
+      sublist: {
+        kind: "workspace-files",
+        id: COMMAND_CENTER_FILES_SUBLIST_ID,
+        title: source.labels.searchFiles,
+        placeholder: source.labels.searchFilesPlaceholder,
+      },
+    },
   ];
   const primary = source.gitActions.primary;
   if (primary) contributions.push(buildGitContribution(source, primary, 1, "always"));

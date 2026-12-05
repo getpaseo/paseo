@@ -250,8 +250,9 @@ test.describe("Agent profiles in the model picker", () => {
         await openCommandCenterForAgent(page, workspace);
         await chooseCommandCenterAgentControl({
           page,
+          sublist: "Apply profile",
           query: "ui work",
-          choice: `Profile › ${PROFILE.name}`,
+          choice: PROFILE.name,
         });
         await expectComposerModel(page, "One minute stream");
         await expectComposerMode(page, "Approval test");

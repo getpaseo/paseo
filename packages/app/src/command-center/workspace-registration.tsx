@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Columns2,
   Copy,
+  FileSearch,
   Files,
   Focus,
   GitBranch,
@@ -65,6 +66,7 @@ import { resolveWorkspaceCommandCenterShortcuts } from "./workspace-shortcuts";
 
 const WORKSPACE_COMMAND_CENTER_ICONS = {
   newAgent: getCommandCenterIcon(SquarePen),
+  searchFiles: getCommandCenterIcon(FileSearch),
   newTerminal: getCommandCenterIcon(SquareTerminal),
   newBrowser: getCommandCenterIcon(Globe),
   splitRight: getCommandCenterIcon(Columns2),
@@ -239,6 +241,8 @@ export function useWorkspaceCommandCenterActions(): void {
         labels: {
           section: t("workspace.header.actions.workspaceActions"),
           newAgent: t("workspace.tabs.actions.newAgent"),
+          searchFiles: t("shell.commandCenter.searchFiles"),
+          searchFilesPlaceholder: t("shell.commandCenter.filePlaceholder"),
           newTerminal: t("workspace.tabs.actions.newTerminal"),
           newBrowser: t("workspace.tabs.actions.newBrowser"),
           splitRight: t("workspace.tabs.actions.splitRight"),
