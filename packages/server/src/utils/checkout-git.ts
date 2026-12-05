@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { setImmediate } from "node:timers/promises";
 import { TTLCache } from "@isaacs/ttlcache";
+import { LRUCache } from "lru-cache";
 import type { CheckoutCommit, CheckoutCommitFile } from "@getpaseo/protocol/messages";
 import { parseGitHubRemoteIdentity, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import { maxSecuredPlaintextByteLength } from "@getpaseo/relay";
@@ -93,8 +94,7 @@ const PULL_REQUEST_STATUS_CACHE_MAX = 1_000;
 const DEFAULT_SHORTSTAT_CACHE_TTL_MS = 15_000;
 const SHORTSTAT_CACHE_MAX = 1_000;
 
-let pullRequestStatusCacheTtlMs = DEFAULT_PULL_REQUEST_STATUS_CACHE_TTL_MS;
-let pullRequestStatusCache = createPullRequestStatusCache(pullRequestStatusCacheTtlMs);
+let pullRequestStatusCache = createPullRequestStatusCache(DEFAULT_PULL_REQUEST_STATUS_CACHE_TTL_MS);
 const pullRequestStatusInFlight = new Map<string, Promise<PullRequestStatusResult>>();
 const lastSuccessfulPullRequestStatus = new Map<string, PullRequestStatusResult>();
 let shortstatCacheTtlMs = DEFAULT_SHORTSTAT_CACHE_TTL_MS;
@@ -142,11 +142,13 @@ function throwBranchNotFound(branch: string | undefined): never {
   throw new Error(`Branch not found: ${branch ?? "unknown"}`);
 }
 
-function createPullRequestStatusCache(ttlMs: number) {
-  return new TTLCache<string, PullRequestStatusResult>({
+function createPullRequestStatusCache(ttlMs: number, now?: () => number) {
+  return new LRUCache<string, PullRequestStatusResult>({
     ttl: ttlMs,
     max: PULL_REQUEST_STATUS_CACHE_MAX,
-    checkAgeOnGet: true,
+    ttlAutopurge: true,
+    ttlResolution: 0,
+    perf: now ? { now } : undefined,
   });
 }
 
@@ -183,18 +185,14 @@ function getShortstatCacheKey(cwd: string): string {
 
 export function __resetPullRequestStatusCacheForTests(): void {
   pullRequestStatusCache.clear();
-  pullRequestStatusCache.cancelTimer();
-  pullRequestStatusCacheTtlMs = DEFAULT_PULL_REQUEST_STATUS_CACHE_TTL_MS;
-  pullRequestStatusCache = createPullRequestStatusCache(pullRequestStatusCacheTtlMs);
+  pullRequestStatusCache = createPullRequestStatusCache(DEFAULT_PULL_REQUEST_STATUS_CACHE_TTL_MS);
   pullRequestStatusInFlight.clear();
   lastSuccessfulPullRequestStatus.clear();
 }
 
-export function __setPullRequestStatusCacheTtlForTests(ttlMs: number): void {
+export function __setPullRequestStatusCacheTtlForTests(ttlMs: number, now?: () => number): void {
   pullRequestStatusCache.clear();
-  pullRequestStatusCache.cancelTimer();
-  pullRequestStatusCacheTtlMs = ttlMs;
-  pullRequestStatusCache = createPullRequestStatusCache(ttlMs);
+  pullRequestStatusCache = createPullRequestStatusCache(ttlMs, now);
   pullRequestStatusInFlight.clear();
   lastSuccessfulPullRequestStatus.clear();
 }
@@ -4679,6 +4677,8 @@ export interface PullRequestStatus {
 
 export interface PullRequestStatusResult {
   status: PullRequestStatus | null;
+  checkedAtMs?: number;
+  fallbackError?: string;
   /** Why forge features are (un)available — drives the onboarding callout. */
   authState: ForgeAuthState;
   /** Kept in sync with {@link authState} for back-compat; true iff authenticated. */
@@ -4689,7 +4689,13 @@ function buildPullRequestStatusResult(
   status: PullRequestStatus | null,
   authState: ForgeAuthState,
 ): PullRequestStatusResult {
-  return { status, authState, githubFeaturesEnabled: authState === "authenticated" };
+  const authenticated = authState === "authenticated";
+  return {
+    status,
+    authState,
+    githubFeaturesEnabled: authenticated,
+    ...(authenticated ? { checkedAtMs: Date.now() } : {}),
+  };
 }
 
 /** True for the CLI-missing / authentication errors of any supported forge. */
@@ -4783,14 +4789,16 @@ export async function getPullRequestStatus(
   const lookup = getPullRequestStatusUncached(cwd, forgeService, head, options, context, headSha)
     .then((status) => {
       pullRequestStatusCache.set(cacheKey, status);
-      rememberPullRequestStatus(cacheKey, status);
+      if (status.authState === "authenticated") {
+        rememberPullRequestStatus(cacheKey, status);
+      }
       return status;
     })
     .catch((error) => {
       if (!options?.force && error instanceof ForgeCommandError) {
         const stale = lastSuccessfulPullRequestStatus.get(cacheKey);
         if (stale) {
-          return stale;
+          return { ...stale, fallbackError: error.message };
         }
       }
       throw error;

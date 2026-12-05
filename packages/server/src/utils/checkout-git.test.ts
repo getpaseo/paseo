@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync, execSync, spawnSync } from "child_process";
 import {
   cpSync,
@@ -824,7 +824,7 @@ describe("checkout git utilities", () => {
 
     expect(statusWithFacts).toEqual(status);
     expect(shortstatWithFacts).toEqual(shortstat);
-    expect(prStatusWithFacts).toEqual(prStatus);
+    expect(prStatusWithFacts).toEqual({ ...prStatus, checkedAtMs: expect.any(Number) });
     expect(commands).not.toContain("rev-parse --show-toplevel");
     expect(commands).not.toContain("rev-parse --abbrev-ref HEAD");
   });
@@ -3402,6 +3402,7 @@ const x = 1;
     expect(status).toEqual({
       githubFeaturesEnabled: true,
       authState: "authenticated",
+      checkedAtMs: expect.any(Number),
       status: {
         number: 123,
         url: "https://github.com/getpaseo/paseo/pull/123",
@@ -4246,7 +4247,10 @@ const x = 1;
       await sleep(80);
       const stale = await getPullRequestStatus(repoDir, github);
 
-      expect(stale).toEqual(fresh);
+      expect(stale).toEqual({
+        ...fresh,
+        fallbackError: expect.any(String),
+      });
       expect(stale.githubFeaturesEnabled).toBe(true);
       expect(stale.status?.url).toContain("/pull/123");
       expect(callCount).toBe(2);
@@ -4282,7 +4286,10 @@ const x = 1;
       await sleep(80);
       const stale = await getPullRequestStatus(repoDir, service);
 
-      expect(stale).toEqual(fresh);
+      expect(stale).toEqual({
+        ...fresh,
+        fallbackError: expect.any(String),
+      });
       expect(stale.status?.url).toContain("/pulls/7");
       expect(callCount).toBe(2);
     } finally {
@@ -4351,6 +4358,7 @@ const x = 1;
       expect(cleared).toEqual({
         githubFeaturesEnabled: true,
         authState: "authenticated",
+        checkedAtMs: expect.any(Number),
         status: null,
       });
       expect(callCount).toBe(2);
@@ -4359,40 +4367,38 @@ const x = 1;
     }
   });
 
-  it("maps missing Gitea CLI PR status lookups to cli_missing auth state", async () => {
+  it.each([
+    ["cli_missing", new TeaCliMissingError()],
+    ["unauthenticated", new TeaAuthenticationError({ stderr: "401 unauthorized" })],
+  ] as const)("does not cache %s as a successful PR lookup", async (authState, authError) => {
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     execFileSync("git", ["remote", "add", "origin", "https://gitea.example.com/acme/repo.git"], {
       cwd: repoDir,
     });
 
-    const service = createGitHubServiceForStatus(null);
-    service.getCurrentPullRequestStatus = async () => {
-      throw new TeaCliMissingError();
-    };
+    let nowMs = 1_000;
+    __setPullRequestStatusCacheTtlForTests(50, () => nowMs);
+    try {
+      const service = createGitHubServiceForStatus(null);
+      const commandError = new TeaCommandError({
+        args: ["pr", "list"],
+        cwd: repoDir,
+        exitCode: 1,
+        stderr: "request timed out",
+      });
+      service.getCurrentPullRequestStatus = vi
+        .fn()
+        .mockRejectedValueOnce(authError)
+        .mockRejectedValueOnce(commandError);
 
-    await expect(getPullRequestStatus(repoDir, service)).resolves.toEqual({
-      status: null,
-      authState: "cli_missing",
-      githubFeaturesEnabled: false,
-    });
-  });
+      const failure = await getPullRequestStatus(repoDir, service);
+      nowMs += 100;
 
-  it("maps Gitea authentication PR status failures to unauthenticated auth state", async () => {
-    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
-    execFileSync("git", ["remote", "add", "origin", "https://gitea.example.com/acme/repo.git"], {
-      cwd: repoDir,
-    });
-
-    const service = createGitHubServiceForStatus(null);
-    service.getCurrentPullRequestStatus = async () => {
-      throw new TeaAuthenticationError({ stderr: "401 unauthorized" });
-    };
-
-    await expect(getPullRequestStatus(repoDir, service)).resolves.toEqual({
-      status: null,
-      authState: "unauthenticated",
-      githubFeaturesEnabled: false,
-    });
+      await expect(getPullRequestStatus(repoDir, service)).rejects.toBe(commandError);
+      expect(failure).toEqual({ status: null, authState, githubFeaturesEnabled: false });
+    } finally {
+      __resetPullRequestStatusCacheForTests();
+    }
   });
 
   it("dedupes concurrent PR status lookups for the same cwd", async () => {
