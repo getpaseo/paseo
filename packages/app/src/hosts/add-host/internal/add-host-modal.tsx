@@ -1,6 +1,7 @@
 import { useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { useCallback, useMemo, useRef, useState } from "react";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -29,9 +30,11 @@ import {
   canSwitchToForm,
   editForm,
   editHost,
+  editPort,
   editPromptPassword,
   editUri,
   openDirectConnection,
+  pasteDirectConnection,
   promptForPassword,
   resolveConnection,
   switchMode,
@@ -475,6 +478,10 @@ function DirectFormFields({
 }) {
   const { t } = useTranslation();
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
+  const hostInputRef = useRef<EditingTextInputHandle | null>(null);
+  const portInputRef = useRef<EditingTextInputHandle | null>(null);
+  const passwordInputRef = useRef<EditingTextInputHandle | null>(null);
+  const suppressedPasteRef = useRef<{ field: "host" | "port"; text: string } | null>(null);
   const hostFieldStyle = useMemo(() => [styles.field, styles.hostField], []);
   const portFieldStyle = useMemo(() => [styles.field, styles.portField], []);
   const passwordInputStyle = useMemo(() => [styles.input, styles.passwordInput], []);
@@ -487,13 +494,118 @@ function DirectFormFields({
     [isSaving, input.useTls],
   );
 
+  const syncFormInputs = useCallback(
+    (
+      previous: DirectConnectionForm,
+      next: DirectConnectionForm,
+      source:
+        | { kind: "paste"; field: "host" | "port" }
+        | { kind: "change"; field: "host" | "port"; rawText: string },
+    ) => {
+      const shouldReplaceHost =
+        (source.kind === "paste" && source.field === "host") ||
+        next.host !==
+          (source.kind === "change" && source.field === "host" ? source.rawText : previous.host);
+      if (shouldReplaceHost) {
+        const selection =
+          source.field === "host" ? { start: next.host.length, end: next.host.length } : undefined;
+        hostInputRef.current?.replaceText(next.host, selection);
+      }
+
+      const shouldReplacePort =
+        (source.kind === "paste" && source.field === "port") ||
+        next.port !==
+          (source.kind === "change" && source.field === "port" ? source.rawText : previous.port);
+      if (shouldReplacePort) {
+        const selection =
+          source.field === "port" ? { start: next.port.length, end: next.port.length } : undefined;
+        portInputRef.current?.replaceText(next.port, selection);
+      }
+
+      if (next.password !== previous.password) {
+        passwordInputRef.current?.replaceText(next.password);
+      }
+    },
+    [],
+  );
+
+  const handleNativePaste = useEffectEvent(
+    (field: "host" | "port", inputEl: HTMLInputElement, event: ClipboardEvent) => {
+      if (isSaving) return;
+      const pastedText = event.clipboardData?.getData("text/plain");
+      if (!pastedText) return;
+
+      const value = inputEl.value;
+      const selectionStart = inputEl.selectionStart ?? value.length;
+      const selectionEnd = inputEl.selectionEnd ?? value.length;
+      const replacesWholeField = selectionStart === 0 && selectionEnd === value.length;
+
+      if (!replacesWholeField) {
+        // Record the resulting single-line input value so the immediately following onChangeText
+        // treats a partial/mid-field paste as a literal edit rather than smart-filling the form.
+        const singleLinePaste = pastedText.replace(/[\r\n]/g, "");
+        suppressedPasteRef.current = {
+          field,
+          text: value.slice(0, selectionStart) + singleLinePaste + value.slice(selectionEnd),
+        };
+        return;
+      }
+
+      const next = pasteDirectConnection(input, pastedText);
+      if (!next) return;
+
+      event.preventDefault();
+      if (next.mode === "form") {
+        syncFormInputs(input, next, { kind: "paste", field });
+      }
+      onChange(next);
+    },
+  );
+
+  useEffect(() => {
+    if (!isWeb) return;
+    const entries: Array<{ field: "host" | "port"; handle: EditingTextInputHandle | null }> = [
+      { field: "host", handle: hostInputRef.current },
+      { field: "port", handle: portInputRef.current },
+    ];
+    const cleanups: Array<() => void> = [];
+    for (const { field, handle } of entries) {
+      const nativeEl = handle?.getNativeRef();
+      if (!(nativeEl instanceof HTMLInputElement)) continue;
+      const listener = (event: ClipboardEvent) => handleNativePaste(field, nativeEl, event);
+      nativeEl.addEventListener("paste", listener);
+      cleanups.push(() => nativeEl.removeEventListener("paste", listener));
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, []);
+
   const handleHostChange = useCallback(
-    (host: string) => onChange(editHost(input, host)),
-    [input, onChange],
+    (host: string) => {
+      const suppressed = suppressedPasteRef.current;
+      suppressedPasteRef.current = null;
+      const allowSmartPaste = !(suppressed?.field === "host" && suppressed.text === host);
+      const next = editHost(input, host, { allowSmartPaste });
+      if (next.mode === "form") {
+        syncFormInputs(input, next, { kind: "change", field: "host", rawText: host });
+      }
+      onChange(next);
+    },
+    [input, onChange, syncFormInputs],
   );
   const handlePortChange = useCallback(
-    (port: string) => onChange(editForm(input, { port })),
-    [input, onChange],
+    (port: string) => {
+      const suppressed = suppressedPasteRef.current;
+      suppressedPasteRef.current = null;
+      const allowSmartPaste = !(suppressed?.field === "port" && suppressed.text === port);
+      const next = editPort(input, port, { allowSmartPaste });
+      if (next.mode === "form") {
+        syncFormInputs(input, next, { kind: "change", field: "port", rawText: port });
+      }
+      onChange(next);
+    },
+    [input, onChange, syncFormInputs],
   );
   const handlePasswordChange = useCallback(
     (password: string) => onChange(editForm(input, { password })),
@@ -516,6 +628,7 @@ function DirectFormFields({
         <View style={hostFieldStyle}>
           <Text style={styles.label}>{t("pairing.direct.fields.host")}</Text>
           <AdaptiveTextInput
+            ref={hostInputRef}
             testID="direct-host-input"
             nativeID="direct-host-input"
             accessibilityLabel={t("pairing.direct.fields.host")}
@@ -536,6 +649,7 @@ function DirectFormFields({
         <View style={portFieldStyle}>
           <Text style={styles.label}>{t("pairing.direct.fields.port")}</Text>
           <AdaptiveTextInput
+            ref={portInputRef}
             testID="direct-port-input"
             nativeID="direct-port-input"
             accessibilityLabel={t("pairing.direct.fields.port")}
@@ -580,6 +694,7 @@ function DirectFormFields({
         <Text style={styles.label}>{t("pairing.direct.fields.password")}</Text>
         <View style={styles.passwordRow}>
           <AdaptiveTextInput
+            ref={passwordInputRef}
             testID="direct-password-input"
             nativeID="direct-password-input"
             accessibilityLabel={t("pairing.direct.fields.password")}

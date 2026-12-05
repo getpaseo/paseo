@@ -1,6 +1,11 @@
 import {
   buildDirectConnectionUri,
+  defaultPortForDirectScheme,
+  isPairingLink,
   normalizeDirectConnectionHost,
+  parseDirectConnectionAddress,
+  parseDirectConnectionPaste,
+  resolveDirectSchemeTls,
   type DirectConnectionHostLabels,
 } from "@/components/direct-connection-host";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
@@ -38,7 +43,6 @@ export type ResolvedDirectConnection =
   | { kind: "relay"; link: string; password?: string };
 
 const DEFAULT_PORT = "6767";
-const TCP_URI_PATTERN = /^tcp:\/\//i;
 
 export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
@@ -67,11 +71,56 @@ export function editForm(
   return { ...input, ...fields };
 }
 
-/** A URI typed or pasted into Host moves to URI mode, where its query and pairing data count. */
-export function editHost(input: DirectConnectionInput, text: string): DirectConnectionInput {
+/**
+ * Parses a pasted host:port, URI, or pairing link into the next Direct connection state.
+ * Returns `null` when the text should stay a literal edit in the active field.
+ */
+export function pasteDirectConnection(
+  input: DirectConnectionInput,
+  text: string,
+): DirectConnectionInput | null {
+  if (input.mode !== "form") return null;
+  if (isPairingLink(text)) return { mode: "uri", uri: text.trim(), prompt: null };
+  const parsed = parseDirectConnectionPaste(text);
+  if (!parsed) return null;
+  return {
+    ...input,
+    host: parsed.host,
+    ...(parsed.port !== undefined ? { port: parsed.port } : {}),
+    ...(parsed.useTls !== undefined ? { useTls: parsed.useTls } : {}),
+    ...(parsed.password !== undefined ? { password: parsed.password } : {}),
+  };
+}
+
+/**
+ * Updates Host in Form mode. Multi-character pastes that look like a host:port, URI, or pairing
+ * link populate the form (or switch to URI mode for pairing links) without fighting normal typing.
+ */
+export function editHost(
+  input: DirectConnectionInput,
+  text: string,
+  options?: { allowSmartPaste?: boolean },
+): DirectConnectionInput {
   if (input.mode !== "form") return input;
-  if (looksLikeUri(text)) return { mode: "uri", uri: text.trim(), prompt: null };
+  if (options?.allowSmartPaste !== false && isWholeFieldPasteChange(input.host, text)) {
+    const pasted = pasteDirectConnection(input, text);
+    if (pasted) return pasted;
+  }
   return { ...input, host: text };
+}
+
+/** Updates Port in Form mode, smart-filling when a full host:port or URI is pasted into Port. */
+export function editPort(
+  input: DirectConnectionInput,
+  text: string,
+  options?: { allowSmartPaste?: boolean },
+): DirectConnectionInput {
+  if (input.mode !== "form") return input;
+  if (options?.allowSmartPaste !== false && isWholeFieldPasteChange(input.port, text)) {
+    const pasted = pasteDirectConnection(input, text);
+    if (pasted) return pasted;
+  }
+  return { ...input, port: text };
 }
 
 /** Editing the URI to point at another host drops the password typed for the previous one. */
@@ -123,18 +172,24 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
   };
 }
 
-/** The three link formats a daemon prints for pairing: `relay://`, `#connect=`, and `#offer=`. */
-function isPairingLink(uri: string): boolean {
-  const trimmed = uri.trim();
-  return (
-    trimmed.toLowerCase().startsWith("relay://") ||
-    trimmed.includes("#connect=") ||
-    trimmed.includes("#offer=")
-  );
-}
-
-function looksLikeUri(text: string): boolean {
-  return TCP_URI_PATTERN.test(text.trim()) || isPairingLink(text);
+function isWholeFieldPasteChange(previous: string, next: string): boolean {
+  if (next === previous) return false;
+  let prefix = 0;
+  const minLength = Math.min(previous.length, next.length);
+  while (prefix < minLength && previous[prefix] === next[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLength - prefix &&
+    previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const inserted = next.slice(prefix, next.length - suffix);
+  if (inserted.length < 2) return false;
+  if (prefix > 0 && suffix > 0) return false;
+  return isPairingLink(next) || /[:[\]/]/.test(inserted);
 }
 
 // Built as text, not through the strict serializer, so an invalid port carries over and Connect
@@ -152,14 +207,18 @@ function formToUri(input: DirectConnectionForm): string {
 }
 
 function uriToForm(uri: string): DirectConnectionForm {
-  const address = splitUri(uri);
+  const address = parseDirectConnectionAddress(uri);
   if (!address.host) return openDirectConnection();
+  const port =
+    (address.port && address.port.length > 0 ? address.port : null) ??
+    defaultPortForDirectScheme(address.scheme) ??
+    DEFAULT_PORT;
   return {
     mode: "form",
     host: address.host,
-    port: address.port ?? DEFAULT_PORT,
-    useTls: address.query.get("ssl") === "true",
-    password: address.query.get("password") ?? "",
+    port,
+    useTls: resolveDirectSchemeTls(address.scheme, address.sslParam) ?? false,
+    password: address.password ?? "",
   };
 }
 
@@ -174,35 +233,7 @@ export function uriHostLabel(uri: string): string | null {
       return null;
     }
   }
-  const address = splitUri(trimmed);
+  const address = parseDirectConnectionAddress(trimmed);
   if (!address.host || !address.port) return null;
   return address.isIpv6 ? `[${address.host}]:${address.port}` : `${address.host}:${address.port}`;
-}
-
-const SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
-const BRACKETED_IPV6_PATTERN = /^\[([^\]]*)\](?::(.*))?$/;
-
-/** Lenient split of a typed URI. Keeps an invalid port as text instead of rejecting it. */
-function splitUri(uri: string): {
-  host: string;
-  port: string | null;
-  isIpv6: boolean;
-  query: URLSearchParams;
-} {
-  const rest = uri.trim().replace(SCHEME_PATTERN, "");
-  const queryIndex = rest.indexOf("?");
-  const query = new URLSearchParams(
-    queryIndex === -1 ? "" : rest.slice(queryIndex + 1).split("#")[0],
-  );
-  const authority = rest.split(/[/?#]/)[0] ?? "";
-
-  const bracketed = BRACKETED_IPV6_PATTERN.exec(authority);
-  if (bracketed) {
-    return { host: bracketed[1] ?? "", port: bracketed[2] || null, isIpv6: true, query };
-  }
-  const parts = authority.split(":");
-  if (parts.length === 2) {
-    return { host: parts[0] ?? "", port: parts[1] || null, isIpv6: false, query };
-  }
-  return { host: authority, port: null, isIpv6: parts.length > 2, query };
 }

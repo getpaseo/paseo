@@ -41,6 +41,10 @@ import {
   connectDirectHost,
   connectDirectHostExpectingPassword,
   pasteIntoDirectHost,
+  pasteClipboardIntoDirectField,
+  pasteIntoMiddleOfDirectHost,
+  typeDirectHostCharacters,
+  fillDirectHostPassword,
   fillDirectHostPromptPassword,
   openCompactSettings,
   expectCompactSettingsList,
@@ -56,6 +60,7 @@ import {
   fillDirectHostUri,
   expectDirectHostFormValues,
   expectDirectHostSslEnabled,
+  expectDirectHostSslDisabled,
   fillDirectHostAddress,
   toggleDirectHostSsl,
   expectDirectHostUriValue,
@@ -370,6 +375,89 @@ test.describe("Settings sidebar navigation", () => {
       await expectDirectConnectionMode(page, "URI");
       await expectDirectHostUriValue(page, link);
       await expectDirectFormModeDisabled(page);
+    });
+  });
+
+  test("direct connection form smart-fills on paste without disrupting manual typing", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectConnectionMode(page, "Form");
+
+    await test.step("pasting localhost:port splits Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "localhost:6768");
+      await expectDirectHostFormValues(page, { host: "localhost", port: "6768", password: "" });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting an https URI populates Host, Port, and Use SSL", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://myhost.ts.net:7443/");
+      await expectDirectHostFormValues(page, { host: "myhost.ts.net", port: "7443", password: "" });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a full Paseo URI populates Host, Port, Use SSL, and Password", async () => {
+      await pasteClipboardIntoDirectField(
+        page,
+        "Host",
+        "tcp://100.91.42.18:6769?ssl=false&password=my%20secret",
+      );
+      await expectDirectHostFormValues(page, {
+        host: "100.91.42.18",
+        port: "6769",
+        password: "my secret",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting https without a port defaults Port to 443", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://tunnel.example.test");
+      await expectDirectHostFormValues(page, {
+        host: "tunnel.example.test",
+        port: "443",
+        password: "my secret",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("typing bare IPv6 and pasting into the middle of Host stay literal", async () => {
+      await typeDirectHostCharacters(page, "2001:1234::1");
+      await expectDirectHostFormValues(page, {
+        host: "2001:1234::1",
+        port: "443",
+        password: "my secret",
+      });
+
+      await pasteIntoMiddleOfDirectHost(page, "example.com", 2, "sub:9000");
+      await expectDirectHostFormValues(page, {
+        host: "exsub:9000ample.com",
+        port: "443",
+        password: "my secret",
+      });
+    });
+
+    await test.step("pasting a host:port into Port fills Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Port", "hetzner.tail8a2f.ts.net:6768");
+      await expectDirectHostFormValues(page, {
+        host: "hetzner.tail8a2f.ts.net",
+        port: "6768",
+        password: "my secret",
+      });
+    });
+
+    await test.step("pasting a live daemon address connects cleanly", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", `http://127.0.0.1:${getE2EDaemonPort()}/`);
+      await expectDirectHostFormValues(page, {
+        host: "127.0.0.1",
+        port: String(getE2EDaemonPort()),
+        password: "my secret",
+      });
+      await expectDirectHostSslDisabled(page);
+      await fillDirectHostPassword(page, "");
+      await connectDirectHost(page);
     });
   });
 
