@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { render, screen, waitFor } from "@testing-library/react";
-import { Component, type ReactNode, useState } from "react";
+import { Component, type ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import { createLazyPanel } from "./lazy-panel";
 
@@ -10,9 +10,14 @@ class RetryBoundary extends Component<{ children: ReactNode }, { failed: boolean
   static getDerivedStateFromError() {
     return { failed: true };
   }
+  retry = () => this.setState({ failed: false });
   render() {
     if (this.state.failed) {
-      return <button onClick={() => this.setState({ failed: false })}>Retry</button>;
+      return (
+        <button type="button" onClick={this.retry}>
+          Retry
+        </button>
+      );
     }
     return this.props.children;
   }
@@ -45,11 +50,9 @@ describe("createLazyPanel", () => {
       <p>loading</p>,
     );
     function App() {
-      const [, setTick] = useState(0);
       return (
         <RetryBoundary>
           <Panel />
-          <button onClick={() => setTick((tick) => tick + 1)}>rerender</button>
         </RetryBoundary>
       );
     }
