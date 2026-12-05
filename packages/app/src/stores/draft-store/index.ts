@@ -446,12 +446,29 @@ export const useDraftStore = create<DraftStore>()(
 
       discardOrphanedWorkspaceDrafts: (openDraftKeys) => {
         const { drafts } = get();
-        const retained = Object.entries(drafts).filter(
-          ([key, record]) =>
-            record.lifecycle !== "active" || !isWorkspaceTabDraftKey(key) || openDraftKeys.has(key),
-        );
-        if (retained.length === Object.keys(drafts).length) return false;
-        set({ drafts: Object.fromEntries(retained) });
+        const nowMs = Date.now();
+        let changed = false;
+        const nextDrafts: Record<string, DraftRecord> = { ...drafts };
+        for (const [key, record] of Object.entries(drafts)) {
+          if (
+            record.lifecycle !== "active" ||
+            !isWorkspaceTabDraftKey(key) ||
+            openDraftKeys.has(key)
+          ) {
+            continue;
+          }
+          const tombstone = applyClearDraftRecord({
+            record,
+            lifecycle: "abandoned",
+            nowMs,
+          });
+          if (tombstone) {
+            nextDrafts[key] = tombstone;
+            changed = true;
+          }
+        }
+        if (!changed) return false;
+        set({ drafts: nextDrafts });
         scheduleAttachmentGc();
         return true;
       },
@@ -576,26 +593,44 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     return false;
   }
 
-  let didMerge = false;
-  useDraftStore.setState((state) => {
-    const current: DraftStoreState = {
-      drafts: state.drafts,
-      createModalDraft: state.createModalDraft,
-    };
-    const merged = mergeDraftStoreStates(current, parsedState.data);
-    if (merged === current) {
-      return state;
-    }
-    didMerge = true;
-    return {
-      drafts: merged.drafts,
-      createModalDraft: merged.createModalDraft,
-    };
-  });
-  if (didMerge) {
-    scheduleAttachmentGc();
+  const state = useDraftStore.getState();
+  const current: DraftStoreState = {
+    drafts: state.drafts,
+    createModalDraft: state.createModalDraft,
+  };
+  const merged = mergeDraftStoreStates(current, parsedState.data);
+  if (merged === current) {
+    return false;
   }
-  return didMerge;
+
+  let nextTextReplacementRequests = state.textReplacementRequestByDraftKey;
+  let textReplacementChanged = false;
+  for (const [draftKey, nextRecord] of Object.entries(merged.drafts)) {
+    const previousRecord = current.drafts[draftKey];
+    if (previousRecord === nextRecord) {
+      continue;
+    }
+    const previousText = previousRecord?.lifecycle === "active" ? previousRecord.input.text : "";
+    const nextText = nextRecord.lifecycle === "active" ? nextRecord.input.text : "";
+    if (previousText !== nextText) {
+      cancelStagedDraftText(draftKey);
+      if (!textReplacementChanged) {
+        nextTextReplacementRequests = { ...state.textReplacementRequestByDraftKey };
+        textReplacementChanged = true;
+      }
+      nextTextReplacementRequests[draftKey] = (nextTextReplacementRequests[draftKey] ?? 0) + 1;
+    }
+  }
+
+  useDraftStore.setState({
+    drafts: merged.drafts,
+    createModalDraft: merged.createModalDraft,
+    ...(textReplacementChanged
+      ? { textReplacementRequestByDraftKey: nextTextReplacementRequests }
+      : {}),
+  });
+  scheduleAttachmentGc();
+  return true;
 }
 
 if (isWeb && typeof window !== "undefined" && typeof window.addEventListener === "function") {

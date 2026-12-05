@@ -20,11 +20,16 @@ interface WindowAttachmentState {
    */
   reportedIds: Set<string> | null;
   /**
-   * Attachment IDs written or read by this window since its last report.
-   * Keeps newly persisted drafts, sent-message copies, and preview caches safe
-   * when another window triggers garbage collection first.
+   * Monotonic sequence incremented on every read/write touch by this window.
+   * A queued GC report captures the sequence when it arrives so later reads or
+   * writes that occur while it waits behind another sweep are never cleared.
    */
-  touchedIds: Set<string>;
+  touchSeq: number;
+  /**
+   * Attachment IDs written or read by this window since its last report, mapped
+   * to the `touchSeq` of the most recent touch.
+   */
+  touchedAt: Map<string, number>;
 }
 
 export interface DesktopAttachmentManager {
@@ -143,14 +148,16 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
   function getOrCreateWindow(windowId: number): WindowAttachmentState {
     let state = windows.get(windowId);
     if (!state) {
-      state = { reportedIds: null, touchedIds: new Set() };
+      state = { reportedIds: null, touchSeq: 0, touchedAt: new Map() };
       windows.set(windowId, state);
     }
     return state;
   }
 
   function touchWindowAttachment(windowId: number, attachmentId: string): void {
-    getOrCreateWindow(windowId).touchedIds.add(attachmentId);
+    const state = getOrCreateWindow(windowId);
+    state.touchSeq += 1;
+    state.touchedAt.set(attachmentId, state.touchSeq);
   }
 
   async function withInFlightWrite<T>(
@@ -184,7 +191,7 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
           protectedIds.add(id);
         }
       }
-      for (const id of state.touchedIds) {
+      for (const id of state.touchedAt.keys()) {
         protectedIds.add(id);
       }
     }
@@ -291,7 +298,7 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
       const attachmentId = parseAttachmentIdFromPath(filePath);
       const windowState = windows.get(windowId);
       if (attachmentId && windowState) {
-        windowState.touchedIds.delete(attachmentId);
+        windowState.touchedAt.delete(attachmentId);
         windowState.reportedIds?.delete(attachmentId);
       }
       await rm(filePath, { force: true });
@@ -301,6 +308,7 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
     async garbageCollectManagedAttachmentFiles(input, windowId = DEFAULT_WINDOW_ID) {
       const referencedIds = parseReferencedIds(input.referencedIds);
       const windowState = getOrCreateWindow(windowId);
+      const snapshotTouchSeq = windowState.touchSeq;
       const previous = gcTail;
       let deletedCount = 0;
 
@@ -310,9 +318,9 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
           return;
         }
         windowState.reportedIds = referencedIds;
-        for (const id of windowState.touchedIds) {
-          if (!inFlightWriteCounts.has(id)) {
-            windowState.touchedIds.delete(id);
+        for (const [id, touchedSeq] of windowState.touchedAt) {
+          if (touchedSeq <= snapshotTouchSeq && !inFlightWriteCounts.has(id)) {
+            windowState.touchedAt.delete(id);
           }
         }
 

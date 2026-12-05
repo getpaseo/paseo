@@ -187,4 +187,27 @@ describe("desktop attachment files", () => {
     ).resolves.toBe(0);
     await expect(readFile(file.path)).resolves.toEqual(Buffer.from([5, 6]));
   });
+
+  it("keeps reads that arrive after a GC report was queued behind another window's sweep", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const preview = await manager.writeAttachmentBytes(
+      { attachmentId: "att_queued_read", bytes: new Uint8Array([9, 8, 7]), extension: ".png" },
+      1,
+    );
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: ["att_queued_read"] }, 1);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+
+    // Window 1 starts a sweep dropping att_queued_read, and window 2 queues an empty sweep behind it.
+    const w1Sweep = manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1);
+    const w2QueuedSweep = manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+    // While window 2's sweep is queued behind window 1, window 2 reads the preview.
+    const w2Read = manager.readManagedFileBase64({ path: preview.path }, 2);
+
+    await Promise.all([w1Sweep, w2QueuedSweep, w2Read]);
+    await expect(readFile(preview.path)).resolves.toEqual(Buffer.from([9, 8, 7]));
+  });
 });
