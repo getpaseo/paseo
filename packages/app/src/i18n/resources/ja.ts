@@ -398,6 +398,8 @@ export const ja: TranslationResources = {
       forkMissingWorkspace: "このエージェントはワークスペース内にありません。",
       forkFailed: "チャットのフォークに失敗しました",
       openFile: "ファイルを開く",
+      runInBackground: "バックグラウンドで実行",
+      runInBackgroundFailed: "バックグラウンドに移せませんでした",
       copied: "コピーしました",
     },
     attachments: {

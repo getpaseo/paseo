@@ -200,6 +200,8 @@ export interface AgentCapabilityFlags {
   supportsToolInvocations: boolean;
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
+  /** A running tool call can be moved to the background with `backgroundToolCall`. */
+  supportsBackgroundToolCall?: boolean;
   supportsRewindBoth?: boolean;
 }
 
@@ -878,6 +880,12 @@ export interface AgentSession {
   interrupt(): Promise<void>;
   /** Stop one currently owned background item and wait for provider confirmation. */
   stopBackgroundWork?(id: string): Promise<void>;
+  /**
+   * Move one running foreground tool call to the background, like Ctrl+B in a terminal agent.
+   * The call returns to the model at once; the work keeps running as background work and
+   * wakes the agent when it ends. Reject when the call is not running or cannot be backgrounded.
+   */
+  backgroundToolCall?(callId: string): Promise<void>;
   /** True only when releasing this runtime loses no background work or pending replies.
    * An optional additional veto: missing methods use daemon baseline eligibility;
    * implemented checks that reject or return false keep the runtime resident. */

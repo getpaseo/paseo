@@ -23,6 +23,7 @@ import {
 import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { controlIconSize } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -72,6 +73,7 @@ import {
   Scissors,
   TriangleAlertIcon,
   XCircle,
+  Layers,
 } from "lucide-react-native";
 import type { ComponentType, ReactNode } from "react";
 import * as React from "react";
@@ -1012,6 +1014,11 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
   },
+  labelHoverZone: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+  },
   labelRow: {
     flex: 1,
     flexDirection: "row",
@@ -1053,6 +1060,15 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   },
   chevron: {
     flexShrink: 0,
+  },
+  trailingSlot: {
+    marginRight: theme.spacing[1],
+    marginLeft: theme.spacing[1],
+    flexShrink: 0,
+  },
+  // Same size as the row's label, so the control reads as part of the line.
+  trailingLabel: {
+    fontSize: theme.fontSize.base,
   },
   openFileButton: {
     marginRight: theme.spacing[2],
@@ -1679,6 +1695,8 @@ interface ExpandableBadgeProps {
   disableOuterSpacing?: boolean;
   borderlessWhenExpanded?: boolean;
   testID?: string;
+  /** A control at the end of the header row, such as "Run in background". */
+  trailing?: ReactNode;
 }
 
 interface ExpandableBadgeSecondaryLabelProps {
@@ -1850,11 +1868,19 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   disableOuterSpacing,
   borderlessWhenExpanded = false,
   testID,
+  trailing,
 }: ExpandableBadgeProps) {
   const { t } = useTranslation();
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const [isHovered, setIsHovered] = useState(false);
   const [isOpenFileHovered, setIsOpenFileHovered] = useState(false);
+  // The trailing control has its own hover; over it, the row's label stays at rest.
+  const [isTrailingHovered, setIsTrailingHovered] = useState(false);
+  // The label lights only under the pointer itself; the row's padding around a trailing
+  // control would otherwise flash it on the way to that control.
+  const [isLabelHovered, setIsLabelHovered] = useState(false);
+  const handleLabelHoverIn = useCallback(() => setIsLabelHovered(true), []);
+  const handleLabelHoverOut = useCallback(() => setIsLabelHovered(false), []);
   const [isPressed, setIsPressed] = useState(false);
   const isInteractive = Boolean(onToggle);
   const hasDetailContent = Boolean(renderDetails);
@@ -1921,7 +1947,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isExpanded, isInteractive],
   );
 
-  const isActive = isHovered || isExpanded;
+  const isActive = isLabelHovered || isExpanded;
 
   const labelStyle = useMemo(
     () => [
@@ -1954,7 +1980,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
-    showChevron: isInteractive && (isHovered || isExpanded),
+    showChevron: isInteractive && isActive,
     chevronStyle,
     iconNode,
   });
@@ -1972,25 +1998,29 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     <View
       style={containerStyle}
       testID={testID}
-      onPointerEnter={isWeb ? handleHoverIn : undefined}
-      onPointerLeave={isWeb ? handleHoverOut : undefined}
+      {...webPointerHover(handleHoverIn, handleHoverOut)}
     >
       <View style={[pressableStyle, expandableBadgeStylesheet.headerRow]}>
-        <Pressable
-          {...pressHandlers}
-          disabled={!isInteractive}
-          accessibilityState={accessibilityState}
-          style={expandableBadgeStylesheet.disclosureButton}
+        <View
+          style={expandableBadgeStylesheet.labelHoverZone}
+          {...webPointerHover(handleLabelHoverIn, handleLabelHoverOut)}
         >
-          <View style={expandableBadgeStylesheet.iconBadge}>{iconSlotNode}</View>
-          <ExpandableBadgeLabelRow
-            label={label}
-            labelStyle={labelStyle}
-            secondaryLabel={secondaryLabel}
-            secondaryLabelStyle={secondaryLabelStyle}
-            isLoading={isLoading}
-          />
-        </Pressable>
+          <Pressable
+            {...pressHandlers}
+            disabled={!isInteractive}
+            accessibilityState={accessibilityState}
+            style={expandableBadgeStylesheet.disclosureButton}
+          >
+            <View style={expandableBadgeStylesheet.iconBadge}>{iconSlotNode}</View>
+            <ExpandableBadgeLabelRow
+              label={label}
+              labelStyle={labelStyle}
+              secondaryLabel={secondaryLabel}
+              secondaryLabelStyle={secondaryLabelStyle}
+              isLoading={isLoading && !isTrailingHovered}
+            />
+          </Pressable>
+        </View>
         {onOpenFile && isHovered ? (
           <Pressable
             onPress={handleOpenFilePress}
@@ -2008,6 +2038,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             />
           </Pressable>
         ) : null}
+        <ExpandableBadgeTrailing trailing={trailing} onHoverChange={setIsTrailingHovered} />
       </View>
       {detailContent ? (
         <View ref={detailWrapperRef} style={detailWrapperStyle}>
@@ -2017,6 +2048,35 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     </View>
   );
 }, areExpandableBadgePropsEqual);
+
+/** Hover only exists on web; native rows show their hover-only controls another way. */
+function webPointerHover(onEnter: () => void, onLeave: () => void) {
+  return isWeb ? { onPointerEnter: onEnter, onPointerLeave: onLeave } : {};
+}
+
+function ExpandableBadgeTrailing({
+  trailing,
+  onHoverChange,
+}: {
+  trailing?: ReactNode;
+  onHoverChange: (hovered: boolean) => void;
+}) {
+  const handleHoverIn = useCallback(() => onHoverChange(true), [onHoverChange]);
+  const handleHoverOut = useCallback(() => onHoverChange(false), [onHoverChange]);
+  useEffect(() => {
+    if (!trailing) onHoverChange(false);
+  }, [trailing, onHoverChange]);
+  if (!trailing) return null;
+  return (
+    <View
+      style={expandableBadgeStylesheet.trailingSlot}
+      onPointerEnter={isWeb ? handleHoverIn : undefined}
+      onPointerLeave={isWeb ? handleHoverOut : undefined}
+    >
+      {trailing}
+    </View>
+  );
+}
 
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
@@ -2033,6 +2093,7 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
   if (previous.onToggle !== next.onToggle) return false;
   if (previous.onOpenFile !== next.onOpenFile) return false;
   if (previous.renderDetails !== next.renderDetails) return false;
+  if (previous.trailing !== next.trailing) return false;
   return true;
 }
 
@@ -2056,6 +2117,10 @@ interface ToolCallProps {
   itemId: string;
   /** Shown as its own row rather than inside a tool call group. */
   standalone?: boolean;
+  /** Provider call id; set only when the agent can move this call to the background. */
+  backgroundCallId?: string;
+  startedAt?: Date;
+  onRunInBackground?: (callId: string) => Promise<void>;
 }
 
 export const ToolCall = memo(function ToolCall({
@@ -2077,6 +2142,9 @@ export const ToolCall = memo(function ToolCall({
   maxDetailHeight = 400,
   itemId,
   standalone = true,
+  backgroundCallId,
+  startedAt,
+  onRunInBackground,
 }: ToolCallProps) {
   const { openToolCall } = useToolCallSheet();
   const { expanded: isExpanded, toggle: toggleExpanded } = useToolCallExpanded({
@@ -2195,6 +2263,22 @@ export const ToolCall = memo(function ToolCall({
     maxDetailHeight,
   ]);
 
+  const runInBackgroundCallId =
+    onRunInBackground && canRunToolCallInBackground(status, effectiveDetail)
+      ? backgroundCallId
+      : undefined;
+  const runInBackgroundButton = useMemo(
+    () =>
+      runInBackgroundCallId && onRunInBackground ? (
+        <RunInBackgroundButton
+          callId={runInBackgroundCallId}
+          startedAt={startedAt}
+          onRunInBackground={onRunInBackground}
+        />
+      ) : undefined,
+    [runInBackgroundCallId, startedAt, onRunInBackground],
+  );
+
   if (presentation.isPlan && effectiveDetail?.type === "plan") {
     return (
       <PlanCard
@@ -2220,9 +2304,79 @@ export const ToolCall = memo(function ToolCall({
       isError={status === "failed"}
       isLastInSequence={isLastInSequence}
       disableOuterSpacing={disableOuterSpacing}
+      trailing={runInBackgroundButton}
     />
   );
 }, areToolCallPropsEqual);
+
+/** Providers background shell commands and subagents; other tool calls finish on their own. */
+export function canRunToolCallInBackground(
+  status: ToolCallProps["status"],
+  detail: ToolCallDetail | undefined,
+): boolean {
+  return status === "running" && (detail?.type === "shell" || detail?.type === "sub_agent");
+}
+
+/** Matches the delay before terminal agents offer Ctrl+B, so quick commands never flash it. */
+const RUN_IN_BACKGROUND_DELAY_MS = 2000;
+
+// The button's own loading spinner is the platform's 20px one; this one takes the icon's place
+// at the icon's size.
+function renderRunInBackgroundSpinner(color: string) {
+  return <LoadingSpinner size={controlIconSize.sm} color={color} />;
+}
+
+export function RunInBackgroundButton({
+  callId,
+  startedAt,
+  onRunInBackground,
+}: {
+  callId: string;
+  startedAt?: Date;
+  onRunInBackground: (callId: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const startedAtMs = startedAt?.getTime();
+  const [visible, setVisible] = useState(
+    () => startedAtMs !== undefined && Date.now() - startedAtMs >= RUN_IN_BACKGROUND_DELAY_MS,
+  );
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    if (visible) return;
+    const elapsedMs = startedAtMs === undefined ? 0 : Date.now() - startedAtMs;
+    const timer = setTimeout(
+      () => setVisible(true),
+      Math.max(0, RUN_IN_BACKGROUND_DELAY_MS - elapsedMs),
+    );
+    return () => clearTimeout(timer);
+  }, [visible, startedAtMs]);
+
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      setPending(true);
+      // The row leaves the running state once the provider confirms; reset only on failure.
+      onRunInBackground(callId).catch(() => setPending(false));
+    },
+    [callId, onRunInBackground],
+  );
+
+  if (!visible) return null;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      leftIcon={pending ? renderRunInBackgroundSpinner : Layers}
+      textStyle={expandableBadgeStylesheet.trailingLabel}
+      disabled={pending}
+      onPress={handlePress}
+      testID="tool-call-run-in-background"
+    >
+      {t("message.actions.runInBackground")}
+    </Button>
+  );
+}
 
 function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.toolName !== next.toolName) return false;
@@ -2242,5 +2396,13 @@ function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.maxDetailHeight !== next.maxDetailHeight) return false;
   if (previous.itemId !== next.itemId) return false;
   if (previous.standalone !== next.standalone) return false;
-  return true;
+  return areRunInBackgroundPropsEqual(previous, next);
+}
+
+function areRunInBackgroundPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
+  return (
+    previous.backgroundCallId === next.backgroundCallId &&
+    previous.startedAt?.getTime() === next.startedAt?.getTime() &&
+    previous.onRunInBackground === next.onRunInBackground
+  );
 }

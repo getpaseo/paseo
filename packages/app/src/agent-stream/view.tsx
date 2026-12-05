@@ -39,10 +39,16 @@ import {
   CompactionMarker,
   ProviderSwitchMarker,
   MessageOuterSpacingProvider,
+  canRunToolCallInBackground,
   type InlinePathTarget,
 } from "@/components/message";
 import { PlanCard } from "@/components/plan-card";
-import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
+import {
+  getStreamItemMessageId,
+  isAgentToolCallItem,
+  type AgentToolCallItem,
+  type StreamItem,
+} from "@/types/stream";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
@@ -285,9 +291,20 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
   "supportsRewindConversation",
   "supportsRewindFiles",
   "supportsRewindBoth",
+  "supportsBackgroundToolCall",
 ];
 
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
+
+/** The newest running call in a group that its button can move to the background. */
+function findRunInBackgroundCall(calls: readonly StreamItem[]): AgentToolCallItem | undefined {
+  for (let index = calls.length - 1; index >= 0; index--) {
+    const call = calls[index];
+    if (!isAgentToolCallItem(call)) continue;
+    if (canRunToolCallInBackground(call.payload.data.status, call.payload.data.detail)) return call;
+  }
+  return undefined;
+}
 
 function useRetainedValue<T>(value: T, active: boolean): T {
   const retainedRef = useRef(value);
@@ -604,6 +621,21 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         streamRenderStrategy,
       ],
     );
+    const canRunToolCallsInBackground =
+      !readOnly && context.capabilities?.supportsBackgroundToolCall === true;
+    const handleRunToolCallInBackground = useCallback(
+      async (callId: string) => {
+        try {
+          const hostClient = getHostRuntimeStore().getSnapshot(resolvedServerId)?.client;
+          if (!hostClient) throw new Error("Host disconnected");
+          await hostClient.backgroundAgentToolCall(agentId, callId);
+        } catch (error) {
+          toast?.error(t("message.actions.runInBackgroundFailed"));
+          throw error;
+        }
+      },
+      [agentId, resolvedServerId, t, toast],
+    );
     const handleTimelineHistoryLoadError = useCallback(() => {
       toast?.error(t("agentStream.historyLoadFailed"));
     }, [t, toast]);
@@ -854,6 +886,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               onOpenFilePath={handleToolCallOpenFile}
               standalone={options.standalone}
               maxDetailHeight={options.maxDetailHeight}
+              backgroundCallId={canRunToolCallsInBackground ? data.callId : undefined}
+              startedAt={item.timestamp}
+              onRunInBackground={
+                canRunToolCallsInBackground ? handleRunToolCallInBackground : undefined
+              }
             />
           );
         }
@@ -874,7 +911,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [
+        context.cwd,
+        resolvedServerId,
+        setInlineDetailsExpanded,
+        handleToolCallOpenFile,
+        canRunToolCallsInBackground,
+        handleRunToolCallInBackground,
+      ],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity
@@ -894,12 +938,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             : renderSingleToolCallItem(item, layoutItem.isLastInToolSequence);
         }
         const expanded = expandedToolCallGroups.has(group.run.id);
+        const backgroundCall = canRunToolCallsInBackground
+          ? findRunInBackgroundCall(group.run.calls)
+          : undefined;
         return (
           <OverviewToolCallGroupView
             group={group}
             expanded={expanded}
             isLastInSequence={layoutItem.isLastInToolSequence}
             onExpandedChange={setToolCallGroupExpanded}
+            backgroundCallId={backgroundCall?.payload.data.callId}
+            backgroundCallStartedAt={backgroundCall?.timestamp}
+            onRunInBackground={handleRunToolCallInBackground}
           >
             {expanded
               ? group.run.calls.map((call, index) => (
@@ -930,6 +980,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         );
       },
       [
+        canRunToolCallsInBackground,
+        handleRunToolCallInBackground,
         expandedToolCallGroups,
         renderThoughtItem,
         setInlineDetailsExpanded,

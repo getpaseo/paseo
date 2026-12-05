@@ -393,6 +393,8 @@ export const zhCN: TranslationResources = {
       forkMissingWorkspace: "此 Agent 不在工作区中。",
       forkFailed: "分叉聊天失败",
       openFile: "打开文件",
+      runInBackground: "在后台运行",
+      runInBackgroundFailed: "无法移到后台",
       copied: "已复制",
     },
     attachments: {

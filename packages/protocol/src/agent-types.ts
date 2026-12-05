@@ -194,6 +194,7 @@ export interface AgentCapabilityFlags {
   supportsToolInvocations: boolean;
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
+  supportsBackgroundToolCall?: boolean;
   supportsRewindBoth?: boolean;
 }
 

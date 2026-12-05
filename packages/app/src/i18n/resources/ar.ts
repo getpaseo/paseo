@@ -393,6 +393,8 @@ export const ar: TranslationResources = {
       forkMissingWorkspace: "هذا الوكيل ليس في مساحة عمل.",
       forkFailed: "فشل تفريع المحادثة",
       openFile: "افتح الملف",
+      runInBackground: "تشغيل في الخلفية",
+      runInBackgroundFailed: "تعذّر النقل إلى الخلفية",
       copied: "منقول",
     },
     attachments: {

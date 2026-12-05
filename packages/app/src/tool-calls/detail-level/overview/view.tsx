@@ -1,10 +1,10 @@
-import React, { memo, useCallback, useRef, type ReactNode } from "react";
+import React, { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { ScrollView } from "react-native";
 import { Wrench } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { IndentRail } from "@/components/indent-rail";
-import { ExpandableBadge } from "@/components/message";
+import { ExpandableBadge, RunInBackgroundButton } from "@/components/message";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useOverviewSummaryLabel } from "./label";
 import type { OverviewToolCallGroup } from "./model";
@@ -16,6 +16,10 @@ interface OverviewGroupProps {
   isLastInSequence: boolean;
   onExpandedChange: (groupId: string, expanded: boolean) => void;
   children: ReactNode;
+  /** A running call in the group that can move to the background; its button sits on the header. */
+  backgroundCallId?: string;
+  backgroundCallStartedAt?: Date;
+  onRunInBackground?: (callId: string) => Promise<void>;
 }
 
 const TOOL_CALL_GROUP_MAX_HEIGHT = 400;
@@ -26,7 +30,22 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   isLastInSequence,
   onExpandedChange,
   children,
+  backgroundCallId,
+  backgroundCallStartedAt,
+  onRunInBackground,
 }: OverviewGroupProps) {
+  const trailing = useMemo(
+    () =>
+      backgroundCallId && onRunInBackground ? (
+        <RunInBackgroundButton
+          key={backgroundCallId}
+          callId={backgroundCallId}
+          startedAt={backgroundCallStartedAt}
+          onRunInBackground={onRunInBackground}
+        />
+      ) : undefined,
+    [backgroundCallId, backgroundCallStartedAt, onRunInBackground],
+  );
   const isCompact = useIsCompactFormFactor();
   const aggregateSummary = useOverviewSummaryLabel(group.summary);
   const hold = useDisclosureHold();
@@ -55,6 +74,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
           isExpanded={false}
           isLastInSequence={isLastInSequence}
           onToggle={toggle}
+          trailing={trailing}
         />
         <OverviewToolCallGroupSheet visible={expanded} summary={aggregateSummary} onClose={close}>
           {children}
@@ -74,6 +94,7 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
       onToggle={toggle}
       renderDetails={renderDetails}
       borderlessWhenExpanded
+      trailing={expanded ? undefined : trailing}
     />
   );
 });

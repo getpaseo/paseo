@@ -2059,6 +2059,14 @@ export class AgentManager {
     await session.stopBackgroundWork(providerItemId);
   }
 
+  /** Move a running tool call to the background; see `AgentSession.backgroundToolCall`. */
+  async backgroundAgentToolCall(agentId: string, callId: string): Promise<void> {
+    const { session } = this.requirePublicAgent(agentId);
+    if (!session?.backgroundToolCall)
+      throw new Error("This agent can't run tool calls in the background");
+    await session.backgroundToolCall(callId);
+  }
+
   getAgentBackgroundWorkSummary(agentId: string) {
     return this.backgroundWork.summary(agentId);
   }

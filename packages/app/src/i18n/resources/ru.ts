@@ -397,6 +397,8 @@ export const ru: TranslationResources = {
       forkMissingWorkspace: "Этот агент не связан с рабочим пространством.",
       forkFailed: "Не удалось создать форк чата",
       openFile: "Открыть файл",
+      runInBackground: "Выполнять в фоне",
+      runInBackgroundFailed: "Не удалось перевести в фон",
       copied: "Скопировано",
     },
     attachments: {

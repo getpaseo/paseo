@@ -4561,6 +4561,21 @@ export class DaemonClientCore {
     if (payload.error) throw new Error(payload.error);
   }
 
+  /** Move a running tool call to the background. Check `supportsBackgroundToolCall` first. */
+  async backgroundAgentToolCall(
+    agentId: string,
+    callId: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<void> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.tool_call.background.response">({
+        requestId: options.requestId,
+        timeout: options.timeout ?? 15000,
+        message: { type: "agent.tool_call.background.request", agentId, callId },
+      });
+    if (payload.error) throw new Error(payload.error);
+  }
+
   observeAgentBackgroundWork(
     options: { signal?: AbortSignal } = {},
   ): OwnedSubscription<CorrelatedResponsePayload<"session.events.set_subscription.response">> {

@@ -768,6 +768,9 @@ function serializeAgentCapabilities(
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
       : {}),
+    ...(capabilities.supportsBackgroundToolCall !== undefined
+      ? { supportsBackgroundToolCall: capabilities.supportsBackgroundToolCall }
+      : {}),
   };
 }
 

@@ -402,6 +402,9 @@ type ClaudeConversationRewindTarget =
   | { kind: "fresh-session" }
   | { kind: "fork"; messageId: string; cut: ConversationRewindCut };
 
+/** Longer than the delay before Claude Code registers a foreground command as a task. */
+const FOREGROUND_TASK_WAIT_MS = 8000;
+
 const CLAUDE_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
   supportsSessionPersistence: true,
@@ -413,6 +416,7 @@ const CLAUDE_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindConversation: true,
   supportsRewindFiles: true,
   supportsRewindBoth: true,
+  supportsBackgroundToolCall: true,
 };
 
 const DEFAULT_MODES: AgentMode[] = [
@@ -2601,6 +2605,9 @@ class ClaudeAgentSession implements AgentSession {
   private query: Query | null = null;
   private readonly runtimeSafety = new ClaudeRuntimeSafety();
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
+  /** tool_use ids whose call Claude Code has registered as a foreground task, which Ctrl+B can move. */
+  private readonly foregroundTaskCalls = new Set<string>();
+  private readonly foregroundTaskWaiters = new Map<string, Set<(registered: boolean) => void>>();
   private processingSdkMessages = 0;
   private readonly harnessEnvironment: Record<string, string>;
   private readonly usageSessionKey = randomUUID();
@@ -3041,6 +3048,60 @@ class ClaudeAgentSession implements AgentSession {
       clearTimeout(timer);
       if (this.backgroundStops.get(id) === finish) this.backgroundStops.delete(id);
     }
+  }
+
+  async backgroundToolCall(callId: string): Promise<void> {
+    const query = this.query;
+    if (!query) throw new Error("Tool call is no longer running");
+    // Claude Code registers a foreground command as a task about 3 s after it starts, the moment
+    // its terminal starts offering Ctrl+B; before that, backgroundTasks has nothing to move and
+    // answers false. Wait for the registration, then send the SDK's Ctrl+B: the call's tool_result
+    // returns at once and the task reports back through task_notification, which the background
+    // work inventory already tracks.
+    const registered = await this.waitForForegroundTask(callId, FOREGROUND_TASK_WAIT_MS);
+    if (!registered || this.query !== query)
+      throw new Error("Tool call can't run in the background");
+    if (!(await query.backgroundTasks(callId)))
+      throw new Error("Tool call can't run in the background");
+    this.foregroundTaskCalls.delete(callId);
+  }
+
+  private observeForegroundTask(message: SDKMessage): void {
+    if (message.type !== "system") return;
+    if (message.subtype === "task_started" && message.tool_use_id) {
+      if (message.is_backgrounded !== false) return;
+      this.foregroundTaskCalls.add(message.tool_use_id);
+      const waiters = this.foregroundTaskWaiters.get(message.tool_use_id);
+      this.foregroundTaskWaiters.delete(message.tool_use_id);
+      for (const resolve of waiters ?? []) resolve(true);
+    } else if (message.subtype === "task_notification" && message.tool_use_id) {
+      this.foregroundTaskCalls.delete(message.tool_use_id);
+    }
+  }
+
+  private waitForForegroundTask(callId: string, timeoutMs: number): Promise<boolean> {
+    if (this.foregroundTaskCalls.has(callId)) return Promise.resolve(true);
+    let finish!: (registered: boolean) => void;
+    const registration = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    const waiters = this.foregroundTaskWaiters.get(callId) ?? new Set();
+    this.foregroundTaskWaiters.set(callId, waiters);
+    waiters.add(finish);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    return registration.finally(() => {
+      clearTimeout(timer);
+      waiters.delete(finish);
+      if (waiters.size === 0 && this.foregroundTaskWaiters.get(callId) === waiters)
+        this.foregroundTaskWaiters.delete(callId);
+    });
+  }
+
+  private forgetForegroundTasks(): void {
+    this.foregroundTaskCalls.clear();
+    const waiterSets = [...this.foregroundTaskWaiters.values()];
+    this.foregroundTaskWaiters.clear();
+    for (const waiters of waiterSets) for (const finish of waiters) finish(false);
   }
 
   async interrupt(): Promise<void> {
@@ -4017,6 +4078,7 @@ class ClaudeAgentSession implements AgentSession {
     if (!oldQuery) return;
     const oldInput = this.input;
     for (const finish of this.backgroundStops.values()) finish("connection lost");
+    this.forgetForegroundTasks();
     // Null out query/input BEFORE awaiting the old iterator's return so the
     // old pump sees this.query !== activeQuery and skips failActiveTurns.
     this.detachQuery();
@@ -4765,6 +4827,7 @@ class ClaudeAgentSession implements AgentSession {
 
   private failRunningRuntimeTasks(): void {
     for (const finish of this.backgroundStops.values()) finish("connection lost");
+    this.forgetForegroundTasks();
     this.runtimeSafety.retire();
     this.dispatchEvents([
       ...foldSubagentObservations(this.taskProtocolSource.failRunningTasks()).map(
@@ -4799,6 +4862,7 @@ class ClaudeAgentSession implements AgentSession {
         const backgroundWork = this.runtimeSafety.observe(message);
         if (message.type === "system" && message.subtype === "task_notification")
           this.backgroundStops.get(message.task_id)?.(message.status);
+        this.observeForegroundTask(message);
         logRawMessage(message);
         consecutiveInterruptAbortRecoveries = 0;
         if (await this.handleMissingResumedConversation(message, activeQuery)) return true;

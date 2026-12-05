@@ -686,6 +686,66 @@ describe("Claude runtime exit", () => {
       await session.close();
     }
   });
+  test("moves a running tool call to the background once Claude registers its task", async () => {
+    const foregroundTask = (toolUseId: string, taskId: string) => ({
+      type: "system",
+      subtype: "task_started",
+      task_id: taskId,
+      tool_use_id: toolUseId,
+      task_type: "local_bash",
+      description: "sleep 20",
+      is_backgrounded: false,
+      uuid: `00000000-0000-4000-8000-00000000001${taskId.length}`,
+      session_id: "claude-runtime-exit-session",
+    });
+    let deliver!: (message: unknown) => void;
+    const tail = new Promise<unknown>((resolve) => {
+      deliver = resolve;
+    });
+    const query = createQueryMock(
+      [
+        COMPLETED_TURN_EVENTS[0],
+        foregroundTask("toolu_bash", "b1"),
+        foregroundTask("toolu_refused", "b22"),
+        COMPLETED_TURN_EVENTS[1],
+        COMPLETED_TURN_EVENTS[2],
+      ],
+      { tail },
+    );
+    const backgroundTasks = vi.fn(async (toolUseId?: string) => toolUseId !== "toolu_refused");
+    query.backgroundTasks = backgroundTasks;
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: () => query,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    try {
+      expect(client.capabilities.supportsBackgroundToolCall).toBe(true);
+      await session.run("run a long command");
+
+      await session.backgroundToolCall!("toolu_bash");
+      expect(backgroundTasks).toHaveBeenCalledWith("toolu_bash");
+      await expect(session.backgroundToolCall!("toolu_refused")).rejects.toThrow(
+        "Tool call can't run in the background",
+      );
+
+      // A press that arrives before Claude registers the command waits for the registration.
+      let settled = false;
+      const early = session.backgroundToolCall!("toolu_late").then(() => {
+        settled = true;
+        return undefined;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(backgroundTasks).not.toHaveBeenCalledWith("toolu_late");
+      deliver(foregroundTask("toolu_late", "b333"));
+      await early;
+      expect(backgroundTasks).toHaveBeenCalledWith("toolu_late");
+    } finally {
+      await session.close();
+    }
+  });
   test("waits for a stopped task notification after the stop request is accepted", async () => {
     let deliver!: (message: unknown) => void;
     const tail = new Promise<unknown>((resolve) => {

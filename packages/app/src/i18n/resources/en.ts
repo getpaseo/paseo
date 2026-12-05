@@ -392,6 +392,8 @@ export const en = {
       forkMissingWorkspace: "This agent is not in a workspace.",
       forkFailed: "Failed to fork chat",
       openFile: "Open file",
+      runInBackground: "Run in background",
+      runInBackgroundFailed: "Couldn't move to the background",
       copied: "Copied",
     },
     attachments: {

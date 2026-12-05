@@ -398,6 +398,8 @@ export const es: TranslationResources = {
       forkMissingWorkspace: "Este agente no está en un espacio de trabajo.",
       forkFailed: "No se pudo bifurcar el chat",
       openFile: "Abrir archivo",
+      runInBackground: "Ejecutar en segundo plano",
+      runInBackgroundFailed: "No se pudo pasar a segundo plano",
       copied: "Copiado",
     },
     attachments: {

@@ -397,6 +397,8 @@ export const ptBR: TranslationResources = {
       forkMissingWorkspace: "Este agente não está em um workspace.",
       forkFailed: "Falha ao bifurcar o chat",
       openFile: "Abrir arquivo",
+      runInBackground: "Executar em segundo plano",
+      runInBackgroundFailed: "Não foi possível mover para segundo plano",
       copied: "Copiado",
     },
     attachments: {

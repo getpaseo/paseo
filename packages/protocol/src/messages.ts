@@ -2280,6 +2280,14 @@ export const AgentBackgroundWorkStopRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+// Gated by the agent's `supportsBackgroundToolCall` capability.
+export const AgentToolCallBackgroundRequestMessageSchema = z.object({
+  type: z.literal("agent.tool_call.background.request"),
+  agentId: z.string(),
+  callId: z.string(),
+  requestId: z.string(),
+});
+
 export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user") }),
   z.object({
@@ -3964,6 +3972,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentListRequestMessageSchema,
   AgentBackgroundWorkListRequestMessageSchema,
   AgentBackgroundWorkStopRequestMessageSchema,
+  AgentToolCallBackgroundRequestMessageSchema,
   AgentQueueSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
@@ -5661,6 +5670,16 @@ export const AgentBackgroundWorkStopResponseMessageSchema = z.object({
     requestId: z.string(),
     agentId: z.string(),
     itemId: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentToolCallBackgroundResponseMessageSchema = z.object({
+  type: z.literal("agent.tool_call.background.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    callId: z.string(),
     error: z.string().nullable(),
   }),
 });
@@ -8332,6 +8351,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentUpdateMessageSchema,
   AgentBackgroundWorkListResponseMessageSchema,
   AgentBackgroundWorkStopResponseMessageSchema,
+  AgentToolCallBackgroundResponseMessageSchema,
   AgentBackgroundWorkUpdateMessageSchema,
   AgentQueueSyncResponseMessageSchema,
   AgentQueueWithdrawResponseMessageSchema,

@@ -3456,6 +3456,8 @@ export class Session {
         return this.handleAgentBackgroundWorkListRequest(msg);
       case "agent.background_work.stop.request":
         return this.handleAgentBackgroundWorkStopRequest(msg);
+      case "agent.tool_call.background.request":
+        return this.handleAgentToolCallBackgroundRequest(msg);
       case "agent.queue.sync.request":
         return this.handleAgentQueueSyncRequest(msg, source);
       case "agent.queue.withdraw.request":
@@ -9597,6 +9599,28 @@ export class Session {
         requestId: msg.requestId,
         agentId: msg.agentId,
         itemId: msg.itemId,
+        error,
+      },
+    });
+  }
+
+  private async handleAgentToolCallBackgroundRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.tool_call.background.request" }>,
+  ): Promise<void> {
+    let error: string | null = null;
+    try {
+      const target = await this.resolveVisibleAgent(msg.agentId);
+      if ("error" in target) throw new Error(target.error);
+      await this.agentManager.backgroundAgentToolCall(msg.agentId, msg.callId);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    this.emit({
+      type: "agent.tool_call.background.response",
+      payload: {
+        requestId: msg.requestId,
+        agentId: msg.agentId,
+        callId: msg.callId,
         error,
       },
     });
