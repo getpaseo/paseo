@@ -60,8 +60,9 @@ import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviderIcon } from "@/components/provider-icons";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard";
 import {
   buildProviderQualifiedDescription,
@@ -144,7 +145,7 @@ function ProviderSettingsAction({
 
 /**
  * An icon button that explains itself in a tooltip on desktop hover. Tooltips
- * never open on mobile, so native renders the shared gesture-aware pressable
+ * need a hovering pointer, so a touch screen renders the shared gesture-aware pressable
  * instead of a plain Pressable: inside the model list's independent scroll
  * viewport (Android, wide windows) the native scroll gesture cancels a plain
  * Pressable's touches and the button would never fire.
@@ -164,7 +165,8 @@ function IconActionButton({
     | ((state: PressableStateCallbackType & { hovered?: boolean }) => StyleProp<ViewStyle>);
   children: React.ReactNode;
 }) {
-  if (isNative) {
+  const { finePointer } = usePointerCapabilities();
+  if (!finePointer) {
     return (
       <ModelBrowserPressable
         onPress={onPress}
@@ -821,8 +823,8 @@ function ModelRowProfileAction({
   testID: string;
   children: React.ReactNode;
 }) {
-  const isCompact = useIsCompactFormFactor();
-  const visible = hovered || isNative || isCompact;
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const visible = hovered || revealsWithoutHover;
   const pressableStyle = useCallback(
     ({ hovered: buttonHovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.rowIconButton,
