@@ -38,6 +38,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { AppearanceProvider } from "@/appearance/provider";
 import { CommandCenter } from "@/command-center/command-center";
+import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
@@ -54,6 +55,7 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
@@ -66,6 +68,7 @@ import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-short
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
+import { ExternalProtocolPromptSheet } from "@/external-protocol";
 import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -568,9 +571,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
         <CommandCenter />
+        <WorkspaceSwitcherHud />
         <AddProjectFlowHost />
         <HostChooserModal />
         <HostConfirmationSheet />
+        <ExternalProtocolPromptSheet />
         <PluginExecutionApprovalSheet />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
@@ -606,6 +611,7 @@ function CompactSidebarHost({
   return (
     <View
       collapsable={false}
+      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
       style={[
         layoutStyles.compactSidebarHost,
         { opacity: visible ? 1 : 0 },

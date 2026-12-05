@@ -1,3 +1,4 @@
+import type { AgentAttentionEvent } from "./agent/agent-manager.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -58,13 +59,7 @@ import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 interface WebSocketServerInternals {
   sessions: Map<unknown, unknown>;
-  broadcastAgentAttention(params: {
-    agentId: string;
-    reason: string;
-    preview?: string;
-    providerId?: string;
-    timestamp?: string;
-  }): Promise<void>;
+  broadcastAgentAttention(params: AgentAttentionEvent): Promise<void>;
 }
 
 function createLogger() {
@@ -288,6 +283,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       agentId: "agent-1",
       provider: "claude",
       reason: "finished",
+      finishedTurnId: "turn-1",
       attentionTimestamp: new Date(),
     });
 
@@ -303,7 +299,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
         },
       },
     ]);
-    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-1");
+    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-1", "turn-1");
   });
 
   it("sends push notifications regardless of UI label presence", async () => {
@@ -323,11 +319,12 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       agentId: "agent-2",
       provider: "claude",
       reason: "finished",
+      finishedTurnId: "turn-2",
       attentionTimestamp: new Date(),
     });
 
     expect(pushNotifications.sent).toHaveLength(1);
-    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-2");
+    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-2", "turn-2");
   });
 
   it("routes a hidden stale focused browser tab's notification to the present Electron web client", async () => {

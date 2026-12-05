@@ -2,8 +2,9 @@ import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js"
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve as resolvePath } from "node:path";
+import { basename, join, resolve as resolvePath } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createGiteaService, TeaCommandError } from "../services/gitea-service.js";
 import { createGitHubService } from "../services/github-service.js";
 import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
 import { defaultForgeRegistry } from "../services/forge-registry.js";
@@ -1297,6 +1298,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
         headRef: "feature",
         headSha: "1111111111111111111111111111111111111111",
         reason: "self-heal-forge-pr-status",
+        pollRemoteUrl: "https://forge-self-heal.test/acme/repo.git",
       });
       expect(listener).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1315,6 +1317,168 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       unregister();
     }
   });
+
+  test.each(["healthy", "retry-after", "cli-error"] as const)(
+    "Forgejo self-heal shares repository reads and host cooldowns (%s)",
+    async (scenario) => {
+      const host = "forgejo-status.test";
+      const origin = `https://${host}`;
+      const worktree = (branch: string) => join(REPO_CWD, branch);
+      const branches = ["one", "two", "three"] as const;
+      const repoFor = (cwd: string) =>
+        ["four", "five"].includes(basename(cwd)) ? "other" : "repo";
+      const remoteFor = (cwd: string) => `${origin}/acme/${repoFor(cwd)}.git`;
+      const reads: string[] = [];
+      const statusRequests: string[] = [];
+      let rejectionSent = false;
+      let revision = 1;
+      const pull = (
+        repo: string,
+        branch: string,
+        number: number,
+        state: string,
+        merged = false,
+      ) => ({
+        number,
+        html_url: `${origin}/acme/${repo}/pulls/${number}`,
+        title: `${branch} v${revision}`,
+        state,
+        merged,
+        head: { ref: branch, sha: String(number).repeat(40) },
+        base: { ref: "main" },
+      });
+      const forge = createGiteaService({
+        resolveTeaPath: async () => "/fake/tea",
+        resolveRemoteUrl: async (cwd) => remoteFor(cwd),
+        now: () => Date.now(),
+        runner: async (args, { cwd }) => {
+          const repo = repoFor(cwd);
+          const endpoint = args.at(-1) ?? "";
+          const includesHeaders = args.includes("-i");
+          const cliList = args[0] === "pr" && args[1] === "list";
+          const open = cliList || endpoint.includes("state=open");
+          const terminal = endpoint.includes("state=all");
+          const json = (data: unknown) => ({
+            stdout: (includesHeaders ? "HTTP/1.1 200 OK\r\n\r\n" : "") + JSON.stringify(data),
+            stderr: "",
+          });
+          if (includesHeaders || cliList || terminal) statusRequests.push(endpoint);
+          if (!open && !terminal) {
+            if (endpoint.includes("/commits/"))
+              return json({ state: "", statuses: [], total_count: 0 });
+            if (endpoint.includes("/actions/")) return json({ workflow_runs: [], total_count: 0 });
+            return json({ full_name: `acme/${repo}`, default_branch: "main" });
+          }
+
+          reads.push(`${repo}:${open ? "open" : "terminal"}`);
+          if (scenario !== "healthy" && !rejectionSent) {
+            rejectionSent = true;
+            if (scenario === "retry-after" && includesHeaders) {
+              return {
+                stdout: "{}",
+                stderr:
+                  "agent-vault: routing HTTP/HTTPS through MITM proxy (<agent-vault-proxy>:14322)\n" +
+                  "agent-vault: agent-vault connected. Starting /usr/bin/env...\n\n" +
+                  "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 19\r\n\r\n",
+              };
+            }
+            throw new TeaCommandError({ args, cwd, exitCode: 1, stderr: "Too Many Requests" });
+          }
+          if (terminal)
+            return json([pull(repo, "two", 2, "closed", true), pull(repo, "three", 3, "closed")]);
+          if (repo === "other")
+            return json([pull(repo, "four", 4, "open"), pull(repo, "five", 5, "open")]);
+
+          const item = pull(repo, "one", 1, "open");
+          return json(
+            cliList
+              ? [
+                  {
+                    index: "1",
+                    state: "open",
+                    title: item.title,
+                    url: item.html_url,
+                    head: item.head.ref,
+                  },
+                ]
+              : [item],
+          );
+        },
+      });
+      const unregister = defaultForgeRegistry.register("forgejo-status-test", {
+        createService: () => forge,
+        matchesHost: (candidate) => candidate === host,
+      });
+      const service = createService({
+        getCheckoutSnapshotFacts: async (cwd) =>
+          createCheckoutFacts(cwd, {
+            currentBranch: basename(cwd),
+            remoteUrl: remoteFor(cwd),
+            pullRequestLookupTarget: { headRef: basename(cwd) },
+          }),
+        getCheckoutStatus: async (cwd) =>
+          createCheckoutStatus(cwd, { currentBranch: basename(cwd), remoteUrl: remoteFor(cwd) }),
+      });
+      const statuses = new Map<string, WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]>();
+      const observe = (branch: string) =>
+        service.registerWorkspace({ cwd: worktree(branch) }, (snapshot) => {
+          statuses.set(branch, snapshot.forge.pullRequest);
+        });
+      const expectStatuses = (version: number) => {
+        expect(
+          branches.map((branch) => [statuses.get(branch)?.state, statuses.get(branch)?.title]),
+        ).toEqual([
+          ["open", `one v${version}`],
+          ["merged", `two v${version}`],
+          ["closed", `three v${version}`],
+        ]);
+      };
+      try {
+        branches.forEach(observe);
+        if (scenario !== "healthy") {
+          const cooldownMs = scenario === "retry-after" ? 19_000 : 60_000;
+          await vi.advanceTimersByTimeAsync(cooldownMs - 1);
+          observe("four");
+          await vi.advanceTimersByTimeAsync(1);
+          observe("five");
+          await vi.advanceTimersByTimeAsync(119_999);
+          expect(reads).toEqual(["repo:open"]);
+          expect(statusRequests).toHaveLength(1);
+
+          await vi.advanceTimersByTimeAsync(1);
+          expect(reads).toEqual(["repo:open", "other:open"]);
+          expect(statuses.get("five")?.title).toBe("five v1");
+
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(reads).toEqual([
+            "repo:open",
+            "other:open",
+            "repo:open",
+            "repo:terminal",
+            "other:open",
+          ]);
+          expect(statuses.get("four")?.title).toBe("four v1");
+        } else {
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(reads).toEqual(["repo:open", "repo:terminal"]);
+        }
+        expectStatuses(1);
+
+        reads.length = 0;
+        revision = 2;
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(reads).toEqual(
+          scenario === "healthy"
+            ? ["repo:open", "repo:terminal"]
+            : ["repo:open", "repo:terminal", "other:open"],
+        );
+        expectStatuses(2);
+      } finally {
+        service.dispose();
+        unregister();
+      }
+    },
+  );
 
   test("generic forge self-heal uses the fast poll window while checks are pending", async () => {
     const forge = {

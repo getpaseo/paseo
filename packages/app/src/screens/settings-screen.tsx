@@ -79,6 +79,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
+import { ExternalAppLinksRow } from "@/desktop/components/external-app-links-row";
+import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
@@ -359,6 +361,7 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
         </View>
         {isNative ? null : <ShowSetupAgainRow />}
         <PluginExecutionBypassRow />
+        {getExternalProtocolApprovalsHandle() ? <ExternalAppLinksRow /> : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -1011,7 +1014,7 @@ function HostPicker({
     ({ hovered, pressed }: ComboboxTriggerState) => {
       let backdrop: SurfaceBackdrop;
       if (pressed) {
-        backdrop = "surface2";
+        backdrop = "surfaceSidebarSelected";
       } else if (hovered) {
         backdrop = "surfaceSidebarHover";
       } else {
@@ -1940,11 +1943,11 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   itemSelected: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // The workspace rows' pressed fill.
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   label: {
     fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },

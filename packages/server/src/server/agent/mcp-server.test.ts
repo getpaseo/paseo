@@ -281,6 +281,8 @@ function buildAgentManagerSpies() {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
+    hasPendingTurnWork: vi.fn().mockReturnValue(false),
+    wasTurnNotificationOnly: vi.fn().mockReturnValue(false),
     canSteer: vi.fn().mockReturnValue(false),
     hasPendingPermissions: () => false,
     steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
@@ -647,6 +649,12 @@ class BoundaryAgentManagerFake {
     return () => {};
   }
   hasPendingPermissions() {
+    return false;
+  }
+  hasPendingTurnWork() {
+    return false;
+  }
+  wasTurnNotificationOnly() {
     return false;
   }
   public getPluginTools(): [] {
@@ -7453,6 +7461,57 @@ function daemonConfigStoreStub(agentProfiles?: AgentProfile[]): Pick<DaemonConfi
 
 describe("agent profile listing MCP tool", () => {
   const logger = createTestLogger();
+
+  it("joins shared usage to matching profiles and leaves unmatched profiles intact", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const profiles: AgentProfile[] = [
+      { id: "one", name: "One", provider: "claude", model: "a" },
+      { id: "two", name: "Two", provider: "claude", model: "b" },
+      { id: "mock", name: "Mock", provider: "mock" },
+    ];
+    const report = {
+      id: "claude:account",
+      status: "ready" as const,
+      stale: false,
+      entry: {
+        id: "claude:account",
+        sourceId: "claude",
+        sourceLabel: "Claude",
+        account: {},
+        fetchedAt: "now",
+        report: {
+          status: "available" as const,
+          windows: [{ id: "weekly", label: "Weekly", usedPct: 100 }],
+        },
+      },
+    };
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub(profiles),
+      logger,
+      resolveTargetUsageReports: async () => [[report], [report], []],
+    });
+    const response = await registeredTool(server, "list_profiles").handler({});
+    expect(response.structuredContent).toEqual({
+      usage: {
+        "claude:account": {
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          status: "available",
+          fetchedAt: "now",
+          stale: false,
+          windows: [{ id: "weekly", label: "Weekly", usedPct: 100 }],
+        },
+      },
+      profiles: [
+        { ...profiles[0], usageReportIds: ["claude:account"] },
+        { ...profiles[1], usageReportIds: ["claude:account"] },
+        profiles[2],
+      ],
+    });
+  });
 
   it("returns configured profiles, including systemPrompt and notes", async () => {
     const { agentManager, agentStorage } = createTestDeps();
