@@ -1233,3 +1233,16 @@ test("desktop rollout validates the release tag before changing manifests", () =
     );
   }
 });
+
+test("desktop attestation runs after release asset upload", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["publish-macos", "publish-linux", "publish-windows"]) {
+    const source = jobs.get(name).join("\n");
+    assert.ok(
+      source.indexOf("upload-release-assets.mjs") < source.indexOf("attest-build-provenance"),
+    );
+    assert.match(source, /SOURCE_TAG#refs\/tags\//);
+  }
+});
