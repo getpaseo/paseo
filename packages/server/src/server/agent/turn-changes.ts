@@ -20,9 +20,13 @@ const env = {
 export interface TurnTreeSnapshot {
   checkoutRoot: string;
   commit: string;
+  materializedSkipWorktreePaths?: ReadonlySet<string>;
 }
 
-export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | null> {
+export async function captureTurnTree(
+  cwd: string,
+  materializedBefore?: ReadonlySet<string>,
+): Promise<TurnTreeSnapshot | null> {
   const worktree = await git(["rev-parse", "--show-toplevel"], {
     cwd,
     acceptExitCodes: [0, 128],
@@ -39,12 +43,13 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
     envOverlay: { ...env, GIT_INDEX_FILE: join(directory, "index") },
     timeout: 2_000,
   };
+  let materializedSkipWorktreePaths: ReadonlySet<string> | undefined;
   try {
-    const indexed = await git(["ls-files", "-t", "--stage", "-z"], {
-      cwd: root,
-      envOverlay: readEnv,
-      timeout: 2_000,
-    });
+    // Git otherwise clears skip-worktree bits in memory for the paths it finds on disk.
+    const indexed = await git(
+      ["-c", "core.sparseCheckout=false", "ls-files", "-t", "--stage", "-z"],
+      { cwd: root, envOverlay: readEnv, timeout: 2_000 },
+    );
     if (indexed.truncated) throw new Error("Turn snapshot index exceeds the Git output limit");
     await git(["read-tree", "--empty"], snapshot);
     if (indexed.stdout) {
@@ -56,7 +61,12 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
       const skippedPaths = entries
         .filter((entry) => entry.startsWith("S "))
         .map((entry) => entry.slice(entry.indexOf("\t") + 1));
-      const omittedPaths = await findSparseOmissions(root, skippedPaths);
+      const { omittedPaths, materializedPaths } = await classifySparsePaths(
+        root,
+        skippedPaths,
+        materializedBefore,
+      );
+      if (materializedPaths.size > 0) materializedSkipWorktreePaths = materializedPaths;
       if (omittedPaths.length > 0) {
         await git(["update-index", "--skip-worktree", "-z", "--stdin"], {
           ...snapshot,
@@ -75,29 +85,41 @@ export async function captureTurnTree(cwd: string): Promise<TurnTreeSnapshot | n
       ...snapshot,
       input: `Paseo turn snapshot ${randomUUID()}\n`,
     });
-    return { checkoutRoot: root, commit: commit.stdout.trim() };
+    return {
+      checkoutRoot: root,
+      commit: commit.stdout.trim(),
+      ...(materializedSkipWorktreePaths ? { materializedSkipWorktreePaths } : {}),
+    };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
 
-async function findSparseOmissions(root: string, skippedPaths: string[]): Promise<string[]> {
-  if (skippedPaths.length === 0) return [];
+async function classifySparsePaths(
+  root: string,
+  skippedPaths: string[],
+  materializedBefore?: ReadonlySet<string>,
+) {
+  const omittedPaths: string[] = [];
+  const materializedPaths = new Set<string>();
+  if (skippedPaths.length === 0) return { omittedPaths, materializedPaths };
   const sparse = await git(["config", "--type=bool", "--get", "core.sparseCheckout"], {
     cwd: root,
     acceptExitCodes: [0, 1],
     timeout: 2_000,
   });
   // An absent skip-worktree path in a full checkout is a deletion.
-  if (sparse.stdout.trim() !== "true") return [];
+  if (sparse.stdout.trim() !== "true") return { omittedPaths, materializedPaths };
 
-  const omittedPaths: string[] = [];
   for (let offset = 0; offset < skippedPaths.length; offset += 128) {
     const batch = skippedPaths.slice(offset, offset + 128);
     const present = await Promise.all(batch.map((path) => isMaterialized(join(root, path))));
-    omittedPaths.push(...batch.filter((_, index) => !present[index]));
+    for (const [index, path] of batch.entries()) {
+      if (present[index]) materializedPaths.add(path);
+      else if (!materializedBefore?.has(path)) omittedPaths.push(path);
+    }
   }
-  return omittedPaths;
+  return { omittedPaths, materializedPaths };
 }
 
 async function isMaterialized(path: string): Promise<boolean> {

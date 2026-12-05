@@ -83,6 +83,7 @@ export function toStoredAgentRecord(
   const config = buildSerializableConfig(agent.config);
   const persistence = sanitizePersistenceHandle(agent.persistence);
   const runtimeInfo = sanitizeRuntimeInfo(agent.runtimeInfo);
+  const baseline = agent.pendingTurnBaseline;
 
   return {
     id: agent.id,
@@ -104,7 +105,9 @@ export function toStoredAgentRecord(
     controls: normalizeControls(agent.controls),
     persistence,
     latestTurnChanges: agent.latestTurnChanges ?? undefined,
-    pendingTurnBaseline: agent.pendingTurnBaseline ?? undefined,
+    pendingTurnBaseline: baseline
+      ? { checkoutRoot: baseline.checkoutRoot, commit: baseline.commit }
+      : undefined,
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
     requiresAttention: agent.attention.requiresAttention,

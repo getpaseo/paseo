@@ -17773,10 +17773,10 @@ function pauseTurnTreeCapture() {
   return {
     entered: entered.promise,
     release: () => release.resolve(),
-    async capture(cwd: string) {
+    async capture(...args: Parameters<typeof captureTurnTree>) {
       entered.resolve();
       await release.promise;
-      return captureTurnTree(cwd);
+      return captureTurnTree(...args);
     },
   };
 }
@@ -17931,8 +17931,8 @@ test("turn capture serializes Stop behind an in-flight terminal snapshot", async
   })();
   const manager = new AgentManager({
     latestTurnChangesEnabled: true,
-    captureTurnTree: (cwd) =>
-      ++captures === 2 ? terminal.capture(cwd) : turnChanges.captureTurnTree(cwd),
+    captureTurnTree: (...args) =>
+      ++captures === 2 ? terminal.capture(...args) : turnChanges.captureTurnTree(...args),
     clients: { codex: client },
     registry: new AgentStorage(join(workdir, "agents"), logger),
     logger,
@@ -18054,10 +18054,27 @@ test.skipIf(process.platform === "win32").each([" ", "\t"])(
 );
 
 test.each([false, true])(
-  "turn capture preserves excluded paths in a sparse checkout (sparse index: %s)",
+  "turn capture distinguishes sparse omissions from materialized deletions (sparse index: %s)",
   async (sparseIndex) => {
     const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-sparse-"));
     const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const client = new (class extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig) {
+        return new (class extends TestAgentSession {
+          override async startTurn() {
+            writeFileSync(join(cwd, "outside", "edit.txt"), "materialized edit\n");
+            rmSync(join(cwd, "outside", "delete.txt"));
+            rmSync(join(cwd, "inside", "delete.txt"));
+            return super.startTurn();
+          }
+        })(config);
+      }
+    })();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      latestTurnChangesEnabled: true,
+      logger,
+    });
     try {
       git("init", "-b", "main");
       mkdirSync(join(cwd, "inside"));
@@ -18065,6 +18082,7 @@ test.each([false, true])(
       writeFileSync(join(cwd, "inside", "delete.txt"), "inside\n");
       writeFileSync(join(cwd, "outside", "edit.txt"), "original\n");
       writeFileSync(join(cwd, "outside", "absent.txt"), "excluded\n");
+      writeFileSync(join(cwd, "outside", "delete.txt"), "delete outside\n");
       git("add", ".");
       git(
         "-c",
@@ -18084,20 +18102,29 @@ test.each([false, true])(
         sparseIndex ? "--sparse-index" : "--no-sparse-index",
         "inside",
       );
-      const index = readFileSync(join(cwd, ".git", "index"));
-      const before = await turnChanges.captureTurnTree(cwd);
-
       mkdirSync(join(cwd, "outside"), { recursive: true });
-      writeFileSync(join(cwd, "outside", "edit.txt"), "materialized edit\n");
-      rmSync(join(cwd, "inside", "delete.txt"));
-      const after = await turnChanges.captureTurnTree(cwd);
-
-      expect(git("diff", "--name-status", before!.commit, after!.commit)).toBe(
-        "D\tinside/delete.txt\nM\toutside/edit.txt\n",
-      );
-      expect(git("show", `${after!.commit}:outside/absent.txt`)).toBe("excluded\n");
-      expect(git("show", `${after!.commit}:outside/edit.txt`)).toBe("materialized edit\n");
-      expect(readFileSync(join(cwd, ".git", "index"))).toEqual(index);
+      writeFileSync(join(cwd, "outside", "delete.txt"), "materialized before dispatch\n");
+      const index = readFileSync(join(cwd, ".git", "index"));
+      const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+        workspaceId: undefined,
+      });
+      try {
+        await drainAsyncGenerator(manager.streamAgent(agent.id, "edit the sparse checkout"));
+        const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+        expect(changes).toBeTruthy();
+        expect(git("diff", "--name-status", changes!.before, changes!.after)).toBe(
+          "D\tinside/delete.txt\nD\toutside/delete.txt\nM\toutside/edit.txt\n",
+        );
+        expect(git("show", `${changes!.before}:outside/delete.txt`)).toBe(
+          "materialized before dispatch\n",
+        );
+        expect(git("show", `${changes!.after}:outside/absent.txt`)).toBe("excluded\n");
+        expect(git("show", `${changes!.after}:outside/edit.txt`)).toBe("materialized edit\n");
+        expect(readFileSync(join(cwd, ".git", "index"))).toEqual(index);
+      } finally {
+        await manager.closeAgent(agent.id);
+        await manager.flush();
+      }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

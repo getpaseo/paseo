@@ -4924,7 +4924,9 @@ export class AgentManager {
     agent.pendingTurnChanges = undefined;
     agent.latestTurnChanges = null;
     try {
-      const after = before ? await this.captureTurnTree(checkoutRoot) : null;
+      const after = before
+        ? await this.captureTurnTree(checkoutRoot, before.materializedSkipWorktreePaths)
+        : null;
       if (before && after) {
         const comparison = { turnId, before: before.commit, after: after.commit, checkoutRoot };
         await retainTurnComparison(checkoutRoot, agent.id, comparison);
