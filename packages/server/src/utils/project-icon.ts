@@ -280,22 +280,29 @@ async function readDirectory(dir: string): Promise<Dirent[] | null> {
   }
 }
 
+function hasAmbiguousName(entry: Dirent): boolean {
+  // Invalid UTF-8 bytes decode to U+FFFD. The decoded path can name a different entry.
+  return entry.name.includes("\uFFFD");
+}
+
 async function firstIcon(dir: string, entries: Dirent[]): Promise<string | null> {
   for (const pattern of iconMatchers) {
     for (const entry of entries) {
       if (typeof pattern === "string" ? entry.name !== pattern : !pattern.test(entry.name))
         continue;
       const candidate = join(dir, entry.name);
-      if (entry.isFile()) return candidate;
-      if (entry.isSymbolicLink() && (await stat(candidate).catch(() => null))?.isFile())
+      if (entry.isSymbolicLink() || hasAmbiguousName(entry)) {
+        if ((await stat(candidate).catch(() => null))?.isFile()) return candidate;
+      } else if (entry.isFile()) {
         return candidate;
+      }
     }
   }
   return null;
 }
 
 function mayBeDirectory(entry: Dirent): boolean {
-  return entry.isDirectory() || entry.isSymbolicLink();
+  return entry.isDirectory() || entry.isSymbolicLink() || hasAmbiguousName(entry);
 }
 
 async function searchDirectory(dir: string, depth: number): Promise<string | null> {
