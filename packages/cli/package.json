@@ -3,6 +3,11 @@
   "version": "0.19.1",
   "description": "Paseo CLI - control your AI coding agents from the command line",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/cli"
+  },
   "bin": {
     "paseo": "bin/paseo"
   },
