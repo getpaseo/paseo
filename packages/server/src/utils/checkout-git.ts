@@ -1740,15 +1740,27 @@ function normalizeComparisonBaseRefName(input: string): ComparisonBaseRefName {
   return { localName, originRef: `origin/${localName}` };
 }
 
+interface BaseBranch {
+  remote: string | null;
+  branch: string;
+}
+
+// The branch a base ref stands for. A tracking ref holds the branch its remote serves into it,
+// which Git's fetch mapping names independently of the ref's own spelling. Tags and commits
+// stand for no branch.
+async function resolveBaseBranch(cwd: string, baseRef: string): Promise<BaseBranch | null> {
+  if (isExactCommitBaseRef(baseRef)) return null;
+  if (!baseRef.startsWith("refs/remotes/"))
+    return { remote: null, branch: branchNameFromRef(baseRef) };
+  return resolveTrackedRemoteBranch(cwd, baseRef);
+}
+
 async function resolveMergeTargetBranch(cwd: string, baseRef: string): Promise<string> {
-  if (!baseRef.startsWith("refs/remotes/")) return branchNameFromRef(baseRef);
-  // The local target is the branch origin serves into this ref, which Git's fetch mapping names
-  // independently of the ref's own spelling.
-  const remoteBranch = await resolveTrackedRemoteBranch(cwd, baseRef);
-  if (remoteBranch?.remote !== "origin") {
+  const target = await resolveBaseBranch(cwd, baseRef);
+  if (!target || (target.remote !== null && target.remote !== "origin")) {
     throw new Error(`No local merge target is recorded for base ref ${baseRef}`);
   }
-  return remoteBranch.branch;
+  return target.branch;
 }
 
 async function doesGitRefExist(
@@ -4154,9 +4166,6 @@ export async function mergeToBase(
   if (!currentBranch) {
     throw new Error("Unable to determine current branch for merge");
   }
-  if (isExactCommitBaseRef(baseRef)) {
-    throw new Error(`No local merge target is recorded for base ref ${baseRef}`);
-  }
   const normalizedBaseRef = await resolveMergeTargetBranch(cwd, baseRef);
   const currentWorktreeRoot = (await getWorktreeRoot(cwd, context)) ?? cwd;
   if (normalizedBaseRef === currentBranch) {
@@ -4735,7 +4744,10 @@ export async function createPullRequest(
   if (!base) {
     throw new Error("Unable to determine base branch for PR");
   }
-  const normalizedBase = branchNameFromRef(base);
+  const target = await resolveBaseBranch(cwd, base);
+  if (!target) {
+    throw new Error(`No target branch is recorded for base ref ${base}`);
+  }
 
   // The push deliberately happens before the adapter resolves the target
   // repository: slug resolution is adapter-internal (e.g. `gh repo view`, which
@@ -4750,7 +4762,7 @@ export async function createPullRequest(
     title: options.title,
     body: options.body,
     head,
-    base: normalizedBase,
+    base: target.branch,
   });
   forgeService.invalidate({ cwd });
   return result;

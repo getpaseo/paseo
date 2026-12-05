@@ -396,6 +396,40 @@ describe("checkout git utilities", () => {
     });
   });
 
+  it("targets the branch a renamed tracking base fetches when creating a pull request", async () => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    execFileSync(
+      "git",
+      ["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/mirror/main"],
+      { cwd: repoDir },
+    );
+    execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/mapped-pr",
+      baseBranch: "main",
+      worktreeSlug: "mapped-pr",
+      paseoHome,
+      runSetup: false,
+    });
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/remotes/origin/mirror/main",
+    });
+    commitFile(worktree.worktreePath, "change.txt", "feature work\n", "feature");
+    const targets: string[] = [];
+    const adapter = createGitHubServiceForStatus(null);
+    adapter.createPullRequest = async ({ base }) => {
+      targets.push(base);
+      return { url: "https://github.com/getpaseo/paseo/pull/2", number: 2 };
+    };
+
+    await createPullRequest(worktree.worktreePath, { title: "Add thing", body: "desc" }, adapter, {
+      paseoHome,
+    });
+
+    expect(targets).toEqual(["main"]);
+  });
+
   it("resolves a gitlab remote through the resolver and creates via the gitlab adapter", async () => {
     // origin is a real local bare repo so the push succeeds; the resolver reads a
     // gitlab remote URL (injected) so it selects the gitlab adapter from the host.
