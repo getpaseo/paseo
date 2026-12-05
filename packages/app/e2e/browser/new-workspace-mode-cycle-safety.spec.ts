@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "../support/fixtures";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
   openGlobalNewWorkspaceComposer,
@@ -13,12 +14,7 @@ const CREATE_AGENT_PREFERENCES_KEY = "@paseo:create-agent-preferences";
 type WebSocketMessage = string | Buffer;
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(rawMessage);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {

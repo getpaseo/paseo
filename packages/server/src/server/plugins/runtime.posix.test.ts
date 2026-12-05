@@ -825,6 +825,92 @@ export default function contribute(server: any) { server.registerProvider(provid
     await runtime.stopAll();
   });
 
+  it("drops events of a kind this daemon does not know and keeps the connection", async () => {
+    const directory = await createPlugin(
+      "newer-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "newer",
+  label: "Newer",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: unknown) => {
+      for (const listener of listeners) listener(event as ProviderEvent);
+    };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        emit({ type: "session.hologram", sessionId: input.sessionId, frames: 3 });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "hologram", id: "item-1", frames: 3 },
+        });
+        emit({
+          type: "session.commands",
+          sessionId: input.sessionId,
+          commands: [
+            { name: "review", description: "Review", kind: "skill" },
+            { name: "deploy", description: "Deploy", kind: "workflow" },
+          ],
+        });
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("newer-provider", directory);
+    const connection = await runtime.connectProvider("newer-provider", "newer", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "session-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "message-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+
+    // Events arrive in order, so the unknown ones before this would already be here.
+    await expect.poll(() => events.at(-1)?.type).toBe("session.commands");
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.ready",
+      "session.commands",
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "session.commands",
+      sessionId: "session-1",
+      commands: [{ name: "review", description: "Review", kind: "skill" }],
+    });
+    await connection.close();
+    await runtime.stopAll();
+  });
+
   it("emits runtime failure for live sessions when a real plugin process dies", async () => {
     const directory = await createPlugin(
       "dying-provider",
@@ -2228,13 +2314,20 @@ const examples = (await readdir(examplesDirectory, { withFileTypes: true }))
   .filter((entry) => entry.isDirectory() && entry.name !== "markdown-panel")
   .map((entry) => entry.name);
 
+const exampleDaemonVersions: Record<string, string> = {
+  "sidebar-views": "0.16.0",
+  notifications: "0.18.0-beta.1",
+  "tunnel-provider": "0.18.0-beta.1",
+  "workspace-layout": "0.19.0",
+};
+
 it.each(examples)("builds and loads the %s plugin example", async (example) => {
   const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-example-settings-"));
   temporaryDirectories.push(settingsDirectory);
   const runtime = createTestRuntime(
     { settingsDirectory },
     undefined,
-    example === "sidebar-views" ? "0.16.0" : resolveDaemonVersion(import.meta.url),
+    exampleDaemonVersions[example] ?? resolveDaemonVersion(import.meta.url),
   );
   try {
     await runtime.startPlugin(example, path.join(examplesDirectory, example));
@@ -2268,4 +2361,98 @@ export default function contribute() {
   } finally {
     await runtime.stopAll();
   }
+});
+
+describe("open-hook launch wrap across plugins", () => {
+  type OpenInput = Record<string, unknown> & { wrap?: string[] };
+
+  function createHookChild(name: string, hooks: string[], onHook: (input: OpenInput) => unknown) {
+    const child = createReloadChild(name, []);
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type === "initialize") {
+        callback?.(null);
+        queueMicrotask(() =>
+          child.emitMessage({ type: "ready", methods: [], providers: [], hooks }),
+        );
+        return true;
+      }
+      if (message.type === "hook") {
+        callback?.(null);
+        const { requestId, input } = message as unknown as { requestId: string; input: OpenInput };
+        queueMicrotask(() =>
+          child.emitMessage({ type: "result", requestId, output: onHook(input) }),
+        );
+        return true;
+      }
+      return send(message, callback);
+    };
+    return child;
+  }
+
+  const request = {
+    agentId: "agent",
+    workspaceId: null,
+    provider: "codex",
+    cwd: "/project",
+    reason: "resume" as const,
+    purpose: "interactive" as const,
+    env: {},
+    title: null,
+    background: false,
+    labels: {},
+    metadata: {},
+    tools: [],
+    mcpServers: {},
+  };
+
+  // Ids sort like paseo-safehouse before zerosub, so the sandbox plugin runs first.
+  async function openWith(later: (input: OpenInput) => unknown) {
+    const calls: string[] = [];
+    // Started in the opposite order to their ids: the runtime orders hooks by id, not start order.
+    const children = [
+      createHookChild("zerosub", ["agent.open.before"], (input) => {
+        calls.push("zerosub");
+        return later(input);
+      }),
+      createHookChild("paseo-safehouse", ["agent.open.before"], (input) => {
+        calls.push("paseo-safehouse");
+        return { ...input, wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"] };
+      }),
+    ];
+    const runtime = createTestRuntime({ spawnChild: () => children.shift()! as never });
+    await runtime.startPlugin("zerosub", await createPlugin("zerosub", "export default {}"));
+    await runtime.startPlugin(
+      "paseo-safehouse",
+      await createPlugin("paseo-safehouse", "export default {}"),
+    );
+    try {
+      return await runtime.before("agent.open.before", request);
+    } finally {
+      expect(calls).toEqual(["paseo-safehouse", "zerosub"]);
+      await runtime.stopAll();
+    }
+  }
+
+  it("keeps the first plugin's wrap when a later plugin omits it", async () => {
+    const result = await openWith(({ wrap: _wrap, ...input }) => ({
+      ...input,
+      env: { LATER: "1" },
+    }));
+    expect(result).toMatchObject({
+      wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"],
+      env: { LATER: "1" },
+    });
+  });
+
+  it("passes when a later plugin returns the same wrap", async () => {
+    const result = await openWith((input) => input);
+    expect(result.wrap).toEqual(["/opt/safehouse/bin/safehouse", "--profile", "a b"]);
+  });
+
+  it("fails the open when a later plugin returns a different wrap", async () => {
+    await expect(
+      openWith((input) => ({ ...input, wrap: ["/usr/bin/other-sandbox"] })),
+    ).rejects.toThrow(/Plugin zerosub agent.open.before failed: .*cannot change a wrap/u);
+  });
 });

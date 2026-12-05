@@ -1,7 +1,10 @@
 import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
 import { Text, View, type ViewStyle } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert, Folder, FolderGit2, Monitor } from "lucide-react-native";
+import { Check, CircleAlert, Folder, FolderGit2, Monitor } from "lucide-react-native";
+import { bySizing } from "@/components/ui/control-geometry";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
@@ -40,19 +43,32 @@ const needsInputColorMapping = (theme: Theme) => ({
   color: theme.colors.surface0,
   fill: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
 });
+const checkedIconMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+});
+const foregroundMutedColorMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
+const ThemedCheck = withUnistyles(Check);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 export function SidebarWorkspaceRowFrame({
   workspace,
   isDragging = false,
   isEditingTitle = false,
+  isSelectionMode = false,
+  showArchiveIndicator = false,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
   isDragging?: boolean;
   /** Hover would fade the kebab in over the title being edited and open the hover card. */
   isEditingTitle?: boolean;
+  /** Hover cards would cover neighbouring rows while the user clicks through a selection. */
+  isSelectionMode?: boolean;
+  showArchiveIndicator?: boolean;
   children: (input: {
     isHovered: boolean;
     contextMenuOpen: boolean;
@@ -80,7 +96,7 @@ export function SidebarWorkspaceRowFrame({
       workspace={workspace}
       prHint={workspace.prHint}
       isDragging={isDragging}
-      disabled={contextMenuOpen || isEditingTitle}
+      disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
     >
       {children({
         isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
@@ -102,6 +118,9 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered,
   isLoading,
   isCreating = false,
+  showArchiveIndicator = false,
+  isSelectionMode = false,
+  isBulkSelected = false,
   shortcutNumber = null,
   showShortcutBadge = false,
   reserveIdleStatusIndicatorSpace = true,
@@ -119,6 +138,10 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered: boolean;
   isLoading: boolean;
   isCreating?: boolean;
+  /** Dims the row's status, title, and metadata while keeping the trailing spinner crisp. */
+  showArchiveIndicator?: boolean;
+  isSelectionMode?: boolean;
+  isBulkSelected?: boolean;
   shortcutNumber?: number | null;
   showShortcutBadge?: boolean;
   /** Keep the empty leading slot when the workspace has no active status. */
@@ -137,33 +160,53 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const workspaceBranchTextStyle = useMemo(
     () => [
       styles.workspaceBranchText,
-      isHovered && styles.workspaceBranchTextHovered,
+      (isHovered || isBulkSelected) && styles.workspaceBranchTextHovered,
       isCreating && styles.workspaceBranchTextCreating,
+      showArchiveIndicator && styles.workspaceBranchTextArchiving,
     ],
-    [isHovered, isCreating],
+    [isHovered, isBulkSelected, isCreating, showArchiveIndicator],
   );
+  const leadingWrapperStyle = useMemo(
+    () => [styles.leadingVisualWrapper, showArchiveIndicator && styles.archivingDimmed],
+    [showArchiveIndicator],
+  );
+  const metaWrapperStyle = useMemo(
+    () => (showArchiveIndicator ? styles.archivingDimmed : undefined),
+    [showArchiveIndicator],
+  );
+
+  let leadingVisual: ReactNode;
+  if (isSelectionMode) {
+    leadingVisual = (
+      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
+    );
+  } else if (leadingProjectName) {
+    leadingVisual = (
+      <ProjectStatusIndicator
+        iconDataUri={leadingProjectIconDataUri}
+        displayName={leadingProjectName}
+        projectViewKey={workspace.projectViewKey}
+        statusBucket={workspace.statusBucket}
+        backdrop={backdrop}
+        loading={isLoading}
+        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
+      />
+    );
+  } else {
+    leadingVisual = (
+      <WorkspaceStatusIndicator
+        bucket={workspace.statusBucket}
+        workspaceKind={workspace.workspaceKind}
+        loading={isLoading}
+        reserveIdleSpace={reserveIdleStatusIndicatorSpace}
+      />
+    );
+  }
 
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        {leadingProjectName ? (
-          <ProjectStatusIndicator
-            iconDataUri={leadingProjectIconDataUri}
-            displayName={leadingProjectName}
-            projectViewKey={workspace.projectViewKey}
-            statusBucket={workspace.statusBucket}
-            backdrop={backdrop}
-            loading={isLoading}
-            testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
-          />
-        ) : (
-          <WorkspaceStatusIndicator
-            bucket={workspace.statusBucket}
-            workspaceKind={workspace.workspaceKind}
-            loading={isLoading}
-            reserveIdleSpace={reserveIdleStatusIndicatorSpace}
-          />
-        )}
+        <View style={leadingWrapperStyle}>{leadingVisual}</View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (
@@ -179,19 +222,21 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             )}
             <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
           </View>
-          <WorkspaceMetaRow
-            backdrop={backdrop}
-            currentBranch={workspace.currentBranch}
-            projectName={leadingProjectName}
-            hostBadge={hostBadge ?? null}
-            prHint={workspace.prHint}
-            serviceSummary={serviceSummary}
-            labels={labels}
-            workspace={workspace}
-          />
+          <View style={metaWrapperStyle}>
+            <WorkspaceMetaRow
+              backdrop={backdrop}
+              currentBranch={workspace.currentBranch}
+              projectName={leadingProjectName}
+              hostBadge={hostBadge ?? null}
+              prHint={workspace.prHint}
+              serviceSummary={serviceSummary}
+              labels={labels}
+              workspace={workspace}
+            />
+          </View>
         </View>
       </View>
-      {showShortcutBadge && shortcutNumber !== null ? (
+      {!isSelectionMode && showShortcutBadge && shortcutNumber !== null ? (
         <View style={styles.shortcutBadgeOverlay} pointerEvents="none">
           <SidebarWorkspaceShortcutBadge number={shortcutNumber} />
         </View>
@@ -199,6 +244,22 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     </View>
   );
 });
+
+function WorkspaceSelectionCheckbox({
+  checked,
+  workspaceKey,
+}: {
+  checked: boolean;
+  workspaceKey: string;
+}) {
+  return (
+    <View style={styles.workspaceStatusDot} testID={`sidebar-workspace-checkbox-${workspaceKey}`}>
+      <View style={checked ? styles.selectionCheckboxChecked : styles.selectionCheckbox}>
+        {checked ? <ThemedCheck size={11} strokeWidth={2.5} uniProps={checkedIconMapping} /> : null}
+      </View>
+    </View>
+  );
+}
 
 function WorkspaceStatusIndicator({
   bucket,
@@ -382,6 +443,8 @@ export function resolveTrailingActionVisibility({
   isHovered,
   isTouchPlatform,
   showShortcut,
+  isSelectionMode = false,
+  showArchiveIndicator = false,
 }: {
   workspace: SidebarWorkspaceEntry;
   trailing: SidebarWorkspaceTrailing;
@@ -389,19 +452,43 @@ export function resolveTrailingActionVisibility({
   isHovered: boolean;
   isTouchPlatform: boolean;
   showShortcut: boolean;
+  isSelectionMode?: boolean;
+  showArchiveIndicator?: boolean;
 }): {
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
   showArchiveButton: boolean;
+  showArchivingSpinner: boolean;
   showScrim: boolean;
   renderSlot: boolean;
   reserveSlotWidth: boolean;
 } {
   const hasTrailing = hasSidebarWorkspaceTrailing({ workspace, trailing });
-  const showKebab = Boolean(hasArchiveAction && (isHovered || isTouchPlatform)) && !showShortcut;
-  // Touch permanently replaces the stats with the menu. Only temporary shortcut hints
-  // conceal content while retaining its width, so desktop rows do not shift.
-  const hasContent = hasTrailing && !(hasArchiveAction && isTouchPlatform);
+  const allowRowActions = hasArchiveAction && !isSelectionMode;
+  // Touch permanently replaces the stats with the menu. Only temporary shortcut hints and the
+  // archiving spinner conceal content while retaining its width, so desktop rows do not shift.
+  const hasContent = hasTrailing && !(allowRowActions && isTouchPlatform);
+  // The slot only holds width for something that permanently sits in it. Trailing content
+  // does; the kebab only does on touch, where there is no hover for it to appear on and so
+  // no scrim to let it overlay the title. Keeping this invariant across archiving ensures the
+  // title column never changes width.
+  const reserveSlotWidth = hasContent || (allowRowActions && isTouchPlatform);
+
+  if (showArchiveIndicator) {
+    return {
+      trailingPresentation: hasContent ? "hidden" : "absent",
+      showKebab: false,
+      showArchiveButton: false,
+      showArchivingSpinner: true,
+      // On a pointer row without trailing content, scrim the title tail behind the spinner
+      // using the row's current backdrop so the title never reflows.
+      showScrim: !hasContent && !isTouchPlatform,
+      renderSlot: true,
+      reserveSlotWidth,
+    };
+  }
+
+  const showKebab = Boolean(allowRowActions && (isHovered || isTouchPlatform)) && !showShortcut;
   let trailingPresentation: SidebarWorkspaceTrailingPresentation = "absent";
   if (hasContent) trailingPresentation = showShortcut ? "hidden" : "visible";
   return {
@@ -410,16 +497,13 @@ export function resolveTrailingActionVisibility({
     // One-click archive is a pointer affordance: on touch it would sit a few pixels from the
     // kebab and turn a miss into an archive.
     showArchiveButton: showKebab && isHovered && !isTouchPlatform,
+    showArchivingSpinner: false,
     // The scrim paints the row's own hover background, so it can only be drawn on a hovered
     // row — over an unhovered one the gradient fades to the wrong color. That is also why
     // touch, which shows the kebab without ever hovering, never gets one.
     showScrim: showKebab && isHovered,
-    renderSlot: hasArchiveAction || hasTrailing,
-    // The slot only holds width for something that permanently sits in it. Trailing content
-    // does; the kebab only does on touch, where there is no hover for it to appear on and so
-    // no scrim to let it overlay the title. Everywhere else the width goes back to the title
-    // and the kebab fades in over its tail.
-    reserveSlotWidth: hasContent || (hasArchiveAction && isTouchPlatform),
+    renderSlot: allowRowActions || hasTrailing,
+    reserveSlotWidth,
   };
 }
 
@@ -463,6 +547,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   scrimBackdrop,
   workspaceKey,
   onArchiveButtonPress,
+  showArchiveIndicator = false,
   children,
 }: {
   visible: boolean;
@@ -474,8 +559,36 @@ export function SidebarWorkspaceTrailingActionOverlay({
    * the scrim widens to cover it rather than the slot reserving its width.
    */
   onArchiveButtonPress?: () => void;
+  /** Replaces hover actions with a neutral spinner in the same trailing slot. */
+  showArchiveIndicator?: boolean;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
+  if (showArchiveIndicator) {
+    return (
+      <>
+        {scrimBackdrop ? (
+          <TrailingActionScrim
+            backdrop={scrimBackdrop}
+            width={SCRIM_WIDTH}
+            testID="sidebar-workspace-trailing-scrim"
+          />
+        ) : null}
+        <View
+          style={sidebarWorkspaceRowStyles.trailingActionOverlay}
+          testID="workspace-archive-pending-indicator"
+        >
+          <View style={styles.archivingSpinnerSlot}>
+            <ThemedLoadingSpinner
+              size={14}
+              uniProps={foregroundMutedColorMapping}
+              accessibilityLabel={t("sidebar.workspace.actions.archiving")}
+            />
+          </View>
+        </View>
+      </>
+    );
+  }
   if (!visible || !children) return null;
   return (
     <>
@@ -512,6 +625,18 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     width: "100%",
   },
+  leadingVisualWrapper: {
+    flexShrink: 0,
+  },
+  archivingDimmed: {
+    opacity: 0.55,
+  },
+  archivingSpinnerSlot: {
+    width: 18,
+    height: TITLE_LINE_HEIGHT,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   workspaceContentColumn: {
     flex: 1,
     minWidth: 0,
@@ -533,6 +658,25 @@ const styles = StyleSheet.create((theme) => ({
     height: TITLE_LINE_HEIGHT,
     borderRadius: theme.borderRadius.full,
     flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  selectionCheckbox: {
+    width: bySizing({ touch: 18, pointer: 15 }),
+    height: bySizing({ touch: 18, pointer: 15 }),
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 1.5,
+    borderColor: theme.colors.borderAccent,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  selectionCheckboxChecked: {
+    width: bySizing({ touch: 18, pointer: 15 }),
+    height: bySizing({ touch: 18, pointer: 15 }),
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 1.5,
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accent,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -579,6 +723,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   workspaceBranchTextHovered: {
     opacity: 1,
+  },
+  workspaceBranchTextArchiving: {
+    opacity: 0.45,
   },
   statusDotNeedsInput: {
     backgroundColor: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,

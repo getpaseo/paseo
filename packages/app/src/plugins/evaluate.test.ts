@@ -1,6 +1,15 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+// eslint-disable-next-line no-restricted-imports -- verify plugin runtime does not leak raw ReactNative.
+import * as ReactNative from "react-native";
 import { describe, expect, it } from "vitest";
 import { useRevealedText } from "@/hooks/use-revealed-text";
-import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
+import {
+  OMITTED_REACT_NATIVE_EXPORTS,
+  createPluginReactNativeRuntime,
+  runPluginClientBundle,
+  type PluginClientRuntime,
+} from "./evaluate";
 
 const runtime = {
   paseo: {},
@@ -18,7 +27,7 @@ const runtime = {
 } as unknown as PluginClientRuntime;
 
 function evaluatePluginClientBundle(id: string, source: string) {
-  return runPluginClientBundle(id, source, runtime);
+  return runPluginClientBundle({ serverId: "test-host", pluginId: id }, source, runtime);
 }
 
 function bundle(body: string): string {
@@ -43,7 +52,7 @@ describe("evaluatePluginClientBundle", () => {
     }
     expect(() =>
       runPluginClientBundle(
-        "failed-buttons",
+        { serverId: "test-host", pluginId: "failed-buttons" },
         bundle(`
       plugin.addHeaderButton({ id: "header", workspaceId: "workspace", button: { title: "Header", icon: "Scan", behavior: { kind: "action", onPress() {} } } });
       plugin.addComposerPill({ id: "pill", workspaceId: "workspace", agentId: "agent", button: { title: "Pill", icon: "Scan", behavior: { kind: "action", onPress() {} } } });
@@ -92,7 +101,7 @@ describe("evaluatePluginClientBundle", () => {
   it("returns idempotent removers for every client registration", () => {
     let pillCount = 0;
     const plugin = runPluginClientBundle(
-      "removals",
+      { serverId: "test-host", pluginId: "removals" },
       bundle(`
         function Component() { return null; }
         const schema = { safeParse(value) { return { success: true, data: value }; } };
@@ -102,6 +111,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addSidebarHeaderItem({ id: "main", title: "Main", Component }),
           plugin.addSidebarFooterItem({ id: "status", title: "Status", Component }),
           plugin.addWorkspaceRowBadgeItem({ id: "status", title: "Status", icon: "Blocks", Component }),
+          plugin.addComposerPillItem({ id: "pill-item", title: "Pill", Component }),
           plugin.addWorkspacePanel({ id: "panel", title: "Panel", icon: "Blocks", context: "workspace", Component }),
           plugin.addCommandCenterItem({ id: "command", title: "Command", icon: "Blocks", context: "global", onSelect() {} }),
           plugin.addSlashCommand({ name: "review", description: "Review", argumentHint: "", context: "workspace", onSubmit() {} }),
@@ -110,6 +120,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addTheme({ id: "night", name: "Night", appearance: "dark", colors: { background: "#000", foreground: "#fff", raised: "#111", control: "#222", border: "#333", mutedForeground: "#aaa", ring: "#555" } }),
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
+          plugin.onNotificationOpen(function handleOpen() {}),
         ];
       `),
       {
@@ -134,6 +145,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
         plugin.clientSlashCommands,
@@ -141,6 +153,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.themes,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
+        plugin.notificationOpenHandlers,
       ].every((items) => items.length === 1),
     ).toBe(true);
     expect(pillCount).toBe(1);
@@ -155,6 +168,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
         plugin.clientSlashCommands,
@@ -162,6 +176,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.themes,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
+        plugin.notificationOpenHandlers,
       ].every((items) => items.length === 0),
     ).toBe(true);
     expect(pillCount).toBe(0);
@@ -323,6 +338,43 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Workspace row badge item status is not a component");
   });
 
+  it("collects composer pill items, releases ids on removal, and rejects invalid or duplicate ones", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        const Item = require("react").memo(function Item() { return null; });
+        const remove = plugin.addComposerPillItem({ id: "inbox", title: " Inbox ", Component: Item });
+        remove();
+        plugin.addComposerPillItem({ id: "inbox", title: " Inbox ", Component: Item });
+      `),
+    );
+    expect(plugin.composerPillItems.map(({ id, title }) => ({ id, title }))).toEqual([
+      { id: "inbox", title: "Inbox" },
+    ]);
+
+    const item = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addComposerPillItem({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addComposerPillItem({ id: "inbox", title: "One", Component: Item });
+          plugin.addComposerPillItem({ id: "inbox", title: "Two", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate composer pill item: inbox");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "Inbox", title: "Inbox", Component: Item`)),
+    ).toThrow("Invalid composer pill item id: Inbox");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "inbox", title: " ", Component: Item`)),
+    ).toThrow("Composer pill item inbox has no title");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "inbox", title: "Inbox", Component: "Item"`)),
+    ).toThrow("Composer pill item inbox is not a component");
+  });
+
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
     const plugin = evaluatePluginClientBundle(
       "example",
@@ -467,6 +519,42 @@ describe("evaluatePluginClientBundle", () => {
     ]);
   });
 
+  it("collects params schema and identity on workspace and agent panels and rejects invalid values", () => {
+    const plugin = evaluatePluginClientBundle(
+      "panels",
+      bundle(`
+      const { z } = require("zod");
+      const Component = () => null;
+      const schema = z.object({ prNumber: z.number() });
+      const identity = (p) => String(p.prNumber);
+      plugin.addWorkspacePanel({ id: "pr", title: "PR", icon: "File", params: schema, identity, Component });
+      plugin.addAgentPanel({ id: "review", title: "Review", icon: "File", params: schema, identity, Component });
+    `),
+    );
+    expect(plugin.workspacePanels[0]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[0]?.identity).toBeTypeOf("function");
+    expect(plugin.workspacePanels[1]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[1]?.identity).toBeTypeOf("function");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-schema", title: "Bad", icon: "File", params: {}, Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-schema has invalid params schema");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-identity", title: "Bad", icon: "File", identity: "nope", Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-identity has invalid identity function");
+  });
+
   it("registers inline SVG and component icons", () => {
     const svg = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16v16H4z" /></svg>';
     const plugin = evaluatePluginClientBundle(
@@ -571,6 +659,42 @@ describe("evaluatePluginClientBundle", () => {
           `),
         ),
       ).toThrow(message);
+    }
+  });
+
+  it("validates minWidth on addWorkspacePanel and addAgentPanel", () => {
+    const plugin = evaluatePluginClientBundle(
+      "panels",
+      bundle(`
+        const Component = () => null;
+        plugin.addWorkspacePanel({ id: "wide", title: "Wide", icon: "File", locations: ["explorer"], minWidth: 480, Component });
+        plugin.addAgentPanel({ id: "agent-wide", title: "Agent", icon: "File", locations: ["explorer"], minWidth: 520, Component });
+        plugin.addWorkspacePanel({ id: "default-width", title: "Default", icon: "File", Component });
+      `),
+    );
+    expect(plugin.workspacePanels.map(({ id, minWidth }) => ({ id, minWidth }))).toEqual([
+      { id: "wide", minWidth: 480 },
+      { id: "agent-wide", minWidth: 520 },
+      { id: "default-width", minWidth: undefined },
+    ]);
+
+    for (const invalid of ["0", "-10", "NaN", "Infinity", "-Infinity", '"480"', "null"]) {
+      expect(() =>
+        evaluatePluginClientBundle(
+          "panels",
+          bundle(
+            `plugin.addWorkspacePanel({ id: "bad", title: "Bad", icon: "File", minWidth: ${invalid}, Component: () => null });`,
+          ),
+        ),
+      ).toThrow("minWidth");
+      expect(() =>
+        evaluatePluginClientBundle(
+          "panels",
+          bundle(
+            `plugin.addAgentPanel({ id: "bad", title: "Bad", icon: "File", minWidth: ${invalid}, Component: () => null });`,
+          ),
+        ),
+      ).toThrow("minWidth");
     }
   });
 
@@ -790,10 +914,10 @@ describe("evaluatePluginClientBundle", () => {
     const plugin = evaluatePluginClientBundle(
       "example",
       `(function(require) {
-        const { Icon, Modal, useToast, SettingsSection, SidebarRow, StreamedText } = require("@getpaseo/plugin/client/ui");
+        const { Icon, ProviderIcon, Modal, useToast, SettingsSection, SidebarRow, ComposerPill, StreamedText, HtmlFrame } = require("@getpaseo/plugin/client/ui");
         const module = { exports: {} };
         module.exports.default = function(plugin) {
-          if (typeof Icon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof StreamedText !== "function") {
+          if (typeof Icon !== "function" || typeof ProviderIcon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof ComposerPill !== "function" || typeof StreamedText !== "function" || !HtmlFrame || typeof HtmlFrame.render !== "function") {
             throw new Error("React Native plugin UI is incomplete");
           }
           plugin.addSurface("main", function Surface() { return null; });
@@ -828,7 +952,8 @@ describe("evaluatePluginClientBundle", () => {
         `(function(require) {
       const shared = require("@getpaseo/plugin");
       const client = require("@getpaseo/plugin/client");
-      const { ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      const { AgentChat, ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      if (typeof AgentChat !== "function") throw new Error("AgentChat");
       if (typeof Markdown !== "function") throw new Error("Markdown");
       if (typeof ExternalLink !== "function") throw new Error("ExternalLink");
       if (typeof Loading !== "function") throw new Error("Loading");
@@ -910,6 +1035,117 @@ describe("evaluatePluginClientBundle", () => {
       ),
     ).toThrow("setup exploded");
   });
+
+  it("omits PushNotificationIOS, default, and non-enumerable getters while keeping other exports lazy", () => {
+    let platformReads = 0;
+    let pushReads = 0;
+    let nativeModulesReads = 0;
+    let asyncStorageReads = 0;
+    const raw = {
+      get Platform() {
+        platformReads += 1;
+        return { OS: "ios" };
+      },
+      get PushNotificationIOS() {
+        pushReads += 1;
+        throw new Error("`new NativeEventEmitter()` requires a non-null argument.");
+      },
+      get NativeModules() {
+        nativeModulesReads += 1;
+        return { CustomModule: true };
+      },
+    };
+    const interopNamespace = Object.defineProperties(
+      {},
+      {
+        Platform: Object.getOwnPropertyDescriptor(raw, "Platform")!,
+        PushNotificationIOS: Object.getOwnPropertyDescriptor(raw, "PushNotificationIOS")!,
+        NativeModules: Object.getOwnPropertyDescriptor(raw, "NativeModules")!,
+        AsyncStorage: {
+          configurable: true,
+          enumerable: false,
+          get() {
+            asyncStorageReads += 1;
+            throw new Error("AsyncStorage has been removed from react-native core.");
+          },
+        },
+        default: { enumerable: true, value: raw },
+      },
+    );
+
+    const safe = createPluginReactNativeRuntime(interopNamespace);
+
+    expect(platformReads).toBe(0);
+    expect(pushReads).toBe(0);
+    expect(nativeModulesReads).toBe(0);
+    expect(asyncStorageReads).toBe(0);
+    expect(Object.getOwnPropertyNames(safe)).toEqual(["Platform", "NativeModules"]);
+    expect("PushNotificationIOS" in safe).toBe(false);
+    expect("AsyncStorage" in safe).toBe(false);
+    expect("default" in safe).toBe(false);
+    expect(Object.assign({}, safe)).toEqual({
+      Platform: { OS: "ios" },
+      NativeModules: { CustomModule: true },
+    });
+    expect(platformReads).toBe(1);
+    expect(nativeModulesReads).toBe(1);
+    expect(pushReads).toBe(0);
+    expect(asyncStorageReads).toBe(0);
+  });
+
+  it("wires require('react-native') to the filtered runtime instead of the raw namespace", () => {
+    let exposed: Record<string, unknown> | undefined;
+    const plugin = evaluatePluginClientBundle(
+      "rn-safe",
+      `(function(require) {
+        const rn = require("react-native");
+        return {
+          default: function(plugin) {
+            plugin.addSurface("probe", function() { return null; });
+            globalThis.__testPluginRn = rn;
+            return function() {};
+          },
+        };
+      })`,
+    );
+    exposed = (globalThis as Record<string, unknown>).__testPluginRn as
+      | Record<string, unknown>
+      | undefined;
+    delete (globalThis as Record<string, unknown>).__testPluginRn;
+
+    expect(plugin.id).toBe("rn-safe");
+    expect(exposed).toBeDefined();
+    expect(exposed).not.toBe(ReactNative);
+    const expectedKeys = Object.keys(ReactNative)
+      .filter((key) => !OMITTED_REACT_NATIVE_EXPORTS.has(key))
+      .sort();
+    expect(Object.getOwnPropertyNames(exposed!).sort()).toEqual(expectedKeys);
+    expect("PushNotificationIOS" in exposed!).toBe(false);
+    expect("default" in exposed!).toBe(false);
+    expect(exposed!.Platform).toBe(ReactNative.Platform);
+    expect(exposed!.NativeModules).toBe(ReactNative.NativeModules);
+  });
+
+  it("excludes PushNotificationIOS and checks enumerable react-native/index.js getters for invariant throws", () => {
+    const require = createRequire(import.meta.url);
+    const rnIndexPath = require.resolve("react-native/index.js");
+    const rnIndexSource = readFileSync(rnIndexPath, "utf8");
+    const getterBodies = new Map<string, string>();
+    const getterPattern = /get\s+([A-Za-z0-9_$]+)\s*\(\)\s*\{([\s\S]*?)\n\s*\},/g;
+    for (const match of rnIndexSource.matchAll(getterPattern)) {
+      getterBodies.set(match[1]!, match[2]!);
+    }
+    expect(getterBodies.size).toBeGreaterThan(0);
+    expect(getterBodies.has("PushNotificationIOS")).toBe(true);
+    expect(OMITTED_REACT_NATIVE_EXPORTS.has("PushNotificationIOS")).toBe(true);
+
+    for (const [name, body] of getterBodies) {
+      if (OMITTED_REACT_NATIVE_EXPORTS.has(name)) continue;
+      expect(body, `throwing enumerable getter ${name} in react-native/index.js`).not.toContain(
+        "invariant(",
+      );
+    }
+  });
 });
 
 it("binds imported getters to each originating installation across delayed callbacks", async () => {
@@ -933,8 +1169,16 @@ it("binds imported getters to each originating installation across delayed callb
       onSelect: async () => { await Promise.resolve(); getPaseoClient("target-host"); },
     });
   `);
-  const first = runPluginClientBundle("same-id", source, hostRuntime("first"));
-  const second = runPluginClientBundle("same-id", source, hostRuntime("second"));
+  const first = runPluginClientBundle(
+    { serverId: "first", pluginId: "same-id" },
+    source,
+    hostRuntime("first"),
+  );
+  const second = runPluginClientBundle(
+    { serverId: "second", pluginId: "same-id" },
+    source,
+    hostRuntime("second"),
+  );
   // Both callbacks run after the second bundle has evaluated.
   await first.commandCenterItems[0].onSelect({} as never);
   await second.commandCenterItems[0].onSelect({} as never);
@@ -991,5 +1235,26 @@ describe("file panels", () => {
         bundle(`plugin.addFilePanel(${source}); plugin.addFilePanel(${source})`),
       ),
     ).toThrow("Duplicate file panel");
+  });
+  it("validates minWidth on addFilePanel", () => {
+    const withMinWidth = panel.replace(
+      'files: { extensions: ["pdf"] }',
+      'files: { extensions: ["pdf"] }, minWidth: 480',
+    );
+    const plugin = evaluatePluginClientBundle(
+      "files",
+      bundle(`plugin.addFilePanel(${withMinWidth})`),
+    );
+    expect(plugin.filePanels[0]?.minWidth).toBe(480);
+
+    for (const invalid of ["0", "-5", "NaN", "Infinity", '"480"', "null"]) {
+      const bad = panel.replace(
+        'files: { extensions: ["pdf"] }',
+        `files: { extensions: ["pdf"] }, minWidth: ${invalid}`,
+      );
+      expect(() =>
+        evaluatePluginClientBundle("files", bundle(`plugin.addFilePanel(${bad})`)),
+      ).toThrow("minWidth");
+    }
   });
 });

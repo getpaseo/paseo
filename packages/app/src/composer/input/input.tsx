@@ -21,6 +21,7 @@ import {
   useRef,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useImperativeHandle,
   useMemo,
@@ -64,6 +65,7 @@ import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
 } from "@/utils/image-attachments-from-files";
+import { isRasterImageFile } from "@/attachments/file-types";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "@/composer/types";
 import { focusWithRetries } from "@/utils/web-focus";
@@ -80,8 +82,11 @@ import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+import { supportsConfigurableComposerSendKeys } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import { isNative, isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import { composerMinInputHeight } from "@/constants/presentation";
+import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -95,10 +100,6 @@ import {
   type EditingTextInputHandle as ComposerTextInputHandle,
   type EditingTextInputProps,
 } from "@/components/ui/text-input";
-
-const ComposerTextInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundExtraMuted,
-}));
 import {
   resolveSendTooltipLabel,
   resolveSubmitAccessibilityHint,
@@ -173,6 +174,7 @@ export interface MessageInputProps {
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
   onAddImages?: (images: ImageAttachment[]) => void;
+  onPasteFiles?: (files: File[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
@@ -239,11 +241,9 @@ export interface MessageInputRef {
   getNativeElement?: () => HTMLElement | null;
 }
 
-const MIN_INPUT_HEIGHT_MOBILE = 30;
-const MIN_INPUT_HEIGHT_DESKTOP = 46;
 const DEFAULT_MAX_INPUT_HEIGHT = 160;
 const MAX_INPUT_VIEWPORT_RATIO = 0.5;
-const MIN_INPUT_HEIGHT = isWeb ? MIN_INPUT_HEIGHT_DESKTOP : MIN_INPUT_HEIGHT_MOBILE;
+const MIN_INPUT_HEIGHT = composerMinInputHeight;
 type WebTextInputKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {
     metaKey?: boolean;
@@ -520,21 +520,35 @@ function getTextInputNativeElement(current: ComposerTextInputHandle | null): HTM
 interface PasteEffectArgs {
   textarea: HTMLElement | null;
   isConnected: boolean;
+  isSubmitLoading: boolean;
   disabled: boolean;
   isDictating: boolean;
   isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onPasteFiles: ((files: File[]) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
   const {
     textarea,
     isConnected,
+    isSubmitLoading,
     disabled,
     isDictating,
     isRealtimeVoiceForCurrentAgent,
     onAddImages,
+    onPasteFiles,
   } = args;
+
+  const pasteFiles = useEffectEvent((clipboardData: DataTransfer | null) => {
+    if (!isConnected || isSubmitLoading || !onPasteFiles || getIsElectron()) return false;
+
+    const files = Array.from(clipboardData?.files ?? []).filter((file) => !isRasterImageFile(file));
+    if (files.length === 0) return false;
+
+    onPasteFiles(files);
+    return true;
+  });
 
   useEffect(() => {
     if (!isWeb) return;
@@ -546,8 +560,13 @@ function usePasteEffect(args: PasteEffectArgs): void {
       if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return;
 
       const imageFiles = collectImageFilesFromClipboardData(event.clipboardData);
+      const didPasteFiles = pasteFiles(event.clipboardData);
+      if (didPasteFiles) event.preventDefault();
+
       if (imageFiles.length === 0) {
-        if (pasteLinkedClipboardText(textarea, event.clipboardData)) event.preventDefault();
+        if (!didPasteFiles && pasteLinkedClipboardText(textarea, event.clipboardData)) {
+          event.preventDefault();
+        }
         return;
       }
       if (!isConnected || !onAddImages) return;
@@ -774,10 +793,11 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
           {`${measurementText}\u200b`}
         </Text>
       ) : null}
-      <ComposerTextInput
+      <EditingTextInput
         ref={props.textInputRef}
         dataSet={COMPOSER_INPUT_DATASET}
         initialValue={props.value}
+        placeholderTone="extraMuted"
         onChangeText={handleTextChange}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
@@ -1191,6 +1211,7 @@ interface ResolvedMessageInputProps {
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
+  onPasteFiles: ((files: File[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
@@ -1239,6 +1260,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     attachmentMenuItems: props.attachmentMenuItems,
     onAttachButtonRef: props.onAttachButtonRef,
     onAddImages: props.onAddImages,
+    onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
     client: props.client,
     isReadyForDictation: props.isReadyForDictation,
@@ -1321,6 +1343,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       attachmentMenuItems,
       onAttachButtonRef,
       onAddImages,
+      onPasteFiles,
       onPasteImages,
       client,
       isReadyForDictation,
@@ -1861,7 +1884,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     });
 
     const handleLongPressSend = useCallback(() => {
-      if (alternateSendAction && isNative) {
+      if (alternateSendAction && supportsTouchHaptics) {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
       handleAlternateSendAction();
@@ -1874,6 +1897,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isDictating,
       isRealtimeVoiceForCurrentAgent,
       onAddImages,
+      onPasteFiles,
+      isSubmitLoading,
     });
 
     const handleSelectionChange = useCallback(
@@ -1886,12 +1911,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onSelectionChangeCallback],
     );
 
-    const shouldHandleWebKeyPress = isWeb;
-    const shouldSubmitOnEnter = isWeb && !isCompact;
+    const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
+    const shouldSubmitOnEnter = supportsConfigurableComposerSendKeys && !isCompact;
 
     const handleDesktopKeyPress = useCallback(
       (event: WebTextInputKeyPressEvent) => {
-        if (!shouldHandleWebKeyPress) return;
+        if (!shouldHandleKeyPress) return;
         handleDesktopKeyPressImpl(event, {
           onKeyPressCallback,
           input: getComposerInputSnapshot(
@@ -1911,7 +1936,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         });
       },
       [
-        shouldHandleWebKeyPress,
+        shouldHandleKeyPress,
         onKeyPressCallback,
         shouldSubmitOnEnter,
         sendShortcut,
@@ -2038,15 +2063,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       void handleStopRealtimeVoice();
     }, [handleStopRealtimeVoice]);
 
+    const showFocusBorder = isInputFocused && !readOnly && !disabled;
     const inputWrapperCombinedStyle = useMemo(
       () => [
         styles.inputWrapper,
         Platform.OS !== "ios" && isCompact && !isFullscreen && styles.inputWrapperCompact,
         readOnly && styles.inputWrapperReadOnly,
+        showFocusBorder && styles.inputWrapperFocused,
         inputWrapperStyle,
         { opacity: surfacePresentation.input.opacity },
       ],
-      [inputWrapperStyle, isCompact, isFullscreen, readOnly, surfacePresentation.input.opacity],
+      [
+        inputWrapperStyle,
+        isCompact,
+        isFullscreen,
+        readOnly,
+        showFocusBorder,
+        surfacePresentation.input.opacity,
+      ],
     );
     // `withUnistyles` maps this component's `style` into a `.hash > *` child
     // rule, which ties on specificity with react-native-web's own
@@ -2189,14 +2223,19 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             editable={!isDictating && !isRealtimeVoiceForCurrentAgent && !disabled}
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
-            onKeyPress={shouldHandleWebKeyPress ? handleDesktopKeyPress : undefined}
+            onKeyPress={shouldHandleKeyPress ? handleDesktopKeyPress : undefined}
             onSelectionChange={handleSelectionChange}
             onPasteImages={onPasteImages}
             onPasteError={handlePasteError}
             fullscreen={isFullscreen}
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
-            focusHintVisible={!isFullscreen && isWeb && !isInputFocused && !hasLiveText}
+            focusHintVisible={
+              !isFullscreen &&
+              supportsConfigurableComposerSendKeys &&
+              !isInputFocused &&
+              !hasLiveText
+            }
             focusInputKeys={focusInputKeys}
             focusHintLabel={t("composer.input.focusHint", {
               shortcut: focusInputKeys ? formatShortcut(focusInputKeys[0], getShortcutOs()) : "",
@@ -2220,7 +2259,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isRealtimeVoiceForCurrentAgent,
         disabled,
         isComposerScrollEnabled,
-        shouldHandleWebKeyPress,
+        shouldHandleKeyPress,
         handleDesktopKeyPress,
         handleSelectionChange,
         onPasteImages,
@@ -2377,6 +2416,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             : [styles.container, Platform.OS === "ios" && isCompact && styles.inputWrapperCompact]
         }
         testID="message-input-root"
+        // The editor's native parent is its nearest stacking-context ancestor. Inline
+        // iOS styles here (shadow) and on the input wrapper (clipping) form one and the
+        // fullscreen styles do not, so without these the toggle re-parents the editor
+        // and UIKit drops its focus and keyboard.
+        collapsable={false}
         onLayout={handleComposerLayout}
       >
         <MessageInputAutoFocus
@@ -2447,6 +2491,11 @@ const styles = StyleSheet.create((theme: Theme) => ({
   // into it" without swapping the border colour, which reads as an error state.
   inputWrapperReadOnly: {
     borderStyle: "dotted",
+  },
+  // A neutral step up from the resting `borderAccent`, never the accent. There is no hover
+  // step: `surface3` is fainter than the resting border in the pure black theme.
+  inputWrapperFocused: {
+    borderColor: theme.colors.borderFocus,
   },
   // The band the fullscreen glyph sits in is the input's own padding, so a tap
   // anywhere in it (under the glyph, or where the glyph would be) is a tap on the

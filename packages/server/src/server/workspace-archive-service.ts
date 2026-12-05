@@ -1,3 +1,5 @@
+import { commandRunHook } from "./command-run-hook.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import { resolve } from "node:path";
 
 import type { Logger } from "pino";
@@ -69,6 +71,8 @@ export interface ArchiveDependencies {
   assertWorkspaceAutomationAllowed: (workspaceId: string) => Promise<void>;
   isCheckoutUntrusted: (checkoutPath: string) => Promise<boolean>;
   sessionLogger?: Logger;
+  /** Plugins' lifecycle, for `command.run.before` on teardown commands. */
+  lifecycle: Pick<PluginLifecycle, "before"> | null;
 }
 
 export interface KillTerminalsForWorkspaceDependencies {
@@ -85,14 +89,13 @@ export interface ArchiveResult {
   archivedAgentIds: string[];
   archivedWorkspaceIds: string[];
   removedDirectory: boolean;
-  // Set when the record archived but its worktree directory was left on
-  // disk because no ownership proof held for it. The directory is never
-  // deleted in that case; the path and reason surface here and in the log.
+  // The path and reason when archive could not safely remove the worktree.
   directoryLeftBehind?: { path: string; reason: string };
 }
 
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
+  force?: boolean;
   requestId: string;
   // Aborting cancels the archive at its next checkpoint. Removing the worktree directory is the
   // point of no return: once it starts the archive completes.
@@ -202,7 +205,7 @@ async function archiveByScopeWithPriority(
     checkpoint();
 
     if (targetWorkspaceIds.length > 0) {
-      dependencies.markWorkspaceArchiving(targetWorkspaceIds, new Date().toISOString());
+      dependencies.markWorkspaceArchiving(targetWorkspaceIds, archivedAt);
     }
 
     let removedDirectory = false;
@@ -238,7 +241,7 @@ async function archiveByScopeWithPriority(
       if (target.backing !== null) {
         const removal = await maybeRemoveDirectory(
           dependencies,
-          { requestId: request.requestId, checkpoint },
+          { requestId: request.requestId, force: request.force ?? false, checkpoint },
           target,
           archivedWorkspaceIds,
         );
@@ -546,7 +549,7 @@ async function archiveTargetRecords(
 
 async function maybeRemoveDirectory(
   dependencies: ArchiveDependencies,
-  request: { requestId: string; checkpoint: () => void },
+  request: { requestId: string; force: boolean; checkpoint: () => void },
   target: ArchiveTarget,
   archivedWorkspaceIds: string[],
 ): Promise<{
@@ -593,6 +596,11 @@ async function maybeRemoveDirectory(
         worktreePath: backing.path,
         teardownCwd: teardownTarget.cwd,
         repoRootPath: backing.mainRepoRoot ?? undefined,
+        prepareCommand: commandRunHook(dependencies.lifecycle, {
+          workspaceId: teardownTarget.workspaceId,
+          cwd: teardownTarget.cwd,
+          purpose: "teardown",
+        }),
       });
     }
   } catch (error) {
@@ -633,6 +641,7 @@ async function maybeRemoveDirectory(
       worktreeManagers: dependencies.worktreeManagers,
       worktreeManagerPluginId: backing.worktreeManagerPluginId,
       removeReason: "archive",
+      force: request.force,
       untrusted: untrustedBacking,
     });
     dependencies.workspaceGitService.invalidateWorktrees();
@@ -643,7 +652,13 @@ async function maybeRemoveDirectory(
       { err: error, targetPath: backing.path, requestId: request.requestId },
       "Worktree disk removal failed during archive; workspace already archived",
     );
-    return { removedDirectory: false };
+    return {
+      removedDirectory: false,
+      directoryLeftBehind: {
+        path: backing.path,
+        reason: error instanceof Error ? error.message : String(error),
+      },
+    };
   }
 }
 

@@ -403,6 +403,29 @@ export function createControlGeometry(theme: Theme) {
     fontSize: theme.fontSize.base,
     lineHeight: fieldTextMdLineHeight,
   };
+  // Inline field actions (clear, password reveal) keep the icon small while growing their touch
+  // target to the control's full height and pulling vertical overhang into the field's padding so
+  // the field height never changes (docs/design.md §8).
+  const fieldInlineActionSmSize = bySizing({ touch: CONTROL_SIZES.sm.touch, pointer: 20 });
+  const fieldInlineActionMdSize = bySizing({ touch: CONTROL_SIZES.md.touch, pointer: 24 });
+  const fieldInlineActionSm = {
+    width: fieldInlineActionSmSize,
+    height: fieldInlineActionSmSize,
+    marginVertical: mapLayout(
+      fieldInlineActionSmSize,
+      (target) => -(target - fieldTextSmLineHeight) / 2,
+    ),
+    marginRight: bySizing({ touch: -theme.spacing[2], pointer: -theme.spacing[0.5] }),
+  };
+  const fieldInlineActionMd = {
+    width: fieldInlineActionMdSize,
+    height: fieldInlineActionMdSize,
+    marginVertical: mapLayout(
+      fieldInlineActionMdSize,
+      (target) => -(target - fieldTextMdLineHeight) / 2,
+    ),
+    marginRight: bySizing({ touch: -theme.spacing[3], pointer: -theme.spacing[1] }),
+  };
   const alert = createAlertGeometry(theme);
 
   return {
@@ -436,6 +459,8 @@ export function createControlGeometry(theme: Theme) {
     },
     fieldControlSm,
     fieldControlMd,
+    fieldInlineActionSm,
+    fieldInlineActionMd,
     fieldTextSm,
     fieldTextMd,
     controlRest: {
@@ -448,7 +473,7 @@ export function createControlGeometry(theme: Theme) {
       borderColor: theme.colors.borderAccent,
     },
     controlActive: {
-      borderColor: theme.colors.borderAccent,
+      borderColor: theme.colors.borderFocus,
       outlineColor: theme.colors.accent,
       outlineOffset: CONTROL_FOCUS_RING_OFFSET,
       outlineStyle: "solid" as const,
@@ -462,11 +487,15 @@ export function createControlGeometry(theme: Theme) {
     },
     segmentedContainerSm: {
       minHeight: CONTROL_HEIGHTS.sm,
-      padding: 0,
+      padding: SEGMENTED_INSET,
+      gap: SEGMENTED_INSET,
+      borderRadius: theme.borderRadius.full,
     },
     segmentedContainerMd: {
       minHeight: CONTROL_HEIGHTS.md,
-      padding: 0,
+      padding: SEGMENTED_INSET,
+      gap: SEGMENTED_INSET,
+      borderRadius: theme.borderRadius.full,
     },
     segmentedSegmentSm: {
       minHeight: mapLayout(CONTROL_HEIGHTS.sm, (height) => height - SEGMENTED_INSET * 2),

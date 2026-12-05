@@ -307,7 +307,7 @@
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
-                "message": "Use EditingTextInput from @/components/ui/text-input. Raw TextInput bypasses editing-surface authority and IME safety."
+                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
               },
               {
                 "name": "@tanstack/react-query",
@@ -338,7 +338,7 @@
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
-                "message": "Use EditingTextInput from @/components/ui/text-input. Raw TextInput bypasses editing-surface authority and IME safety."
+                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
               },
               {
                 "name": "react-native-unistyles",
@@ -390,7 +390,7 @@
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
-                "message": "Use EditingTextInput from @/components/ui/text-input. Raw TextInput bypasses editing-surface authority and IME safety."
+                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
               },
               {
                 "name": "react-native-unistyles",
@@ -431,7 +431,6 @@
         "packages/app/src/components/realtime-voice-overlay.tsx",
         "packages/app/src/components/resize-handle.tsx",
         "packages/app/src/components/rewind/rewind-menu.tsx",
-        "packages/app/src/components/settings-textarea.tsx",
         "packages/app/src/components/sidebar-callout.tsx",
         "packages/app/src/components/split-container.tsx",
         "packages/app/src/components/split-drop-zone.tsx",
@@ -457,7 +456,6 @@
         "packages/app/src/desktop/updates/update-callout-source.tsx",
         "packages/app/src/git/actions-split-button.tsx",
         "packages/app/src/hooks/use-web-scrollbar-style.web.ts",
-        "packages/app/src/hosts/host-chooser.tsx",
         "packages/app/src/screens/open-project-screen.tsx",
         "packages/app/src/screens/projects-screen.tsx",
         "packages/app/src/screens/sessions-screen.tsx",
@@ -476,7 +474,7 @@
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
-                "message": "Use EditingTextInput from @/components/ui/text-input. Raw TextInput bypasses editing-surface authority and IME safety."
+                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
               },
               {
                 "name": "@tanstack/react-query",
@@ -506,7 +504,7 @@
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
-                "message": "Use EditingTextInput from @/components/ui/text-input. Raw TextInput bypasses editing-surface authority and IME safety."
+                "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
               }
             ]
           }
@@ -525,7 +523,29 @@
     {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
-        "paseo/no-raw-pressable": "error"
+        "paseo/no-raw-pressable": "error",
+        "paseo/no-raw-text-input": "error"
+      }
+    },
+    // Styled input chrome and focus rings are owned by FormTextInput / SearchField in
+    // components/ui. Only UI primitives, tests, and the small bespoke editor allowlist below may
+    // import raw EditingTextInput directly.
+    {
+      "files": [
+        "packages/app/src/components/ui/**/*.{ts,tsx}",
+        "packages/app/src/**/*.{test,spec}.{ts,tsx}",
+        "packages/app/src/command-center/command-center.tsx",
+        "packages/app/src/components/adaptive-modal-sheet.tsx",
+        "packages/app/src/components/file-explorer-pane.tsx",
+        "packages/app/src/composer/input/input.tsx",
+        "packages/app/src/desktop/browser/pane/index.electron.tsx",
+        "packages/app/src/pane-find/index.tsx",
+        "packages/app/src/plugins/react-native/text-input.tsx",
+        "packages/app/src/terminal/native-renderer/terminal-input.native.tsx",
+        "packages/app/src/workspace-rename/internal/inline-title-field.tsx"
+      ],
+      "rules": {
+        "paseo/no-raw-text-input": "off"
       }
     },
     // Press feedback is owned by the primitives in components/ui. Raw pressable burn-down:
@@ -551,7 +571,6 @@
         "packages/app/src/components/download-toast.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",
         "packages/app/src/components/headers/back-header.tsx",
-        "packages/app/src/components/highlighted-code-block.tsx",
         "packages/app/src/components/hosts/host-filter.tsx",
         "packages/app/src/components/import-session-sheet.tsx",
         "packages/app/src/components/left-sidebar.tsx",

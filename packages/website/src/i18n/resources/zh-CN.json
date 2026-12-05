@@ -410,7 +410,7 @@
     },
     "plugins": {
       "title": "让 Paseo 修改 Paseo",
-      "description": "Paseo 里的 Agent 可以修改整个界面，无需重启，在移动端也一样。",
+      "description": "插件只需在你的服务器上构建或安装一次，即可在 <desktop>桌面端</desktop>、<web>Web 端</web>和 <mobile>原生移动端</mobile>运行，无需重启。",
       "request": "在侧边栏加一个面板，列出等待我审查的 PR。",
       "plan": "我会把它做成本地插件并安装。",
       "done": "审查队列已出现在你的侧边栏。",
@@ -457,6 +457,12 @@
       "chatLabel": "Paseo Agent 对话",
       "diffLabel": "Paseo diff 视图"
     },
+    "trustStrip": {
+      "noTelemetry": "无遥测",
+      "e2eeRelay": "内置端到端加密中继",
+      "openSource": "开源",
+      "independent": "独立项目"
+    },
     "faq": {
       "title": "常见问题",
       "freeQuestion": "Paseo 免费吗？",
@@ -472,7 +478,7 @@
       "voiceQuestion": "语音功能如何工作？",
       "voiceAnswer": "语音默认在你的设备本地运行。你说话，应用转写后以文本形式发送给 Agent。你也可以配置 OpenAI 语音服务，获得更高质量的转写和语音合成。详见<voice>语音文档</voice>。",
       "networkQuestion": "可以从外部网络连接吗？",
-      "networkAnswer": "可以。你可以使用托管中继（端到端加密，Paseo 无法读取你的流量），搭建自己的隧道（Tailscale、Cloudflare Tunnel 等），或直接暴露 daemon 端口。详见<configuration>配置</configuration>。",
+      "networkAnswer": "可以。你可以使用托管中继（端到端加密，Paseo 无法读取你的流量），搭建自己的隧道（Tailscale、Cloudflare Tunnel 等），或直接暴露 daemon 端口。详见<connectivity>连接</connectivity>。",
       "gitQuestion": "我需要 git 或 GitHub 吗？",
       "gitAnswer": "不需要。Paseo 可在任意目录中工作。worktree 是可选的，只在使用 git 时才相关。你可以在平常工作的任何地方运行 Agent。",
       "banQuestion": "使用 Paseo 会被封号吗？",
@@ -923,6 +929,103 @@
     "back": "插件",
     "reportBug": "报告问题",
     "source": "源代码",
+    "detail": {
+      "tabs": {
+        "overview": "概览",
+        "scorecard": "评分卡",
+        "updates": "更新记录"
+      },
+      "actions": {
+        "more": "更多插件操作",
+        "pluginGroup": "插件",
+        "authorLinksGroup": "作者链接",
+        "viewSource": "查看源代码",
+        "viewOnNpm": "在 npm 查看",
+        "sponsor": "赞助作者",
+        "sponsorOnGitHub": "在 GitHub 赞助",
+        "sponsorPlatforms": {
+          "github": "在 GitHub 赞助",
+          "kofi": "在 Ko-fi 支持",
+          "buymeacoffee": "Buy Me a Coffee",
+          "opencollective": "在 Open Collective 赞助",
+          "patreon": "在 Patreon 支持",
+          "polar": "在 Polar 赞助",
+          "liberapay": "在 Liberapay 捐赠",
+          "paypal": "通过 PayPal 捐赠"
+        }
+      },
+      "details": {
+        "title": "详情",
+        "version": "版本",
+        "compatibility": "兼容性",
+        "platforms": "平台",
+        "license": "许可证",
+        "published": "首次上架",
+        "updated": "最近更新",
+        "platformNames": {
+          "desktop": "桌面端",
+          "web": "网页端",
+          "ios": "iOS",
+          "android": "Android",
+          "mobile": "移动端"
+        }
+      },
+      "author": {
+        "title": "作者",
+        "morePlugins_one": "{{count}} 个插件",
+        "morePlugins_other": "{{count}} 个插件"
+      },
+      "scorecard": {
+        "notice": "版本 {{version}} 经过自动化与 AI 辅助审核。通过审核不代表安全担保，请在安装前查看插件访问的权限与能力。",
+        "reviewPolicy": "审核政策",
+        "health": "健康度",
+        "review": "审核结果",
+        "healthGrades": {
+          "excellent": "优秀",
+          "good": "良好",
+          "fair": "一般",
+          "low": "偏低"
+        },
+        "reviewStatuses": {
+          "passed": "已通过",
+          "passed_with_notes": "附注通过",
+          "unreviewed": "未审核"
+        },
+        "signals": {
+          "hygiene": "规范度",
+          "maintenance": "维护情况",
+          "responsiveness": "响应速度",
+          "adoption": "使用情况"
+        },
+        "groups": {
+          "notes": "审核提示",
+          "passed": "已通过检查",
+          "capabilities": "能力与访问范围"
+        },
+        "noIssues": "版本 {{version}} 的审核未发现问题。",
+        "notesCount_one": "版本 {{version}} 的审核包含 {{count}} 条提示。",
+        "notesCount_other": "版本 {{version}} 的审核包含 {{count}} 条提示。",
+        "unreviewedSummary": "此版本尚未完成完整的结构化审核。",
+        "reviewPr": "审核 PR",
+        "baselineOnlyTitle": "审核于 {{date}}",
+        "baselineOnlyBody": "该插件在启用结构化评分卡之前已通过注册表审核。下次发布注册表时将显示详细健康度与能力信息。"
+      },
+      "updates": {
+        "currentPin": "当前固定版本",
+        "githubRelease": "GitHub 发布页",
+        "commitSnapshot": "提交快照",
+        "npmPackage": "npm 包",
+        "reviewPr": "审核",
+        "viewReleases": "在 GitHub 查看全部发布",
+        "viewSource": "查看仓库历史",
+        "showingCount_one": "共 {{count}} 条注册表发布记录",
+        "showingCount_other": "共 {{count}} 条注册表发布记录"
+      },
+      "related": {
+        "title": "相关插件",
+        "browseAll": "浏览全部插件"
+      }
+    },
     "screenshot": "{{name}} 截图 {{index}}",
     "video": "{{name}} 视频 {{index}}",
     "previous": "上一个",

@@ -30,6 +30,7 @@ function plugin(input: {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
     commandCenterItems: [],
@@ -47,6 +48,7 @@ function plugin(input: {
       },
     ],
     timelineRenderers: [],
+    notificationOpenHandlers: [],
   };
 }
 

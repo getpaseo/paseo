@@ -1,8 +1,13 @@
 {
   "name": "@getpaseo/client",
-  "version": "0.17.4",
+  "version": "0.19.2",
   "description": "Paseo client SDK package",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/client"
+  },
   "files": [
     "dist",
     "!dist/**/*.map",
@@ -18,6 +23,10 @@
       "types": "./dist/daemon-client.d.ts",
       "default": "./dist/daemon-client.js"
     },
+    "./internal/daemon-client-core": {
+      "types": "./dist/daemon-client-core.d.ts",
+      "default": "./dist/daemon-client-core.js"
+    },
     "./internal/daemon-client-transport-types": {
       "types": "./dist/daemon-client-transport-types.d.ts",
       "default": "./dist/daemon-client-transport-types.js"
@@ -29,6 +38,10 @@
     "./node": {
       "types": "./dist/node/index.d.ts",
       "default": "./dist/node/index.js"
+    },
+    "./node/lean": {
+      "types": "./dist/node/lean.d.ts",
+      "default": "./dist/node/lean.js"
     },
     "./internal/hosts": {
       "types": "./dist/hosts/index.d.ts",
@@ -49,8 +62,8 @@
     "measure:diff-materialization": "tsx scripts/measure-diff-materialization.ts"
   },
   "dependencies": {
-    "@getpaseo/protocol": "0.17.4",
-    "@getpaseo/relay": "0.17.4",
+    "@getpaseo/protocol": "0.19.2",
+    "@getpaseo/relay": "0.19.2",
     "ws": "^8.20.0",
     "zod": "^4.4.3"
   },

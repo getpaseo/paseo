@@ -1,7 +1,7 @@
 # Plugins
 
 Local plugins contribute daemon RPCs, native app surfaces, workspace panels, Command Center items,
-client slash commands, timeline items, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
+client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
 Paseo executes `index.server.ts` in a subprocess and `index.client.tsx` in every connected app.
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugins are unsandboxed: server code and preparation commands run with the daemon user's access on the daemon host, and client contributions run inside Paseo. The repository's dependencies and future updates are part of that trust decision. With `--host`, preparation runs on that remote daemon host.
@@ -102,6 +102,13 @@ checks cover that registry. Unlisted directories do not load.
 The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
 before setup and agents, through `worktree.create.after`.
+
+The `cloudflared-tunnel` and `tailscale-funnel` built-ins register tunnel providers through
+`server.registerTunnelProvider()`. Both start without installed binaries or credentials and report
+availability through `status()`. `cloudflared-tunnel` runs quick tunnels only, with `--url` set to
+the exposure target. Named Cloudflare tunnels are not supported: the Cloudflare dashboard sets
+their routing, so their URL does not serve the exposure target. `tailscale-funnel` runs `tailscale funnel` in the foreground: with
+`--bg`, tailscaled keeps the Funnel public after a crash with no owner.
 
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
@@ -250,15 +257,23 @@ Do not put any other code modules in the plugin root.
 
 Shared files import contract helpers and types from `@getpaseo/plugin`. Server handler files import
 `PluginHandlerContext` from `@getpaseo/plugin/server`. Client files import Paseo UI from
-`@getpaseo/plugin/client/ui`. Its `Icon` draws a Lucide name from the client's installed
-icon set, or any `PluginIcon` through its `icon` prop; an unknown name or unsafe SVG renders nothing
-so it cannot break the plugin surface.
+`@getpaseo/plugin/client/ui`. The module provides host-rendered `Icon` and `ProviderIcon`
+components. `Icon` draws a Lucide name from the client's installed icon set, or any `PluginIcon`
+through its `icon` prop; an unknown name or unsafe SVG renders nothing so it cannot break the
+plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plugin provider icon,
+defaulting to the installation's host when `hostId` is omitted; unknown providers render the
+standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
+installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
 [host UI contract](../public-docs/plugins/reference.md#host-ui).
 Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
 `theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
 See `public-docs/plugins/reference.md`.
+
+A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
+`packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
+so add behavior to those owners and keep layout mechanics out of the SDK types.
 
 ### SDK import boundaries
 
@@ -422,7 +437,9 @@ query cache. Explicit SDK targets follow the [host API contract](../public-docs/
 
 Workspace panels, Command Center items, and client slash commands are client contributions. The
 daemon transports their compiled bundle without interpreting placement or callbacks. Panel props
-contain workspace and agent IDs. Required-selector hooks read normalized client state synchronously
+carry `workspaceId`, validated read-only `params` (with host-enforced `agentId` on agent panels),
+`revision`, and `tab`; optional `identity(params)` sets the coalescing key on the persisted
+`plugin` target. Required-selector hooks read normalized client state synchronously
 and use shallow equality, so a panel does not subscribe to fields it does not render. Command
 callbacks materialize their snapshots only when invoked. Contribution discovery and panel opening
 never fetch active context through plugin RPC. Snapshot DTOs are deeply readonly and frozen at
@@ -431,8 +448,18 @@ runtime so plugin code cannot mutate normalized app state or a memoized selectio
 current installed-plugin catalog. A missing contribution renders unavailable inside the tab.
 Panels declare `locations: ["workspace", "explorer"]` to opt into Explorer hosting; omission means
 workspace only. Location controls hosting, not context. An agent panel target keeps its `agentId`
-when moved between hosts. Explorer configuration can create workspace-context panels and remove
-existing agent-context instances, but it cannot create an agent panel without an agent-aware command.
+and `params` when moved between hosts. UI launchers only offer workspace-context panels whose
+`params` schema accepts `{}`.
+
+`AgentChat` renders the agent tab's own chain (`AgentPanelContent` in
+`packages/app/src/panels/agent-panel.tsx`) through `packages/app/src/agent-embed`. The chain takes
+a `ConversationSurface` instead of reading the pane: a pane has a tab to retarget and a pill track,
+an embed has neither, so its composer handles `/clear` by opening the agent's workspace and the
+track is never mounted. The embed publishes itself as a viewer with `useViewedAgent`, the hook the
+workspace sheet uses, so the tab and every embed of one agent share the sync's single observation.
+`controls: "none"` is the composer's `message` input mode (`composer/input-mode.ts`). Key focus
+follows the pane rule: the embed the user last pressed owns Escape and send, while its pane or
+screen is in front.
 
 Command Center callbacks use the selected host's existing `PaseoApi` for normal Paseo operations.
 They use typed plugin RPC only for plugin-specific backend work. Surface and panel navigation
@@ -466,8 +493,57 @@ Server entries register async handlers with `server.addHook(name, handler)`, ret
 function. Names follow `subject.operation.position`, ending in `before` or `after`. Waiting is a per-hook
 registry property, independent of position. The [hooks reference](../public-docs/plugins/hooks.md)
 owns payloads, ordering, failure behavior, and examples. `agent.create.before` edits saved
-configuration; `agent.open.before` contributes launch-only `env`, `tools`, and `mcpServers` on
-every open. Executable tool definitions stay in the plugin process; only metadata crosses the boundary.
+configuration; `agent.open.before` contributes launch-only `env`, `tools`, `mcpServers`, and a
+[launch wrap](#launch-wrap) on every open. Executable tool definitions stay in the plugin process; only metadata crosses the boundary.
+`packages/server/src/server/plugins/session-attachments.ts` records what each plugin contributed to
+each live session. A plugin start, stop, or reload reruns only that plugin's callback per session,
+swaps its tools in place, and reopens a session only when its launch would differ. A reopen closes
+the provider process, so a reload must not reopen agents the plugin does not change, and a changed
+launch waits until the agent's provider subagents and background work end. If the provider cannot
+confirm that its runtime is safe to stop, the session stays open for the prompt.
+
+### Launch wrap
+
+An `agent.open.before` result can carry `wrap: [executable, ...args]`. The provider then starts that
+session's harness as `[...wrap, command, ...args]` with the final hook env. It starts with no shell,
+except Windows script launchers, which go through cmd.exe like any provider launcher
+(`spawnProcess` quotes each argument). An argument with spaces stays one element. `executable` must
+be an absolute path.
+The wrap is never saved on the agent; every open asks the hooks again, and a plugin session reopen
+reuses the wrap it opened with.
+
+- **Support is a provider property.** The provider snapshot entry carries `launchWrap: true` when the
+  provider can apply a wrap. Read it in `agent.create.before` with `paseo.providers.snapshot()`; an
+  absent field means unsupported, which is also what a host without this feature reports. Core
+  providers declare it in the provider contract table in `provider-registry.ts`; every core provider
+  that starts a local harness declares it, and custom ACP providers and providers that extend a core
+  one inherit it. A plugin provider declares `ProviderRegistration.launchWrap`;
+  `runAcpProvider({ command })` sets it, a connector declares it itself (Muse Code does). The declaration travels with the
+  registration metadata, so it is in the snapshot before the provider first connects.
+- **One wrap per open.** A later hook, in the same plugin or a later one, may omit the wrap or return
+  the same value. A different value fails the open.
+- **Fail closed.** `buildLaunchContext` admits a wrapped open before any session harness starts. It
+  throws `LaunchWrapUnsupportedError` (`code: "launch_wrap_unsupported"`) when the provider does not
+  declare support, or when a plugin provider's live connection lacks `session.launch_wrap`. A host
+  that predates `wrap` rejects the key: the hook result schema is strict. A missing launcher fails the
+  spawn; nothing retries the bare command.
+
+Once an open selects a wrap, a supported provider runs that session's harness through it or fails
+before starting the harness. Every provider starts through `spawnProcess({ wrap })`, which owns the
+argv and Windows launcher handling; `applyLaunchWrap` covers the launches that do not go through it
+(pty terminals, MCP stdio transports, worktree commands). The wrap also covers what Paseo starts for
+the session: stdio MCP servers Paseo hosts for the agent (OMP, OpenCode v2), Pi's MCP probe, and ACP
+client terminals. OpenCode shares one server between sessions, so a wrapped session gets a dedicated
+server instead; an explicitly configured external OpenCode server cannot be wrapped and the open
+fails. The guarantee does not cover:
+
+1. Paseo's host terminal tools (`create_terminal`, `send_terminal_keys`) run outside the wrap.
+2. Work before the open hook runs unwrapped: draft command and control discovery, and the catalog
+   lookup during create when no model is set.
+3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
+   initialize probe included), catalog and session listing, version and update commands, usage
+   queries, and Codex native archive and unarchive.
+4. Losing the plugin that chose the wrap is not covered: a later open without it runs unwrapped.
 
 Worktree placement is resolved before Git source planning, so a hook can change the branch and base
 without undoing fetched refs. Restores use the recorded destination and bypass creation hooks.
@@ -487,6 +563,17 @@ change requests; `remove` and `restore` fall back to built-in Git when the plugi
 [worktree managers reference](../public-docs/plugins/reference.md#worktree-managers) and
 `plugin-examples/worktrunk`.
 
+`terminal.create.before` runs in `withTerminalCreateHook`, which wraps the daemon's one terminal manager, so every creation path is covered and adopted terminals are not; callers pass an `origin` to name the source. `command.run.before` runs inside the setup and teardown runners through `commandRunHook`. Setup and archive dependencies take `lifecycle` as a required field so a new caller cannot skip the hook by omission; pass `null` only where no plugins run.
+
+Both hooks change only `env` and a [launch wrap](#launch-wrap); `keepSelectedWrap` in the lifecycle
+module applies the one-wrap rule to all three wrap hooks. The terminal wrap becomes the terminal's
+`command` and `args` in `withTerminalCreateHook`, so the terminal worker protocol does not change and
+no previous-version adapter is needed. A default-shell terminal resolves the shell there through
+`default-terminal-shell.ts`, which stays apart from `terminal.ts` so the daemon does not load node-pty.
+The wrapped shell starts without Paseo's shell integration, which is why a wrapped script does not
+report command completion. A setup or teardown wrap goes in front of the
+`buildStringCommandShellInvocation` argv.
+
 Emit from the operation owner, not a client subscription. Provider history replay must not trigger
 live hooks. Notifications must not be awaited inside agent mutations: a handler can send a prompt
 or answer a permission through its own daemon session. Awaiting it there deadlocks that command.
@@ -494,6 +581,26 @@ The same holds for a hook that runs inside an agent's lifecycle lane: an `agent.
 `agent.create.before` hook that awaits a write to the agent being opened (`setMetadata`, `setLabels`,
 an option, model, thinking or mode change) waits on the open, which waits on the hook. The hooks
 reference tells plugin authors to start such a write without awaiting it.
+
+## Send notifications
+
+Server plugins call `server.notifications.send(input)` over the `notification.send` /
+`notification.result` / `notification.error` IPC messages. `PluginNotificationDispatcher` in
+`packages/server/src/server/plugins/notifications.ts` trims and truncates `title` (<= 160 chars)
+and `body` (<= 500 chars), validates `key` (<= 128 chars), `open` (IDs <= 256 chars, serialized
+<= 1,024 UTF-8 bytes), and `data` (<= 1,024 UTF-8 bytes so APNs and FCM envelopes stay within
+4 KiB), drops duplicate `(pluginId, key)` pairs for 60 seconds, and enforces a per-plugin token
+bucket (burst 10, refill 1 per 6 seconds). Stopping a plugin clears its deduplication and
+rate-limit state.
+
+`WebSocketServer.sendPluginNotification` stamps the runtime `pluginId`, `serverId`, and
+`notificationId`, runs `computeNotificationPlan` (using `open.agentId` as the focus target when
+`open.type === "agent"`), filters Expo pushes per token with `{ kind: "plugin", pluginId }`, and
+publishes `plugin.notification` to sessions subscribed to that event category. Clients gate their
+`"plugin.notification"` subscription on `server_info.features.pluginNotifications` (`COMPAT(pluginNotifications)`).
+See [notifications.md](notifications.md) for tap routing and cold-launch catalog readiness, and the
+[public notifications reference](../public-docs/plugins/reference.md#notifications) for the author
+contract.
 
 ## Contribute a provider
 
@@ -558,6 +665,12 @@ effective configuration and execution environment, or
 `undefined` for target-specific caching. Ignore `force` when choosing identity. Existing providers
 need no change. See [catalogue ownership](providers.md#provider-snapshot-refresh-contract).
 
+Both sides of the provider protocol ignore fields they do not know. A list element of an unknown
+kind, such as a prompt content block, a command kind, or a timeline item, is dropped and the rest of
+the input or event is kept. The daemon drops an event of a kind it does not know and keeps the
+connection open. Paseo supplies the SDK at runtime, so both sides read with the daemon's parser. An
+input the provider must act on still needs a connection capability, as `session.launch_wrap` does.
+
 `send()` resolves after acceptance. Publish operation completion, prompt disposition, turn state,
 configuration, permissions, persistence, and complete timeline snapshots through `onEvent()`.
 Route messages, structured commands, steering, and command side effects through `session.prompt`.
@@ -585,6 +698,10 @@ Agent refresh closes the current provider session and opens it again with curren
 persistence. Re-read credentials and provider-owned configuration on `session.open`; consume the
 daemon launch from `connect` and the per-session env and MCP servers from `session.open`. There is
 no provider reload input.
+
+Declare `ProviderRegistration.launchWrap: true` when every session spawns its own harness and can
+run it as `[...config.wrap, command, ...args]`; offer `session.launch_wrap` on the connection. See
+[Launch wrap](#launch-wrap). `runAcpProvider({ command })` does both.
 
 For an ACP command, register `runAcpProvider({ id, label, command })` from
 `@getpaseo/plugin/server/acp`. The shim builds the standard row for each ACP tool `kind`
@@ -690,6 +807,20 @@ image, binary) with its stat from a bounded sniff, which is how Source claims te
 read. See the [public file panel reference](../public-docs/plugins/reference.md#file-panels) for
 the author API, selection, `DocumentFrame`, and the version requirement. The examples live in
 `plugin-examples/pdf-panel` and `plugin-examples/markdown-panel`.
+
+## HtmlFrame
+
+`HtmlFrame` (`packages/app/src/html-frame`) runs HTML in a sandboxed frame for plugins; the
+[public reference](../public-docs/plugins/reference.md#htmlframe) owns the author API. It reuses the
+file preview hardening: `file-panels/html-preview-csp.ts` builds the policy,
+`html-preview-navigation.ts` guards the native WebView. Web uses a `sandbox="allow-scripts"`
+`srcdoc` iframe verified with a per-mount bootstrap token before flushing queued host messages,
+native wraps the WebView in a sized `View` so inline auto-height frames work inside scrolling lists,
+and one bootstrap script (`bootstrap.ts`) gives the page the same `window.parent.postMessage`
+contract on both. A `srcdoc` iframe inherits its embedder's CSP. Neither the daemon's web UI
+(`web-ui.ts`), nor the desktop `paseo://` protocol handler, nor `index.html` sets one, so allowed
+CDN scripts load; a reverse proxy that adds a `Content-Security-Policy` header to the app page would
+also bind the frame and block them.
 
 ## Contribute buttons
 
@@ -887,6 +1018,17 @@ its Zod schema, and mounts the component inside the normal plugin runtime and er
 optional output `id` distinguishes several stable replacements from the same source item; its output
 index is the default.
 
+Each replacement keeps a reference to the source row (`source` on the projected stream item), and
+turn logic reads a replaced reply through it. A reply split into several cards stays one reply: turn
+folding keeps every card visible, and the turn footer hangs under the last card, copies the original
+reply text once, forks at its message, and shows its duration and stats. Read the reply with
+`getAssistantReply` (`packages/app/src/types/stream.ts`) instead of checking `kind ===
+"assistant_message"`.
+
+A provider-only fact about a tool call goes in the item's `metadata`, which transformers already
+receive. Do not add a shared tool-call field for it. OMP's intent string is
+[`metadata.intent`](../public-docs/plugins/reference.md#timeline-items).
+
 Transformers run synchronously and must be deterministic. When several transformers match, the
 first one that returns a result owns that source item. Plugin and registration ordering is stable.
 See `plugin-examples/timeline-items` for the complete contract.
@@ -916,8 +1058,8 @@ payload that cannot be rendered intact. The daemon advertises this RPC through
 
 `addSlashCommand` registers an agent- or workspace-context command in the composer. The
 callback runs in the app, receives the trimmed text after the command name as `args`, and receives
-the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `openPanel` capabilities as the matching
-Command Center callback.
+the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `workspaceLayout` capabilities as the
+matching Command Center callback.
 
 ```ts
 client.addSlashCommand({

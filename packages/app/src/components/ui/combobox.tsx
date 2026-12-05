@@ -1,4 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
   useCallback,
@@ -25,14 +26,12 @@ import {
 } from "react-native";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { BottomSheetScrollView, type BottomSheetBackgroundProps } from "@gorhom/bottom-sheet";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { Check, File, Folder, Search } from "lucide-react-native";
 import {
   flip,
@@ -56,10 +55,10 @@ import {
   useIsolatedBottomSheetVisibility,
 } from "./isolated-bottom-sheet-modal";
 import {
-  AdaptiveTextInput,
   InlineHeaderView,
   SheetHeaderView,
   type SheetHeader,
+  type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
@@ -78,7 +77,7 @@ const FOCUSED_COMBOBOX_ACTION_SELECTOR =
   '[data-combobox-trailing-action] button, [data-combobox-trailing-action] [role="button"], [data-combobox-footer] button, [data-combobox-footer] [role="button"]';
 
 export type ComboboxOption = ComboboxOptionModel;
-export type ComboboxDesktopPlacement = "top-start" | "bottom-start";
+export type ComboboxDesktopPlacement = "top-start" | "bottom-start" | "bottom-end";
 
 export interface ComboboxProps {
   options: ComboboxOption[];
@@ -94,6 +93,11 @@ export interface ComboboxProps {
   searchable?: boolean;
   /** The caller answers the search query itself, so the options are shown as given. */
   remoteSearch?: boolean;
+  /**
+   * With `remoteSearch`, the options still answer an earlier query. No option is picked until
+   * the user moves to one, so Enter cannot confirm a row the new query may not match.
+   */
+  remoteSearchPending?: boolean;
   placeholder?: string;
   searchPlaceholder?: string;
   emptyText?: string;
@@ -141,6 +145,13 @@ export interface ComboboxProps {
   /** When true, selecting an option does not close the picker (multi-select mode). */
   keepOpenOnSelect?: boolean;
   anchorRef: React.RefObject<View | null>;
+  /** Where focus goes when the picker closes. Defaults to whatever had focus when it opened. */
+  restoreFocusRef?: React.RefObject<unknown>;
+  /**
+   * Keys custom `children` handle while the combobox is the top overlay. Return true from
+   * `onKeyDown` to claim the key. Escape closes the combobox unless `onKeyDown` claims it.
+   */
+  keyboard?: SheetKeyboard;
   children?: ReactNode;
 }
 
@@ -200,7 +211,6 @@ export function SearchInput({
   useBottomSheetInput: _useBottomSheetInput = false,
   resetKey,
 }: SearchInputProps): ReactElement {
-  const { theme } = useUnistyles();
   const inputRef = useRef<EditingTextInputHandle>(null);
 
   useEffect(() => {
@@ -215,12 +225,10 @@ export function SearchInput({
   return (
     <View style={styles.searchInputContainer}>
       <DensityIcon icon={Search} size="md" color="foregroundMuted" />
-      <AdaptiveTextInput
+      <EditingTextInput
         ref={inputRef}
-        // @ts-expect-error - outlineStyle is web-only
-        style={[styles.searchInput, IS_WEB && { outlineStyle: "none" }]}
+        style={styles.searchInput}
         placeholder={placeholder}
-        placeholderTextColor={theme.colors.foregroundMuted}
         resetKey={resetKey}
         onChangeText={onChangeText}
         autoCapitalize="none"
@@ -614,6 +622,7 @@ interface DesktopKeyHandlerInput {
   isOpen: boolean;
   orderedVisibleOptions: ComboboxOption[];
   activeIndex: number;
+  remoteSearchPending: boolean;
   setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
   handleSelect: (id: string) => void;
   handleClose: () => void;
@@ -626,7 +635,9 @@ function handleDesktopArrowKey(input: DesktopKeyHandlerInput, key: "ArrowDown" |
 function handleDesktopEnterKey(input: DesktopKeyHandlerInput) {
   if (input.orderedVisibleOptions.length === 0) return;
   const { activeIndex, orderedVisibleOptions } = input;
-  const index = activeIndex >= 0 && activeIndex < orderedVisibleOptions.length ? activeIndex : 0;
+  const picked = activeIndex >= 0 && activeIndex < orderedVisibleOptions.length;
+  if (!picked && input.remoteSearchPending) return;
+  const index = picked ? activeIndex : 0;
   input.handleSelect(orderedVisibleOptions[index].id);
 }
 
@@ -682,18 +693,21 @@ function useActiveIndexSync(
   effectiveOptionsPosition: "below-search" | "above-search",
   normalizedSearch: string,
   value: string,
+  remoteSearchPending: boolean,
   setActiveIndex: React.Dispatch<React.SetStateAction<number>>,
 ) {
   useEffect(() => {
     if (!isOpen) return;
     if (!IS_WEB && isMobile) return;
     setActiveIndex(
-      resolveInitialActiveIndex(
-        orderedVisibleOptions,
-        effectiveOptionsPosition,
-        normalizedSearch,
-        value,
-      ),
+      remoteSearchPending
+        ? -1
+        : resolveInitialActiveIndex(
+            orderedVisibleOptions,
+            effectiveOptionsPosition,
+            normalizedSearch,
+            value,
+          ),
     );
   }, [
     effectiveOptionsPosition,
@@ -702,6 +716,7 @@ function useActiveIndexSync(
     normalizedSearch,
     value,
     orderedVisibleOptions,
+    remoteSearchPending,
     setActiveIndex,
   ]);
 }
@@ -928,19 +943,34 @@ function maybePinDesktopOptionsToBottom(
 
 interface FloatingMiddlewareInput {
   collisionPadding: number;
+  keyboardHeight: number;
   isDesktopAboveSearch: boolean;
   setAvailableSize: FloatingSizeSetters["setAvailableSize"];
   setReferenceWidth: FloatingSizeSetters["setReferenceWidth"];
 }
 
 function buildFloatingMiddleware(input: FloatingMiddlewareInput) {
-  const { collisionPadding, isDesktopAboveSearch, setAvailableSize, setReferenceWidth } = input;
+  const {
+    collisionPadding,
+    keyboardHeight,
+    isDesktopAboveSearch,
+    setAvailableSize,
+    setReferenceWidth,
+  } = input;
+  // The native popover's boundary is the window, which the software keyboard covers. The keyboard
+  // height changes once the keyboard settles, so this also re-measures an anchor that rides it.
+  const padding = {
+    top: collisionPadding,
+    left: collisionPadding,
+    right: collisionPadding,
+    bottom: collisionPadding + keyboardHeight,
+  };
   return [
     floatingOffset(isWeb ? 5 : 4),
-    ...(isWeb ? [] : [flip({ padding: collisionPadding })]),
-    ...(isDesktopAboveSearch ? [] : [shift({ padding: collisionPadding })]),
+    ...(isWeb ? [] : [flip({ padding })]),
+    ...(isDesktopAboveSearch ? [] : [shift({ padding })]),
     floatingSize({
-      padding: collisionPadding,
+      padding,
       apply({ availableWidth, availableHeight, rects }) {
         updateAvailableSize(setAvailableSize, availableWidth, availableHeight);
         updateReferenceWidth(setReferenceWidth, rects.reference.width);
@@ -1130,31 +1160,22 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
 }
 
 /**
- * Rendered on the far side of the sheet's portal so it clears the screen's bottom inset, not the
- * one left where the combobox was opened: inside a sheet tab, none is.
+ * Rendered on the far side of the sheet's portal so `SheetVisibleFrame` clears the screen's
+ * bottom inset in lockstep with the keyboard, not the inset left where the combobox was opened.
  */
 function ComboboxSheetFrame({ footer, children }: { footer?: ReactNode; children: ReactNode }) {
-  const { bottom: safeAreaBottom } = useSafeAreaInsets();
-  const frameStyle = useMemo(
-    () => [styles.mobileSheetFrame, { paddingBottom: footer ? 0 : safeAreaBottom }],
-    [footer, safeAreaBottom],
-  );
-  const footerStyle = useMemo(
-    () => [styles.footer, { paddingBottom: safeAreaBottom }],
-    [safeAreaBottom],
-  );
   const footerView = useMemo(
     () =>
       footer ? (
-        <View style={footerStyle} dataSet={FOOTER_DATASET}>
+        <View style={styles.footer} dataSet={FOOTER_DATASET}>
           {footer}
         </View>
       ) : undefined,
-    [footer, footerStyle],
+    [footer],
   );
   return (
-    <SheetVisibleFrame footer={footerView}>
-      <View style={frameStyle}>{children}</View>
+    <SheetVisibleFrame footer={footerView} safeAreaInset="frame">
+      <View style={styles.mobileSheetFrame}>{children}</View>
     </SheetVisibleFrame>
   );
 }
@@ -1295,12 +1316,16 @@ function DesktopComboboxOptionsBody(props: {
 function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
   const active = useRetainedPanelActive();
   const setOverlayScope = props.setOverlayScope;
+  // Floating UI allocates a fresh `refs` object per render; keep the callback ref stable so
+  // React does not detach and re-register the overlay focus scope on every state update.
+  const setFloatingFnRef = useRef(props.refs.setFloating);
+  setFloatingFnRef.current = props.refs.setFloating;
   const setFloatingRef = useCallback(
     (node: View | null) => {
-      props.refs.setFloating(node);
+      setFloatingFnRef.current(node);
       setOverlayScope(node);
     },
-    [props.refs, setOverlayScope],
+    [setOverlayScope],
   );
 
   // Remove the portal before a retained chat can freeze its closing update.
@@ -1384,8 +1409,7 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
       visible={props.isOpen}
       onRequestClose={props.handleClose}
     >
-      {/* Android Modal opens a separate window outside the app's gesture root. */}
-      <GestureHandlerRootView style={styles.desktopOverlay}>{overlay}</GestureHandlerRootView>
+      {overlay}
     </Modal>
   );
 }
@@ -1402,6 +1426,7 @@ export function Combobox({
   onSearchQueryChange,
   searchable = true,
   remoteSearch,
+  remoteSearchPending,
   placeholder,
   searchPlaceholder,
   emptyText,
@@ -1428,6 +1453,8 @@ export function Combobox({
   footer,
   keepOpenOnSelect = false,
   anchorRef,
+  restoreFocusRef,
+  keyboard,
   children,
 }: ComboboxProps): ReactElement | null {
   const { t } = useTranslation();
@@ -1483,16 +1510,18 @@ export function Combobox({
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
 
   const collisionPadding = useMemo(computeCollisionPadding, []);
+  const keyboardHeight = useSettledKeyboardHeight();
 
   const middleware = useMemo(
     () =>
       buildFloatingMiddleware({
         collisionPadding,
+        keyboardHeight,
         isDesktopAboveSearch,
         setAvailableSize,
         setReferenceWidth,
       }),
-    [collisionPadding, isDesktopAboveSearch],
+    [collisionPadding, isDesktopAboveSearch, keyboardHeight],
   );
 
   const { refs, floatingStyles, update } = useFloating({
@@ -1620,6 +1649,7 @@ export function Combobox({
     effectiveOptionsPosition,
     normalizedSearch,
     value,
+    remoteSearchPending === true,
     setActiveIndex,
   );
 
@@ -1667,6 +1697,7 @@ export function Combobox({
           isOpen,
           orderedVisibleOptions,
           activeIndex,
+          remoteSearchPending: remoteSearchPending === true,
           setActiveIndex,
           handleSelect,
           handleClose,
@@ -1675,7 +1706,7 @@ export function Combobox({
         event,
       );
     },
-    [activeIndex, handleClose, handleSelect, isOpen, orderedVisibleOptions],
+    [activeIndex, handleClose, handleSelect, isOpen, orderedVisibleOptions, remoteSearchPending],
   );
 
   useDismissKeyboardOnOpen(isOpen, isMobile);
@@ -1712,15 +1743,43 @@ export function Combobox({
     [],
   );
 
+  const hasChildren = Boolean(children);
+  const overlayKeys = useMemo<readonly string[]>(() => {
+    if (keyboard) return ["Escape", ...keyboard.keys];
+    return hasChildren ? ["Escape"] : ["Escape", "Enter", "ArrowUp", "ArrowDown"];
+  }, [hasChildren, keyboard]);
+  const handleOverlayKeyDown = useCallback(
+    (event: KeyboardInputEvent) => {
+      if (keyboard) {
+        // The children get first refusal on Escape, so a search can clear before the picker closes.
+        if (event.key === "Escape" && !keyboard.onKeyDown(event)) {
+          event.preventDefault();
+          handleClose();
+          return true;
+        }
+        if (event.key !== "Escape" && !keyboard.onKeyDown(event)) return false;
+        event.preventDefault();
+        return true;
+      }
+      if (hasChildren) {
+        if (event.key !== "Escape") return false;
+        event.preventDefault();
+        handleClose();
+        return true;
+      }
+      return isDesktopKey(event.key) ? handleDesktopKey(event.key, event) : false;
+    },
+    [handleClose, handleDesktopKey, hasChildren, keyboard],
+  );
   const setOverlayScope = useOverlayRegistration({
     active: isOpen,
     layer: floatingLayer,
-    keys: ["Escape", "Enter", "ArrowUp", "ArrowDown"],
-    onKeyDown: (event) => (isDesktopKey(event.key) ? handleDesktopKey(event.key, event) : false),
+    keys: overlayKeys,
+    onKeyDown: handleOverlayKeyDown,
+    restoreFocusRef,
   });
 
   const effectiveSearchPlaceholder = searchPlaceholder ?? resolvedPlaceholder;
-  const hasChildren = Boolean(children);
 
   if (isMobile) {
     return (
@@ -1834,6 +1893,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   comboboxItem: {
     flexDirection: "row",
@@ -1871,19 +1932,19 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
   },
   comboboxItemHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   comboboxItemHoveredElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemPressed: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemPressedElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemDisabled: {
     opacity: 0.55,
