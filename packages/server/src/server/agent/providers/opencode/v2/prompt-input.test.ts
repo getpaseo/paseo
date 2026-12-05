@@ -185,8 +185,8 @@ describe("prepareOpenCodePrompt", () => {
     });
   });
 
-  test("preserves the regular prompt path when /compact or /summarize carries chat history", async () => {
-    const result = await prepareOpenCodePrompt(
+  test("preserves the regular prompt path when chat history precedes /compact or a provider command", async () => {
+    const compactResult = await prepareOpenCodePrompt(
       [
         {
           type: "text",
@@ -198,10 +198,29 @@ describe("prepareOpenCodePrompt", () => {
       ],
       async () => COMMANDS,
     );
-    expect(result).toEqual({
+    expect(compactResult).toEqual({
       kind: "prompt",
       text: "Previous conversation transcript\n/compact",
       files: [],
+    });
+
+    const commandResult = await prepareOpenCodePrompt(
+      [
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "chat_history",
+          text: "Earlier conversation about README.md",
+        },
+        { type: "text", text: "/review src/index.ts /docs" },
+      ],
+      async () => COMMANDS,
+    );
+    expect(commandResult).toEqual({
+      kind: "prompt",
+      text: "Earlier conversation about README.md\n/review src/index.ts @docs",
+      files: [],
+      skills: [{ id: "docs", mention: { start: 58, end: 63, text: "@docs" } }],
     });
   });
 });

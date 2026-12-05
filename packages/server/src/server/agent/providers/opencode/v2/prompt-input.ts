@@ -388,10 +388,11 @@ export async function prepareOpenCodePrompt(
     .join("\n")
     .trim();
 
-  const leading = userText.match(LEADING_SLASH_COMMAND);
-  const hasAttachments = files.length > 0 || segments.some((segment) => !segment.isUserText);
-  const isCompactionCommand = leading?.[1] === "compact" || leading?.[1] === "summarize";
-  if (!hasAttachments && isCompactionCommand) {
+  // Only treat a leading /command or /compact as a slash command when the message starts with
+  // user text. Preceding attachments (such as chat_history) keep the regular prompt path while
+  // still scanning user text blocks for skill mentions.
+  const leading = segments[0]?.isUserText ? userText.match(LEADING_SLASH_COMMAND) : null;
+  if (leading?.[1] === "compact" || leading?.[1] === "summarize") {
     return { kind: "compact" };
   }
 
@@ -404,7 +405,7 @@ export async function prepareOpenCodePrompt(
     available.filter((item) => item.kind === "skill").map((item) => item.name),
   );
 
-  if (leading && !isCompactionCommand) {
+  if (leading) {
     const selected = available.find((item) => item.name === leading[1]);
     if (selected && selected.kind !== "skill") {
       const commandSegments = stripLeadingCommandFromSegments(segments, selected.name);
