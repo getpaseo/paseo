@@ -6263,7 +6263,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       expect(pids).toEqual([firstPid]);
     } finally {
       await session.close();
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -6357,7 +6357,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         ).toBe(true);
       } finally {
         await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
-        await rm(dir, { recursive: true, force: true });
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     },
   );
@@ -6405,7 +6405,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       );
     } finally {
       await session.close();
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -6457,7 +6457,7 @@ lines.on("line", (line) => {
       await vi.waitFor(() => expect(isProcessAlive(pid)).toBe(false), { timeout: 3_000 });
     } finally {
       await session.close();
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }, 15_000);
 
@@ -6548,7 +6548,7 @@ lines.on("line", (line) => {
       );
     } finally {
       await session.close();
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }, 15_000);
 
