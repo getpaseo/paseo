@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import {
   compareReleaseVersions,
   computeNextReleaseVersion,
@@ -66,19 +65,26 @@ test("compares stable and beta release versions in semver order", () => {
   assert.equal(compareReleaseVersions("0.17.0-beta.2", "0.17.0-beta.2"), 0);
 });
 
+const exactVersion =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;
+
+test("exact versions reject ranges and accept prerelease and build metadata", () => {
+  for (const version of ["1.2.3", "1.2.3-beta.1", "1.2.3+build.1"]) {
+    assert.match(version, exactVersion);
+  }
+  for (const version of ["^1.2.3", "~1.2.3", "*", ">=1.2.3", "1.2.3 || 2.0.0", "1.2", "1.2.3-01"]) {
+    assert.doesNotMatch(version, exactVersion);
+  }
+});
+
 test("CLI and server runtime dependencies use exact versions", () => {
-  const require = createRequire(new URL("../packages/server/package.json", import.meta.url));
-  const semver = require("semver");
   for (const workspace of ["cli", "server"]) {
     const manifest = JSON.parse(
       readFileSync(new URL(`../packages/${workspace}/package.json`, import.meta.url), "utf8"),
     );
     for (const section of ["dependencies", "optionalDependencies"]) {
       for (const [name, version] of Object.entries(manifest[section] ?? {})) {
-        assert.ok(
-          semver.valid(version) && /^[0-9]/.test(version) && !/\s/.test(version),
-          `${workspace} ${section}: ${name}@${version}`,
-        );
+        assert.match(version, exactVersion, `${workspace} ${section}: ${name}@${version}`);
       }
     }
   }
