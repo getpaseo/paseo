@@ -1760,19 +1760,12 @@ async function resolveBestComparisonBaseRef(
     throw new Error(`Base ref not found: ${baseRef}`);
   }
   const normalized = normalizeComparisonBaseRefName(baseRef);
-  // A bare name stands for the remote branch it tracks, as it does when a worktree is created,
-  // so a fork's `main` tracking `upstream/main` compares against upstream rather than origin.
   const [tracked, hasLocal, hasOrigin] = await Promise.all([
-    resolveTrackedBaseRef(cwd, normalized.localName, getRunGitCommand(context)),
+    resolveBareBaseTrackedRef(cwd, baseRef, context),
     doesGitRefExist(cwd, `refs/heads/${normalized.localName}`, context),
     doesGitRefExist(cwd, `refs/remotes/origin/${normalized.localName}`, context),
   ]);
-
-  const originRef = `refs/remotes/${normalized.originRef}`;
-  if (
-    tracked &&
-    (tracked === originRef ? hasOrigin : await doesGitRefExist(cwd, tracked, context))
-  ) {
+  if (tracked) {
     return tracked;
   }
   if (hasOrigin) {
@@ -1783,6 +1776,20 @@ async function resolveBestComparisonBaseRef(
   }
 
   return resolveUnmatchedBareBaseRef(cwd, baseRef, context);
+}
+
+// A bare name stands for the remote branch its local branch tracks, as it does when a worktree
+// is created, so a fork's `main` tracking `upstream/main` compares against and updates from
+// upstream rather than origin. A short `origin/main` names its remote and keeps it.
+async function resolveBareBaseTrackedRef(
+  cwd: string,
+  baseRef: string,
+  context?: CheckoutContext,
+): Promise<string | null> {
+  const branch = branchNameFromRef(baseRef);
+  if (branch !== baseRef.trim()) return null;
+  const tracked = await resolveTrackedBaseRef(cwd, branch, getRunGitCommand(context));
+  return tracked && (await doesGitRefExist(cwd, tracked, context)) ? tracked : null;
 }
 
 // A bare name with no local or origin branch resolves the way a new worktree base does, so a
@@ -1818,10 +1825,15 @@ async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<st
     throw new Error(`Base ref not found: ${baseRef}`);
   }
   const normalizedBaseRef = branchNameFromRef(baseRef);
-  const [hasLocal, hasOrigin] = await Promise.all([
+  const [tracked, hasLocal, hasOrigin] = await Promise.all([
+    resolveBareBaseTrackedRef(cwd, baseRef),
     doesGitRefExist(cwd, `refs/heads/${normalizedBaseRef}`),
     doesGitRefExist(cwd, `refs/remotes/origin/${normalizedBaseRef}`),
   ]);
+  // Origin keeps the local-vs-origin choice below; another remote is the base the user tracks.
+  if (tracked && tracked !== `refs/remotes/origin/${normalizedBaseRef}`) {
+    return tracked;
+  }
 
   if (hasLocal && !hasOrigin) {
     return normalizedBaseRef;

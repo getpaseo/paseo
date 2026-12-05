@@ -4715,9 +4715,10 @@ const x = 1;
       });
     });
 
-    it("compares a fork's checkout against the upstream its default branch tracks", async () => {
+    // A fork whose local main tracks upstream/main. Origin holds main as it was when the fork
+    // was made, and upstream has moved on. The checkout sits on a feature branch off old main.
+    function setupForkOnFeatureBranch(): void {
       const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
-      // The fork's origin holds the default branch as it was when the fork was made.
       execFileSync("git", ["remote", "add", "origin", join(tempDir, "fork.git")], {
         cwd: repoDir,
       });
@@ -4729,6 +4730,10 @@ const x = 1;
       execFileSync("git", ["fetch", "upstream"], { cwd: repoDir });
       execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
       commitFile(repoDir, "feature.txt", "feature\n", "feature");
+    }
+
+    it("compares a fork's checkout against the upstream its default branch tracks", async () => {
+      setupForkOnFeatureBranch();
 
       expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
         defaultBaseRef: "refs/remotes/upstream/main",
@@ -4747,6 +4752,32 @@ const x = 1;
         baseRefExact: "refs/remotes/upstream/main",
         baseRefBranch: { branch: "main", remote: "upstream", isCurrent: true },
       });
+    });
+
+    it("updates a fork's checkout from the upstream it compares against", async () => {
+      setupForkOnFeatureBranch();
+
+      await mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: true });
+
+      expect(existsSync(join(repoDir, "upstream.txt"))).toBe(true);
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        aheadBehind: { ahead: 2, behind: 0 },
+      });
+    });
+
+    it("keeps origin when a fork's diff names origin/main", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync("git", ["merge", "--no-edit", "upstream/main"], { cwd: repoDir });
+
+      const againstOrigin = await getCheckoutDiff(repoDir, {
+        mode: "base",
+        baseRef: "origin/main",
+      });
+      const againstMain = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+
+      expect(againstOrigin.diff).toContain("upstream.txt");
+      expect(againstMain.diff).not.toContain("upstream.txt");
+      expect(againstMain.diff).toContain("feature.txt");
     });
   });
 
