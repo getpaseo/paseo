@@ -9,6 +9,7 @@ import type { PluginPanelTargetParams, PluginWorkspaceLayout } from "./workspace
 import type {
   PluginComposer,
   PluginComposerItemContribution,
+  PluginComposerSectionContribution,
   PluginComposerSelector,
 } from "./composer.js";
 import type { PluginNewWorkspaceItemContribution } from "./new-workspace.js";
@@ -364,6 +365,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addComposerPillItem(contribution: PluginComposerPillItemContribution<PluginText>): PluginCleanup;
   addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
   addComposerItem(contribution: PluginComposerItemContribution): PluginCleanup;
+  /** Inline content above the normal input, separate from toolbar items and track pills. */
+  addComposerSection(contribution: PluginComposerSectionContribution): PluginCleanup;
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
