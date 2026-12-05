@@ -574,7 +574,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   fieldFocused: {
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.borderFocus,
   },
   fieldInput: {
     flex: 1,

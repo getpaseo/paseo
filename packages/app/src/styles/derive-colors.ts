@@ -10,7 +10,14 @@
  * A ratio keeps the step equally visible on every base; a lightness delta disappears near black.
  * The numbers come from the default themes: Paseo dark and Light.
  */
-import { contrastRatio, mixHexColors, stepContrast, translucentStep } from "@/utils/color";
+import {
+  contrastRatio,
+  isTranslucentHexColor,
+  mixHexColors,
+  paintHexOver,
+  stepContrast,
+  translucentStep,
+} from "@/utils/color";
 
 export type ColorScheme = "light" | "dark";
 
@@ -52,6 +59,10 @@ const NEUTRAL_FILL_MIN_STEP = 1.25;
 // margin over 2.5:1 absorbs the rounding to 8-bit channels.
 const TERTIARY_TEXT_FADE = 0.35;
 const TERTIARY_TEXT_FLOOR = 2.55;
+
+// Focused input borders step from the resting accent border toward the foreground so focus
+// stays equally legible across dark and light palettes without borrowing `surface4`.
+const BORDER_FOCUS_STEP = 1.3;
 
 function deriveStates({
   surface,
@@ -132,4 +143,34 @@ export function deriveSidebarStateText(
 ): string {
   if (contrastRatio(tertiary, surface) >= TERTIARY_TEXT_FLOOR) return tertiary;
   return stepContrast(surface, foreground, TERTIARY_TEXT_FLOOR);
+}
+
+function closestToForeground(candidates: readonly string[], foreground: string): string {
+  return candidates.reduce((best, candidate) =>
+    contrastRatio(candidate, foreground) < contrastRatio(best, foreground) ? candidate : best,
+  );
+}
+
+/**
+ * Neutral focus border stepped from `borderAccent` toward `foreground`.
+ *
+ * When `borderAccent` is translucent, the focus border stays translucent (calibrated against
+ * `surface1`) so it scales cleanly over both `surface1` (composer) and `surface2` (`SearchField`,
+ * `MenuTextField`). When `borderAccent` is opaque, stepping starts from whichever of
+ * `[borderAccent, surface1, surface2]` already sits closest to `foreground` so focus never lands
+ * on `surface2`.
+ */
+export function deriveBorderFocus(
+  borderAccent: string,
+  foreground: string,
+  surface1: string,
+  surface2: string,
+): string {
+  if (isTranslucentHexColor(borderAccent)) {
+    const painted = paintHexOver(surface1, borderAccent);
+    const target = stepContrast(painted, foreground, BORDER_FOCUS_STEP);
+    return translucentStep(surface1, foreground, contrastRatio(surface1, target));
+  }
+  const base = closestToForeground([borderAccent, surface1, surface2], foreground);
+  return stepContrast(base, foreground, BORDER_FOCUS_STEP);
 }
