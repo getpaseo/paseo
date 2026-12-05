@@ -63,12 +63,26 @@ export function canSwitchToForm(input: DirectConnectionInput): boolean {
   return input.mode === "form" || !isPairingLink(input.uri);
 }
 
+/**
+ * Commits a manually typed `host:port`, URI, or pairing link sitting in Host into the form's
+ * structured fields (or URI mode for pairing links) once the user leaves Host or submits.
+ */
+export function commitHost(input: DirectConnectionInput): DirectConnectionInput {
+  if (input.mode !== "form") return input;
+  return pasteDirectConnection(input, input.host) ?? input;
+}
+
+function commitDirectFormHost(input: DirectConnectionForm): DirectConnectionForm {
+  const committed = pasteDirectConnection(input, input.host);
+  return committed && committed.mode === "form" ? committed : input;
+}
+
 export function editForm(
   input: DirectConnectionInput,
   fields: Partial<Omit<DirectConnectionForm, "mode" | "host">>,
 ): DirectConnectionInput {
   if (input.mode !== "form") return input;
-  return { ...input, ...fields };
+  return { ...commitDirectFormHost(input), ...fields };
 }
 
 /**
@@ -137,7 +151,7 @@ export function editPort(
     const pasted = pasteDirectConnection(input, text);
     if (pasted) return pasted;
   }
-  return { ...input, port: text };
+  return { ...commitDirectFormHost(input), port: text };
 }
 
 /** Editing the URI to point at another host drops the password typed for the previous one. */
@@ -166,18 +180,12 @@ export function resolveConnection(
   input: DirectConnectionInput,
   labels: DirectConnectionHostLabels,
 ): ResolvedDirectConnection {
-  if (input.mode === "form") {
-    if (isPairingLink(input.host)) {
-      return {
-        kind: "relay",
-        link: input.host.trim(),
-        ...(input.password ? { password: input.password } : {}),
-      };
-    }
-    return resolveTcpUri(buildDirectConnectionUri(input, labels));
+  const effective = commitHost(input);
+  if (effective.mode === "form") {
+    return resolveTcpUri(buildDirectConnectionUri(effective, labels));
   }
-  const uri = input.uri.trim();
-  const promptPassword = input.prompt?.password || undefined;
+  const uri = effective.uri.trim();
+  const promptPassword = effective.prompt?.password || undefined;
   if (isPairingLink(uri)) {
     return { kind: "relay", link: uri, ...(promptPassword ? { password: promptPassword } : {}) };
   }
@@ -250,8 +258,9 @@ function isWholeFieldPasteChange(
 // Built as text, not through the strict serializer, so an invalid port carries over and Connect
 // reports it instead of the switch failing.
 function formToUri(input: DirectConnectionForm): string {
-  if (isPairingLink(input.host)) return input.host.trim();
-  const resolved = resolveDirectHostDraft(input);
+  const committed = commitHost(input);
+  if (committed.mode === "uri") return committed.uri;
+  const resolved = resolveDirectHostDraft(committed);
   if (!resolved.host) return "";
   const host = resolved.isIpv6 ? `[${resolved.host}]` : resolved.host;
   const query = new URLSearchParams();

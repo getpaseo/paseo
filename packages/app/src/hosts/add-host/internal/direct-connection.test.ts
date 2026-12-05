@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canSwitchToForm,
+  commitHost,
   editForm,
   editHost,
   editPort,
@@ -429,6 +430,49 @@ describe("typing in Host", () => {
     expect(switchMode(typedHttps, "uri")).toMatchObject({
       mode: "uri",
       uri: "tcp://myhost.ts.net:443?ssl=true",
+    });
+
+    // Typing a tcp:// URI without SSL or password clears a previous host's SSL and password
+    const previousHost = form({
+      host: "first.example.test",
+      port: "6767",
+      useTls: true,
+      password: "first-password",
+    });
+    const replacedByTyping = typeHost(editHost(previousHost, ""), "tcp://second.example.test:7443");
+    expect(commitHost(replacedByTyping)).toEqual({
+      mode: "form",
+      host: "second.example.test",
+      port: "7443",
+      useTls: false,
+      password: "",
+    });
+    expect(resolveConnection(replacedByTyping, LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://second.example.test:7443",
+      endpoint: "second.example.test:7443",
+      useTls: false,
+    });
+
+    // Editing Password after typing a URI with a wrong password overrides the URI password
+    const typedWrongPassword = typeHost(
+      openDirectConnection(),
+      "tcp://host.example.test:7000?password=wrong",
+    );
+    const corrected = editForm(typedWrongPassword, { password: "right" });
+    expect(corrected).toEqual({
+      mode: "form",
+      host: "host.example.test",
+      port: "7000",
+      useTls: false,
+      password: "right",
+    });
+    expect(resolveConnection(corrected, LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://host.example.test:7000",
+      endpoint: "host.example.test:7000",
+      useTls: false,
+      password: "right",
     });
   });
 

@@ -35,6 +35,7 @@ import { useHardwareKeyboardPresent } from "@/keyboard/availability";
 import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 import {
   canSwitchToForm,
+  commitHost,
   editForm,
   editHost,
   editPort,
@@ -510,7 +511,8 @@ function DirectFormFields({
       next: DirectConnectionForm,
       source:
         | { kind: "paste"; field: "host" | "port" }
-        | { kind: "change"; field: "host" | "port"; rawText: string },
+        | { kind: "change"; field: "host" | "port"; rawText: string }
+        | { kind: "blur" },
     ) => {
       const shouldReplaceHost =
         (source.kind === "paste" && source.field === "host") ||
@@ -518,7 +520,9 @@ function DirectFormFields({
           (source.kind === "change" && source.field === "host" ? source.rawText : previous.host);
       if (shouldReplaceHost) {
         const selection =
-          source.field === "host" ? { start: next.host.length, end: next.host.length } : undefined;
+          source.kind !== "blur" && source.field === "host"
+            ? { start: next.host.length, end: next.host.length }
+            : undefined;
         hostInputRef.current?.replaceText(next.host, selection);
         hostSelectionRef.current = { start: next.host.length, end: next.host.length };
       }
@@ -529,7 +533,9 @@ function DirectFormFields({
           (source.kind === "change" && source.field === "port" ? source.rawText : previous.port);
       if (shouldReplacePort) {
         const selection =
-          source.field === "port" ? { start: next.port.length, end: next.port.length } : undefined;
+          source.kind !== "blur" && source.field === "port"
+            ? { start: next.port.length, end: next.port.length }
+            : undefined;
         portInputRef.current?.replaceText(next.port, selection);
         portSelectionRef.current = { start: next.port.length, end: next.port.length };
       }
@@ -606,6 +612,16 @@ function DirectFormFields({
     [],
   );
 
+  const handleHostBlur = useCallback(() => {
+    fieldEvents.onBlur();
+    const next = commitHost(input);
+    if (next === input) return;
+    if (next.mode === "form") {
+      syncFormInputs(input, next, { kind: "blur" });
+    }
+    onChange(next);
+  }, [fieldEvents, input, onChange, syncFormInputs]);
+
   const handleHostChange = useCallback(
     (host: string) => {
       const suppressed = suppressedPasteRef.current;
@@ -667,7 +683,7 @@ function DirectFormFields({
             onChangeText={handleHostChange}
             onSelectionChange={handleHostSelectionChange}
             onFocus={fieldEvents.onFocus}
-            onBlur={fieldEvents.onBlur}
+            onBlur={handleHostBlur}
             autoFocus={fieldEvents.autoFocus}
             placeholder="localhost"
             style={styles.input}
