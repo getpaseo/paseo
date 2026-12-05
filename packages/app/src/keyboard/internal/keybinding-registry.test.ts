@@ -482,6 +482,63 @@ describe("KeybindingRegistry", () => {
     registry.dispose();
   });
 
+  it("distinguishes shortcuts sharing a physical code when their accepted keys do not overlap", () => {
+    const scopeStore = createActionScopeStore();
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    registry.registerBindings([
+      { id: "cmd-slash", actionId: "paseo/slash", combo: "Cmd+/", when: { mac: true } },
+      { id: "cmd-question", actionId: "paseo/question", combo: "Cmd+?", when: { mac: true } },
+      {
+        id: "cmd-shift-slash",
+        actionId: "paseo/shift.slash",
+        combo: "Cmd+Shift+/",
+        when: { mac: true },
+      },
+      {
+        id: "cmd-shift-question",
+        actionId: "paseo/shift.question",
+        combo: "Cmd+Shift+?",
+        when: { mac: true },
+      },
+      { id: "cmd-alt-slash", actionId: "paseo/alt.slash", combo: "Cmd+Alt+/", when: { mac: true } },
+      {
+        id: "cmd-alt-question",
+        actionId: "paseo/alt.question",
+        combo: "Cmd+Alt+?",
+        when: { mac: true },
+      },
+    ]);
+
+    // With Shift and Alt off, Cmd+/ only matches "/" and Cmd+? only matches "?".
+    expect(registry.findConflictsForBinding("cmd-slash", { mac: true })).toEqual([]);
+    expect(
+      registry.findConflictsForBinding(
+        { id: "cmd-question", combo: "Cmd+?", when: { mac: true } },
+        { mac: true },
+      ),
+    ).toEqual([]);
+
+    // With Shift on, Cmd+Shift+/ matches both "/" and "?" via shiftedKey, so it collides with Cmd+Shift+?.
+    expect(
+      registry
+        .findConflictsForBinding("cmd-shift-slash", { mac: true })
+        .map((c) => c.conflictingBinding.id),
+    ).toEqual(["cmd-shift-question"]);
+
+    // With Alt on, both use physical Slash code fallback and collide.
+    expect(
+      registry
+        .findConflictsForBinding("cmd-alt-slash", { mac: true })
+        .map((c) => c.conflictingBinding.id),
+    ).toEqual(["cmd-alt-question"]);
+
+    // Globally only the genuinely colliding pairs are reported.
+    expect(registry.getConflicts({ mac: true })).toHaveLength(2);
+    registry.dispose();
+  });
+
   it("matches setOverrides editable stripping when previewing non-printable rebind conflicts", () => {
     const scopeStore = createActionScopeStore();
     const actionRegistry = createActionRegistry({ scopeStore });

@@ -331,17 +331,17 @@ export function createActionRegistry(options: ActionRegistryOptions = {}): Actio
       return [];
     }
 
-    const primary = resolveGoverningDefinition(definitions, activeHostId);
-    const scopeKind: ActionScopeKind = primary?.scope ?? "global";
-    const candidateHosts =
-      scopeKind === "global"
-        ? buildGlobalCandidateHosts({
-            activeHostId,
-            preferredHostId: hosts.getPreferredHostId?.(actionId) ?? null,
-            onlineHostIds,
-            definitions: runnable,
-          })
-        : buildActiveOnlyCandidateHosts({ activeHostId, onlineHostIds });
+    // Any runnable global definition enables D523 global fallback; the loop
+    // below keeps workspace/agent definitions active-host-only via their own scope.
+    const hasGlobalRunnable = runnable.some((def) => def.scope === "global");
+    const candidateHosts = hasGlobalRunnable
+      ? buildGlobalCandidateHosts({
+          activeHostId,
+          preferredHostId: hosts.getPreferredHostId?.(actionId) ?? null,
+          onlineHostIds,
+          definitions: runnable,
+        })
+      : buildActiveOnlyCandidateHosts({ activeHostId, onlineHostIds });
 
     const ordered: StoredActionDefinition[] = [];
     for (const candidateHostId of candidateHosts) {

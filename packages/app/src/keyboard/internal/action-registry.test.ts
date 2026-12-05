@@ -363,6 +363,47 @@ describe("ActionRegistry", () => {
       expect(calls).toEqual(["host-a-declined", "host-b-workspace"]);
     });
 
+    it("falls back to a global runner on another host even when the active host registered workspace scope", () => {
+      const scopeStore = createActionScopeStore();
+      let activeHostId: string | null = "host-a";
+      const registry = createActionRegistry({
+        scopeStore,
+        hosts: {
+          getActiveHostId: () => activeHostId,
+          getPreferredHostId: () => null,
+          getOnlineHostIds: () => ["host-a", "host-b"],
+        },
+      });
+
+      const calls: string[] = [];
+      // Register host-a workspace action WITHOUT run (and before host-b) as well as with declining run later.
+      registry.registerAction({
+        id: "shared/fallback.global",
+        title: "Mixed Host Action",
+        scope: "workspace",
+        hostId: "host-a",
+      });
+      registry.registerAction({
+        id: "shared/fallback.global",
+        title: "Mixed Host Action",
+        scope: "global",
+        hostId: "host-b",
+        run: () => {
+          calls.push("host-b-global");
+        },
+      });
+
+      expect(registry.canDispatch("shared/fallback.global")).toBe(true);
+      expect(registry.dispatch("shared/fallback.global")).toBe(true);
+      expect(calls).toEqual(["host-b-global"]);
+
+      // Also when activeHostId is null (no active host), registration order on host-a must not block host-b.
+      activeHostId = null;
+      expect(registry.canDispatch("shared/fallback.global")).toBe(true);
+      expect(registry.dispatch("shared/fallback.global")).toBe(true);
+      expect(calls).toEqual(["host-b-global", "host-b-global"]);
+    });
+
     it("claims synchronously on async runners and routes rejections to onError", async () => {
       const scopeStore = createActionScopeStore({ hostId: "host-a", surfaceId: "panel-1" });
       const recordedErrors: Array<{
