@@ -1750,7 +1750,9 @@ function PermissionRequestCard({
       ) : null}
 
       {!isPlanRequest ? (
-        <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
+        <View style={permissionStyles.details}>
+          <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
+        </View>
       ) : null}
 
       {footer}
@@ -1863,6 +1865,12 @@ const permissionStyles = StyleSheet.create((theme) => ({
   },
   sectionTitle: {
     fontSize: theme.fontSize.sm,
+  },
+  // Tool details fill their host edge to edge; here the request card is the host, so the details
+  // take their own rounded shape inside its padding.
+  details: {
+    borderRadius: theme.borderRadius.base,
+    overflow: "hidden",
   },
   question: {
     fontSize: theme.fontSize.base,
