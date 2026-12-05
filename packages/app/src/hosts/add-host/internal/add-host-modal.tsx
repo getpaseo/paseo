@@ -474,6 +474,22 @@ interface FieldEvents {
   onSubmit: () => void;
 }
 
+function syncTextField(
+  inputRef: React.RefObject<EditingTextInputHandle | null>,
+  selectionRef: React.RefObject<TextSelection | null> | null,
+  currentValue: string,
+  nextValue: string,
+  options: { collapseSelectionToEnd: boolean; forceReplace: boolean },
+) {
+  if (!options.forceReplace && nextValue === currentValue) return;
+  const endSelection = { start: nextValue.length, end: nextValue.length };
+  inputRef.current?.replaceText(
+    nextValue,
+    options.collapseSelectionToEnd ? endSelection : undefined,
+  );
+  if (selectionRef) selectionRef.current = endSelection;
+}
+
 function DirectFormFields({
   input,
   isSaving,
@@ -511,38 +527,38 @@ function DirectFormFields({
       next: DirectConnectionForm,
       source:
         | { kind: "paste"; field: "host" | "port" }
-        | { kind: "change"; field: "host" | "port"; rawText: string }
-        | { kind: "blur" },
+        | { kind: "change"; field: "host" | "port" | "password"; rawText: string }
+        | { kind: "sync" },
     ) => {
-      const shouldReplaceHost =
-        (source.kind === "paste" && source.field === "host") ||
-        next.host !==
-          (source.kind === "change" && source.field === "host" ? source.rawText : previous.host);
-      if (shouldReplaceHost) {
-        const selection =
-          source.kind !== "blur" && source.field === "host"
-            ? { start: next.host.length, end: next.host.length }
-            : undefined;
-        hostInputRef.current?.replaceText(next.host, selection);
-        hostSelectionRef.current = { start: next.host.length, end: next.host.length };
-      }
-
-      const shouldReplacePort =
-        (source.kind === "paste" && source.field === "port") ||
-        next.port !==
-          (source.kind === "change" && source.field === "port" ? source.rawText : previous.port);
-      if (shouldReplacePort) {
-        const selection =
-          source.kind !== "blur" && source.field === "port"
-            ? { start: next.port.length, end: next.port.length }
-            : undefined;
-        portInputRef.current?.replaceText(next.port, selection);
-        portSelectionRef.current = { start: next.port.length, end: next.port.length };
-      }
-
-      if (next.password !== previous.password) {
-        passwordInputRef.current?.replaceText(next.password);
-      }
+      syncTextField(
+        hostInputRef,
+        hostSelectionRef,
+        source.kind === "change" && source.field === "host" ? source.rawText : previous.host,
+        next.host,
+        {
+          collapseSelectionToEnd: source.kind !== "sync" && source.field === "host",
+          forceReplace: source.kind === "paste" && source.field === "host",
+        },
+      );
+      syncTextField(
+        portInputRef,
+        portSelectionRef,
+        source.kind === "change" && source.field === "port" ? source.rawText : previous.port,
+        next.port,
+        {
+          collapseSelectionToEnd: source.kind !== "sync" && source.field === "port",
+          forceReplace: source.kind === "paste" && source.field === "port",
+        },
+      );
+      syncTextField(
+        passwordInputRef,
+        null,
+        source.kind === "change" && source.field === "password"
+          ? source.rawText
+          : previous.password,
+        next.password,
+        { collapseSelectionToEnd: false, forceReplace: false },
+      );
     },
     [],
   );
@@ -617,7 +633,7 @@ function DirectFormFields({
     const next = commitHost(input);
     if (next === input) return;
     if (next.mode === "form") {
-      syncFormInputs(input, next, { kind: "blur" });
+      syncFormInputs(input, next, { kind: "sync" });
     }
     onChange(next);
   }, [fieldEvents, input, onChange, syncFormInputs]);
@@ -655,13 +671,23 @@ function DirectFormFields({
     [input, onChange, syncFormInputs],
   );
   const handlePasswordChange = useCallback(
-    (password: string) => onChange(editForm(input, { password })),
-    [input, onChange],
+    (password: string) => {
+      const next = editForm(input, { password });
+      if (next.mode === "form") {
+        syncFormInputs(input, next, { kind: "change", field: "password", rawText: password });
+      }
+      onChange(next);
+    },
+    [input, onChange, syncFormInputs],
   );
   const handleToggleUseTls = useCallback(() => {
     if (isSaving) return;
-    onChange(editForm(input, { useTls: !input.useTls }));
-  }, [input, isSaving, onChange]);
+    const next = editForm(input, { useTls: !input.useTls });
+    if (next.mode === "form") {
+      syncFormInputs(input, next, { kind: "sync" });
+    }
+    onChange(next);
+  }, [input, isSaving, onChange, syncFormInputs]);
   const tlsCheckboxKeyProps = useCheckboxSpaceKey(handleToggleUseTls, isSaving);
   const handleTogglePasswordVisibility = useCallback(() => {
     setIsPasswordVisible((current) => !current);
