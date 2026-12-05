@@ -16,7 +16,7 @@ import type {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
-import { parseFileProtocolUrl, parseInlinePathToken } from "@/assistant-file-links/parse";
+import { parseFileProtocolUrl } from "@/assistant-file-links/parse";
 import { useFileLink } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { getIsElectron } from "@/constants/platform";
@@ -83,15 +83,9 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
     // On plain browser Web, rewrite navigable paseo:// links to their in-app route so
     // middle-click opens a new Paseo Web tab instead of launching Desktop. On Electron,
     // keep paseo:// so setWindowOpenHandler routes it through the desktop opener.
-    return getIsElectron() ? classified.url : buildInternalLinkRoute(classified.target);
+    return getIsElectron() ? rawHref : buildInternalLinkRoute(classified.target);
   }
-  if (classified.kind === "external-protocol" && !rawHref.includes("://")) {
-    // Preserve `filename:line` workspace references (e.g. `Makefile:12`) as file paths.
-    if (parseInlinePathToken(rawHref)) {
-      return rawHref;
-    }
-  }
-  return classified.url;
+  return rawHref;
 }
 
 function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) {

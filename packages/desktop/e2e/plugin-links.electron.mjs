@@ -53,7 +53,7 @@ function Links({ navigation }) {
     {showSandboxEscape ? <iframe title="sandbox-escape" sandbox="allow-scripts" src="data:text/html,${encodeURIComponent('<script>window.location.href="vscode://sandbox/escape";</script>')}" style={{ width: 1, height: 1, border: 0 }} /> : null}
     {showSandboxEscape ? <iframe title="sandbox-paseo-escape" sandbox="allow-scripts" src="data:text/html,${encodeURIComponent('<script>window.location.href="paseo://settings/general";</script>')}" style={{ width: 1, height: 1, border: 0 }} /> : null}
     <Pressable accessibilityRole="button" onPress={() => navigation.openBrowser({ url: ${JSON.stringify(url)}, workspaceId: ${JSON.stringify(remoteWorkspaceId)}, serverId: "plugin-links-remote" })}><Text>Open remote workspace browser</Text></Pressable>
-    <Text>{navigation.openBrowser ? "Browser available" : "Browser unavailable"}</Text>
+    <Text role="status">{navigation.openBrowser ? "Browser available" : "Browser unavailable"}</Text>
     <Pressable accessibilityRole="button" onPress={() => navigation.openBrowser({ url: ${JSON.stringify(url)}, workspaceId: ${JSON.stringify(workspaceId)} })}><Text>Open workspace browser</Text></Pressable>
   </View>;
 }
@@ -123,7 +123,7 @@ export async function runPluginLinksRegression({
     evaluateMain,
   });
 
-  await expect(page.getByText("Browser available", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Browser available" })).toBeVisible();
   await page.getByRole("button", { name: "Open workspace browser", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/workspace/${workspaceId}`));
   await expectPresentedBrowser(page, url);
@@ -252,15 +252,14 @@ async function runCustomProtocolConsentChecks({
     });
 
     // 6. Resetting remembered approvals in Settings clears vscode: so openExternalUrl("vscode://...") prompts again.
-    await pluginEntry.click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const sidebar = page.locator('[data-testid="settings-sidebar"]:visible');
     await sidebar.waitFor({ state: "visible" });
     await sidebar.getByRole("button", { name: "General", exact: true }).click();
 
-    const row = page.getByTestId("settings-external-app-links-row");
+    const row = page.locator('[data-testid="settings-external-app-links-row"]:visible');
     await expect(row).toContainText("Always allowed: vscode:");
-    const resetButton = page.getByTestId("settings-external-app-links-reset");
+    const resetButton = page.locator('[data-testid="settings-external-app-links-reset"]:visible');
     await resetButton.click();
     await expect(row).toContainText("Ask before opening custom app links");
 
