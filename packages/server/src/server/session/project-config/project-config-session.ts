@@ -53,6 +53,18 @@ export class ProjectConfigSession {
         { repoRoot, requestId: msg.requestId, outcome: result.error.code },
         "Failed to read project config",
       );
+      if (result.error.code === "project_config_read_timeout") {
+        this.host.emit({
+          type: "rpc_error",
+          payload: {
+            requestId: msg.requestId,
+            requestType: msg.type,
+            code: result.error.code,
+            error: "Timed out reading paseo.json",
+          },
+        });
+        return;
+      }
       this.emitProjectConfigReadFailure(msg, result.error, repoRoot);
       return;
     }

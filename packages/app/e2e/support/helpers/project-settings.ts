@@ -31,6 +31,17 @@ function getSessionMessage(message: WebSocketMessage): Record<string, unknown> |
   return maybeEnvelope.message as Record<string, unknown>;
 }
 
+export function observeProjectConfigRpcErrors(page: Page): unknown[] {
+  const errors: unknown[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framereceived", ({ payload }) => {
+      const message = getSessionMessage(payload);
+      if (message?.type === "rpc_error") errors.push(message.payload);
+    });
+  });
+  return errors;
+}
+
 // --- Navigation ---
 
 export async function openProjects(page: Page): Promise<void> {
@@ -157,8 +168,14 @@ const errorCalloutTestId: Record<ErrorKind, string> = {
   read_failed: "read-failed-callout",
 };
 
-export async function expectProjectSettingsError(page: Page, kind: ErrorKind): Promise<void> {
-  await expect(page.getByTestId(errorCalloutTestId[kind])).toBeVisible({ timeout: 15_000 });
+export async function expectProjectSettingsError(
+  page: Page,
+  kind: ErrorKind,
+  description?: string,
+): Promise<void> {
+  const callout = page.getByTestId(errorCalloutTestId[kind]);
+  await expect(callout).toBeVisible({ timeout: 15_000 });
+  if (description) await expect(callout).toContainText(description);
 }
 
 export async function expectNoProjectSettingsError(

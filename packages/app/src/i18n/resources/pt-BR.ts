@@ -3787,6 +3787,8 @@ export const ptBR: TranslationResources = {
         missingTitle: "Este host não tem este projeto",
         missingSingleHost: "O host selecionado não tem registro deste projeto.",
         transportTitle: "Não foi possível carregar paseo.json",
+        readTimeout:
+          "O tempo limite para ler paseo.json foi excedido. Recarregue para tentar novamente.",
         transportFallback: "O host não respondeu.",
         failedTitle: "Não foi possível carregar paseo.json",
         failedDescription: "Recarregue para tentar novamente.",

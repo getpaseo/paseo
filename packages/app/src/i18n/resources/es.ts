@@ -3806,6 +3806,8 @@ export const es: TranslationResources = {
         missingTitle: "Este anfitrión no tiene este proyecto",
         missingSingleHost: "El anfitrión seleccionado no tiene registro de este proyecto.",
         transportTitle: "No se pudo cargar paseo.json",
+        readTimeout:
+          "Se agotó el tiempo de espera al leer paseo.json. Vuelve a cargar para intentarlo de nuevo.",
         transportFallback: "El anfitrión no respondió.",
         failedTitle: "No se pudo cargar paseo.json",
         failedDescription: "Vuelva a cargar para intentarlo de nuevo.",
