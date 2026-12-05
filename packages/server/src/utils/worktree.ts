@@ -58,6 +58,7 @@ import {
 import { terminateWithTreeKill } from "./tree-kill.js";
 import { validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
+import { onUtf8Text } from "./utf8.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 
@@ -653,13 +654,12 @@ async function execSetupCommandStreamed(options: {
       options.signal?.addEventListener("abort", abort, { once: true });
     }
 
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      emitOutput("stdout", chunk.toString());
-    });
-
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      emitOutput("stderr", chunk.toString());
-    });
+    if (child.stdout) {
+      onUtf8Text({ stream: child.stdout, onText: (text) => emitOutput("stdout", text) });
+    }
+    if (child.stderr) {
+      onUtf8Text({ stream: child.stderr, onText: (text) => emitOutput("stderr", text) });
+    }
 
     child.on("error", (error) => {
       emitOutput("stderr", error instanceof Error ? error.message : String(error));

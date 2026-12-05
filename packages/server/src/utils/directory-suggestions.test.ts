@@ -1326,3 +1326,208 @@ describe("filesystem threads held by concurrent searches", () => {
     expect(peak).toBe(1);
   });
 });
+
+// macOS stores filenames decomposed (NFD) while an IME types them composed (NFC). Linux keeps the
+// bytes it is given, so writing NFD names here reproduces what a Mac user's tree looks like.
+describe("searchDirectoryEntries with NFD filenames", () => {
+  const nfd = (value: string) => value.normalize("NFD");
+  let root: string;
+
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-search-nfd-")));
+    mkdirSync(path.join(root, nfd("설정")), { recursive: true });
+    writeFileSync(path.join(root, nfd("한글.md")), "");
+    writeFileSync(path.join(root, nfd("ページ.md")), "");
+    writeFileSync(path.join(root, nfd("バージョン.ts")), "");
+    writeFileSync(path.join(root, nfd("설정"), nfd("파일.txt")), "");
+    writeFileSync(path.join(root, "unrelated.ts"), "");
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["한글", "한글.md"],
+    ["ページ", "ページ.md"],
+    ["バージョン", "バージョン.ts"],
+    ["파일", "설정/파일.txt"],
+  ])("finds %s and returns the on-disk spelling of the path", async (query, expected) => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query,
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([expected.split("/").map(nfd).join("/")]);
+  });
+
+  it("finds an NFC file with an NFD query", async () => {
+    writeFileSync(path.join(root, "한국어.md".normalize("NFC")), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: nfd("한국어"),
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual(["한국어.md"]);
+  });
+
+  it("matches a typed path through an NFD directory", async () => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "설정/파일",
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+
+  it("matches a suffix query against NFD segments", async () => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "설정/파일.txt",
+      includeFiles: true,
+      matchMode: "suffix",
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+
+  it("matches non-contiguous Japanese characters", async () => {
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "バジョン",
+      includeFiles: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("バージョン.ts")]);
+  });
+});
+
+// On macOS Git reports paths precomposed (core.precomposeunicode) while readdir reports them
+// decomposed, so the ignored set and the walk disagree on spelling. The shim makes Git print what
+// Git on macOS prints.
+describe.skipIf(isWindows)("searchDirectoryEntries with Git reporting precomposed paths", () => {
+  const nfd = (value: string) => value.normalize("NFD");
+  let root: string;
+  let shimDirectory: string;
+  let originalPath: string | undefined;
+
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-search-nfd-git-")));
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    shimDirectory = mkdtempSync(path.join(tmpdir(), "git-precompose-shim-"));
+    writeFileSync(
+      path.join(shimDirectory, "git"),
+      `#!/bin/sh\n"${realGit}" "$@" | "${process.execPath}" -e 'process.stdin.setEncoding("utf8");let t="";process.stdin.on("data",c=>t+=c).on("end",()=>process.stdout.write(t.normalize("NFC")))'\n`,
+      { mode: 0o755 },
+    );
+    originalPath = process.env.PATH;
+    process.env.PATH = `${shimDirectory}${path.delimiter}${originalPath ?? ""}`;
+  });
+
+  afterEach(() => {
+    process.env.PATH = originalPath;
+    rmSync(shimDirectory, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("still prunes an ignored NFD directory", async () => {
+    // Git never normalizes patterns. On macOS it precomposes the names it reads, so only the NFC
+    // pattern matches; on Linux, where the shim stands in for that precompose, only the NFD
+    // pattern matches the on-disk name.
+    initGitRepo(root, `${"무시".normalize("NFC")}/\n${nfd("무시")}/\n`);
+    mkdirSync(path.join(root, nfd("무시")));
+    writeFileSync(path.join(root, nfd("무시"), nfd("파일.txt")), "");
+    mkdirSync(path.join(root, nfd("설정")));
+    writeFileSync(path.join(root, nfd("설정"), nfd("파일.txt")), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "파일",
+      includeFiles: true,
+      respectGitIgnore: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([nfd("설정/파일.txt")]);
+  });
+});
+
+// Only Linux keeps a precomposed and a decomposed spelling as two files; macOS and Windows
+// treat them as one name, so the twin cannot be created there.
+describe.skipIf(!isPlatform("linux"))("searchDirectoryEntries with twin Unicode spellings", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-search-twins-")));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("ignores only the spelling the ignore rule names", async () => {
+    const composed = "café.md".normalize("NFC");
+    const decomposed = "café.md".normalize("NFD");
+    initGitRepo(root, `${composed}\n`);
+    writeFileSync(path.join(root, composed), "");
+    writeFileSync(path.join(root, decomposed), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: "caf",
+      includeFiles: true,
+      respectGitIgnore: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([decomposed]);
+  });
+
+  // The ignore rule hides the typed spelling from the walk, so the only listed entry is its twin.
+  // The typed path is a different file and must still come first, not be replaced by the twin.
+  it("keeps the typed file when only its twin is discovered", async () => {
+    const composed = "docs/café.md".normalize("NFC");
+    const decomposed = "docs/café.md".normalize("NFD");
+    initGitRepo(root, `${composed}\n`);
+    mkdirSync(path.join(root, "docs"));
+    writeFileSync(path.join(root, composed), "");
+    writeFileSync(path.join(root, decomposed), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: composed,
+      includeFiles: true,
+      matchMode: "suffix",
+      respectGitIgnore: true,
+    });
+
+    expect(results.map((entry) => entry.path)).toEqual([composed, decomposed]);
+  });
+
+  // On APFS the typed NFC path and the walk's NFD path are one file and collapse to one entry
+  // (macOS CI covers that). Here they are three separate files, so none may be merged away.
+  it("lists byte-distinct twin files separately, with the typed spelling first", async () => {
+    const nfd = (value: string) => value.normalize("NFD");
+    const nfc = (value: string) => value.normalize("NFC");
+    mkdirSync(path.join(root, nfd("설정")));
+    writeFileSync(path.join(root, nfd("설정"), nfd("파일.txt")), "");
+    mkdirSync(path.join(root, nfc("설정")));
+    writeFileSync(path.join(root, nfc("설정"), nfc("파일.txt")), "");
+    writeFileSync(path.join(root, nfc("설정"), nfd("파일.txt")), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: root,
+      query: nfc("설정/파일.txt"),
+      includeFiles: true,
+      matchMode: "suffix",
+    });
+
+    const paths = results.map((entry) => entry.path);
+    expect(paths[0]).toBe(nfc("설정/파일.txt"));
+    expect(paths.slice().sort()).toEqual(
+      [nfc("설정/파일.txt"), `${nfc("설정")}/${nfd("파일.txt")}`, nfd("설정/파일.txt")].sort(),
+    );
+  });
+});

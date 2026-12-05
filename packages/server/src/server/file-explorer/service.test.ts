@@ -4,6 +4,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -20,6 +21,7 @@ import {
   duplicateExplorerEntry,
   getExplorerFileVersion,
   getDownloadableFileInfo,
+  listDirectoryEntries,
   readExplorerFileBytes,
   readExplorerFile,
   renameExplorerEntry,
@@ -798,6 +800,77 @@ describe("file explorer service", () => {
       await expect(
         deleteExplorerEntry({ root, relativePath: "../outside" }),
       ).resolves.toMatchObject({ status: "error" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// A Mac stores `설정/파일.txt` decomposed (NFD) while the client sends the composed (NFC) form it
+// got from an IME or from agent output. Linux keeps the bytes it is given, so NFD names written
+// here are what a Mac user's tree looks like to the daemon.
+describe("file explorer service with NFD names", () => {
+  const nfd = (value: string) => value.normalize("NFD");
+
+  async function createNfdTree(): Promise<string> {
+    const root = await createTempDir("paseo-file-nfd-");
+    await mkdir(path.join(root, nfd("설정")));
+    await writeFile(path.join(root, nfd("설정"), nfd("バージョン.md")), "내용", "utf8");
+    return root;
+  }
+
+  it("reads an NFD file through its NFC path and reports the on-disk path", async () => {
+    const root = await createNfdTree();
+    try {
+      const file = await readExplorerFile({
+        root,
+        relativePath: "설정/バージョン.md".normalize("NFC"),
+      });
+
+      expect(file).toMatchObject({ content: "내용", path: nfd("설정/バージョン.md") });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lists an NFD directory through its NFC path", async () => {
+    const root = await createNfdTree();
+    try {
+      const directory = await listDirectoryEntries({ root, relativePath: "설정".normalize("NFC") });
+
+      expect(directory.path).toBe(nfd("설정"));
+      expect(directory.entries.map((entry) => entry.path)).toEqual([nfd("설정/バージョン.md")]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("creates a new entry inside the NFD directory rather than beside it", async () => {
+    const root = await createNfdTree();
+    try {
+      const result = await createExplorerEntry({
+        root,
+        parentPath: "설정".normalize("NFC"),
+        name: "새파일.txt",
+        kind: "file",
+      });
+
+      expect(result).toEqual({ status: "ok", path: `${nfd("설정")}/새파일.txt` });
+      await expect(stat(path.join(root, nfd("설정"), "새파일.txt"))).resolves.toBeDefined();
+      // One directory, not an NFC twin beside it. (APFS treats both spellings as one name, so
+      // this is the check that holds on every filesystem.)
+      expect(await readdir(root)).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("still reports a missing file as missing", async () => {
+    const root = await createNfdTree();
+    try {
+      await expect(readExplorerFile({ root, relativePath: "설정/없음.md" })).rejects.toThrow(
+        /ENOENT/,
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }

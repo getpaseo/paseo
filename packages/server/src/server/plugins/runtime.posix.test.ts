@@ -1085,6 +1085,24 @@ export default function contribute(server: any) { server.registerProvider(provid
     );
   });
 
+  it("cuts an over-long CJK log line on a character boundary", async () => {
+    const directory = await createPlugin(
+      "cjk-noisy",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild("cjk-noisy", []);
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("cjk-noisy", directory);
+
+    // 16384 is not a multiple of 3, so the byte limit falls inside a character.
+    child.stdout.write(`${"日".repeat(6000)}\n`);
+
+    const entry = runtime.getLogs("cjk-noisy").at(-1);
+    expect(entry?.message).not.toContain("\uFFFD");
+    expect(entry?.message).toBe("日".repeat(5461));
+    await runtime.stopPluginById("cjk-noisy");
+  });
+
   it("captures output emitted during initialization and cleanup across reloads", async () => {
     const directory = await createPlugin(
       "lifecycle-output",

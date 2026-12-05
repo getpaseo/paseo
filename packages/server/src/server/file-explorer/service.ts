@@ -835,9 +835,51 @@ async function resolveScopedPath({
     assertWithinWorkspace(canonicalRoot, canonicalPath);
     return { requestedPath, resolvedPath: canonicalPath };
   } catch (error) {
-    if (isMissingEntryError(error)) return { requestedPath, resolvedPath: requestedPath };
-    throw error;
+    if (!isMissingEntryError(error)) throw error;
+    // The path may name an entry spelled differently on disk: a Mac stores `한글.md` decomposed
+    // while the client sends it composed. Use the disk's spelling so the entry opens, and so the
+    // path reported back is one the disk knows.
+    const onDiskPath = await findOnDiskSpelling({ workspacePath, requestedPath });
+    if (onDiskPath === requestedPath) return { requestedPath, resolvedPath: requestedPath };
+    return resolveScopedPath({ root, relativePath: path.relative(workspacePath, onDiskPath) });
   }
+}
+
+/**
+ * The path as the disk spells it, matching names that differ only by Unicode normalization.
+ * Segments the disk has no match for keep their requested spelling, so a path to be created
+ * still lands inside the directory that already exists.
+ */
+async function findOnDiskSpelling({
+  workspacePath,
+  requestedPath,
+}: {
+  workspacePath: string;
+  requestedPath: string;
+}): Promise<string> {
+  const relative = path.relative(workspacePath, requestedPath);
+  // Plain ASCII has one spelling, so there is nothing to look up.
+  if (!relative || /^[ -~]*$/.test(relative)) return requestedPath;
+  let current = workspacePath;
+  const segments = relative.split(path.sep);
+  for (const [index, segment] of segments.entries()) {
+    const exact = path.join(current, segment);
+    if (
+      await fs.lstat(exact).then(
+        () => true,
+        () => false,
+      )
+    ) {
+      current = exact;
+      continue;
+    }
+    const entries = await fs.readdir(current).catch(() => [] as string[]);
+    const wanted = segment.normalize("NFC");
+    const match = entries.find((entry) => entry.normalize("NFC") === wanted);
+    if (!match) return path.join(current, ...segments.slice(index));
+    current = path.join(current, match);
+  }
+  return current;
 }
 
 function assertWithinWorkspace(root: string, candidate: string): void {

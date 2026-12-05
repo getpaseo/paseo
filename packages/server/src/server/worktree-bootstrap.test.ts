@@ -113,6 +113,27 @@ describe("workspace setup detail", () => {
   });
 });
 
+describe("worktree setup output truncation", () => {
+  it.each([0, 1, 2])("never splits a CJK character when truncating (byte offset %i)", (padding) => {
+    const detail = buildWorktreeSetupDetail({
+      worktree: { worktreePath: "/workspace", branchName: "feature" },
+      results: [
+        {
+          command: "large-output",
+          cwd: "/workspace",
+          stdout: "x".repeat(padding) + "日本語テスト".repeat(10000),
+          stderr: "",
+          exitCode: 0,
+          durationMs: 10,
+        },
+      ],
+    });
+    expect(detail.commands[0]?.log).toContain("...<output truncated in the middle>...");
+    expect(detail.commands[0]?.log).not.toContain("\uFFFD");
+    expect(Buffer.byteLength(detail.commands[0]!.log)).toBeLessThanOrEqual(64 * 1024);
+  });
+});
+
 describe("runWorktreeAutoTerminals", () => {
   let tempDir: string;
   let repoDir: string;

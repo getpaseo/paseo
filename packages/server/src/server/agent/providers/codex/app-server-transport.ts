@@ -5,6 +5,7 @@ import { z } from "zod";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 
 import { ProviderLineReader, ProviderStreamLimitError } from "../jsonl-frame-decoder.js";
+import { onUtf8Text } from "../../../../utils/utf8.js";
 
 // A measured long-thread resume was 19.75 MB; preserve the existing 32 MiB fixture
 // with 4x margin for longer threads. This is provider stdout, not the client protocol.
@@ -256,11 +257,14 @@ export class CodexAppServerClient {
       },
     };
 
-    child.stderr.on("data", (chunk) => {
-      this.stderrBuffer += chunk.toString();
-      if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
-        this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
-      }
+    onUtf8Text({
+      stream: child.stderr,
+      onText: (text) => {
+        this.stderrBuffer += text;
+        if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
+          this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
+        }
+      },
     });
 
     child.on("error", (err) => {

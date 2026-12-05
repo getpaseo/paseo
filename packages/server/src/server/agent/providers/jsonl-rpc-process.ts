@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import { spawnProcess } from "../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import { JsonlFrameDecoder, ProviderStreamLimitError } from "./jsonl-frame-decoder.js";
+import { onUtf8Text } from "../../../utils/utf8.js";
 export { supportsJsonlRpcProtocolV2 } from "./jsonl-frame-decoder.js";
 
 /** Default wall-clock timeout for control-plane / short RPC calls. */
@@ -120,11 +121,14 @@ export class JsonlRpcProcess {
     this.child.stdout.on("data", (chunk) => {
       this.handleStdoutChunk(chunk);
     });
-    this.child.stderr.on("data", (chunk) => {
-      this.stderrBuffer += chunk.toString();
-      if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
-        this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
-      }
+    onUtf8Text({
+      stream: this.child.stderr,
+      onText: (text) => {
+        this.stderrBuffer += text;
+        if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
+          this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
+        }
+      },
     });
     this.child.stdin.on("error", (error) => {
       this.handleStdinError(error);

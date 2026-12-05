@@ -318,3 +318,77 @@ describe("matchRanges", () => {
     expect(matchRanges("", "anything", { tier: 0, offset: 0 })).toEqual([]);
   });
 });
+
+describe("Unicode normalization", () => {
+  const nfd = (value: string) => value.normalize("NFD");
+
+  it.each([
+    ["한글", "한글.ts"],
+    ["ページ", "ページ.md"],
+    ["バージョン", "バージョン.ts"],
+  ])("matches the NFC query %s against the NFD filename %s", (query, filename) => {
+    const score = scoreMatch(query, nfd(filename));
+    expect(score).not.toBeNull();
+    expect(score?.tier).toBeLessThanOrEqual(2);
+    expect(scoreMatch(nfd(query), filename)).not.toBeNull();
+  });
+
+  it("scores a path the same whichever form it arrives in", () => {
+    expect(scorePathMatch("バージョン", nfd("docs/バージョン.ts"))).toEqual(
+      scorePathMatch("バージョン", "docs/バージョン.ts"),
+    );
+  });
+
+  it("marks highlight ranges in the original NFD text, not the NFC text it was scored in", () => {
+    const text = nfd("バージョン.ts");
+    const marked = markUp("ージョ", text);
+    expect(marked).toBe(`${nfd("バ")}[${nfd("ージョ")}]${nfd("ン.ts")}`);
+  });
+
+  it("marks a whole Hangul syllable made of three jamo", () => {
+    const text = nfd("한글.ts");
+    expect(matchRanges("글", text, scoreMatch("글", text)!)).toEqual([{ start: 3, length: 3 }]);
+  });
+
+  it("marks the NFD spans of scattered subsequence characters", () => {
+    expect(markUp("한글", nfd("한 x 글"))).toBe(nfd("한 x 글"));
+    expect(markUp("한글", nfd("한x글"))).toBe(`[${nfd("한")}]x[${nfd("글")}]`);
+  });
+});
+
+describe("CJK matching", () => {
+  it("does not treat every CJK character as a word boundary", () => {
+    // 計 ends the word 設計 but does not start it; it is not a whole-word hit.
+    expect(scoreMatch("計", "設計")?.tier).toBe(4);
+    expect(scoreMatch("設", "設計")?.tier).toBe(2);
+  });
+
+  it("matches non-contiguous Japanese and Korean characters", () => {
+    expect(scoreMatch("設計書", "設計資料書.md")?.tier).toBe(5);
+    expect(scoreMatch("프젝트", "프로젝트.ts")?.tier).toBe(5);
+    expect(scoreMatch("ジョン", "バージョン.ts")?.tier).toBe(4);
+  });
+
+  it("forgives a typo inside a Japanese or Korean word", () => {
+    const japanese = "バージヨン";
+    expect(scoreMatch(japanese, "バージョン", { fuzzy: fuzzyPolicyForToken(japanese) })?.tier).toBe(
+      6,
+    );
+    const korean = "프로젝특명";
+    expect(scoreMatch(korean, "프로젝트명", { fuzzy: fuzzyPolicyForToken(korean) })?.tier).toBe(6);
+  });
+
+  it("matches CJK across path separators", () => {
+    expect(scorePathMatch("資料設計", "資料/設計.md")).not.toBeNull();
+  });
+
+  it("does not reduce a CJK path query to its ASCII letters", () => {
+    expect(scorePathMatch("資料/app", "src/app.ts")).toBeNull();
+  });
+
+  it("marks a typo'd word that starts with a surrogate-pair Han character whole", () => {
+    // 𠮷 is two UTF-16 units; a range must not end between them.
+    const query = "𠮷野yx";
+    expect(markUp(query, "𠮷野xy", { fuzzy: fuzzyPolicyForToken(query) })).toBe("[𠮷野xy]");
+  });
+});

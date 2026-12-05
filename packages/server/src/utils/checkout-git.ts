@@ -59,6 +59,7 @@ import {
   rebindPaseoWorktreeChangeRequestHint,
   setPaseoWorktreeBaseRef,
 } from "./worktree-metadata.js";
+import { utf8SafePrefix } from "./utf8.js";
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
   LC_ALL: "C",
@@ -3920,7 +3921,7 @@ async function readCheckoutDiff(
     }
     const remaining = TOTAL_DIFF_MAX_BYTES - diffBytes;
     if (remaining > 0) {
-      diffText += buf.subarray(0, remaining).toString("utf8");
+      diffText += utf8SafePrefix({ bytes: buf, maxBytes: remaining }).toString("utf8");
       diffBytes = TOTAL_DIFF_MAX_BYTES;
     }
   };

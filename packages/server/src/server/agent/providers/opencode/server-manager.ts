@@ -22,6 +22,7 @@ import {
   type OpenCodeEventConsumerFactory,
   type OpenCodeEventSource,
 } from "./event-consumer.js";
+import { onUtf8Text } from "../../../../utils/utf8.js";
 
 /** Budget for the OpenCode HTTP server to become usable after spawn. */
 export const OPENCODE_SERVER_STARTUP_TIMEOUT_MS = 30_000;
@@ -463,8 +464,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         }
       }, OPENCODE_SERVER_STARTUP_TIMEOUT_MS);
 
-      serverProcess.stdout?.on("data", (data: Buffer) => {
-        const output = data.toString();
+      function onStdoutText(output: string): void {
         stdoutBuffer = appendCapped(stdoutBuffer, output);
         if (output.includes("listening on") && !settled) {
           started = true;
@@ -472,13 +472,15 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
           clearTimeout(timeout);
           resolveListening();
         }
-      });
+      }
+      if (serverProcess.stdout) onUtf8Text({ stream: serverProcess.stdout, onText: onStdoutText });
 
-      serverProcess.stderr?.on("data", (data: Buffer) => {
-        const output = data.toString();
+      const logger = this.logger;
+      function onStderrText(output: string): void {
         stderrBuffer = appendCapped(stderrBuffer, output);
-        this.logger.error({ stderr: output.trim() }, "OpenCode server stderr");
-      });
+        logger.error({ stderr: output.trim() }, "OpenCode server stderr");
+      }
+      if (serverProcess.stderr) onUtf8Text({ stream: serverProcess.stderr, onText: onStderrText });
 
       serverProcess.on("error", (error) => {
         const headline = error instanceof Error ? error.message : String(error);
