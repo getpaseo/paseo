@@ -1379,10 +1379,10 @@ function enforcePrintableEditableGuard(
   if (!firstCombo || !isPrintableKeyCombo(firstCombo)) {
     return when;
   }
-  if (when?.editable === false) {
+  if (when?.editable === false && when.terminal === false && when.commandCenter === false) {
     return when;
   }
-  return { ...when, editable: false };
+  return { ...when, editable: false, terminal: false, commandCenter: false };
 }
 
 export const DEFAULT_BINDINGS: readonly ParsedShortcutBinding[] =
@@ -1447,10 +1447,10 @@ function withoutDefaultComboGuard(
 ): ShortcutWhen | undefined {
   const firstCombo = parsedChord[0];
   if (firstCombo && isPrintableKeyCombo(firstCombo)) {
-    if (when?.editable === false) {
+    if (when?.editable === false && when.terminal === false && when.commandCenter === false) {
       return when;
     }
-    return { ...when, editable: false };
+    return { ...when, editable: false, terminal: false, commandCenter: false };
   }
   if (when?.editable !== false) return when;
   const { editable: _editable, ...rest } = when;

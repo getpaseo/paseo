@@ -731,6 +731,46 @@ describe("keyboard-shortcuts", () => {
         }).match?.action,
       ).toBe("workspace.tab.menu.open");
     });
+
+    it("blocks Command Center and Terminal when command-center-toggle is rebound to printable J", () => {
+      const bindings = buildEffectiveBindings({
+        "command-center-toggle-cmd-k-mac": "J",
+        "command-center-toggle-ctrl-k-non-mac": "J",
+      });
+      const pressJ = { key: "j", code: "KeyJ" };
+
+      expect(
+        resolveShortcut({
+          event: pressJ,
+          context: { isMac: true, commandCenterOpen: true, focusScope: "command-center" },
+          bindings,
+        }).match,
+      ).toBeNull();
+
+      expect(
+        resolveShortcut({
+          event: pressJ,
+          context: { isMac: true, commandCenterOpen: false, focusScope: "terminal" },
+          bindings,
+        }).match,
+      ).toBeNull();
+
+      expect(
+        resolveShortcut({
+          event: pressJ,
+          context: { isMac: false, commandCenterOpen: false, focusScope: "terminal" },
+          bindings,
+        }).match,
+      ).toBeNull();
+
+      expect(
+        resolveShortcut({
+          event: pressJ,
+          context: { isMac: true, commandCenterOpen: false, focusScope: "other" },
+          bindings,
+        }).match?.action,
+      ).toBe("command-center.toggle");
+    });
   });
 
   it("prefers advancing chord candidates over single-combo matches on the same prefix", () => {

@@ -38,9 +38,13 @@ export interface ActionDispatchContext {
 
 export type ActionHandler = (context: ActionDispatchContext) => ActionHandlerResult;
 
-export type ActionRunner = (
-  context: ActionDispatchContext,
-) => ActionHandlerResult | Promise<ActionHandlerResult>;
+export type ActionRunner = (context: ActionDispatchContext) => ActionHandlerResult | Promise<void>;
+
+export interface ActionErrorContext {
+  readonly actionId: string;
+  readonly hostId: string | null;
+  readonly surfaceId: string | null;
+}
 
 export interface ActionDefinitionInput {
   id: string;
@@ -79,6 +83,7 @@ export interface ActionHostEnvironment {
 export interface ActionRegistryOptions {
   scopeStore?: ActionScopeStore;
   hosts?: ActionHostEnvironment;
+  onError?: (error: unknown, context: ActionErrorContext) => void;
 }
 
 export interface ActionRegistry {
@@ -111,9 +116,20 @@ interface StoredActionHandler {
   readonly registeredAt: number;
 }
 
-function normalizeResultHandled(
-  result: ActionHandlerResult | Promise<ActionHandlerResult>,
-): boolean {
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
+function defaultActionErrorHandler(error: unknown, context: ActionErrorContext): void {
+  console.error(`[ActionRegistry] Action "${context.actionId}" failed:`, error);
+}
+
+function normalizeResultHandled(result: ActionHandlerResult): boolean {
   if (result === false) {
     return false;
   }
@@ -220,6 +236,7 @@ function buildActiveOnlyCandidateHosts(input: {
 export function createActionRegistry(options: ActionRegistryOptions = {}): ActionRegistry {
   const scopeStore = options.scopeStore ?? actionScopeStore;
   const hosts = options.hosts ?? createDefaultHostEnvironment(scopeStore);
+  const onError = options.onError ?? defaultActionErrorHandler;
 
   const definitionsByAction = new Map<string, StoredActionDefinition[]>();
   const handlersByAction = new Map<string, StoredActionHandler[]>();
@@ -329,9 +346,15 @@ export function createActionRegistry(options: ActionRegistryOptions = {}): Actio
     const ordered: StoredActionDefinition[] = [];
     for (const candidateHostId of candidateHosts) {
       for (const def of runnable) {
-        if (def.hostId === candidateHostId) {
-          ordered.push(def);
+        if (def.hostId !== candidateHostId) {
+          continue;
         }
+        // Check each candidate's own scope so a non-global registration on
+        // another host never executes via a global registration on another host.
+        if (def.scope !== "global" && def.hostId !== null && def.hostId !== activeHostId) {
+          continue;
+        }
+        ordered.push(def);
       }
     }
     return ordered;
@@ -458,11 +481,22 @@ export function createActionRegistry(options: ActionRegistryOptions = {}): Actio
       const definitions = getCandidateRunnableDefinitions(actionId, activeHostId, onlineHostIds);
       for (const def of definitions) {
         if (!def.run) continue;
+        const resolvedHostId = def.hostId ?? activeHostId;
         const outcome = def.run({
           payload: context?.payload,
-          hostId: def.hostId ?? activeHostId,
+          hostId: resolvedHostId,
           surfaceId: activeSurfaceId,
         });
+        if (isPromiseLike(outcome)) {
+          void Promise.resolve(outcome).catch((error: unknown) => {
+            onError(error, {
+              actionId,
+              hostId: resolvedHostId,
+              surfaceId: activeSurfaceId,
+            });
+          });
+          return true;
+        }
         if (normalizeResultHandled(outcome)) {
           return true;
         }

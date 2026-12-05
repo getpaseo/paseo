@@ -44,12 +44,33 @@ function isClaimableCombo(combo: KeyCombo, isChordContinuation: boolean): boolea
   return Boolean(combo.shift || combo.alt);
 }
 
-function addClaimedCombo(claimed: Map<string, ClaimedShortcut>, combo: KeyCombo): void {
+interface HardwareClaimState {
+  claimed: ClaimedShortcut[];
+  claimsPlainEnter: boolean;
+}
+
+interface HardwareClaimCollector {
+  shortcuts: Map<string, ClaimedShortcut>;
+  claimsPlainEnter: boolean;
+}
+
+function isPlainEnterCombo(combo: KeyCombo): boolean {
+  return combo.code === "Enter" && !combo.shift && !combo.alt;
+}
+
+function addClaimedCombo(collector: HardwareClaimCollector, combo: KeyCombo): void {
+  // PaseoHardwareKeyboardModule checks `overlayKeys.contains("Enter")` to
+  // suppress composer Return submission; routing unmodified chord-continuation
+  // Enter there avoids a duplicate UIKeyCommand and prevents premature submit.
+  if (isPlainEnterCombo(combo)) {
+    collector.claimsPlainEnter = true;
+    return;
+  }
   const shift = combo.shift === true;
   const alt = combo.alt === true;
   for (const code of combo.code === "Digit" ? DIGIT_CODES : [combo.code]) {
     const key = `${code}:${shift}:${alt}`;
-    claimed.set(key, { code, shift, alt });
+    collector.shortcuts.set(key, { code, shift, alt });
   }
 }
 
@@ -77,7 +98,7 @@ function resolveRegistryClaimSnapshot(
 }
 
 function collectPolicyClaims(
-  claimed: Map<string, ClaimedShortcut>,
+  collector: HardwareClaimCollector,
   policy: KeyboardPolicyInput,
   commandCenterOpen: boolean,
 ): void {
@@ -96,7 +117,7 @@ function collectPolicyClaims(
       if (!combo || binding.preventDefault === false) continue;
       if (!isClaimableCombo(combo, true)) continue;
       if (!matchesKeyboardShortcutContext(binding.when, context)) continue;
-      addClaimedCombo(claimed, combo);
+      addClaimedCombo(collector, combo);
     }
     return;
   }
@@ -106,12 +127,12 @@ function collectPolicyClaims(
     if (!combo || binding.preventDefault === false) continue;
     if (!isClaimableCombo(combo, false)) continue;
     if (!matchesKeyboardShortcutContext(binding.when, context)) continue;
-    addClaimedCombo(claimed, combo);
+    addClaimedCombo(collector, combo);
   }
 }
 
 function collectRegistryClaims(
-  claimed: Map<string, ClaimedShortcut>,
+  collector: HardwareClaimCollector,
   deps: { keybindingRegistry: KeybindingRegistry; scopeStore: ActionScopeStore },
   policy: KeyboardPolicyInput | null,
   commandCenterOpen: boolean,
@@ -132,7 +153,7 @@ function collectRegistryClaims(
     if (!combo || !binding.preventDefault) continue;
     if (!isClaimableCombo(combo, isChordContinuation)) continue;
     if (!evaluateWhen(binding.when, evalSnapshot)) continue;
-    addClaimedCombo(claimed, combo);
+    addClaimedCombo(collector, combo);
   }
 }
 
@@ -159,31 +180,46 @@ function claimedShortcuts(
   policy: KeyboardPolicyInput | null,
   commandCenterOpen: boolean,
   deps?: HardwareKeyboardRegistryDeps,
-): ClaimedShortcut[] {
+): HardwareClaimState {
   if (policy && !policy.enabled) {
-    return [];
+    return { claimed: [], claimsPlainEnter: false };
   }
 
-  const claimed = new Map<string, ClaimedShortcut>();
+  const collector: HardwareClaimCollector = {
+    shortcuts: new Map<string, ClaimedShortcut>(),
+    claimsPlainEnter: false,
+  };
 
   if (policy) {
-    collectPolicyClaims(claimed, policy, commandCenterOpen);
+    collectPolicyClaims(collector, policy, commandCenterOpen);
   }
 
   if (deps?.keybindingRegistry && deps.scopeStore) {
     collectRegistryClaims(
-      claimed,
+      collector,
       { keybindingRegistry: deps.keybindingRegistry, scopeStore: deps.scopeStore },
       policy,
       commandCenterOpen,
     );
   }
 
-  return [...claimed.entries()].sort(compareClaimEntries).map(([, shortcut]) => shortcut);
+  return {
+    claimed: [...collector.shortcuts.entries()]
+      .sort(compareClaimEntries)
+      .map(([, shortcut]) => shortcut),
+    claimsPlainEnter: collector.claimsPlainEnter,
+  };
 }
 
 function serializeClaimed(shortcuts: readonly ClaimedShortcut[]): string {
   return shortcuts.map((s) => `${s.code}:${s.shift}:${s.alt}`).join("|");
+}
+
+function mergeOverlayKeys(baseKeys: readonly string[], claimsPlainEnter: boolean): string[] {
+  if (!claimsPlainEnter || baseKeys.includes("Enter")) {
+    return [...baseKeys];
+  }
+  return [...baseKeys, "Enter"];
 }
 
 export function createHardwareKeyboardSource(
@@ -192,15 +228,31 @@ export function createHardwareKeyboardSource(
 ) {
   let policy: KeyboardPolicyInput | null = null;
   let updateClaims = () => {};
+  let updateOverlayKeys = () => {};
   let lastClaimedKey: string | null = null;
+  let lastOverlayKey: string | null = null;
+  let claimsPlainEnter = false;
 
-  function commitClaims(next: ClaimedShortcut[]): void {
-    const nextKey = serializeClaimed(next);
+  function commitOverlayKeys(nextKeys: readonly string[]): void {
+    const nextKey = nextKeys.join("|");
+    if (lastOverlayKey === nextKey) {
+      return;
+    }
+    lastOverlayKey = nextKey;
+    source.setOverlayKeys(nextKeys);
+  }
+
+  function commitClaims(next: HardwareClaimState): void {
+    if (claimsPlainEnter !== next.claimsPlainEnter) {
+      claimsPlainEnter = next.claimsPlainEnter;
+      updateOverlayKeys();
+    }
+    const nextKey = serializeClaimed(next.claimed);
     if (lastClaimedKey === nextKey) {
       return;
     }
     lastClaimedKey = nextKey;
-    source.setClaimedShortcuts(next);
+    source.setClaimedShortcuts(next.claimed);
   }
 
   return {
@@ -210,12 +262,15 @@ export function createHardwareKeyboardSource(
     },
     attach(handlers: KeyboardSourceHandlers): () => void {
       lastClaimedKey = null;
-      const updateKeys = () => source.setOverlayKeys(overlays.getKeys());
+      lastOverlayKey = null;
+      claimsPlainEnter = false;
+      updateOverlayKeys = () =>
+        commitOverlayKeys(mergeOverlayKeys(overlays.getKeys(), claimsPlainEnter));
       updateClaims = () =>
         commitClaims(claimedShortcuts(policy, handlers.commandCenterOpen(), registryDeps));
-      updateKeys();
+      updateOverlayKeys();
       updateClaims();
-      const unsubscribeOverlays = overlays.subscribe(updateKeys);
+      const unsubscribeOverlays = overlays.subscribe(updateOverlayKeys);
       const unsubscribeFocus = focusSurfaces.subscribe(() => updateClaims());
       const unsubscribeCommandCenter = handlers.subscribeCommandCenter(() => updateClaims());
       const unsubscribeScopeStore =
@@ -242,10 +297,15 @@ export function createHardwareKeyboardSource(
         unsubscribeCommandCenter();
         unsubscribeOverlays();
         updateClaims = () => {};
-        source.setOverlayKeys([]);
+        updateOverlayKeys = () => {};
+        claimsPlainEnter = false;
+        if (lastOverlayKey !== null && lastOverlayKey !== "") {
+          source.setOverlayKeys([]);
+        }
         if (lastClaimedKey !== null && lastClaimedKey !== "") {
           source.setClaimedShortcuts([]);
         }
+        lastOverlayKey = null;
         lastClaimedKey = null;
       };
     },

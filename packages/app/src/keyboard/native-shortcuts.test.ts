@@ -464,6 +464,122 @@ describe("hardware source adapter", () => {
     detach();
     keybindingRegistry.dispose();
   });
+
+  it("routes unmodified chord-continuation Enter through setOverlayKeys and preserves overlay Enter", async () => {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { createActionScopeStore } = await import("./internal/action-scope-store");
+    const { createActionRegistry } = await import("./internal/action-registry");
+    const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
+    const { overlays } = await import("./internal/overlays");
+
+    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const keybindingRegistry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let ran = 0;
+    actionRegistry.registerAction({
+      id: "inbox/chord.enter",
+      title: "Chord Enter",
+      run: () => {
+        ran += 1;
+      },
+    });
+    keybindingRegistry.registerBinding({
+      id: "chord-plain-enter",
+      actionId: "inbox/chord.enter",
+      combo: "Cmd+K Enter",
+    });
+
+    const overlayKeySnapshots: string[][] = [];
+    const claimedSnapshots: string[][] = [];
+    const source = createHardwareKeyboardSource(
+      {
+        subscribe: () => () => {},
+        setOverlayKeys(keys) {
+          overlayKeySnapshots.push([...keys]);
+        },
+        setClaimedShortcuts(shortcuts) {
+          claimedSnapshots.push(shortcuts.map((s) => s.code));
+        },
+      },
+      { keybindingRegistry, scopeStore },
+    );
+
+    const detach = source.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    });
+
+    expect(overlayKeySnapshots).toEqual([[]]);
+    expect(claimedSnapshots).toEqual([[]]);
+
+    // Step 1 on Cmd+K awaits plain Enter: setOverlayKeys includes "Enter", setClaimedShortcuts does NOT.
+    keybindingRegistry.dispatchKeyDown({
+      key: "k",
+      code: "KeyK",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(overlayKeySnapshots).toEqual([[], ["Enter"]]);
+    expect(claimedSnapshots).toEqual([[]]);
+
+    // Completing the chord removes "Enter" from setOverlayKeys.
+    keybindingRegistry.dispatchKeyDown({
+      key: "Enter",
+      code: "Enter",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(ran).toBe(1);
+    expect(overlayKeySnapshots).toEqual([[], ["Enter"], []]);
+
+    // When an overlay also holds "Enter", completing the chord preserves "Enter" in setOverlayKeys.
+    const releaseOverlay = overlays.register({
+      getLayer: () => 20,
+      getKeys: () => ["Enter"],
+      onKeyDown: () => false,
+    });
+    expect(overlayKeySnapshots).toEqual([[], ["Enter"], [], ["Enter"]]);
+
+    keybindingRegistry.dispatchKeyDown({
+      key: "k",
+      code: "KeyK",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      repeat: false,
+    });
+    // Overlay already holds "Enter", so setOverlayKeys is not called redundantly.
+    expect(overlayKeySnapshots).toHaveLength(4);
+
+    keybindingRegistry.dispatchKeyDown({
+      key: "Enter",
+      code: "Enter",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(ran).toBe(2);
+    expect(overlayKeySnapshots).toHaveLength(4);
+
+    releaseOverlay();
+    expect(overlayKeySnapshots).toEqual([[], ["Enter"], [], ["Enter"], []]);
+
+    detach();
+    keybindingRegistry.dispose();
+  });
 });
 
 function modifierKey(
