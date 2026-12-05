@@ -15,9 +15,9 @@ import {
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
-  Dimensions,
   Platform,
   Pressable,
+  useWindowDimensions,
   View,
   type PointerEvent,
   type StyleProp,
@@ -119,6 +119,7 @@ export function useAnchoredPosition({
    */
   flipHorizontal?: boolean;
 }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<Size | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
@@ -129,7 +130,6 @@ export function useAnchoredPosition({
     if (!contentSize) return null;
     if (!scrollable) return contentSize;
 
-    const { height: screenHeight } = Dimensions.get("window");
     const viewportMaxHeight = Math.max(screenHeight - 16, 0);
     const resolvedMaxHeight =
       typeof maxHeight === "number" ? Math.min(maxHeight, viewportMaxHeight) : viewportMaxHeight;
@@ -138,7 +138,7 @@ export function useAnchoredPosition({
       width: contentSize.width,
       height: Math.min(contentSize.height, resolvedMaxHeight),
     };
-  }, [contentSize, scrollable, maxHeight]);
+  }, [contentSize, scrollable, maxHeight, screenHeight]);
 
   useEffect(() => {
     if (!open) {
@@ -172,12 +172,12 @@ export function useAnchoredPosition({
     return () => {
       cancelled = true;
     };
-  }, [anchorRect, anchorRef, open]);
+    // A resize moves the anchor and changes the display area, so both measurements repeat.
+  }, [anchorRect, anchorRef, open, screenWidth, screenHeight]);
 
   useEffect(() => {
     if (!triggerRect || !visibleContentSize) return;
 
-    const { width: screenWidth, height: screenHeight } = Dimensions.get("window");
     // measureInWindow and Modal both use full-screen coordinates, so the display area starts at 0.
     const heldSide = heldSideRef.current;
     const result = computePosition({
@@ -193,7 +193,16 @@ export function useAnchoredPosition({
 
     setPosition(holdSurfaceEdge(result, visibleContentSize.height));
     setActualPlacement(result.actualPlacement);
-  }, [triggerRect, visibleContentSize, side, align, offset, flipHorizontal]);
+  }, [
+    triggerRect,
+    visibleContentSize,
+    screenWidth,
+    screenHeight,
+    side,
+    align,
+    offset,
+    flipHorizontal,
+  ]);
 
   const onContentLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -206,7 +215,14 @@ export function useAnchoredPosition({
     [],
   );
 
-  return { position, actualPlacement, contentSize, visibleContentSize, onContentLayout };
+  return {
+    position,
+    actualPlacement,
+    contentSize,
+    visibleContentSize,
+    onContentLayout,
+    screenWidth,
+  };
 }
 
 export interface AnchoredSurfaceProps {
@@ -270,17 +286,18 @@ export function AnchoredSurface({
 }: AnchoredSurfaceProps): ReactElement | null {
   const { t } = useTranslation();
   const surfaceNativeID = useId();
-  const { position, actualPlacement, visibleContentSize, onContentLayout } = useAnchoredPosition({
-    open,
-    anchorRect,
-    anchorRef,
-    side,
-    align,
-    offset,
-    scrollable,
-    maxHeight,
-    flipHorizontal,
-  });
+  const { position, actualPlacement, visibleContentSize, onContentLayout, screenWidth } =
+    useAnchoredPosition({
+      open,
+      anchorRect,
+      anchorRef,
+      side,
+      align,
+      offset,
+      scrollable,
+      maxHeight,
+      flipHorizontal,
+    });
 
   // The surface is placed once both measurements land. Until then it sits off-screen so it can
   // be measured, and it must not animate: an entering animation that ran there would be over
@@ -306,7 +323,6 @@ export function AnchoredSurface({
 
   const frame = useMemo(() => surfaceFrameStyles(position), [position]);
   const frameStyle = useMemo<StyleProp<ViewStyle>>(() => {
-    const { width: screenWidth } = Dimensions.get("window");
     const resolvedWidthStyle: ViewStyle = fullWidth
       ? { width: screenWidth - horizontalPadding * 2 }
       : fitSurfaceWidth({ width, minWidth, maxWidth }, screenWidth);
@@ -324,6 +340,7 @@ export function AnchoredSurface({
     width,
     minWidth,
     maxWidth,
+    screenWidth,
     frame.surface,
     actualPlacement,
     align,
