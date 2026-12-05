@@ -107,10 +107,26 @@ export function isDefaultAgentCreateConfigUnattended(
   return input.availableModes.some((mode) => mode.id === input.modeId && isUnattendedMode(mode));
 }
 
+const MODE_COLOR_TIER_RANK = {
+  planning: 1,
+  safe: 2,
+  moderate: 3,
+  dangerous: 4,
+} as const;
+
+export type AgentModeRank = (typeof MODE_COLOR_TIER_RANK)[keyof typeof MODE_COLOR_TIER_RANK];
+
+function isRankedColorTier(
+  colorTier: string | undefined,
+): colorTier is keyof typeof MODE_COLOR_TIER_RANK {
+  return colorTier !== undefined && Object.hasOwn(MODE_COLOR_TIER_RANK, colorTier);
+}
+
 /**
  * Combines runtime/session modes with definition/catalog modes so runtime entries
  * keep their dynamic fields while inheriting static metadata (`icon`, `colorTier`,
- * `isUnattended`) from provider definitions.
+ * `isUnattended`) from provider definitions. `colorTier` may instead hold a user's
+ * display color, which must not displace a permission tier from either side.
  */
 export function mergeAgentModeMetadata(
   primary: readonly AgentMode[] | undefined,
@@ -123,6 +139,10 @@ export function mergeAgentModeMetadata(
   const merged: AgentMode[] = [];
   for (const mode of primary ?? []) {
     const fallback = byId.get(mode.id);
+    const colorTier =
+      [mode.colorTier, fallback?.colorTier].find(isRankedColorTier) ??
+      mode.colorTier ??
+      fallback?.colorTier;
     merged.push(
       fallback
         ? {
@@ -130,9 +150,7 @@ export function mergeAgentModeMetadata(
             ...(mode.icon !== undefined || fallback.icon !== undefined
               ? { icon: mode.icon ?? fallback.icon }
               : {}),
-            ...(mode.colorTier !== undefined || fallback.colorTier !== undefined
-              ? { colorTier: mode.colorTier ?? fallback.colorTier }
-              : {}),
+            ...(colorTier !== undefined ? { colorTier } : {}),
             ...(mode.isUnattended !== undefined || fallback.isUnattended !== undefined
               ? { isUnattended: mode.isUnattended ?? fallback.isUnattended }
               : {}),
@@ -146,15 +164,6 @@ export function mergeAgentModeMetadata(
   }
   return merged;
 }
-
-const MODE_COLOR_TIER_RANK = {
-  planning: 1,
-  safe: 2,
-  moderate: 3,
-  dangerous: 4,
-} as const;
-
-export type AgentModeRank = (typeof MODE_COLOR_TIER_RANK)[keyof typeof MODE_COLOR_TIER_RANK];
 
 export interface AgentModePrivilege {
   provider: AgentProvider;
@@ -191,10 +200,9 @@ export function classifyModePrivilege(input: {
   const matched = effectiveModeId
     ? input.availableModes.find((mode) => mode.id === effectiveModeId)
     : undefined;
-  const rank =
-    matched?.colorTier && Object.hasOwn(MODE_COLOR_TIER_RANK, matched.colorTier)
-      ? MODE_COLOR_TIER_RANK[matched.colorTier as keyof typeof MODE_COLOR_TIER_RANK]
-      : null;
+  const rank = isRankedColorTier(matched?.colorTier)
+    ? MODE_COLOR_TIER_RANK[matched.colorTier]
+    : null;
   return {
     provider: input.provider,
     explicitModeId: input.modeId,

@@ -171,7 +171,9 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-async function createHarness(options: { openCodeDefaults?: ProviderOptions } = {}) {
+async function createHarness(
+  options: { openCodeDefaults?: ProviderOptions; openCodeModes?: AgentMode[] } = {},
+) {
   const logger = createTestLogger();
   const workdir = await mkdtemp(join(tmpdir(), "agent-caller-policy-test-"));
   const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
@@ -192,7 +194,7 @@ async function createHarness(options: { openCodeDefaults?: ProviderOptions } = {
     ]),
     opencode: new StubClient(
       "opencode",
-      [
+      options.openCodeModes ?? [
         { id: "plan", label: "Plan" },
         { id: "build", label: "Build" },
         { id: "paseo-custom", label: "Custom", colorTier: "#ff6b6b" },
@@ -851,6 +853,44 @@ describe("agent MCP caller authorization policy", () => {
     ).resolves.toMatchObject({
       structuredContent: expect.objectContaining({ id: baseSchedule.id }),
     });
+  });
+
+  it("ranks a colored OpenCode agent by its built-in tier and keeps the color", async () => {
+    const h = await createHarness({
+      openCodeModes: [
+        { id: "plan", label: "Plan", colorTier: "#ff6b6b" },
+        { id: "build", label: "Build", colorTier: "#4ecdc4" },
+        { id: "review", label: "Review", colorTier: "#ffd166" },
+      ],
+    });
+    const modes = await h.realSnapshots.listModes({
+      provider: "opencode",
+      cwd: h.workdir,
+      wait: true,
+    });
+    const claudeCaller = await h.spawn("claude", { modeId: "default" });
+    const openCodePlanCaller = await h.spawn("opencode", { modeId: "plan" });
+    const create = (callerId: string, provider: string, modeId: string) =>
+      h.catalogFor(callerId).executeTool("create_agent", {
+        provider,
+        title: "Child",
+        initialPrompt: "Hi",
+        settings: { modeId },
+      });
+
+    expect(modes.map((mode) => mode.colorTier)).toEqual(["#ff6b6b", "#4ecdc4", "#ffd166"]);
+    await expect(create(claudeCaller.id, "opencode/model", "plan")).resolves.toMatchObject({
+      structuredContent: expect.objectContaining({ currentModeId: "plan" }),
+    });
+    await expect(create(openCodePlanCaller.id, "claude/sonnet", "plan")).resolves.toMatchObject({
+      structuredContent: expect.objectContaining({ currentModeId: "plan" }),
+    });
+    await expect(create(openCodePlanCaller.id, "opencode/model", "build")).rejects.toThrow(
+      "cannot set more permissive mode 'build'",
+    );
+    await expect(create(claudeCaller.id, "opencode/model", "review")).rejects.toThrow(
+      "cannot switch to unclassified mode 'review'",
+    );
   });
 
   it("preserves unattended parent orchestration, owner calls, and provider-owned classifyMode semantics", async () => {
