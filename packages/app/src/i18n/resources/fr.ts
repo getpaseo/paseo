@@ -3273,6 +3273,8 @@ export const fr: TranslationResources = {
         newTab: "Nouvel onglet",
         closeCurrentTab: "Fermer l’onglet actuel",
         jumpToWorkspace: "Aller à l’espace de travail",
+        switchRecentWorkspace: "Basculer vers un espace de travail récent",
+        switchRecentWorkspaceReverse: "Basculer vers un espace de travail récent (sens inverse)",
         jumpToTab: "Aller à l’onglet",
         previousWorkspace: "Espace de travail précédent",
         nextWorkspace: "Espace de travail suivant",
@@ -3909,5 +3911,17 @@ export const fr: TranslationResources = {
     destinationLabel: "Lien",
     alwaysAllow: "Toujours autoriser les liens {{protocol}}",
     open: "Ouvrir",
+  },
+  workspaceSwitcher: {
+    title: "Espaces de travail récents",
+    empty: "Aucun espace de travail récent",
+    hints: {
+      cycleKey: "Tab",
+      cycle: "parcourir",
+      jump: "accéder",
+      releaseKey: "Relâcher {{modifier}}",
+      switch: "ouvrir",
+      cancel: "annuler",
+    },
   },
 };

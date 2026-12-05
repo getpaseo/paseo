@@ -55,6 +55,7 @@ interface BrowserKeyboardHostContents extends BrowserKeyboardContentsIdentity {
 interface BrowserKeyboardGuest {
   contents: BrowserKeyboardGuestContents;
   hostContents: BrowserKeyboardHostContents;
+  awaitingKeyUp: boolean;
 }
 
 export class BrowserKeyboard {
@@ -94,7 +95,7 @@ export class BrowserKeyboard {
     ) {
       return;
     }
-    const guest: BrowserKeyboardGuest = input;
+    const guest: BrowserKeyboardGuest = { ...input, awaitingKeyUp: false };
     this.attachedGuestsByWebContentsId.set(webContentsId, guest);
 
     input.contents.once("destroyed", () => {
@@ -156,6 +157,7 @@ export class BrowserKeyboard {
     ) {
       return;
     }
+    guest.awaitingKeyUp = input.control || input.alt || input.meta;
     guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, input);
   }
 
@@ -169,6 +171,29 @@ export class BrowserKeyboard {
     event: BrowserKeyboardInputEvent,
     input: Electron.Input,
   ): void {
+    if (input.type === "keyUp") {
+      if (!guest.awaitingKeyUp) {
+        return;
+      }
+      if (!input.control && !input.alt && !input.meta) {
+        guest.awaitingKeyUp = false;
+      }
+      if (!guest.hostContents.isDestroyed()) {
+        guest.hostContents.send(SHORTCUT_OUTPUT_CHANNEL, {
+          alt: input.alt,
+          browserId: registration.browserId,
+          code: input.code,
+          control: input.control,
+          key: input.key,
+          meta: input.meta,
+          phase: "up",
+          repeat: input.isAutoRepeat,
+          shift: input.shift,
+        });
+      }
+      return;
+    }
+
     const policy = this.policiesByHostWebContentsId.get(registration.hostWebContentsId);
     const matchInput = {
       alt: input.alt,

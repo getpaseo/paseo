@@ -435,6 +435,26 @@ describe("routeKeyboardShortcut — toggle dialogs", () => {
   });
 });
 
+describe("routeKeyboardShortcut — workspace.switcher.cycle", () => {
+  it("routes forward and backward cycle deltas", () => {
+    expect(
+      routeKeyboardShortcut(
+        { action: "workspace.switcher.cycle", payload: { delta: 1 } },
+        makeCtx(),
+      ),
+    ).toEqual<ShortcutAction>({ kind: "workspace-switcher-cycle", delta: 1 });
+    expect(
+      routeKeyboardShortcut(
+        { action: "workspace.switcher.cycle", payload: { delta: -1 } },
+        makeCtx(),
+      ),
+    ).toEqual<ShortcutAction>({ kind: "workspace-switcher-cycle", delta: -1 });
+    expect(
+      routeKeyboardShortcut({ action: "workspace.switcher.cycle", payload: null }, makeCtx()),
+    ).toEqual<ShortcutAction>({ kind: "none" });
+  });
+});
+
 describe("routeKeyboardShortcut — unknown actions", () => {
   it("returns none for unknown action ids", () => {
     expect(

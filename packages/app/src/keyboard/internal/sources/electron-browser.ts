@@ -21,6 +21,7 @@ export interface BrowserShortcutPrefix {
 
 export interface BrowserShortcutInput extends KeyboardShortcutInput {
   browserId: string;
+  phase?: "up";
 }
 
 export interface BrowserKeyboardPolicy {
@@ -65,7 +66,8 @@ export function parseBrowserShortcutInput(value: unknown): BrowserShortcutInput 
     typeof value.control !== "boolean" ||
     typeof value.meta !== "boolean" ||
     typeof value.shift !== "boolean" ||
-    (value.repeat !== undefined && typeof value.repeat !== "boolean")
+    (value.repeat !== undefined && typeof value.repeat !== "boolean") ||
+    (value.phase !== undefined && value.phase !== "down" && value.phase !== "up")
   ) {
     return null;
   }
@@ -79,6 +81,7 @@ export function parseBrowserShortcutInput(value: unknown): BrowserShortcutInput 
     metaKey: value.meta,
     shiftKey: value.shift,
     repeat: value.repeat ?? false,
+    ...(value.phase === "up" ? { phase: "up" as const } : {}),
   };
 }
 
@@ -221,8 +224,13 @@ export function attachElectronBrowserSource(
   const subscription = source.subscribe((payload) => {
     const input = parseBrowserShortcutInput(payload);
     if (!input) return;
+    const event = { ...input, preventDefault() {}, stopPropagation() {} };
+    if (input.phase === "up") {
+      handlers.keyUp(event);
+      return;
+    }
     handlers.keyDown({
-      event: { ...input, preventDefault() {}, stopPropagation() {} },
+      event,
       focusScope: "browser",
       captureFocusRestore: () => source.captureFocusRestore(input.browserId),
     });

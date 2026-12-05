@@ -3220,6 +3220,8 @@ export const ko: TranslationResources = {
         newTab: "새 탭",
         closeCurrentTab: "현재 탭 닫기",
         jumpToWorkspace: "워크스페이스로 이동",
+        switchRecentWorkspace: "최근 워크스페이스 전환",
+        switchRecentWorkspaceReverse: "최근 워크스페이스 전환(역순)",
         jumpToTab: "탭으로 이동",
         previousWorkspace: "이전 워크스페이스",
         nextWorkspace: "다음 워크스페이스",
@@ -3843,5 +3845,17 @@ export const ko: TranslationResources = {
     destinationLabel: "링크",
     alwaysAllow: "{{protocol}} 링크 항상 허용",
     open: "열기",
+  },
+  workspaceSwitcher: {
+    title: "최근 워크스페이스",
+    empty: "최근 워크스페이스 없음",
+    hints: {
+      cycleKey: "Tab",
+      cycle: "이동",
+      jump: "바로가기",
+      releaseKey: "{{modifier}} 떼기",
+      switch: "전환",
+      cancel: "취소",
+    },
   },
 };

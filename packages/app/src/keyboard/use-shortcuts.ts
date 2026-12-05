@@ -15,6 +15,7 @@ import {
   type ChordState,
   buildEffectiveBindings,
   getWorkspaceIndexJumpModifierKey,
+  getWorkspaceSwitcherReleaseModifier,
 } from "@/keyboard/keyboard-shortcuts";
 import { shouldPublishBrowserShortcutPolicy } from "@/keyboard/internal/sources/electron-browser";
 import type { KeyboardShortcutPayload } from "@/keyboard/actions";
@@ -30,9 +31,16 @@ import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-over
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import {
   type ActiveWorkspaceSelection,
+  getLastWorkspaceSelection,
   navigateToLastWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import {
+  cancelWorkspaceSwitcherIfPending,
+  handleWorkspaceSwitcherBlur,
+  handleWorkspaceSwitcherKeyUp,
+  triggerWorkspaceSwitcherCycle,
+} from "@/workspace-switcher";
 
 export function useKeyboardShortcuts({
   enabled,
@@ -128,6 +136,22 @@ export function useKeyboardShortcuts({
         };
         navigateToWorkspace({ serverId: action.serverId, workspaceId: action.workspaceId });
         return true;
+      case "workspace-switcher-cycle": {
+        const currentWorkspace = activeWorkspaceSelection
+          ? (getLastWorkspaceSelection() ?? activeWorkspaceSelection)
+          : null;
+        const releaseModifier = getWorkspaceSwitcherReleaseModifier({
+          delta: action.delta,
+          isMac,
+          usesDesktopBindings,
+          bindings,
+        });
+        return triggerWorkspaceSwitcherCycle({
+          delta: action.delta,
+          releaseModifier,
+          currentWorkspace,
+        });
+      }
       case "navigate-last-workspace":
         if (navigateToLastWorkspace()) {
           return true;
@@ -225,6 +249,11 @@ export function useKeyboardShortcuts({
   const beforeResolve = useStableEvent((input: KeyboardSourceInput) => {
     const event = input.event;
     const key = event.key ?? "";
+    if (key === "Escape" && cancelWorkspaceSwitcherIfPending()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return false;
+    }
     if (key === "Escape" && pathname.startsWith("/settings") && !isMobile && hasActiveOverlay()) {
       return false;
     }
@@ -262,6 +291,7 @@ export function useKeyboardShortcuts({
 
   const handleKeyUp = useStableEvent((event: KeyboardInputEvent) => {
     heldModifiers.handleKeyUp(event);
+    handleWorkspaceSwitcherKeyUp(event);
     const key = event.key ?? "";
     if (key === badgeModifierKey) {
       setBadgeModifierDown(false);
@@ -270,6 +300,7 @@ export function useKeyboardShortcuts({
 
   const handleBlur = useStableEvent(() => {
     heldModifiers.reset();
+    handleWorkspaceSwitcherBlur();
     resetModifiers();
   });
 
