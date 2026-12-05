@@ -47,6 +47,45 @@ describe("checkout status projection", () => {
     ).toMatchObject({ forgeWeb: payload.forgeWeb });
   });
 
+  test("publishes the repository default and the branch the worktree base stands for", () => {
+    const snapshot: WorkspaceGitRuntimeSnapshot = {
+      cwd: "/repo/.paseo/worktrees/on-main",
+      git: {
+        isGit: true,
+        repoRoot: "/repo/.paseo/worktrees/on-main",
+        mainRepoRoot: "/repo",
+        currentBranch: "main",
+        remoteUrl: "git@github.com:acme/repo.git",
+        isPaseoOwnedWorktree: true,
+        isDirty: false,
+        baseRef: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+        aheadBehind: null,
+        upstreamRef: "refs/remotes/origin/main",
+        aheadOfOrigin: 0,
+        behindOfOrigin: 0,
+        hasRemote: true,
+        diffStat: null,
+      },
+      forge: { featuresEnabled: true, authState: "authenticated", pullRequest: null, error: null },
+    };
+
+    const payload = buildCheckoutStatusPayloadFromSnapshot({
+      cwd: snapshot.cwd,
+      requestId: "req-1",
+      snapshot,
+    });
+
+    expect(
+      CheckoutStatusResponseSchema.parse({ type: "checkout_status_response", payload }).payload,
+    ).toMatchObject({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+  });
+
   test("includes repository identity fields on the PR status wire payload", () => {
     const payload = normalizeCheckoutPrStatusPayload(
       {

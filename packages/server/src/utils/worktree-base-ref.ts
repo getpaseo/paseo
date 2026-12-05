@@ -195,6 +195,16 @@ export interface BaseBranch {
   branch: string;
 }
 
+// `remotes` is sorted longest first, so `team/company` claims its refs before `team`.
+function branchOfQualifiedRef(remotes: string[], baseRef: string): BaseBranch | null {
+  if (baseRef.startsWith("refs/heads/")) {
+    return { remote: null, branch: baseRef.slice("refs/heads/".length) };
+  }
+  if (!baseRef.startsWith("refs/remotes/")) return null;
+  const remote = remotes.find((name) => baseRef.startsWith(`refs/remotes/${name}/`));
+  return remote ? { remote, branch: baseRef.slice(`refs/remotes/${remote}/`.length) } : null;
+}
+
 /**
  * Reads the branch a base ref stands for from its conventional spelling: `refs/heads/<branch>`, or
  * `refs/remotes/<remote>/<branch>` for the longest configured remote name. Returns null for tags,
@@ -205,27 +215,113 @@ export async function resolveBaseRefBranch(
   baseRef: string,
   git: RunGitCommand = runGitCommand,
 ): Promise<BaseBranch | null> {
-  if (baseRef.startsWith("refs/heads/")) {
-    return { remote: null, branch: baseRef.slice("refs/heads/".length) };
-  }
-  if (!baseRef.startsWith("refs/remotes/")) return null;
-  const remote = (await readRemotes(cwd, git)).find((name) =>
-    baseRef.startsWith(`refs/remotes/${name}/`),
-  );
-  return remote ? { remote, branch: baseRef.slice(`refs/remotes/${remote}/`.length) } : null;
+  if (!baseRef.startsWith("refs/remotes/")) return branchOfQualifiedRef([], baseRef);
+  return branchOfQualifiedRef(await readRemotes(cwd, git), baseRef);
 }
 
-/**
- * The name of the branch the repository's default base ref stands for. A cached tracking ref whose
- * remote is no longer configured still names its branch after the remote's segment.
- */
+// A cached tracking ref whose remote is no longer configured still names its branch after the
+// remote's segment.
+function defaultBranchName(s: Snapshot, defaultBaseRef: string): string {
+  return (
+    branchOfQualifiedRef(s.remotes, defaultBaseRef)?.branch ?? branchNameFromRef(defaultBaseRef)
+  );
+}
+
+/** The name of the branch the repository's default base ref stands for. */
 export async function resolveRepositoryDefaultBranch(
   cwd: string,
   git: RunGitCommand = runGitCommand,
 ): Promise<string | null> {
-  const ref = await resolveRepositoryDefaultBaseRef(cwd, git);
-  if (!ref) return null;
-  return (await resolveBaseRefBranch(cwd, ref, git))?.branch ?? branchNameFromRef(ref);
+  const s = await readRefs(cwd, git);
+  const ref = await defaultRef(cwd, s, git);
+  return ref ? defaultBranchName(s, ref) : null;
+}
+
+/** The branch a checkout's base stands for, and whether the checkout is on it. */
+export interface CheckoutBaseBranch extends BaseBranch {
+  /**
+   * The current branch is the base: the local branch the base names, or a branch whose upstream is
+   * the remote base. A branch that only shares the remote base's name is not on it.
+   */
+  isCurrent: boolean;
+}
+
+export interface CheckoutBase {
+  /** What a worktree created from this repository starts from when no base is named. */
+  defaultBaseRef: string | null;
+  /**
+   * What the checkout compares against: its stored base, else the default branch by name, so a
+   * checkout on that branch is on its base whichever remote it tracks.
+   */
+  baseRef: string | null;
+  /** Null for a tag or commit base, and for a tracking ref of a remote that is gone. */
+  baseRefBranch: CheckoutBaseBranch | null;
+}
+
+function isCommitBaseRef(ref: string): boolean {
+  return ref.startsWith("refs/tags/") || /^[0-9a-f]{40,64}$/i.test(ref);
+}
+
+function checkoutBaseBranch(
+  s: Snapshot,
+  baseRef: string,
+  checkedOut: string | null,
+): CheckoutBaseBranch | null {
+  if (isCommitBaseRef(baseRef)) return null;
+  // Legacy metadata and the default name a bare branch, which stands for the local branch.
+  const branch = baseRef.startsWith("refs/")
+    ? branchOfQualifiedRef(s.remotes, baseRef)
+    : { remote: null, branch: baseRef };
+  if (!branch) return null;
+  const isCurrent =
+    checkedOut !== null &&
+    (branch.remote === null ? branch.branch === checkedOut : tracked(s, checkedOut) === baseRef);
+  return { ...branch, isCurrent };
+}
+
+/**
+ * Resolves the base a checkout reports in one read of the refs: the repository default and the
+ * branch the checkout's base stands for. `git` runs the reads, so a background refresh keeps them in
+ * its lane.
+ */
+export async function resolveCheckoutBase(
+  cwd: string,
+  checkout: { storedBaseRef: string | null; currentBranch: string | null },
+  git: RunGitCommand = runGitCommand,
+): Promise<CheckoutBase> {
+  const s = await readRefs(cwd, git);
+  const defaultBaseRef = await defaultRef(cwd, s, git);
+  const baseRef =
+    checkout.storedBaseRef ?? (defaultBaseRef ? defaultBranchName(s, defaultBaseRef) : null);
+  return {
+    defaultBaseRef,
+    baseRef,
+    baseRefBranch: baseRef ? checkoutBaseBranch(s, baseRef, checkout.currentBranch) : null,
+  };
+}
+
+/**
+ * The remote branch a local branch stands for: its upstream when the upstream carries the same
+ * branch name. Reads only that branch's config, not its ahead/behind counts; the caller confirms
+ * the tracking ref exists.
+ */
+export async function resolveTrackedBaseRef(
+  cwd: string,
+  branch: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string | null> {
+  const local = `refs/heads/${branch}`;
+  const { stdout } = await git(
+    ["for-each-ref", "--format=%(refname)%00%(upstream)%00%(upstream:remoteref)", local],
+    { cwd },
+  );
+  for (const line of stdout.split("\n")) {
+    const [ref, upstream, upstreamSource] = line.split("\0");
+    if (ref === local && upstreamSource === local && upstream?.startsWith("refs/remotes/")) {
+      return upstream;
+    }
+  }
+  return null;
 }
 
 /**

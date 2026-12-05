@@ -4647,6 +4647,109 @@ const x = 1;
     });
   });
 
+  // New Workspace preselects the default the daemon reports, and Git actions read whether the
+  // checkout is on its base from the daemon instead of parsing refs.
+  describe("the base a checkout reports", () => {
+    it("reports the repository default while the checkout sits on a feature branch", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        currentBranch: "feature",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: null, isCurrent: false },
+      });
+
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: null, isCurrent: true },
+      });
+    });
+
+    it("recognizes a worktree checked out on the default branch as on its base", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repoDir });
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "on-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+      const feature = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        branchName: "feature",
+        baseBranch: "main",
+        worktreeSlug: "feature",
+        paseoHome,
+      });
+
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+      });
+      expect(await getCheckoutStatus(feature.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "feature",
+        baseRefExact: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      });
+    });
+
+    it("reports a branch that only shares its name with a remote base as off base", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--unset-upstream", "main"], { cwd: repoDir });
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "untracked-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      });
+    });
+
+    it("compares a fork's checkout against the upstream its default branch tracks", async () => {
+      const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
+      // The fork's origin holds the default branch as it was when the fork was made.
+      execFileSync("git", ["remote", "add", "origin", join(tempDir, "fork.git")], {
+        cwd: repoDir,
+      });
+      execFileSync("git", ["update-ref", "refs/remotes/origin/main", "refs/heads/main"], {
+        cwd: repoDir,
+      });
+      commitFile(cloneDir, "upstream.txt", "upstream\n", "upstream moved on");
+      execFileSync("git", ["push"], { cwd: cloneDir });
+      execFileSync("git", ["fetch", "upstream"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+      commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 1, behind: 1 },
+        baseRefBranch: { branch: "main", remote: null, isCurrent: false },
+      });
+
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "fork-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        baseRefExact: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: true },
+      });
+    });
+  });
+
   it("merges to stored baseRefName when baseRef is not provided", async () => {
     // Create a non-default base branch with a unique commit.
     execFileSync("git", ["checkout", "-b", "develop"], { cwd: repoDir });

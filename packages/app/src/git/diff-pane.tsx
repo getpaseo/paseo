@@ -471,6 +471,7 @@ interface ChangesPullRequestLinkModel extends Pick<PrHint, "forge" | "number" | 
 
 interface ChangesRepositoryToolbarModel {
   baseRef: string | null;
+  hasRemote: boolean;
   isWorktree: boolean;
   branchName: string | null;
   cwd: string;
@@ -499,6 +500,7 @@ interface ChangesHeaderProps {
 
 interface BuildChangesHeaderModelInput {
   baseRef: string | null;
+  hasRemote: boolean;
   isWorktree: boolean;
   branchName: string | null;
   committedDescription?: string;
@@ -524,6 +526,7 @@ function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
   return {
     repository: {
       baseRef: input.baseRef,
+      hasRemote: input.hasRemote,
       isWorktree: input.isWorktree,
       branchName: input.branchName,
       cwd: input.cwd,
@@ -672,6 +675,7 @@ function ChangesRepositoryToolbar({
               workspaceId={model.workspaceId}
               cwd={model.cwd}
               baseRef={model.baseRef}
+              hasRemote={model.hasRemote}
             />
           </>
         ) : null}
@@ -1894,6 +1898,7 @@ export function ChangesSurface({
     () =>
       buildChangesHeaderModel({
         baseRef: baseRef ?? null,
+        hasRemote: status?.isGit === true && status.hasRemote,
         isWorktree: isManagedWorktree(status),
         branchName: currentBranchName,
         committedDescription: committedDiffDescription,

@@ -1,8 +1,11 @@
 import {
   resolveBaseRefBranch,
   resolveBaseRefInput,
+  resolveCheckoutBase,
   resolveRepositoryDefaultBranch,
+  resolveTrackedBaseRef,
   type BaseBranch,
+  type CheckoutBaseBranch,
 } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { resolve, dirname, basename } from "path";
@@ -885,6 +888,9 @@ export interface CheckoutStatusGitNonPaseo {
   baseRef: string | null;
   baseRefExact?: string | null;
   comparisonBaseRef?: string | null;
+  // What a worktree created from this repository starts from when no base is named.
+  defaultBaseRef: string | null;
+  baseRefBranch: CheckoutBaseBranch | null;
   aheadBehind: AheadBehind | null;
   // Remote-tracking ref for currentBranch, e.g. "refs/remotes/origin/main". Null when the
   // branch has no upstream or git could not resolve it. aheadOfOrigin/behindOfOrigin are
@@ -915,6 +921,8 @@ export interface CheckoutStatusGitPaseo {
   baseRef: string;
   baseRefExact?: string | null;
   comparisonBaseRef?: string | null;
+  defaultBaseRef: string | null;
+  baseRefBranch: CheckoutBaseBranch | null;
   aheadBehind: AheadBehind | null;
   upstreamRef: string | null;
   aheadOfOrigin: number | null;
@@ -980,6 +988,8 @@ export type CheckoutSnapshotFacts =
       paseoWorktree: PaseoWorktreeForCwd;
       storedBaseRef: string | null;
       resolvedBaseRef: string | null;
+      defaultBaseRef: string | null;
+      baseRefBranch: CheckoutBaseBranch | null;
       mainRepoRoot: string | null;
       comparisonBaseRef: string | null;
       branchRemoteName: string | null;
@@ -1750,11 +1760,21 @@ async function resolveBestComparisonBaseRef(
     throw new Error(`Base ref not found: ${baseRef}`);
   }
   const normalized = normalizeComparisonBaseRefName(baseRef);
-  const [hasLocal, hasOrigin] = await Promise.all([
+  // A bare name stands for the remote branch it tracks, as it does when a worktree is created,
+  // so a fork's `main` tracking `upstream/main` compares against upstream rather than origin.
+  const [tracked, hasLocal, hasOrigin] = await Promise.all([
+    resolveTrackedBaseRef(cwd, normalized.localName, getRunGitCommand(context)),
     doesGitRefExist(cwd, `refs/heads/${normalized.localName}`, context),
     doesGitRefExist(cwd, `refs/remotes/origin/${normalized.localName}`, context),
   ]);
 
+  const originRef = `refs/remotes/${normalized.originRef}`;
+  if (
+    tracked &&
+    (tracked === originRef ? hasOrigin : await doesGitRefExist(cwd, tracked, context))
+  ) {
+    return tracked;
+  }
   if (hasOrigin) {
     return normalized.originRef;
   }
@@ -2277,10 +2297,15 @@ async function collectCheckoutSnapshotFacts(
     ? await readPaseoWorktreeMetadata(inspected.paseoWorktree.worktreeRoot)
     : null;
   const storedBaseRef = storedBaseRefFromMetadata(paseoWorktreeMetadata);
-  // Without a stored base, the checkout compares against the repository default by its branch
-  // name, so a checkout on that branch is recognized as on base.
-  const resolvedBaseRef =
-    storedBaseRef ?? (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context)));
+  const {
+    defaultBaseRef,
+    baseRef: resolvedBaseRef,
+    baseRefBranch,
+  } = await resolveCheckoutBase(
+    cwd,
+    { storedBaseRef, currentBranch: inspected.currentBranch },
+    getRunGitCommand(context),
+  );
   const mainRepoRoot = await getMainRepoRootFromCommonDir(
     cwd,
     inspected.gitCommonDir,
@@ -2354,6 +2379,8 @@ async function collectCheckoutSnapshotFacts(
     paseoWorktree: inspected.paseoWorktree,
     storedBaseRef,
     resolvedBaseRef,
+    defaultBaseRef,
+    baseRefBranch,
     mainRepoRoot,
     comparisonBaseRef,
     branchRemoteName,
@@ -2612,6 +2639,8 @@ export async function getCheckoutStatus(
       baseRef: displayBaseRef ?? baseRef,
       baseRefExact: baseRef,
       comparisonBaseRef,
+      defaultBaseRef: facts.defaultBaseRef,
+      baseRefBranch: facts.baseRefBranch,
       aheadBehind,
       ...upstream,
       ...remotes,
@@ -2630,6 +2659,8 @@ export async function getCheckoutStatus(
     baseRef: displayBaseRef,
     baseRefExact: baseRef,
     comparisonBaseRef,
+    defaultBaseRef: facts.defaultBaseRef,
+    baseRefBranch: facts.baseRefBranch,
     aheadBehind,
     ...upstream,
     ...remotes,

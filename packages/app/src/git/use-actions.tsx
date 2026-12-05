@@ -12,11 +12,11 @@ import { type CheckoutStatusPayload, useCheckoutStatusQuery } from "@/git/use-st
 import { type CheckoutPrStatusPayload, useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import {
   buildGitActions,
-  isCurrentBranchBase,
-  canMergeIntoLocalBase,
   narrowPullRequestState,
+  readBaseBranchRelation,
   readSyncRemotes,
   readUpstreamState,
+  type BaseBranchRelation,
   type BuildGitActionsInput,
   type GitAction,
   type GitActions,
@@ -119,10 +119,10 @@ interface DeriveGitActionsStateArgs {
   hasUncommittedChanges: boolean;
   postShipArchiveSuggested: boolean;
   isStatusLoading: boolean;
-  baseRef: string | undefined;
 }
 
 const NO_SYNC_REMOTES: SyncRemotes = { hasPullRemote: false, hasPushRemote: false };
+const NOT_ON_A_BASE: BaseBranchRelation = { isOnBaseBranch: false, canMergeLocally: false };
 
 interface DerivedGitActionsState extends SyncRemotes {
   actionsDisabled: boolean;
@@ -173,7 +173,6 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
     hasUncommittedChanges,
     postShipArchiveSuggested,
     isStatusLoading,
-    baseRef,
   } = args;
   const actionsDisabled = !isGit || Boolean(status?.error) || isStatusLoading;
   const isPaseoOwnedWorktree = gitStatus?.isPaseoOwnedWorktree ?? false;
@@ -185,8 +184,7 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
     ...(gitStatus ? readSyncRemotes(gitStatus) : NO_SYNC_REMOTES),
     upstream: gitStatus ? readUpstreamState(gitStatus) : "unknown",
     isPaseoOwnedWorktree,
-    isOnBaseBranch: isCurrentBranchBase(gitStatus?.currentBranch, baseRef),
-    canMergeLocally: canMergeIntoLocalBase(gitStatus?.currentBranch, baseRef),
+    ...(gitStatus ? readBaseBranchRelation(gitStatus) : NOT_ON_A_BASE),
     shouldPromoteArchive: computeShouldPromoteArchive({
       hasUncommittedChanges,
       postShipArchiveSuggested,
@@ -642,7 +640,6 @@ export function useGitActions({
     hasUncommittedChanges,
     postShipArchiveSuggested,
     isStatusLoading,
-    baseRef,
   });
   const {
     actionsDisabled,

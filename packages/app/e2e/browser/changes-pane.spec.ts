@@ -584,6 +584,33 @@ test("Changes selects exact local and remote bases and retains the selection aft
   );
 });
 
+test("Changes treats a worktree on the default branch as on its base and labels a local pin", async ({
+  page,
+}, testInfo) => {
+  const workspace = await createWorktreeCheckedOutOnMain();
+  await openWorkspaceChangesTree(page, workspace);
+  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
+  const picker = tree.getByTestId("workspace-base-branch-trigger");
+
+  await test.step("a worktree on main compares against origin and offers no feature actions", async () => {
+    await expect(picker).toHaveText("main");
+    await expectNoFeatureActions(page);
+    await page.screenshot({ path: testInfo.outputPath("on-base-worktree.png") });
+  });
+
+  await test.step("pinning local main reads as local next to origin", async () => {
+    await chooseBase(page, picker, "main");
+    await expect(picker).toHaveText("main (local)");
+    await expectNoFeatureActions(page);
+    await page.screenshot({ path: testInfo.outputPath("local-base-pinned.png") });
+  });
+
+  await test.step("pinning origin main drops the qualifier again", async () => {
+    await chooseBase(page, picker, "origin/main");
+    await expect(picker).toHaveText("main");
+  });
+});
+
 test("Changes lets a compact workspace change its base in a sheet", async ({ page }, testInfo) => {
   const workspace = await createWorktreeWithCommittedDiff();
   execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
@@ -2272,6 +2299,27 @@ async function expectInSyncWithRemote(workspace: RemoteWorkspace): Promise<void>
 }
 
 // A clean main that is in sync with its remote has no git action, so the button is gone.
+async function chooseBase(page: Page, picker: Locator, label: string): Promise<void> {
+  await picker.click();
+  await page
+    .getByTestId("combobox-desktop-container")
+    .getByRole("button", { name: label, exact: true })
+    .click();
+}
+
+// Merging, merging the base in and opening a PR only make sense on a branch off the base.
+async function expectNoFeatureActions(page: Page): Promise<void> {
+  await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Archive workspace", {
+    timeout: 30_000,
+  });
+  await page.getByTestId("changes-primary-cta-caret").click();
+  await expect(page.getByTestId("changes-primary-cta-menu")).toBeVisible();
+  for (const action of ["merge-branch", "merge-from-base", "pr"]) {
+    await expect(page.getByTestId(`changes-menu-${action}`)).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+}
+
 async function expectNoGitActionLeft(page: Page): Promise<void> {
   await expect(page.getByTestId("changes-primary-cta")).toBeHidden({ timeout: 30_000 });
 }
@@ -2415,6 +2463,34 @@ async function createWorktreeWithCommittedDiff(): Promise<DirtyWorkspace> {
   execFileSync("git", ["add", "committed-only.ts"], { cwd });
   execFileSync("git", ["commit", "-m", "Add committed-only file"], { cwd });
   return { id: created.workspace.id, repoPath: cwd };
+}
+
+// The user checks out the default branch itself in a worktree while the main checkout sits on
+// other work, so the worktree is on its own base.
+async function createWorktreeCheckedOutOnMain(): Promise<DirtyWorkspace> {
+  const repo = await createTempGitRepo("changes-on-base-", {
+    withRemote: true,
+    files: [{ path: "tracked.ts", content: "export const tracked = 1;\n" }],
+  });
+  const client = await connectSeedClient();
+  cleanupTasks.push({
+    run: async () => {
+      await client.close();
+      await repo.cleanup();
+    },
+  });
+  execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repo.path });
+  const created = await client.createWorkspace({
+    source: {
+      kind: "worktree",
+      cwd: repo.path,
+      action: "checkout",
+      refName: "main",
+      worktreeSlug: "on-main",
+    },
+  });
+  if (!created.workspace) throw new Error(created.error ?? "Failed to create worktree");
+  return { id: created.workspace.id, repoPath: created.workspace.workspaceDirectory };
 }
 
 async function createWorkspaceWithCommittedDiff(): Promise<DirtyWorkspace> {
