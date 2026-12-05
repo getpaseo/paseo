@@ -18,9 +18,11 @@ import {
   editDraftRecordText,
   collectReferencedAttachmentIdsFromState,
   DRAFT_STORE_VERSION,
+  DraftStoreStateSchema,
   isAttachmentMetadata,
   isCanonicalDraftInput,
   isLegacyDraftImage,
+  mergeDraftStoreStates,
   normalizeComposerAttachment,
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
@@ -29,6 +31,7 @@ import {
   type DraftRecord,
   type DraftStoreState,
 } from "./state";
+import { isWeb } from "@/constants/platform";
 import {
   migrateDraftInput,
   migratePersistedState,
@@ -104,6 +107,8 @@ function cancelStagedDraftText(draftKey: string): void {
   stagedDraftText.get(draftKey)?.cancel();
   stagedDraftText.delete(draftKey);
 }
+
+const DRAFT_STORE_STORAGE_KEY = "paseo-drafts";
 
 let gcScheduled = false;
 const draftPersistStorage = createDraftPersistStorage(
@@ -522,7 +527,7 @@ export const useDraftStore = create<DraftStore>()(
       },
     }),
     {
-      name: "paseo-drafts",
+      name: DRAFT_STORE_STORAGE_KEY,
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
       partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
@@ -533,10 +538,74 @@ export const useDraftStore = create<DraftStore>()(
         }),
       onRehydrateStorage: () => {
         return () => {
-          void migrateAllLegacyDrafts();
-          scheduleAttachmentGc();
+          void migrateAllLegacyDrafts().finally(() => {
+            scheduleAttachmentGc();
+          });
         };
       },
     },
   ),
 );
+
+/**
+ * Merges a serialized `paseo-drafts` payload written by another window/tab into
+ * this window's draft store so drafts and their active attachment references stay
+ * intact even if the originating window closes.
+ */
+export function applyPersistedDraftStorageUpdate(rawValue: string | null): boolean {
+  if (!rawValue) {
+    return false;
+  }
+  let parsedEnvelope: unknown;
+  try {
+    parsedEnvelope = JSON.parse(rawValue);
+  } catch {
+    return false;
+  }
+  if (
+    typeof parsedEnvelope !== "object" ||
+    parsedEnvelope === null ||
+    !("version" in parsedEnvelope) ||
+    parsedEnvelope.version !== DRAFT_STORE_VERSION ||
+    !("state" in parsedEnvelope)
+  ) {
+    return false;
+  }
+  const parsedState = DraftStoreStateSchema.safeParse(parsedEnvelope.state);
+  if (!parsedState.success) {
+    return false;
+  }
+
+  let didMerge = false;
+  useDraftStore.setState((state) => {
+    const current: DraftStoreState = {
+      drafts: state.drafts,
+      createModalDraft: state.createModalDraft,
+    };
+    const merged = mergeDraftStoreStates(current, parsedState.data);
+    if (merged === current) {
+      return state;
+    }
+    didMerge = true;
+    return {
+      drafts: merged.drafts,
+      createModalDraft: merged.createModalDraft,
+    };
+  });
+  if (didMerge) {
+    scheduleAttachmentGc();
+  }
+  return didMerge;
+}
+
+if (isWeb && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== DRAFT_STORE_STORAGE_KEY) {
+      return;
+    }
+    applyPersistedDraftStorageUpdate(event.newValue);
+  });
+  window.addEventListener("pagehide", () => {
+    void flushDraftPersistStorage();
+  });
+}
