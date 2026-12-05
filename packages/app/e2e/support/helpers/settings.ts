@@ -252,10 +252,12 @@ export async function addDirectHostFromSettings(
 
 export async function expectAddHostFieldDrawnAsInput(page: Page, testId: string): Promise<void> {
   const field = page.getByTestId(testId);
+  const frame = page.getByTestId(`${testId}-container`);
   await expect(field).toBeVisible();
-  await expect(field).toHaveCSS("border-top-width", "1px");
-  await expect(field).not.toHaveCSS("padding-left", "0px");
-  await expect(field).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(frame).toBeVisible();
+  await expect(frame).toHaveCSS("border-top-width", "1px");
+  await expect(frame).not.toHaveCSS("padding-left", "0px");
+  await expect(frame).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 }
 
 function directConnectionModeSegment(page: Page, mode: "Form" | "URI") {

@@ -43,6 +43,7 @@ const theme = {
   colors: {
     accent: "#20744A",
     borderAccent: "#2F3534",
+    borderFocus: "#424645",
   },
   fontSize: {
     xs: 10,
@@ -200,7 +201,7 @@ describe("control geometry", () => {
       borderColor: "#2F3534",
     });
     expect(geometry.controlActive).toEqual({
-      borderColor: "#2F3534",
+      borderColor: "#424645",
       outlineColor: "#20744A",
       outlineOffset: 1,
       outlineStyle: "solid",

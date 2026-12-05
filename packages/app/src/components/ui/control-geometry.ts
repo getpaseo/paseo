@@ -448,7 +448,7 @@ export function createControlGeometry(theme: Theme) {
       borderColor: theme.colors.borderAccent,
     },
     controlActive: {
-      borderColor: theme.colors.borderAccent,
+      borderColor: theme.colors.borderFocus,
       outlineColor: theme.colors.accent,
       outlineOffset: CONTROL_FOCUS_RING_OFFSET,
       outlineStyle: "solid" as const,

@@ -43,9 +43,6 @@ export function findShortcutPlatform(): FindShortcutPlatform {
   return { isMac: getShortcutOs() === "mac" };
 }
 
-const TextInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 const ArrowUpIcon = withUnistyles(ArrowUp, mutedIconColorMapping);
 const ArrowDownIcon = withUnistyles(ArrowDown, mutedIconColorMapping);
 const CloseIcon = withUnistyles(X, mutedIconColorMapping);
@@ -113,7 +110,7 @@ const FindField = forwardRef<
   );
   return (
     <View style={fieldStyle}>
-      <TextInput
+      <EditingTextInput
         ref={ref}
         autoFocus={autoFocus}
         initialValue={initialValue}
