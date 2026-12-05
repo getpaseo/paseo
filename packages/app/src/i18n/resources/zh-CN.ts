@@ -271,6 +271,14 @@ export const zhCN: TranslationResources = {
     sheet: {
       title: "智能体设置",
     },
+    team: {
+      title: "团队",
+      none: "无",
+      selectWithValue: "选择团队（{{value}}）",
+      roleModel: "{{role}} 模型",
+      teamDefaultModel: "团队默认",
+      tabLabel: "团队 {{name}}",
+    },
     hints: {
       thinking: "Thinking mode",
       model: "切换 Model",
