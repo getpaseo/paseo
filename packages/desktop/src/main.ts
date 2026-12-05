@@ -93,6 +93,7 @@ import {
   readLegacyPaseoBrowserIds,
 } from "./features/browser-profile.js";
 import {
+  extractOrigin,
   installAppSessionPermissions,
   installBrowserWebviewSessionPermissions,
   resolveAppTrustedOrigin,
@@ -909,8 +910,13 @@ async function createWindow(
   const webContentsId = mainWindow.webContents.id;
   desktopAttachments.registerWindow(webContentsId);
   options.onCreated?.(webContentsId);
-  mainWindow.webContents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument) {
+  mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
+    if (
+      isMainFrame &&
+      !isSameDocument &&
+      APP_TRUSTED_ORIGIN !== null &&
+      extractOrigin(url) === APP_TRUSTED_ORIGIN
+    ) {
       internalNavigationInbox.windowLoading(webContentsId);
       desktopAttachments.windowLoading(webContentsId);
     }

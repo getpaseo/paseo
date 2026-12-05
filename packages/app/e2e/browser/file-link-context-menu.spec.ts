@@ -133,3 +133,105 @@ test("links in chat and file tabs offer file actions and reveal the file in File
     await agent.cleanup();
   }
 });
+
+const UNIFIED_LINKS_REPLY = [
+  "Open [general settings](paseo://settings/general),",
+  "[editor link](vscode://file/tmp/example.ts),",
+  "[blocked pairing](paseo://pair#offer=secret),",
+  "or [blocked script](javascript:alert(1)).",
+].join(" ");
+
+test("chat links classify internal, custom-scheme, and blocked URLs on web", async ({
+  context,
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(180_000);
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "unified-links-web-",
+    title: "Unified chat links",
+    initialPrompt: "Show mixed protocol links",
+    featureValues: { mockAssistantResponse: UNIFIED_LINKS_REPLY },
+  });
+  try {
+    await page.addInitScript(() => {
+      const opened: Array<{ url: string; target?: string; features?: string }> = [];
+      (window as unknown as { __openedExternalUrls: typeof opened }).__openedExternalUrls = opened;
+      const originalOpen = window.open.bind(window);
+      window.open = ((url?: string | URL, target?: string, features?: string) => {
+        opened.push({
+          url: typeof url === "string" ? url : (url?.toString() ?? ""),
+          target,
+          features,
+        });
+        return null;
+      }) as typeof window.open;
+      (window as unknown as { __originalOpen: typeof originalOpen }).__originalOpen = originalOpen;
+    });
+
+    await openAgentRoute(page, agent);
+
+    const internalLink = replyLink(page, "general settings");
+    await expect(internalLink).toBeVisible();
+    await expect(internalLink).toHaveAttribute("href", "/settings/general");
+
+    // Right-click menu labels match the unified link classification.
+    await internalLink.click({ button: "right" });
+    await expectMenuItems(page, ["Open in Paseo", "Copy link"]);
+    await dismissMenu(page);
+
+    const editorLink = replyLink(page, "editor link");
+    await expect(editorLink).toBeVisible();
+    await expect(editorLink).toHaveAttribute("href", "vscode://file/tmp/example.ts");
+    await editorLink.click({ button: "right" });
+    await expectMenuItems(page, ["Open in external app", "Copy link"]);
+    await dismissMenu(page);
+
+    // Blocked and unroutable links render as inert text, not anchors.
+    const assistantMessage = page.getByTestId("assistant-message");
+    await expect(assistantMessage).toContainText("blocked pairing");
+    await expect(assistantMessage).toContainText("blocked script");
+    await expect(replyLink(page, "blocked pairing")).toHaveCount(0);
+    await expect(replyLink(page, "blocked script")).toHaveCount(0);
+
+    // Left-clicking a custom scheme hands off to the browser via window.open with noopener,noreferrer.
+    await editorLink.click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __openedExternalUrls: Array<{ url: string; target?: string; features?: string }>;
+              }
+            ).__openedExternalUrls,
+        ),
+      )
+      .toEqual([
+        {
+          url: "vscode://file/tmp/example.ts",
+          target: "_blank",
+          features: "noopener,noreferrer",
+        },
+      ]);
+
+    // Middle-clicking an internal paseo:// link opens its SPA route in a new browser tab.
+    const popupPromise = context.waitForEvent("page");
+    await internalLink.click({ button: "middle" });
+    const popup = await popupPromise;
+    try {
+      await expect(popup).toHaveURL(/\/settings\/general$/);
+    } finally {
+      await popup.close();
+    }
+
+    // Left-clicking an internal paseo:// link navigates inside Paseo without calling window.open.
+    await internalLink.click();
+    await expect(page).toHaveURL(/\/settings\/general$/);
+    const openedCount = await page.evaluate(
+      () => (window as unknown as { __openedExternalUrls: unknown[] }).__openedExternalUrls.length,
+    );
+    expect(openedCount).toBe(1);
+  } finally {
+    await agent.cleanup();
+  }
+});

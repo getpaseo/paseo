@@ -105,7 +105,7 @@ export async function runPluginLinksRegression({
   await expect(page.getByText("Opened externally", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Documentation link", exact: true }).click();
   // Cross-origin main-window navigation is prevented and opens externally without leaving Paseo.
-  await clickPluginLink(page, "Navigate cross-origin via location");
+  await clickLocationLink(page, "Navigate cross-origin via location");
   const expectedWebUrls = [url, url, url, url, url];
   await expectExternalLinkHandoffs({
     externalOpenLog,
@@ -181,7 +181,7 @@ async function runCustomProtocolConsentChecks({
   try {
     // 1. window.location.href = "vscode://..." prompts exactly once, remembers vscode:, and reaches the OS.
     const appOrigin = await page.evaluate(() => window.location.origin);
-    await clickPluginLink(page, "Open vscode via location");
+    await clickLocationLink(page, "Open vscode via location");
     await expect
       .poll(() => evaluateMain("return globalThis.__paseoTestExternalPrompts.length;"))
       .toBe(1);
@@ -208,7 +208,7 @@ async function runCustomProtocolConsentChecks({
     expect(await evaluateMain("return globalThis.__paseoTestExternalPrompts.length;")).toBe(1);
 
     // 3. Cancelled custom scheme prompts once and never reaches the OS.
-    await clickPluginLink(page, "Open cursor via location");
+    await clickLocationLink(page, "Open cursor via location");
     await expect
       .poll(() => evaluateMain("return globalThis.__paseoTestExternalPrompts.length;"))
       .toBe(2);
@@ -216,7 +216,7 @@ async function runCustomProtocolConsentChecks({
     // 4. Hard-blocked schemes, unroutable paseo://pair, and sandboxed iframes never prompt, navigate, or reach the OS.
     await clickPluginLink(page, "Open blocked paseo pair via openExternalUrl");
     await clickPluginLink(page, "Open blocked paseo pair via window.open");
-    await clickPluginLink(page, "Open blocked file via location");
+    await clickLocationLink(page, "Open blocked file via location");
     await clickPluginLink(page, "Open blocked file via window.open");
     await clickPluginLink(page, "Open blocked ms-msdt via window.open");
     await clickPluginLink(page, "Trigger sandboxed iframe external link");
@@ -312,7 +312,15 @@ async function runCustomProtocolConsentChecks({
 }
 
 function clickPluginLink(page, name) {
-  return page.getByRole("button", { name, exact: true }).click();
+  return page.getByRole("button", { name, exact: true }).click({ noWaitAfter: true });
+}
+
+// Electron's will-navigate preventDefault() cancels cross-document location assignments before
+// a network request starts, leaving Playwright's CDP frameRequestedNavigation tracker pending
+// until navigatedWithinDocument fires. A no-op replaceState clears only that test tracker.
+async function clickLocationLink(page, name) {
+  await clickPluginLink(page, name);
+  await page.evaluate(() => history.replaceState(history.state, "", window.location.href));
 }
 
 async function expectExternalLinkHandoffs({ externalOpenLog, expectedUrls, popups }) {

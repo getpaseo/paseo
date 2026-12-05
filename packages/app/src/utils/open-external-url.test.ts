@@ -129,4 +129,25 @@ describe("unified link opening", () => {
     ]);
     expect(stored).toEqual(["obsidian:"]);
   });
+
+  it("handles native open failures without rejecting", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const open = createLinkOpener({
+        isWeb: false,
+        getDesktopOpenUrl: () => undefined,
+        openBrowserWindow: vi.fn(),
+        openNativeUrl: async () => {
+          throw new Error("No Activity found to handle Intent");
+        },
+        authorizeMobileExternalProtocol: async () => true,
+        openInternalLink: vi.fn(),
+      });
+
+      await expect(open("obsidian://open?vault=notes")).resolves.toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
