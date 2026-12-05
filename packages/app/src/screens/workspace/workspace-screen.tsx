@@ -131,6 +131,7 @@ import {
 } from "@/stores/workspace-setup-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
+import { useWorkspacePinToggle } from "@/hooks/use-workspace-pin-toggle";
 import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
@@ -457,9 +458,11 @@ interface WorkspaceHeaderTitleBarProps {
   showWorkspaceSetup: boolean;
   importAgentDisabled: boolean;
   copyPathDisabled: boolean;
+  isPinned: boolean;
   onOpenImportSheet: () => void;
   onCopyWorkspacePath: () => void;
   onCopyBranchName: () => void;
+  onTogglePin?: () => void;
   onOpenSetupTab: () => void;
 }
 
@@ -473,9 +476,11 @@ function WorkspaceHeaderTitleBar({
   showWorkspaceSetup,
   importAgentDisabled,
   copyPathDisabled,
+  isPinned,
   onOpenImportSheet,
   onCopyWorkspacePath,
   onCopyBranchName,
+  onTogglePin,
   onOpenSetupTab,
 }: WorkspaceHeaderTitleBarProps) {
   const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
@@ -502,9 +507,11 @@ function WorkspaceHeaderTitleBar({
             showWorkspaceSetup={showWorkspaceSetup}
             importAgentDisabled={importAgentDisabled}
             copyPathDisabled={copyPathDisabled}
+            isPinned={isPinned}
             onOpenImportSheet={onOpenImportSheet}
             onCopyWorkspacePath={onCopyWorkspacePath}
             onCopyBranchName={onCopyBranchName}
+            onTogglePin={onTogglePin}
             onOpenSetupTab={onOpenSetupTab}
           />
         </View>
@@ -1994,6 +2001,8 @@ function WorkspaceScreenContent({
     [client, isConnected, normalizedServerId, toast, t],
   );
 
+  const workspacePin = useWorkspacePinToggle(normalizedServerId, normalizedWorkspaceId);
+
   const handleCopyWorkspacePath = useCallback(async () => {
     if (!workspaceDirectory) {
       toast.error(t("workspace.header.toasts.workspacePathUnavailable"));
@@ -3015,9 +3024,11 @@ function WorkspaceScreenContent({
                 showWorkspaceSetup={showWorkspaceSetup}
                 importAgentDisabled={!canOpenImportSheet}
                 copyPathDisabled={!workspaceDirectory}
+                isPinned={workspacePin?.isPinned ?? false}
                 onOpenImportSheet={openImportSheet}
                 onCopyWorkspacePath={handleCopyWorkspacePath}
                 onCopyBranchName={handleCopyBranchName}
+                onTogglePin={workspacePin?.toggle}
                 onOpenSetupTab={handleOpenSetupTab}
               />
             </>
@@ -3040,6 +3051,7 @@ function WorkspaceScreenContent({
       workspaceDirectory,
       workspaceHeaderSubtitle,
       workspaceHeaderTitle,
+      workspacePin,
       isWorkspaceHeaderSubtitleDistinct,
     ],
   );
@@ -3134,11 +3146,13 @@ function WorkspaceScreenContent({
             createTerminalDisabled={createTerminalDisabled}
             importAgentDisabled={!canOpenImportSheet}
             copyPathDisabled={!workspaceDirectory}
+            isPinned={workspacePin?.isPinned ?? false}
             onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
             onCreateBrowser={handleCreateBrowserTab}
             onOpenImportSheet={openImportSheet}
             onCopyWorkspacePath={handleCopyWorkspacePath}
             onCopyBranchName={handleCopyBranchName}
+            onTogglePin={workspacePin?.toggle}
             onOpenSetupTab={handleOpenSetupTab}
           />
         </CompactWorkspaceHeader>
@@ -3171,6 +3185,7 @@ function WorkspaceScreenContent({
       workspaceDirectory,
       workspaceHeaderSubtitle,
       workspaceHeaderTitle,
+      workspacePin,
     ],
   );
   const workspaceCompactHeaderTabs = {
