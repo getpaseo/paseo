@@ -1448,12 +1448,15 @@ class PluginAgentClient implements AgentClient {
     let attached = true;
     while (attached) {
       attached = false;
-      for (let index = this.pendingChildren.length - 1; index >= 0; index -= 1) {
+      for (let index = 0; index < this.pendingChildren.length; ) {
         const pending = this.pendingChildren[index];
         const root = pending.opened.parentSessionId
           ? this.rootsBySession.get(pending.opened.parentSessionId)
           : undefined;
-        if (!root) continue;
+        if (!root) {
+          index += 1;
+          continue;
+        }
         this.pendingChildren.splice(index, 1);
         root.attachChild(pending.session, pending.opened);
         this.rootsBySession.set(pending.session.id, root);
