@@ -320,7 +320,22 @@ function resolveEventPayload(
   }
 }
 
-function combosOverlapOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
+function acceptedComboKeys(combo: KeyCombo): Set<string> | null {
+  if (combo.key === undefined) {
+    return null;
+  }
+  const keys = new Set<string>([combo.key.toLowerCase()]);
+  if (combo.shift === true && combo.shiftedKey !== undefined) {
+    keys.add(combo.shiftedKey.toLowerCase());
+  }
+  return keys;
+}
+
+function comboUsesCodeFallback(combo: KeyCombo): boolean {
+  return combo.key === undefined || combo.alt === true || combo.codeFallback === true;
+}
+
+function modifiersMatchOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
   const leftMeta = Boolean(left.meta || (mac && left.mod));
   const rightMeta = Boolean(right.meta || (mac && right.mod));
   if (leftMeta !== rightMeta) return false;
@@ -329,13 +344,38 @@ function combosOverlapOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean):
   const rightCtrl = Boolean(right.ctrl || (!mac && right.mod));
   if (leftCtrl !== rightCtrl) return false;
 
-  if (Boolean(left.alt) !== Boolean(right.alt)) return false;
-  if (Boolean(left.shift) !== Boolean(right.shift)) return false;
+  return Boolean(left.alt) === Boolean(right.alt) && Boolean(left.shift) === Boolean(right.shift);
+}
 
-  if (left.code === right.code) return true;
-  if (left.code === "Digit" && /^Digit[1-9]$/.test(right.code)) return true;
-  if (right.code === "Digit" && /^Digit[1-9]$/.test(left.code)) return true;
+function isDigitWildcardOverlap(leftCode: string, rightCode: string): boolean {
+  if (leftCode === "Digit" && rightCode === "Digit") return true;
+  if (leftCode === "Digit" && /^Digit[1-9]$/.test(rightCode)) return true;
+  return rightCode === "Digit" && /^Digit[1-9]$/.test(leftCode);
+}
+
+function comboKeysOverlap(left: KeyCombo, right: KeyCombo): boolean {
+  if (comboUsesCodeFallback(left) || comboUsesCodeFallback(right)) {
+    return true;
+  }
+
+  const leftKeys = acceptedComboKeys(left);
+  const rightKeys = acceptedComboKeys(right);
+  if (!leftKeys || !rightKeys) {
+    return true;
+  }
+  for (const key of leftKeys) {
+    if (rightKeys.has(key)) {
+      return true;
+    }
+  }
   return false;
+}
+
+function combosOverlapOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
+  if (!modifiersMatchOnPlatform(left, right, mac)) return false;
+  if (isDigitWildcardOverlap(left.code, right.code)) return true;
+  if (left.code !== right.code) return false;
+  return comboKeysOverlap(left, right);
 }
 
 function chordsConflictKind(
