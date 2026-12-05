@@ -42,6 +42,7 @@ import {
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
   refreshRemoteBaseRef,
+  resolveRemoteBranchBaseRef,
 } from "./worktree-base-ref.js";
 import { spawnProcess } from "./spawn.js";
 import { applyLaunchWrap } from "./launch-wrap.js";
@@ -2319,7 +2320,10 @@ async function adoptPluginWorktree(
   const resolvedBaseRef =
     changeRequestRemote &&
     (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr")
-      ? await resolveChangeRequestBaseRef(cwd, source.baseRefName, changeRequestRemote)
+      ? ((await resolveRemoteBranchBaseRef(cwd, {
+          remote: changeRequestRemote,
+          branch: source.baseRefName,
+        })) ?? undefined)
       : undefined;
   const metadata = await resolveWorktreeMetadata({ cwd, source, branchName, resolvedBaseRef });
   await writePaseoWorktreeMetadata(normalizedPath, {
@@ -2445,16 +2449,6 @@ async function tryResolveExactBaseRef(cwd: string, ref: string): Promise<string 
   } catch {
     return undefined;
   }
-}
-
-async function resolveChangeRequestBaseRef(
-  cwd: string,
-  baseName: string,
-  remote: string,
-): Promise<string | undefined> {
-  const remoteRef = `refs/remotes/${remote}/${baseName}`;
-  await refreshRemoteBaseRef(cwd, remoteRef);
-  return tryResolveExactBaseRef(cwd, remoteRef);
 }
 
 function branchChangeRequestHint(
@@ -2755,11 +2749,11 @@ async function resolveWorktreeSourcePlan({
           cwd,
           source,
           branchName: localBranchName,
-          resolvedBaseRef: await resolveChangeRequestBaseRef(
-            cwd,
-            source.baseRefName,
-            servingRemote,
-          ),
+          resolvedBaseRef:
+            (await resolveRemoteBranchBaseRef(cwd, {
+              remote: servingRemote,
+              branch: source.baseRefName,
+            })) ?? undefined,
         });
         return {
           branchName: localBranchName,

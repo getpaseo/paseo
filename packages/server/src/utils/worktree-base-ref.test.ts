@@ -45,6 +45,16 @@ describe("worktree base refs", () => {
     }
   });
 
+  it("accepts tags and commit IDs after branch resolution", async () => {
+    git(repo, "tag", "-a", "v1", "-m", "version one");
+    const commit = git(repo, "rev-parse", "HEAD");
+    expect(await resolveBaseRefInput(repo, "v1")).toBe("refs/tags/v1");
+    expect(await resolveBaseRefInput(repo, "refs/tags/v1")).toBe("refs/tags/v1");
+    expect(await resolveBaseRefInput(repo, commit.slice(0, 12))).toBe(commit);
+    git(repo, "branch", "v1");
+    expect(await resolveBaseRefInput(repo, "v1")).toBe("refs/heads/v1");
+  });
+
   it("uses configured tracking before origin, and preserves explicit local refs", async () => {
     const remote = join(dir, "remote.git");
     git(dir, "clone", "--bare", repo, remote);

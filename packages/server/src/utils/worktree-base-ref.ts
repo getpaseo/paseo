@@ -17,6 +17,7 @@ async function readRefs(cwd: string): Promise<Snapshot> {
         "--format=%(refname)%00%(symref)%00%(upstream)",
         "refs/heads/",
         "refs/remotes/",
+        "refs/tags/",
       ],
       { cwd },
     ),
@@ -104,6 +105,12 @@ async function defaultRef(cwd: string, s: Snapshot): Promise<string | null> {
 export async function resolveRepositoryDefaultBaseRef(cwd: string): Promise<string | null> {
   return defaultRef(cwd, await readRefs(cwd));
 }
+function isInvalidBaseInput(input: string): boolean {
+  return (
+    input === "HEAD" || input.endsWith("/HEAD") || input.includes("..") || input.includes("@{")
+  );
+}
+
 export async function resolveBaseRefInput(cwd: string, input?: string): Promise<string> {
   const requested = input?.trim() ?? "";
   const s = await readRefs(cwd);
@@ -112,21 +119,16 @@ export async function resolveBaseRefInput(cwd: string, input?: string): Promise<
     if (ref) return ref;
     throw new Error("Base branch not found: " + requested);
   }
-  if (
-    requested === "HEAD" ||
-    requested.endsWith("/HEAD") ||
-    requested.includes("..") ||
-    requested.includes("@{")
-  )
-    throw new Error(`Base branch not found: ${requested}`);
-  if (requested.startsWith("refs/")) {
-    if (
-      (requested.startsWith("refs/heads/") || requested.startsWith("refs/remotes/")) &&
-      s.refs.has(requested)
-    )
-      return requested;
+  if (isInvalidBaseInput(requested)) throw new Error(`Base branch not found: ${requested}`);
+  if (requested.startsWith("refs/heads/") || requested.startsWith("refs/remotes/")) {
+    if (s.refs.has(requested)) return requested;
     throw new Error(`Base branch not found: ${requested}`);
   }
+  if (requested.startsWith("refs/") && !requested.startsWith("refs/tags/")) {
+    throw new Error(`Base branch not found: ${requested}`);
+  }
+  if (requested.startsWith("refs/tags/")) return resolveTagOrCommit(cwd, requested, requested);
+
   for (const remote of s.remotes) {
     const ref = `refs/remotes/${requested}`;
     if (requested.startsWith(`${remote}/`) && s.refs.has(ref)) return ref;
@@ -136,18 +138,98 @@ export async function resolveBaseRefInput(cwd: string, input?: string): Promise<
     remoteForBranch(s, requested) ??
     (s.refs.has(`refs/heads/${requested}`) ? `refs/heads/${requested}` : undefined);
   if (ref) return ref;
-  throw new Error(`Base branch not found: ${requested}`);
+  const tag = `refs/tags/${requested}`;
+  if (s.refs.has(tag)) return resolveTagOrCommit(cwd, tag, requested);
+  return resolveTagOrCommit(cwd, requested, requested);
 }
-function sourceForRefspec(refspec: string, destination: string): string | undefined {
+
+async function resolveTagOrCommit(cwd: string, ref: string, requested: string): Promise<string> {
+  const result = await runGitCommand(
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`],
+    { cwd, acceptExitCodes: [0, 1, 128] },
+  );
+  if (result.exitCode !== 0) throw new Error(`Base branch not found: ${requested}`);
+  return ref.startsWith("refs/tags/") ? ref : result.stdout.trim();
+}
+
+function mapRef(pattern: string, replacement: string, ref: string): string | undefined {
+  const star = pattern.indexOf("*");
+  if (star === -1) return pattern === ref ? replacement : undefined;
+  const prefix = pattern.slice(0, star);
+  const suffix = pattern.slice(star + 1);
+  if (!ref.startsWith(prefix) || !ref.endsWith(suffix)) return undefined;
+  return replacement.replace("*", ref.slice(prefix.length, ref.length - suffix.length));
+}
+
+function parseRefspec(refspec: string): [string, string] | undefined {
   const [source, target] = refspec.replace(/^\+/, "").split(":");
-  if (!source?.startsWith("refs/heads/") || !target) return undefined;
-  const star = target.indexOf("*");
-  if (star === -1) return target === destination ? source : undefined;
-  const prefix = target.slice(0, star);
-  const suffix = target.slice(star + 1);
-  if (!destination.startsWith(prefix) || !destination.endsWith(suffix)) return undefined;
-  const value = destination.slice(prefix.length, destination.length - suffix.length);
-  return source.replace("*", value);
+  return source?.startsWith("refs/heads/") && target ? [source, target] : undefined;
+}
+
+function sourceForRefspec(refspec: string, destination: string): string | undefined {
+  const mapping = parseRefspec(refspec);
+  return mapping ? mapRef(mapping[1], mapping[0], destination) : undefined;
+}
+
+async function remoteFetchSpecs(cwd: string, remote: string): Promise<string[]> {
+  const result = await runGitCommand(["config", "--get-all", `remote.${remote}.fetch`], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  return result.stdout.split("\n").filter(Boolean);
+}
+
+export interface RemoteBranch {
+  remote: string;
+  branch: string;
+}
+
+/**
+ * Fetches a branch the remote serves into its configured tracking ref and returns that ref.
+ * Returns null when the branch has no tracking ref of its own (the candidate tracks a different
+ * remote branch, or several refs track it) or when neither the fetch nor the cache provides it.
+ */
+export async function resolveRemoteBranchBaseRef(
+  cwd: string,
+  { remote, branch }: RemoteBranch,
+): Promise<string | null> {
+  if (isInvalidBaseInput(branch)) return null;
+  const source = `refs/heads/${branch}`;
+  const specs = await remoteFetchSpecs(cwd, remote);
+  const destinations = new Set(
+    specs
+      .map(parseRefspec)
+      .filter((entry): entry is [string, string] => !!entry)
+      .map(([from, to]) => mapRef(from, to, source))
+      .filter((ref): ref is string => !!ref && ref.startsWith(`refs/remotes/${remote}/`)),
+  );
+  if (destinations.size > 1) return null;
+  const destination = [...destinations][0] ?? `refs/remotes/${remote}/${branch}`;
+  const trackedSources = specs.map((spec) => sourceForRefspec(spec, destination)).filter(Boolean);
+  if (trackedSources.some((candidate) => candidate !== source)) return null;
+  await fetchRemoteRef(cwd, remote, source, destination);
+  const result = await runGitCommand(["show-ref", "--verify", "--quiet", destination], {
+    cwd,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0 ? destination : null;
+}
+
+async function fetchRemoteRef(
+  cwd: string,
+  remote: string,
+  source: string,
+  destination: string,
+): Promise<void> {
+  try {
+    await runGitCommand(["fetch", remote, `+${source}:${destination}`], {
+      cwd,
+      envOverlay: await buildBackgroundFetchEnvOverlay(),
+      timeout: 15_000,
+    });
+  } catch {
+    // Offline and authentication failures leave the cached ref usable.
+  }
 }
 
 async function remoteSourceRef(
@@ -155,13 +237,8 @@ async function remoteSourceRef(
   remote: string,
   destination: string,
 ): Promise<string | null> {
-  const result = await runGitCommand(["config", "--get-all", `remote.${remote}.fetch`], {
-    cwd,
-    acceptExitCodes: [0, 1],
-  });
   const sources = new Set(
-    result.stdout
-      .split("\n")
+    (await remoteFetchSpecs(cwd, remote))
       .map((spec) => sourceForRefspec(spec, destination))
       .filter((source): source is string => !!source),
   );
@@ -181,11 +258,7 @@ export async function refreshRemoteBaseRef(cwd: string, qualifiedRef: string): P
     if (!remote) return;
     const source = await remoteSourceRef(cwd, remote, qualifiedRef);
     if (!source) return;
-    await runGitCommand(["fetch", remote, `+${source}:${qualifiedRef}`], {
-      cwd,
-      envOverlay: await buildBackgroundFetchEnvOverlay(),
-      timeout: 15_000,
-    });
+    await fetchRemoteRef(cwd, remote, source, qualifiedRef);
   } catch {
     // Offline and authentication failures leave the cached ref usable.
   }

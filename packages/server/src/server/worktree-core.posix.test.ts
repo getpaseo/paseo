@@ -441,6 +441,7 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       git(tempDir, "clone", "--bare", repoDir, remote);
       git(repoDir, "remote", "add", "origin", remote);
       git(repoDir, "fetch", "origin");
+      git(repoDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev");
       git(repoDir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
       git(repoDir, "branch", "--set-upstream-to=origin/dev", "dev");
       const writer = path.join(tempDir, "writer");
@@ -764,6 +765,62 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
         trackOriginHead: true,
       });
       expect(result.worktree.branchName).toBe("pr-123");
+    });
+
+    test("leaves a change request base unpinned when its tracking ref maps another branch", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const remote = git(repoDir, "remote", "get-url", "origin");
+      const releaseTip = git(repoDir, `--git-dir=${remote}`, "rev-parse", "refs/pull/123/head");
+      git(repoDir, `--git-dir=${remote}`, "update-ref", "refs/heads/release", releaseTip);
+      git(
+        repoDir,
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/heads/release:refs/remotes/origin/main",
+      );
+      git(repoDir, "fetch", "origin");
+
+      const result = await createCoreWorktree(
+        { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
+        createCoreDeps(),
+      );
+
+      expect(result.worktree.comparisonBaseRef).toBe("main");
+      const metadata = await readPaseoWorktreeMetadata(result.worktree.worktreePath);
+      expect(metadata).toMatchObject({ baseRefName: "main" });
+      expect(metadata?.baseRef).toBeUndefined();
+      expect(git(repoDir, "rev-parse", "refs/remotes/origin/main")).toBe(releaseTip);
+    });
+
+    test("pins and refreshes the configured tracking ref of a change request base", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const remote = git(repoDir, "remote", "get-url", "origin");
+      const staleOriginMain = git(repoDir, "rev-parse", "refs/remotes/origin/main");
+      const remoteMainTip = git(repoDir, `--git-dir=${remote}`, "rev-parse", "refs/pull/123/head");
+      git(repoDir, `--git-dir=${remote}`, "update-ref", "refs/heads/main", remoteMainTip);
+      git(
+        repoDir,
+        "config",
+        "--replace-all",
+        "remote.origin.fetch",
+        "+refs/heads/main:refs/remotes/origin/mirror/main",
+      );
+
+      const result = await createCoreWorktree(
+        { cwd: repoDir, action: "checkout", githubPrNumber: 123, paseoHome },
+        createCoreDeps(),
+      );
+
+      expect(result.worktree.comparisonBaseRef).toBe("refs/remotes/origin/mirror/main");
+      expect(await readPaseoWorktreeMetadata(result.worktree.worktreePath)).toMatchObject({
+        baseRefName: "main",
+        baseRef: "refs/remotes/origin/mirror/main",
+      });
+      expect(git(repoDir, "rev-parse", "refs/remotes/origin/mirror/main")).toBe(remoteMainTip);
+      expect(git(repoDir, "rev-parse", "refs/remotes/origin/main")).toBe(staleOriginMain);
     });
 
     test("fetches a change request base that is missing from a single-branch clone", async () => {

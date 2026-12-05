@@ -1767,6 +1767,10 @@ function isQualifiedBranchRef(ref: string): boolean {
   return ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/");
 }
 
+function isExactCommitBaseRef(ref: string): boolean {
+  return ref.startsWith("refs/tags/") || /^[0-9a-f]{40,64}$/i.test(ref);
+}
+
 async function resolveCommitComparisonRef(
   cwd: string,
   name: string,
@@ -1790,6 +1794,7 @@ async function resolveBestComparisonBaseRef(
   baseRef: string,
   context?: CheckoutContext,
 ): Promise<string> {
+  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef, context);
   // A fully qualified branch ref names the exact commit stream to compare against. Bare names
   // keep going through the local-vs-origin heuristic below for legacy worktree metadata.
   if (isQualifiedBranchRef(baseRef)) {
@@ -1825,6 +1830,7 @@ async function resolveQualifiedComparisonBaseRef(
 }
 
 async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<string> {
+  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef);
   if (isQualifiedBranchRef(baseRef)) {
     if (await doesGitRefExist(cwd, baseRef)) {
       return baseRef;
@@ -4145,6 +4151,9 @@ export async function mergeToBase(
   }
   if (!currentBranch) {
     throw new Error("Unable to determine current branch for merge");
+  }
+  if (isExactCommitBaseRef(baseRef)) {
+    throw new Error(`No local merge target is recorded for base ref ${baseRef}`);
   }
   const normalizedBaseRef = resolveMergeTargetBranch(baseRef);
   const currentWorktreeRoot = (await getWorktreeRoot(cwd, context)) ?? cwd;

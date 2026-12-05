@@ -832,8 +832,9 @@ test("does not mark checkout branch worktrees as eligible for first-agent rename
   expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 1,
     baseRefName: "main",
+    baseRef: "refs/heads/main",
   });
-  expect(created.workspace.baseBranch).toBe("main");
+  expect(created.workspace.baseBranch).toBe("refs/heads/main");
   await expect(
     attemptFirstAgentBranchAutoName({
       cwd: created.worktree.worktreePath,

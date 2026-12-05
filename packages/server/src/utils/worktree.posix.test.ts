@@ -149,6 +149,35 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       });
     });
 
+    it.each(["tag", "commit"])("creates and compares a worktree from a %s base", async (kind) => {
+      execFileSync("git", ["tag", "-a", "v1", "-m", "version one"], { cwd: repoDir });
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      const requested = kind === "tag" ? "v1" : commit.slice(0, 12);
+      const expected = kind === "tag" ? "refs/tags/v1" : commit;
+      const result = await createWorktreePrimitive({
+        cwd: repoDir,
+        worktreeSlug: "ref-base",
+        paseoHome,
+        source: { kind: "branch-off", baseBranch: requested, branchName: "feature/ref-base" },
+      });
+      expect(await readPaseoWorktreeMetadata(result.worktreePath)).toMatchObject({
+        baseRef: expected,
+      });
+      writeFileSync(join(result.worktreePath, "change.txt"), "feature work\n");
+      execFileSync("git", ["add", "change.txt"], { cwd: result.worktreePath });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature"], {
+        cwd: result.worktreePath,
+      });
+      const diff = await getCheckoutDiff(result.worktreePath, { mode: "base" }, { paseoHome });
+      expect(diff.diff).toContain("+feature work");
+      await expect(mergeToBase(result.worktreePath, {}, { paseoHome })).rejects.toThrow(
+        "No local merge target is recorded",
+      );
+    });
+
     it("creates a worktree for the current branch (main)", async () => {
       const projectHash = await deriveWorktreeProjectHash(repoDir);
       const result = await createLegacyWorktreeForTest({
