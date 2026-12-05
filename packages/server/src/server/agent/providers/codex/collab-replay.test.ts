@@ -329,7 +329,7 @@ describe("Codex collaboration history", () => {
             ? [{ id: event.event.id, status: event.event.status }]
             : [],
         ),
-      ).toEqual([{ id: "first", status: "completed" }]);
+      ).toEqual([{ id: "first", status: "running" }]);
     },
   );
 

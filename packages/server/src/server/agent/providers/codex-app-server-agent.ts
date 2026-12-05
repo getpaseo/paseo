@@ -587,6 +587,7 @@ interface CodexThreadHistory {
 interface PersistedSubAgentRoute {
   childThreadId: string;
   entry: PersistedTimelineEntry;
+  pendingFollowUp: boolean;
   nativeChildStatus: ToolCallTimelineItem["status"] | null;
 }
 
@@ -2367,7 +2368,14 @@ async function loadCodexThreadHistoryTimeline(params: {
     ([childThreadId, child]): PersistedSubAgentRoute[] => {
       const entry = timeline[child.timelineIndex];
       return entry?.item.type === "tool_call" && entry.item.detail.type === "sub_agent"
-        ? [{ childThreadId, entry, nativeChildStatus: child.nativeChildStatus }]
+        ? [
+            {
+              childThreadId,
+              entry,
+              pendingFollowUp: child.pendingFollowUp,
+              nativeChildStatus: child.nativeChildStatus,
+            },
+          ]
         : [];
     },
   );
@@ -2391,8 +2399,9 @@ async function projectCodexThreadHistory(
     if (historicalSubAgentActivity) {
       const child = subAgentsByThreadId.get(historicalSubAgentActivity.agentThreadId);
       if (child) {
-        if (child.nativeChildStatus !== null && historicalSubAgentActivity.kind === "interrupted") {
-          child.nativeChildStatus = "canceled";
+        if (historicalSubAgentActivity.kind === "interrupted") {
+          child.pendingFollowUp = false;
+          child.nativeChildStatus = child.nativeChildStatus === null ? null : "canceled";
         }
         const activityTimelineItem = await threadItemToTimeline(item, { cwd: params.cwd });
         updateHistoricalSubAgentActivity(
@@ -4560,7 +4569,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       visitedThreadIds.add(next.route.childThreadId);
       const toolCall = next.route.entry.item;
       if (toolCall.type !== "tool_call") continue;
-      const { nativeChildStatus } = next.route;
+      const { nativeChildStatus, pendingFollowUp } = next.route;
       this.registerSubAgentToolCall({
         timelineItem: toolCall,
         rawItem: { agentThreadId: next.route.childThreadId },
@@ -4577,9 +4586,12 @@ export class CodexAppServerAgentSession implements AgentSession {
           client,
           threadId: next.route.childThreadId,
           cwd: this.config.cwd ?? null,
-          readLatestTurn: nativeChildStatus === null && !isTerminalSubAgentStatus(toolCall.status),
+          readLatestTurn:
+            !pendingFollowUp &&
+            nativeChildStatus === null &&
+            !isTerminalSubAgentStatus(toolCall.status),
         });
-        if (nativeChildStatus === null) {
+        if (!pendingFollowUp && nativeChildStatus === null) {
           restoreCollabAgentCallFromChildHistory(state, toolCall, childHistory.status);
         }
         timeline = childHistory.timeline;
@@ -4599,15 +4611,19 @@ export class CodexAppServerAgentSession implements AgentSession {
       replayed.push({ route: next.route, state, timeline });
     }
     // Settle nested cards before emitting the parent timelines that contain them.
-    for (const { route, state } of replayed) {
-      if (route.nativeChildStatus === null) route.entry.item = state.toolCall;
-    }
-    for (const { route, state, timeline } of replayed) {
+    const settled = replayed.map(({ route, state, timeline }) => {
+      // A successful submission starts another run. Its predecessor's outcome
+      // still belongs on the launch card but cannot settle the new run.
+      const recordedStatus = route.pendingFollowUp ? "running" : route.nativeChildStatus;
       // A live update during the read supersedes the projected child status.
       const status =
         state.toolCall === route.entry.item
-          ? (route.nativeChildStatus ?? state.toolCall.status)
+          ? (recordedStatus ?? state.toolCall.status)
           : state.toolCall.status;
+      if (route.nativeChildStatus === null) route.entry.item = state.toolCall;
+      return { route, state, timeline, status };
+    });
+    for (const { route, state, timeline, status } of settled) {
       this.emitProviderSubagentUpsert(route.childThreadId, state, status);
       for (const entry of timeline) {
         this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);

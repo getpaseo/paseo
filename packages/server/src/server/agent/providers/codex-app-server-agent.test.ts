@@ -2919,6 +2919,7 @@ describe("Codex app-server provider", () => {
     { outcome: "none", status: "running" },
     { outcome: "interruption", status: "canceled" },
     { outcome: "wait result", status: "completed" },
+    { outcome: "pending follow-up", status: "running" },
   ])(
     "reconciles a saved running child on resume with outcome: $outcome",
     async ({ outcome, status }) => {
@@ -2935,12 +2936,23 @@ describe("Codex app-server provider", () => {
       if (outcome === "interruption") {
         recordedItems.push({ ...childStarted, id: "interrupt-child", kind: "interrupted" });
       }
-      if (outcome === "wait result") {
+      if (outcome === "wait result" || outcome === "pending follow-up") {
         recordedItems.push({
           type: "collabAgentToolCall",
           id: "wait-child",
           tool: "wait",
           status: "completed",
+          receiverThreadIds: ["child-thread"],
+          agentsStates: { "child-thread": { status: "completed" } },
+        });
+      }
+      if (outcome === "pending follow-up") {
+        recordedItems.push({
+          type: "collabAgentToolCall",
+          id: "follow-up-child",
+          tool: "sendInput",
+          status: "completed",
+          prompt: "Add tests",
           receiverThreadIds: ["child-thread"],
           agentsStates: { "child-thread": { status: "completed" } },
         });
