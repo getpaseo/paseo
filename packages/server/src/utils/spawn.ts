@@ -10,6 +10,8 @@ import {
   type ProcessEnvRecord,
 } from "../server/paseo-env.js";
 
+import { invalidateSpawnCommandResolution, resolveSpawnCommand } from "./resolve-spawn-command.js";
+
 export { stripAppImageRuntimeEnv };
 
 interface ExternalEnvOptions {
@@ -52,11 +54,21 @@ export function spawnProcess(
           ...(envOverlay ? [envOverlay] : []),
         );
 
-  return spawnCli(command, args, {
-    ...spawnOptions,
-    env: childEnv,
-    signal: options?.signal,
-  });
+  // Shells and launch wrappers receive the original command and resolve it themselves.
+  const resolvedCommand =
+    spawnOptions.shell || spawnOptions.wrap ? command : resolveSpawnCommand(command, childEnv.PATH);
+
+  const childOptions = { ...spawnOptions, env: childEnv, signal: options?.signal };
+  if (resolvedCommand === command) return spawnCli(command, args, childOptions);
+
+  // Keep argv[0] as the caller wrote it. Only the file the kernel opens changes.
+  const child = spawnCli(resolvedCommand, args, { argv0: command, ...childOptions });
+  if (child.pid !== undefined) return child;
+
+  // The cached executable may have disappeared. Consume its queued error and retry the PATH search.
+  child.once("error", () => {});
+  invalidateSpawnCommandResolution(command, childEnv.PATH);
+  return spawnCli(command, args, childOptions);
 }
 
 export async function execCommand(
