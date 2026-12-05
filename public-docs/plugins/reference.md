@@ -357,21 +357,23 @@ export async function openDocumentation() {
 
 Call the function directly from a user interaction so the browser permits a new tab.
 
-| Platform      | External links                     | `navigation.openBrowser`                         |
-| ------------- | ---------------------------------- | ------------------------------------------------ |
-| Electron      | System browser                     | Available; creates a local workspace browser tab |
-| Browser web   | New tab with `noopener,noreferrer` | `undefined`                                      |
-| iOS / Android | OS URL handler                     | `undefined`                                      |
+| Platform      | External links                                                     | `navigation.openBrowser`                         |
+| ------------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| Electron      | System browser for HTTP(S); consent prompt for custom app schemes  | Available; creates a local workspace browser tab |
+| Browser web   | New tab with `noopener,noreferrer`; browser handles custom schemes | `undefined`                                      |
+| iOS / Android | OS URL handler for HTTP(S); consent sheet for custom app schemes   | `undefined`                                      |
+
+Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navigate inside Paseo on every platform instead of bouncing out to the OS.
 
 #### ExternalLink props
 
-| Prop                            | Required | Behavior / default                                     |
-| ------------------------------- | -------- | ------------------------------------------------------ |
-| `href: string`                  | Yes      | Absolute HTTP(S) destination                           |
-| `children: ReactNode`           | Yes      | Link text or inline React Native content               |
-| `accessibilityLabel: string`    | No       | Overrides the accessible name derived from the content |
-| `testID: string`                | No       | Test identifier; unset by default                      |
-| `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them      |
+| Prop                            | Required | Behavior / default                                                         |
+| ------------------------------- | -------- | -------------------------------------------------------------------------- |
+| `href: string`                  | Yes      | Destination URL (HTTP(S), custom app scheme, or navigable `paseo://` link) |
+| `children: ReactNode`           | Yes      | Link text or inline React Native content                                   |
+| `accessibilityLabel: string`    | No       | Overrides the accessible name derived from the content                     |
+| `testID: string`                | No       | Test identifier; unset by default                                          |
+| `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them                          |
 
 #### Open a workspace browser
 
@@ -419,14 +421,14 @@ for remote workspaces; `localhost` URLs refer to that desktop.
 
 #### Errors and refusal
 
-| Condition                                                             | Result                                                                         |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| External URL is malformed or uses a non-HTTP(S) scheme                | Ignored; `openExternalUrl` resolves without opening anything                   |
-| OS opener fails                                                       | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
-| Browser blocks a new external tab                                     | Cannot be distinguished from a successful `noopener` open                      |
-| In-app browser URL is malformed or uses a non-HTTP(S) scheme          | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
-| In-app browser workspace ID is empty                                  | Throws `workspaceId is required.` before creating a tab                        |
-| Target host/workspace is unknown or its workspace list has not loaded | Throws `Workspace is unavailable on the requested host.` before creating a tab |
+| Condition                                                                 | Result                                                                         |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| External URL is malformed, uses a blocked scheme, or user cancels consent | Ignored; `openExternalUrl` resolves without opening anything                   |
+| OS opener fails                                                           | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
+| Browser blocks a new external tab                                         | Cannot be distinguished from a successful `noopener` open                      |
+| In-app browser URL is malformed or uses a non-HTTP(S) scheme              | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
+| In-app browser workspace ID is empty                                      | Throws `workspaceId is required.` before creating a tab                        |
+| Target host/workspace is unknown or its workspace list has not loaded     | Throws `Workspace is unavailable on the requested host.` before creating a tab |
 
 Use the [settings API](#settings-screens) for typed host-scoped persistence across clients.
 Use `openSettings` and `openScreen` for your own registered contributions, and the

@@ -556,8 +556,10 @@ export const fr: TranslationResources = {
     linkActions: {
       openInPaseo: "Ouvrir dans Paseo",
       openInDefaultBrowser: "Ouvrir dans le navigateur par défaut",
+      openInExternalApp: "Ouvrir dans une application externe",
       copyLink: "Copier le lien",
       linkCopiedLabel: "Lien",
+      openFailed: "Impossible d'ouvrir le lien",
     },
     fileActions: {
       revealInFiles: "Afficher dans Fichiers",
@@ -2963,6 +2965,15 @@ export const fr: TranslationResources = {
           "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes connectés. Activez cette option uniquement si vous faites confiance à chaque hôte auquel vous vous connectez.",
         confirmAction: "Activer",
       },
+      externalAppLinks: {
+        label: "Liens vers des applications externes",
+        empty: "Demander avant d'ouvrir des liens d'applications personnalisées",
+        allowed: "Toujours autorisés : {{schemes}}",
+        reset: "Réinitialiser",
+        resetSuccess: "Autorisations des liens vers des applications externes réinitialisées",
+        loadFailed: "Impossible de charger les liens d'applications externes autorisés",
+        resetFailed: "Impossible de réinitialiser les liens d'applications externes autorisés",
+      },
       browserData: {
         title: "Données du navigateur",
         profilesTitle: "Profils du navigateur",
@@ -3887,5 +3898,12 @@ export const fr: TranslationResources = {
         cancel: "Annuler",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Ouvrir un lien externe",
+    message: "Ouvrir le lien « {{protocol}} » dans une autre application ?",
+    destinationLabel: "Lien",
+    alwaysAllow: "Toujours autoriser les liens {{protocol}}",
+    open: "Ouvrir",
   },
 };

@@ -557,8 +557,10 @@ export const ru: TranslationResources = {
     linkActions: {
       openInPaseo: "Открыть в Paseo",
       openInDefaultBrowser: "Открыть в браузере по умолчанию",
+      openInExternalApp: "Открыть во внешнем приложении",
       copyLink: "Копировать ссылку",
       linkCopiedLabel: "Ссылка",
+      openFailed: "Не удалось открыть ссылку",
     },
     fileActions: {
       revealInFiles: "Показать в «Файлах»",
@@ -2949,6 +2951,15 @@ export const ru: TranslationResources = {
           "Любой подключённый хост может выполнять код плагинов в Paseo и обращаться к другим подключённым хостам. Включайте эту настройку, только если доверяете каждому хосту, к которому подключаетесь.",
         confirmAction: "Включить",
       },
+      externalAppLinks: {
+        label: "Ссылки на внешние приложения",
+        empty: "Спрашивать перед открытием ссылок пользовательских приложений",
+        allowed: "Всегда разрешены: {{schemes}}",
+        reset: "Сбросить",
+        resetSuccess: "Разрешения для ссылок на внешние приложения сброшены",
+        loadFailed: "Не удалось загрузить разрешённые ссылки на внешние приложения",
+        resetFailed: "Не удалось сбросить разрешённые ссылки на внешние приложения",
+      },
       browserData: {
         title: "Данные браузера",
         profilesTitle: "Профили браузера",
@@ -3868,5 +3879,12 @@ export const ru: TranslationResources = {
         cancel: "Отмена",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Открыть внешнюю ссылку",
+    message: "Открыть ссылку «{{protocol}}» в другом приложении?",
+    destinationLabel: "Ссылка",
+    alwaysAllow: "Всегда разрешать ссылки {{protocol}}",
+    open: "Открыть",
   },
 };

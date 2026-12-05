@@ -557,8 +557,10 @@ export const es: TranslationResources = {
     linkActions: {
       openInPaseo: "Abrir en Paseo",
       openInDefaultBrowser: "Abrir en el navegador predeterminado",
+      openInExternalApp: "Abrir en una aplicación externa",
       copyLink: "Copiar enlace",
       linkCopiedLabel: "Enlace",
+      openFailed: "No se pudo abrir el enlace",
     },
     fileActions: {
       revealInFiles: "Mostrar en Archivos",
@@ -2963,6 +2965,15 @@ export const es: TranslationResources = {
           "Cualquier host conectado puede ejecutar código de plugins en Paseo y acceder a tus otros hosts conectados. Actívalo solo si confías en cada host al que te conectas.",
         confirmAction: "Activar",
       },
+      externalAppLinks: {
+        label: "Enlaces a aplicaciones externas",
+        empty: "Preguntar antes de abrir enlaces a aplicaciones personalizadas",
+        allowed: "Siempre permitidos: {{schemes}}",
+        reset: "Restablecer",
+        resetSuccess: "Aprobaciones de enlaces a aplicaciones externas restablecidas",
+        loadFailed: "No se pudieron cargar los enlaces a aplicaciones externas aprobados",
+        resetFailed: "No se pudieron restablecer los enlaces a aplicaciones externas aprobados",
+      },
       browserData: {
         title: "Datos del navegador",
         profilesTitle: "Perfiles del navegador",
@@ -3876,5 +3887,12 @@ export const es: TranslationResources = {
         cancel: "Cancelar",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Abrir enlace externo",
+    message: '¿Abrir el enlace "{{protocol}}" en otra aplicación?',
+    destinationLabel: "Enlace",
+    alwaysAllow: "Permitir siempre los enlaces {{protocol}}",
+    open: "Abrir",
   },
 };

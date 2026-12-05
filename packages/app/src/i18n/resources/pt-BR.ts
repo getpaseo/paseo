@@ -556,8 +556,10 @@ export const ptBR: TranslationResources = {
     linkActions: {
       openInPaseo: "Abrir no Paseo",
       openInDefaultBrowser: "Abrir no navegador padrão",
+      openInExternalApp: "Abrir em aplicativo externo",
       copyLink: "Copiar link",
       linkCopiedLabel: "Link",
+      openFailed: "Não foi possível abrir o link",
     },
     fileActions: {
       revealInFiles: "Mostrar em Arquivos",
@@ -2946,6 +2948,15 @@ export const ptBR: TranslationResources = {
           "Qualquer host conectado pode executar código de plugin no Paseo e acessar seus outros hosts conectados. Ative esta opção apenas se você confia em todos os hosts aos quais se conecta.",
         confirmAction: "Ativar",
       },
+      externalAppLinks: {
+        label: "Links de aplicativos externos",
+        empty: "Perguntar antes de abrir links de aplicativos personalizados",
+        allowed: "Sempre permitidos: {{schemes}}",
+        reset: "Redefinir",
+        resetSuccess: "Aprovações de links de aplicativos externos redefinidas",
+        loadFailed: "Não foi possível carregar os links de aplicativos externos aprovados",
+        resetFailed: "Não foi possível redefinir os links de aplicativos externos aprovados",
+      },
       browserData: {
         title: "Dados do navegador",
         profilesTitle: "Perfis do navegador",
@@ -3856,5 +3867,12 @@ export const ptBR: TranslationResources = {
         cancel: "Cancelar",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Abrir link externo",
+    message: 'Abrir o link "{{protocol}}" em outro aplicativo?',
+    destinationLabel: "Link",
+    alwaysAllow: "Sempre permitir links {{protocol}}",
+    open: "Abrir",
   },
 };

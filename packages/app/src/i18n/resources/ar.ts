@@ -551,8 +551,10 @@ export const ar: TranslationResources = {
     linkActions: {
       openInPaseo: "فتح في Paseo",
       openInDefaultBrowser: "فتح في المتصفح الافتراضي",
+      openInExternalApp: "فتح في تطبيق خارجي",
       copyLink: "نسخ الرابط",
       linkCopiedLabel: "الرابط",
+      openFailed: "تعذر فتح الرابط",
     },
     fileActions: {
       revealInFiles: "إظهار في الملفات",
@@ -2937,6 +2939,15 @@ export const ar: TranslationResources = {
           "يمكن لأي مضيف متصل تشغيل تعليمات الإضافات داخل Paseo والوصول إلى المضيفين المتصلين الآخرين. فعّل هذا الخيار فقط إذا كنت تثق بكل مضيف تتصل به.",
         confirmAction: "تفعيل",
       },
+      externalAppLinks: {
+        label: "روابط التطبيقات الخارجية",
+        empty: "السؤال قبل فتح روابط التطبيقات المخصصة",
+        allowed: "مسموح به دائمًا: {{schemes}}",
+        reset: "إعادة تعيين",
+        resetSuccess: "تمت إعادة تعيين موافقات روابط التطبيقات الخارجية",
+        loadFailed: "تعذر تحميل روابط التطبيقات الخارجية الموافق عليها",
+        resetFailed: "تعذرت إعادة تعيين روابط التطبيقات الخارجية الموافق عليها",
+      },
       browserData: {
         title: "بيانات المتصفح",
         profilesTitle: "ملفات المتصفح",
@@ -3834,5 +3845,12 @@ export const ar: TranslationResources = {
         cancel: "يلغي",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "فتح رابط خارجي",
+    message: 'هل تريد فتح رابط "{{protocol}}" في تطبيق آخر؟',
+    destinationLabel: "الرابط",
+    alwaysAllow: "السماح دائماً بروابط {{protocol}}",
+    open: "فتح",
   },
 };
