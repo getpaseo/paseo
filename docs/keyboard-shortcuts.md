@@ -92,6 +92,15 @@ Verify the iOS absence case on a physical iPhone.
 Xcode 27.2 has Device Hub in place of Simulator. AppleScript keystrokes reach the
 device only while its view has Mac focus. Give it focus with a real mouse click
 (a `CGEvent`); keystrokes sent elsewhere drive Device Hub's own controls.
+Send both steps of a chord from one AppleScript `tell` block. A chord expires
+after 1.5 s, and separate `osascript` calls with settle delays exceed it, so the
+second key types into the focused field.
+
+On Android debug builds, the Expo dev menu reads unmodified R, P and I on key-up
+outside text fields: R reloads, P opens the performance monitor (and the overlay
+permission page), I toggles the inspector. Before hardware-keyboard QA, set
+`keyCommandsEnabled` to `false` in the app's `expo.modules.devmenu.sharedpreferences`
+SharedPreferences.
 
 Never register Backspace: it would take deletion away from text fields. Changes
 to the native module require a native rebuild; an over-the-air JavaScript update
