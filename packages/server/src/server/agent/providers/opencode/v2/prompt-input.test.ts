@@ -111,4 +111,57 @@ describe("prepareOpenCodePrompt", () => {
       skills: [{ id: "grill-with-docs" }],
     });
   });
+
+  test("resolves skill mentions inside leading command arguments", async () => {
+    const result = await prepareOpenCodePrompt("/review src/index.ts /docs", async () => COMMANDS);
+    expect(result).toEqual({
+      kind: "command",
+      name: "review",
+      text: "src/index.ts @docs",
+      files: [],
+      skills: [{ id: "docs", mention: { start: 13, end: 18, text: "@docs" } }],
+    });
+
+    const skillOnlyArg = await prepareOpenCodePrompt("/review /docs", async () => COMMANDS);
+    expect(skillOnlyArg).toEqual({
+      kind: "command",
+      name: "review",
+      text: "@docs",
+      files: [],
+      skills: [{ id: "docs", mention: { start: 0, end: 5, text: "@docs" } }],
+    });
+  });
+
+  test("preserves literal paths inside fenced code blocks and inline code spans", async () => {
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return COMMANDS;
+    };
+
+    const fencedOnly = "Explain this command:\n```sh\nls /docs\n```";
+    expect(await prepareOpenCodePrompt(fencedOnly, load)).toEqual({
+      kind: "prompt",
+      text: fencedOnly,
+      files: [],
+    });
+    expect(loads).toBe(0);
+
+    const inlineCodeOnly = "Run `ls /docs` or `ls`/docs";
+    expect(await prepareOpenCodePrompt(inlineCodeOnly, load)).toEqual({
+      kind: "prompt",
+      text: inlineCodeOnly,
+      files: [],
+    });
+    expect(loads).toBe(0);
+
+    const mixed = "Explain `ls /docs` and:\n```sh\nls /docs\n```\nThen use /docs.";
+    const mixedResult = await prepareOpenCodePrompt(mixed, load);
+    expect(mixedResult).toEqual({
+      kind: "prompt",
+      text: "Explain `ls /docs` and:\n```sh\nls /docs\n```\nThen use @docs.",
+      files: [],
+      skills: [{ id: "docs", mention: { start: 52, end: 57, text: "@docs" } }],
+    });
+  });
 });

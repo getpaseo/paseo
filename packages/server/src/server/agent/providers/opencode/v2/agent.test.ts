@@ -3456,6 +3456,34 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
     }
   });
 
+  test("attaches skills selected inside leading command arguments and ignores code blocks", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("/review src/index.ts /docs");
+      expect(h.sentCommands).toEqual([
+        {
+          sessionID: "session",
+          name: "review",
+          text: "src/index.ts @docs",
+          files: [],
+          skills: [{ id: "docs", mention: { start: 13, end: 18, text: "@docs" } }],
+        },
+      ]);
+
+      const fenced = "Explain:\n```sh\nls /docs\n```";
+      await session.run(fenced);
+      expect(h.sentPrompts[0]?.text).toBe(fenced);
+      expect(h.sentPrompts[0]?.skills).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("steers leading and inline skills natively into a running turn", async () => {
     const h = createSkillHarness();
     h.harness.autoComplete = false;

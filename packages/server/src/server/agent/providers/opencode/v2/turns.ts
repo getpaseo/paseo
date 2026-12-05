@@ -491,6 +491,7 @@ export class SessionTurns {
         name: prepared.name,
         text: prepared.text,
         files: prepared.files,
+        ...(prepared.skills ? { skills: prepared.skills } : {}),
       });
       return;
     }
