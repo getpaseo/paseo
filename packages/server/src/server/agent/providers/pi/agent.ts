@@ -91,6 +91,12 @@ import {
   piExtensionRuntimeBridge,
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
+import {
+  isRecord,
+  optionalString,
+  QUESTION_RESPONSE_HEADER,
+  resolveAllowedExtensionUiAnswer,
+} from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
 import { revertPiConversation } from "./rewind.js";
 import {
@@ -135,7 +141,6 @@ const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
-const QUESTION_RESPONSE_HEADER = "Response";
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -895,14 +900,6 @@ function isPiAbortedTerminalResponse(messages: PiAgentMessage[]): boolean {
   return latestAssistant?.stopReason?.toLowerCase() === "aborted";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
 function toNotificationLevel(value: unknown): "info" | "warning" | "error" {
   if (value === "info" || value === "warning" || value === "error") {
     return value;
@@ -1098,15 +1095,6 @@ function buildExtensionUiQuestionPermission(
   };
 }
 
-function firstPermissionAnswer(input: AgentMetadata | undefined): string | null {
-  const answers = isRecord(input?.answers) ? input.answers : null;
-  if (!answers) {
-    return null;
-  }
-  const first = Object.values(answers).find((value) => typeof value === "string");
-  return typeof first === "string" ? first : null;
-}
-
 function buildExtensionUiResponse(
   request: AgentPermissionRequest,
   response: AgentPermissionResponse,
@@ -1116,10 +1104,7 @@ function buildExtensionUiResponse(
   }
 
   const method = optionalString(request.metadata?.extensionUiMethod);
-  const answer = firstPermissionAnswer(response.updatedInput);
-  if (answer === null) {
-    return { cancelled: true };
-  }
+  const answer = resolveAllowedExtensionUiAnswer(request, response);
 
   if (method === "confirm") {
     return { confirmed: /^yes$/i.test(answer.trim()) };
@@ -1563,12 +1548,13 @@ export class PiRpcAgentSession implements AgentSession {
     if (!request) {
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
-    this.pendingExtensionUiRequests.delete(requestId);
 
     const mapped = this.extensionHost.respondToPermission(request, response);
-    for (const reply of mapped?.responses ?? [
+    const replies = mapped?.responses ?? [
       { id: requestId, response: buildExtensionUiResponse(request, response) },
-    ]) {
+    ];
+    this.pendingExtensionUiRequests.delete(requestId);
+    for (const reply of replies) {
       this.runtimeSession.respondToExtensionUiRequest(reply.id, reply.response);
     }
     this.emit({

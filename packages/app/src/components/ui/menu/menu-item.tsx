@@ -5,11 +5,13 @@ import {
   type PropsWithChildren,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Pressable,
   Text,
   View,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
@@ -72,10 +74,36 @@ export type ActionStatus = "idle" | "pending" | "success";
  *
  * It also carries the page's depth, so the two presentations cannot disagree about what a page is.
  */
-export function MenuPage({ depth, children }: PropsWithChildren<{ depth: number }>): ReactElement {
+function resolveMenuPageStyle(raw: boolean | "fill") {
+  if (raw === "fill") return styles.rawFillPage;
+  return raw ? styles.rawPage : styles.page;
+}
+
+export function MenuPage({
+  depth,
+  raw = false,
+  onContentEndLayout,
+  contentEndRef,
+  children,
+}: PropsWithChildren<{
+  depth: number;
+  raw?: boolean | "fill";
+  onContentEndLayout?: (event: LayoutChangeEvent) => void;
+  contentEndRef?: RefObject<View | null>;
+}>): ReactElement {
   return (
     <MenuDepthProvider value={depth}>
-      <View style={styles.page}>{children}</View>
+      <View style={resolveMenuPageStyle(raw)}>
+        {children}
+        {onContentEndLayout ? (
+          <View
+            ref={contentEndRef}
+            pointerEvents="none"
+            style={styles.rawEndMarker}
+            onLayout={onContentEndLayout}
+          />
+        ) : null}
+      </View>
     </MenuDepthProvider>
   );
 }
@@ -451,6 +479,19 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     gap: MENU_ROW_GAP,
   },
+  rawPage: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  rawFillPage: {
+    flex: 1,
+    minHeight: 0,
+  },
+  rawEndMarker: {
+    height: 0,
+    flexShrink: 0,
+  },
   labelContainer: {
     paddingHorizontal: theme.spacing[3],
     paddingTop: theme.spacing[2],
@@ -533,7 +574,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   fieldFocused: {
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.borderFocus,
   },
   fieldInput: {
     flex: 1,

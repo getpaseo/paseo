@@ -158,7 +158,7 @@ describe("buildConnectedClientsSnapshot", () => {
     });
 
     const snapshot = buildConnectedClientsSnapshot([peerDaemon, routedPhone]);
-    expect(snapshot.sessions).toEqual([
+    expect(snapshot.sessions).toMatchObject([
       {
         sessionId: "sess_peer",
         principalId: "owner",
@@ -188,5 +188,152 @@ describe("buildConnectedClientsSnapshot", () => {
         socketCount: 1,
       },
     ]);
+  });
+
+  it("sanitizes client-claimed display strings by stripping control and BiDi override characters", () => {
+    const snapshot = buildConnectedClientsSnapshot([
+      makeRecord({
+        sessionId: "sess_dirty",
+        clientInfo: {
+          name: "  Evil\u202E\u0007\n\tDevice\u2066Name\u200F  ",
+          platform: "macos",
+          appKind: "desktop\r\n",
+          osName: "macOS\u001B[31m",
+          osVersion: "15.3\u202A.1",
+          deviceModel: "MacBook\t\tPro",
+          browserName: "Chrome\u007F",
+        },
+        appVersion: "0.19.0\n",
+      }),
+    ]);
+
+    expect(snapshot.sessions[0]).toMatchObject({
+      name: "Evil DeviceName",
+      appKind: "desktop",
+      osName: "macOS[31m",
+      osVersion: "15.3.1",
+      deviceModel: "MacBook Pro",
+      browserName: "Chrome",
+      appVersion: "0.19.0",
+    });
+  });
+
+  it("normalizes daemon-observed direct/Tailscale IPs and omits IP on local_ipc, via, relay, and hub", () => {
+    const snapshot = buildConnectedClientsSnapshot(
+      [
+        makeRecord({
+          sessionId: "sess_tailscale",
+          identity: {
+            transport: "direct",
+            peer: "external",
+            localEndpoint: "100.87.1.2:6767",
+            remoteAddress: "::ffff:100.84.12.9",
+          },
+        }),
+        makeRecord({
+          sessionId: "sess_direct_v6",
+          identity: {
+            transport: "direct",
+            peer: "external",
+            remoteAddress: "2001:db8::42",
+          },
+        }),
+        makeRecord({
+          sessionId: "sess_ipc",
+          identity: {
+            transport: "direct",
+            peer: "local_ipc",
+            remoteAddress: "127.0.0.1",
+          },
+        }),
+        makeRecord({
+          sessionId: "sess_relay",
+          identity: {
+            transport: "relay",
+            peer: "external",
+            remoteAddress: "198.51.100.1",
+          },
+        }),
+        makeRecord({
+          sessionId: "sess_via",
+          viaSessionId: "sess_peer",
+          identity: {
+            transport: "direct",
+            peer: "loopback",
+            remoteAddress: "127.0.0.1",
+          },
+        }),
+      ],
+      { isTailscaleEndpoint: (endpoint) => endpoint === "100.87.1.2:6767" },
+    );
+
+    const byId = new Map(snapshot.sessions.map((s) => [s.sessionId, s]));
+    expect(byId.get("sess_tailscale")).toMatchObject({
+      transport: "tailscale",
+      remoteIp: "100.84.12.9",
+      ipSource: "direct",
+    });
+    expect(byId.get("sess_direct_v6")).toMatchObject({
+      transport: "direct",
+      remoteIp: "2001:db8::42",
+      ipSource: "direct",
+    });
+    expect(byId.get("sess_ipc")).toMatchObject({
+      transport: "local_ipc",
+      remoteIp: null,
+      ipSource: null,
+    });
+    expect(byId.get("sess_relay")).toMatchObject({
+      transport: "relay",
+      remoteIp: null,
+      ipSource: null,
+    });
+    expect(byId.get("sess_via")).toMatchObject({
+      transport: "via",
+      remoteIp: null,
+      ipSource: null,
+    });
+  });
+
+  it("classifies legacy 0.18.x Electron direct connections as desktop via User-Agent fallback", () => {
+    const snapshot = buildConnectedClientsSnapshot([
+      makeRecord({
+        sessionId: "sess_legacy_electron",
+        clientType: "mobile",
+        clientInfo: null,
+        appVersion: "0.18.2",
+        identity: {
+          transport: "direct",
+          peer: "external",
+          remoteAddress: "192.168.1.25",
+          userAgent:
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Paseo/0.18.2 Chrome/130.0.0.0 Electron/33.2.0 Safari/537.36",
+        },
+      }),
+    ]);
+
+    expect(snapshot.sessions[0]).toMatchObject({
+      appKind: "desktop",
+      platform: "macos",
+      osName: "macOS",
+      remoteIp: "192.168.1.25",
+      ipSource: "direct",
+    });
+  });
+
+  it("emits deviceKey and authMethod on session summaries", () => {
+    const snapshot = buildConnectedClientsSnapshot([
+      makeRecord({
+        sessionId: "sess_auth",
+        principalId: "owner",
+        clientId: "cid_abc123",
+        authMethod: "password",
+      }),
+    ]);
+
+    expect(snapshot.sessions[0]).toMatchObject({
+      deviceKey: "client:owner:cid_abc123",
+      authMethod: "password",
+    });
   });
 });

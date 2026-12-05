@@ -3,6 +3,7 @@ export type { FilePanel } from "./panels";
 export {
   useFilePanelChoice,
   useFilePanelChoiceSnapshot,
+  useTabFilePanelChoice,
   type FilePanelChoice,
 } from "./choice/hook";
 export { FilePanelPicker } from "./choice/picker";

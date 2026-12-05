@@ -123,7 +123,12 @@ export class PluginButtonStore {
         const nextSource = { ...sourceButton, ...patch };
         const button = validateButton(nextSource, this.validation, installation.i18n.resolve);
         sourceButton = nextSource;
-        const close = !button.visible || button.disabled || patch.behavior !== undefined;
+        const keepsOpenPopover =
+          entry.button.behavior.kind === "popover" &&
+          button.behavior.kind === "popover" &&
+          entry.button.behavior.Content === button.behavior.Content;
+        const close =
+          !button.visible || button.disabled || (patch.behavior !== undefined && !keepsOpenPopover);
         this.replace(key, { button, open: close ? false : entry.open });
       },
       remove: () => {

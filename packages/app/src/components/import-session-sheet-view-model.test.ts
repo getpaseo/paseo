@@ -371,6 +371,12 @@ describe("resolveImportTarget", () => {
     ).toEqual({ crossWorkspace: true });
   });
 
+  it("asks for a new workspace when the sheet was opened to create one", () => {
+    expect(
+      resolveImportTarget({ entryCwd: "/repo/paseo", isScopedListing: false, newWorkspace: true }),
+    ).toEqual({ newWorkspace: true, crossWorkspace: true });
+  });
+
   it("treats a sheet with no workspace as cross-workspace", () => {
     expect(resolveImportTarget({ entryCwd: "/repo/paseo", isScopedListing: false })).toEqual({
       crossWorkspace: true,
