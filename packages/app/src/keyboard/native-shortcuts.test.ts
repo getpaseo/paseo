@@ -465,8 +465,9 @@ describe("hardware source adapter", () => {
     keybindingRegistry.dispose();
   });
 
-  it("routes unmodified chord-continuation Enter through setOverlayKeys and preserves overlay Enter", async () => {
+  it("keeps plain chord-continuation Enter in setClaimedShortcuts on shared native source and routes it on iOS bridge", async () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { createIosHardwareClaimBridge } = await import("./internal/sources/ios-claims");
     const { createActionScopeStore } = await import("./internal/action-scope-store");
     const { createActionRegistry } = await import("./internal/action-registry");
     const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
@@ -490,22 +491,24 @@ describe("hardware source adapter", () => {
       combo: "Cmd+K Enter",
     });
 
-    const overlayKeySnapshots: string[][] = [];
-    const claimedSnapshots: string[][] = [];
-    const source = createHardwareKeyboardSource(
+    // 1. Shared native.ts stays platform-agnostic: chord Enter goes through setClaimedShortcuts,
+    // leaving setOverlayKeys untouched so Android never sees chord Enter in overlayKeys.
+    const nativeOverlaySnapshots: string[][] = [];
+    const nativeClaimSnapshots: Array<Array<{ code: string; shift: boolean; alt: boolean }>> = [];
+    const nativeSource = createHardwareKeyboardSource(
       {
         subscribe: () => () => {},
         setOverlayKeys(keys) {
-          overlayKeySnapshots.push([...keys]);
+          nativeOverlaySnapshots.push([...keys]);
         },
         setClaimedShortcuts(shortcuts) {
-          claimedSnapshots.push(shortcuts.map((s) => s.code));
+          nativeClaimSnapshots.push([...shortcuts]);
         },
       },
       { keybindingRegistry, scopeStore },
     );
 
-    const detach = source.attach({
+    const detachNative = nativeSource.attach({
       keyDown() {},
       keyUp() {},
       blur() {},
@@ -513,10 +516,9 @@ describe("hardware source adapter", () => {
       subscribeCommandCenter: () => () => {},
     });
 
-    expect(overlayKeySnapshots).toEqual([[]]);
-    expect(claimedSnapshots).toEqual([[]]);
+    expect(nativeOverlaySnapshots).toEqual([[]]);
+    expect(nativeClaimSnapshots).toEqual([[]]);
 
-    // Step 1 on Cmd+K awaits plain Enter: setOverlayKeys includes "Enter", setClaimedShortcuts does NOT.
     keybindingRegistry.dispatchKeyDown({
       key: "k",
       code: "KeyK",
@@ -526,10 +528,9 @@ describe("hardware source adapter", () => {
       shiftKey: false,
       repeat: false,
     });
-    expect(overlayKeySnapshots).toEqual([[], ["Enter"]]);
-    expect(claimedSnapshots).toEqual([[]]);
+    expect(nativeOverlaySnapshots).toEqual([[]]);
+    expect(nativeClaimSnapshots).toEqual([[], [{ code: "Enter", shift: false, alt: false }]]);
 
-    // Completing the chord removes "Enter" from setOverlayKeys.
     keybindingRegistry.dispatchKeyDown({
       key: "Enter",
       code: "Enter",
@@ -540,15 +541,44 @@ describe("hardware source adapter", () => {
       repeat: false,
     });
     expect(ran).toBe(1);
-    expect(overlayKeySnapshots).toEqual([[], ["Enter"], []]);
+    expect(nativeOverlaySnapshots).toEqual([[]]);
+    expect(nativeClaimSnapshots).toEqual([[], [{ code: "Enter", shift: false, alt: false }], []]);
 
-    // When an overlay also holds "Enter", completing the chord preserves "Enter" in setOverlayKeys.
-    const releaseOverlay = overlays.register({
-      getLayer: () => 20,
-      getKeys: () => ["Enter"],
-      onKeyDown: () => false,
+    detachNative();
+
+    // 2. iOS bridge routes plain Enter from setClaimedShortcuts into module.setOverlayKeys,
+    // deduplicating against active overlay keys and restoring cleanly when the chord ends.
+    const iosOverlaySnapshots: string[][] = [];
+    const iosClaimedSnapshots: string[][] = [];
+    const iosBridge = createIosHardwareClaimBridge({
+      setOverlayKeys(keys) {
+        iosOverlaySnapshots.push([...keys]);
+      },
+      setClaimedShortcuts(shortcuts) {
+        iosClaimedSnapshots.push(
+          shortcuts.map((s) => `${s.shift ? "Shift+" : ""}${s.alt ? "Alt+" : ""}${s.code}`),
+        );
+      },
     });
-    expect(overlayKeySnapshots).toEqual([[], ["Enter"], [], ["Enter"]]);
+    const bridgedSource = createHardwareKeyboardSource(
+      {
+        subscribe: () => () => {},
+        setOverlayKeys: iosBridge.setOverlayKeys,
+        setClaimedShortcuts: iosBridge.setClaimedShortcuts,
+      },
+      { keybindingRegistry, scopeStore },
+    );
+
+    const detachBridged = bridgedSource.attach({
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    });
+
+    expect(iosOverlaySnapshots).toEqual([[]]);
+    expect(iosClaimedSnapshots).toEqual([[]]);
 
     keybindingRegistry.dispatchKeyDown({
       key: "k",
@@ -559,8 +589,8 @@ describe("hardware source adapter", () => {
       shiftKey: false,
       repeat: false,
     });
-    // Overlay already holds "Enter", so setOverlayKeys is not called redundantly.
-    expect(overlayKeySnapshots).toHaveLength(4);
+    expect(iosOverlaySnapshots).toEqual([[], ["Enter"]]);
+    expect(iosClaimedSnapshots).toEqual([[]]);
 
     keybindingRegistry.dispatchKeyDown({
       key: "Enter",
@@ -572,12 +602,43 @@ describe("hardware source adapter", () => {
       repeat: false,
     });
     expect(ran).toBe(2);
-    expect(overlayKeySnapshots).toHaveLength(4);
+    expect(iosOverlaySnapshots).toEqual([[], ["Enter"], []]);
+
+    // When an overlay also holds "Enter", the iOS bridge deduplicates and preserves it after chord end.
+    const releaseOverlay = overlays.register({
+      getLayer: () => 20,
+      getKeys: () => ["Enter"],
+      onKeyDown: () => false,
+    });
+    expect(iosOverlaySnapshots).toEqual([[], ["Enter"], [], ["Enter"]]);
+
+    keybindingRegistry.dispatchKeyDown({
+      key: "k",
+      code: "KeyK",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(iosOverlaySnapshots).toHaveLength(4);
+
+    keybindingRegistry.dispatchKeyDown({
+      key: "Enter",
+      code: "Enter",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      repeat: false,
+    });
+    expect(ran).toBe(3);
+    expect(iosOverlaySnapshots).toHaveLength(4);
 
     releaseOverlay();
-    expect(overlayKeySnapshots).toEqual([[], ["Enter"], [], ["Enter"], []]);
+    expect(iosOverlaySnapshots).toEqual([[], ["Enter"], [], ["Enter"], []]);
 
-    detach();
+    detachBridged();
     keybindingRegistry.dispose();
   });
 });
