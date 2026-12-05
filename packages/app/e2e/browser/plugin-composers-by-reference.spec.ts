@@ -7,6 +7,7 @@ import {
   withPluginFocusingAnAgentWithContextUsage,
   withPluginHoldingNewWorkspaceComposer,
   withPluginWritingToAnotherWorkspace,
+  withPluginSettingsFromComposer,
 } from "../support/helpers/plugin-composers-by-reference";
 
 test("a panel in the Explorer inserts at the cursor of the focused agent's composer", async ({
@@ -219,5 +220,28 @@ test("focus reaches an agent kept in the Explorer on a compact screen", async ({
     await author.coverExplorerComposerWithFileSheet();
     await author.focusParent();
     await author.expectParentReadyToType();
+  });
+});
+
+test("Settings accepts clicks after a composer plugin closes its dialog and navigates", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withPluginSettingsFromComposer(page, { width: 1280, height: 800 }, async (flow) => {
+    await flow.openPluginDialog();
+    await flow.openSettingsFromPlugin();
+    await flow.changeSetting();
+    await flow.returnToChat();
+  });
+});
+
+test("Settings accepts clicks after navigation from the compact model sheet", async ({ page }) => {
+  test.setTimeout(120_000);
+  await withPluginSettingsFromComposer(page, { width: 430, height: 900 }, async (flow) => {
+    await flow.openModelSheet();
+    await flow.openPluginDialog();
+    await flow.openSettingsFromPlugin();
+    await flow.changeSetting();
+    await flow.returnToChat();
   });
 });

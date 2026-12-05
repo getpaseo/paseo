@@ -6,6 +6,11 @@ import { type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute, buildSettingsSectionRoute } from "../../src/utils/host-routes";
 import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
@@ -61,27 +66,25 @@ async function failNextDiscardRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as {
-          message?: { type?: string; cwd?: string; requestId?: string };
-        };
-        if (envelope.message?.type === "checkout.discard_changes.request") {
-          browserSocket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "checkout.discard_changes.response",
-                payload: {
-                  cwd: envelope.message.cwd,
-                  success: false,
-                  error: { code: "UNKNOWN", message: "Injected revert failure" },
-                  requestId: envelope.message.requestId,
-                },
+      const envelope = parseWsJsonFrame<{
+        message?: { type?: string; cwd?: string; requestId?: string };
+      }>(message);
+      if (envelope?.message?.type === "checkout.discard_changes.request") {
+        browserSocket.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "checkout.discard_changes.response",
+              payload: {
+                cwd: envelope.message.cwd,
+                success: false,
+                error: { code: "UNKNOWN", message: "Injected revert failure" },
+                requestId: envelope.message.requestId,
               },
-            }),
-          );
-          return;
-        }
+            },
+          }),
+        );
+        return;
       }
       serverSocket.send(message);
     });
@@ -359,14 +362,14 @@ async function holdDiffCompletion(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     connections++;
     const serverSocket = browserSocket.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     browserSocket.onMessage((message) => serverSocket.send(message));
-    serverSocket.onMessage((message) => {
-      if (
-        typeof message !== "string" &&
-        message[0] >= DiffOpcode.Begin &&
-        message[0] <= DiffOpcode.End
-      ) {
-        const frame = decodeDiffFrame(message);
+    serverSocket.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      const binary = assembled.binary;
+      if (binary && binary[0] >= DiffOpcode.Begin && binary[0] <= DiffOpcode.End) {
+        const frame = decodeDiffFrame(binary);
         if (frame.opcode === DiffOpcode.Begin) bodyCounts.set(frame.slot, 0);
         else if (frame.opcode === DiffOpcode.Bodies)
           bodyCounts.set(frame.slot, (bodyCounts.get(frame.slot) ?? 0) + frame.files.length);
@@ -375,11 +378,11 @@ async function holdDiffCompletion(page: Page) {
           changedBodies.push(bodyCounts.get(frame.slot) ?? 0);
         }
       }
-      if (holding && typeof message !== "string" && message[0] === DiffOpcode.End) {
-        completions.push(() => browserSocket.send(message));
+      if (holding && binary && binary[0] === DiffOpcode.End) {
+        completions.push(() => sendWsFrames(browserSocket, assembled.frames));
         return;
       }
-      browserSocket.send(message);
+      sendWsFrames(browserSocket, assembled.frames);
     });
   });
   return {
@@ -626,23 +629,19 @@ test("Changes shows the base as text on a host without the base-branch capabilit
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as { message?: { type?: string } };
-        if (envelope.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
-      }
+      const envelope = parseWsJsonFrame<{ message?: { type?: string } }>(frame);
+      if (envelope?.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
       server.send(frame);
     });
     server.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as {
-          message?: { payload?: { status?: string; features?: Record<string, unknown> } };
-        };
-        const payload = envelope.message?.payload;
-        if (payload?.status === "server_info" && payload.features) {
-          delete payload.features.workspaceBaseBranch;
-          browser.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(frame);
+      const payload = envelope?.message?.payload;
+      if (payload?.status === "server_info" && payload.features) {
+        delete payload.features.workspaceBaseBranch;
+        browser.send(JSON.stringify(envelope));
+        return;
       }
       browser.send(frame);
     });
@@ -741,13 +740,16 @@ async function useLegacyDiffHost(page: Page): Promise<void> {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (envelope.message?.payload?.status === "server_info") {
-          delete envelope.message.payload.features.diffSubscription;
-          browserSocket.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(message);
+      if (
+        envelope?.message?.payload?.status === "server_info" &&
+        envelope.message.payload.features
+      ) {
+        delete envelope.message.payload.features.diffSubscription;
+        browserSocket.send(JSON.stringify(envelope));
+        return;
       }
       browserSocket.send(message);
     });

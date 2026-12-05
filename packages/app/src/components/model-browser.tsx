@@ -60,9 +60,15 @@ import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviderIcon } from "@/components/provider-icons";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
-import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard";
+import { isNative } from "@/constants/platform";
+import { usesDesktopPopoverSpacing } from "@/constants/presentation";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import {
+  hasSoftwareKeyboard,
+  useHardwareKeyboardPresent,
+  type KeyboardInputEvent,
+} from "@/keyboard";
 import {
   buildProviderQualifiedDescription,
   buildSelectedTriggerLabel,
@@ -105,7 +111,7 @@ const DESKTOP_PROVIDER_VIEW_BASE_HEIGHT = 80;
 const DESKTOP_MODEL_ROW_HEIGHT = 40;
 
 /** Fixed picker row heights so virtualized lists can mount directly at the selected row via `getItemLayout`. */
-export const MODEL_PICKER_ROW_HEIGHT = isWeb ? 36 : 44;
+export const MODEL_PICKER_ROW_HEIGHT = usesDesktopPopoverSpacing ? 36 : 44;
 export const MODEL_PICKER_HEADING_HEIGHT = 32;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
@@ -144,7 +150,7 @@ function ProviderSettingsAction({
 
 /**
  * An icon button that explains itself in a tooltip on desktop hover. Tooltips
- * never open on mobile, so native renders the shared gesture-aware pressable
+ * need a hovering pointer, so a touch screen renders the shared gesture-aware pressable
  * instead of a plain Pressable: inside the model list's independent scroll
  * viewport (Android, wide windows) the native scroll gesture cancels a plain
  * Pressable's touches and the button would never fire.
@@ -164,7 +170,8 @@ function IconActionButton({
     | ((state: PressableStateCallbackType & { hovered?: boolean }) => StyleProp<ViewStyle>);
   children: React.ReactNode;
 }) {
-  if (isNative) {
+  const { finePointer } = usePointerCapabilities();
+  if (!finePointer) {
     return (
       <ModelBrowserPressable
         onPress={onPress}
@@ -386,7 +393,7 @@ export function useModelBrowser({
   selectedProvider,
   selectedModel,
   isLoading,
-  autoFocusSearch = isWeb,
+  autoFocusSearch = !hasSoftwareKeyboard,
   profiles = null,
   serverId = null,
 }: ModelBrowserInput): ModelBrowserState {
@@ -821,8 +828,8 @@ function ModelRowProfileAction({
   testID: string;
   children: React.ReactNode;
 }) {
-  const isCompact = useIsCompactFormFactor();
-  const visible = hovered || isNative || isCompact;
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const visible = hovered || revealsWithoutHover;
   const pressableStyle = useCallback(
     ({ hovered: buttonHovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.rowIconButton,
@@ -1649,7 +1656,7 @@ function ModelSearchEmptyState() {
 // React Native Web blurs the focused input on every scroll in "on-drag" mode, including wheel
 // scrolls and the scroll that reveals an arrowed-to row. That moves focus out of search, so
 // typing stops and Enter lands on the header's Back button. Only a native keyboard needs it.
-const MODEL_LIST_KEYBOARD_DISMISS_MODE = isNative ? "on-drag" : "none";
+const MODEL_LIST_KEYBOARD_DISMISS_MODE = hasSoftwareKeyboard ? "on-drag" : "none";
 
 interface ModelBrowserKeyboardBinding {
   view: ModelBrowserView;
@@ -2051,13 +2058,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   browserModelRow: {},
   browserRowHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   browserRowHoveredElevated: {
     backgroundColor: theme.colors.surface2,
   },
   browserRowPressed: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   browserRowPressedElevated: {
     backgroundColor: theme.colors.surface2,

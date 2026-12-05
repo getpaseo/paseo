@@ -278,6 +278,10 @@ export class PluginService {
     return this.usageSources.listReports(options);
   }
 
+  resolveTargetUsageReports(...args: Parameters<UsageSourceRegistry["resolveTargetReports"]>) {
+    return this.usageSources.resolveTargetReports(...args);
+  }
+
   listLegacyUsage() {
     return this.usageSources.listLegacyUsage();
   }

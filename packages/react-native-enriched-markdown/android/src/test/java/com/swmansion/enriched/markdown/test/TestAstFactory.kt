@@ -8,6 +8,10 @@ object TestAstFactory {
 
   fun text(content: String): MarkdownASTNode = MarkdownASTNode(NodeType.Text, content = content)
 
+  fun latexMathInline(latex: String): MarkdownASTNode = MarkdownASTNode(NodeType.LatexMathInline, content = latex)
+
+  fun latexMathDisplay(latex: String): MarkdownASTNode = MarkdownASTNode(NodeType.LatexMathDisplay, content = latex)
+
   /** An ordered list; [start] is the first number, as md4c reports it. */
   fun orderedList(
     vararg items: MarkdownASTNode,

@@ -14,6 +14,7 @@ import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { HostFilter } from "@/components/hosts/host-filter";
 import type { HostPickerHost } from "@/components/hosts/host-picker";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -178,24 +179,19 @@ function PluginHostFilter({
   );
 }
 
-export function PluginSurfaceScreen() {
-  const routeParams = useLocalSearchParams<{
-    serverId?: string | string[];
-    pluginId?: string | string[];
-    contributionKind?: string | string[];
-    contributionId?: string | string[];
-  }>();
-  const serverId = routeParam(routeParams.serverId);
-  const pluginId = routeParam(routeParams.pluginId);
-  const contributionKind = routeParam(routeParams.contributionKind);
-  const contributionId = routeParam(routeParams.contributionId);
-  const paramsKey = JSON.stringify(pluginScreenParamsFromRoute(routeParams));
-  // Keyed by content: the route hands back a new object on every render.
-  const params = useMemo<PluginScreenParams>(() => JSON.parse(paramsKey), [paramsKey]);
-  const identity = useMemo<PluginSurfaceContributionIdentity | null>(() => {
-    if (contributionKind !== "sidebar" && contributionKind !== "surface") return null;
-    return { kind: contributionKind, id: contributionId };
-  }, [contributionId, contributionKind]);
+export function PluginSurfaceScreenView({
+  serverId,
+  pluginId,
+  identity,
+  params,
+  onClose,
+}: {
+  serverId: string;
+  pluginId: string;
+  identity: PluginSurfaceContributionIdentity | null;
+  params: PluginScreenParams;
+  onClose: () => void;
+}) {
   const plugin = useInstalledPlugin(serverId, pluginId);
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
@@ -230,10 +226,6 @@ export function PluginSurfaceScreen() {
     return pluginId || "Plugin";
   }, [params, plugin, pluginId, sidebarItem, surface]);
   const icon = sidebarItem?.icon ?? null;
-  const close = useCallback(() => {
-    if (router.canGoBack()) router.back();
-    else router.replace(`/h/${encodeURIComponent(serverId)}`);
-  }, [serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const headerLeft = useMemo(
@@ -269,7 +261,7 @@ export function PluginSurfaceScreen() {
         {hostFilter}
         <HeaderToggleButton
           accessibilityLabel="Close plugin"
-          onPress={close}
+          onPress={onClose}
           testID="plugin-surface-close"
           tooltipKeys={EMPTY_SHORTCUT_KEYS}
           tooltipLabel="Close"
@@ -279,7 +271,7 @@ export function PluginSurfaceScreen() {
         </HeaderToggleButton>
       </>
     ),
-    [close, hostFilter],
+    [hostFilter, onClose],
   );
 
   return (
@@ -287,7 +279,7 @@ export function PluginSurfaceScreen() {
       {compact ? (
         <CompactHeader
           navigation="back"
-          onBack={close}
+          onBack={onClose}
           title={title}
           titleTestID="plugin-surface-title"
           actions={hostFilter}
@@ -295,10 +287,10 @@ export function PluginSurfaceScreen() {
       ) : (
         <ScreenHeader left={headerLeft} right={headerRight} />
       )}
-      <View style={styles.body}>
+      <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
         {plugin && surface && client ? (
           <SurfaceErrorBoundary
-            key={`${serverId}/${pluginId}/${identity?.kind}/${contributionId}`}
+            key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
             installation={plugin}
             Surface={surface.Component}
           >
@@ -318,8 +310,42 @@ export function PluginSurfaceScreen() {
             onAllow={allowPlugin}
           />
         )}
-      </View>
+      </BottomSafeAreaInset>
     </View>
+  );
+}
+
+export function PluginSurfaceScreen() {
+  const routeParams = useLocalSearchParams<{
+    serverId?: string | string[];
+    pluginId?: string | string[];
+    contributionKind?: string | string[];
+    contributionId?: string | string[];
+  }>();
+  const serverId = routeParam(routeParams.serverId);
+  const pluginId = routeParam(routeParams.pluginId);
+  const contributionKind = routeParam(routeParams.contributionKind);
+  const contributionId = routeParam(routeParams.contributionId);
+  const paramsKey = JSON.stringify(pluginScreenParamsFromRoute(routeParams));
+  // Keyed by content: the route hands back a new object on every render.
+  const params = useMemo<PluginScreenParams>(() => JSON.parse(paramsKey), [paramsKey]);
+  const identity = useMemo<PluginSurfaceContributionIdentity | null>(() => {
+    if (contributionKind !== "sidebar" && contributionKind !== "surface") return null;
+    return { kind: contributionKind, id: contributionId };
+  }, [contributionId, contributionKind]);
+  const close = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace(`/h/${encodeURIComponent(serverId)}`);
+  }, [serverId]);
+
+  return (
+    <PluginSurfaceScreenView
+      serverId={serverId}
+      pluginId={pluginId}
+      identity={identity}
+      params={params}
+      onClose={close}
+    />
   );
 }
 
@@ -330,6 +356,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   body: {
     flex: 1,
+    minHeight: 0,
   },
   loading: {
     flex: 1,
