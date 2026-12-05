@@ -1174,6 +1174,7 @@ const styles = StyleSheet.create((theme) => ({
   // pills sit with equal space above and below. A fixed bar, so switching tabs never moves the
   // field or the list.
   tabBar: {
+    alignItems: "flex-start",
     paddingHorizontal: theme.spacing[4],
     paddingTop: COMMAND_CENTER_SECTION_GAP,
   },
