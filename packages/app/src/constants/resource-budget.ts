@@ -1,3 +1,4 @@
+import { WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES } from "@/screens/workspace/workspace-deck-retention";
 import { isNative } from "./platform";
 
 export interface SourceFileBudgets {
@@ -16,7 +17,7 @@ const MOBILE_RESOURCE_BUDGETS: PlatformResourceBudgets = {
 };
 
 const WEB_RESOURCE_BUDGETS: PlatformResourceBudgets = {
-  workspaceDeckRetentionLimit: 10,
+  workspaceDeckRetentionLimit: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
   sourceFileBudgets: { highlighted: 10 * 1024 * 1024, plain: 50 * 1024 * 1024 },
 };
 

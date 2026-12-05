@@ -1,9 +1,7 @@
-import { resolveResourceBudgets } from "@/constants/resource-budget";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 
-export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = resolveResourceBudgets({
-  isNative: false,
-}).workspaceDeckRetentionLimit;
+// Playwright imports this file in Node, so it stays free of runtime platform imports.
+export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = 10;
 export const WORKSPACE_DECK_INACTIVE_TTL_MS = 10 * 60 * 1000;
 
 export interface RetainedWorkspaceSelection {
