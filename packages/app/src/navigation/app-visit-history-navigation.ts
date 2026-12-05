@@ -10,6 +10,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import { canRestoreWorkspaceAgentTab } from "@/workspace-tabs/agent-visibility";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import {
@@ -117,12 +118,13 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
       .getWorkspaceTabs(key)
       .find((tab) => tab.tabId === candidate.tabId)?.target;
     if (target?.kind !== "agent") return true;
-    // An explicit open pins archived chats so their tabs survive directory reconciliation.
-    if (layout.pinnedAgentIdsByWorkspace[key]?.has(target.agentId)) return true;
-
-    const directoryAgent = session.agents.get(target.agentId);
-    const agent = directoryAgent ?? session.agentDetails.get(target.agentId);
-    return !agent?.archivedAt && (!session.hasHydratedAgents || Boolean(directoryAgent));
+    return canRestoreWorkspaceAgentTab({
+      workspaceId: candidate.workspaceId,
+      directoryAgent: session.agents.get(target.agentId),
+      agentDetail: session.agentDetails.get(target.agentId),
+      agentsHydrated: session.hasHydratedAgents,
+      pinned: layout.pinnedAgentIdsByWorkspace[key]?.has(target.agentId) ?? false,
+    });
   });
   if (!replay) return;
 
@@ -174,8 +176,11 @@ function confirmTerminalVisit(visit: WorkspaceVisit): Promise<TerminalVisitAvail
   return session.client
     .listTerminals(directory, undefined, { workspaceId: visit.workspaceId })
     .then<TerminalVisitAvailability, TerminalVisitAvailability>(
-      ({ terminals }) => {
-        if (!terminals.some(({ id }) => id === target.terminalId)) return "closed";
+      ({ terminals, complete }) => {
+        // COMPAT(terminal-list-complete): older daemons omit the marker even on a successful list.
+        if (!terminals.some(({ id }) => id === target.terminalId)) {
+          return complete ? "closed" : "unavailable";
+        }
         return isMainPaneTab(useWorkspaceLayoutStore.getState(), key, tabId)
           ? "available"
           : "unavailable";

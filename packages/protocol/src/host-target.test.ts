@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { localListenOfHostTarget, parseHostTarget } from "./host-target.js";
+import { isLocalHostTarget, localListenOfHostTarget, parseHostTarget } from "./host-target.js";
 
 test.each([
   ["127.0.0.1:6767", "tcp://127.0.0.1:6767"],
@@ -97,3 +97,29 @@ test.each(["ssh://box?daemonPort=7000", "relay://relay.example.test:443/srv_test
     expect(localListenOfHostTarget(parseHostTarget(connection))).toBeNull();
   },
 );
+
+test("only targets whose bytes never leave this machine are local", () => {
+  const local = (input: string) => isLocalHostTarget(parseHostTarget(input));
+  expect(local("127.0.0.1:6767")).toBe(true);
+  expect(local("6767")).toBe(true);
+  expect(local("localhost:6767")).toBe(true);
+  expect(local("ws://[::1]:6767/ws")).toBe(true);
+  expect(local("unix:///tmp/paseo.sock")).toBe(true);
+  expect(local("pipe://paseo")).toBe(true);
+  expect(local("192.168.1.12:6767")).toBe(false);
+  expect(local("wss://devbox.example.com/ws")).toBe(false);
+  // The SSH tunnel endpoint is loopback, but the bytes cross the SSH connection.
+  expect(local("ssh://devbox.example.com")).toBe(false);
+  // A relay on this machine still forwards to a daemon that may be anywhere.
+  const offer = {
+    v: 2,
+    serverId: "srv_local_relay",
+    daemonPublicKeyB64: "a".repeat(44),
+    relay: { endpoint: "127.0.0.1:8787" },
+  };
+  expect(
+    local(
+      `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`,
+    ),
+  ).toBe(false);
+});

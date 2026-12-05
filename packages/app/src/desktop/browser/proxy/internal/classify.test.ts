@@ -173,6 +173,27 @@ describe("classifyHostBrowserRouting", () => {
     ).toEqual({ kind: "remote", support: "host_connecting" });
   });
 
+  it.each([
+    ["idle", "host_connecting"],
+    ["connecting", "host_connecting"],
+    ["offline", "host_offline"],
+  ] as const)(
+    "fails closed when host profile has no saved connections and is %s",
+    (connectionStatus, expectedSupport) => {
+      expect(
+        classifyHostBrowserRouting({
+          serverId: "unhydrated-host",
+          connections: [],
+          activeConnection: null,
+          activeConnectionId: null,
+          connectionStatus,
+          features: null,
+          origin: null,
+        }),
+      ).toEqual({ kind: "remote", support: expectedSupport });
+    },
+  );
+
   it("routes only loopback URLs on supported remote hosts in Electron to a proxied browser tab", () => {
     const supportedRemote = {
       kind: "remote" as const,

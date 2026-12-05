@@ -36,6 +36,17 @@ function listsTerminal(message: string, terminalId: string): boolean {
   );
 }
 
+function replaceWithIncompleteTerminalList(message: string): string {
+  const envelope = JSON.parse(message) as {
+    message: { payload: { cwd?: string; requestId: string } };
+  };
+  const { cwd, requestId } = envelope.message.payload;
+  return JSON.stringify({
+    ...envelope,
+    message: { ...envelope.message, payload: { cwd, requestId, terminals: [] } },
+  });
+}
+
 test("replays tabs, workspaces and plugin screens in both directions", async ({ page }) => {
   test.setTimeout(120_000);
   const first = await seedWorkspace({ repoPrefix: "visit-history-first-" });
@@ -202,7 +213,7 @@ test("skips a terminal closed from another client without losing Forward history
   const agentTab = (id: string) =>
     page.getByTestId(`workspace-tab-agent_${id}`).filter({ visible: true });
   let terminalIdToHold: string | undefined;
-  let releaseTerminalResponse: (() => void) | undefined;
+  let releaseTerminalResponse: ((incomplete?: boolean) => void) | undefined;
   try {
     await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
       const server = browser.connectToServer();
@@ -213,7 +224,10 @@ test("skips a terminal closed from another client without losing Forward history
           listsTerminal(message, terminalIdToHold)
         ) {
           terminalIdToHold = undefined;
-          releaseTerminalResponse = () => browser.send(message);
+          releaseTerminalResponse = (incomplete) => {
+            releaseTerminalResponse = undefined;
+            browser.send(incomplete ? replaceWithIncompleteTerminalList(message) : message);
+          };
           return;
         }
         browser.send(message);
@@ -258,6 +272,18 @@ test("skips a terminal closed from another client without losing Forward history
     await expect(terminalTab).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Alt+]");
     await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
+
+    await test.step("preserve the terminal visit when a listing fails", async () => {
+      terminalIdToHold = terminalId;
+      await page.keyboard.press("Alt+[");
+      await expect.poll(() => releaseTerminalResponse !== undefined).toBe(true);
+      releaseTerminalResponse?.(true);
+      await expect(agentTab(beta.id)).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Alt+]");
+      await expect(terminalTab).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Alt+]");
+      await expect(agentTab(alpha.id)).toHaveAttribute("aria-selected", "true");
+    });
 
     await second.client.killTerminal(terminalId);
     await expect

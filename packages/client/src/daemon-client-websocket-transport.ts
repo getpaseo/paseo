@@ -3,6 +3,7 @@ import type {
   WebSocketFactory,
   WebSocketLike,
 } from "./daemon-client-transport-types.js";
+import { isLocalWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { extractRelayMessage } from "./daemon-client-transport-utils.js";
 
 type GlobalWebSocketConstructor = new (
@@ -54,6 +55,7 @@ export function createWebSocketTransportFactory(factory: WebSocketFactory): Daem
     }
     return {
       supportsDrain: factory.supportsDrain !== false,
+      local: isLocalWebSocketUrl(url),
       send: (data) => {
         if (typeof ws.readyState === "number" && ws.readyState !== 1) {
           throw new Error(`WebSocket not open (readyState=${ws.readyState})`);

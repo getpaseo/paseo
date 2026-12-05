@@ -10,6 +10,8 @@ import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { experimental_createMCPClient } from "ai";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { WebSocket, WebSocketServer } from "ws";
@@ -81,45 +83,56 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function seedPaseoHome({ paseoHome, listen, workspaceRoot, workspaceId, workspaceTitle, relay }) {
+function seedPaseoHome({
+  paseoHome,
+  listen,
+  workspaceRoot,
+  workspaceId,
+  workspaceTitle,
+  relay,
+  mcpEnabled = false,
+  extraWorkspaces = [],
+}) {
   const timestamp = "2026-01-01T00:00:00.000Z";
-  const cwd = path.join(workspaceRoot, workspaceId);
-  fs.mkdirSync(cwd, { recursive: true });
-  const projects = [
-    {
-      projectId: `project-${workspaceId}`,
+  const specs = [{ workspaceId, workspaceTitle, dirName: workspaceId }, ...extraWorkspaces];
+  const projects = [];
+  const workspaces = [];
+  for (const spec of specs) {
+    const cwd = path.join(workspaceRoot, spec.dirName);
+    fs.mkdirSync(cwd, { recursive: true });
+    const projectId = `project-${spec.workspaceId}`;
+    projects.push({
+      projectId,
       rootPath: cwd,
       kind: "non_git",
-      displayName: workspaceTitle,
+      displayName: spec.workspaceTitle,
       customName: null,
       createdAt: timestamp,
       updatedAt: timestamp,
       archivedAt: null,
-    },
-  ];
-  const workspaces = [
-    {
-      workspaceId,
-      projectId: projects[0].projectId,
+    });
+    workspaces.push({
+      workspaceId: spec.workspaceId,
+      projectId,
       cwd,
       kind: "directory",
-      displayName: workspaceTitle,
-      title: workspaceTitle,
+      displayName: spec.workspaceTitle,
+      title: spec.workspaceTitle,
       branch: null,
       baseBranch: null,
       createdAt: timestamp,
       updatedAt: timestamp,
       archivedAt: null,
       pinnedAt: null,
-    },
-  ];
+    });
+  }
 
   writeJson(path.join(paseoHome, "config.json"), {
     version: 1,
     daemon: {
       listen,
       relay: relay ?? { enabled: false },
-      mcp: { enabled: false, injectIntoAgents: false },
+      mcp: { enabled: mcpEnabled, injectIntoAgents: mcpEnabled },
       browserTools: { enabled: true },
       cors: { allowedOrigins: ["*"] },
     },
@@ -167,6 +180,8 @@ async function startTargetHttpAndWsServer() {
         <body>
           <h1 id="heading">Proxied HTTP OK</h1>
           <div id="ws-result">connecting</div>
+          <label for="proxy-upload">Proxy upload</label>
+          <input id="proxy-upload" type="file" />
           <script>
             const ws = new WebSocket("ws://" + location.host + "/ws");
             ws.addEventListener("open", () => ws.send("hello-tunnel"));
@@ -797,20 +812,58 @@ async function verifyHostProxiedProfiles({
   );
   await poll(() => guestAt(hostPartition)).toMatchObject({ marker: "from-host-partition" });
 
-  // 7. Remove Work closes its host-proxied tab and deletes its host partition directory.
+  // 7. Remove Work closes its host-proxied tab, revokes its proxy partition, and allows clean re-binding.
   await acceptNextDialog(inspect, "Remove");
   await page.getByTestId("settings-browser-profile-menu-work").click();
   await page.getByTestId("settings-browser-profile-remove-work").click();
   await expect(page.getByTestId("settings-browser-profile-row-work")).toHaveCount(0);
   await poll(() => fs.existsSync(hostWorkDir)).toBe(false);
+  const statusAfterRemove = await page.evaluate(
+    async () => await window.paseoDesktop.browser.getHostProxyStatus("e2e-remote-host"),
+  );
+  assert(
+    statusAfterRemove?.status === "ready" &&
+      statusAfterRemove.profilePartitions.default === hostPartition &&
+      !("work" in statusAfterRemove.profilePartitions),
+    `Expected Work partition to be purged from host proxy status, got ${JSON.stringify(statusAfterRemove)}`,
+  );
   await page.getByTestId("settings-back-to-workspace").click();
   await poll(async () => (await guestAt(hostWorkPartition)).found).toBe(false);
+  await poll(() => guestAt(hostPartition)).toMatchObject({ marker: "from-host-partition" });
+
+  // Recreate Work: the retired slug stays revoked while the new slug ("work-2") binds cleanly.
+  const hostWork2Partition = `${hostPartition}-profile-work-2`;
+  await picker().click();
+  await page.getByTestId("browser-profile-create-trigger").click();
+  await page.getByTestId("browser-create-profile-input").fill("Work");
+  await page.getByTestId("browser-create-profile-submit").click();
+  await expect(picker()).toHaveAttribute("aria-label", "Browser profile: Work");
+  await poll(() => guestAt(hostWork2Partition)).toMatchObject({ ...loadedPage, marker: null });
+  const statusAfterRebind = await page.evaluate(
+    async () => await window.paseoDesktop.browser.getHostProxyStatus("e2e-remote-host"),
+  );
+  assert(
+    statusAfterRebind?.status === "ready" &&
+      !("work" in statusAfterRebind.profilePartitions) &&
+      statusAfterRebind.profilePartitions["work-2"] === hostWork2Partition &&
+      typeof statusAfterRebind.socksPort === "number",
+    `Expected recreated Work profile ("work-2") to bind while removed "work" stays purged, got ${JSON.stringify(statusAfterRebind)}`,
+  );
+  const reboundResolvedProxy = await inspect(
+    `return await electron.session.fromPartition(${JSON.stringify(hostWork2Partition)}).resolveProxy("http://localhost:${targetServer.port}/");`,
+  );
+  assert(
+    reboundResolvedProxy.includes(`SOCKS5 127.0.0.1:${statusAfterRebind.socksPort}`),
+    `Expected recreated Work profile to resolve to host SOCKS5 port ${statusAfterRebind.socksPort}, got ${reboundResolvedProxy}`,
+  );
+  await choose("default", "Default");
   await poll(() => guestAt(hostPartition)).toMatchObject({ marker: "from-host-partition" });
 
   return {
     hostWorkPartition,
     socksPort: status.socksPort,
     resolvedProxy,
+    reboundResolvedProxy,
     tunnelConnections: after.clientConnections,
     egressProcess,
     clearAndRemove: "passed",
@@ -1011,6 +1064,191 @@ async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
   };
 }
 
+async function createMcpClient({ daemonPort, password, callerAgentId }) {
+  const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
+  if (callerAgentId) {
+    url.searchParams.set("callerAgentId", callerAgentId);
+  }
+  const transport = new StreamableHTTPClientTransport(
+    url,
+    password ? { requestInit: { headers: { Authorization: `Bearer ${password}` } } } : undefined,
+  );
+  return await experimental_createMCPClient({ transport });
+}
+
+async function createMcpCallerAgent({ daemonPort, password, workspaceId }) {
+  const client = await createMcpClient({ daemonPort, password });
+  try {
+    const response = await client.callTool({
+      name: "create_agent",
+      args: {
+        relationship: { kind: "detached" },
+        workspace: { kind: "existing", workspaceId },
+        title: `Browser boundary E2E caller (${workspaceId})`,
+        provider: "mock/ten-second-stream",
+        settings: { modeId: "load-test" },
+        initialPrompt: "Remain available while browser automation checks run.",
+      },
+    });
+    const agentId = response.structuredContent?.agentId;
+    assert(
+      typeof agentId === "string",
+      `create_agent returned no agentId: ${JSON.stringify(response)}`,
+    );
+    return agentId;
+  } finally {
+    await client.close();
+  }
+}
+
+async function callMcpBrowserTool(client, name, args = {}) {
+  const response = await client.callTool({ name, args });
+  const payload = response.structuredContent;
+  assert(payload && payload.ok === true, `${name} failed: ${JSON.stringify(response)}`);
+  return payload.result;
+}
+
+/**
+ * Verifies cross-host tab isolation when local and remote daemons share an identical
+ * workspaceId, and verifies remote browser_upload fails closed with browser_unsupported.
+ */
+async function verifyCrossHostAutomationAndUploadBoundary({
+  localDaemonPort,
+  localDaemonPassword,
+  remoteDaemonPort,
+  sharedWorkspaceId,
+  targetUrl,
+  runtimeDir,
+}) {
+  const localOnlyFile = path.join(runtimeDir, "local-host-file.txt");
+  fs.writeFileSync(localOnlyFile, "local-host-file-content");
+
+  const localAgentId = await createMcpCallerAgent({
+    daemonPort: localDaemonPort,
+    password: localDaemonPassword,
+    workspaceId: sharedWorkspaceId,
+  });
+  const remoteAgentId = await createMcpCallerAgent({
+    daemonPort: remoteDaemonPort,
+    workspaceId: sharedWorkspaceId,
+  });
+
+  const localClient = await createMcpClient({
+    daemonPort: localDaemonPort,
+    password: localDaemonPassword,
+    callerAgentId: localAgentId,
+  });
+  const remoteClient = await createMcpClient({
+    daemonPort: remoteDaemonPort,
+    callerAgentId: remoteAgentId,
+  });
+
+  let localBrowserId = null;
+  let remoteBrowserId = null;
+  try {
+    const localTab = await callMcpBrowserTool(localClient, "browser_new_tab", { url: targetUrl });
+    localBrowserId = localTab.browserId;
+    await callMcpBrowserTool(localClient, "browser_wait", {
+      browserId: localBrowserId,
+      text: "Proxied HTTP OK",
+      timeoutMs: 15_000,
+    });
+
+    const remoteTab = await callMcpBrowserTool(remoteClient, "browser_new_tab", { url: targetUrl });
+    remoteBrowserId = remoteTab.browserId;
+    await callMcpBrowserTool(remoteClient, "browser_wait", {
+      browserId: remoteBrowserId,
+      text: "Proxied HTTP OK",
+      timeoutMs: 15_000,
+    });
+
+    // Each host sees only its own tab even though both share the same workspaceId.
+    const localTabs = await callMcpBrowserTool(localClient, "browser_list_tabs");
+    const remoteTabs = await callMcpBrowserTool(remoteClient, "browser_list_tabs");
+    assert(
+      localTabs.tabs.map((tab) => tab.browserId).includes(localBrowserId) &&
+        !localTabs.tabs.map((tab) => tab.browserId).includes(remoteBrowserId),
+      `Local list_tabs leaked cross-host tab: ${JSON.stringify(localTabs)}`,
+    );
+    assert(
+      remoteTabs.tabs.map((tab) => tab.browserId).includes(remoteBrowserId) &&
+        !remoteTabs.tabs.map((tab) => tab.browserId).includes(localBrowserId),
+      `Remote list_tabs leaked cross-host tab: ${JSON.stringify(remoteTabs)}`,
+    );
+
+    // Direct tab commands across hosts with matching workspaceId return browser_tab_not_found.
+    const remoteToLocal = await remoteClient.callTool({
+      name: "browser_snapshot",
+      args: { browserId: localBrowserId },
+    });
+    assert(
+      remoteToLocal.structuredContent?.ok === false &&
+        remoteToLocal.structuredContent?.error?.code === "browser_tab_not_found",
+      `Expected cross-host snapshot to fail with browser_tab_not_found, got ${JSON.stringify(remoteToLocal.structuredContent)}`,
+    );
+
+    const localToRemote = await localClient.callTool({
+      name: "browser_snapshot",
+      args: { browserId: remoteBrowserId },
+    });
+    assert(
+      localToRemote.structuredContent?.ok === false &&
+        localToRemote.structuredContent?.error?.code === "browser_tab_not_found",
+      `Expected local->remote snapshot to fail with browser_tab_not_found, got ${JSON.stringify(localToRemote.structuredContent)}`,
+    );
+
+    // Remote browser_upload targeting a local file fails closed with browser_unsupported.
+    const remoteSnapshot = await callMcpBrowserTool(remoteClient, "browser_snapshot", {
+      browserId: remoteBrowserId,
+    });
+    const refMatch = remoteSnapshot.snapshot.match(/Proxy upload"[^\n]*ref=(@e\d+)/);
+    assert(
+      refMatch,
+      `Could not find file input ref in remote snapshot:\n${remoteSnapshot.snapshot}`,
+    );
+    const remoteUpload = await remoteClient.callTool({
+      name: "browser_upload",
+      args: {
+        browserId: remoteBrowserId,
+        ref: refMatch[1],
+        filePaths: [localOnlyFile],
+      },
+    });
+    assert(
+      remoteUpload.structuredContent?.ok === false &&
+        remoteUpload.structuredContent?.error?.code === "browser_unsupported",
+      `Expected remote browser_upload to fail with browser_unsupported, got ${JSON.stringify(remoteUpload.structuredContent)}`,
+    );
+    const attachedCount = await callMcpBrowserTool(remoteClient, "browser_evaluate", {
+      browserId: remoteBrowserId,
+      function: "() => document.getElementById('proxy-upload')?.files?.length ?? -1",
+    });
+    assert(
+      JSON.parse(attachedCount.resultJson) === 0,
+      `Expected remote file input to remain empty, got ${attachedCount.resultJson}`,
+    );
+
+    return {
+      crossHostTabIsolation: "passed",
+      remoteUploadRejected: "passed",
+    };
+  } finally {
+    if (localBrowserId) {
+      await localClient
+        .callTool({ name: "browser_close_tab", args: { browserId: localBrowserId } })
+        .catch(() => undefined);
+    }
+    if (remoteBrowserId) {
+      await remoteClient
+        .callTool({ name: "browser_close_tab", args: { browserId: remoteBrowserId } })
+        .catch(() => undefined);
+    }
+    await localClient.close().catch(() => undefined);
+    await remoteClient.close().catch(() => undefined);
+    fs.rmSync(localOnlyFile, { force: true });
+  }
+}
+
 async function main() {
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_PROXY_E2E_ARTIFACT_DIR ??
@@ -1054,12 +1292,21 @@ async function main() {
   let appPage = null;
 
   try {
+    const sharedWorkspaceId = "wks-shared-scope";
     seedPaseoHome({
       paseoHome: localHome,
       listen: `127.0.0.1:${localDaemonPort}`,
       workspaceRoot,
       workspaceId: "wks-local-proxy",
       workspaceTitle: "Local Workspace",
+      mcpEnabled: true,
+      extraWorkspaces: [
+        {
+          workspaceId: sharedWorkspaceId,
+          workspaceTitle: "Shared Local Scope",
+          dirName: "shared-local",
+        },
+      ],
     });
     seedPaseoHome({
       paseoHome: remoteHome,
@@ -1067,6 +1314,14 @@ async function main() {
       workspaceRoot,
       workspaceId: "wks-remote-proxy",
       workspaceTitle: "Remote Proxy Workspace",
+      mcpEnabled: true,
+      extraWorkspaces: [
+        {
+          workspaceId: sharedWorkspaceId,
+          workspaceTitle: "Shared Remote Scope",
+          dirName: "shared-remote",
+        },
+      ],
       relay: {
         enabled: true,
         endpoint: `127.0.0.1:${relayBridge.port}`,
@@ -1500,6 +1755,18 @@ async function main() {
     });
     await page.screenshot({ path: path.join(artifactDir, "05-routed-host-loaded.png") });
 
+    // -------------------------------------------------------------------------
+    // 6. Cross-host tab isolation & remote browser_upload rejection
+    // -------------------------------------------------------------------------
+    const crossHostBoundary = await verifyCrossHostAutomationAndUploadBoundary({
+      localDaemonPort,
+      localDaemonPassword,
+      remoteDaemonPort,
+      sharedWorkspaceId,
+      targetUrl,
+      runtimeDir,
+    });
+
     console.log(
       JSON.stringify(
         {
@@ -1515,6 +1782,7 @@ async function main() {
           hostProfiles,
           oldDaemonFailClosedAndBrowseLocally: "passed",
           routedHost,
+          crossHostBoundary,
           artifactDir,
         },
         null,
