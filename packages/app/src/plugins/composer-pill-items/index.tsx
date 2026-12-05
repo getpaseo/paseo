@@ -11,6 +11,8 @@ import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
 import { pluginScreensHostKey, rememberPluginContributionHost } from "../contribution-host";
+import { usePluginHostNavigation } from "../host-navigation";
+import { closingOnNavigate } from "../host-navigation-model";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
 import {
   PluginEnvironmentProvider,
@@ -183,6 +185,11 @@ function ComposerPillItemContent({
   );
 
   const close = useCallback(() => showPopover(null), [showPopover]);
+  const hostNavigation = usePluginHostNavigation(plugin.serverId);
+  const navigation = useMemo(
+    () => closingOnNavigate(hostNavigation, close),
+    [close, hostNavigation],
+  );
   const isAnchoredTo = useCallback(
     (node: View | null) => triggerRef.current === node,
     [triggerRef],
@@ -223,7 +230,12 @@ function ComposerPillItemContent({
           <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
             <PluginEnvironmentProvider environment={environment}>
               <PluginPopoverContent>
-                <Popover {...hostProps} close={close} openScreen={openScreen} />
+                <Popover
+                  {...hostProps}
+                  navigation={navigation}
+                  close={close}
+                  openScreen={openScreen}
+                />
               </PluginPopoverContent>
             </PluginEnvironmentProvider>
           </SurfaceErrorBoundary>
