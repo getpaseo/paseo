@@ -85,7 +85,7 @@ function getCliShimPath(appPath) {
   }
 
   if (process.platform === "win32") {
-    return path.join(appPath, "resources", "bin", "paseo.cmd");
+    return path.join(appPath, "resources", "bin", "paseo.exe");
   }
 
   return path.join(appPath, "resources", "bin", "paseo");
@@ -1023,6 +1023,8 @@ function runShellCommand({ script, env, label }) {
 function getCliShimScript(cliShimPath, args) {
   const commandArgs = args.map(shellQuoteCliArg).join(" ");
   if (process.platform === "win32") {
+    // `call` keeps cmd.exe /c from stripping the first and last quote once the
+    // quoted argument list pushes the command past two quotes.
     return `call "${cliShimPath}" ${commandArgs}`;
   }
 
