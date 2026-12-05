@@ -24,6 +24,69 @@ function historyBudgetClock(): () => number {
 }
 
 describe("GenericACPAgentClient diagnostics", () => {
+  test.each(["exit-on-list", "exit-on-second-page"] as const)(
+    "reports a provider exit before the listing deadline (%s)",
+    async (scenario) => {
+      await withFakeACPAgent(scenario, async (scriptPath, mode) => {
+        const client = new GenericACPAgentClient({
+          logger: createTestLogger(),
+          command: [process.execPath, scriptPath, mode],
+        });
+        await expect(
+          client.listImportableSessions({ signal: AbortSignal.timeout(2_000) }),
+        ).rejects.toThrow(/exit code 7[\s\S]*fixture listing diagnostic/);
+      });
+    },
+  );
+
+  test("keeps listed sessions visible when the provider exits while loading history", async () => {
+    const expectedSessions = [1, 2, 3, 4].map((number) => ({
+      providerHandleId: `failed-session-${number}`,
+      firstPromptPreview: null,
+      lastPromptPreview: null,
+    }));
+
+    await withFakeACPAgent("exit-on-load", async (scriptPath, mode, testDir) => {
+      const client = new GenericACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode, "", "", "", testDir],
+      });
+
+      await expect(
+        client.listImportableSessions({ signal: AbortSignal.timeout(2_000) }),
+      ).resolves.toMatchObject(expectedSessions);
+    });
+  });
+
+  test("reports an incomplete listing when a preview exit leaves another page unread", async () => {
+    await withFakeACPAgent("exit-on-paged-load", async (scriptPath, mode, cwd) => {
+      const client = new GenericACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode, "", "", "", cwd],
+      });
+      await expect(
+        client.listImportableSessions({ signal: AbortSignal.timeout(2_000) }),
+      ).rejects.toThrow(/incomplete[\s\S]*exit code 9[\s\S]*fixture preview diagnostic/i);
+    });
+  });
+
+  test.each([{ limit: 4 }, { scanLimit: 4 }])(
+    "returns the complete requested listing despite a preview exit at %j",
+    async (limits) => {
+      await withFakeACPAgent("exit-on-paged-load", async (scriptPath, mode, cwd) => {
+        const client = new GenericACPAgentClient({
+          logger: createTestLogger(),
+          command: [process.execPath, scriptPath, mode, "", "", "", cwd],
+        });
+        const sessions = await client.listImportableSessions({
+          ...limits,
+          signal: AbortSignal.timeout(2_000),
+        });
+        expect(sessions).toHaveLength(4);
+      });
+    },
+  );
+
   test("filters empty ACP sessions by replaying history and returns prompt previews", async () => {
     await withFakeACPAgent("history-list", async (scriptPath, mode, testDir) => {
       const closeTracePath = path.join(testDir, "session-close.jsonl");
@@ -335,6 +398,10 @@ async function withFakeACPAgent(
   mode:
     | "success"
     | "hang-session"
+    | "exit-on-list"
+    | "exit-on-second-page"
+    | "exit-on-load"
+    | "exit-on-paged-load"
     | "history-list"
     | "history-load-failure"
     | "history-load-failures",
@@ -384,6 +451,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 
 const mode = process.argv[2];
+const exitsOnLoad = mode === "exit-on-load" || mode === "exit-on-paged-load";
 const pidPath = process.argv[3];
 const initializeTracePath = process.argv[4];
 const closeTracePath = process.argv[5];
@@ -416,6 +484,7 @@ rl.on("line", (line) => {
       agentCapabilities: {
         loadSession:
           mode === "history-list" ||
+          exitsOnLoad ||
           mode === "history-load-failure" ||
           mode === "history-load-failures",
         sessionCapabilities: { close: {}, list: {} },
@@ -450,6 +519,16 @@ rl.on("line", (line) => {
     }
     send(message.id, {});
     return;
+  }
+
+  if (message.method === "session/list" && mode === "exit-on-second-page" && !message.params.cursor) {
+    send(message.id, { sessions: [{ sessionId: "first", cwd: process.cwd() }], nextCursor: "next-page" });
+    return;
+  }
+
+  if (message.method === "session/list" && (mode === "exit-on-list" || mode === "exit-on-second-page")) {
+    fs.writeSync(2, "fixture listing diagnostic\\n");
+    process.exit(7);
   }
 
   if (message.method === "session/list" && mode === "history-list") {
@@ -492,15 +571,15 @@ rl.on("line", (line) => {
     return;
   }
 
-  if (message.method === "session/list" && mode === "history-load-failures") {
+  if (message.method === "session/list" && (mode === "history-load-failures" || exitsOnLoad)) {
     send(message.id, {
-      sessions: [1, 2, 3, 4].map((number) => ({
+      sessions: (message.params.cursor ? [5] : [1, 2, 3, 4]).map((number) => ({
         sessionId: "failed-session-" + number,
         cwd: sessionCwd,
         title: "Could still be real " + number,
         updatedAt: "2026-09-04T20:00:00.000Z",
       })),
-      nextCursor: null,
+      nextCursor: mode === "exit-on-paged-load" && !message.params.cursor ? "next-page" : null,
     });
     return;
   }
@@ -543,6 +622,11 @@ rl.on("line", (line) => {
     }
     send(message.id, { modes: null, models: null, configOptions: [] });
     return;
+  }
+
+  if (message.method === "session/load" && exitsOnLoad) {
+    fs.writeSync(2, "fixture preview diagnostic");
+    process.exit(9);
   }
 
   if (
