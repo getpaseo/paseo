@@ -52,6 +52,7 @@ export function useComposerHeight({
 }: ComposerHeightArgs): ComposerHeightResult {
   const [height, setHeight] = useState(minHeight);
   const heightRef = useRef(minHeight);
+  const naturalHeightRef = useRef<number | null>(minHeight);
   const paramsRef = useRef({ getText, minHeight, maxHeight, onRenderedLinesChange });
   paramsRef.current = { getText, minHeight, maxHeight, onRenderedLinesChange };
   const mirrorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -92,13 +93,17 @@ export function useComposerHeight({
           : text;
       mirror.value = measuredText.endsWith("\n") ? `${measuredText} ` : measuredText;
       let scrollHeight = mirror.scrollHeight;
-      if (measuredText !== text && scrollHeight < currentMax) {
+      let measuredWholeDraft = measuredText === text;
+      if (!measuredWholeDraft && scrollHeight < currentMax) {
         mirror.value = text.endsWith("\n") ? `${text} ` : text;
         scrollHeight = mirror.scrollHeight;
+        measuredWholeDraft = true;
       }
       if (lineHeight > 0) {
         reportLines?.(Math.round((scrollHeight - padding) / lineHeight));
       }
+      // A prefix only proves the draft reaches the cap it was measured against.
+      naturalHeightRef.current = measuredWholeDraft ? scrollHeight : null;
       setBoundedHeight(scrollHeight);
     },
     [setBoundedHeight, textareaRef],
@@ -135,7 +140,13 @@ export function useComposerHeight({
 
   useLayoutEffect(() => {
     measure(getText());
-  }, [maxHeight, minHeight, getText, measure, presentationKey]);
+  }, [getText, measure, presentationKey]);
+
+  useLayoutEffect(() => {
+    const naturalHeight = naturalHeightRef.current;
+    if (naturalHeight === null) measure(paramsRef.current.getText());
+    else setBoundedHeight(naturalHeight);
+  }, [maxHeight, minHeight, measure, setBoundedHeight]);
 
   useEffect(() => {
     const source = textareaRef.current;
@@ -156,8 +167,13 @@ export function useComposerHeight({
     (_previousText: string, nextText: string) => measure(nextText),
     [measure],
   );
-  const reset = useCallback(() => setBoundedHeight(minHeight), [minHeight, setBoundedHeight]);
-  const style = useMemo(() => ({ height, minHeight, maxHeight }), [height, maxHeight, minHeight]);
+  const reset = useCallback(() => {
+    naturalHeightRef.current = minHeight;
+    setBoundedHeight(minHeight);
+  }, [minHeight, setBoundedHeight]);
+  // The mirror already clamps the textarea. Only its effective height changes the CSS rule.
+  const visibleHeight = Math.min(height, maxHeight);
+  const style = useMemo(() => ({ height: visibleHeight, minHeight }), [visibleHeight, minHeight]);
 
   return {
     mode: "measured",
