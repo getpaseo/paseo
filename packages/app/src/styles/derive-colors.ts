@@ -10,7 +10,13 @@
  * A ratio keeps the step equally visible on every base; a lightness delta disappears near black.
  * The numbers come from the default themes: Paseo dark and Light.
  */
-import { contrastRatio, mixHexColors, stepContrast, translucentStep } from "@/utils/color";
+import {
+  contrastRatio,
+  mixHexColors,
+  paintHexOver,
+  stepContrast,
+  translucentStep,
+} from "@/utils/color";
 
 export type ColorScheme = "light" | "dark";
 
@@ -138,7 +144,11 @@ export function deriveSidebarStateText(
   return stepContrast(surface, foreground, TERTIARY_TEXT_FLOOR);
 }
 
-/** Neutral focus border stepped from `borderAccent` toward `foreground`. */
-export function deriveBorderFocus(borderAccent: string, foreground: string): string {
-  return stepContrast(borderAccent, foreground, BORDER_FOCUS_STEP);
+/** Neutral focus border stepped from `borderAccent` (painted on `surface`) toward `foreground`. */
+export function deriveBorderFocus(
+  borderAccent: string,
+  foreground: string,
+  surface: string,
+): string {
+  return stepContrast(paintHexOver(surface, borderAccent), foreground, BORDER_FOCUS_STEP);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { buildPluginTheme } from "@/plugins/themes";
-import { contrastRatio, mixHexColors } from "@/utils/color";
+import { contrastRatio, mixHexColors, paintHexOver } from "@/utils/color";
 import { darkPureBlackTheme, THEME_OPTIONS, type Theme } from "./theme";
 
 // Palettes of the plugin themes users run into: Catppuccin (the e2e fixture) and
@@ -70,14 +70,46 @@ const SOLARIZED_DARK: PluginThemeContribution = {
   },
 };
 
+const TRANSLUCENT_DARK: PluginThemeContribution = {
+  id: "translucent-dark",
+  name: "Translucent Dark",
+  appearance: "dark",
+  colors: {
+    background: "#101010",
+    foreground: "#fafafa",
+    raised: "#161616",
+    control: "#222222",
+    border: "#ffffff20",
+    mutedForeground: "#a1a1aa",
+    ring: "#52525b",
+  },
+};
+
+const TRANSLUCENT_LIGHT: PluginThemeContribution = {
+  id: "translucent-light",
+  name: "Translucent Light",
+  appearance: "light",
+  colors: {
+    background: "#ffffff",
+    foreground: "#1a1a1e",
+    raised: "#fafafa",
+    control: "#f4f4f5",
+    border: "#00000018",
+    mutedForeground: "#71717a",
+    ring: "#a1a1aa",
+  },
+};
+
 const themes: Array<{ name: string; theme: Theme }> = [
   ...THEME_OPTIONS.flatMap((option) =>
     "theme" in option ? [{ name: option.name, theme: option.theme as Theme }] : [],
   ),
-  ...[LATTE, MOCHA, SOLARIZED_LIGHT, SOLARIZED_DARK].map((contribution) => ({
-    name: `plugin ${contribution.name}`,
-    theme: buildPluginTheme(contribution),
-  })),
+  ...[LATTE, MOCHA, SOLARIZED_LIGHT, SOLARIZED_DARK, TRANSLUCENT_DARK, TRANSLUCENT_LIGHT].map(
+    (contribution) => ({
+      name: `plugin ${contribution.name}`,
+      theme: buildPluginTheme(contribution),
+    }),
+  ),
 ];
 
 // Contrast floors. A state is a fixed step from the surface it sits on; the built-in Paseo dark
@@ -189,18 +221,22 @@ describe.each(themes)("$name", ({ theme }) => {
   });
 
   it("steps focus borders cleanly above resting borders and field surfaces", () => {
-    expect(contrastRatio(colors.borderAccent, colors.borderFocus)).toBeGreaterThanOrEqual(
+    const fieldSurface = paintHexOver(colors.surface0, colors.surface1);
+    const paintedBorderAccent = paintHexOver(fieldSurface, colors.borderAccent);
+    const paintedBorder = paintHexOver(fieldSurface, colors.border);
+    expect(contrastRatio(paintedBorderAccent, colors.borderFocus)).toBeGreaterThanOrEqual(
       BORDER_FOCUS_STEP_FLOOR,
     );
     expect(contrastRatio(colors.surface0, colors.borderFocus)).toBeGreaterThan(
-      contrastRatio(colors.surface0, colors.borderAccent),
+      contrastRatio(colors.surface0, paintedBorderAccent),
     );
     expect(contrastRatio(colors.surface0, colors.borderFocus)).toBeGreaterThan(
-      contrastRatio(colors.surface0, colors.border),
+      contrastRatio(colors.surface0, paintedBorder),
     );
     expect(contrastRatio(colors.surface2, colors.borderFocus)).toBeGreaterThanOrEqual(
       BORDER_FOCUS_STEP_FLOOR,
     );
+    expect(contrastRatio(fieldSurface, colors.borderFocus)).toBeLessThanOrEqual(2.5);
   });
 
   it("keeps terminal text readable on the terminal background", () => {
