@@ -97,10 +97,22 @@ test("Switch model and Search files sub-lists keep top-level search clean and qu
       });
     });
 
-    await test.step("Escape pops a drilled-in sub-list back to root, while Backspace on empty also returns", async () => {
+    await test.step("Escape pops a drilled-in sub-list back to root, while Backspace on empty and Tab-to-Back also return", async () => {
       await openCommandCenter(page);
       await enterCommandCenterSublist(panel, "Switch model", "Search models...");
       await page.keyboard.press("Escape");
+      await expectCommandCenterTab(panel, "All");
+
+      await enterCommandCenterSublist(panel, "Switch model", "Search models...");
+      const backButton = panel.getByTestId("command-center-sublist-back");
+      await page.keyboard.press("Tab");
+      await expect(backButton).toBeFocused();
+      // Result rows stay out of the Tab order, so Tab wraps straight back to the search input.
+      await page.keyboard.press("Tab");
+      await expect(searchInput).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(backButton).toBeFocused();
+      await page.keyboard.press("Enter");
       await expectCommandCenterTab(panel, "All");
 
       await enterCommandCenterSublist(panel, "Search files", "Search files...");
