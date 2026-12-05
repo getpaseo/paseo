@@ -2,11 +2,16 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
+import type {
+  ReadableStream as NodeReadableStream,
+  WritableStream as NodeWritableStream,
+} from "node:stream/web";
 import {
   ClientSideConnection,
   CLIENT_METHODS,
   PROTOCOL_VERSION,
-  ndJsonStream,
+  RequestError,
+  type AnyMessage,
   type Client,
   type AgentCapabilities,
   type ContentBlock,
@@ -25,6 +30,10 @@ import {
 } from "@agentclientprotocol/sdk";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import {
+  createBoundedNdJsonStream,
+  ProviderStreamLimitError,
+} from "@getpaseo/protocol/provider-line-reader";
 import type {
   AcpConfigAccess,
   AcpConfigChange,
@@ -664,6 +673,7 @@ class AcpRuntime {
   private retirementFinalized = false;
   private processFailed = false;
   private processFailureMessage: string | null = null;
+  private streamFailure: ProviderStreamLimitError | null = null;
   private canReopen = false;
   private hadWorkAtTransportClose = false;
   private configTransaction = false;
@@ -691,6 +701,7 @@ class AcpRuntime {
     }) => Promise<void> = async () => {};
     let whenConnectorClosed: () => Promise<void> | null = () => null;
     let onPartialWireRead: (() => void) | null = null;
+    let onStreamLimit: ((error: ProviderStreamLimitError) => void) | null = null;
     if (options.options.command) {
       // COMPAT(pluginProviderLaunch): added in v0.10.0, remove after 2027-03-29 once plugin host floor >= v0.10.0.
       // Standalone callers and older hosts do not send a daemon-resolved launch.
@@ -707,12 +718,10 @@ class AcpRuntime {
       });
       spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
       child.stderr.on("data", () => undefined);
-      const output = Writable.toWeb(child.stdin) as unknown as Parameters<typeof ndJsonStream>[0];
+      const output = Writable.toWeb(child.stdin) as unknown as NodeWritableStream;
       const rawInput = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
-      const input = observePartialWireReads(rawInput, () => onPartialWireRead?.()) as Parameters<
-        typeof ndJsonStream
-      >[1];
-      stream = ndJsonStream(output, input);
+      const input = observePartialWireReads(rawInput, () => onPartialWireRead?.());
+      stream = createBoundedAcpNdJsonStream(output, input, (error) => onStreamLimit?.(error));
     } else {
       if (options.wrap) throw new Error("An ACP connector cannot run behind a launch wrap");
       const owned = ownConnectorStream(await options.options.connector());
@@ -722,6 +731,7 @@ class AcpRuntime {
     }
     const runtime = new AcpRuntime(stream, child, closeConnector, whenConnectorClosed, options);
     onPartialWireRead = () => runtime.notePartialWireRead();
+    onStreamLimit = (error) => runtime.handleStreamLimit(error);
     // Closing ends the transport, which fails the pending initialize below.
     const closeOnAbort = () => void runtime.close().catch(() => undefined);
     options.signal?.addEventListener("abort", closeOnAbort, { once: true });
@@ -2092,14 +2102,34 @@ class AcpRuntime {
 
   private call<Value>(operation: Promise<Value>): Promise<Value> {
     if (this.connection.signal.aborted) {
-      return Promise.reject(new Error("ACP transport is closed"));
+      return Promise.reject(this.transportClosedError("ACP transport is closed"));
     }
     return Promise.race([
       operation,
       this.connection.closed.then(() => {
-        throw new Error("ACP transport closed unexpectedly");
+        throw this.transportClosedError("ACP transport closed unexpectedly");
       }),
     ]);
+  }
+
+  private transportClosedError(fallback: string): Error {
+    if (this.streamFailure) return this.streamFailure;
+    const reason = this.connection.signal.reason;
+    return reason instanceof ProviderStreamLimitError ? reason : new Error(fallback);
+  }
+
+  private handleStreamLimit(error: ProviderStreamLimitError): void {
+    this.streamFailure ??= error;
+    this.handleUnexpectedExit(error.message, { allowIdleReopen: false });
+    void this.closeQuietly();
+  }
+
+  private async closeQuietly(): Promise<void> {
+    try {
+      await this.close();
+    } catch {
+      // Best-effort cleanup after stream limit rejection.
+    }
   }
 
   private enqueueNotification(operation: () => void): Promise<void> {
@@ -2108,13 +2138,20 @@ class AcpRuntime {
     return result;
   }
 
-  private handleUnexpectedExit(message: string): void {
+  private handleUnexpectedExit(message: string, options?: { allowIdleReopen?: boolean }): void {
     if (this.closing || this.processFailed) return;
     this.processFailed = true;
     this.processFailureMessage = message;
     const wasIdle = !this.hadWorkAtTransportClose && !this.hasPendingWork();
     // A clean close lets the host reopen the session on the next prompt.
-    if (this.canReopen && wasIdle && this.options.onRetired?.()) return;
+    if (
+      options?.allowIdleReopen !== false &&
+      this.canReopen &&
+      wasIdle &&
+      this.options.onRetired?.()
+    ) {
+      return;
+    }
     this.settlePendingWork(message);
     if (!this.nativeSessionId) return;
     this.emit({
@@ -2531,6 +2568,34 @@ class AcpRuntime {
       }
     }
   }
+}
+
+function createBoundedAcpNdJsonStream(
+  output: NodeWritableStream,
+  input: ReadableStream<Uint8Array>,
+  onStreamLimit: (error: ProviderStreamLimitError) => void,
+): Stream {
+  return createBoundedNdJsonStream<AnyMessage>(output, input as unknown as NodeReadableStream, {
+    onStreamLimit,
+    onInvalidJson: async ({ write }) => {
+      await write({
+        jsonrpc: "2.0",
+        id: null,
+        error: RequestError.parseError().toErrorResponse(),
+      });
+    },
+    onParsedMessage: async ({ message, write }) => {
+      if ((typeof message === "object" && message !== null) || Array.isArray(message)) {
+        return message as AnyMessage;
+      }
+      await write({
+        jsonrpc: "2.0",
+        id: null,
+        error: RequestError.invalidRequest(message).toErrorResponse(),
+      });
+      return undefined;
+    },
+  }) as Stream;
 }
 
 function observePartialWireReads(

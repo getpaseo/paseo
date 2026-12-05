@@ -144,7 +144,11 @@ import {
   RewindOutcomeUnknownError,
   type RewindMode,
 } from "./rewind/rewind.js";
-import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
+import {
+  isNotificationOnlyPrompt,
+  parseAgentMessage,
+  projectAgentMessages,
+} from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
   PASEO_MCP_SERVER_NAME,
@@ -174,6 +178,7 @@ const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
 const PLAN_REVIEW_SETTLE_TIMEOUT_MS = 15_000;
+const PLAN_REVIEW_CANCELED_MESSAGE = "The plan review was canceled.";
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
   supportsSessionPersistence: true,
@@ -503,13 +508,16 @@ export interface ManagedImportableSessionsResult {
   providerErrors: ImportableSessionProviderError[];
 }
 
-export type AgentAttentionCallback = (params: {
+export interface AgentAttentionEvent {
   agentId: string;
   provider: AgentProvider;
   reason: "finished" | "error" | "permission";
+  finishedTurnId?: string;
   /** When the agent's current unread attention started; null when the agent is read. */
   attentionTimestamp: Date | null;
-}) => void;
+}
+
+export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
@@ -1425,22 +1433,61 @@ export class AgentManager {
   /**
    * Reopens an idle agent whose plugin attachment changed in a way the running provider session cannot pick up:
    * env, instructions, MCP servers, or tool definitions. A plugin change that leaves the agent's launch as it was
-   * keeps the session, with its background work and subagents.
+   * keeps the session, with its background work and subagents. A changed launch waits until that work ends.
    */
   async reloadStalePluginSession(agentId: string): Promise<void> {
     if (!(await this.needsPluginSessionReload(agentId))) return;
     await this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         if (!(await this.needsPluginSessionReload(agentId))) return;
+        const session = this.getAgent(agentId)?.session;
+        if (!session || !(await this.canStopPluginSession(agentId, session))) return;
+        if (this.getAgent(agentId)?.session !== session || !this.isPluginSessionIdle(agentId)) {
+          return;
+        }
         await this.reloadSession(agentId);
       }),
     );
   }
 
+  private async canStopPluginSession(agentId: string, session: AgentSession): Promise<boolean> {
+    if (!session.canStopRuntime) return true;
+    try {
+      return await withTimeout(
+        session.canStopRuntime(),
+        10_000,
+        `Runtime safety probe timed out for ${agentId}`,
+      );
+    } catch (error) {
+      this.logger.debug(
+        { agentId, err: error },
+        "Could not confirm runtime safety for plugin reopen",
+      );
+      return false;
+    }
+  }
+
   private async needsPluginSessionReload(agentId: string): Promise<boolean> {
     const agent = this.getAgent(agentId);
     if (!agent || agent.lifecycle === "closed" || this.hasInFlightRun(agentId)) return false;
-    return (await this.refreshPluginTools(agentId)).stale;
+    return (await this.refreshPluginTools(agentId)).stale && this.isPluginSessionIdle(agentId);
+  }
+
+  private isPluginSessionIdle(agentId: string): boolean {
+    const agent = this.getAgent(agentId);
+    if (!agent || agent.lifecycle === "closed" || this.hasInFlightRun(agentId)) return false;
+    const backgroundWorkItemCount = this.backgroundWork
+      .list(agentId)
+      .filter((item) => !isDaemonBackgroundWorkItem(item)).length;
+    const runningSubagentCount = this.runningProviderSubagents.get(agentId)?.size ?? 0;
+    if (backgroundWorkItemCount === 0 && runningSubagentCount === 0) return true;
+    // Reopening closes the provider process, and its shells, monitors and subagents with it. The session stays stale,
+    // so the first idle prompt after that work ends reopens it. Daemon-owned items (heartbeats) outlive the session.
+    this.logger.info(
+      { agentId, backgroundWorkItemCount, runningSubagentCount },
+      "Deferring stale plugin session reopen while background work is active",
+    );
+    return false;
   }
 
   getPluginTools(agentId: string): readonly AttachedAgentTool[] {
@@ -1641,6 +1688,18 @@ export class AgentManager {
   private hasOtherProviderSwitchReservation(agentId: string, ignoreToken?: string): boolean {
     const current = this.providerSwitchReservations.get(agentId);
     return current !== undefined && current.token !== ignoreToken;
+  }
+
+  hasPendingTurnWork(agentId: string): boolean {
+    const agent = this.agents.get(agentId);
+    if (!agent || agent.lifecycle !== "running") {
+      return false;
+    }
+    return !this.runs.isNotificationOnlyRun(agentId);
+  }
+
+  wasTurnNotificationOnly(agentId: string, turnId: string): boolean {
+    return this.runs.wasTurnNotificationOnly(agentId, turnId);
   }
 
   hasInFlightRun(agentId: string, options?: { ignoreSwitchReservationToken?: string }): boolean {
@@ -3598,6 +3657,7 @@ export class AgentManager {
     this.paseoToolPolicies.delete(agentId);
 
     await this.cascadeArchiveChildren(archivedRecord);
+    this.runs.discardAgentHistory(agentId);
 
     return { archivedAt };
   }
@@ -4904,7 +4964,9 @@ export class AgentManager {
     agent.lastError = undefined;
     agent.historySaveError = undefined;
 
-    const pendingRun = this.runs.createPendingRun(agentId);
+    const pendingRun = this.runs.createPendingRun(agentId, {
+      notificationOnly: isNotificationOnlyPrompt(prompt),
+    });
     promptStart?.bind(pendingRun);
     if (switchReservationToken) {
       this.releaseProviderSwitchReservation(agentId, switchReservationToken);
@@ -5073,7 +5135,7 @@ export class AgentManager {
     );
     if (!shouldHoldBusyForReplacement) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent);
+      this.emitState(mutableAgent, { finishedTurnId: turnId });
     }
   }
 
@@ -5121,6 +5183,9 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
+        if (!isNotificationOnlyPrompt(prompt)) {
+          this.runs.markHasRealWork(agent.id);
+        }
         await this.recordAcceptedSteer(
           agent,
           prompt,
@@ -5163,6 +5228,9 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
+            if (!isNotificationOnlyPrompt(prompt)) {
+              this.runs.markHasRealWork(agent.id);
+            }
             await this.recordAcceptedSteer(
               agent,
               prompt,
@@ -5816,6 +5884,9 @@ export class AgentManager {
     const start = await stream.next();
     if (start.done || start.value.type !== "turn_started") {
       await stream.return(undefined);
+      if (!start.done && start.value.type === "turn_canceled") {
+        throw new AgentTurnStartCanceledError(PLAN_REVIEW_CANCELED_MESSAGE);
+      }
       throw new Error("The plan review turn could not start.");
     }
     void (async () => {
@@ -5854,7 +5925,9 @@ export class AgentManager {
     agentId: string,
     cause: RunCancellationCause,
   ): Promise<AgentRunCancellationResult> {
-    this.planReviewStarts.get(agentId)?.startup.abort(new Error("The plan review was canceled."));
+    this.planReviewStarts
+      .get(agentId)
+      ?.startup.abort(new AgentTurnStartCanceledError(PLAN_REVIEW_CANCELED_MESSAGE));
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -6195,6 +6268,7 @@ export class AgentManager {
   }
 
   notifyAgentRemoved(agent: Pick<StoredAgentRecord, "id" | "workspaceId" | "internal">): void {
+    this.runs.discardAgentHistory(agent.id);
     this.dispatch({
       type: "agent_removed",
       agentId: agent.id,
@@ -6203,12 +6277,12 @@ export class AgentManager {
     });
   }
 
-  async getLastAssistantMessage(agentId: string): Promise<string | null> {
+  async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
     const scope: TimelineScope = { agentId };
     if (!(await this.timeline.describe(scope))) {
       return null;
     }
-    return await this.timeline.lastAssistantMessage(scope);
+    return await this.timeline.lastAssistantMessage(scope, turnId);
   }
 
   private getLastAssistantMessageFromTimeline(
@@ -6912,6 +6986,7 @@ export class AgentManager {
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.clearProviderBackgroundWork(agentId);
+    this.runs.discardAgentHistory(agentId);
   }
 
   private emitClosedAgent(
@@ -7270,25 +7345,48 @@ export class AgentManager {
       flags,
     });
 
-    if (!options?.fromHistory) {
-      if (isTurnTerminalEvent(event)) {
-        this.runs.settleTerminalRun(agent.id, eventTurnId);
-        if (isForegroundEvent) {
-          this.finalizeForegroundTurn(agent, eventTurnId);
-        } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
-          // Publish autonomous readiness only after the tracked run has settled.
-          this.emitState(agent);
-        }
-      }
-
-      if (flags.shouldDispatchEvent) {
-        this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
-      }
+    if (isTurnTerminalEvent(event)) {
+      this.finalizeStreamTurn({
+        agent,
+        event,
+        options,
+        isForegroundEvent,
+        eventTurnId,
+        terminalDisposition,
+      });
+    }
+    if (!options?.fromHistory && flags.shouldDispatchEvent) {
+      this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
     }
 
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
+  }
+
+  private finalizeStreamTurn(params: Omit<StreamEventDispatch, "flags">): void {
+    const { agent, event, options, isForegroundEvent, eventTurnId, terminalDisposition } = params;
+    // Keep the idle transition next to its state emission. A runtime refresh during the
+    // timeline write must not publish the finish before we can supply its turn ID.
+    if (
+      event.type === "turn_completed" &&
+      terminalDisposition !== "stale" &&
+      !isForegroundEvent &&
+      !agent.activeForegroundTurnId &&
+      agent.lifecycle !== "idle" &&
+      !agent.pendingReplacement
+    ) {
+      (agent as ActiveManagedAgent).lifecycle = agent.historySaveError ? "error" : "idle";
+    }
+
+    if (options?.fromHistory) return;
+    this.runs.settleTerminalRun(agent.id, eventTurnId);
+    if (isForegroundEvent) {
+      this.finalizeForegroundTurn(agent, eventTurnId);
+    } else if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
+      // Publish autonomous readiness only after the tracked run has settled.
+      this.emitState(agent, { finishedTurnId: eventTurnId });
+    }
   }
 
   private traceHandleStreamEventStart(
@@ -7382,8 +7480,8 @@ export class AgentManager {
 
   /**
    * Applies the event by type, then stamps a completed turn's metrics, returning the event as
-   * stamped. Handlers change the agent's state before they write, so a terminal event whose
-   * record fails to write still ends the turn; the failure is logged.
+   * stamped. A live terminal event still ends the turn when its record fails to write.
+   * In that case, the failure is logged.
    */
   private async recordStreamEvent(params: StreamEventDispatch): Promise<AgentStreamEvent> {
     const { agent, options, eventTurnId, terminalDisposition } = params;
@@ -7456,7 +7554,6 @@ export class AgentManager {
           agent,
           event,
           eventTurnId,
-          isForegroundEvent,
           terminalDisposition,
         });
         return undefined;
@@ -7532,10 +7629,6 @@ export class AgentManager {
       }
 
       await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
-      if (item.type === "user_message") {
-        agent.lastUserMessageAt = new Date();
-        this.emitState(agent);
-      }
       flags.shouldNotifyWaiters = true;
     }
   }
@@ -7548,10 +7641,9 @@ export class AgentManager {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "turn_completed" }>;
     eventTurnId: string | undefined;
-    isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
   }): void {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition } = params;
+    const { agent, event, eventTurnId, terminalDisposition } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -7571,14 +7663,6 @@ export class AgentManager {
     // data accumulated during streaming isn't lost when the provider omits
     // it from the completion event.
     agent.lastError = agent.historySaveError;
-    if (
-      !isForegroundEvent &&
-      !agent.activeForegroundTurnId &&
-      agent.lifecycle !== "idle" &&
-      !agent.pendingReplacement
-    ) {
-      (agent as ActiveManagedAgent).lifecycle = agent.historySaveError ? "error" : "idle";
-    }
     void this.refreshRuntimeInfo(agent);
   }
 
@@ -7844,6 +7928,13 @@ export class AgentManager {
           options?.onRecorded?.();
           this.publishTimelineEvent(agentId, event, commit);
           if (options?.notifyWaiters) this.notifyForegroundTurnWaiters(agentId, event);
+          if (item.type === "user_message") {
+            const agent = this.agents.get(agentId);
+            if (agent) {
+              agent.lastUserMessageAt = new Date();
+              this.emitState(agent);
+            }
+          }
           if (
             item.type === "tool_call" &&
             item.status === "completed" &&
@@ -8008,7 +8099,6 @@ export class AgentManager {
       ...(options?.rejected ? { rejected: true } : {}),
       onRecorded: () => {
         this.touchUpdatedAt(agent);
-        if (item.type === "user_message") agent.lastUserMessageAt = new Date();
       },
     });
   }
@@ -8091,9 +8181,12 @@ export class AgentManager {
     return parts.join("\n\n");
   }
 
-  private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {
+  private emitState(
+    agent: ManagedAgent,
+    options?: { persist?: boolean; finishedTurnId?: string },
+  ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    this.checkAndSetAttention(agent);
+    this.checkAndSetAttention(agent, options?.finishedTurnId);
     if (options?.persist !== false) {
       this.enqueueBackgroundPersist(agent);
     }
@@ -8126,7 +8219,7 @@ export class AgentManager {
     }
   }
 
-  private checkAndSetAttention(agent: ManagedAgent): void {
+  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string): void {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -8146,7 +8239,7 @@ export class AgentManager {
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {
-        this.broadcastAgentAttention(agent, "finished");
+        this.broadcastAgentAttention(agent, "finished", finishedTurnId);
       }
       return;
     }
@@ -8157,7 +8250,7 @@ export class AgentManager {
         attentionReason: "finished",
         attentionTimestamp: new Date(),
       };
-      this.broadcastAgentAttention(agent, "finished");
+      this.broadcastAgentAttention(agent, "finished", finishedTurnId);
     }
   }
 
@@ -8239,6 +8332,7 @@ export class AgentManager {
   private broadcastAgentAttention(
     agent: ManagedAgent,
     reason: "finished" | "error" | "permission",
+    finishedTurnId?: string,
   ): void {
     if (isDelegatedAgent(agent)) {
       return;
@@ -8248,6 +8342,7 @@ export class AgentManager {
       agentId: agent.id,
       provider: agent.provider,
       reason,
+      ...(finishedTurnId === undefined ? {} : { finishedTurnId }),
       attentionTimestamp: agent.attention.requiresAttention
         ? agent.attention.attentionTimestamp
         : null,

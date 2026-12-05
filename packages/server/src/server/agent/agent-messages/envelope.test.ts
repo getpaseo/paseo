@@ -7,6 +7,7 @@ import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
+  isNotificationOnlyPrompt,
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,
@@ -360,5 +361,59 @@ describe("legacy envelopes in provider transcripts", () => {
     expect(project(`Example: ${text}`)).toEqual([
       { type: "user_message", text: `Example: ${text}` },
     ]);
+  });
+});
+
+describe("isNotificationOnlyPrompt", () => {
+  test("returns true for single and batched agent-notification prompts", () => {
+    const finishNotice = formatAgentMessage({
+      id: "n-1",
+      source: {
+        kind: "agent-notification",
+        agentId: "child-1",
+        title: "Child 1",
+        event: "finished",
+      },
+      text: "Agent Child 1 finished.",
+    });
+    const closedNotice = formatAgentMessage({
+      id: "n-2",
+      source: { kind: "agent-notification", agentId: "child-2", title: "Child 2", event: "closed" },
+      text: "Agent Child 2 was closed.",
+    });
+
+    expect(isNotificationOnlyPrompt(finishNotice)).toBe(true);
+    expect(isNotificationOnlyPrompt(`${finishNotice}\n\n${closedNotice}`)).toBe(true);
+    expect(isNotificationOnlyPrompt([{ type: "text", text: finishNotice }])).toBe(true);
+  });
+
+  test("returns false for human prompts, peer messages, change requests, or mixed batches", () => {
+    const finishNotice = formatAgentMessage({
+      id: "n-1",
+      source: { kind: "agent-notification", agentId: "child-1", event: "finished" },
+      text: "Agent child-1 finished.",
+    });
+    const peerMessage = formatAgentMessage({
+      id: "m-1",
+      source: { kind: "agent-message", agentId: "peer-1", title: "Peer" },
+      text: "Please check this",
+    });
+    const crUpdate = formatAgentMessage({
+      id: "cr-1",
+      source: { kind: "change-request-update", url: "https://github.com/o/r/pull/1" },
+      text: "CI failed",
+    });
+
+    expect(isNotificationOnlyPrompt("Regular user prompt")).toBe(false);
+    expect(isNotificationOnlyPrompt("")).toBe(false);
+    expect(isNotificationOnlyPrompt(peerMessage)).toBe(false);
+    expect(isNotificationOnlyPrompt(crUpdate)).toBe(false);
+    expect(isNotificationOnlyPrompt(`${finishNotice}\n\n${peerMessage}`)).toBe(false);
+    expect(
+      isNotificationOnlyPrompt([
+        { type: "text", text: finishNotice },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+      ]),
+    ).toBe(false);
   });
 });

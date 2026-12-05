@@ -25,9 +25,8 @@ import {
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { AdaptiveTextInput } from "@/components/adaptive-text-input";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
@@ -38,7 +37,6 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-export { AdaptiveTextInput, type AdaptiveTextInputProps } from "@/components/adaptive-text-input";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -205,6 +203,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   desktopScrollContainer: {
     // Grows only when the card has an explicit `desktopHeight`; a content-sized
@@ -336,17 +336,8 @@ export function SheetDragArea({ children }: { children: ReactNode }) {
  * navigation inset: it pads it once and tells its content none is left, so content that pads the
  * inset itself, like the composer dock, sits the same in a sheet as in a tab.
  */
-export function SheetBottomInset({ style, children, ...props }: ViewProps) {
-  const insets = useSafeAreaInsets();
-  const contentInsets = useMemo(() => ({ ...insets, bottom: 0 }), [insets]);
-  const insetStyle = useMemo(() => [style, { paddingBottom: insets.bottom }], [style, insets]);
-  return (
-    <View {...props} style={insetStyle}>
-      <SafeAreaInsetsContext.Provider value={contentInsets}>
-        {children}
-      </SafeAreaInsetsContext.Provider>
-    </View>
-  );
+export function SheetBottomInset(props: ViewProps) {
+  return <BottomSafeAreaInset {...props} />;
 }
 
 /**
@@ -517,10 +508,9 @@ export function SheetHeaderView({
       {search ? (
         <View style={styles.searchRow}>
           <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
+          <EditingTextInput
             ref={search.inputRef}
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+            style={styles.searchInput}
             placeholder={search.placeholder ?? t("common.actions.search")}
             resetKey={search.resetKey}
             onChangeText={handleSearchChange}
@@ -559,10 +549,9 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
       {header.search ? (
         <View style={styles.inlineSearchRow}>
           <Search size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
+          <EditingTextInput
             ref={header.search.inputRef}
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+            style={styles.searchInput}
             placeholder={header.search.placeholder ?? t("common.actions.search")}
             resetKey={header.search.resetKey}
             onChangeText={header.search.onChange}

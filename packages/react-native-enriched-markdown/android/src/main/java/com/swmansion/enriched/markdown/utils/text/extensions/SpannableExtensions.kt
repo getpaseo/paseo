@@ -59,7 +59,7 @@ fun Spannable.replaceMathSpansWithPlaceholders(context: Context) {
     }
   } catch (_: ClassNotFoundException) {
     // Expected if the module isn't linked; silent return
-  } catch (e: Exception) {
+  } catch (e: Throwable) {
     Log.e("MathSpan", "Failed to replace math spans", e)
   }
 }

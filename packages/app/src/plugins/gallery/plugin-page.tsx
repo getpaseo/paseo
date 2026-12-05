@@ -796,15 +796,14 @@ function ListedPluginLayout({
       {hero}
       <View style={styles.twoCol}>
         <View style={styles.main}>
-          <View style={styles.tabBar}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabBar}>
             <SegmentedControl
               options={tabs}
               value={activeTab}
               onValueChange={onTabChange}
-              wrap
               testID="plugin-page-tabs"
             />
-          </View>
+          </ScrollView>
           {panel}
         </View>
 
@@ -1086,7 +1085,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   controls: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   installRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  tabBar: { marginBottom: theme.spacing[4], alignSelf: "flex-start", maxWidth: "100%" },
+  tabBar: {
+    flexGrow: 0,
+    marginBottom: theme.spacing[4],
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
   compactTabScroll: { flexGrow: 0 },
   description: {
     color: theme.colors.foreground,

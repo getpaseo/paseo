@@ -26,7 +26,7 @@ import {
 } from "react-native";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -55,7 +55,6 @@ import {
   useIsolatedBottomSheetVisibility,
 } from "./isolated-bottom-sheet-modal";
 import {
-  AdaptiveTextInput,
   InlineHeaderView,
   SheetHeaderView,
   type SheetHeader,
@@ -212,7 +211,6 @@ export function SearchInput({
   useBottomSheetInput: _useBottomSheetInput = false,
   resetKey,
 }: SearchInputProps): ReactElement {
-  const { theme } = useUnistyles();
   const inputRef = useRef<EditingTextInputHandle>(null);
 
   useEffect(() => {
@@ -227,12 +225,10 @@ export function SearchInput({
   return (
     <View style={styles.searchInputContainer}>
       <DensityIcon icon={Search} size="md" color="foregroundMuted" />
-      <AdaptiveTextInput
+      <EditingTextInput
         ref={inputRef}
-        // @ts-expect-error - outlineStyle is web-only
-        style={[styles.searchInput, IS_WEB && { outlineStyle: "none" }]}
+        style={styles.searchInput}
         placeholder={placeholder}
-        placeholderTextColor={theme.colors.foregroundMuted}
         resetKey={resetKey}
         onChangeText={onChangeText}
         autoCapitalize="none"
@@ -1893,6 +1889,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   comboboxItem: {
     flexDirection: "row",
@@ -1930,19 +1928,19 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
   },
   comboboxItemHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   comboboxItemHoveredElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemPressed: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemPressedElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemDisabled: {
     opacity: 0.55,

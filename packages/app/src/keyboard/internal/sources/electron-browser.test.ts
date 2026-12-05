@@ -388,4 +388,67 @@ describe("Electron guest source through shared resolution", () => {
     detach();
     pipeline.dispose();
   });
+
+  it("publishes Ctrl+Tab and Ctrl+Shift+Tab and forwards guest keyUp payloads", () => {
+    const bindings = buildEffectiveBindings({});
+    const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
+
+    expect(policy.prefixes).toContainEqual({
+      alt: false,
+      code: "Tab",
+      control: true,
+      holdRelease: true,
+      meta: false,
+      shift: false,
+    });
+    expect(policy.prefixes).toContainEqual({
+      alt: false,
+      code: "Tab",
+      control: true,
+      holdRelease: true,
+      meta: false,
+      shift: true,
+    });
+    // Unrelated shortcuts must not request hold-release / pending-Escape capture.
+    const unrelatedWithHoldRelease = policy.prefixes.filter(
+      (prefix) => prefix.holdRelease === true && prefix.code !== "Tab",
+    );
+    expect(unrelatedWithHoldRelease).toEqual([]);
+
+    const keyUps: Array<{ key: string; code: string; ctrlKey: boolean }> = [];
+    let receive: (payload: unknown) => void = () => {};
+    const detach = attachElectronBrowserSource(
+      {
+        subscribe(handler) {
+          receive = handler;
+          return () => {
+            receive = () => {};
+          };
+        },
+        captureFocusRestore() {},
+      },
+      {
+        keyDown() {},
+        keyUp(event) {
+          keyUps.push({ key: event.key, code: event.code, ctrlKey: event.ctrlKey });
+        },
+        blur() {},
+        commandCenterOpen: () => false,
+        subscribeCommandCenter: () => () => {},
+      },
+    );
+
+    receive({
+      browserId: "tab-1",
+      key: "Control",
+      code: "ControlLeft",
+      alt: false,
+      control: false,
+      meta: false,
+      phase: "up",
+      shift: false,
+    });
+    expect(keyUps).toEqual([{ key: "Control", code: "ControlLeft", ctrlKey: false }]);
+    detach();
+  });
 });

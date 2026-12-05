@@ -502,3 +502,39 @@ test("splitting an urgent release persists the urgency downgrade so a restart wa
   expect(second.sent.map(({ ids }) => ids)).toEqual([["direct-1"]]);
   await second.delivery.close();
 });
+
+test("restored agent-notification source in SQLite still excludes finish notices from non-notification pending work", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true });
+  await queue(first.delivery, "notice-1", {
+    source: { kind: "agent-notification", agentId: "child-1", event: "finished" },
+    activeTurnBehavior: "queue",
+  });
+  await first.settle();
+  await first.delivery.close();
+
+  const second = openDaemon(home, { running: true });
+  let resolveResume!: () => void;
+  const resume = new Promise<void>((resolve) => {
+    resolveResume = resolve;
+  });
+  await second.delivery.start({ waitForResume: () => resume });
+  expect(second.delivery.hasPending("parent")).toBe(true);
+  expect(second.delivery.hasPending("parent", { includeNotifications: false })).toBe(false);
+
+  // Adding a persisted peer message alongside or in another inbox marks non-notification work as pending across restart too.
+  await queue(second.delivery, "peer-after-restart", {
+    recipientId: "other",
+    activeTurnBehavior: "queue",
+  });
+  await second.settle();
+  await second.delivery.close();
+
+  const third = openDaemon(home, { running: true });
+  await third.delivery.start();
+  expect(third.delivery.hasPending("parent", { includeNotifications: false })).toBe(false);
+  expect(third.delivery.hasPending("other", { includeNotifications: false })).toBe(true);
+
+  resolveResume();
+  await third.delivery.close();
+});

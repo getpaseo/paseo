@@ -1,16 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentPlanReviewAction } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { PendingPermission } from "@/types/shared";
-
-const PlanFeedbackInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 
 export function PlanReviewForm({
   permission,
@@ -76,15 +72,15 @@ export function PlanReviewForm({
 
   return (
     <View style={styles.form}>
-      <PlanFeedbackInput
+      <FormTextInput
         accessibilityLabel={placeholder}
         autoFocus
         multiline
+        numberOfLines={3}
         editable={!isSubmitting}
         placeholder={placeholder}
         initialValue={draft}
         onChangeText={onChangeDraft}
-        style={styles.input}
         testID="plan-review-input"
       />
       {errorText ? (
@@ -123,18 +119,6 @@ export function PlanReviewForm({
 const styles = StyleSheet.create((theme) => ({
   form: {
     gap: theme.spacing[2],
-  },
-  input: {
-    minHeight: 88,
-    maxHeight: 192,
-    padding: theme.spacing[2],
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: theme.spacing[2],
-    backgroundColor: theme.colors.surface2,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    textAlignVertical: "top",
   },
   actions: {
     flexDirection: "row",

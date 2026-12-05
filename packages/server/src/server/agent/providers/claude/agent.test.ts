@@ -24,6 +24,7 @@ import { AgentStorage } from "../../agent-storage.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
+import { AgentTurnStartCanceledError } from "../../agent-sdk-types.js";
 import type {
   ImportableProviderSession,
   AgentPromptInput,
@@ -2042,35 +2043,51 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
-  test("rejects a plan review start when Claude cannot initialize the prompt stream", async () => {
-    const { queryFactory } = createQueryMock();
-    const client = new ClaudeAgentClient({
-      logger,
-      queryFactory,
-      resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      modeId: "acceptEdits",
-    });
-    const launch = session as unknown as { ensureQuery(): Promise<unknown> };
-    vi.spyOn(launch, "ensureQuery").mockRejectedValueOnce(new Error("Claude input startup failed"));
+  test.each([
+    { stop: false, terminalType: "turn_failed", message: "Claude input startup failed" },
+    { stop: true, terminalType: "turn_canceled", message: "The plan review was canceled." },
+  ])(
+    "reports $terminalType if Claude cannot initialize a plan review (Stop=$stop)",
+    async ({ stop, terminalType, message }) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        modeId: "acceptEdits",
+      });
+      const launch = session as unknown as { ensureQuery(): Promise<unknown> };
+      const startup = new AbortController();
+      vi.spyOn(launch, "ensureQuery").mockImplementationOnce(async () => {
+        if (stop) startup.abort(new AgentTurnStartCanceledError(message));
+        throw new Error("Claude input startup failed");
+      });
+      const events: AgentStreamEvent[] = [];
+      const unsubscribe = session.subscribe((event) => events.push(event));
 
-    try {
-      await expect(
-        session.startTurn("implement with notes", {
-          planReview: {
-            mode: "implement",
-            permissionRequestId: "plan",
-            signal: new AbortController().signal,
-          },
-        }),
-      ).rejects.toThrow("Claude input startup failed");
-    } finally {
-      await session.close();
-    }
-  });
+      try {
+        await expect(
+          session.startTurn("implement with notes", {
+            planReview: {
+              mode: "implement",
+              permissionRequestId: "plan",
+              signal: startup.signal,
+            },
+          }),
+        ).rejects.toThrow(message);
+        expect(
+          events.filter((event) => event.type === "turn_failed" || event.type === "turn_canceled"),
+        ).toEqual([expect.objectContaining({ type: terminalType })]);
+      } finally {
+        unsubscribe();
+        await session.close();
+      }
+    },
+  );
 
   test("a non-human steer leaves a pending permission for the user", async () => {
     const { queryFactory } = createQueryMock();

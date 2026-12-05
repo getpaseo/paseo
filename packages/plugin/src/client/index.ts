@@ -3,6 +3,7 @@ export type {
   PluginHostNavigationActions,
   PluginTab,
   PluginPanelProps,
+  PluginPanelParamsSchema,
   PluginWorkspacePanelParams,
   PluginAgentPanelParams,
   PluginFilePanelParams,
@@ -19,6 +20,8 @@ export type {
   PluginSidebarViewProps,
   PluginSidebarViewContribution,
   PluginSidebarItemContribution,
+  PluginComposerPillItemProps,
+  PluginComposerPillItemContribution,
   PluginWorkspaceRowBadgeItemProps,
   PluginWorkspaceRowBadgeItemContribution,
   PluginIcon,
@@ -129,7 +132,13 @@ export interface PluginHostSummary {
 export declare function useHosts(): readonly PluginHostSummary[];
 /** Borrow an online host's API under this installation's lifetime. */
 export declare function getPaseoClient(serverId: string): import("@getpaseo/client").PaseoApi;
-/** Open an absolute HTTP(S) URL using the client platform’s external opener. */
+/**
+ * Open a URL using Paseo's unified link policy:
+ * - HTTP(S) URLs open in the system browser
+ * - custom app schemes (such as `vscode://` or `mailto:`) go through platform consent
+ * - navigable `paseo://` links route inside Paseo
+ * - blocked or malformed URLs are ignored
+ */
 export declare function openExternalUrl(url: string): Promise<void>;
 
 export { defineTranslations, useTranslation } from "./translations.js";
