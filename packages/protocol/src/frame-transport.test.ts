@@ -767,3 +767,67 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
     expect(maxSingleWriteBytes).toBeLessThanOrEqual(1024);
   });
 });
+
+describe("creation cancellation after asynchronous encoding", () => {
+  it.each(["single", "chunked", "raw fallback"] as const)(
+    "cancels before the first %s write and leaves the transport usable",
+    async (mode) => {
+      const base = createNodeDeflateRawCodec();
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const writes: Array<string | Uint8Array> = [];
+      const failures: unknown[] = [];
+      const received: Array<string | Uint8Array> = [];
+      const receiver = new FrameTransport({
+        frameBytes: 1024,
+        send: () => {},
+        deliver: (frame) => {
+          received.push(frame);
+        },
+      });
+      receiver.enabled = true;
+      receiver.codec = base;
+      const sender = new FrameTransport({
+        frameBytes: mode === "single" ? 1024 : 8,
+        minCompressBytes: 0,
+        send: (frame) => {
+          writes.push(frame);
+          return Promise.resolve(receiver.receive(frame));
+        },
+        deliver: () => {},
+        onFailure: (error) => {
+          failures.push(error);
+        },
+      });
+      sender.enabled = true;
+      sender.codec = {
+        id: base.id,
+        decode: base.decode,
+        encode: async (input) => {
+          await gate;
+          return mode === "raw fallback" ? input : base.encode(input);
+        },
+      };
+      let callbacks = 0;
+      const canceled = sender.send("compress this creation request ".repeat(100), {
+        onWriteStart: () => {
+          callbacks++;
+          throw new Error("Canceled before write");
+        },
+      });
+      const rejected = expect(canceled).rejects.toThrow("Canceled before write");
+      expect(callbacks).toBe(0);
+      expect(writes).toEqual([]);
+      resume();
+      await rejected;
+      expect(callbacks).toBe(1);
+      expect(writes).toEqual([]);
+      expect(failures).toEqual([]);
+      await sender.send("next");
+      expect(received).toEqual(["next"]);
+      expect(failures).toEqual([]);
+    },
+  );
+});

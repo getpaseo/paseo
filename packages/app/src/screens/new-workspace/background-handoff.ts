@@ -1,4 +1,9 @@
-import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
+import type { ComposerAttachment } from "@/attachments/types";
+import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
+import {
+  buildDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -24,36 +29,75 @@ export function handOffDraftMetadata(input: {
   });
 }
 
+/** Copy the submitted context when a retired route draft receives a replacement identity. */
+export function handOffDraftContext(input: {
+  draftId: string;
+  sourceScopeKey: string | null;
+  attachments: readonly ComposerAttachment[];
+}): void {
+  const scopeKey = buildDraftWorkspaceAttachmentScopeKey(input.draftId);
+  if (scopeKey === input.sourceScopeKey) return;
+  useWorkspaceAttachmentsStore.getState().setWorkspaceAttachments({
+    scopeKey,
+    attachments: input.attachments.filter(isWorkspaceAttachment),
+  });
+}
+
+/** Source context is cleared only by the captured cleanup; copied scopes have no source edits. */
+export function clearCopiedDraftContext(input: {
+  draftId: string;
+  sourceScopeKey: string | null;
+}): void {
+  const scopeKey = buildDraftWorkspaceAttachmentScopeKey(input.draftId);
+  if (scopeKey !== input.sourceScopeKey)
+    useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+}
+
 interface WorkspaceDraftCleanupInput {
+  serverId: string;
   draftId?: string;
+  sourceDraftId?: string;
   draftKey: string;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   draftContextScopeKey: string | null;
 }
 
-/** Capture ownership before workspace creation starts, not when its response arrives. */
-export function captureWorkspaceDraftCleanup(input: WorkspaceDraftCleanupInput): () => void {
-  const draftId = input.draftId?.trim() ?? "";
+/** Capture content before async preparation; bind the creation ID when preparation finishes. */
+export function captureWorkspaceDraftCleanup(
+  input: WorkspaceDraftCleanupInput,
+): (preparedDraftId?: string, mode?: "handoff") => void {
+  const capturedSourceDraftId = input.sourceDraftId?.trim() || input.draftId?.trim() || "";
   const scopeKey = input.draftContextScopeKey ?? "";
   const draftVersion = useDraftStore.getState().drafts[input.draftKey]?.version;
-  const setup = useWorkspaceDraftSubmissionStore.getState().setupByDraftId[draftId];
+  const setup = useWorkspaceDraftSubmissionStore.getState().setupByDraftId[capturedSourceDraftId];
   const attachments = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
 
-  return () => {
+  return (preparedDraftId = input.draftId, mode) => {
+    const draftId = preparedDraftId?.trim() ?? "";
+    const sourceDraftId = capturedSourceDraftId || draftId;
+    const store = useDraftStore.getState();
+    if (mode !== "handoff")
+      useWorkspaceDraftSubmissionStore.getState().clearPlacement({ ...input, creationId: draftId });
+    if (store.getDraftCreationId(input) !== draftId) return;
+    // Completion releases admission even when newer input must remain for the next creation.
+    if (mode !== "handoff") store.clearDraftCreationId(input);
     // Text typed into a newer draft is published after the next paint; it is newer state too.
     useDraftStore.getState().flushDraftText(input.draftKey);
     // These stores update independently. A context-only edit does not bump the text version.
     // Any newer draft state owns the whole draft, including its unchanged context.
     if (
       useDraftStore.getState().drafts[input.draftKey]?.version !== draftVersion ||
-      useWorkspaceDraftSubmissionStore.getState().setupByDraftId[draftId] !== setup ||
+      useWorkspaceDraftSubmissionStore.getState().setupByDraftId[sourceDraftId] !== setup ||
       useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey] !== attachments
     ) {
       return;
     }
-    useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-    if (scopeKey) {
-      useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+    // A same-identity handoff still reads this context in the destination draft.
+    if (mode !== "handoff" || sourceDraftId !== draftId) {
+      useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId: sourceDraftId });
+      if (scopeKey) {
+        useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+      }
     }
     input.clearDraft("sent");
   };

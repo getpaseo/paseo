@@ -5,6 +5,14 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { CreateAgentRequestOptions, CreateWorkspaceRequestOptions } from "../daemon-client.js";
 
+/** Creation failed locally before handing any creation to the transport. */
+export class CreationNotSentError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "CreationNotSentError";
+  }
+}
+
 type Kind = CreationSnapshot["kind"];
 type Observer = (snapshot: CreationSnapshot) => void;
 export interface CreationResult {
@@ -45,12 +53,15 @@ interface Operation {
   settled: boolean;
   modern: boolean;
   recovering: boolean;
+  pendingRequests: number;
+  mayHaveBeenSent: boolean;
   stopObserving?: () => void;
 }
 
 /** Client-owned observation and compatibility. UI callbacks never advance creation. */
 export class CreationClient {
   private readonly operations = new Map<string, Operation>();
+  private readonly requests = new Set<Promise<void>>();
   constructor(private readonly deps: Dependencies) {}
 
   createAgent(input: CreateAgentRequestOptions): Promise<CreationResult> {
@@ -68,7 +79,34 @@ export class CreationClient {
       const relativeCwd =
         agent && sourceCwd ? relativeDirectory(agent.config!.cwd, sourceCwd) : undefined;
       const workspace = await this.deps.legacyWorkspace(workspaceInput);
-      if (workspace.error || !workspace.workspace) return workspace;
+      if (workspace.error || !workspace.workspace) {
+        let creation = workspace.creation;
+        // COMPAT(creationLifecycle): added in v0.18.2, remove after 2027-06-01.
+        if (
+          !creation &&
+          workspace.error &&
+          [
+            "unknown_branch",
+            "invalid_branch_name",
+            "branch_already_checked_out",
+            "missing_checkout_target",
+          ].includes(workspace.errorCode ?? "")
+        ) {
+          creation = {
+            kind: "workspace",
+            idempotencyKey: operation.key,
+            revision: 1,
+            phase: "failed",
+            workspaceId: null,
+            agentId: null,
+            error: workspace.error,
+            errorCode: workspace.errorCode,
+            outcomeUnknown: false,
+          };
+        }
+        if (creation) this.receive(creation);
+        return { ...workspace, ...(creation ? { creation } : {}) };
+      }
       this.receive({
         kind: "workspace",
         idempotencyKey: operation.key,
@@ -150,32 +188,65 @@ export class CreationClient {
       settled: false,
       modern: this.deps.supports("creationLifecycle"),
       recovering: false,
+      pendingRequests: 0,
+      mayHaveBeenSent: false,
     };
     this.operations.set(identity, operation);
     if (operation.modern) void this.submit(operation);
     else
-      void legacy(operation).then(
-        (value) => this.finish(operation, value),
-        (error) => this.fail(operation, error),
+      void this.trackRequest(
+        legacy(operation).then(
+          (value) => this.finish(operation, value),
+          (error) => this.fail(operation, error),
+        ),
       );
     return result;
   }
 
-  private async submit(operation: Operation): Promise<void> {
+  private trackRequest(request: Promise<void>): Promise<void> {
+    this.requests.add(request);
+    void request.then(
+      () => this.requests.delete(request),
+      () => this.requests.delete(request),
+    );
+    return request;
+  }
+
+  /** Propagate transport shutdown failures before closing unresolved observations. */
+  async settleRequests(): Promise<void> {
+    await Promise.all(this.requests);
+  }
+
+  private submit(operation: Operation): Promise<void> {
+    return this.trackRequest(this.execute(operation));
+  }
+
+  private async execute(operation: Operation): Promise<void> {
+    operation.pendingRequests++;
     try {
       const result = await this.deps.request(operation.kind, {
         ...operation.input,
         subscribe: true,
       });
+      operation.mayHaveBeenSent = true;
       if (result.creation) this.receive(result.creation);
       this.finish(operation, result);
     } catch (error) {
+      // Not-sent proof belongs to one transmission, not to earlier automatic replays.
+      const notSent = error instanceof CreationNotSentError;
+      if (!notSent) operation.mayHaveBeenSent = true;
+      const failure =
+        notSent && (operation.mayHaveBeenSent || operation.pendingRequests > 1)
+          ? new Error(error.message, { cause: error })
+          : error;
       if (
         operation.settled ||
         (error instanceof Error && "code" in error && error.code === "DAEMON_CONNECTION_LOST")
       )
         return;
-      this.fail(operation, error);
+      this.fail(operation, failure);
+    } finally {
+      operation.pendingRequests--;
     }
   }
   receive(snapshot: CreationSnapshot): void {
