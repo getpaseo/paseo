@@ -1464,9 +1464,12 @@ function reuseHistoryIndex(
 ): HistoryIndex | null {
   if (!index || event.type !== "timeline") return null;
   const appended = items.length === previousLength + 1;
-  // A new user row appends. A reconciled user row may change ID.
-  if (event.item.type !== "user_message" || !appended) return null;
-  index.ids?.add(items[previousLength]!.id);
+  // Reasoning extends the last thought or appends one, and a new user row appends.
+  // A reconciled user row may change ID.
+  if (event.item.type !== "reasoning" && !(event.item.type === "user_message" && appended)) {
+    return null;
+  }
+  if (appended) index.ids?.add(items[previousLength]!.id);
   return index;
 }
 
@@ -2065,10 +2068,12 @@ export function hydrateStreamState(
     }
 
     // Hydration owns this array. Consecutive tool and text events can append in place.
-    if (!index) {
+    const last = hydrated[hydrated.length - 1];
+    // While the index is valid, only trailing reasoning rows can still be loading.
+    if (!index || (last?.kind === "thought" && last.status === "loading")) {
       hydrated = finalizeActiveThoughts(hydrated);
-      index = createHistoryIndex(hydrated);
     }
+    index ??= createHistoryIndex(hydrated);
     if (event.item.type === "assistant_message") {
       index.ids ??= new Set(hydrated.map((item) => item.id));
       hydrated = appendAssistantMessage(
