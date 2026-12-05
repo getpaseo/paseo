@@ -3638,8 +3638,10 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
                         flags &= ~MD_MARK_POTENTIAL_CLOSER;
                     if(flags != 0)
                         ADD_MARK(ch, off, off + 1, flags);
-                } else if(tmp - off <= 2  &&  (ctx->parser.flags & MD_FLAG_STRIKETHROUGH)) {
-                    /* Strikethrough: standard GFM left/right-flanking rules. */
+                } else if(tmp - off == 2  &&  (ctx->parser.flags & MD_FLAG_STRIKETHROUGH)) {
+                    /* Strikethrough: standard GFM left/right-flanking rules.
+                     * Paseo: only `~~` strikes. A single `~` stays literal, so
+                     * ranges like `10:00` ~ `12:00` are not struck out. */
                     unsigned flags = MD_MARK_POTENTIAL_OPENER | MD_MARK_POTENTIAL_CLOSER;
 
                     if(off > line->beg  &&  !ISUNICODEWHITESPACEBEFORE(off)  &&  !ISUNICODEPUNCTBEFORE(off))

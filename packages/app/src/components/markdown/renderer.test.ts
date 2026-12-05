@@ -161,6 +161,48 @@ describe("shared Markdown source adaptation", () => {
   });
 });
 
+describe("strikethrough tildes", () => {
+  const flags = { hardSoftBreaks: true, latexMath: false };
+  const types = (node: ASTNode): string[] => [
+    node.type,
+    ...(node.children ?? []).flatMap((child) => types(child)),
+  ];
+
+  it("keeps a single tilde between inline code spans literal", async () => {
+    const tree = await parseMarkdown(
+      "Time window: `10:00` ~ `12:00` (UTC+8 `18:00` ~ `20:00`)",
+      flags,
+    );
+    expect(types(tree)).not.toContain("Strikethrough");
+    expect(tree.children?.[0]?.children?.map((node) => node.content ?? node.type)).toEqual([
+      "Time window: ",
+      "Code",
+      " ~ ",
+      "Code",
+      " (UTC+8 ",
+      "Code",
+      " ~ ",
+      "Code",
+      ")",
+    ]);
+  });
+
+  it("strikes only double-tilde runs", async () => {
+    const tree = await parseMarkdown("~~gone~~ and ~kept~", flags);
+    const paragraph = tree.children?.[0]?.children ?? [];
+    expect(paragraph.map((node) => node.type)).toEqual(["Strikethrough", "Text"]);
+    expect(paragraph[1]?.content).toBe(" and ~kept~");
+  });
+
+  it("keeps triple-tilde runs and unmatched double tildes literal", async () => {
+    for (const source of ["a ~~~text~~~ b", "a ~~unclosed b"]) {
+      const tree = await parseMarkdown(source, flags);
+      expect(types(tree)).not.toContain("Strikethrough");
+      expect(tree.children?.[0]?.children?.map((node) => node.content)).toEqual([source]);
+    }
+  });
+});
+
 it("preserves named and numeric entities as literal rendered text", () => {
   expect(prepareMarkdownSource("AT&amp;T &#x1F600; &#35; heading and `&amp;`").render()).toBe(
     "AT\\&T 😀 \\# heading and `&amp;`",
