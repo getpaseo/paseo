@@ -62,8 +62,9 @@ it("measures dock allocation independently of the workspace owner", async () => 
 
 it("applies minWidth non-destructively across tab switches and clamps live resize drags", async () => {
   await page.viewport(1400, 800);
+  await expect.poll(() => window.innerWidth).toBeGreaterThanOrEqual(1400);
   const host = document.createElement("div");
-  host.style.width = "1200px";
+  host.style.cssText = "position: fixed; top: 0; left: 0; width: 1200px; height: 200px;";
   document.body.appendChild(host);
   const root = createRoot(host);
 
@@ -93,21 +94,35 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
   const session = cdp();
   function toPage(x: number, y: number): { x: number; y: number } {
     const frame = window.frameElement?.getBoundingClientRect();
-    const scale = frame ? frame.width / window.innerWidth : 1;
-    return { x: (frame?.left ?? 0) + x * scale, y: (frame?.top ?? 0) + y * scale };
+    const scaleX = frame ? frame.width / window.innerWidth : 1;
+    const scaleY = frame ? frame.height / window.innerHeight : 1;
+    return {
+      x: Math.round((frame?.left ?? 0) + x * scaleX),
+      y: Math.round((frame?.top ?? 0) + y * scaleY),
+    };
   }
   async function mouse(
     type: "mousePressed" | "mouseMoved" | "mouseReleased",
     x: number,
     y: number,
+    buttons = type === "mouseReleased" ? 0 : 1,
   ) {
     await session.send("Input.dispatchMouseEvent", {
       type,
       ...toPage(x, y),
       button: "left",
-      buttons: type === "mouseReleased" ? 0 : 1,
+      buttons,
       clickCount: 1,
     });
+  }
+  async function dragHandle(fromX: number, toX: number, y: number) {
+    await mouse("mouseMoved", fromX, y, 0);
+    await mouse("mousePressed", fromX, y, 1);
+    const steps = 6;
+    for (let step = 1; step <= steps; step++) {
+      await mouse("mouseMoved", fromX + ((toX - fromX) * step) / steps, y, 1);
+    }
+    await mouse("mouseReleased", toX, y, 0);
   }
 
   try {
@@ -120,7 +135,16 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
       useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"],
     ).toBeUndefined();
 
-    // 2. Switching to a panel with minWidth: 480 widens Explorer without persisting 480
+    // 2. Large minWidth caps at containerWidth - 360 (proving onLayout measured containerWidth = 1200)
+    await act(async () => {
+      root.render(renderFrame(1000));
+    });
+    await expect.poll(dockWidth).toBe(840);
+    expect(
+      useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"],
+    ).toBeUndefined();
+
+    // 3. Switching to a panel with minWidth: 480 widens Explorer without persisting 480
     await act(async () => {
       root.render(renderFrame(480));
     });
@@ -129,13 +153,13 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
       useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"],
     ).toBeUndefined();
 
-    // 3. Switching back to a panel without minWidth restores 320px
+    // 4. Switching back to a panel without minWidth restores 320px
     await act(async () => {
       root.render(renderFrame(undefined));
     });
     await expect.poll(dockWidth).toBe(320);
 
-    // 4. Switch back to minWidth: 480 and drag narrower -> clamps at 480, does not clobber stored width
+    // 5. Switch back to minWidth: 480 and drag narrower -> clamps at 480, does not clobber stored width
     await act(async () => {
       root.render(renderFrame(480));
     });
@@ -149,21 +173,17 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     const startX = firstRect.left + firstRect.width / 2;
     const startY = firstRect.top + 20;
 
-    await mouse("mousePressed", startX, startY);
-    await mouse("mouseMoved", startX + 120, startY);
+    await dragHandle(startX, startX + 120, startY);
     await expect.poll(dockWidth).toBe(480);
-    await mouse("mouseReleased", startX + 120, startY);
     expect(
       useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"],
     ).toBeUndefined();
 
-    // 5. Drag wider (-80px) -> persists 560px and preserves across switching back to Files
+    // 6. Drag wider (-80px) -> persists 560px and preserves across switching back to Files
     const secondRect = separator!.getBoundingClientRect();
     const secondX = secondRect.left + secondRect.width / 2;
-    await mouse("mousePressed", secondX, startY);
-    await mouse("mouseMoved", secondX - 80, startY);
+    await dragHandle(secondX, secondX - 80, startY);
     await expect.poll(dockWidth).toBe(560);
-    await mouse("mouseReleased", secondX - 80, startY);
     await expect
       .poll(() => useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"])
       .toBe(560);
@@ -173,17 +193,15 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     });
     await expect.poll(dockWidth).toBe(560);
 
-    // 6. Switch back to minWidth: 480 from 560px and drag narrower past floor -> clamps and persists 480px
+    // 7. Switch back to minWidth: 480 from 560px and drag narrower past floor -> clamps and persists 480px
     await act(async () => {
       root.render(renderFrame(480));
     });
     await expect.poll(dockWidth).toBe(560);
     const thirdRect = separator!.getBoundingClientRect();
     const thirdX = thirdRect.left + thirdRect.width / 2;
-    await mouse("mousePressed", thirdX, startY);
-    await mouse("mouseMoved", thirdX + 150, startY);
+    await dragHandle(thirdX, thirdX + 150, startY);
     await expect.poll(dockWidth).toBe(480);
-    await mouse("mouseReleased", thirdX + 150, startY);
     await expect
       .poll(() => useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"])
       .toBe(480);
