@@ -15,7 +15,7 @@ const metrics = {
   rowPaddingHorizontal: 8,
   tabGap: 4,
   minTabWidth: 64,
-  maxTabWidth: 160,
+  preferredMaxTabWidth: 160,
   tabIconWidth: 14,
   tabContentGap: 4,
   tabHorizontalPadding: 8,
@@ -26,7 +26,7 @@ describe("computeWorkspaceTabLayout", () => {
   it("keeps each tab at its natural content width when space is available", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 1200,
-      tabLabelWidths: [56, 70, 49],
+      tabLabelWidths: [560, 70, 49],
       metrics,
       compact: false,
     });
@@ -35,7 +35,7 @@ describe("computeWorkspaceTabLayout", () => {
     expect(result.requiresHorizontalScrollFallback).toBe(false);
     expect(result.items).toHaveLength(3);
     expect(result.items.every((item) => item.showLabel)).toBe(true);
-    expect(result.items.map((item) => item.width)).toEqual([90, 104, 83]);
+    expect(result.items.map((item) => item.width)).toEqual([594, 104, 83]);
   });
 
   it("lets short labels use their content width below the old 96px floor", () => {
@@ -52,21 +52,31 @@ describe("computeWorkspaceTabLayout", () => {
     expect(result.requiresHorizontalScrollFallback).toBe(false);
   });
 
-  it("sizes a single tab between the minimum and maximum from its content", () => {
+  it("limits a single oversized title to the space left by the row controls and margins", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 1200,
-      tabLabelWidths: [105],
+      tabLabelWidths: [5000],
       metrics,
       compact: false,
     });
 
     expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items.map((item) => item.width)).toEqual([139]);
+    expect(result.items.map((item) => item.width)).toEqual([1060]);
+  });
+
+  it("does not truncate neighbouring short titles to expand an oversized tab", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 1200,
+      tabLabelWidths: [5000, 70, 70, 70],
+      metrics,
+      compact: false,
+    });
+    expect(result.items.map((item) => item.width)).toEqual([736, 104, 104, 104]);
   });
 
   it("shrinks natural widths proportionally without crossing the clickable minimum", () => {
     const result = computeWorkspaceTabLayout({
-      viewportWidth: 460,
+      viewportWidth: 464,
       tabLabelWidths: [168, 84, 56],
       metrics,
       compact: false,
@@ -78,7 +88,7 @@ describe("computeWorkspaceTabLayout", () => {
     expect(result.items.every((item) => item.showLabel)).toBe(true);
   });
 
-  it("caps long tabs at the maximum width", () => {
+  it("shares the available width when long titles cannot all fit", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 1004,
       tabLabelWidths: [280, 280, 280, 280],
@@ -93,12 +103,12 @@ describe("computeWorkspaceTabLayout", () => {
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items.map((item) => item.width)).toEqual([160, 160, 160, 160]);
+    expect(result.items.map((item) => item.width)).toEqual([240, 240, 240, 240]);
   });
 
   it("keeps every tab at the clickable minimum at the exact fit boundary", () => {
     const result = computeWorkspaceTabLayout({
-      viewportWidth: 404,
+      viewportWidth: 408,
       tabLabelWidths: [98, 98, 98, 98],
       metrics,
       compact: false,
@@ -112,15 +122,15 @@ describe("computeWorkspaceTabLayout", () => {
 
   it("scrolls at natural widths rather than shrinking below the clickable minimum", () => {
     const result = computeWorkspaceTabLayout({
-      viewportWidth: 403,
-      tabLabelWidths: [98, 98, 98, 98],
+      viewportWidth: 407,
+      tabLabelWidths: [980, 98, 98, 98],
       metrics,
       compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(true);
-    expect(result.items.map((item) => item.width)).toEqual([132, 132, 132, 132]);
+    expect(result.items.map((item) => item.width)).toEqual([160, 132, 132, 132]);
     expect(result.items.every((item) => item.showLabel)).toBe(true);
   });
 
