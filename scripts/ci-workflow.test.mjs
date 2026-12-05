@@ -165,14 +165,8 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
 test("published npm packages declare and ship the repository license", () => {
   const rootManifest = JSON.parse(readFileSync(new URL("package.json", repoRoot), "utf8"));
   assert.match(rootManifest.scripts["release:publish"], /scripts\/publish-release-packages\.mjs/);
-  assert.match(
-    rootManifest.scripts["release:ship"],
-    /^npm run release:push && npm run release:publish$/,
-  );
-  assert.match(
-    rootManifest.scripts["release:ship:beta"],
-    /^npm run release:push && npm run release:publish:beta$/,
-  );
+  assert.match(rootManifest.scripts["release:ship"], /^npm run release:push$/);
+  assert.match(rootManifest.scripts["release:ship:beta"], /^npm run release:push$/);
   const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
   const packed = JSON.parse(
     execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
@@ -1150,5 +1144,54 @@ test("GitHub Actions are pinned to full commit SHAs", () => {
       if (match[1].startsWith("./")) continue;
       assert.match(match[1], /@[0-9a-f]{40}$/, `${path}: ${match[1]}`);
     }
+  }
+});
+
+test("npm release uses pinned actions and OIDC without credentials or cache", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /tags:\s*\n\s*- ["']v\*["']/);
+  assert.match(workflow, /contents: read/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /runs-on: ubuntu-latest/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN|registry-url:|cache: ["']npm/);
+  assert.match(workflow, /npm@11\.21\.0/);
+  assert.match(workflow, /publish-release-packages\.mjs --tag "\$GITHUB_REF_NAME"/);
+  for (const line of workflow.match(/^\s*-?\s*uses:.*$/gm))
+    assert.match(line, /@[a-f0-9]{40}\s+# /);
+});
+
+test("release workflows attest binaries and publish separate checksums", () => {
+  for (const [file, checksum] of [
+    ["desktop-release.yml", "SHA256SUMS-desktop"],
+    ["android-apk-release.yml", "SHA256SUMS-android.txt"],
+  ]) {
+    const workflow = readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8");
+    assert.match(workflow, /attestations: write/);
+    assert.match(workflow, /id-token: write/);
+    assert.match(workflow, /actions\/attest-build-provenance@[a-f0-9]{40}\s+# /);
+    assert.ok(workflow.includes(checksum));
+    assert.match(workflow, /sha256/i);
+  }
+});
+
+test("each desktop release job attests and checksums its uploaded assets", () => {
+  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
+  const jobs = jobBlocks(workflow);
+  for (const [job, suffix] of [
+    ["publish-macos", "macos-"],
+    ["publish-linux", "linux"],
+    ["publish-windows", "windows"],
+  ]) {
+    const source = jobs.get(job).join("\n");
+    assert.match(source, /id-token: write/);
+    assert.match(source, /attestations: write/);
+    assert.match(source, /actions\/attest-build-provenance@[a-f0-9]{40}/);
+    assert.ok(source.includes(`SHA256SUMS-desktop-${suffix}`));
+    assert.match(source, /release-checksums\.mjs/);
+    assert.match(source, /upload-release-assets\.mjs/);
+  }
+  for (const extension of ["dmg", "zip", "exe", "AppImage", "deb", "rpm", "tar.gz"]) {
+    assert.ok(workflow.includes(`release/*.${extension}`));
   }
 });
