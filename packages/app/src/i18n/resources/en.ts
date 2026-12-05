@@ -550,6 +550,7 @@ export const en = {
     linkActions: {
       openInPaseo: "Open in Paseo",
       openInDefaultBrowser: "Open in default browser",
+      openInExternalApp: "Open in external app",
       copyLink: "Copy link",
       linkCopiedLabel: "Link",
     },
@@ -3965,6 +3966,13 @@ export const en = {
         cancel: "Cancel",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Open external link",
+    message: 'Open "{{protocol}}" link in another app?',
+    destinationLabel: "Link",
+    alwaysAllow: "Always allow {{protocol}} links",
+    open: "Open",
   },
 } as const;
 

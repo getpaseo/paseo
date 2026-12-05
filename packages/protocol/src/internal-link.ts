@@ -69,6 +69,53 @@ export function buildInternalLink(target: PaseoInternalLinkTarget): string {
   return `paseo:/${buildInternalLinkRoute(target)}`;
 }
 
+function parseHostTarget(segments: readonly string[]): PaseoInternalLinkTarget | null {
+  if (segments.length !== 3) {
+    return null;
+  }
+  const serverId = decodeSegmentStrict(segments[0] ?? "");
+  const resource = segments[1];
+  const resourceId = decodeSegmentStrict(segments[2] ?? "");
+  if (!serverId || !resourceId) {
+    return null;
+  }
+  if (resource === "agent") {
+    return { kind: "agent", serverId, agentId: resourceId };
+  }
+  if (resource === "workspace") {
+    return { kind: "workspace", serverId, workspaceId: resourceId };
+  }
+  return null;
+}
+
+function parseSettingsTarget(segments: readonly string[]): PaseoInternalLinkTarget | null {
+  if (segments.length === 0) {
+    return { kind: "route", route: "/settings" };
+  }
+  if (segments.length !== 1) {
+    return null;
+  }
+  const section = decodeSegmentStrict(segments[0] ?? "")?.toLowerCase();
+  if (!section || !INTERNAL_SETTINGS_SECTION_SET.has(section)) {
+    return null;
+  }
+  return {
+    kind: "route",
+    route: `/settings/${section as InternalSettingsSectionSlug}`,
+  };
+}
+
+function isPlainInternalUrl(url: URL): boolean {
+  return (
+    url.protocol.toLowerCase() === PASEO_LINK_SCHEME &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    !url.search &&
+    !url.hash
+  );
+}
+
 /**
  * Parses a navigable in-app `paseo://` URL into a typed target.
  *
@@ -84,14 +131,7 @@ export function parseInternalLink(input: string): PaseoInternalLinkTarget | null
     return null;
   }
 
-  if (
-    url.protocol.toLowerCase() !== PASEO_LINK_SCHEME ||
-    url.username ||
-    url.password ||
-    url.port ||
-    url.search ||
-    url.hash
-  ) {
+  if (!isPlainInternalUrl(url)) {
     return null;
   }
 
@@ -103,38 +143,11 @@ export function parseInternalLink(input: string): PaseoInternalLinkTarget | null
   const segments = url.pathname.split("/").filter(Boolean);
 
   if (host === "h") {
-    if (segments.length !== 3) {
-      return null;
-    }
-    const serverId = decodeSegmentStrict(segments[0] ?? "");
-    const resource = segments[1];
-    const resourceId = decodeSegmentStrict(segments[2] ?? "");
-    if (!serverId || !resourceId) {
-      return null;
-    }
-    if (resource === "agent") {
-      return { kind: "agent", serverId, agentId: resourceId };
-    }
-    if (resource === "workspace") {
-      return { kind: "workspace", serverId, workspaceId: resourceId };
-    }
-    return null;
+    return parseHostTarget(segments);
   }
 
   if (host === "settings") {
-    if (segments.length === 0) {
-      return { kind: "route", route: "/settings" };
-    }
-    if (segments.length === 1) {
-      const section = decodeSegmentStrict(segments[0] ?? "")?.toLowerCase();
-      if (section && INTERNAL_SETTINGS_SECTION_SET.has(section)) {
-        return {
-          kind: "route",
-          route: `/settings/${section as InternalSettingsSectionSlug}`,
-        };
-      }
-    }
-    return null;
+    return parseSettingsTarget(segments);
   }
 
   if (STATIC_TOP_LEVEL_HOSTS.has(host) && segments.length === 0) {

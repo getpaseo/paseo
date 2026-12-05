@@ -556,6 +556,7 @@ export const fr: TranslationResources = {
     linkActions: {
       openInPaseo: "Ouvrir dans Paseo",
       openInDefaultBrowser: "Ouvrir dans le navigateur par défaut",
+      openInExternalApp: "Ouvrir dans une application externe",
       copyLink: "Copier le lien",
       linkCopiedLabel: "Lien",
     },
@@ -3896,5 +3897,12 @@ export const fr: TranslationResources = {
         cancel: "Annuler",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Ouvrir un lien externe",
+    message: "Ouvrir le lien « {{protocol}} » dans une autre application ?",
+    destinationLabel: "Lien",
+    alwaysAllow: "Toujours autoriser les liens {{protocol}}",
+    open: "Ouvrir",
   },
 };

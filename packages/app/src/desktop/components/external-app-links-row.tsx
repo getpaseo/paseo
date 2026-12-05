@@ -4,14 +4,14 @@ import { useFocusEffect } from "expo-router/react-navigation";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
-import { getDesktopHost } from "@/desktop/host";
+import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 
 export function ExternalAppLinksRow() {
   const { t } = useTranslation();
   const toast = useToast();
-  const opener = getDesktopHost()?.opener;
-  const listAllowedProtocols = opener?.listAllowedProtocols;
-  const resetAllowedProtocols = opener?.resetAllowedProtocols;
+  const approvals = getExternalProtocolApprovalsHandle();
+  const listAllowedProtocols = approvals?.listAllowedProtocols;
+  const resetAllowedProtocols = approvals?.resetAllowedProtocols;
   const [protocols, setProtocols] = useState<string[] | null>(null);
   const [isResetting, setIsResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -551,6 +551,7 @@ export const ar: TranslationResources = {
     linkActions: {
       openInPaseo: "فتح في Paseo",
       openInDefaultBrowser: "فتح في المتصفح الافتراضي",
+      openInExternalApp: "فتح في تطبيق خارجي",
       copyLink: "نسخ الرابط",
       linkCopiedLabel: "الرابط",
     },
@@ -3843,5 +3844,12 @@ export const ar: TranslationResources = {
         cancel: "يلغي",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "فتح رابط خارجي",
+    message: 'هل تريد فتح رابط "{{protocol}}" في تطبيق آخر؟',
+    destinationLabel: "الرابط",
+    alwaysAllow: "السماح دائماً بروابط {{protocol}}",
+    open: "فتح",
   },
 };

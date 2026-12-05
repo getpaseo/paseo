@@ -556,6 +556,7 @@ export const ptBR: TranslationResources = {
     linkActions: {
       openInPaseo: "Abrir no Paseo",
       openInDefaultBrowser: "Abrir no navegador padrão",
+      openInExternalApp: "Abrir em aplicativo externo",
       copyLink: "Copiar link",
       linkCopiedLabel: "Link",
     },
@@ -3865,5 +3866,12 @@ export const ptBR: TranslationResources = {
         cancel: "Cancelar",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Abrir link externo",
+    message: 'Abrir o link "{{protocol}}" em outro aplicativo?',
+    destinationLabel: "Link",
+    alwaysAllow: "Sempre permitir links {{protocol}}",
+    open: "Abrir",
   },
 };

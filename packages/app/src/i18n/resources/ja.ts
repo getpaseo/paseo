@@ -557,6 +557,7 @@ export const ja: TranslationResources = {
     linkActions: {
       openInPaseo: "Paseo で開く",
       openInDefaultBrowser: "既定のブラウザで開く",
+      openInExternalApp: "外部アプリで開く",
       copyLink: "リンクをコピー",
       linkCopiedLabel: "リンク",
     },
@@ -3846,5 +3847,12 @@ export const ja: TranslationResources = {
         cancel: "キャンセル",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "外部リンクを開く",
+    message: "「{{protocol}}」リンクを別のアプリで開きますか？",
+    destinationLabel: "リンク",
+    alwaysAllow: "{{protocol}} リンクを常に許可する",
+    open: "開く",
   },
 } as const;

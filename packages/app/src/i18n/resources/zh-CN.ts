@@ -551,6 +551,7 @@ export const zhCN: TranslationResources = {
     linkActions: {
       openInPaseo: "在 Paseo 中打开",
       openInDefaultBrowser: "在默认浏览器中打开",
+      openInExternalApp: "在外部应用中打开",
       copyLink: "复制链接",
       linkCopiedLabel: "链接",
     },
@@ -3762,5 +3763,12 @@ export const zhCN: TranslationResources = {
         cancel: "取消",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "打开外部链接",
+    message: "要在其他应用中打开“{{protocol}}”链接吗？",
+    destinationLabel: "链接",
+    alwaysAllow: "始终允许 {{protocol}} 链接",
+    open: "打开",
   },
 };

@@ -326,6 +326,16 @@ export interface StandardContextMenuOptions {
   httpOnlyLinks?: boolean;
 }
 
+function getContextMenuOpenLinkLabel(kind: "web" | "external-protocol" | "internal"): string {
+  if (kind === "internal") {
+    return "Open Link in Paseo";
+  }
+  if (kind === "external-protocol") {
+    return "Open Link in External App";
+  }
+  return "Open Link in Browser";
+}
+
 export function buildStandardContextMenuItems(
   contents: WebContents,
   params: Electron.ContextMenuParams,
@@ -359,12 +369,7 @@ export function buildStandardContextMenuItems(
       (!options.httpOnlyLinks &&
         (classified.kind === "external-protocol" || classified.kind === "internal"));
     if (allowedLink) {
-      const openLabel =
-        classified.kind === "internal"
-          ? "Open Link in Paseo"
-          : classified.kind === "external-protocol"
-            ? "Open Link in External App"
-            : "Open Link in Browser";
+      const openLabel = getContextMenuOpenLinkLabel(classified.kind);
       if (options.onOpenLink) {
         const targetUrl = classified.url;
         const onOpenLink = options.onOpenLink;

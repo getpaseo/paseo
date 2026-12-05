@@ -557,6 +557,7 @@ export const ru: TranslationResources = {
     linkActions: {
       openInPaseo: "Открыть в Paseo",
       openInDefaultBrowser: "Открыть в браузере по умолчанию",
+      openInExternalApp: "Открыть во внешнем приложении",
       copyLink: "Копировать ссылку",
       linkCopiedLabel: "Ссылка",
     },
@@ -3877,5 +3878,12 @@ export const ru: TranslationResources = {
         cancel: "Отмена",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "Открыть внешнюю ссылку",
+    message: "Открыть ссылку «{{protocol}}» в другом приложении?",
+    destinationLabel: "Ссылка",
+    alwaysAllow: "Всегда разрешать ссылки {{protocol}}",
+    open: "Открыть",
   },
 };

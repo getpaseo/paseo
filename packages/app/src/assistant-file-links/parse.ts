@@ -1,3 +1,4 @@
+import { isHardBlockedExternalProtocol } from "@getpaseo/protocol/link-classification";
 import { ASSISTANT_FILE_EXTENSIONS } from "./extensions";
 import { isAbsolutePath } from "@/utils/path";
 
@@ -566,6 +567,11 @@ function isHomeRelativePath(pathValue: string): boolean {
 function isExternalHref(value: string): boolean {
   if (value.includes("://")) {
     return !value.toLowerCase().startsWith(`${FILE_PROTOCOL}//`);
+  }
+
+  const schemeMatch = value.match(/^([A-Za-z][A-Za-z0-9+.-]*:)/);
+  if (schemeMatch && isHardBlockedExternalProtocol(schemeMatch[1])) {
+    return true;
   }
 
   const inlinePathTarget = parseInlinePathToken(value);

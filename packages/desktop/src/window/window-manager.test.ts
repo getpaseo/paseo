@@ -12,6 +12,10 @@ import {
   resolveWindowBounds,
 } from "./window-manager";
 
+function hasOpenLinkAction(items: ReturnType<typeof buildStandardContextMenuItems>): boolean {
+  return items.some((item) => item.label?.startsWith("Open Link"));
+}
+
 describe("window-manager", () => {
   describe("readBadgeCount", () => {
     it("returns valid non-negative integers", () => {
@@ -199,6 +203,7 @@ describe("window-manager", () => {
 
     it("omits link actions for blocked schemes and restricts httpOnlyLinks to HTTP(S)", () => {
       const onOpenLink = vi.fn();
+
       for (const linkURL of [
         "javascript:alert(1)",
         "file:///etc/passwd",
@@ -210,7 +215,7 @@ describe("window-manager", () => {
           { ...(baseParams as object), linkURL } as never,
           { onOpenLink },
         );
-        expect(items.some((item) => item.label?.startsWith("Open Link"))).toBe(false);
+        expect(hasOpenLinkAction(items)).toBe(false);
       }
 
       const webviewCustom = buildStandardContextMenuItems(
@@ -218,14 +223,14 @@ describe("window-manager", () => {
         { ...(baseParams as object), linkURL: "vscode://file/a.ts" } as never,
         { onOpenLink, httpOnlyLinks: true },
       );
-      expect(webviewCustom.some((item) => item.label?.startsWith("Open Link"))).toBe(false);
+      expect(hasOpenLinkAction(webviewCustom)).toBe(false);
 
       const webviewInternal = buildStandardContextMenuItems(
         fakeContents,
         { ...(baseParams as object), linkURL: "paseo://h/s1/agent/a1" } as never,
         { onOpenLink, httpOnlyLinks: true },
       );
-      expect(webviewInternal.some((item) => item.label?.startsWith("Open Link"))).toBe(false);
+      expect(hasOpenLinkAction(webviewInternal)).toBe(false);
     });
   });
 });

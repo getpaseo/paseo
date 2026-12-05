@@ -962,8 +962,8 @@ async function createWindow(
       return;
     }
     try {
-      const protocol = new URL(event.url).protocol.toLowerCase();
-      if (protocol === `${APP_SCHEME}:` || protocol === "file:") {
+      const frameProtocol = new URL(event.url).protocol.toLowerCase();
+      if (frameProtocol === `${APP_SCHEME}:` || frameProtocol === "file:") {
         event.preventDefault();
       }
     } catch {

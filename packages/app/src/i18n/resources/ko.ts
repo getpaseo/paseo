@@ -552,6 +552,7 @@ export const ko: TranslationResources = {
     linkActions: {
       openInPaseo: "Paseo에서 열기",
       openInDefaultBrowser: "기본 브라우저에서 열기",
+      openInExternalApp: "외부 앱에서 열기",
       copyLink: "링크 복사",
       linkCopiedLabel: "링크",
     },
@@ -3830,5 +3831,12 @@ export const ko: TranslationResources = {
         cancel: "취소",
       },
     },
+  },
+  externalProtocolPrompt: {
+    title: "외부 링크 열기",
+    message: '"{{protocol}}" 링크를 다른 앱에서 여시겠습니까?',
+    destinationLabel: "링크",
+    alwaysAllow: "{{protocol}} 링크 항상 허용",
+    open: "열기",
   },
 };
