@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createHardwareKeyboardPresence } from "./internal/hardware-presence";
 import * as webConventions from "./internal/conventions.web";
 import { createWebHardwareKeyboardPresence } from "./internal/presence.web";
-import { buildEffectiveBindings } from "./keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { createOverlayRegistry } from "./internal/overlays";
 import { nativeKeyboardInput } from "./internal/sources/contract";
@@ -36,15 +36,11 @@ describe("hardware keyboard availability", () => {
 
   it("routes compact Electron input independently of hint availability", () => {
     const presence = createHardwareKeyboardPresence({ read: () => false, watch: () => () => {} });
-    const actions: string[] = [];
+    const core = createRecordingCoreRegistries();
     const pipeline = createKeyboardPipeline({
       getContext: () => ({ isMac: true, usesDesktopBindings: true, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({}),
+      keybindings: core.keybindings,
       isCapturing: () => false,
-      dispatch: (match) => {
-        actions.push(match.action);
-        return true;
-      },
       overlays: createOverlayRegistry(),
     });
     pipeline.keyDown(
@@ -64,7 +60,7 @@ describe("hardware keyboard availability", () => {
       ),
     );
     expect(presence.getSnapshot()).toBe(false);
-    expect(actions).toEqual(["command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
     pipeline.dispose();
   });
 

@@ -1,6 +1,5 @@
 import type { ActiveScopes } from "@/actions";
-import type { KeyboardFocusScope } from "../actions";
-import type { KeyboardShortcutContext } from "../keyboard-shortcuts";
+import type { KeyboardFocusScope, KeyboardShortcutContext } from "./key-event";
 
 const ALL_FOCUS_SCOPES: readonly KeyboardFocusScope[] = [
   "terminal",
@@ -108,6 +107,21 @@ export function rankWhen(
     }
   }
   return best;
+}
+
+/** The platform the app shows shortcut keys for. */
+export interface DisplayPlatform {
+  isMac: boolean;
+  usesDesktopBindings: boolean;
+}
+
+/** Whether `when` can hold on `platform`, ignoring focus and scopes. */
+export function whenMatchesPlatform(when: When | undefined, platform: DisplayPlatform): boolean {
+  return toWhenClauses(when).some(
+    (clause) =>
+      (clause.mac === undefined || clause.mac === platform.isMac) &&
+      (clause.desktop === undefined || clause.desktop === platform.usesDesktopBindings),
+  );
 }
 
 export function evaluateWhen(

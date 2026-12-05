@@ -1,29 +1,28 @@
 import type { ActionRegistry, ActionScopeStore } from "@/actions";
-import {
-  matchesCombo,
-  parseBindingChord,
-  parseDigit,
-  UNASSIGNED_COMBO,
-  type KeyboardShortcutContext,
-  type KeyboardShortcutInput,
-  type ShortcutOverrides,
-} from "@/keyboard/keyboard-shortcuts";
+import { UNASSIGNED_COMBO, type ShortcutOverrides } from "../shortcut-override-store";
 import {
   chordStringToShortcutKeys,
   isModifierKeyCode,
   isPrintableKeyCombo,
   type KeyCombo,
-} from "@/keyboard/shortcut-string";
+} from "../shortcut-string";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { rankWhen, toWhenClauses, whenClausesOverlap, type When, type WhenClause } from "./when";
-
-export interface KeybindingHelp {
-  id: string;
-  section: string;
-  label: string;
-  defaultDisplayKeys?: ShortcutKey[];
-  note?: string;
-}
+import {
+  matchesCombo,
+  parseBindingChord,
+  parseDigit,
+  type KeyboardShortcutContext,
+  type KeyboardShortcutInput,
+} from "./key-event";
+import {
+  rankWhen,
+  toWhenClauses,
+  whenClausesOverlap,
+  whenMatchesPlatform,
+  type When,
+  type WhenClause,
+} from "./when";
+import type { DisplayPlatform } from "./when";
 
 export interface KeybindingInput {
   /** Stable id. `ShortcutOverrideStore` keys user rebinds by it. */
@@ -36,9 +35,13 @@ export interface KeybindingInput {
   repeat?: false;
   preventDefault?: boolean;
   stopPropagation?: boolean;
-  /** Static data passed to the action untouched. */
-  payload?: unknown;
-  help?: KeybindingHelp;
+  /**
+   * The action keeps going while the combo's modifier stays held, and
+   * releasing it finishes the action, as Ctrl+Tab does in the workspace
+   * switcher. Key sources that sit outside the app, such as the Electron
+   * browser pane, forward the key-up for it.
+   */
+  holdRelease?: true;
 }
 
 export interface EffectiveKeybinding {
@@ -51,8 +54,7 @@ export interface EffectiveKeybinding {
   readonly when?: When;
   readonly preventDefault: boolean;
   readonly stopPropagation: boolean;
-  readonly payload?: unknown;
-  readonly help?: KeybindingHelp;
+  readonly holdRelease: boolean;
   readonly isOverridden: boolean;
   readonly registeredAt: number;
 }
@@ -90,10 +92,7 @@ export interface KeybindingConflict {
   readonly kind: "exact" | "prefix";
 }
 
-export interface DisplayPlatform {
-  isMac: boolean;
-  usesDesktopBindings: boolean;
-}
+export type { DisplayPlatform };
 
 export interface KeybindingRegistryOptions {
   actions: ActionRegistry;
@@ -126,6 +125,24 @@ export interface KeybindingRegistry {
   ): readonly KeybindingConflict[];
   subscribe(listener: () => void): () => void;
   dispose(): void;
+}
+
+/**
+ * The keys a badge shows for `actionId`: its first assigned binding on
+ * `platform`, or `null` when it has none.
+ */
+export function displayKeysFor(
+  bindings: readonly EffectiveKeybinding[],
+  actionId: string,
+  platform: DisplayPlatform,
+): ShortcutKey[][] | null {
+  const binding = bindings.find(
+    (candidate) =>
+      candidate.actionId === actionId &&
+      candidate.parsedChord.length > 0 &&
+      whenMatchesPlatform(candidate.when, platform),
+  );
+  return binding ? chordStringToShortcutKeys(binding.combo) : null;
 }
 
 export class DuplicateKeybindingError extends Error {
@@ -228,11 +245,6 @@ function buildEffective(
   },
 ): EffectiveKeybinding {
   const { input } = stored;
-  let help = input.help;
-  if (resolved.isOverridden && help?.defaultDisplayKeys) {
-    const { defaultDisplayKeys: _shipped, ...rest } = help;
-    help = rest;
-  }
   return {
     id: input.id,
     actionId: input.actionId,
@@ -243,8 +255,7 @@ function buildEffective(
     ...(resolved.when !== undefined ? { when: resolved.when } : {}),
     preventDefault: input.preventDefault ?? true,
     stopPropagation: input.stopPropagation ?? true,
-    ...(input.payload !== undefined ? { payload: input.payload } : {}),
-    ...(help !== undefined ? { help } : {}),
+    holdRelease: input.holdRelease === true,
     isOverridden: resolved.isOverridden,
     registeredAt: stored.registeredAt,
   };
@@ -297,19 +308,6 @@ function combosEqual(left: KeyCombo, right: KeyCombo): boolean {
     Boolean(left.shift) === Boolean(right.shift) &&
     Boolean(left.mod) === Boolean(right.mod)
   );
-}
-
-function matchesPlatform(when: When | undefined, platform: DisplayPlatform): boolean {
-  return toWhenClauses(when).some(
-    (clause) =>
-      (clause.mac === undefined || clause.mac === platform.isMac) &&
-      (clause.desktop === undefined || clause.desktop === platform.usesDesktopBindings),
-  );
-}
-
-function displayKeys(binding: EffectiveKeybinding): ShortcutKey[][] {
-  const shipped = binding.help?.defaultDisplayKeys;
-  return shipped ? [shipped] : chordStringToShortcutKeys(binding.combo);
 }
 
 // --- Static conflicts ---
@@ -569,10 +567,10 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     for (const { binding } of ordered) {
       const index =
         binding.parsedChord[step]?.code === "Digit" ? (parseDigit(event) ?? undefined) : undefined;
-      const handled = actions.dispatch(binding.actionId, {
-        ...(binding.payload !== undefined ? { payload: binding.payload } : {}),
-        ...(index !== undefined ? { index } : {}),
-      });
+      const handled = actions.dispatch(
+        binding.actionId,
+        index !== undefined ? { index } : undefined,
+      );
       if (handled) {
         return binding;
       }
@@ -618,13 +616,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     },
 
     getDisplayKeys(actionId, platform) {
-      const binding = effectiveList.find(
-        (candidate) =>
-          candidate.actionId === actionId &&
-          candidate.parsedChord.length > 0 &&
-          matchesPlatform(candidate.when, platform),
-      );
-      return binding ? displayKeys(binding) : null;
+      return displayKeysFor(effectiveList, actionId, platform);
     },
 
     getChordState() {
@@ -719,6 +711,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
           ...(when !== undefined ? { when } : {}),
           preventDefault: true,
           stopPropagation: true,
+          holdRelease: false,
           isOverridden: isOverride,
           registeredAt: 0,
         };

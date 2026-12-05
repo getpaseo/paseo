@@ -20,7 +20,11 @@ export type { BrowserKeyboardPolicy } from "./internal/sources/electron-browser"
 export { useHardwareKeyboardPresent } from "./availability";
 export { readPressModifiers } from "./internal/press-modifiers";
 export type { PressModifiers } from "./internal/press-modifiers";
-export { createKeybindingRegistry, DuplicateKeybindingError } from "./internal/keybinding-registry";
+export {
+  createKeybindingRegistry,
+  displayKeysFor,
+  DuplicateKeybindingError,
+} from "./internal/keybinding-registry";
 export type {
   DisplayPlatform,
   EffectiveKeybinding,
@@ -30,4 +34,17 @@ export type {
   KeybindingRegistry,
   KeybindingRegistryOptions,
 } from "./internal/keybinding-registry";
+export { whenMatchesPlatform } from "./internal/when";
 export type { When, WhenClause } from "./internal/when";
+export type { KeyboardFocusScope } from "./internal/key-event";
+export {
+  getDisplayPlatform,
+  KeybindingRegistryProvider,
+  useKeybindingRegistry,
+  useKeybindings,
+  useShortcutKeys,
+} from "./internal/react";
+export { isCaptureComplete, normalizeCapturedCombo } from "./internal/capture";
+export { createChordMatcher } from "./internal/chord-matcher";
+export type { ChordMatch, ChordMatcher } from "./internal/chord-matcher";
+export type { KeyboardShortcutContext, KeyboardShortcutInput } from "./internal/key-event";

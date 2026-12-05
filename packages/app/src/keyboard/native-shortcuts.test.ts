@@ -1,8 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { buildEffectiveBindings } from "./keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
+import type { ShortcutOverrides } from "./shortcut-override-store";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { createOverlayRegistry } from "./internal/overlays";
 import { nativeKeyboardInput } from "./internal/sources/contract";
+
+function effectiveBindings(overrides: ShortcutOverrides = {}) {
+  return createRecordingCoreRegistries(overrides).keybindings.getBindings();
+}
+
+/** The real binding table behind a pipeline, recording each action that runs. */
+function createCorePipeline({
+  isMac = true,
+  overrides = {},
+  overlays = createOverlayRegistry(),
+}: {
+  isMac?: boolean;
+  overrides?: ShortcutOverrides;
+  overlays?: ReturnType<typeof createOverlayRegistry>;
+} = {}) {
+  const core = createRecordingCoreRegistries(overrides);
+  const pipeline = createKeyboardPipeline({
+    getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
+    keybindings: core.keybindings,
+    isCapturing: () => false,
+    overlays,
+  });
+  return { pipeline, ran: core.ran, ranIds: core.ranIds };
+}
 
 function keyboardEvent(key: string, code: string, isMac = true) {
   return {
@@ -20,22 +45,14 @@ function keyboardEvent(key: string, code: string, isMac = true) {
 
 describe("shared keyboard source pipeline", () => {
   it.each([true, false])("resolves hardware input and user rebinds with mac=%s", (isMac) => {
-    const actions: string[] = [];
-    const bindings = buildEffectiveBindings({ "command-center-toggle-cmd-k-mac": "Cmd+J" });
-    const pipeline = createKeyboardPipeline({
-      getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
-      getBindings: () => bindings,
-      isCapturing: () => false,
-      dispatch: (match) => {
-        actions.push(match.action);
-        return true;
-      },
-      overlays: createOverlayRegistry(),
+    const { pipeline, ranIds } = createCorePipeline({
+      isMac,
+      overrides: { "command-center-toggle-cmd-k-mac": "Cmd+J" },
     });
     pipeline.keyDown(nativeKeyboardInput(keyboardEvent("k", "KeyK", isMac), "message-input"));
-    expect(actions).toEqual(isMac ? [] : ["command-center.toggle"]);
+    expect(ranIds()).toEqual(isMac ? [] : ["paseo/command-center.toggle"]);
     pipeline.keyDown(nativeKeyboardInput(keyboardEvent("j", "KeyJ", isMac), "message-input"));
-    expect(actions).toEqual(["command-center.toggle"]);
+    expect(ranIds()).toEqual(["paseo/command-center.toggle"]);
     pipeline.dispose();
   });
 });
@@ -43,17 +60,7 @@ describe("shared keyboard source pipeline", () => {
 describe("overlay and focus precedence in the source pipeline", () => {
   it("dismisses an overlay without interrupting, then interrupts only the composer", () => {
     const registry = createOverlayRegistry();
-    const actions: string[] = [];
-    const pipeline = createKeyboardPipeline({
-      getContext: () => ({ isMac: true, usesDesktopBindings: true, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({}),
-      isCapturing: () => false,
-      dispatch: (match) => {
-        actions.push(match.action);
-        return true;
-      },
-      overlays: registry,
-    });
+    const { pipeline, ranIds } = createCorePipeline({ overlays: registry });
     let dismissals = 0;
     const remove = registry.register({
       getLayer: () => 20,
@@ -67,12 +74,12 @@ describe("overlay and focus precedence in the source pipeline", () => {
     const escape = { ...keyboardEvent("Escape", "Escape"), metaKey: false };
     pipeline.keyDown(nativeKeyboardInput(escape, "message-input"));
     expect(dismissals).toBe(1);
-    expect(actions).toEqual([]);
+    expect(ranIds()).toEqual([]);
     remove();
     pipeline.keyDown(nativeKeyboardInput(escape, "terminal"));
-    expect(actions).toEqual([]);
+    expect(ranIds()).toEqual([]);
     pipeline.keyDown(nativeKeyboardInput(escape, "message-input"));
-    expect(actions).toEqual(["agent.interrupt"]);
+    expect(ranIds()).toEqual(["paseo/agent.interrupt"]);
     pipeline.dispose();
   });
 
@@ -87,13 +94,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
         return true;
       },
     });
-    const pipeline = createKeyboardPipeline({
-      getContext: () => ({ isMac: true, usesDesktopBindings: true, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({}),
-      isCapturing: () => false,
-      dispatch: () => true,
-      overlays: registry,
-    });
+    const { pipeline } = createCorePipeline({ overlays: registry });
     pipeline.keyDown(
       nativeKeyboardInput(
         { ...keyboardEvent("Enter", "Enter"), metaKey: false, isComposing: true },
@@ -108,19 +109,9 @@ describe("overlay and focus precedence in the source pipeline", () => {
   it.each([true, false])(
     "uses hardware conventions for workspace index jumps with mac=%s",
     (isMac) => {
-      const payloads: unknown[] = [];
-      const pipeline = createKeyboardPipeline({
-        getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
-        getBindings: () => buildEffectiveBindings({}),
-        isCapturing: () => false,
-        dispatch: (match) => {
-          payloads.push([match.action, match.payload]);
-          return true;
-        },
-        overlays: createOverlayRegistry(),
-      });
+      const { pipeline, ran } = createCorePipeline({ isMac });
       pipeline.keyDown(nativeKeyboardInput(keyboardEvent("3", "Digit3", isMac), "message-input"));
-      expect(payloads).toEqual([["workspace.navigate.index", { index: 3 }]]);
+      expect(ran).toEqual([{ actionId: "paseo/workspace.navigate.index", index: 3 }]);
       pipeline.dispose();
     },
   );
@@ -132,22 +123,12 @@ describe("hardware source adapter", () => {
     async (isMac) => {
       const { createHardwareKeyboardSource } = await import("./internal/sources/native");
       const { focusSurfaces } = await import("./internal/focus-surfaces");
-      const actions: string[] = [];
       const releases: string[] = [];
       const events = new Set<
         (event: import("./internal/sources/hardware").HardwareKeyboardEvent) => void
       >();
       const releaseFocus = focusSurfaces.declare("message-input");
-      const pipeline = createKeyboardPipeline({
-        getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
-        getBindings: () => buildEffectiveBindings({}),
-        isCapturing: () => false,
-        dispatch: (match) => {
-          actions.push(match.action);
-          return true;
-        },
-        overlays: createOverlayRegistry(),
-      });
+      const { pipeline, ranIds } = createCorePipeline({ isMac });
       const detach = createHardwareKeyboardSource({
         subscribe(handler) {
           events.add(handler);
@@ -171,7 +152,7 @@ describe("hardware source adapter", () => {
       };
       for (const listener of events) listener(down);
       for (const listener of events) listener({ ...down, phase: "up" });
-      expect(actions).toEqual(["command-center.toggle"]);
+      expect(ranIds()).toEqual(["paseo/command-center.toggle"]);
       expect(releases).toEqual(["k"]);
       detach();
       releaseFocus();
@@ -195,7 +176,7 @@ describe("hardware source adapter", () => {
       },
     });
     source.publishPolicy({
-      bindings: buildEffectiveBindings({}),
+      bindings: effectiveBindings({}),
       isMac: true,
       usesDesktopBindings: true,
       enabled: true,
@@ -229,7 +210,7 @@ describe("hardware source adapter", () => {
     expect(claimed).toEqual([]);
 
     source.publishPolicy({
-      bindings: buildEffectiveBindings({ "message-input-mode-cycle-shift-tab": "Alt+M" }),
+      bindings: effectiveBindings({ "message-input-mode-cycle-shift-tab": "Alt+M" }),
       isMac: true,
       usesDesktopBindings: true,
       enabled: true,
@@ -241,7 +222,7 @@ describe("hardware source adapter", () => {
     // A chord's later step is only a shortcut while the chord is in progress;
     // claiming it always would stop the composer typing a capital A.
     source.publishPolicy({
-      bindings: buildEffectiveBindings({ "message-input-mode-cycle-shift-tab": "Mod+J Shift+A" }),
+      bindings: effectiveBindings({ "message-input-mode-cycle-shift-tab": "Mod+J Shift+A" }),
       isMac: true,
       usesDesktopBindings: true,
       enabled: true,
@@ -252,14 +233,14 @@ describe("hardware source adapter", () => {
 
     const releaseFinal = focusSurfaces.declare("message-input");
     source.publishPolicy({
-      bindings: buildEffectiveBindings({}),
+      bindings: effectiveBindings({}),
       isMac: true,
       usesDesktopBindings: true,
       enabled: false,
     });
     expect(claimed).toEqual([]);
     source.publishPolicy({
-      bindings: buildEffectiveBindings({}),
+      bindings: effectiveBindings({}),
       isMac: true,
       usesDesktopBindings: true,
       enabled: true,
@@ -312,14 +293,12 @@ describe("hardware source adapter", () => {
         );
       },
     });
-    const bindings = buildEffectiveBindings({ "message-input-mode-cycle-shift-tab": "Mod+J A" });
-    const chordIndex = bindings.findIndex(
-      (binding) => binding.id === "message-input-mode-cycle-shift-tab",
-    );
+    const bindings = effectiveBindings({ "message-input-mode-cycle-shift-tab": "Mod+J A" });
+    const chordId = "message-input-mode-cycle-shift-tab";
     const publish = (step: number) =>
       source.publishPolicy({
         bindings,
-        chordState: { step, candidateIndices: step > 0 ? [chordIndex] : [], timeoutId: null },
+        chordState: { step, candidateIds: step > 0 ? [chordId] : [] },
         isMac: true,
         usesDesktopBindings: true,
         enabled: true,
@@ -356,12 +335,11 @@ describe("hardware source adapter", () => {
       },
     });
     // Interrupt agent lets its key through to the composer (`preventDefault: false`).
-    const bindings = buildEffectiveBindings({ "agent-interrupt": "Mod+J Enter K" });
-    const chordIndex = bindings.findIndex((binding) => binding.id === "agent-interrupt");
+    const bindings = effectiveBindings({ "agent-interrupt": "Mod+J Enter K" });
     const publish = (step: number) =>
       source.publishPolicy({
         bindings,
-        chordState: { step, candidateIndices: [chordIndex], timeoutId: null },
+        chordState: { step, candidateIds: ["agent-interrupt"] },
         isMac: true,
         usesDesktopBindings: true,
         enabled: true,
@@ -389,15 +367,13 @@ describe("hardware source adapter", () => {
     const { createIosHardwareClaimBridge } = await import("./internal/sources/ios-claims");
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     const { overlays } = await import("./internal/overlays");
-    const bindings = buildEffectiveBindings({
+    const bindings = effectiveBindings({
       "message-input-mode-cycle-shift-tab": "Mod+J Enter",
     });
-    const chordIndex = bindings.findIndex(
-      (binding) => binding.id === "message-input-mode-cycle-shift-tab",
-    );
+    const chordId = "message-input-mode-cycle-shift-tab";
     const policy = (step: number) => ({
       bindings,
-      chordState: { step, candidateIndices: step > 0 ? [chordIndex] : [], timeoutId: null },
+      chordState: { step, candidateIds: step > 0 ? [chordId] : [] },
       isMac: true,
       usesDesktopBindings: true,
       enabled: true,

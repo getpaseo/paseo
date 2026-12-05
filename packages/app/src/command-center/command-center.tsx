@@ -73,7 +73,7 @@ import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
+import { useActionRegistry } from "@/actions";
 import {
   clearCommandCenterFocusRestoreElement,
   takeCommandCenterFocusRestoreElement,
@@ -366,7 +366,7 @@ function useCommandCenterState(
   interaction: CommandCenterInteraction,
   getInputHandle: () => EditingTextInputHandle | null,
 ): CommandCenterState {
-  const keyboardActionDispatcher = useKeyboardActionDispatcher();
+  const actionRegistry = useActionRegistry();
   const { t } = useTranslation();
   const open = useKeyboardShortcutsStore((state) => state.commandCenterOpen);
   const requestedTab = useKeyboardShortcutsStore((state) => state.commandCenterTab);
@@ -595,11 +595,10 @@ function useCommandCenterState(
     const cancel = focusWithRetries({
       focus: () => element.focus(),
       isFocused: () => typeof document !== "undefined" && document.activeElement === element,
-      onTimeout: () =>
-        keyboardActionDispatcher.dispatch({ id: "message-input.focus", scope: "message-input" }),
+      onTimeout: () => actionRegistry.dispatch("paseo/message-input.focus"),
     });
     return cancel;
-  }, [getInputHandle, keyboardActionDispatcher, open]);
+  }, [actionRegistry, getInputHandle, open]);
 
   return {
     open,

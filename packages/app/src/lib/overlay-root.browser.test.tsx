@@ -490,21 +490,17 @@ describe("DOM source through the shared resolver", () => {
     const { attachDomKeyboardSource } = await import("@/keyboard/internal/sources/dom.web");
     const { createKeyboardPipeline } = await import("@/keyboard/internal/pipeline");
     const { createOverlayRegistry } = await import("@/keyboard/internal/overlays");
-    const { buildEffectiveBindings } = await import("@/keyboard/keyboard-shortcuts");
-    const actions: string[] = [];
+    const { createRecordingCoreRegistries } = await import("@/core-actions/testing");
+    const core = createRecordingCoreRegistries({ "command-center-toggle-cmd-k-mac": "Cmd+J" });
     const input = document.createElement("textarea");
     input.dataset.testid = "message-input-root";
     document.body.append(input);
     input.focus();
     const pipeline = createKeyboardPipeline({
       getContext: () => ({ isMac: true, usesDesktopBindings: false, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({ "command-center-toggle-cmd-k-mac": "Cmd+J" }),
+      keybindings: core.keybindings,
       isCapturing: () => false,
       overlays: createOverlayRegistry(),
-      dispatch: (match) => {
-        actions.push(match.action);
-        return true;
-      },
     });
     const detach = attachDomKeyboardSource({
       keyDown: pipeline.keyDown,
@@ -521,7 +517,7 @@ describe("DOM source through the shared resolver", () => {
       cancelable: true,
     });
     input.dispatchEvent(event);
-    expect(actions).toEqual(["command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
     expect(event.defaultPrevented).toBe(true);
     detach();
     pipeline.dispose();

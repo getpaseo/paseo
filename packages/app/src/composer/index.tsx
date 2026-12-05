@@ -118,7 +118,7 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
@@ -144,10 +144,15 @@ import {
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { useIsInputLive } from "./input/use-input-live";
+import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
-import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+import {
+  type ActionDeclined,
+  type ActionInvocation,
+  ActionScope,
+  useActionHandler,
+  useActionScope,
+} from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
@@ -246,10 +251,6 @@ function resolveIsVoiceModeForAgent(
   agentId: string,
 ): boolean {
   return voice?.isVoiceModeForAgent(serverId, agentId) ?? false;
-}
-
-function resolveKeyboardPriority(isMessageInputFocused: boolean): number {
-  return isMessageInputFocused ? 200 : 100;
 }
 
 function resolveIsDesktopWebBreakpoint(isMobile: boolean): boolean {
@@ -587,9 +588,18 @@ function focusMessageInputWithPlatformStrategy(messageInputRef: {
   });
 }
 
-interface DispatchComposerKeyboardActionArgs {
-  action: KeyboardActionDefinition;
-  isPaneFocused: boolean;
+const DECLINED: ActionDeclined = { handled: false };
+
+const COMPOSER_KEYBOARD_ACTIONS = [
+  "paseo/agent.interrupt",
+  "paseo/message-input.focus",
+  "paseo/message-input.dictation-toggle",
+  "paseo/message-input.dictation-confirm",
+  "paseo/message-input.voice-toggle",
+  "paseo/message-input.voice-mute-toggle",
+] as const;
+
+interface ComposerKeyboardActionArgs {
   messageInputRef: { current: MessageInputRef | null };
   isAgentRunning: boolean;
   isCancellingAgent: boolean;
@@ -598,10 +608,11 @@ interface DispatchComposerKeyboardActionArgs {
   focusMessageInputForKeyboardAction: () => void;
 }
 
-function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs): boolean {
+function runComposerKeyboardAction(
+  invocation: ActionInvocation,
+  args: ComposerKeyboardActionArgs,
+): void | ActionDeclined {
   const {
-    action,
-    isPaneFocused,
     messageInputRef,
     isAgentRunning,
     isCancellingAgent,
@@ -609,83 +620,33 @@ function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs
     handleCancelAgent,
     focusMessageInputForKeyboardAction,
   } = args;
-  if (!isPaneFocused) return false;
 
-  if (action.id === "agent.interrupt") {
-    if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return true;
-    if (!isAgentRunning || isCancellingAgent || !isConnected) return false;
+  if (invocation.actionId === "paseo/agent.interrupt") {
+    if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return;
+    if (!isAgentRunning || isCancellingAgent || !isConnected) return DECLINED;
     handleCancelAgent();
-    return true;
+    return;
   }
 
-  if (action.id === "message-input.focus") {
+  if (invocation.actionId === "paseo/message-input.focus") {
     focusMessageInputForKeyboardAction();
-    return true;
+    return;
   }
 
-  const passthroughAction = resolveMessageInputPassthroughAction(action.id);
-  if (!passthroughAction) return false;
+  const passthroughAction = resolveMessageInputPassthroughAction(invocation.actionId);
+  if (!passthroughAction) return DECLINED;
   const result = messageInputRef.current?.runKeyboardAction(passthroughAction);
-  if (passthroughAction === "send" || passthroughAction === "dictation-confirm") {
-    return result ?? false;
-  }
-  return true;
+  if (passthroughAction === "dictation-confirm" && result !== true) return DECLINED;
 }
 
-function ComposerKeyboardRegistration({
-  messageInputRef,
-  isAgentRunning,
-  isCancellingAgent,
-  isConnected,
-  handleCancelAgent,
-  focusMessageInputForKeyboardAction,
-  isMessageInputFocused,
-  handlerId,
-}: Omit<DispatchComposerKeyboardActionArgs, "action" | "isPaneFocused"> & {
-  isMessageInputFocused: boolean;
-  handlerId: string;
-}) {
+/** Runs the composer's keyboard actions; it sits inside the composer's action scope. */
+function ComposerKeyboardRegistration(props: ComposerKeyboardActionArgs) {
   const { isActiveComposer } = useComposerKeyboardScope();
-  const handleKeyboardAction = useCallback(
-    (action: KeyboardActionDefinition): boolean =>
-      dispatchComposerKeyboardAction({
-        action,
-        isPaneFocused: isActiveComposer,
-        messageInputRef,
-        isAgentRunning,
-        isCancellingAgent,
-        isConnected,
-        handleCancelAgent,
-        focusMessageInputForKeyboardAction,
-      }),
-    [
-      focusMessageInputForKeyboardAction,
-      handleCancelAgent,
-      isActiveComposer,
-      isAgentRunning,
-      isCancellingAgent,
-      isConnected,
-      messageInputRef,
-    ],
+  useActionHandler(
+    COMPOSER_KEYBOARD_ACTIONS,
+    (invocation) => runComposerKeyboardAction(invocation, props),
+    { enabled: isActiveComposer },
   );
-
-  useKeyboardActionHandler({
-    handlerId,
-    actions: [
-      "agent.interrupt",
-      "message-input.focus",
-      "message-input.send",
-      "message-input.dictation-toggle",
-      "message-input.dictation-cancel",
-      "message-input.dictation-confirm",
-      "message-input.voice-toggle",
-      "message-input.voice-mute-toggle",
-    ],
-    enabled: isActiveComposer,
-    priority: resolveKeyboardPriority(isMessageInputFocused),
-    isActive: () => isActiveComposer,
-    handle: handleKeyboardAction,
-  });
   return null;
 }
 
@@ -698,17 +659,13 @@ function resolveMessageInputPassthroughAction(
   actionId: string,
 ): MessageInputKeyboardActionKind | null {
   switch (actionId) {
-    case "message-input.send":
-      return "send";
-    case "message-input.dictation-confirm":
+    case "paseo/message-input.dictation-confirm":
       return "dictation-confirm";
-    case "message-input.dictation-toggle":
+    case "paseo/message-input.dictation-toggle":
       return "dictation-toggle";
-    case "message-input.dictation-cancel":
-      return "dictation-cancel";
-    case "message-input.voice-toggle":
+    case "paseo/message-input.voice-toggle":
       return "voice-toggle";
-    case "message-input.voice-mute-toggle":
+    case "paseo/message-input.voice-mute-toggle":
       return "voice-mute-toggle";
     default:
       return null;
@@ -1239,17 +1196,23 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   const commandCenterPanel = mobilePanelTarget === "agent-list" ? "agent" : mobilePanelTarget;
   const coveredForCommandCenter =
     isCompact && isMobilePanelCoveringHost(commandCenterPanel, paneHost);
+  const isActiveComposer = isPaneFocused && !coveredByOverlayPanel;
+  // Every active composer activates its own scope. The newest one, such as a
+  // New workspace draft over a running agent, is innermost and takes the keys.
+  const actionScope = useActionScope("paseo/composer", { active: isActiveComposer });
   return (
     <ComposerKeyboardScopeProvider
       isPaneFocused={isPaneFocused}
-      isActiveComposer={isPaneFocused && !coveredByOverlayPanel}
+      isActiveComposer={isActiveComposer}
       isCommandCenterTarget={isPaneFocused && !coveredForCommandCenter}
     >
-      <OverlayDismissalScope>
-        <RenderProfile id="ComposerContent">
-          <ComposerContent {...props} />
-        </RenderProfile>
-      </OverlayDismissalScope>
+      <ActionScope activation={actionScope}>
+        <OverlayDismissalScope>
+          <RenderProfile id="ComposerContent">
+            <ComposerContent {...props} />
+          </RenderProfile>
+        </OverlayDismissalScope>
+      </ActionScope>
     </ComposerKeyboardScopeProvider>
   );
 }
@@ -1313,8 +1276,8 @@ function ComposerContentImpl({
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
   const voice = useVoiceOptional();
-  const voiceToggleKeys = useShortcutKeys("voice-toggle");
-  const agentInterruptKeys = useShortcutKeys("agent-interrupt");
+  const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
+  const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
     isConnected,
@@ -1448,7 +1411,6 @@ function ComposerContentImpl({
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");
   const [lightboxMetadata, setLightboxMetadata] = useState<AttachmentMetadata | null>(null);
@@ -1473,9 +1435,6 @@ function ComposerContentImpl({
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
-  const keyboardHandlerIdRef = useRef(
-    `message-input:${serverId}:${agentId}:${Math.random().toString(36).slice(2)}`,
-  );
 
   const replaceUserInput = useCallback(
     (text: string, selection?: { start: number; end: number }) => {
@@ -2476,7 +2435,6 @@ function ComposerContentImpl({
 
   const handleFocusChange = useCallback(
     (focused: boolean) => {
-      setIsMessageInputFocused(focused);
       if (focused) {
         onAttentionInputFocus?.();
       }
@@ -2745,14 +2703,12 @@ function ComposerContentImpl({
   return (
     <>
       <ComposerKeyboardRegistration
-        handlerId={keyboardHandlerIdRef.current}
         messageInputRef={messageInputRef}
         isAgentRunning={isAgentRunning}
         isCancellingAgent={isCancellingAgent}
         isConnected={isConnected}
         handleCancelAgent={handleCancelAgent}
         focusMessageInputForKeyboardAction={focusMessageInputForKeyboardAction}
-        isMessageInputFocused={isMessageInputFocused}
       />
       <View
         style={

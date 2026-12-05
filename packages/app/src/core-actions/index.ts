@@ -1,0 +1,11 @@
+export { CoreActionsProvider, createCoreRegistries } from "./internal/provider";
+export type { CoreRegistries } from "./internal/provider";
+export { useAppShellActions } from "./internal/app-shell-actions";
+export { buildShortcutSections } from "./internal/sections";
+export { filterShortcutHelpSections } from "./internal/help-search";
+export type { ShortcutRow, ShortcutSection } from "./internal/sections";
+export {
+  getWorkspaceIndexJumpModifierKey,
+  getWorkspaceSwitcherCycleKey,
+  getWorkspaceSwitcherReleaseModifier,
+} from "./internal/workspace-keys";

@@ -10,9 +10,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shortcut } from "@/components/ui/shortcut";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import { getAgentControlHintKey } from "@/composer/agent-controls/utils";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
+import { useShortcutKeys } from "@/keyboard";
+import { useActionHandler } from "@/actions";
 import { resolveNextAgentModeId } from "@/composer/agent-controls/mode";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { useComposerControlLayout } from "@/composer/agent-controls/layout-context";
@@ -89,7 +88,7 @@ export function AgentModeControl({
   const { presentation } = useComposerControlLayout();
   const { t } = useTranslation();
   const { isActiveComposer } = useComposerKeyboardScope();
-  const cycleShortcutKeys = useShortcutKeys("cycle-agent-mode");
+  const cycleShortcutKeys = useShortcutKeys("paseo/message-input.mode-cycle");
   const anchorRef = useRef<View>(null);
   const openRef = useRef(false);
   const [open, setOpen] = useState(false);
@@ -221,32 +220,23 @@ const EMPTY_MODES: AgentMode[] = [];
  */
 export function useAgentModeCycleShortcut(modeControl: AgentModeControlValue | null | undefined) {
   const { isActiveComposer } = useComposerKeyboardScope();
-  const handlerIdRef = useRef(`mode-cycle:${Math.random().toString(36).slice(2)}`);
   const modeOptions = modeControl?.modeOptions ?? EMPTY_MODES;
   const enabled =
     isActiveComposer && modeControl != null && !modeControl.disabled && modeOptions.length > 1;
 
-  const handle = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (action.id !== "message-input.mode-cycle" || !enabled || !modeControl) return false;
+  useActionHandler(
+    "paseo/message-input.mode-cycle",
+    () => {
+      if (!modeControl) return { handled: false };
       const nextModeId = resolveNextAgentModeId({
         modeOptions,
         selectedMode: modeControl.selectedModeId,
       });
-      if (!nextModeId) return false;
+      if (!nextModeId) return { handled: false };
       modeControl.onSelectMode(nextModeId);
-      return true;
     },
-    [enabled, modeControl, modeOptions],
+    { enabled },
   );
-
-  useKeyboardActionHandler({
-    handlerId: handlerIdRef.current,
-    actions: ["message-input.mode-cycle"],
-    enabled,
-    priority: 200,
-    handle,
-  });
 }
 
 function compareAvailableModes(a: AgentMode[], b: AgentMode[]): boolean {

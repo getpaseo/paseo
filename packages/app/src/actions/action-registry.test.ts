@@ -336,16 +336,14 @@ describe("ActionRegistry mounted handlers", () => {
     expect(ran).toEqual([null]);
   });
 
-  it("passes a plain-data payload and the index through unchanged", () => {
+  it("passes the index through unchanged", () => {
     const { registry } = createHarness();
     const invocations: ActionInvocation[] = [];
     registry.registerHandler("inbox/item.open", (invocation) => {
       invocations.push(invocation);
     });
-    const payload = { type: "index", folder: "archive" };
-    registry.dispatch("inbox/item.open", { payload, index: 3 });
-    expect(invocations).toEqual([{ actionId: "inbox/item.open", owner: null, payload, index: 3 }]);
-    expect(invocations[0]?.payload).toBe(payload);
+    registry.dispatch("inbox/item.open", { index: 3 });
+    expect(invocations).toEqual([{ actionId: "inbox/item.open", owner: null, index: 3 }]);
   });
 });
 

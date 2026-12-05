@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildEffectiveBindings,
-  buildKeyboardShortcutHelpSections,
-  UNASSIGNED_COMBO,
-  type ShortcutOverrides,
-} from "./keyboard-shortcuts";
-import { filterShortcutHelpSections, shortcutSearchText } from "./shortcut-help-search";
+import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/shortcut-override-store";
+import { filterShortcutHelpSections, shortcutSearchText } from "./help-search";
+import { createCoreRegistries } from "./provider";
+import { buildShortcutSections } from "./sections";
 
 const MAC_DESKTOP = { isMac: true, usesDesktopBindings: true };
 const NEW_WORKSPACE_BINDING = "workspace-new-cmd-n-mac";
+const NEW_WORKSPACE = "paseo/workspace.new";
 
 /**
  * The i18n port, filled with the real English strings the rows use. Translation
@@ -16,7 +14,7 @@ const NEW_WORKSPACE_BINDING = "workspace-new-cmd-n-mac";
  * than mocked.
  */
 const EN: Record<string, string> = {
-  "settings.shortcuts.sections.projects": "Projects",
+  "settings.shortcuts.sections.workspaces": "Workspaces",
   "settings.shortcuts.help.newWorkspace": "New workspace",
   "settings.shortcuts.help.openProject": "Open project",
 };
@@ -25,9 +23,15 @@ function translate(key: string): string {
   return EN[key] ?? key;
 }
 
+function sections(overrides: ShortcutOverrides = {}) {
+  const { keybindings } = createCoreRegistries();
+  keybindings.setOverrides(overrides);
+  return buildShortcutSections(keybindings.getBindings(), MAC_DESKTOP);
+}
+
 function filter(query: string, overrides: ShortcutOverrides = {}) {
   return filterShortcutHelpSections({
-    sections: buildKeyboardShortcutHelpSections(MAC_DESKTOP, buildEffectiveBindings(overrides)),
+    sections: sections(overrides),
     query,
     translate,
     shortcutOs: "mac",
@@ -67,19 +71,19 @@ describe("shortcutSearchText", () => {
 
 describe("filterShortcutHelpSections", () => {
   it("returns every section for a blank query", () => {
-    expect(filter("  ")).toHaveLength(buildKeyboardShortcutHelpSections(MAC_DESKTOP).length);
+    expect(filter("  ")).toHaveLength(sections().length);
   });
 
   it("matches a row by its label", () => {
-    expect(matchedRowIds("new workspace")).toContain("new-workspace");
+    expect(matchedRowIds("new workspace")).toContain(NEW_WORKSPACE);
   });
 
   it("matches a row by the rendered badge", () => {
-    expect(matchedRowIds("⌘n")).toContain("new-workspace");
+    expect(matchedRowIds("⌘n")).toContain(NEW_WORKSPACE);
   });
 
   it("matches a row by a spelled-out modifier", () => {
-    expect(matchedRowIds("command+n")).toContain("new-workspace");
+    expect(matchedRowIds("command+n")).toContain(NEW_WORKSPACE);
   });
 
   // The reported bug, from the search side: the cheat sheet has to stop finding
@@ -87,22 +91,20 @@ describe("filterShortcutHelpSections", () => {
   it("finds a rebound row by its new keys and not by the superseded default", () => {
     const overrides = { [NEW_WORKSPACE_BINDING]: "Cmd+Shift+K" };
 
-    expect(matchedRowIds("cmd+shift+k", overrides)).toContain("new-workspace");
-    expect(matchedRowIds("cmd+n", overrides)).not.toContain("new-workspace");
+    expect(matchedRowIds("cmd+shift+k", overrides)).toContain(NEW_WORKSPACE);
+    expect(matchedRowIds("cmd+n", overrides)).not.toContain(NEW_WORKSPACE);
   });
 
   it("still finds an unassigned row by its label", () => {
     const overrides = { [NEW_WORKSPACE_BINDING]: UNASSIGNED_COMBO };
 
-    expect(matchedRowIds("new workspace", overrides)).toContain("new-workspace");
-    expect(matchedRowIds("cmd+n", overrides)).not.toContain("new-workspace");
+    expect(matchedRowIds("new workspace", overrides)).toContain(NEW_WORKSPACE);
+    expect(matchedRowIds("cmd+n", overrides)).not.toContain(NEW_WORKSPACE);
   });
 
   it("keeps every row of a section whose own title matches", () => {
     const matched = filter("layout").find((section) => section.id === "layout");
-    const all = buildKeyboardShortcutHelpSections(MAC_DESKTOP).find(
-      (section) => section.id === "layout",
-    );
+    const all = sections().find((section) => section.id === "layout");
 
     expect(matched?.rows).toHaveLength(all?.rows.length ?? 0);
   });

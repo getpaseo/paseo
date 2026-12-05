@@ -1,0 +1,122 @@
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import type { ActionHandler, ActionRegistry } from "./action-registry";
+import type { ActionScopeStore, ScopeActivation } from "./action-scope-store";
+
+interface ActionRegistries {
+  actions: ActionRegistry;
+  scopes: ActionScopeStore;
+}
+
+const ActionRegistriesContext = createContext<ActionRegistries | null>(null);
+
+/**
+ * The activation the surrounding surface handlers belong to. `undefined` means
+ * no surface encloses them; `null` means the enclosing surface is inactive, so
+ * its handlers stay unregistered rather than running unscoped.
+ */
+const EnclosingScopeContext = createContext<ScopeActivation | null | undefined>(undefined);
+
+export function ActionRegistryProvider({
+  actions,
+  scopes,
+  children,
+}: ActionRegistries & { children: ReactNode }) {
+  const [value] = useState<ActionRegistries>(() => ({ actions, scopes }));
+  return (
+    <ActionRegistriesContext.Provider value={value}>{children}</ActionRegistriesContext.Provider>
+  );
+}
+
+function useActionRegistries(): ActionRegistries {
+  const registries = useContext(ActionRegistriesContext);
+  if (!registries) {
+    throw new Error("Action hooks must be used within ActionRegistryProvider");
+  }
+  return registries;
+}
+
+export function useActionRegistry(): ActionRegistry {
+  return useActionRegistries().actions;
+}
+
+/**
+ * Activates `name` while `active` holds, as the innermost scope. Returns the
+ * activation, or `null` while inactive. Pass it to `ActionScope` or to
+ * `useActionHandler`'s `scope` option.
+ */
+export function useActionScope(name: string, options: { active: boolean }): ScopeActivation | null {
+  const { scopes } = useActionRegistries();
+  const [activation, setActivation] = useState<ScopeActivation | null>(null);
+  const { active } = options;
+  useEffect(() => {
+    if (!active) return;
+    const next = scopes.activate(name);
+    setActivation(next);
+    return () => {
+      next.release();
+      setActivation((current) => (current === next ? null : current));
+    };
+  }, [scopes, name, active]);
+  return active ? activation : null;
+}
+
+/** Puts every `useActionHandler` below it in `activation`. */
+export function ActionScope({
+  activation,
+  children,
+}: {
+  activation: ScopeActivation | null;
+  children: ReactNode;
+}) {
+  return (
+    <EnclosingScopeContext.Provider value={activation}>{children}</EnclosingScopeContext.Provider>
+  );
+}
+
+export interface UseActionHandlerOptions {
+  /**
+   * Read on every dispatch. `false` leaves the action to the next handler, and
+   * hides this one from badges, Command Center and iOS claims.
+   */
+  enabled?: boolean | (() => boolean);
+  /** Overrides the enclosing `ActionScope`. `null` keeps the handler unregistered. */
+  scope?: ScopeActivation | null;
+}
+
+/**
+ * Attaches `handler` to each of `actionIds` for as long as the component is
+ * mounted. It registers once per scope activation and reads the latest
+ * `handler` and `enabled` on each dispatch, so re-renders never reorder it.
+ */
+export function useActionHandler(
+  actionIds: string | readonly string[],
+  handler: ActionHandler,
+  options: UseActionHandlerOptions = {},
+): void {
+  const actions = useActionRegistry();
+  const enclosingScope = useContext(EnclosingScopeContext);
+  const scope = options.scope !== undefined ? options.scope : enclosingScope;
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+  const enabledRef = useRef(options.enabled);
+  enabledRef.current = options.enabled;
+  const idsKey = typeof actionIds === "string" ? actionIds : actionIds.join(" ");
+
+  useEffect(() => {
+    if (scope === null || idsKey === "") return;
+    const isEnabled = () => {
+      const enabled = enabledRef.current;
+      if (enabled === undefined) return true;
+      return typeof enabled === "function" ? enabled() : enabled;
+    };
+    const disposers = idsKey.split(" ").map((actionId) =>
+      actions.registerHandler(actionId, (invocation) => handlerRef.current(invocation), {
+        ...(scope ? { scope } : {}),
+        enabled: isEnabled,
+      }),
+    );
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
+  }, [actions, scope, idsKey]);
+}

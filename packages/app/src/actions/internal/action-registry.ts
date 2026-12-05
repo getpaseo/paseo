@@ -37,8 +37,6 @@ export interface ActionInvocation {
   readonly actionId: string;
   /** The owner whose `run` this is; `null` for a mounted handler or an unowned action. */
   readonly owner: string | null;
-  /** Static data from the caller, passed through untouched. */
-  readonly payload?: unknown;
   /** A position the caller picked, such as the third item. */
   readonly index?: number;
 }
@@ -103,7 +101,6 @@ export interface ActionRegistryOptions {
 }
 
 export interface ActionDispatchInput {
-  payload?: unknown;
   index?: number;
 }
 
@@ -271,7 +268,6 @@ export function createActionRegistry(options: ActionRegistryOptions): ActionRegi
     return {
       actionId,
       owner,
-      ...(input?.payload !== undefined ? { payload: input.payload } : {}),
       ...(input?.index !== undefined ? { index: input.index } : {}),
     };
   }

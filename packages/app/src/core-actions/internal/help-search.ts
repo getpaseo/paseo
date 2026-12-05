@@ -1,4 +1,4 @@
-import type { KeyboardShortcutHelpSection } from "@/keyboard/keyboard-shortcuts";
+import type { ShortcutSection } from "./sections";
 import { formatShortcut, type ShortcutKey, type ShortcutOs } from "@/utils/format-shortcut";
 
 /** Resolves an i18n key to display text. The caller's `t`, injected. */
@@ -60,11 +60,11 @@ export function filterShortcutHelpSections({
   translate,
   shortcutOs,
 }: {
-  sections: readonly KeyboardShortcutHelpSection[];
+  sections: readonly ShortcutSection[];
   query: string;
   translate: TranslateHelpKey;
   shortcutOs: ShortcutOs;
-}): KeyboardShortcutHelpSection[] {
+}): ShortcutSection[] {
   const normalizedQuery = query.trim().toLocaleLowerCase();
   if (!normalizedQuery) return [...sections];
 
@@ -76,7 +76,7 @@ export function filterShortcutHelpSections({
     const rows = section.rows.filter((row) => {
       const searchText = [
         translate(row.labelKey),
-        row.noteKey ? translate(row.noteKey) : row.note,
+        row.noteKey ? translate(row.noteKey) : null,
         row.chord ? shortcutSearchText(row.chord, shortcutOs) : null,
       ]
         .filter(Boolean)

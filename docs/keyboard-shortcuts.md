@@ -1,6 +1,40 @@
 # Keyboard shortcuts
 
-Define shortcuts in [the shared binding table](../packages/app/src/keyboard/keyboard-shortcuts.ts). Platforms contribute key sources, not separate action maps, so matching and user rebinds stay consistent across runtimes. Add a shortcut through a binding; add platform support through a key source.
+A shortcut is two registrations. An action in the action registry (`@/actions`) is something the app can run. A binding in the keybinding registry (`@/keyboard`) connects keys to an action. `@/keyboard` imports `@/actions`; `@/actions` knows nothing about keys.
+
+Paseo's own actions and default bindings are in [`core-actions/internal/actions.ts`](../packages/app/src/core-actions/internal/actions.ts) and [`bindings.ts`](../packages/app/src/core-actions/internal/bindings.ts). `CoreActionsProvider` registers them at app start, so Settings, badges and Command Center see every core shortcut before any surface mounts. Add a shortcut by adding a binding; add platform support through a key source.
+
+## Actions and handlers
+
+An action id such as `paseo/workspace.tab.next` is the only key for dispatch, badges (`useShortcutKeys`, `Shortcut`), Command Center rows and Settings rows.
+
+A mounted surface supplies behavior with `useActionHandler(actionId, handler, { enabled, scope })`. Dispatch tries handlers in active action scopes innermost first, then unscoped handlers, with the earliest registration first among equals. When every handler declines, the action's own `run` handles it. The app shell supplies `run` for the core actions no screen owns, through `useCoreActionRuns` in [`app-shell-runs.ts`](../packages/app/src/core-actions/internal/app-shell-runs.ts).
+
+A handler declines only by returning `{ handled: false }` synchronously. Any other return, including a promise, counts as handled. Express which handler wins with `enabled` and scopes, not with mount order.
+
+Finite variants are separate actions: `workspace.tab.next` and `workspace.tab.previous`, one action per `message-input.*` operation. Only a `Digit` binding supplies data, as `index`.
+
+## Action scopes
+
+A surface that should shadow a shortcut while it is active creates a scope with `useActionScope(name, { active })`, and passes it to its handlers as `scope` or wraps its children in `<ActionScope activation>`. The innermost active scope wins. There are no priorities.
+
+Example: the composer activates `paseo/composer` while it takes input, and the New Workspace screen activates `paseo/new-workspace` while it is focused. Shift+Tab on the New Workspace screen reaches its composer, and never the mode control of a backgrounded agent composer that is still mounted.
+
+A handler is bound to one activation, not to a scope name. Two panes that show the same surface activate the same name separately, and a handler in one pane never runs for the other.
+
+An action scope is different from the focus scope in a binding's `when` clause. Action scopes come from mounted surfaces. The focus scope comes from the focused input; see [Focus scopes](#focus-scopes).
+
+## Bindings
+
+A binding has an id, an action id, a combo and a `when` clause. User overrides are keyed by binding id, so never rename a shipped id, even when its combo changes (`agent-new-cmd-shift-o-mac` is bound to Cmd+O).
+
+Among bindings that match the same key in the same context, the earliest registered wins. If its action declines, the registry tries the next matching binding. A chord's first step is reserved only while the chord's action can run.
+
+Badges show the first assigned binding for the platform (`displayKeysFor`). Settings → Shortcuts builds its rows from the registry with `buildShortcutSections`, so it lists every core binding with only Settings mounted.
+
+A surface that reads keys itself while it holds the keyboard, such as the workspace switcher HUD, matches them with `createChordMatcher` against the bindings it picks. A binding whose action finishes when its modifier is released, such as Ctrl+Tab in the switcher, sets `holdRelease`; key sources outside the app, such as the Electron browser pane, forward that key-up.
+
+Tests that drive real keys through the real table use `createRecordingCoreRegistries` from `@/core-actions/testing`.
 
 ## Badges and routing
 
@@ -27,7 +61,9 @@ must be claimed up front. `UIKeyCommand` takes only those keys: composer Return,
 top overlay's Enter and arrows, and the Shift or Option shortcuts whose binding is
 active in the current focus scope, such as Shift+Tab in the composer.
 `sources/native.ts` computes the claims from the published bindings and recomputes
-them when the focus scope changes. Cmd and Ctrl combos are never claimed, because
+them when the focus scope changes. Claims are computed without the action scope
+stack, so a binding whose `when` names an action scope is never claimed. Gate a key
+that a text control would type with `focusScope`, as mode cycle does. Cmd and Ctrl combos are never claimed, because
 text controls do not type them. Android takes no claims: a focused `EditText`
 types nothing for these combos. Keep the stream as the sole shortcut emitter: a command-owned
 press is still observed by the window.
@@ -110,6 +146,6 @@ leaving active IME composition spans untouched for candidate navigation.
 ## Keys shared with text editing
 
 A binding on a key the platform already uses for editing, such as Cmd/Ctrl+Z for
-workspace archive undo, declares `editable: false` and registers its handler with
-`isActive` true only while it has work. An inactive handler leaves the key
+workspace archive undo, declares `when: { editable: false }`, and its handler is
+`enabled` only while it has work. A disabled or declining handler leaves the key
 unhandled, so the pipeline skips `preventDefault` and the platform's own undo runs.

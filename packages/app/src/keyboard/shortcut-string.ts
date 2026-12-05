@@ -200,10 +200,22 @@ const DISPLAY_KEY_ALIASES: Record<string, string> = {
   Escape: "Esc",
 };
 
+/** Keys that are themselves a shifted character, so their Shift goes without saying. */
+const SHIFTED_CHARACTERS: ReadonlySet<string> = new Set(
+  Object.entries(KEY_MAP).flatMap(([name, mapping]) =>
+    mapping.key !== undefined &&
+    Object.values(KEY_MAP).some((other) => other.shiftedKey === mapping.key)
+      ? [name]
+      : [],
+  ),
+);
+
 export function comboStringToShortcutKeys(comboString: string): ShortcutKey[] {
   const parts = comboString.split("+");
+  const impliesShift = SHIFTED_CHARACTERS.has(parts.at(-1) ?? "");
   const keys: ShortcutKey[] = [];
   for (const part of parts) {
+    if (part === "Shift" && impliesShift) continue;
     switch (part) {
       case "Cmd":
         keys.push("mod");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { KeyboardShortcutContext } from "../keyboard-shortcuts";
+import type { KeyboardShortcutContext } from "./key-event";
 import { evaluateWhen, rankWhen, whenClausesOverlap } from "./when";
 
 function state(overrides: Partial<KeyboardShortcutContext> = {}): KeyboardShortcutContext {

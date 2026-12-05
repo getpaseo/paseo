@@ -1,4 +1,3 @@
-import { usesDesktopBindings } from "@/keyboard";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -7,12 +6,8 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getShortcutOs } from "@/utils/shortcut-platform";
-import {
-  buildEffectiveBindings,
-  buildKeyboardShortcutHelpSections,
-} from "@/keyboard/keyboard-shortcuts";
-import { filterShortcutHelpSections } from "@/keyboard/shortcut-help-search";
-import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
+import { buildShortcutSections, filterShortcutHelpSections } from "@/core-actions";
+import { getDisplayPlatform, useKeybindings } from "@/keyboard";
 
 const SNAP_POINTS: string[] = ["70%", "92%"];
 
@@ -23,15 +18,10 @@ export function KeyboardShortcutsDialog() {
   const [query, setQuery] = useState("");
 
   const shortcutOs = getShortcutOs();
-  const isMac = shortcutOs === "mac";
-  const { overrides } = useKeyboardShortcutOverrides();
   // Effective bindings, so a shortcut the user unassigned lists no keys here
   // instead of advertising a default that no longer fires.
-  const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
-  const sections = useMemo(
-    () => buildKeyboardShortcutHelpSections({ isMac, usesDesktopBindings }, bindings),
-    [bindings, isMac],
-  );
+  const bindings = useKeybindings();
+  const sections = useMemo(() => buildShortcutSections(bindings, getDisplayPlatform()), [bindings]);
   const visibleSections = useMemo(
     () => filterShortcutHelpSections({ sections, query, translate: t, shortcutOs }),
     [query, sections, shortcutOs, t],
@@ -65,16 +55,14 @@ export function KeyboardShortcutsDialog() {
     >
       <View testID="keyboard-shortcuts-dialog-content" style={styles.content}>
         {visibleSections.map((section) => (
-          <View key={section.title} style={styles.section}>
+          <View key={section.id} style={styles.section}>
             <Text style={styles.sectionTitle}>{t(section.titleKey)}</Text>
             <View style={styles.rows}>
               {section.rows.map((row) => (
                 <View key={row.id} style={styles.row} testID={`shortcut-help-row-${row.id}`}>
                   <View style={styles.rowText}>
                     <Text style={styles.rowLabel}>{t(row.labelKey)}</Text>
-                    {row.note ? (
-                      <Text style={styles.rowNote}>{row.noteKey ? t(row.noteKey) : row.note}</Text>
-                    ) : null}
+                    {row.noteKey ? <Text style={styles.rowNote}>{t(row.noteKey)}</Text> : null}
                   </View>
                   {row.chord === null ? (
                     <Text style={styles.rowUnassigned}>{t("settings.shortcuts.unassigned")}</Text>

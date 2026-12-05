@@ -1,6 +1,6 @@
-import { matchesKeyboardShortcutContext } from "../../keyboard-shortcuts";
 import type { KeyCombo } from "../../shortcut-string";
 import { focusSurfaces } from "../focus-surfaces";
+import { evaluateWhen } from "../when";
 import { overlays } from "../overlays";
 import {
   nativeKeyboardInput,
@@ -64,10 +64,9 @@ function claimedShortcuts(
     focusScope: focusSurfaces.resolve(commandCenterOpen, true),
   };
   const step = policy.chordState?.step ?? 0;
+  const candidateIds = new Set(policy.chordState?.candidateIds ?? []);
   const bindings =
-    step > 0 && policy.chordState
-      ? policy.chordState.candidateIndices.flatMap((index) => policy.bindings[index] ?? [])
-      : policy.bindings;
+    step > 0 ? policy.bindings.filter((binding) => candidateIds.has(binding.id)) : policy.bindings;
   const claimed = new Map<string, ClaimedShortcut>();
   for (const binding of bindings) {
     const combo = binding.parsedChord[step];
@@ -75,9 +74,11 @@ function claimedShortcuts(
     // The resolver suppresses every step that only advances a chord; the
     // action's pass-through policy applies to the completing step alone.
     const completes = binding.parsedChord.length === step + 1;
-    if (completes && binding.preventDefault === false) continue;
+    if (completes && !binding.preventDefault) continue;
     if (!isClaimableCombo(combo, step > 0)) continue;
-    if (!matchesKeyboardShortcutContext(binding.when, context)) continue;
+    // Claims are computed without the scope stack, so a binding that needs a
+    // named scope is never claimed.
+    if (!evaluateWhen(binding.when, context, [])) continue;
     addClaimedCombo(claimed, combo);
   }
   return [...claimed.values()];

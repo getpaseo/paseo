@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createActionRegistry, createActionScopeStore, type ActionInvocation } from "@/actions";
+import type { KeyboardShortcutContext, KeyboardShortcutInput } from "./key-event";
 import {
+  createShortcutOverrideStore,
   UNASSIGNED_COMBO,
-  type KeyboardShortcutContext,
-  type KeyboardShortcutInput,
   type ShortcutOverrides,
-} from "@/keyboard/keyboard-shortcuts";
-import { createShortcutOverrideStore } from "@/keyboard/shortcut-override-store";
+} from "@/keyboard/shortcut-override-store";
 import { createKeybindingRegistry, DuplicateKeybindingError } from "./keybinding-registry";
 
 function keyEvent(overrides: Partial<KeyboardShortcutInput>): KeyboardShortcutInput {
@@ -271,31 +270,22 @@ describe("KeybindingRegistry printable keys", () => {
   });
 });
 
-describe("KeybindingRegistry payload", () => {
-  it("passes plugin payloads through untouched and adds the pressed digit for Digit bindings", () => {
+describe("KeybindingRegistry index", () => {
+  it("passes the pressed digit only for Digit bindings", () => {
     const { registry, actions, press } = createHarness();
     const invocations: ActionInvocation[] = [];
     actions.registerHandler("inbox/folder.open", (invocation) => {
       invocations.push(invocation);
     });
-    const archive = { type: "index", folder: "archive" };
-    const delta = { type: "delta", delta: 1 };
     registry.registerBindings([
-      { id: "open-archive", actionId: "inbox/folder.open", combo: "Cmd+A", payload: archive },
-      { id: "open-delta", actionId: "inbox/folder.open", combo: "Cmd+D", payload: delta },
-      { id: "open-index", actionId: "inbox/folder.open", combo: "Cmd+Digit", payload: archive },
+      { id: "open-first", actionId: "inbox/folder.open", combo: "Cmd+A" },
+      { id: "open-index", actionId: "inbox/folder.open", combo: "Cmd+Digit" },
     ]);
 
     press({ key: "a", code: "KeyA", metaKey: true });
-    press({ key: "d", code: "KeyD", metaKey: true });
     press({ key: "3", code: "Digit3", metaKey: true });
 
-    expect(invocations.map(({ payload, index }) => ({ payload, index }))).toEqual([
-      { payload: archive, index: undefined },
-      { payload: delta, index: undefined },
-      { payload: archive, index: 3 },
-    ]);
-    expect(invocations[0]?.payload).toBe(archive);
+    expect(invocations.map(({ index }) => index)).toEqual([undefined, 3]);
     registry.dispose();
   });
 });
@@ -459,12 +449,6 @@ describe("KeybindingRegistry display keys", () => {
         actionId: "paseo/sidebar.toggle",
         combo: "Cmd+B",
         when: { mac: true },
-        help: {
-          id: "toggle-sidebar",
-          section: "layout",
-          label: "Toggle sidebar",
-          defaultDisplayKeys: ["mod", "shown"],
-        },
       },
       {
         id: "toggle-other",
@@ -477,7 +461,7 @@ describe("KeybindingRegistry display keys", () => {
     const mac = { isMac: true, usesDesktopBindings: true };
     const other = { isMac: false, usesDesktopBindings: true };
 
-    expect(registry.getDisplayKeys("paseo/sidebar.toggle", mac)).toEqual([["mod", "shown"]]);
+    expect(registry.getDisplayKeys("paseo/sidebar.toggle", mac)).toEqual([["mod", "B"]]);
     expect(registry.getDisplayKeys("paseo/sidebar.toggle", other)).toEqual([["ctrl", "B"]]);
 
     registry.setOverrides({ "toggle-mac": "Cmd+Shift+B" });
