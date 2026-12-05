@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Columns2,
   Copy,
+  FileSearch,
   Files,
   Focus,
   GitBranch,
@@ -58,6 +59,7 @@ import type { CommandCenterIcon } from "./contributions";
 import { useCommandCenterActions } from "./provider";
 import {
   buildWorkspaceCommandCenterContributions,
+  buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterLabelChoice,
   type WorkspaceCommandCenterShortcuts,
 } from "./workspace-contributions";
@@ -65,6 +67,7 @@ import { resolveWorkspaceCommandCenterShortcuts } from "./workspace-shortcuts";
 
 const WORKSPACE_COMMAND_CENTER_ICONS = {
   newAgent: getCommandCenterIcon(SquarePen),
+  searchFiles: getCommandCenterIcon(FileSearch),
   newTerminal: getCommandCenterIcon(SquareTerminal),
   newBrowser: getCommandCenterIcon(Globe),
   splitRight: getCommandCenterIcon(Columns2),
@@ -162,6 +165,31 @@ function useWorkspaceLabelCatalog(
   return { labelCatalog, toggleLabel };
 }
 
+function useWorkspaceFileSearchAction(
+  serverId: string | null,
+  workspaceId: string | null,
+  shortcutKeys: WorkspaceCommandCenterShortcuts["searchFiles"],
+) {
+  const { t } = useTranslation();
+  const actions = useMemo(
+    () => [
+      buildWorkspaceFileSearchContribution({
+        sectionTitle: t("workspace.header.actions.workspaceActions"),
+        title: t("shell.commandCenter.searchFiles"),
+        placeholder: t("shell.commandCenter.filePlaceholder"),
+        icon: WORKSPACE_COMMAND_CENTER_ICONS.searchFiles,
+        shortcutKeys,
+      }),
+    ],
+    [shortcutKeys, t],
+  );
+  useCommandCenterActions({
+    sourceId: "workspace-files",
+    enabled: Boolean(serverId && workspaceId),
+    actions,
+  });
+}
+
 export function useWorkspaceCommandCenterActions(): void {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const { t } = useTranslation();
@@ -231,6 +259,8 @@ export function useWorkspaceCommandCenterActions(): void {
   }, [clipboard, fields]);
 
   const { labelCatalog, toggleLabel } = useWorkspaceLabelCatalog(serverId, fields);
+  const shortcuts = useMemo(() => resolveWorkspaceShortcuts(overrides), [overrides]);
+  useWorkspaceFileSearchAction(serverId, workspaceId, shortcuts.searchFiles);
 
   const actions = useMemo(
     () =>
@@ -287,7 +317,7 @@ export function useWorkspaceCommandCenterActions(): void {
           archiveWorkspace: staticIcon(GIT_ACTION_ICONS.archive),
           git: (action) => staticIcon(action.icon),
         },
-        shortcuts: resolveWorkspaceShortcuts(overrides),
+        shortcuts,
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
           canOpenBrowserTabs: getIsElectron(),
@@ -327,8 +357,8 @@ export function useWorkspaceCommandCenterActions(): void {
       isPinned,
       keyboardActionDispatcher,
       labelCatalog,
-      overrides,
       runGitAction,
+      shortcuts,
       t,
       toggleLabel,
     ],
