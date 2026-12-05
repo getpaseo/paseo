@@ -99,6 +99,10 @@ const TREE_GUIDE_FLOOR = 1.18;
 // The bright hues are dim on a cream or white background by design; the floor only has to catch a
 // color that disappears.
 const TERMINAL_COLOR_FLOOR = 1.5;
+// Focus borders step 1.30x from `borderAccent` toward `foreground`; 8-bit rounding lands around 1.29x.
+const BORDER_FOCUS_STEP_FLOOR = 1.28;
+const BORDER_FOCUS_BAND_MIN = 1.5;
+const BORDER_FOCUS_BAND_MAX = 1.95;
 
 /** The color a translucent `rgba()` token shows once painted over `surface`. */
 function paintedOver(surface: string, token: string): string {
@@ -182,6 +186,21 @@ describe.each(themes)("$name", ({ theme }) => {
       NEUTRAL_FILL_TEXT_FLOOR,
     );
     expect(contrastRatio(colors.surface3, colors.surface4)).toBeGreaterThanOrEqual(1.15);
+  });
+
+  it("steps focus borders cleanly above resting borders and field surfaces", () => {
+    expect(contrastRatio(colors.borderAccent, colors.borderFocus)).toBeGreaterThanOrEqual(
+      BORDER_FOCUS_STEP_FLOOR,
+    );
+    expect(contrastRatio(colors.surface0, colors.borderFocus)).toBeGreaterThan(
+      contrastRatio(colors.surface0, colors.borderAccent),
+    );
+    expect(contrastRatio(colors.surface0, colors.borderFocus)).toBeGreaterThan(
+      contrastRatio(colors.surface0, colors.border),
+    );
+    expect(contrastRatio(colors.surface2, colors.borderFocus)).toBeGreaterThanOrEqual(
+      BORDER_FOCUS_STEP_FLOOR,
+    );
   });
 
   it("keeps terminal text readable on the terminal background", () => {
@@ -275,4 +294,16 @@ describe("built-in themes", () => {
     expect(contrastRatio(pureBlack.borderAccent, pureBlack.surface3)).toBeGreaterThanOrEqual(1.15);
     expect(contrastRatio(pureBlack.surface3, pureBlack.surface4)).toBeGreaterThanOrEqual(1.35);
   });
+
+  it.each(themes.filter(({ name }) => !name.startsWith("plugin ")))(
+    "$name holds borderFocus inside the calm contrast band",
+    ({ theme }) => {
+      const vsPage = contrastRatio(theme.colors.surface0, theme.colors.borderFocus);
+      expect(vsPage).toBeGreaterThanOrEqual(BORDER_FOCUS_BAND_MIN);
+      expect(vsPage).toBeLessThanOrEqual(BORDER_FOCUS_BAND_MAX);
+      expect(contrastRatio(theme.colors.surface1, theme.colors.borderFocus)).toBeGreaterThanOrEqual(
+        1.45,
+      );
+    },
+  );
 });

@@ -53,6 +53,10 @@ const NEUTRAL_FILL_MIN_STEP = 1.25;
 const TERTIARY_TEXT_FADE = 0.35;
 const TERTIARY_TEXT_FLOOR = 2.55;
 
+// Focused input borders step from the resting accent border toward the foreground so focus
+// stays equally legible across dark and light palettes without borrowing `surface4`.
+const BORDER_FOCUS_STEP = 1.3;
+
 function deriveStates({
   surface,
   foreground,
@@ -132,4 +136,9 @@ export function deriveSidebarStateText(
 ): string {
   if (contrastRatio(tertiary, surface) >= TERTIARY_TEXT_FLOOR) return tertiary;
   return stepContrast(surface, foreground, TERTIARY_TEXT_FLOOR);
+}
+
+/** Neutral focus border stepped from `borderAccent` toward `foreground`. */
+export function deriveBorderFocus(borderAccent: string, foreground: string): string {
+  return stepContrast(borderAccent, foreground, BORDER_FOCUS_STEP);
 }

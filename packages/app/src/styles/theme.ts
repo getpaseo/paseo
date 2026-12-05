@@ -1,7 +1,12 @@
 import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
-import { derivePageSurfaceStates, deriveSurfaceStates, deriveTreeGuide } from "./derive-colors";
+import {
+  deriveBorderFocus,
+  derivePageSurfaceStates,
+  deriveSurfaceStates,
+  deriveTreeGuide,
+} from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -295,6 +300,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
 
     border: tint.border,
     borderAccent: tint.borderAccent,
+    borderFocus: deriveBorderFocus(tint.borderAccent, tint.foreground),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -433,6 +439,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
 
     border: tint.border,
     borderAccent: tint.borderAccent,
+    borderFocus: deriveBorderFocus(tint.borderAccent, foreground),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
