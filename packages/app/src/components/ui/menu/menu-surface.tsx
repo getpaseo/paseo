@@ -24,7 +24,7 @@ import {
   KEYBOARD_STATUS,
   useBottomSheetInternal,
 } from "@gorhom/bottom-sheet";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { ChevronLeft } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -553,6 +553,8 @@ function MenuSheetCanvasBody({
   const attachContentDrag = useAttachSheetContentDrag();
   const safeAreaInsets = useSafeAreaInsets();
   const [scrollCount, setScrollCount] = useState(0);
+  const scrollCountRef = useRef(0);
+  const scrollMeasuring = useSharedValue(false);
   const hasScrollView = scrollCount > 0;
   const hasHeader = Boolean(headerTitle);
   const metricsRef = useRef({
@@ -579,8 +581,9 @@ function MenuSheetCanvasBody({
         state.contentHeight = height;
         return state;
       });
+      scrollMeasuring.value = false;
     },
-    [animatedLayoutState, enableDynamicSizing],
+    [animatedLayoutState, enableDynamicSizing, scrollMeasuring],
   );
 
   const tryCommitScroll = useCallback(() => {
@@ -598,7 +601,7 @@ function MenuSheetCanvasBody({
   }, [commitContentHeight]);
 
   const tryCommitStatic = useCallback(() => {
-    if (scrollCount > 0) return;
+    if (scrollCountRef.current > 0) return;
     const { headerHeight, staticHeight } = metricsRef.current;
     if (headerHeight === null || staticHeight === null) return;
     commitContentHeight(
@@ -608,14 +611,22 @@ function MenuSheetCanvasBody({
         safeAreaBottom: safeAreaInsets.bottom,
       }),
     );
-  }, [commitContentHeight, safeAreaInsets.bottom, scrollCount]);
+  }, [commitContentHeight, safeAreaInsets.bottom]);
 
   const reportScrollMetrics = useMemo<SheetScrollMetricsReporter>(
     () => ({
       registerScroll() {
-        setScrollCount((count) => count + 1);
+        scrollCountRef.current += 1;
+        if (scrollCountRef.current === 1) {
+          scrollMeasuring.value = true;
+        }
+        setScrollCount(scrollCountRef.current);
         return () => {
-          setScrollCount((count) => Math.max(0, count - 1));
+          scrollCountRef.current = Math.max(0, scrollCountRef.current - 1);
+          if (scrollCountRef.current === 0) {
+            scrollMeasuring.value = false;
+          }
+          setScrollCount(scrollCountRef.current);
         };
       },
       reportLayoutHeight(height: number) {
@@ -627,7 +638,7 @@ function MenuSheetCanvasBody({
         tryCommitScroll();
       },
     }),
-    [tryCommitScroll],
+    [scrollMeasuring, tryCommitScroll],
   );
 
   useEffect(() => {
@@ -666,7 +677,12 @@ function MenuSheetCanvasBody({
     if (!hasScrollView) return {};
     const { containerHeight, handleHeight } = animatedLayoutState.get();
     const lowestDetentPosition = animatedDetentsState.get().detents?.[0];
-    if (containerHeight <= 0 || handleHeight < 0 || lowestDetentPosition === undefined) {
+    if (
+      containerHeight <= 0 ||
+      handleHeight < 0 ||
+      lowestDetentPosition === undefined ||
+      scrollMeasuring.value
+    ) {
       return { height: maxHeight };
     }
     const keyboard = animatedKeyboardState.get();
@@ -687,6 +703,7 @@ function MenuSheetCanvasBody({
     animatedPosition,
     hasScrollView,
     maxHeight,
+    scrollMeasuring,
   ]);
 
   const initialScrollFrameStyle = useMemo(() => ({ height: maxHeight }), [maxHeight]);
@@ -697,41 +714,37 @@ function MenuSheetCanvasBody({
         : styles.rawSheetFrameAuto,
     [hasScrollView, initialScrollFrameStyle, scrollFrameAnimatedStyle],
   );
+  const insetStyle = hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto;
+  const bodyContainerStyle = hasScrollView ? styles.rawSheetBodyFilled : styles.rawSheetBodyClipped;
+  const staticMeasureStyle = hasScrollView ? styles.rawSheetBodyFilled : styles.rawStaticMeasure;
 
-  const renderInner = (
-    <BottomSafeAreaInset
-      dataSet={dataSet}
-      onLayout={handleFrameLayout}
-      style={hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto}
-      testID={testID ? `${testID}-content` : undefined}
-    >
-      {headerTitle ? (
-        <View onLayout={handleHeaderLayout}>
-          <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
-        </View>
-      ) : null}
-      {hasScrollView ? (
-        <View style={styles.rawSheetBodyFilled}>
-          <MenuPage depth={depth} raw="fill">
-            {children}
-          </MenuPage>
-        </View>
-      ) : (
-        <View style={styles.rawSheetBodyClipped}>
-          <View style={styles.rawStaticMeasure} onLayout={handleStaticLayout}>
-            <MenuPage depth={depth} raw>
+  // Keep the same React element tree mounted across !hasScrollView <-> hasScrollView so lazily
+  // revealing a ScrollView/FlatList inside an open popover never remounts plugin state.
+  const content = (
+    <Animated.View style={frameStyle}>
+      <BottomSafeAreaInset
+        dataSet={dataSet}
+        onLayout={handleFrameLayout}
+        style={insetStyle}
+        testID={testID ? `${testID}-content` : undefined}
+      >
+        {headerTitle ? (
+          <View onLayout={handleHeaderLayout}>
+            <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
+          </View>
+        ) : null}
+        <View style={bodyContainerStyle}>
+          <View
+            onLayout={hasScrollView ? undefined : handleStaticLayout}
+            style={staticMeasureStyle}
+          >
+            <MenuPage depth={depth} raw={hasScrollView ? "fill" : true}>
               {children}
             </MenuPage>
           </View>
         </View>
-      )}
-    </BottomSafeAreaInset>
-  );
-
-  const content = hasScrollView ? (
-    <Animated.View style={frameStyle}>{renderInner}</Animated.View>
-  ) : (
-    renderInner
+      </BottomSafeAreaInset>
+    </Animated.View>
   );
 
   if (!attachContentDrag) return content;

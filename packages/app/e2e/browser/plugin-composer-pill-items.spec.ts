@@ -123,6 +123,76 @@ function TallDecisionsPill({ openPopover }) {
   );
 }
 
+function RevealResultsPopover({ theme, close }) {
+  const [clicks, setClicks] = React.useState(0);
+  const [revealed, setRevealed] = React.useState(false);
+  return (
+    <View style={revealed ? { flex: 1, minHeight: 0 } : { padding: 12, gap: 8 }}>
+      <View
+        testID="reveal-popover-header"
+        style={{
+          paddingHorizontal: revealed ? 14 : 0,
+          paddingVertical: revealed ? 10 : 0,
+          gap: 8,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={"Reveal count: " + clicks}
+          onPress={() => setClicks((count) => count + 1)}
+        >
+          <Text style={{ color: theme.colors.foreground }}>{"Reveal count: " + clicks}</Text>
+        </Pressable>
+        {revealed ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Show results"
+            onPress={() => setRevealed(true)}
+          >
+            <Text style={{ color: theme.colors.foreground }}>Show results</Text>
+          </Pressable>
+        )}
+      </View>
+      {revealed ? (
+        <ScrollView testID="reveal-popover-scroll" style={{ flex: 1 }}>
+          {Array.from({ length: 24 }, (_, index) => (
+            <View
+              key={index}
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderBottomWidth: 1,
+                borderBottomColor: theme.colors.border,
+              }}
+            >
+              <Text style={{ color: theme.colors.foreground }}>{"Result item " + index}</Text>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <View style={{ paddingHorizontal: revealed ? 14 : 0, paddingVertical: revealed ? 10 : 0 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close reveal popover"
+          onPress={close}
+        >
+          <Text style={{ color: theme.colors.foreground }}>Close results</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function RevealResultsPill({ openPopover }) {
+  return (
+    <ComposerPill
+      icon="Search"
+      label="Lazy results"
+      onPress={() => openPopover(RevealResultsPopover)}
+    />
+  );
+}
+
 function LivePopover({ theme, close }) {
   return (
     <View style={{ padding: 12, gap: 8 }}>
@@ -193,6 +263,7 @@ export default function contribute(client) {
   const removeAction = client.addComposerPillItem({ id: "action", title: "Run check", Component: ActionPill });
   const removeInbox = client.addComposerPillItem({ id: "inbox", title: "Inbox decisions", Component: InboxPill });
   const removeTall = client.addComposerPillItem({ id: "tall", title: "All decisions", Component: TallDecisionsPill });
+  const removeReveal = client.addComposerPillItem({ id: "reveal", title: "Reveal results", Component: RevealResultsPill });
 
   const live = client.addComposerPill({
     id: "live-popover",
@@ -252,6 +323,7 @@ export default function contribute(client) {
     removeAction();
     removeInbox();
     removeTall();
+    removeReveal();
     live.remove();
     dynamicMenu.remove();
   };
@@ -286,6 +358,106 @@ async function qaScreenshot(page: Page, name: string) {
   if (!directory) return;
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(directory, `${name}.png`) });
+}
+
+async function scrollToEndAndExpectPinned(options: {
+  page: Page;
+  header: Locator;
+  footer: Locator;
+  scroll: Locator;
+  bottomItemLabel: string;
+}) {
+  const { page, header, footer, scroll, bottomItemLabel } = options;
+  const initialHeaderY = (await header.boundingBox())!.y;
+  const initialFooterY = (await footer.boundingBox())!.y;
+  const canScroll = await scroll.evaluate((node) => node.scrollHeight > node.clientHeight + 1);
+  expect(canScroll).toBe(true);
+  await scroll.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.getByText(bottomItemLabel, { exact: true })).toBeVisible();
+  expect((await header.boundingBox())!.y).toBe(initialHeaderY);
+  expect((await footer.boundingBox())!.y).toBe(initialFooterY);
+}
+
+async function expectPinnedScrollableDesktopPopover(page: Page, pluginId: string) {
+  const surface = page.getByTestId(`plugin-composer-pill-${pluginId}-tall-popover`);
+  const header = page.getByTestId("tall-popover-header");
+  const footer = page.getByTestId("tall-popover-footer");
+  const scroll = page.getByTestId("tall-popover-scroll");
+
+  await expect(header).toBeVisible();
+  await expect(footer).toBeVisible();
+  await expectStill(header);
+
+  const surfaceBox = (await surface.boundingBox())!;
+  const headerBox = (await header.boundingBox())!;
+  const footerBox = (await footer.boundingBox())!;
+  expect(surfaceBox.height).toBeLessThanOrEqual(441);
+  // 0px outer padding (1px surface border only).
+  expect(Math.abs(headerBox.y - surfaceBox.y - 1)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(surfaceBox.y + surfaceBox.height - (footerBox.y + footerBox.height) - 1),
+  ).toBeLessThanOrEqual(1);
+
+  await scrollToEndAndExpectPinned({
+    page,
+    header,
+    footer,
+    scroll,
+    bottomItemLabel: "Decision item 23",
+  });
+}
+
+async function expectPinnedScrollableCompactSheet(page: Page, pluginId: string) {
+  const sheetContent = page.getByTestId(`plugin-composer-pill-${pluginId}-tall-popover-content`);
+  const header = page.getByTestId("tall-popover-header");
+  const footer = page.getByTestId("tall-popover-footer");
+  const scroll = page.getByTestId("tall-popover-scroll");
+
+  await expect(sheetContent).toBeVisible();
+  await expectStill(sheetContent);
+
+  const sheetBox = (await sheetContent.boundingBox())!;
+  const footerBox = (await footer.boundingBox())!;
+  expect(sheetBox.height).toBeLessThanOrEqual(COMPACT.height * 0.8 + 1);
+  expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(COMPACT.height + 1);
+
+  await scrollToEndAndExpectPinned({
+    page,
+    header,
+    footer,
+    scroll,
+    bottomItemLabel: "Decision item 23",
+  });
+}
+
+async function expectRevealedScrollerPreservesCompactState(page: Page, pluginId: string) {
+  const revealPill = page.getByRole("button", { name: "Lazy results", exact: true });
+  await expect(revealPill).toBeVisible();
+  await revealPill.click();
+
+  const sheetContent = page.getByTestId(`plugin-composer-pill-${pluginId}-reveal-popover-content`);
+  await expect(sheetContent).toBeVisible();
+  await expectStill(sheetContent);
+
+  await page.getByRole("button", { name: "Reveal count: 0", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Reveal count: 1", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Show results", exact: true }).click();
+
+  const scroll = page.getByTestId("reveal-popover-scroll");
+  await expect(scroll).toBeVisible();
+  await expectStill(sheetContent);
+  // Revealing a ScrollView in an open sheet must keep plugin state mounted and cap sheet height.
+  await expect(page.getByRole("button", { name: "Reveal count: 1", exact: true })).toBeVisible();
+  expect((await sheetContent.boundingBox())!.height).toBeLessThanOrEqual(COMPACT.height * 0.8 + 1);
+  await scroll.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.getByText("Result item 23", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Close reveal popover", exact: true }).click();
+  await expect(scroll).toHaveCount(0);
 }
 
 test("declarative addComposerPillItem + ComposerPill and imperative pill fixes work end-to-end", async ({
@@ -416,70 +588,22 @@ test("declarative addComposerPillItem + ComposerPill and imperative pill fixes w
       await expect(tallPill).toBeVisible();
       await tallPill.click();
 
-      const desktopSurface = page.getByTestId(`plugin-composer-pill-${PLUGIN_ID}-tall-popover`);
-      const desktopHeader = page.getByTestId("tall-popover-header");
-      const desktopFooter = page.getByTestId("tall-popover-footer");
-      const desktopScroll = page.getByTestId("tall-popover-scroll");
-      await expect(desktopHeader).toBeVisible();
-      await expect(desktopFooter).toBeVisible();
-      await expectStill(desktopHeader);
-
-      const desktopSurfaceBox = (await desktopSurface.boundingBox())!;
-      const desktopHeaderBox = (await desktopHeader.boundingBox())!;
-      const desktopFooterBox = (await desktopFooter.boundingBox())!;
-      expect(desktopSurfaceBox.height).toBeLessThanOrEqual(441);
-      // 0px outer padding (1px surface border only).
-      expect(Math.abs(desktopHeaderBox.y - desktopSurfaceBox.y - 1)).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs(
-          desktopSurfaceBox.y +
-            desktopSurfaceBox.height -
-            (desktopFooterBox.y + desktopFooterBox.height) -
-            1,
-        ),
-      ).toBeLessThanOrEqual(1);
-
-      const desktopCanScroll = await desktopScroll.evaluate(
-        (node) => node.scrollHeight > node.clientHeight + 1,
-      );
-      expect(desktopCanScroll).toBe(true);
-      await desktopScroll.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
-      });
-      await expect(page.getByText("Decision item 23", { exact: true })).toBeVisible();
-      expect((await desktopHeader.boundingBox())!.y).toBe(desktopHeaderBox.y);
-      expect((await desktopFooter.boundingBox())!.y).toBe(desktopFooterBox.y);
+      await expectPinnedScrollableDesktopPopover(page, PLUGIN_ID);
       await qaScreenshot(page, "05-desktop-tall-popover");
-
       await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
-      await expect(desktopHeader).toHaveCount(0);
+      await expect(page.getByTestId("tall-popover-header")).toHaveCount(0);
 
       await page.setViewportSize(COMPACT);
       await tallPill.click();
-      const sheetContent = page.getByTestId(
-        `plugin-composer-pill-${PLUGIN_ID}-tall-popover-content`,
-      );
-      await expect(sheetContent).toBeVisible();
-      await expectStill(sheetContent);
-
-      const compactBox = (await sheetContent.boundingBox())!;
-      const compactHeaderBox = (await desktopHeader.boundingBox())!;
-      const compactFooterBox = (await desktopFooter.boundingBox())!;
-      expect(compactBox.height).toBeLessThanOrEqual(COMPACT.height * 0.8 + 1);
-      expect(compactFooterBox.y + compactFooterBox.height).toBeLessThanOrEqual(COMPACT.height + 1);
-      const compactCanScroll = await desktopScroll.evaluate(
-        (node) => node.scrollHeight > node.clientHeight + 1,
-      );
-      expect(compactCanScroll).toBe(true);
-      await desktopScroll.evaluate((node) => {
-        node.scrollTop = node.scrollHeight;
-      });
-      await expect(page.getByText("Decision item 23", { exact: true })).toBeVisible();
-      expect((await desktopHeader.boundingBox())!.y).toBe(compactHeaderBox.y);
-      expect((await desktopFooter.boundingBox())!.y).toBe(compactFooterBox.y);
+      await expectPinnedScrollableCompactSheet(page, PLUGIN_ID);
       await qaScreenshot(page, "06-compact-tall-sheet");
       await page.getByRole("button", { name: "Submit decisions", exact: true }).click();
-      await expect(desktopHeader).toHaveCount(0);
+      await expect(page.getByTestId("tall-popover-header")).toHaveCount(0);
+    });
+
+    await test.step("compact raw-canvas sheet preserves plugin state when revealing a ScrollView via user action", async () => {
+      await page.setViewportSize(COMPACT);
+      await expectRevealedScrollerPreservesCompactState(page, PLUGIN_ID);
     });
   } finally {
     await client.removePlugin(PLUGIN_ID).catch(() => undefined);
