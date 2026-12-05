@@ -2,7 +2,12 @@ export interface DaemonTransport {
   /** False when the underlying socket cannot report write drain. */
   supportsDrain?: boolean;
   maxFrameBytes?: number;
-  send: (data: string | Uint8Array | ArrayBuffer) => void | Promise<void>;
+  /** True when send forwards the callback through another transport queue. */
+  ownsWriteStart?: boolean;
+  send: (
+    data: string | Uint8Array | ArrayBuffer,
+    onWriteStart?: () => void,
+  ) => void | Promise<void>;
   close: (code?: number, reason?: string) => void;
   onMessage: (handler: (data: unknown, isBinary: boolean) => void | Promise<void>) => () => void;
   onOpen: (handler: () => void) => () => void;

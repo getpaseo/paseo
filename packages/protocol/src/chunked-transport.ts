@@ -4,6 +4,14 @@ type Frame = string | Uint8Array;
 
 /** A malformed wire frame, distinct from a consumer delivery failure. */
 export class ChunkedTransportProtocolError extends Error {}
+
+/** The logical output budget rejected this frame before admission. */
+export class ChunkedTransportCapacityError extends Error {
+  constructor() {
+    super("Logical output queue exceeded its byte limit");
+    this.name = "ChunkedTransportCapacityError";
+  }
+}
 // Reserved outside the application binary opcode space. Version, kind, flags follow.
 const OPCODE = 0x31;
 const HEADER = 4;
@@ -25,7 +33,13 @@ export class ChunkedTransport {
       supportsDrain?: boolean;
       /** Writes are admitted synchronously in order; promises track only their drain. */
       supportsConcurrentWrites?: boolean;
-      send: (frame: Frame, waitForDrain: boolean) => void | Promise<void>;
+      /** Routed writers call onWriteStart when their final queue admits the first write. */
+      ownsWriteStart?: boolean;
+      send: (
+        frame: Frame,
+        waitForDrain: boolean,
+        onWriteStart?: () => void,
+      ) => void | Promise<void>;
       deliver: (frame: Frame) => void;
       onActivity?: () => void;
       onFailure?: (error: unknown) => void;
@@ -42,37 +56,53 @@ export class ChunkedTransport {
     return this.pending !== undefined;
   }
 
-  send(frame: Frame, options: { waitForDrain?: boolean; byteLength?: number } = {}): Promise<void> {
+  send(
+    frame: Frame,
+    options: {
+      waitForDrain?: boolean;
+      byteLength?: number;
+      /** Runs before the first physical write; throwing cancels this logical frame. */
+      onWriteStart?: () => void;
+    } = {},
+  ): Promise<void> {
     const byteLength = options.byteLength ?? frameByteLength(frame);
     if (byteLength > MAX_WEBSOCKET_MESSAGE_BYTES) throw new Error("Logical message too large");
     const chunk =
       this.enabled && this.io.supportsDrain !== false && byteLength > this.io.frameBytes;
     if (this.closed) throw new Error("Transport closed");
     let started = false;
+    let admitted = false;
+    const beginWrite = () => {
+      options.onWriteStart?.();
+      admitted = true;
+    };
     const write = () => {
       if (this.closed) throw new Error("Transport closed");
       started = true;
       this.activeBytes += byteLength;
+      if (!this.io.ownsWriteStart) beginWrite();
+      const onWriteStart = this.io.ownsWriteStart ? beginWrite : undefined;
       // A synchronous rejection did not admit a frame. Only accepted writes can
       // fail the connection; queued admission failures still belong to their sender.
       const result = chunk
         ? this.sendChunks(
             typeof frame === "string" ? new TextEncoder().encode(frame) : frame,
             typeof frame === "string",
+            onWriteStart,
           )
-        : this.io.send(frame, options.waitForDrain === true);
+        : this.io.send(frame, options.waitForDrain === true, onWriteStart);
       if (!result) return;
       return result.catch((error) => {
-        this.fail(error);
+        if (admitted) this.fail(error);
         throw error;
       });
     };
     if (this.queuedBytes + byteLength > MAX_WEBSOCKET_MESSAGE_BYTES) {
-      const error = new Error("Logical output queue exceeded its byte limit");
+      const error = new ChunkedTransportCapacityError();
       this.fail(error);
-      const rejected = Promise.reject<void>(error);
-      void rejected.catch(() => {});
-      return rejected;
+      // Admission errors must reach this caller before the socket owner closes
+      // the connection and rejects requests for previously admitted frames.
+      throw error;
     }
     this.queuedBytes += byteLength;
     let result: void | Promise<void>;
@@ -108,7 +138,7 @@ export class ChunkedTransport {
     return completion;
   }
 
-  private sendChunks(bytes: Uint8Array, text: boolean): Promise<void> {
+  private sendChunks(bytes: Uint8Array, text: boolean, onWriteStart?: () => void): Promise<void> {
     const capacity = this.io.frameBytes - HEADER;
     const writeChunk = (offset: number) => {
       if (this.closed) throw new Error("Transport closed");
@@ -121,7 +151,7 @@ export class ChunkedTransport {
         (offset === 0 ? 1 : 0) | (end === bytes.byteLength ? 2 : 0),
       ]);
       wire.set(bytes.subarray(offset, end), HEADER);
-      return this.io.send(wire, true);
+      return this.io.send(wire, true, offset === 0 ? onWriteStart : undefined);
     };
     const first = writeChunk(0);
     return (async () => {

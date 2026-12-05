@@ -80,3 +80,40 @@ describe("useNewWorkspaceProjectPicker", () => {
     expect(result.current.selectedProject).toEqual(manualProject);
   });
 });
+
+it("restores the admitted project when its catalog arrives after the stale route", () => {
+  const route = project({
+    viewKey: "route",
+    projectKey: "route",
+    projectId: "route",
+    projectName: "Route",
+  });
+  const admitted = project({
+    viewKey: "admitted",
+    projectKey: "admitted",
+    projectId: "admitted",
+    projectName: "Admitted",
+  });
+  const { result, rerender } = renderHook(
+    ({ projects }) =>
+      useNewWorkspaceProjectPicker({
+        selectedServerId: "host",
+        projects,
+        routeProject: route,
+        routeProjectContextViewKey: route.viewKey,
+        lastActiveProject: null,
+        allowAllProjects: true,
+        restoredProjectId: admitted.hosts[0]!.projectId,
+      }),
+    { initialProps: { projects: [route] } },
+  );
+  expect(result.current.selectedProject).toBeNull();
+  expect(result.current.selectedSourceDirectory).toBeNull();
+  rerender({ projects: [route, admitted] });
+  expect(result.current.selectedProject).toEqual(admitted);
+  expect(result.current.selectedSourceDirectory).toBe("/work/admitted");
+  act(() => result.current.handleSelectProjectOption("project:route"));
+  expect(result.current.selectedProject).toEqual(route);
+  rerender({ projects: [route, admitted] });
+  expect(result.current.selectedProject).toEqual(route);
+});

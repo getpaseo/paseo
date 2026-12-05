@@ -1,10 +1,15 @@
 import { MissingCheckoutTargetError } from "./resolve-worktree-creation-intent.js";
-import { BranchAlreadyCheckedOutError, UnknownBranchError } from "../utils/worktree.js";
+import {
+  BranchAlreadyCheckedOutError,
+  UnknownBranchError,
+  InvalidGitBranchNameError,
+} from "../utils/worktree.js";
 
 export type WorktreeWireErrorCode =
   | "branch_already_checked_out"
   | "missing_checkout_target"
   | "unknown_branch"
+  | "invalid_branch_name"
   | "unknown";
 
 export interface WorktreeWireError {
@@ -28,6 +33,9 @@ export function toWorktreeWireError(error: unknown): WorktreeWireError {
   }
   if (error instanceof MissingCheckoutTargetError) {
     return { code: "missing_checkout_target", message: error.message };
+  }
+  if (error instanceof InvalidGitBranchNameError) {
+    return { code: "invalid_branch_name", message: error.message };
   }
   if (error instanceof UnknownBranchError) {
     return { code: "unknown_branch", message: error.message };

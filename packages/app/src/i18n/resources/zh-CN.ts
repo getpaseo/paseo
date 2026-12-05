@@ -214,9 +214,11 @@ export const zhCN: TranslationResources = {
       removeReview: "移除 review 附件",
     },
     errors: {
+      draftLoadFailed: "无法加载已保存的草稿。",
       removePluginCommandAttachments: "请先移除附件，再运行 /{{command}}。",
       failedToSend: "发送消息失败",
       failedToCreateAgent: "创建 Agent 失败",
+      creationOutcomeUnknown: "上一次启动可能仍在进行中。再次启动前，请检查工作区和智能体。",
       noHostSelected: "未选择 Host",
       initialPromptRequired: "初始 prompt 必填",
       alreadyLoading: "正在加载",

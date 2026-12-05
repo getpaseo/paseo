@@ -27,6 +27,7 @@ interface NewWorkspaceProjectPickerInput {
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
   allowAllProjects: boolean;
+  restoredProjectId?: string | null;
 }
 
 interface NewWorkspaceProjectPickerState {
@@ -88,6 +89,7 @@ export function useNewWorkspaceProjectPicker({
   routeProjectContextViewKey,
   lastActiveProject,
   allowAllProjects,
+  restoredProjectId,
 }: NewWorkspaceProjectPickerInput): NewWorkspaceProjectPickerState {
   const selectableProjects = useMemo(
     () =>
@@ -127,6 +129,7 @@ export function useNewWorkspaceProjectPicker({
       contextKey: selectionContextKey,
       manualContextKey: manualSelectionContextKey,
       selectedServerId,
+      restoredProjectId,
       initialProject,
       initialProjectSource: resolveInitialProjectSelectionSource({
         initialProject,
@@ -140,6 +143,7 @@ export function useNewWorkspaceProjectPicker({
     }),
     [
       initialProject,
+      restoredProjectId,
       lastActiveProject,
       manualSelectionContextKey,
       routeProject,
