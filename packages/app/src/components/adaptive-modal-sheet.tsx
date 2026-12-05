@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Keyboard, Text, View } from "react-native";
+import { Keyboard, Platform, Text, View } from "react-native";
 import type { DimensionValue, StyleProp, ViewProps, ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -694,6 +694,11 @@ function CompactSheetBody({
   );
 }
 
+function getCompactSheetKeyboardBehavior(snapPoints: readonly string[]) {
+  // With one snap point, extending cannot lift the sheet above the Android keyboard.
+  return Platform.OS === "android" && snapPoints.length === 1 ? "interactive" : "extend";
+}
+
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const panelActive = useRetainedPanelActive();
   const { visible, onClose, onDismiss } = props;
@@ -863,7 +868,7 @@ function AdaptiveModalSheetPresentation({
         enablePanDownToClose
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
-        keyboardBehavior="extend"
+        keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
         keyboardBlurBehavior="restore"
         accessible={false}
         presentation={presentation}
