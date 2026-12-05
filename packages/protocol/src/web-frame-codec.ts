@@ -2,35 +2,46 @@ import { FRAME_CODEC_DEFLATE_RAW, type FrameCodec } from "./frame-transport.js";
 
 type CompressionStreamCtor = new (format: "deflate-raw") => TransformStream<Uint8Array, Uint8Array>;
 
+export interface WebDeflateRawCodecOptions {
+  CompressionStream?: CompressionStreamCtor;
+  DecompressionStream?: CompressionStreamCtor;
+  ReadableStream?: typeof ReadableStream;
+}
+
 // Cap compressed input fed per DecompressionStream Transform() call so a single
 // slice cannot expand by more than ~1 MiB (RFC 1951 max ratio 1032:1) before the
 // reader checks maxOutputBytes and cancels the stream.
 const DECODE_INPUT_SLICE_BYTES = 1024;
 
-function getWebStreamConstructors(): {
+function getWebStreamConstructors(options?: WebDeflateRawCodecOptions): {
   CompressionStream: CompressionStreamCtor;
   DecompressionStream: CompressionStreamCtor;
+  ReadableStream: typeof ReadableStream;
 } | null {
   const g = globalThis as {
     CompressionStream?: CompressionStreamCtor;
     DecompressionStream?: CompressionStreamCtor;
     ReadableStream?: typeof ReadableStream;
   };
+  const CompressionStreamImpl = options?.CompressionStream ?? g.CompressionStream;
+  const DecompressionStreamImpl = options?.DecompressionStream ?? g.DecompressionStream;
+  const ReadableStreamImpl = options?.ReadableStream ?? g.ReadableStream;
   if (
-    typeof g.CompressionStream !== "function" ||
-    typeof g.DecompressionStream !== "function" ||
-    typeof g.ReadableStream !== "function"
+    typeof CompressionStreamImpl !== "function" ||
+    typeof DecompressionStreamImpl !== "function" ||
+    typeof ReadableStreamImpl !== "function"
   ) {
     return null;
   }
   try {
     // Verify the runtime supports "deflate-raw" specifically (not only gzip/deflate).
-    const probeEncode = new g.CompressionStream("deflate-raw");
-    const probeDecode = new g.DecompressionStream("deflate-raw");
+    const probeEncode = new CompressionStreamImpl("deflate-raw");
+    const probeDecode = new DecompressionStreamImpl("deflate-raw");
     if (!probeEncode || !probeDecode) return null;
     return {
-      CompressionStream: g.CompressionStream,
-      DecompressionStream: g.DecompressionStream,
+      CompressionStream: CompressionStreamImpl,
+      DecompressionStream: DecompressionStreamImpl,
+      ReadableStream: ReadableStreamImpl,
     };
   } catch {
     return null;
@@ -52,8 +63,8 @@ function concatChunks(chunks: Uint8Array[], totalLength: number): Uint8Array {
  * Browser / Electron Web Streams `deflate-raw` codec (zero bundle weight).
  * Returns `null` on runtimes without `CompressionStream("deflate-raw")`.
  */
-export function createWebDeflateRawCodec(): FrameCodec | null {
-  const ctors = getWebStreamConstructors();
+export function createWebDeflateRawCodec(options?: WebDeflateRawCodecOptions): FrameCodec | null {
+  const ctors = getWebStreamConstructors(options);
   if (!ctors) return null;
 
   return {
@@ -99,7 +110,7 @@ export function createWebDeflateRawCodec(): FrameCodec | null {
       // read cycle: each 1 KiB slice can expand to at most ~1 MiB before the
       // reader checks maxOutputBytes and cancels remaining input pulls.
       let offset = 0;
-      const source = new ReadableStream<Uint8Array>({
+      const source = new ctors.ReadableStream<Uint8Array>({
         pull(controller) {
           if (offset >= input.byteLength) {
             controller.close();

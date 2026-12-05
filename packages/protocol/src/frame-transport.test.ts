@@ -605,25 +605,27 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
     expect(delivered[1]).toBe(new TextDecoder().decode(raw));
   });
 
-  it("slices Web DecompressionStream input incrementally so a multi-MiB bomb aborts before consuming the full payload", async () => {
-    // 20 MiB zeros compresses to ~20 KiB (~20 slices of 1 KiB); cap at 64 KiB must abort early.
+  it("slices Web DecompressionStream input into <= 1 KiB chunks and rejects oversized payloads", async () => {
+    // 20 MiB zeros compresses to ~20 KiB (~20 slices of 1 KiB); cap at 64 KiB must reject.
     const bombDeflated = new Uint8Array(
       deflateRawSync(Buffer.alloc(20 * 1024 * 1024), { level: 9 }),
     );
     expect(bombDeflated.byteLength).toBeGreaterThan(10 * 1024);
 
-    // 1. Verify against real Web DecompressionStream that every write is capped at <= 1024 B and rejects at limit.
-    const OrigDecompressionStream = globalThis.DecompressionStream;
+    // Inject an instrumented wrapper around the real DecompressionStream (no global mutation).
+    const RealDecompressionStream = globalThis.DecompressionStream;
     let maxSingleWriteBytes = 0;
+    let writeCount = 0;
     class SliceMeasuringDecompressionStream {
       readonly readable: ReadableStream<Uint8Array>;
       readonly writable: WritableStream<Uint8Array>;
-      constructor(format: CompressionFormat) {
-        const inner = new OrigDecompressionStream(format);
+      constructor(format: "deflate-raw") {
+        const inner = new RealDecompressionStream(format);
         const writer = inner.writable.getWriter();
         this.readable = inner.readable;
         this.writable = new WritableStream<Uint8Array>({
           write(chunk) {
+            writeCount += 1;
             if (chunk.byteLength > maxSingleWriteBytes) maxSingleWriteBytes = chunk.byteLength;
             return writer.write(chunk);
           },
@@ -633,48 +635,12 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
       }
     }
 
-    // 2. Verify with a synchronous-transform TransformStream (matching Chromium's InflateTransformer
-    //    backpressure semantics) that reader.cancel() stops pulling remaining bomb slices early.
-    let pulledBytesBeforeCancel = 0;
-    class SyncExpandingDecompressionStream extends TransformStream<Uint8Array, Uint8Array> {
-      constructor() {
-        super(
-          {
-            transform(chunk, controller) {
-              pulledBytesBeforeCancel += chunk.byteLength;
-              // Simulate high-ratio expansion: 1 KiB compressed -> 64 KiB uncompressed per slice
-              controller.enqueue(new Uint8Array(64 * 1024));
-            },
-          },
-          { highWaterMark: 1 },
-          { highWaterMark: 1 },
-        );
-      }
-    }
-
-    (globalThis as { DecompressionStream: unknown }).DecompressionStream =
-      SliceMeasuringDecompressionStream;
-    try {
-      const webCodec = createWebDeflateRawCodec();
-      expect(webCodec).not.toBeNull();
-      await expect(webCodec!.decode(bombDeflated, 64 * 1024)).rejects.toThrow(/exceeded limit/);
-      expect(maxSingleWriteBytes).toBeLessThanOrEqual(1024);
-    } finally {
-      (globalThis as { DecompressionStream: unknown }).DecompressionStream =
-        OrigDecompressionStream;
-    }
-
-    (globalThis as { DecompressionStream: unknown }).DecompressionStream =
-      SyncExpandingDecompressionStream;
-    try {
-      const webCodec = createWebDeflateRawCodec();
-      expect(webCodec).not.toBeNull();
-      await expect(webCodec!.decode(bombDeflated, 64 * 1024)).rejects.toThrow(/exceeded limit/);
-      expect(pulledBytesBeforeCancel).toBeLessThan(bombDeflated.byteLength);
-      expect(pulledBytesBeforeCancel).toBeLessThanOrEqual(4096);
-    } finally {
-      (globalThis as { DecompressionStream: unknown }).DecompressionStream =
-        OrigDecompressionStream;
-    }
+    const webCodec = createWebDeflateRawCodec({
+      DecompressionStream: SliceMeasuringDecompressionStream,
+    });
+    expect(webCodec).not.toBeNull();
+    await expect(webCodec!.decode(bombDeflated, 64 * 1024)).rejects.toThrow(/exceeded limit/);
+    expect(writeCount).toBeGreaterThan(0);
+    expect(maxSingleWriteBytes).toBeLessThanOrEqual(1024);
   });
 });

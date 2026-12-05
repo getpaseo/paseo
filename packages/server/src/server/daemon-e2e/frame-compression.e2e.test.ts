@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
+import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createHostChannelTransport } from "@getpaseo/client/node";
 import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
@@ -720,6 +721,31 @@ describe("FrameTransport deflate-raw E2E", () => {
       // Confirm real inner 0x31 ENCODED frames traversed the routed host channel and saved > 65%
       expect(routedEncodedInbound.length).toBeGreaterThanOrEqual(2);
       expect(Math.max(...routedEncodedInbound)).toBeLessThan(largeText.length * 0.35);
+
+      // Verify createPaseoApi(originClient).hosts.client(serverId) inherits origin's frameCodecs
+      const sdkEncodedInbound: number[] = [];
+      const unsubHostFrames = originClient.subscribeHostFrames(({ payload }) => {
+        if (payload.byteLength >= 4 && payload[0] === 0x31 && (payload[3]! & 0x04) !== 0) {
+          sdkEncodedInbound.push(payload.byteLength);
+        }
+      });
+      const originApi = createPaseoApi(originClient);
+      try {
+        const sdkRouted = await originApi.hosts.client(targetServerId);
+        const sdkTimeline = await sdkRouted.agents
+          .ref(targetAgent.id)
+          .timeline.refetch({ projection: "canonical" });
+        expect(
+          sdkTimeline.entries.some(
+            (row) => row.item.type === "assistant_message" && row.item.text === largeText,
+          ),
+        ).toBe(true);
+        expect(sdkEncodedInbound.length).toBeGreaterThanOrEqual(1);
+        expect(Math.max(...sdkEncodedInbound)).toBeLessThan(largeText.length * 0.35);
+      } finally {
+        unsubHostFrames();
+        await originApi.dispose();
+      }
     } finally {
       await Promise.all(clients.map((c) => c.close()));
       await targetDaemon?.close();

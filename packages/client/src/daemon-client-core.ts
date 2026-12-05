@@ -8863,6 +8863,10 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
+  getAdvertisedFrameCodecs(): readonly FrameCodec[] {
+    return this.advertisedFrameCodecs();
+  }
+
   private advertisedFrameCodecs(): readonly FrameCodec[] {
     const installed = this.config.frameCodecs;
     if (!installed?.length) return [];
