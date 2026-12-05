@@ -1217,3 +1217,19 @@ test("npm publication serializes releases and runs checksum tests in CI", () => 
   const ci = readFileSync(ciWorkflowPath, "utf8");
   assert.match(ci, /Validate CI contracts\n\s*run:.*scripts\/release-checksums\.test\.mjs/);
 });
+
+test("desktop rollout validates the release tag before changing manifests", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["publish-macos", "publish-linux", "publish-windows", "finalize-rollout"]) {
+    const source = jobs.get(name).join("\n");
+    assert.match(source, /git rev-parse.*SOURCE_TAG/);
+    assert.ok(
+      source.indexOf("git rev-parse") <
+        (name === "finalize-rollout"
+          ? source.indexOf("gh release delete-asset")
+          : source.indexOf("attest-build-provenance")),
+    );
+  }
+});

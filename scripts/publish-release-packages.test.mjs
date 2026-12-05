@@ -76,6 +76,7 @@ test("skips already-published packages cleanly so partial failures can be rerun"
     {
       sleep: noSleep,
       runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
         if (args[0] === "view" && args[2] === "version") {
           return published.has(args[1])
             ? ok(JSON.stringify("0.17.0-beta.2"))
@@ -113,6 +114,7 @@ test("retries transient publish errors, waits for delayed registry propagation, 
     {
       sleep: noSleep,
       runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
         if (args[0] === "view" && args[2] === "version") {
           const spec = args[1];
           if (!published.has(spec)) {
@@ -168,6 +170,7 @@ test("does not retry deterministic npm auth errors", async () => {
         {
           sleep: noSleep,
           runNpm(args) {
+            if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
             if (args[0] === "view") {
               return fail("npm error code E404");
             }
@@ -352,4 +355,29 @@ test("tagged releases select the channel and reject a mismatched tag", async () 
       ),
     /tag.*version/i,
   );
+});
+
+test("refuses an older beta retry before it can move any newer beta tag backward", async () => {
+  const calls = [];
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0-beta.1", beta: true },
+        {
+          sleep: noSleep,
+          runNpm(args) {
+            calls.push(args);
+            if (args[0] === "view" && args[2] === "dist-tags")
+              return ok(
+                JSON.stringify({
+                  beta: args[1] === "@getpaseo/client" ? "0.17.0-beta.2" : "0.17.0-beta.1",
+                }),
+              );
+            throw new Error("must not publish");
+          },
+        },
+      ),
+    /newer.*beta/i,
+  );
+  assert.ok(calls.every((args) => args[0] === "view"));
 });

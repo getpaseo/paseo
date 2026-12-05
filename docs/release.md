@@ -143,11 +143,13 @@ An explicit user instruction can select another base.
    the tag release workflows run.
 7. After `npm run release:push` finishes, merge the green [reconcile `main`](#reconcile-main) PR and create the release heartbeat. Watch `NPM Release` alongside the other release workflows.
 
-When promoting or branching from a tag created before `release:prep:*`, `release:ship`, and the
-`release/**` workflow triggers existed (for example `v0.17.0-beta.1`), either cherry-pick the
-release-tooling commit onto the release branch (leaving product code unchanged) or follow the
-older tag's scripts (`version:all:*`, manual `gh workflow run ci.yml --ref <branch>`,
-`release:push`, and `release:publish`) until the next tag carries the new tooling.
+When a release starts from an older tag, check for the npm workflow before pushing the release tag:
+
+```bash
+git cat-file -e HEAD:.github/workflows/npm-release.yml
+```
+
+If the check fails, cherry-pick the release publishing tooling from `main` onto the release branch before preparation and CI. The release tag must include the workflow and package repository metadata.
 
 A stable hotfix can take the version a patch beta line would promote to, such as `0.13.3`
 shipping while `0.13.3-beta.2` soaks. Never republish or reuse a shipped version. Continue the line
@@ -488,10 +490,11 @@ Do not leave the fix as a paced release. The installs that took the bad release 
 
 ### Custom ramp on a manually-dispatched build
 
-`desktop-release.yml` accepts `rollout_hours` only on `workflow_dispatch`, which is the path used to rebuild an existing tag (retry a failed release, force a rebuild on a different ref). On that path, you can stamp a different ramp directly:
+`desktop-release.yml` accepts `rollout_hours` only on `workflow_dispatch`, which is the path used to rebuild an existing tag. On that path, you can stamp a different ramp directly:
 
 ```bash
 gh workflow run desktop-release.yml \
+  --ref v0.1.43 \
   -f tag=v0.1.43 \
   -f rollout_hours=6
 ```
@@ -674,9 +677,9 @@ The GitHub Release body is populated automatically by the `Release Notes Sync` w
 
 **NEVER bump the version to fix a build problem.** New versions are reserved for meaningful product changes (features, fixes, improvements). Build/CI failures are fixed on the current version.
 
-If `NPM Release` fails after `npm run release:push` pushed the tag, fix the cause and rerun the failed workflow on the same tag. Do not move or force-push the `v*` tag, because `scripts/publish-release-packages.mjs` skips packages already visible on npm and resumes from the remaining packages.
+If `NPM Release` fails after `npm run release:push` pushed the tag, fix the cause and rerun the failed workflow on the same tag. Do not move or force-push the `v*` tag, because `scripts/publish-release-packages.mjs` skips packages already visible on npm and resumes from the remaining packages. If a newer beta is already published, the script refuses an older beta retry to protect the `beta` dist-tag.
 
-**Do not rely on `workflow_dispatch` for tagged code fixes.** The `workflow_dispatch` trigger runs the workflow file from the default branch but checks out the code at the tag ref (`ref: ${{ inputs.tag }}`). That means fixes committed to `main` won't change the tagged source tree being built. `workflow_dispatch` only helps when the fix lives in the workflow file itself.
+For a manual Desktop or Android rebuild, dispatch the workflow from the release tag. The workflow and checked-out commit must match the tag. A code fix on `main` does not change the tagged source.
 
 For Docker-only retries, **do not push or force-push a `v*` release tag**.
 `v*` tag pushes rebuild desktop assets, the Android APK, Docker, release notes,

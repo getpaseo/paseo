@@ -255,6 +255,25 @@ async function syncBetaDistTags(version, { otp }, { runNpm, sleep }) {
   console.log(`Moved npm beta dist-tag to ${version} across all published packages.`);
 }
 
+async function assertBetaNotSuperseded(version, { runNpm, sleep }) {
+  for (const pkg of PUBLISH_WORKSPACES) {
+    let result;
+    for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
+      result = runNpm(["view", pkg, "dist-tags", "--json"]);
+      if (result.status === 0 || isNotFoundOutput(outputOf(result))) break;
+      if (attempt === VIEW_ATTEMPTS || !isTransientNpmError(outputOf(result))) {
+        throw new Error(`Failed to read ${pkg} dist-tags:\n${outputOf(result)}`);
+      }
+      await sleep(attempt * 5_000);
+    }
+    if (result.status !== 0) continue;
+    const current = JSON.parse(result.stdout.trim()).beta;
+    if (current && compareReleaseVersions(current, version) > 0) {
+      throw new Error(`Refusing to publish ${version}: ${pkg} already has newer beta ${current}.`);
+    }
+  }
+}
+
 export async function publishReleasePackages(options = {}, deps = {}) {
   const runNpm = deps.runNpm ?? defaultRunNpm;
   const sleep = deps.sleep ?? defaultSleep;
@@ -280,6 +299,8 @@ export async function publishReleasePackages(options = {}, deps = {}) {
       `Refusing to publish stable version ${version} with --beta. Omit --beta for stable releases.`,
     );
   }
+
+  if (beta && !dryRun) await assertBetaNotSuperseded(version, { runNpm, sleep });
 
   for (const pkg of PUBLISH_WORKSPACES) {
     await publishOnePackage(pkg, version, { beta, dryRun, otp }, { runNpm, sleep });

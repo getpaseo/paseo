@@ -128,7 +128,7 @@ jobs:
         if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
             exit 1
           fi
@@ -269,7 +269,7 @@ jobs:
         if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
             exit 1
           fi
@@ -398,7 +398,7 @@ jobs:
         if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
             exit 1
           fi
@@ -518,10 +518,20 @@ jobs:
             package-lock.json
             scripts
           ref: ${{ env.CHECKOUT_REF }}
+          fetch-depth: 0
 
       - name: Resolve release tag
         shell: bash
         run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Verify release source
+        if: env.IS_SMOKE_TAG != 'true'
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG}^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo "::error::Run this workflow from the release tag so provenance names the built commit."
+            exit 1
+          fi
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
