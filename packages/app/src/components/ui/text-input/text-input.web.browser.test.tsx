@@ -1,7 +1,7 @@
 import React, { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { AdaptiveTextInput } from "./adaptive-text-input";
+import { EditingTextInput } from "./index";
 
 interface MountedInput {
   root: Root;
@@ -11,8 +11,16 @@ interface MountedInput {
 
 const mountedInputs: MountedInput[] = [];
 
-function SchedulePromptHarness({ changes }: { changes: string[] }) {
-  const [prompt, setPrompt] = useState("");
+function SchedulePromptHarness({
+  changes,
+  resetKey = "a",
+  initialValue = "",
+}: {
+  changes: string[];
+  resetKey?: string;
+  initialValue?: string;
+}) {
+  const [prompt, setPrompt] = useState(initialValue);
   const handleChangeText = useCallback(
     (text: string) => {
       changes.push(text);
@@ -21,8 +29,9 @@ function SchedulePromptHarness({ changes }: { changes: string[] }) {
     [changes],
   );
   return (
-    <AdaptiveTextInput
-      initialValue={prompt}
+    <EditingTextInput
+      initialValue={resetKey === "a" ? prompt : initialValue}
+      resetKey={resetKey}
       multiline
       onChangeText={handleChangeText}
       testID="schedule-prompt-input"
@@ -63,7 +72,7 @@ afterEach(() => {
   }
 });
 
-describe("AdaptiveTextInput web IME composition", () => {
+describe("EditingTextInput web IME composition and resetKey", () => {
   it("keeps the candidate editing-surface owned until composition commits", () => {
     const changes: string[] = [];
     const { textarea } = mountSchedulePrompt(changes);
@@ -83,5 +92,22 @@ describe("AdaptiveTextInput web IME composition", () => {
 
     expect(textarea.value).toBe("你");
     expect(changes).toEqual(["你"]);
+  });
+
+  it("resets the editing buffer to initialValue when resetKey changes", () => {
+    const changes: string[] = [];
+    const mounted = mountSchedulePrompt(changes);
+
+    act(() => {
+      typeFromIme(mounted.textarea, "draft");
+    });
+    expect(mounted.textarea.value).toBe("draft");
+
+    act(() => {
+      mounted.root.render(
+        <SchedulePromptHarness changes={changes} resetKey="b" initialValue="fresh" />,
+      );
+    });
+    expect(mounted.textarea.value).toBe("fresh");
   });
 });

@@ -17,7 +17,7 @@ import {
 } from "lucide-react-native";
 import type { PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -35,7 +35,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import { useToast } from "@/contexts/toast-context";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   PaneContentToolbar,
@@ -223,7 +223,7 @@ export function PullRequestPane({
   const [loadingCheckKeys, setLoadingCheckKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const handleOpenPrUrl = useCallback(() => {
-    void openExternalUrl(data.url);
+    void openForgeUrl(data.url);
   }, [data.url]);
 
   const refreshSupported = useSessionStore(
@@ -659,12 +659,12 @@ function TimelineEntryCard({
 }
 
 function useRevealOnHover() {
-  const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const actionsVisible = isHovered || menuOpen || isNative || isCompact;
+  const actionsVisible = isHovered || menuOpen || revealsWithoutHover;
   return { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen };
 }
 
@@ -689,7 +689,7 @@ function ActivityKebab({
     void writeMarkdownToRichClipboard(activity.body, getDefaultMarkdownClipboardEnvironment());
   }, [activity.body]);
   const handleOpen = useCallback(() => {
-    void openExternalUrl(activity.url);
+    void openForgeUrl(activity.url);
   }, [activity.url]);
 
   return (
@@ -823,7 +823,7 @@ function SingleActivityCard({
       onToggleCollapsed(entry.id, collapsed);
       return;
     }
-    void openExternalUrl(activity.url);
+    void openForgeUrl(activity.url);
   }, [activity.url, collapsed, entry.id, hasBody, onToggleCollapsed]);
 
   if (!hasBody) {
@@ -1049,7 +1049,7 @@ function ThreadBlock({
     [onAddThreadToChat, thread],
   );
   const handleOpenThread = useCallback(() => {
-    void openExternalUrl(thread.comments[0].url);
+    void openForgeUrl(thread.comments[0].url);
   }, [thread.comments]);
 
   const [root, ...replies] = thread.comments;
@@ -1366,7 +1366,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 4,
   },
   kebabButtonHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
   },
   cardBody: {
     paddingHorizontal: theme.spacing[3],

@@ -38,6 +38,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { AppearanceProvider } from "@/appearance/provider";
 import { CommandCenter } from "@/command-center/command-center";
+import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
@@ -67,6 +68,7 @@ import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-short
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
+import { ExternalProtocolPromptSheet } from "@/external-protocol";
 import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -569,9 +571,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
         <CommandCenter />
+        <WorkspaceSwitcherHud />
         <AddProjectFlowHost />
         <HostChooserModal />
         <HostConfirmationSheet />
+        <ExternalProtocolPromptSheet />
         <PluginExecutionApprovalSheet />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />

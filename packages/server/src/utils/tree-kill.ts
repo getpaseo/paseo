@@ -104,6 +104,7 @@ async function waitForProcessGroupExit(groupId: number, timeoutMs: number): Prom
 interface PosixProcess {
   pid: number;
   parentPid: number;
+  groupId: number;
   state: string;
   startedAt: string;
 }
@@ -113,7 +114,7 @@ const execFileAsync = promisify(execFile);
 export async function readPosixProcessTable(timeoutMs: number): Promise<PosixProcess[]> {
   const { stdout } = await execFileAsync(
     "ps",
-    ["-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart="],
+    ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="],
     {
       env: { ...process.env, LC_ALL: "C" },
       timeout: timeoutMs,
@@ -124,13 +125,14 @@ export async function readPosixProcessTable(timeoutMs: number): Promise<PosixPro
     .trim()
     .split("\n")
     .map((line) => {
-      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/);
+      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/);
       if (!match) throw new Error("Cannot read process identity from ps");
       return {
         pid: Number(match[1]),
         parentPid: Number(match[2]),
-        state: match[3],
-        startedAt: match[4],
+        groupId: Number(match[3]),
+        state: match[4],
+        startedAt: match[5],
       };
     });
 }
@@ -138,6 +140,7 @@ export async function readPosixProcessTable(timeoutMs: number): Promise<PosixPro
 /** Retains ownership across retries, when a tool may have already been reparented. */
 export class CapturedProcessDescendants {
   private readonly startedByPid = new Map<number, string>();
+  private readonly groupLeaderStarts = new Map<number, string>();
 
   constructor(
     private readonly effects: {
@@ -151,6 +154,8 @@ export class CapturedProcessDescendants {
     const pid = child.pid;
     const snapshot = await (this.effects.readProcessTable ?? readPosixProcessTable)(750);
     // The snapshot can contain live tools even if their parent exited while ps was running.
+    const root = snapshot.find((entry) => entry.pid === pid);
+    if (root?.groupId === pid) this.rememberProcess(root);
     this.rememberDescendants(snapshot, [pid]);
   }
 
@@ -162,9 +167,11 @@ export class CapturedProcessDescendants {
       if (remaining <= 0) throw new Error("Tool processes did not exit after SIGKILL");
 
       const snapshot = await (this.effects.readProcessTable ?? readPosixProcessTable)(remaining);
+      this.forgetMissingOrReusedGroups(snapshot);
       const survivors = snapshot.filter((entry) => this.isOwnedAndRunning(entry));
       if (survivors.length === 0) {
         this.startedByPid.clear();
+        this.groupLeaderStarts.clear();
         return;
       }
       // A surviving tool can have forked during graceful shutdown.
@@ -174,6 +181,7 @@ export class CapturedProcessDescendants {
       );
       for (const entry of snapshot) {
         if (!this.isOwnedAndRunning(entry)) continue;
+        this.rememberProcess(entry);
         try {
           (this.effects.signalProcess ?? process.kill)(entry.pid, "SIGKILL");
         } catch (error) {
@@ -185,8 +193,32 @@ export class CapturedProcessDescendants {
   }
 
   private isOwnedAndRunning(entry: PosixProcess): boolean {
-    // A zombie has exited. The birth time distinguishes a captured tool from a reused PID.
-    return !entry.state.startsWith("Z") && this.startedByPid.get(entry.pid) === entry.startedAt;
+    // A child can retain its process group after the captured leader exits and it is reparented.
+    return (
+      !entry.state.startsWith("Z") &&
+      (this.startedByPid.get(entry.pid) === entry.startedAt ||
+        this.groupLeaderStarts.has(entry.groupId))
+    );
+  }
+
+  private forgetMissingOrReusedGroups(snapshot: PosixProcess[]): void {
+    if (this.groupLeaderStarts.size === 0) return;
+    const groupIds = new Set(snapshot.map((entry) => entry.groupId));
+    for (const groupId of this.groupLeaderStarts.keys()) {
+      if (!groupIds.has(groupId)) this.groupLeaderStarts.delete(groupId);
+    }
+    for (const { pid, startedAt } of snapshot) {
+      const leaderStart = this.groupLeaderStarts.get(pid);
+      if (leaderStart !== undefined && leaderStart !== startedAt) {
+        this.groupLeaderStarts.delete(pid);
+      }
+    }
+  }
+
+  private rememberProcess(entry: PosixProcess): void {
+    this.startedByPid.set(entry.pid, entry.startedAt);
+    // Claim a group only through its captured leader. Non-leaders can share the daemon's group.
+    if (entry.groupId === entry.pid) this.groupLeaderStarts.set(entry.groupId, entry.startedAt);
   }
 
   private rememberDescendants(snapshot: PosixProcess[], roots: number[]): void {
@@ -203,7 +235,7 @@ export class CapturedProcessDescendants {
         if (visited.has(child.pid)) continue;
         visited.add(child.pid);
         queue.push(child.pid);
-        this.startedByPid.set(child.pid, child.startedAt);
+        this.rememberProcess(child);
       }
     }
   }

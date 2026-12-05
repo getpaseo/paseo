@@ -1,5 +1,8 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { errorMonitor, once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { describe, expect, test, vi } from "vitest";
 
@@ -338,7 +341,7 @@ describe("Codex stdout byte admission", () => {
 test.skipIf(process.platform === "win32")(
   "dispose confirms a tool exits even if the app-server exits first",
   () =>
-    withStubbornTool(async (owner, toolPid) => {
+    withDetachedTool(async (owner, toolPid) => {
       const client = new CodexAppServerClient(owner, createTestLogger());
       await client.dispose();
       expect(owner.signalCode).toBe("SIGTERM");
@@ -349,7 +352,7 @@ test.skipIf(process.platform === "win32")(
 test.skipIf(process.platform === "win32")(
   "dispose retains tools found by a snapshot when the app-server exits during capture",
   () =>
-    withStubbornTool(async (owner, toolPid) => {
+    withDetachedTool(async (owner, toolPid) => {
       let captured = false;
       const descendants = new CapturedProcessDescendants({
         readProcessTable: async (timeoutMs) => {
@@ -377,7 +380,7 @@ test.skipIf(process.platform === "win32")(
 test.skipIf(process.platform === "win32")(
   "dispose can retry a surviving tool after the app-server exits",
   () =>
-    withStubbornTool(async (owner, toolPid) => {
+    withDetachedTool(async (owner, toolPid) => {
       let failSignal = true;
       const descendants = new CapturedProcessDescendants({
         signalProcess: (pid, signal) => {
@@ -399,19 +402,69 @@ test.skipIf(process.platform === "win32")(
     }),
 );
 
-async function withStubbornTool(
+test.skipIf(process.platform === "win32")(
+  "dispose confirms a tool's child exits after being reparented during graceful shutdown",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codex-fork-on-term-"));
+    const pidPath = join(dir, "late-child");
+    const readLatePid = async () => Number(await readFile(pidPath, "utf8").catch(() => ""));
+    try {
+      await withDetachedTool(
+        async (owner, toolPid) => {
+          const client = new CodexAppServerClient(owner, createTestLogger());
+          await client.dispose();
+
+          const latePid = await readLatePid();
+          expect(latePid).toBeGreaterThan(0);
+          expect(isExecutingProcess(toolPid)).toBe(false);
+          expect(isExecutingProcess(latePid)).toBe(false);
+        },
+        {
+          toolSource: `
+          const { spawn } = require("node:child_process");
+          const { writeFileSync } = require("node:fs");
+          process.on("SIGTERM", () => {
+            const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+            writeFileSync(${JSON.stringify(pidPath)}, String(child.pid));
+            process.exit();
+          });
+          process.send(process.pid);
+          setInterval(() => {}, 1000);
+        `,
+          exitAfterTool: true,
+        },
+      );
+    } finally {
+      const latePid = await readLatePid();
+      if (latePid && isExecutingProcess(latePid)) process.kill(latePid, "SIGKILL");
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+async function withDetachedTool(
   run: (owner: ChildProcessWithoutNullStreams, toolPid: number) => Promise<void>,
+  options: { toolSource?: string; exitAfterTool?: boolean } = {},
 ): Promise<void> {
+  const toolSource =
+    options.toolSource ??
+    `
+    process.on("SIGTERM", () => {});
+    process.send(process.pid);
+    setInterval(() => {}, 1000);
+  `;
   const owner = spawn(process.execPath, [
     "-e",
     `
     const { spawn } = require("node:child_process");
-    const tool = spawn(process.execPath, ["-e", ${JSON.stringify(`
-      process.on("SIGTERM", () => {});
-      process.send(process.pid);
-      setInterval(() => {}, 1000);
-    `)}], { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const tool = spawn(process.execPath, ["-e", ${JSON.stringify(toolSource)}],
+      { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] });
     tool.on("message", (pid) => console.log(pid));
+    if (${options.exitAfterTool === true})
+      process.on("SIGTERM", () => {
+        if (tool.exitCode !== null || tool.signalCode !== null) process.exit();
+        tool.once("exit", () => process.exit());
+      });
   `,
   ]);
   const lines = createInterface({ input: owner.stdout });

@@ -12,6 +12,7 @@ import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
@@ -192,25 +193,27 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   }
 
   return (
-    <SurfaceErrorBoundary
-      installation={plugin}
-      Surface={contribution.Component}
-      key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
-    >
-      <PluginInstallationProvider plugin={plugin}>
-        <ValidatedPluginPanel
-          contribution={contribution}
-          target={target}
-          theme={theme}
-          host={host}
-          layout={layout}
-          navigation={navigation}
-          openScreen={openScreen}
-          workspaceId={workspaceId}
-          revision={panelRevision ?? 0}
-        />
-      </PluginInstallationProvider>
-    </SurfaceErrorBoundary>
+    <BottomSafeAreaInset style={styles.body} testID="plugin-panel-safe-area">
+      <SurfaceErrorBoundary
+        installation={plugin}
+        Surface={contribution.Component}
+        key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
+      >
+        <PluginInstallationProvider plugin={plugin}>
+          <ValidatedPluginPanel
+            contribution={contribution}
+            target={target}
+            theme={theme}
+            host={host}
+            layout={layout}
+            navigation={navigation}
+            openScreen={openScreen}
+            workspaceId={workspaceId}
+            revision={panelRevision ?? 0}
+          />
+        </PluginInstallationProvider>
+      </SurfaceErrorBoundary>
+    </BottomSafeAreaInset>
   );
 }
 
@@ -266,6 +269,10 @@ export const pluginPanelRegistration = definePanel("plugin", {
 });
 
 const styles = StyleSheet.create((theme) => ({
+  body: {
+    flex: 1,
+    minHeight: 0,
+  },
   unavailable: {
     flex: 1,
     alignItems: "center",

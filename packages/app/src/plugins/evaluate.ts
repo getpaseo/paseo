@@ -80,6 +80,14 @@ function normalizePanelLocations(
   return normalized;
 }
 
+function normalizePanelMinWidth(label: string, minWidth: unknown): number | undefined {
+  if (minWidth === undefined) return undefined;
+  if (typeof minWidth !== "number" || !Number.isFinite(minWidth) || minWidth <= 0) {
+    throw new Error(`${label} minWidth must be a positive finite number`);
+  }
+  return minWidth;
+}
+
 function isComponentType(value: unknown): boolean {
   return (
     typeof value === "function" ||
@@ -285,6 +293,10 @@ export function runPluginClientBundle(
       throw new Error(`Workspace panel ${normalizedId} has invalid identity function`);
     }
     const locations = normalizePanelLocations(normalizedId, contribution.locations);
+    const minWidth = normalizePanelMinWidth(
+      `Workspace panel ${normalizedId}`,
+      contribution.minWidth,
+    );
     workspacePanelIds.add(normalizedId);
     const evaluated: EvaluatedPlugin["workspacePanels"][number] =
       contribution.context === "agent"
@@ -294,6 +306,7 @@ export function runPluginClientBundle(
             icon,
             context: "agent",
             locations,
+            ...(minWidth !== undefined ? { minWidth } : {}),
             ...(paramsSchema ? { paramsSchema } : {}),
             ...(contribution.identity ? { identity: contribution.identity } : {}),
             Component: contribution.Component,
@@ -304,6 +317,7 @@ export function runPluginClientBundle(
             icon,
             context: "workspace",
             locations,
+            ...(minWidth !== undefined ? { minWidth } : {}),
             ...(paramsSchema ? { paramsSchema } : {}),
             ...(contribution.identity ? { identity: contribution.identity } : {}),
             Component: contribution.Component,
@@ -476,6 +490,7 @@ export function runPluginClientBundle(
       }
       if (typeof contribution.Component !== "function")
         throw new Error(`File panel ${panelId} is not a component`);
+      const minWidth = normalizePanelMinWidth(`File panel ${panelId}`, contribution.minWidth);
       filePanelIds.add(panelId);
       return register(
         collector.filePanels,
@@ -484,6 +499,7 @@ export function runPluginClientBundle(
           id: panelId,
           title,
           icon,
+          ...(minWidth !== undefined ? { minWidth } : {}),
           files: {
             extensions: [...files.extensions],
             ...(files.filenames ? { filenames: [...files.filenames] } : {}),

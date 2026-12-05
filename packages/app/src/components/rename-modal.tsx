@@ -2,13 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { isWeb } from "@/constants/platform";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 
 export interface AdaptiveRenameModalProps {
@@ -56,10 +52,8 @@ export function AdaptiveRenameModal({
       const node = inputRef.current;
       if (!node) return;
       node.focus();
-      if (isWeb && node instanceof HTMLInputElement) {
-        node.setSelectionRange(0, length);
-      } else if (!isWeb && length > 0) {
-        node.replaceText(node.getText(), { start: 0, end: length });
+      if (length > 0) {
+        node.setSelection({ start: 0, end: length });
       }
     }, 50);
     return () => clearTimeout(timeout);
@@ -124,7 +118,7 @@ export function AdaptiveRenameModal({
       testID={testID}
     >
       <View style={styles.body}>
-        <AdaptiveTextInput
+        <FormTextInput
           ref={inputRef}
           initialValue={initialValue}
           onChangeText={handleChange}
@@ -134,7 +128,7 @@ export function AdaptiveRenameModal({
           editable={!isPending}
           maxLength={maxLength}
           onSubmitEditing={handleSubmitVoid}
-          style={styles.input}
+          invalid={error !== null}
           testID={inputTestID}
         />
         {error ? (
@@ -172,19 +166,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     paddingBottom: theme.spacing[2],
   },
-  input: {
-    backgroundColor: theme.colors.surface0,
-    color: theme.colors.foreground,
-    paddingVertical: theme.spacing[3],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    fontSize: theme.fontSize.base,
-  },
   errorText: {
     color: theme.colors.palette.red[300],
-    fontSize: theme.fontSize.base,
+    fontSize: theme.fontSize.sm,
   },
   actions: {
     flexDirection: "row",

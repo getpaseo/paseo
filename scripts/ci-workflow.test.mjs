@@ -165,14 +165,8 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
 test("published npm packages declare and ship the repository license", () => {
   const rootManifest = JSON.parse(readFileSync(new URL("package.json", repoRoot), "utf8"));
   assert.match(rootManifest.scripts["release:publish"], /scripts\/publish-release-packages\.mjs/);
-  assert.match(
-    rootManifest.scripts["release:ship"],
-    /^npm run release:push && npm run release:publish$/,
-  );
-  assert.match(
-    rootManifest.scripts["release:ship:beta"],
-    /^npm run release:push && npm run release:publish:beta$/,
-  );
+  assert.match(rootManifest.scripts["release:ship"], /^npm run release:push$/);
+  assert.match(rootManifest.scripts["release:ship:beta"], /^npm run release:push$/);
   const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
   const packed = JSON.parse(
     execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
@@ -612,7 +606,7 @@ test("quality preserves commands and routes each domain independently after fail
   const commands = {
     format: ["npm run format:check"],
     quality: [
-      "npx --yes lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
+      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
     ],
@@ -723,7 +717,7 @@ test("Windows units and integration run independently with complete routed cover
   assert.doesNotMatch(invocations[0], / -t /);
   assert.equal(
     invocations[1],
-    'vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap"',
+    'vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
   );
   const serverConfig = readFileSync(new URL("packages/server/vitest.config.ts", repoRoot), "utf8");
   assert.doesNotMatch(serverConfig, /maxWorkers:\s*1\b/);
@@ -1141,4 +1135,133 @@ test("Nix desktop packaging resolves the workspace-local builder", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("GitHub Actions are pinned to full commit SHAs", () => {
+  for (const path of filesUnder(".github/workflows", (candidate) => candidate.endsWith(".yml"))) {
+    const source = readFileSync(new URL(path, repoRoot), "utf8");
+    for (const match of source.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm)) {
+      if (match[1].startsWith("./")) continue;
+      assert.match(match[1], /@[0-9a-f]{40}$/, `${path}: ${match[1]}`);
+    }
+  }
+});
+
+test("npm release uses pinned actions and OIDC without credentials or cache", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /tags:\s*\n\s*- ["']v\*["']/);
+  assert.match(workflow, /contents: read/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /runs-on: ubuntu-latest/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN|registry-url:|cache: ["']npm/);
+  assert.match(workflow, /npm@11\.21\.0/);
+  assert.match(workflow, /publish-release-packages\.mjs --tag "\$GITHUB_REF_NAME"/);
+  for (const line of workflow.match(/^\s*-?\s*uses:.*$/gm))
+    assert.match(line, /@[a-f0-9]{40}\s+# /);
+});
+
+test("release workflows attest binaries and publish separate checksums", () => {
+  for (const [file, checksum] of [
+    ["desktop-release.yml", "SHA256SUMS-desktop"],
+    ["android-apk-release.yml", "SHA256SUMS-android.txt"],
+  ]) {
+    const workflow = readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8");
+    assert.match(workflow, /attestations: write/);
+    assert.match(workflow, /id-token: write/);
+    assert.match(workflow, /actions\/attest-build-provenance@[a-f0-9]{40}\s+# /);
+    assert.ok(workflow.includes(checksum));
+    assert.match(workflow, /sha256/i);
+  }
+});
+
+test("each desktop release job attests and checksums its uploaded assets", () => {
+  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
+  const jobs = jobBlocks(workflow);
+  for (const [job, suffix] of [
+    ["publish-macos", "macos-"],
+    ["publish-linux", "linux"],
+    ["publish-windows", "windows"],
+  ]) {
+    const source = jobs.get(job).join("\n");
+    assert.match(source, /id-token: write/);
+    assert.match(source, /attestations: write/);
+    assert.match(source, /actions\/attest-build-provenance@[a-f0-9]{40}/);
+    assert.ok(source.includes(`SHA256SUMS-desktop-${suffix}`));
+    assert.match(source, /release-checksums\.mjs/);
+    assert.match(source, /upload-release-assets\.mjs/);
+  }
+  for (const extension of ["dmg", "zip", "exe", "AppImage", "deb", "rpm", "tar.gz"]) {
+    assert.ok(workflow.includes(`release/*.${extension}`));
+  }
+});
+
+test("release attestation jobs require checkout to match the workflow commit", () => {
+  for (const [file, names] of [
+    ["desktop-release.yml", ["publish-macos", "publish-linux", "publish-windows"]],
+    ["android-apk-release.yml", ["publish-android-apk"]],
+  ]) {
+    const jobs = jobBlocks(readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8"));
+    for (const name of names) {
+      const job = jobs.get(name).join("\n");
+      assert.match(job, /git rev-parse HEAD/);
+      assert.match(job, /GITHUB_SHA/);
+      assert.ok(job.indexOf("git rev-parse HEAD") < job.indexOf("attest-build-provenance"));
+    }
+  }
+});
+
+test("npm publication serializes releases and runs checksum tests in CI", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /concurrency:\s*\n\s*group: npm-release\s*\n\s*queue: max/);
+  const ci = readFileSync(ciWorkflowPath, "utf8");
+  assert.match(ci, /Validate CI contracts\n\s*run:.*scripts\/release-checksums\.test\.mjs/);
+});
+
+test("desktop rollout validates the release tag before changing manifests", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["publish-macos", "publish-linux", "publish-windows", "finalize-rollout"]) {
+    const source = jobs.get(name).join("\n");
+    assert.match(source, /git rev-parse.*SOURCE_TAG/);
+    assert.ok(
+      source.indexOf("git rev-parse") <
+        (name === "finalize-rollout"
+          ? source.indexOf("gh release delete-asset")
+          : source.indexOf("attest-build-provenance")),
+    );
+  }
+});
+
+test("desktop attestation runs after release asset upload", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["publish-macos", "publish-linux", "publish-windows"]) {
+    const source = jobs.get(name).join("\n");
+    assert.ok(
+      source.indexOf("upload-release-assets.mjs") < source.indexOf("attest-build-provenance"),
+    );
+    assert.match(source, /SOURCE_TAG#refs\/tags\//);
+  }
+});
+
+test("npm release offers a main-only canary with trusted publishing", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(
+    workflow,
+    /if: github\.event_name == 'workflow_dispatch'[\s\S]*?REF: \${{ github\.ref }}[\s\S]*?run: test "\$REF" = refs\/heads\/main/,
+  );
+  assert.match(workflow, /default: "@getpaseo\/highlight"/);
+  assert.match(workflow, /dry_run:[\s\S]*?default: false/);
+  assert.match(workflow, /--tag canary/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /contents: read/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN/);
+  const actions = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)];
+  assert.ok(actions.length > 0);
+  for (const [, action] of actions) assert.match(action, /@[a-f0-9]{40}$/);
 });

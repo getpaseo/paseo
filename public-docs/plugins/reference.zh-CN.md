@@ -287,21 +287,23 @@ export async function openDocumentation() {
 
 请直接在用户交互中调用该函数，以便浏览器允许打开新标签页。
 
-| 平台          | 外部链接                            | `navigation.openBrowser`             |
-| ------------- | ----------------------------------- | ------------------------------------ |
-| Electron      | 系统浏览器                          | 可用；创建一个本地工作区浏览器标签页 |
-| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页 | `undefined`                          |
-| iOS / Android | 操作系统的 URL 处理程序             | `undefined`                          |
+| 平台          | 外部链接                                                      | `navigation.openBrowser`             |
+| ------------- | ------------------------------------------------------------- | ------------------------------------ |
+| Electron      | HTTP(S) 打开系统浏览器；自定义应用协议经过确认弹窗            | 可用；创建一个本地工作区浏览器标签页 |
+| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页；浏览器处理自定义应用协议 | `undefined`                          |
+| iOS / Android | HTTP(S) 交给系统处理；自定义应用协议经过应用内确认弹窗        | `undefined`                          |
+
+可导航的 `paseo://` 链接（例如 `paseo://h/<serverId>/agent/<agentId>`）在所有平台上都在 Paseo 应用内直接导航，而不会跳转到操作系统。
 
 #### ExternalLink 属性 {#externallink-props}
 
-| 属性                            | 是否必填 | 行为 / 默认值                      |
-| ------------------------------- | -------- | ---------------------------------- |
-| `href: string`                  | 是       | 绝对的 HTTP(S) 目标地址            |
-| `children: ReactNode`           | 是       | 链接文本或内联的 React Native 内容 |
-| `accessibilityLabel: string`    | 否       | 覆盖从内容推导出的无障碍名称       |
-| `testID: string`                | 否       | 测试标识符；默认不设置             |
-| `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志   |
+| 属性                            | 是否必填 | 行为 / 默认值                                                 |
+| ------------------------------- | -------- | ------------------------------------------------------------- |
+| `href: string`                  | 是       | 目标地址（HTTP(S)、自定义应用协议或可导航的 `paseo://` 链接） |
+| `children: ReactNode`           | 是       | 链接文本或内联的 React Native 内容                            |
+| `accessibilityLabel: string`    | 否       | 覆盖从内容推导出的无障碍名称                                  |
+| `testID: string`                | 否       | 测试标识符；默认不设置                                        |
+| `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志                              |
 
 #### 打开工作区浏览器 {#open-a-workspace-browser}
 
@@ -346,14 +348,14 @@ openBrowser({ url, workspaceId: remoteWorkspaceId, serverId: remoteServerId });
 
 #### 错误与拒绝 {#errors-and-refusal}
 
-| 条件                                             | 结果                                                                   |
-| ------------------------------------------------ | ---------------------------------------------------------------------- |
-| 外部 URL 格式错误或使用非 HTTP(S) 协议           | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
-| 操作系统打开失败                                 | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
-| 浏览器拦截了新的外部标签页                       | 无法与成功的 `noopener` 打开区分                                       |
-| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议 | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
-| 应用内浏览器的工作区 ID 为空                     | 在创建标签页之前抛出 `workspaceId is required.`                        |
-| 目标主机/工作区未知，或其工作区列表尚未加载      | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
+| 条件                                                | 结果                                                                   |
+| --------------------------------------------------- | ---------------------------------------------------------------------- |
+| 外部 URL 格式错误、使用被阻止的协议，或用户取消授权 | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
+| 操作系统打开失败                                    | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
+| 浏览器拦截了新的外部标签页                          | 无法与成功的 `noopener` 打开区分                                       |
+| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议    | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
+| 应用内浏览器的工作区 ID 为空                        | 在创建标签页之前抛出 `workspaceId is required.`                        |
+| 目标主机/工作区未知，或其工作区列表尚未加载         | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
 
 跨客户端的、带类型的主机范围持久化请使用[设置 API](#settings-screens)。打开你自己注册的贡献请使用 `openSettings` 和 `openScreen`，打开面板请使用[工作区布局](#workspace-layout)句柄。
 
@@ -936,6 +938,8 @@ export default function contribute(client: PluginClientContext) {
 
 `Content` 接收 `theme`、`host`、`layout`、`close()` 和 `openScreen(input)`。打开界面会关闭弹出框。
 
+弹出框向插件组件提供受边界约束的原始画布，宿主不添加外层滚动容器或外边距（宽布局下 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大高度占屏幕 80% 并由宿主处理底部安全区留空的底部面板）。请自行设置内边距，并使用来自 `@getpaseo/plugin/client/ui` 的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（例如 `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`），同一套布局在桌面弹出框与移动端底部面板中表现一致。
+
 用 `@getpaseo/plugin/client/ui` 中的侧边栏组件渲染该项：
 
 | 组件               | 属性与行为                                                                                                                                                                                                                                             |
@@ -952,7 +956,7 @@ import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
   return (
-    <Pressable onPress={() => openScreen({ screenId: "sync" })}>
+    <Pressable style={{ padding: 12 }} onPress={() => openScreen({ screenId: "sync" })}>
       <Text style={{ color: theme.colors.foreground }}>Open sync history</Text>
     </Pressable>
   );
@@ -1250,9 +1254,9 @@ export function Overseer() {
 当 React Native 的滚动组件会与 Paseo 的手势冲突时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref。
 
 - **所有水平滚动区域**，无论位于哪个界面：标签页、标签条、宽表格、代码。设置 `horizontal` 后，从列表上开始的横向滑动会滚动列表。在手机上，它不会打开或关闭侧边面板；在底部面板中，它不会拖动底部面板。在 iOS 和 Android 上，`react-native` 的水平滚动组件可能会把这次滑动让给侧边面板。
-- **弹窗中的所有滚动区域。** 在紧凑布局的底部面板中，列表与底部面板共享拖动手势，详见下文。
+- **弹窗或弹出框中的所有滚动区域。** 在紧凑布局的底部面板中，列表与底部面板共享拖动手势，详见下文。弹出框没有宿主滚动包装，因此请用 `<ScrollView>` 或 `<FlatList>`（在 `<View style={{ flex: 1, minHeight: 0 }}>` 容器内设置 `style={{ flex: 1 }}`）包裹可滚动主体；它们在桌面弹出框中渲染普通滚动容器，在紧凑底部面板中渲染适配面板手势的滚动容器。
 
-在弹窗之外，垂直滚动区域无论从哪里导入，行为都相同。不要直接导入底部面板库或手势库。
+在弹窗和弹出框之外，垂直滚动区域无论从哪里导入，行为都相同。不要直接导入底部面板库或手势库。
 
 只使用一个垂直滚动的所有者：要么是默认的弹窗主体，要么是你自己的、配合 `scrollable={false}` 使用的列表。在默认可滚动主体中嵌套一个固定高度的垂直列表，可能会在 Android 上与底部面板争夺手势。水平滚动可以与宿主的垂直主体共存。
 
@@ -1755,15 +1759,16 @@ export default function contribute(client: PluginClientContext) {
 
 `addWorkspacePanel` 和 `addAgentPanel` 的字段：
 
-| 字段        | 是否必填 | 含义                                                                                                               |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `id`        | 是       | 插件内部的面板 ID。                                                                                                |
-| `title`     | 是       | 工作区标签页的标题。                                                                                               |
-| `icon`      | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                |
-| `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。                                                                 |
-| `params`    | 否       | 用于验证扁平 `string \| number \| undefined` 调用方输入的 Zod schema（`addAgentPanel` 由宿主自动附加 `agentId`）。 |
-| `identity`  | 否       | `(params) => string` 合并键函数。相同键复用同一标签页；省略时按工作区（或按 `agentId`）只保留一个标签页。          |
-| `Component` | 是       | 接收 `PluginWorkspacePanelProps<Params>` 或 `PluginAgentPanelProps<ExtraParams>` 的 React Native 组件。            |
+| 字段        | 是否必填 | 含义                                                                                                                          |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是       | 插件内部的面板 ID。                                                                                                           |
+| `title`     | 是       | 工作区标签页的标题。                                                                                                          |
+| `icon`      | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                           |
+| `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。                                                                            |
+| `minWidth`  | 否       | 在桌面端 Explorer 中显示时的最小宽度（像素，必须为正有限数）。在移动端浮层中忽略，并受主工作区至少保留 360px 宽度的上限约束。 |
+| `params`    | 否       | 用于验证扁平 `string \| number \| undefined` 调用方输入的 Zod schema（`addAgentPanel` 由宿主自动附加 `agentId`）。            |
+| `identity`  | 否       | `(params) => string` 合并键函数。相同键复用同一标签页；省略时按工作区（或按 `agentId`）只保留一个标签页。                     |
+| `Component` | 是       | 接收 `PluginWorkspacePanelProps<Params>` 或 `PluginAgentPanelProps<ExtraParams>` 的 React Native 组件。                       |
 
 每个面板都接收 `PluginPanelProps<Params>`，包含 `theme`、`host`、`layout`、`navigation`、`openScreen`、
 `workspaceId`、只读的 `params`、`revision` 和 `tab`：
@@ -2067,13 +2072,14 @@ export default function contribute(client: PluginClientContext) {
 
 `addFilePanel` 接收一个 `PluginFilePanelContribution`，并返回一个幂等的清理函数。客户端入口被卸载时，Paseo 也会移除该注册。
 
-| 字段        | 必填 | 含义                                                                           |
-| ----------- | ---- | ------------------------------------------------------------------------------ |
-| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                    |
-| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。 |
-| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                            |
-| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。           |
-| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                           |
+| 字段        | 必填 | 含义                                                                                                                          |
+| ----------- | ---- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                                                                   |
+| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。                                                |
+| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                           |
+| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。                                                          |
+| `minWidth`  | 否   | 在桌面端 Explorer 中显示时的最小宽度（像素，必须为正有限数）。在移动端浮层中忽略，并受主工作区至少保留 360px 宽度的上限约束。 |
+| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                                                                          |
 
 扩展名不带前导点，匹配时不区分大小写。文件名按完整的 basename 匹配，区分大小写。选择器不包含路径、glob 或通配符。只按文件名选择时，请使用 `extensions: []`。至少需要一个扩展名或文件名。
 
@@ -2178,6 +2184,42 @@ hook 的重新读取会采用磁盘上的版本，因此下一次写入会覆盖
 
 - [PDF 面板](https://github.com/getpaseo/paseo/tree/main/plugin-examples/pdf-panel)：`useFileUrl` 搭配 `Loading` 和 `DocumentFrame`。
 - [Markdown 面板](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-panel)：打包的 CodeMirror 编辑器，只读取一次、用 `writeText` 保存并处理冲突，在原生平台上显示只读文本。
+
+## HtmlFrame {#htmlframe}
+
+从 `@getpaseo/plugin/client/ui` 导入 `HtmlFrame`，即可在所有平台的隔离框架中运行由智能体编写或来自第三方的 HTML。它适用于任何界面，不限于文件面板。
+
+```tsx
+import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
+
+const ref = useRef<HtmlFrameHandle>(null);
+<HtmlFrame
+  ref={ref}
+  html={html}
+  csp={{ resourceDomains: ["https://cdn.jsdelivr.net/npm/"] }}
+  onMessage={(message) => console.log(message)}
+/>;
+```
+
+| 属性                  | 含义                                                                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | 完整文档或片段。Paseo 会在其前面加上 doctype、策略、viewport 和引导脚本。                                                               |
+| `csp.resourceDomains` | 脚本、样式、图片、字体和媒体可使用的来源：`https://host[:port][/path/]`，主机可带前导 `*.`。                                            |
+| `csp.connectDomains`  | fetch、XHR、WebSocket 和 EventSource 可访问的来源：`https://…` 或 `wss://…`。默认没有。                                                 |
+| `autoHeight`          | 以 px 为单位的 `{ min, max }`（默认 `{ min: 80, max: 1400 }`），或 `false` 以使用 `height`。`100vh` 布局请使用 `fill` 或固定 `height`。 |
+| `height`、`fill`      | 固定高度（省略 `autoHeight` 或设为 `false` 时，或搭配 `autoHeight` 作为初始高度），或填满父容器（`flex: 1`）。                          |
+| `scrollEnabled`       | 是否在框架内滚动。自动高度时默认关闭（内容超过 `max` 时开启），其他情况默认开启。                                                       |
+| `active`              | `false` 会在 Web 和原生平台上卸载框架，并保留与上次高度相同的占位。                                                                     |
+| `onContentHeight`     | 接收 `{ height }`（页面测得的内容高度，px，未经限制）。                                                                                 |
+| `onMessage`           | 页面通过 `window.parent.postMessage(value, "*")` 发送的每个 JSON 值。                                                                   |
+| `onError`             | 接收带判别字段的 `HtmlFrameErrorEvent`（`type` 为 `"csp"`、`"script"`、`"message"`、`"navigation"` 或 `"load"`）和 `message`。          |
+| `onLoad`、`testID`    | 加载回调和测试标识。                                                                                                                    |
+
+`ref.postMessage(value)` 会把 JSON 值作为 `message` 事件交给页面，事件的 `source` 是 `window.parent`。两个方向每条消息上限都是 4 MB。页面加载完成之前发送的消息会先保留，待加载完成后再投递；但页面可能更晚才注册监听器，所以应让页面先发一条消息表明自己已就绪。
+
+页面不能使用存储、Cookie、弹窗、表单、下载或导航，除 `csp` 中的来源外也没有网络。页面可以读取 `document.documentElement.dataset.paseoPlatform`，其值为 `"ios"`、`"android"` 或 `"web"`。只接受 `https` 和 `wss` 来源；仅通配符、仅协议、`http`、IP 地址和带引号的条目都会被丢弃，并通过 `onError`（`type: "csp"`）报告。浏览器无法在请求发出前阻止页面导航自身：在 Web 上，框架会被替换为空白页、清空待发消息并通过 `onError` 报告 `type: "navigation"`；在原生平台上，该导航会被拒绝。页面在框架内能读取到的任何内容，都可以发送到 `connectDomains` 中的来源，所以只列出用户已批准的来源。
+
+**版本要求：** 早于引入 `HtmlFrame` 版本的旧版应用不会导出它（`HtmlFrame` 为 `undefined`）。可在运行时通过 `if (HtmlFrame)` 在旧版应用中回退，或在该版本发布后在 `paseo-plugin.json` 中设置 `requirements.app`（或 `requirements.paseo`）。
 
 ## Command Center 条目 {#command-center-items}
 
@@ -2520,7 +2562,7 @@ Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否�
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。    |
 | `openPopover(Content)`    | 在宽布局中锚定于按下的胶囊上方打开 `Content`，在紧凑布局中以底部面板打开。 |
 
-`Content` 接收 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）。打开界面会关闭弹出框。
+`Content` 接收 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
 
 使用 `@getpaseo/plugin/client/ui` 中的 `ComposerPill` 渲染，或在无需显示时返回 `null`（返回 `null` 不会在轨道中留下空隙）。抛出错误的项不会渲染，轨道其余部分继续正常工作。
 
@@ -2543,7 +2585,7 @@ import { Text, View } from "react-native";
 
 function ReviewSummary({ theme }: PluginPopoverProps) {
   return (
-    <View>
+    <View style={{ padding: 12 }}>
       <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
     </View>
   );
@@ -2689,9 +2731,7 @@ const behavior: PluginButtonBehavior = {
 尺寸内渲染一个 React Native 图标或指示器。图标槽的边界和所有指针交互都由 Paseo 负责。图标组件可以使用
 插件 hook。
 
-`PluginButtonContentProps` 包含 `theme`、`host`、`layout`、目标上下文以及 `close()`。只渲染主体；锚定、
-滚动、内边距和底部面板的呈现由 Paseo 负责。内容可以使用 `usePaseo`、`useRpc`、`useWorkspace`、
-`useAgent` 以及该安装的 React Query 缓存。
+`PluginButtonContentProps` 包含 `theme`、`host`、`layout`、目标上下文以及 `close()`。锚定、尺寸边界（桌面端 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大 80% 高度并包含底部安全区留空的底部面板）以及面板呈现由 Paseo 负责；宿主向你的组件传递没有滚动包装与外层内边距的原始画布。请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 中的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（在 `<View style={{ flex: 1, minHeight: 0 }}>` 内放置 `Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer`），使同一套布局在桌面弹出框和移动端底部面板中表现一致。内容可以使用 `usePaseo`、`useRpc`、`useWorkspace`、`useAgent` 以及该安装的 React Query 缓存。
 
 目标上下文是以下之一：
 

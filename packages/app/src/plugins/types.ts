@@ -54,6 +54,7 @@ export type PluginWorkspacePanelContribution =
       icon: PluginIcon;
       context: "workspace";
       locations?: readonly PluginPanelLocation[];
+      minWidth?: number;
       paramsSchema?: PluginPanelParamsSchema;
       identity?: (params: PluginPanelTargetParams) => string;
       Component: ComponentType<PluginWorkspacePanelProps<PluginPanelTargetParams>>;
@@ -64,6 +65,7 @@ export type PluginWorkspacePanelContribution =
       icon: PluginIcon;
       context: "agent";
       locations?: readonly PluginPanelLocation[];
+      minWidth?: number;
       paramsSchema?: PluginPanelParamsSchema;
       identity?: (params: PluginAgentPanelParams & PluginPanelTargetParams) => string;
       Component: ComponentType<PluginAgentPanelProps<PluginPanelTargetParams>>;

@@ -1060,7 +1060,7 @@ describe("reaching the handle outside a panel", () => {
     if (item?.presentation.kind !== "action" || !("run" in item)) {
       throw new Error(`No Command Center item ${itemId}`);
     }
-    await item.run();
+    await item.run?.();
     expect(errors).toEqual([]);
   }
 

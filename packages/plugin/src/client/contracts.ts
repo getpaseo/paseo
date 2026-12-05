@@ -198,6 +198,11 @@ interface PluginWorkspacePanelBase<Text extends PluginText = string> {
   title: Text;
   icon: PluginIcon;
   locations?: readonly PluginPanelLocation[];
+  /**
+   * Minimum width in px when shown in desktop Explorer. Ignored on compact/mobile overlays
+   * and capped so the main workspace keeps >= 360px.
+   */
+  minWidth?: number;
 }
 
 /**
@@ -281,6 +286,11 @@ export interface PluginFilePanelContribution<Text extends PluginText = string> {
   icon: PluginIcon;
   /** Extensions without the dot, case-insensitive, and exact filenames. */
   files: { extensions: readonly string[]; filenames?: readonly string[] };
+  /**
+   * Minimum width in px when shown in desktop Explorer. Ignored on compact/mobile overlays
+   * and capped so the main workspace keeps >= 360px.
+   */
+  minWidth?: number;
   Component: ComponentType<PluginFilePanelProps>;
 }
 
