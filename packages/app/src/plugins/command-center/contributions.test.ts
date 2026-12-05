@@ -110,6 +110,7 @@ function plugin(onAgentSelect: AgentCommandItem["onSelect"]): InstalledPlugin {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [

@@ -233,6 +233,7 @@ export class PluginRegistry {
         workspaceRowBadgeItems: [],
         filePanels: [],
         composerItems: [],
+        composerSections: [],
         composerPillItems: [],
         newWorkspaceItems: [],
         workspacePanels: [],
