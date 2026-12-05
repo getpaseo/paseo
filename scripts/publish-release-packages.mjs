@@ -136,11 +136,7 @@ async function defaultVersionCheck(pkg, version) {
   }
 }
 
-async function isPackageVersionPublished(
-  pkg,
-  version,
-  { checkVersion, sleep, transientAsMissing = false },
-) {
+async function isPackageVersionPublished(pkg, version, { checkVersion, sleep }) {
   const spec = `${pkg}@${version}`;
   for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
     const result = await checkVersion(pkg, version);
@@ -168,7 +164,6 @@ async function isPackageVersionPublished(
       continue;
     }
 
-    if (transientAsMissing && isTransientNpmError(combined)) return false;
     throw new Error(`Failed checking whether ${spec} is published:\n${combined}`);
   }
   return false;
@@ -180,34 +175,42 @@ async function waitForPackageVisibility(
   {
     checkVersion,
     sleep,
+    now = Date.now,
     visibilityAttempts = VISIBILITY_ATTEMPTS,
     visibilityPollMs = VISIBILITY_POLL_MS,
+    visibilityTimeoutMs = 600_000,
   },
 ) {
   const spec = `${pkg}@${version}`;
+  const deadline = now() + visibilityTimeoutMs;
   for (let attempt = 1; attempt <= visibilityAttempts; attempt += 1) {
-    if (
-      await isPackageVersionPublished(pkg, version, {
-        checkVersion,
-        sleep,
-        transientAsMissing: true,
-      })
-    ) {
-      return;
+    const result = await checkVersion(pkg, version);
+    if (result.status === 0 && JSON.parse(result.stdout) === version) return;
+    const combined = outputOf(result);
+    if (result.status !== 0 && !isNotFoundOutput(combined) && !isTransientNpmError(combined)) {
+      throw new Error(`Failed checking whether ${spec} is published:\n${combined}`);
     }
-    if (attempt < visibilityAttempts) {
-      console.log(`Waiting for ${spec} to appear on npm (${attempt}/${visibilityAttempts})...`);
-      await sleep(visibilityPollMs);
-    }
+    const remaining = deadline - now();
+    if (attempt === visibilityAttempts || remaining <= 0) break;
+    console.log(`Waiting for ${spec} to appear on npm (${attempt}/${visibilityAttempts})...`);
+    await sleep(Math.min(visibilityPollMs, remaining));
+    if (now() >= deadline) break;
   }
-  throw new Error(`${spec} did not become visible on npm after ${visibilityAttempts} checks.`);
+  throw new Error(
+    `${spec} did not become visible on npm after ${visibilityAttempts} checks or the visibility timeout.`,
+  );
+}
+
+async function verifyVisibility(packages, version, dryRun, deps) {
+  if (!dryRun)
+    await Promise.all(packages.map((pkg) => waitForPackageVisibility(pkg, version, deps)));
 }
 
 async function publishOnePackage(
   pkg,
   version,
   { beta, canary, dryRun, otp },
-  { runNpm, sleep, checkVersion },
+  { runNpm, sleep, checkVersion, writeStdout, writeStderr },
 ) {
   const spec = `${pkg}@${version}`;
   if (!dryRun && (await isPackageVersionPublished(pkg, version, { checkVersion, sleep }))) {
@@ -232,9 +235,9 @@ async function publishOnePackage(
     const result = runNpm(args, { interactive: !dryRun });
     if (result.status === 0) {
       if (result.stdout) {
-        process.stdout.write(result.stdout);
+        writeStdout(result.stdout);
       }
-      if (result.stderr) process.stderr.write(result.stderr);
+      if (result.stderr) writeStderr(result.stderr);
       return;
     }
 
@@ -260,7 +263,14 @@ async function publishOnePackage(
 async function syncBetaDistTags(
   version,
   { otp },
-  { runNpm, sleep, distTagAttempts = VISIBILITY_ATTEMPTS, distTagPollMs = VISIBILITY_POLL_MS },
+  {
+    runNpm,
+    sleep,
+    writeStdout,
+    writeStderr,
+    distTagAttempts = VISIBILITY_ATTEMPTS,
+    distTagPollMs = VISIBILITY_POLL_MS,
+  },
 ) {
   let distTags = {};
   for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
@@ -292,8 +302,8 @@ async function syncBetaDistTags(
     for (let attempt = 1; attempt <= distTagAttempts; attempt += 1) {
       const result = runNpm(distTagArgs, { interactive: true });
       if (result.status === 0) {
-        if (result.stdout) process.stdout.write(result.stdout);
-        if (result.stderr) process.stderr.write(result.stderr);
+        if (result.stdout) writeStdout(result.stdout);
+        if (result.stderr) writeStderr(result.stderr);
         break;
       }
       const combined = outputOf(result);
@@ -382,8 +392,7 @@ async function publishCanary(options, version, { dryRun, otp }, deps) {
   for (const pkg of packages) {
     await publishOnePackage(pkg, version, { canary: true, dryRun, otp }, deps);
   }
-  if (!dryRun)
-    await Promise.all(packages.map((pkg) => waitForPackageVisibility(pkg, version, deps)));
+  await verifyVisibility(packages, version, dryRun, deps);
 }
 
 function validatePublishOptions(options) {
@@ -392,32 +401,8 @@ function validatePublishOptions(options) {
   }
 }
 
-function makeRuntime(deps) {
-  const runNpm = deps.runNpm ?? defaultRunNpm;
-  const sleep = deps.sleep ?? defaultSleep;
-  const runtime = {
-    ...deps,
-    runNpm,
-    sleep,
-    checkVersion: deps.checkVersion ?? defaultVersionCheck,
-  };
-  return runtime;
-}
-
-export async function publishReleasePackages(options = {}, deps = {}) {
-  validatePublishOptions(options);
-  const runtime = makeRuntime(deps);
-  const { runNpm, sleep } = runtime;
+function releaseIsBeta(version, options) {
   let beta = Boolean(options.beta);
-  const dryRun = Boolean(options.dryRun);
-  const otp = typeof options.otp === "string" ? options.otp.trim() : "";
-  const version =
-    options.version ?? JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
-
-  if (options.canarySuffix !== undefined) {
-    return publishCanary(options, version, { dryRun, otp }, runtime);
-  }
-
   const parsed = parseReleaseVersion(version);
   if (options.tag) {
     if (options.tag !== `v${version}`)
@@ -435,6 +420,33 @@ export async function publishReleasePackages(options = {}, deps = {}) {
     );
   }
 
+  return beta;
+}
+
+export async function publishReleasePackages(options = {}, deps = {}) {
+  validatePublishOptions(options);
+  const runNpm = deps.runNpm ?? defaultRunNpm;
+  const sleep = deps.sleep ?? defaultSleep;
+  const runtime = {
+    ...deps,
+    runNpm,
+    sleep,
+    checkVersion: deps.checkVersion ?? defaultVersionCheck,
+    writeStdout: deps.writeStdout ?? ((text) => process.stdout.write(text)),
+    writeStderr: deps.writeStderr ?? ((text) => process.stderr.write(text)),
+  };
+  let beta = Boolean(options.beta);
+  const dryRun = Boolean(options.dryRun);
+  const otp = typeof options.otp === "string" ? options.otp.trim() : "";
+  const version =
+    options.version ?? JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
+
+  if (options.canarySuffix !== undefined) {
+    return publishCanary(options, version, { dryRun, otp }, runtime);
+  }
+
+  beta = releaseIsBeta(version, options);
+
   if (beta && !dryRun) await assertBetaNotSuperseded(version, { runNpm, sleep });
 
   for (const pkg of PUBLISH_WORKSPACES) {
@@ -444,10 +456,7 @@ export async function publishReleasePackages(options = {}, deps = {}) {
   if (!beta && !dryRun) {
     await syncBetaDistTags(version, { otp }, runtime);
   }
-  if (!dryRun)
-    await Promise.all(
-      PUBLISH_WORKSPACES.map((pkg) => waitForPackageVisibility(pkg, version, runtime)),
-    );
+  await verifyVisibility(PUBLISH_WORKSPACES, version, dryRun, runtime);
 }
 
 if (isMainModule(import.meta.url)) {
