@@ -32,7 +32,6 @@ import {
 import {
   buildEffectiveBindings,
   getWorkspaceSwitcherCycleKey,
-  resolveKeyboardShortcut,
 } from "@/keyboard/keyboard-shortcuts";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -45,6 +44,7 @@ import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-disp
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SwitcherWorkspaceCandidate } from "./candidates";
+import { resolveSwitcherHudKeyAction } from "./hud-key-action";
 import {
   getWorkspaceSwitcherSnapshot,
   subscribeWorkspaceSwitcher,
@@ -71,17 +71,6 @@ const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-
-function parseQuickDigit(event: KeyboardInputEvent): number | null {
-  const codeMatch = /^(?:Digit|Numpad)([1-5])$/.exec(event.code);
-  if (codeMatch) {
-    return Number(codeMatch[1]);
-  }
-  if (/^[1-5]$/.test(event.key)) {
-    return Number(event.key);
-  }
-  return null;
-}
 
 function formatReleaseModifierLabel(modifier: SwitcherReleaseModifier): string {
   const os = getShortcutOs();
@@ -150,64 +139,30 @@ export function WorkspaceSwitcherHud() {
 
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent): boolean => {
-      if (event.key === "Escape" || event.code === "Escape") {
-        event.preventDefault();
-        handleCancel();
-        return true;
-      }
-      if (event.key === "Enter" || event.code === "Enter") {
-        event.preventDefault();
-        commitSelected();
-        return true;
-      }
-      if (event.key === "ArrowDown" || event.code === "ArrowDown") {
-        event.preventDefault();
-        workspaceSwitcherSession.step(1);
-        return true;
-      }
-      if (event.key === "ArrowUp" || event.code === "ArrowUp") {
-        event.preventDefault();
-        workspaceSwitcherSession.step(-1);
-        return true;
-      }
-      if (event.key === "Tab" || event.code === "Tab") {
-        event.preventDefault();
-        workspaceSwitcherSession.step(event.shiftKey ? -1 : 1);
-        return true;
-      }
-
-      const digit = parseQuickDigit(event);
-      if (digit !== null) {
-        event.preventDefault();
-        commitIndex(digit - 1);
-        return true;
-      }
-
-      // Support repeated taps of the active switcher binding (for example Alt+` / Alt+Shift+`
-      // on web, or any custom rebind) while the HUD is open.
-      const resolved = resolveKeyboardShortcut({
+      const action = resolveSwitcherHudKeyAction({
         event,
-        context: {
-          isMac,
-          usesDesktopBindings,
-          focusScope: "other",
-          commandCenterOpen: false,
-        },
-        chordState: { candidateIndices: [], step: 0, timeoutId: null },
-        onChordReset: () => {},
         bindings,
+        isMac,
+        usesDesktopBindings,
       });
-      if (
-        resolved.match?.action === "workspace.switcher.cycle" &&
-        resolved.match.payload &&
-        "delta" in resolved.match.payload
-      ) {
-        event.preventDefault();
-        workspaceSwitcherSession.step(resolved.match.payload.delta);
-        return true;
+      if (!action) {
+        return false;
       }
-
-      return false;
+      event.preventDefault();
+      switch (action.kind) {
+        case "cancel":
+          handleCancel();
+          return true;
+        case "commit-selected":
+          commitSelected();
+          return true;
+        case "commit-index":
+          commitIndex(action.index);
+          return true;
+        case "step":
+          workspaceSwitcherSession.step(action.delta);
+          return true;
+      }
     },
     [bindings, commitIndex, commitSelected, handleCancel, isMac],
   );
