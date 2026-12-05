@@ -14261,6 +14261,23 @@ describe("a child left running by a runtime that stopped without reporting its e
     );
   });
 
+  test("resumes the parent when repairing the child's stored status fails", async () => {
+    await withStrandedChild(async ({ manager, parentId, providerHistory, backend, load }) => {
+      providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z"));
+      backend.failNextSetChild = true;
+
+      expect(await load()).toMatchObject({ lifecycle: "idle" });
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "running",
+      );
+
+      expect(await manager.reconcileProviderHistory(parentId)).toEqual({ kind: "unchanged" });
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "failed",
+      );
+    });
+  });
+
   test("resuming the parent keeps it running when the provider history has no ending", async () => {
     await withStrandedChild(async ({ manager, parentId, events, load }) => {
       await load();

@@ -6373,7 +6373,14 @@ export class AgentManager {
       });
     }
     if (timelineInit.kind === "kept") {
-      await this.settleKeptProviderSubagents(managed.id, session);
+      try {
+        await this.settleKeptProviderSubagents(managed.id, session);
+      } catch (error) {
+        this.logger.warn(
+          { err: error, agentId: managed.id },
+          "Failed to settle stored provider subagents during resume",
+        );
+      }
     }
     if (session.initialTimeline?.length) {
       // Opening notices belong once on a newly created timeline; imported and kept histories
