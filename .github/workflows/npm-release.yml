@@ -5,6 +5,10 @@ on:
     tags:
       - "v*"
 
+concurrency:
+  group: npm-release
+  queue: max
+
 permissions:
   contents: read
   id-token: write

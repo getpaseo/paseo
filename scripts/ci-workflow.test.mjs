@@ -1195,3 +1195,25 @@ test("each desktop release job attests and checksums its uploaded assets", () =>
     assert.ok(workflow.includes(`release/*.${extension}`));
   }
 });
+
+test("release attestation jobs require checkout to match the workflow commit", () => {
+  for (const [file, names] of [
+    ["desktop-release.yml", ["publish-macos", "publish-linux", "publish-windows"]],
+    ["android-apk-release.yml", ["publish-android-apk"]],
+  ]) {
+    const jobs = jobBlocks(readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8"));
+    for (const name of names) {
+      const job = jobs.get(name).join("\n");
+      assert.match(job, /git rev-parse HEAD/);
+      assert.match(job, /GITHUB_SHA/);
+      assert.ok(job.indexOf("git rev-parse HEAD") < job.indexOf("attest-build-provenance"));
+    }
+  }
+});
+
+test("npm publication serializes releases and runs checksum tests in CI", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /concurrency:\s*\n\s*group: npm-release\s*\n\s*queue: max/);
+  const ci = readFileSync(ciWorkflowPath, "utf8");
+  assert.match(ci, /Validate CI contracts\n\s*run:.*scripts\/release-checksums\.test\.mjs/);
+});

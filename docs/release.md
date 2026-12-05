@@ -61,6 +61,8 @@ Before the first release using this workflow, configure each of `@getpaseo/highl
 
 The tag push starts `NPM Release`. Rerun the failed workflow from GitHub Actions if publication fails. npm generates provenance for successful trusted publishes.
 
+For manual Desktop or Android release runs, select the release tag as the workflow ref. The checked-out commit must match the workflow commit for the GitHub attestation. The Android attestation records the workflow that requested and downloaded the EAS build; it does not independently attest the EAS builder.
+
 ## Main stays open
 
 Merge normal PRs into `main` at any time, including while a beta soaks or a release is being
