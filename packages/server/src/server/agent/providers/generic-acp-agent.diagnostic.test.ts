@@ -8,6 +8,7 @@ import { describe, expect, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { runProviderRefreshWithDeadline } from "../provider-refresh-deadline.js";
 import { buildVersionProbeCommand, GenericACPAgentClient } from "./generic-acp-agent.js";
+import { KiroACPAgentClient } from "./kiro-acp-agent.js";
 
 const TEST_ACP_TIMEOUT_MS = 1_000;
 
@@ -24,6 +25,78 @@ function historyBudgetClock(): () => number {
 }
 
 describe("GenericACPAgentClient diagnostics", () => {
+  test("lists saved Kiro conversations from both engines and replays each with its own engine", async () => {
+    await withFakeACPAgent("kiro-import", async (scriptPath, mode, testDir) => {
+      const client = new KiroACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode, "", "", "", testDir, "", "acp"],
+      });
+
+      const sessions = await client.listImportableSessions({ cwd: testDir, limit: 2 });
+      expect(sessions).toMatchObject([
+        { providerHandleId: "sess_v3", title: "V3 conversation", firstPromptPreview: "V3 prompt" },
+        { providerHandleId: "legacy-kiro", title: "V2 conversation" },
+      ]);
+      await expect(
+        client.listImportableSessions({ cwd: testDir, limit: 1 }),
+      ).resolves.toMatchObject([{ providerHandleId: "sess_v3" }]);
+      for (const [sessionId, text] of [
+        ["legacy-kiro", "V2 prompt"],
+        ["sess_v3", "V3 prompt"],
+      ]) {
+        const session = await client.resumeSession({
+          provider: "acp",
+          sessionId,
+          metadata: { cwd: testDir },
+        });
+        try {
+          const history = await Array.fromAsync(session.streamHistory());
+          expect(history).toContainEqual(
+            expect.objectContaining({ type: "timeline", item: expect.objectContaining({ text }) }),
+          );
+        } finally {
+          await session.close();
+        }
+      }
+    });
+  });
+
+  test("can replay an existing Kiro V2 session when new sessions are configured for V3", async () => {
+    await withFakeACPAgent("kiro-import", async (scriptPath, mode, testDir) => {
+      const client = new KiroACPAgentClient({
+        logger: createTestLogger(),
+        command: [
+          process.execPath,
+          scriptPath,
+          mode,
+          "",
+          "",
+          "",
+          testDir,
+          "",
+          "acp",
+          "--agent-engine",
+          "v3",
+        ],
+      });
+      const session = await client.resumeSession({
+        provider: "acp",
+        sessionId: "legacy-kiro",
+        metadata: { cwd: testDir },
+      });
+      try {
+        await expect(Array.fromAsync(session.streamHistory())).resolves.toContainEqual(
+          expect.objectContaining({
+            type: "timeline",
+            item: expect.objectContaining({ text: "V2 prompt" }),
+          }),
+        );
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   test("filters empty ACP sessions by replaying history and returns prompt previews", async () => {
     await withFakeACPAgent("history-list", async (scriptPath, mode, testDir) => {
       const closeTracePath = path.join(testDir, "session-close.jsonl");
@@ -337,7 +410,8 @@ async function withFakeACPAgent(
     | "hang-session"
     | "history-list"
     | "history-load-failure"
-    | "history-load-failures",
+    | "history-load-failures"
+    | "kiro-import",
   run: (scriptPath: string, mode: string, testDir: string) => Promise<void>,
 ): Promise<void> {
   await withTempDir("paseo-acp-diagnostic-", async (testDir) => {
@@ -389,6 +463,18 @@ const initializeTracePath = process.argv[4];
 const closeTracePath = process.argv[5];
 const sessionCwd = process.argv[6];
 const loadTracePath = process.argv[7];
+const kiroV3 = process.argv.includes("--agent-engine=v3");
+if (mode === "kiro-import" && process.argv[8] === "chat") {
+  process.stdout.write(JSON.stringify([{
+    cwd: sessionCwd,
+    complete: true,
+    sessions: [
+      { sessionId: "legacy-kiro", source: "v2", title: "V2 conversation", messageCount: 2, updatedAt: "2026-09-04T19:00:00.000Z" },
+      { sessionId: "empty-kiro", source: "v2", title: "Empty", messageCount: 0, updatedAt: "2026-09-04T21:00:00.000Z" },
+    ],
+  }]));
+  return;
+}
 if (pidPath) {
   fs.writeFileSync(pidPath, String(process.pid));
 }
@@ -415,10 +501,11 @@ rl.on("line", (line) => {
       protocolVersion: message.params?.protocolVersion ?? 1,
       agentCapabilities: {
         loadSession:
+          mode === "kiro-import" ||
           mode === "history-list" ||
           mode === "history-load-failure" ||
           mode === "history-load-failures",
-        sessionCapabilities: { close: {}, list: {} },
+        sessionCapabilities: mode === "kiro-import" && !kiroV3 ? {} : { close: {}, list: {} },
       },
     });
     return;
@@ -448,6 +535,31 @@ rl.on("line", (line) => {
     if (closeTracePath) {
       fs.appendFileSync(closeTracePath, JSON.stringify(message.params) + "\\n");
     }
+    send(message.id, {});
+    return;
+  }
+
+  if (mode === "kiro-import" && message.method === "session/list" && kiroV3) {
+    send(message.id, {
+      sessions: [{ sessionId: "sess_v3", cwd: sessionCwd, title: "V3 conversation", updatedAt: "2026-09-04T20:00:00.000Z" }],
+    });
+    return;
+  }
+
+  if (mode === "kiro-import" && message.method === "session/load") {
+    const sessionId = message.params.sessionId;
+    if (kiroV3 !== sessionId.startsWith("sess_")) {
+      sendError(message.id, -32602, "Session unavailable on this engine");
+      return;
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: kiroV3 ? "V3 prompt" : "V2 prompt" } },
+      },
+    }) + "\\n");
     send(message.id, {});
     return;
   }
