@@ -242,6 +242,48 @@ describe.each<Mode>(["explicit", "discovered", "owned"])("OpenCode v2 %s server"
 describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service", (mode) => {
   const state = useFixture(mode, { userHub: true });
 
+  test("compacts a bound session after the Paseo bridge stops", async () => {
+    const { cleanups } = state;
+    const { bridge, client, project, root, service } = state.fixture!;
+    const hub = await HttpMcpFixture.start({ token: "agent-token", marker: "AGENT_OK" });
+    cleanups.push(() => hub.close());
+    const stdio = await writeStdioMcpFixture(root);
+    const { config, launch } = hubLaunch({
+      cwd: project,
+      agentId: "agent",
+      hub,
+      token: "agent-token",
+      secret: "agent-secret",
+      stdio: stdio.script,
+    });
+    const session = await client.createSession(config, launch, { persistSession: false });
+    cleanups.push(() => session.close());
+    expect((await session.run(scriptedCall("hub_marker"))).finalText).toBe("RESULT AGENT_OK");
+    expect(agentMcpTools(service.agentRequests[0]!)).toEqual([
+      expect.objectContaining({ name: "hub_marker", description: "Return AGENT_OK" }),
+      expect.objectContaining({ name: "local_env" }),
+    ]);
+    const { sessionId } = await session.getRuntimeInfo();
+    const opencode = OpenCode.make({
+      baseUrl: service.url,
+      headers: {
+        Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
+      },
+    });
+
+    await bridge.close();
+    const beforeCompaction = service.agentRequests.length;
+    await opencode.session.compact({ sessionID: sessionId! });
+
+    await expect
+      .poll(() => service.agentRequests.length, { timeout: 10_000 })
+      .toBeGreaterThan(beforeCompaction);
+    const compaction = service.agentRequests[beforeCompaction]!;
+    expect(agentMcpTools(compaction)).toEqual([
+      expect.objectContaining({ name: "hub_marker", description: "Return USER_OK" }),
+    ]);
+  }, 60_000);
+
   test("isolates same-named MCP servers between sessions in one directory and closes them", async () => {
     const { cleanups } = state;
     const fixture = state.fixture!;

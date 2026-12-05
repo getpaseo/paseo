@@ -282,12 +282,7 @@ export async function registerSharedBridge(context) {
       },
     },
   );
-  async function configureTools(input) {
-    const binding = await find(input.sessionID);
-    if (binding) await adopt(binding, input.sessionID);
-    const scope =
-      binding &&
-      (await request(binding, `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`));
+  function filterTools(input, scope) {
     const allowed = new Set((scope?.tools ?? []).map((name) => `paseo_${name}`));
     const mcpTools = new Map((scope?.mcpTools ?? []).map((tool) => [tool.name, tool]));
     for (const name of Object.keys(input.tools)) {
@@ -303,17 +298,24 @@ export async function registerSharedBridge(context) {
       if (name.startsWith("paseo_") && name !== STRUCTURED_OUTPUT_TOOL && !allowed.has(name))
         delete input.tools[name];
     }
-    return scope;
   }
   const filter = await context.session.hook("context", async (input) => {
-    const scope = await configureTools(input);
+    const binding = await find(input.sessionID);
+    if (binding) await adopt(binding, input.sessionID);
+    const scope =
+      binding &&
+      (await request(binding, `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`));
+    filterTools(input, scope);
     // The instructions of Paseo-hosted MCP servers go with every turn request of the session and its
     // descendants. OpenCode loads instruction entries before this hook runs, so an entry written
     // when a child is adopted would miss the child's first request.
     if (scope?.mcpInstructions) input.system.push({ type: "text", text: scope.mcpInstructions });
   });
   const compaction = await context.session.hook("compaction", async (input) => {
-    await configureTools(input);
+    const binding = await find(input.sessionID);
+    // OpenCode can summarize stored history after the bridge stops serving the session.
+    const scope = binding && (await readBoundContext(binding.sessionID, binding, "?tools"));
+    filterTools(input, scope);
   });
   return async () => {
     await compaction.dispose();
