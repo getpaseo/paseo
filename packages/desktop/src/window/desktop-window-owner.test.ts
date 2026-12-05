@@ -1,22 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { createDesktopWindowOwner, type OwnedDesktopWindow } from "./desktop-window-owner.js";
 
-function harness(beforeCreate?: Promise<void>) {
-  const windows: OwnedDesktopWindow[] = [];
+interface Target {
+  id: string;
+}
+
+function harness(beforePrimary?: Promise<void>) {
+  const windows: OwnedDesktopWindow<Target>[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
+  const sent: Array<{ webContentsId: number; target: Target }> = [];
   let nextId = 1;
-  let focused: OwnedDesktopWindow | null = null;
+  let focused: OwnedDesktopWindow<Target> | null = null;
   let closeWindow = (_id: number) => {};
-  const owner = createDesktopWindowOwner({
+  const owner = createDesktopWindowOwner<Target>({
     async create(input) {
       launches.push({
         initialRoute: input.initialRoute,
         restoreWindowState: input.restoreWindowState,
       });
-      if (beforeCreate) await beforeCreate;
+      if (input.restoreWindowState) await beforePrimary;
       const id = nextId++;
       closeWindow = input.onClosed;
-      const window: OwnedDesktopWindow = {
+      const window: OwnedDesktopWindow<Target> = {
         webContentsId: id,
         isDestroyed: () => false,
         isVisible: () => true,
@@ -24,6 +29,7 @@ function harness(beforeCreate?: Promise<void>) {
         restore: () => {},
         show: () => {},
         focus: () => {},
+        sendNavigation: (target) => sent.push({ webContentsId: id, target }),
       };
       windows.push(window);
       input.onCreated(id);
@@ -31,12 +37,15 @@ function harness(beforeCreate?: Promise<void>) {
     },
     windows: () => windows,
     focusedWindow: () => focused,
+    navigationRoute: (target) => (target.id === "workspace-path" ? null : `/agent/${target.id}`),
+    deliverNavigation: (_id, target) => target,
   });
   return {
     owner,
     launches,
+    sent,
     windows,
-    setFocused: (window: OwnedDesktopWindow) => {
+    setFocused: (window: OwnedDesktopWindow<Target>) => {
       focused = window;
     },
     close: (id: number) => closeWindow(id),
@@ -56,48 +65,60 @@ describe("desktop window owner", () => {
     expect(h.owner.takePendingProject(2)).toBe("/project/b");
   });
 
-  it("delivers a link to the focused app window", async () => {
+  it("focuses an existing window and delivers navigation through its inbox", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    h.setFocused(h.windows[0]);
+    await h.owner.openOrFocusNavigation({ id: "agent-7" });
+    expect(h.launches).toHaveLength(1);
+    expect(h.sent).toEqual([{ webContentsId: 1, target: { id: "agent-7" } }]);
+  });
+
+  it("prefers the sender window when preferredWindow is specified", async () => {
     const h = harness();
     await h.owner.openPrimary();
     await h.owner.openAdditional();
-    h.setFocused(h.windows[1]);
-    const delivered: number[] = [];
-    await h.owner.openOrFocusLink({
-      initialRoute: "/agent/agent-7",
-      deliver: (windowId) => delivered.push(windowId),
-    });
-    expect(h.launches).toHaveLength(2);
-    expect(delivered).toEqual([2]);
+    h.setFocused(h.windows[0]);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-9" }, { preferredWindow: h.windows[1] });
+    expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-9" } }]);
   });
 
-  it.each(["workspace", "agent"] as const)(
-    "reuses the window when a %s link arrives first and creation has not registered a window",
+  it("delivers a deferred workspace link to its primary window even if a project window gains focus", async () => {
+    const creation = Promise.withResolvers<void>();
+    const h = harness(creation.promise);
+    const target = { id: "workspace-path" };
+    const pending = h.owner.openOrFocusNavigation(target);
+
+    await h.owner.openAdditional({ pendingProjectPath: "/project/other" });
+    const projectWindow = h.windows[0];
+    h.setFocused(projectWindow);
+    creation.resolve();
+    await pending;
+
+    const primaryWindow = h.windows[1];
+    expect(h.sent).toEqual([{ webContentsId: primaryWindow.webContentsId, target }]);
+    expect(h.owner.takePendingProject(projectWindow.webContentsId)).toBe("/project/other");
+  });
+
+  it.each(["workspace-path", "agent-7"])(
+    "shares cold window creation and delivers only the newer link when %s arrives first",
     async (first) => {
       const creation = Promise.withResolvers<void>();
       const h = harness(creation.promise);
-      const delivered: Array<{ link: string; windowId: number }> = [];
-      const links = {
-        workspace: {
-          deliver: (windowId: number) => delivered.push({ link: "workspace", windowId }),
-        },
-        agent: {
-          initialRoute: "/agent/agent-7",
-          deliver: (windowId: number) => delivered.push({ link: "agent", windowId }),
-        },
-      };
-      const latest = first === "workspace" ? "agent" : "workspace";
-      const firstOpen = h.owner.openOrFocusLink(links[first]);
-      expect(h.windows).toHaveLength(0);
-      const secondOpen = h.owner.openOrFocusLink(links[latest]);
+      const latest = { id: first === "workspace-path" ? "agent-7" : "workspace-path" };
+      const earlier = h.owner.openOrFocusNavigation({ id: first });
+      const later = h.owner.openOrFocusNavigation(latest);
       creation.resolve();
-
-      await Promise.all([firstOpen, secondOpen]);
+      await Promise.all([earlier, later]);
 
       expect(h.launches).toEqual([
-        { initialRoute: first === "agent" ? "/agent/agent-7" : null, restoreWindowState: true },
+        {
+          initialRoute: first === "workspace-path" ? null : "/agent/agent-7",
+          restoreWindowState: true,
+        },
       ]);
-      expect(h.windows).toHaveLength(1);
-      expect(delivered).toEqual([{ link: latest, windowId: 1 }]);
+      expect(h.sent).toEqual([{ webContentsId: 1, target: latest }]);
     },
   );
 

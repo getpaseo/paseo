@@ -41,6 +41,13 @@ interface KnownReport {
   label?: string;
 }
 
+interface TargetScope {
+  at: number;
+  usedAt: number;
+  reports: Map<string, KnownReport>;
+  listeners: Set<() => void>;
+}
+
 export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
@@ -61,6 +68,7 @@ interface DiscoverOptions {
   harness?: string;
   /** This scope's last result; a source whose discovery fails keeps its accounts from it. */
   previous?: ReadonlyMap<string, KnownReport>;
+  onSource?: (source: UsageSource, reports: Map<string, KnownReport>) => void;
 }
 
 interface PresentReportOptions {
@@ -92,6 +100,10 @@ export interface ListUsageReportsOptions {
   onReport?: (report: UsageReportEntry) => void;
 }
 
+export type TargetUsageReport =
+  | { id: string; status: "pending"; sourceId: string; sourceLabel: string; account?: string }
+  | { id: string; status: "ready"; entry: UsageReportEntry; stale: boolean };
+
 /**
  * Groups discovered logins by account and caches their usage for five minutes (failures for
  * less, or until the `retryAt` the source gave). Usage an agent observes while working is merged
@@ -105,6 +117,8 @@ export class UsageSourceRegistry {
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
   private readonly byAgent = new Map<string, Map<string, KnownReport>>();
+  private readonly byTarget = new Map<string, TargetScope>();
+  private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
   private readonly cache = new Map<
     string,
     { at: number; staleAt: number; entry: UsageReportEntry }
@@ -131,6 +145,8 @@ export class UsageSourceRegistry {
   register(source: UsageSource): void {
     if (this.sources.has(source.id)) throw new Error(`Duplicate usage source: ${source.id}`);
     this.sources.set(source.id, source);
+    this.byTarget.clear();
+    this.targetDiscovery.clear();
   }
 
   unregister(id: string): void {
@@ -145,6 +161,8 @@ export class UsageSourceRegistry {
     deletePrefixed(this.pending, prefix);
     deletePrefixed(this.failures, prefix);
     this.observedAgents.clear();
+    this.byTarget.clear();
+    this.targetDiscovery.clear();
   }
 
   /** Called with each report the registry updates on its own, outside any list request. */
@@ -163,7 +181,7 @@ export class UsageSourceRegistry {
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
     const reports =
-      this.listeners.size > 0
+      this.listeners.size > 0 || this.byTarget.size > 0
         ? await this.observedReports(agentId)
         : (this.byAgent.get(agentId) ?? new Map<string, KnownReport>());
     for (const [id, report] of reports) {
@@ -235,6 +253,12 @@ export class UsageSourceRegistry {
       this.mergeKnown();
       ids = [...reports.keys()];
     } else if (options.reportIds !== undefined) {
+      reports = new Map(this.known);
+      for (const target of this.byTarget.values()) {
+        for (const [id, report] of target.reports) {
+          if (!reports.has(id)) reports.set(id, report);
+        }
+      }
       ids = options.reportIds;
     } else {
       const [defaults] = await Promise.all([
@@ -270,6 +294,194 @@ export class UsageSourceRegistry {
         ];
       }),
     );
+  }
+
+  /** Resolve launch scopes without adding their accounts to the host usage list. */
+  async resolveTargetReports(
+    scopes: readonly (
+      | Extract<UsageScope, { kind: "session" }>
+      | null
+      | Promise<Extract<UsageScope, { kind: "session" }> | null>
+    )[],
+    { maxWaitMs }: { maxWaitMs: number },
+  ): Promise<TargetUsageReport[][]> {
+    const result: TargetUsageReport[][] = scopes.map(() => []);
+    const tasks = new Map<string, Promise<TargetUsageReport[]>>();
+    const keys: (string | undefined)[] = scopes.map(() => undefined);
+    const latest = new Map<string, TargetUsageReport[]>();
+    const work = scopes.map(async (input, index) => {
+      const scope = await input;
+      if (!scope) return;
+      const key = canonicalJson(scope);
+      keys[index] = key;
+      let task = tasks.get(key);
+      if (!task) {
+        task = this.resolveScopeReports(key, scope, (reports) => {
+          latest.set(key, reports);
+          for (const [i, candidate] of keys.entries()) {
+            if (candidate === key) result[i] = reports;
+          }
+        });
+        tasks.set(key, task);
+      }
+      result[index] = latest.get(key) ?? [];
+      result[index] = await task;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finished = Promise.all(work).then(() => {
+      this.pruneTargets(new Set(keys.filter((key) => key !== undefined)));
+      return undefined;
+    });
+    await Promise.race([
+      finished,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, maxWaitMs));
+      }),
+    ]);
+    clearTimeout(timer);
+    const best = new Map<string, TargetUsageReport>();
+    for (const reports of result)
+      for (const report of reports) {
+        const previous = best.get(report.id);
+        if (!previous || compareTargetReports(report, previous) > 0) best.set(report.id, report);
+      }
+    return result.map((reports) => reports.map((report) => best.get(report.id)!));
+  }
+
+  private async resolveScopeReports(
+    key: string,
+    scope: Extract<UsageScope, { kind: "session" }>,
+    publish: (reports: TargetUsageReport[]) => void,
+  ): Promise<TargetUsageReport[]> {
+    let target = this.byTarget.get(key);
+    if (!target) {
+      target = {
+        at: Number.NEGATIVE_INFINITY,
+        usedAt: this.now(),
+        reports: new Map(),
+        listeners: new Set(),
+      };
+      this.byTarget.set(key, target);
+    }
+    target.usedAt = this.now();
+    const current = target;
+    const hadReports = current.reports.size > 0;
+    let output: TargetUsageReport[] = [];
+    const pending = new Map<string, Promise<void>>();
+    const update = () => {
+      output = [];
+      for (const [id, known] of current.reports) {
+        if (this.sources.get(known.source.id) !== known.source) continue;
+        const cacheKey = resultKey(id, known);
+        const exact = this.cache.get(cacheKey);
+        const shared = [...this.cache.values()].find(
+          (cached) =>
+            cached.entry.id === id &&
+            cached.entry.report.status === "available" &&
+            this.now() < cached.staleAt,
+        );
+        const cached = exact && this.now() < exact.staleAt ? exact : (shared ?? exact);
+        const fresh = cached && this.now() < cached.staleAt;
+        if (cached)
+          output.push({
+            id,
+            status: "ready",
+            entry: presentReport({ entry: cached.entry, known }),
+            stale: !fresh,
+          });
+        else if (known.source.refresh === "manual") {
+          const entry = this.notFetched(id, known);
+          this.writeCache(cacheKey, entry, known.source);
+          output.push({
+            id,
+            status: "ready",
+            entry: presentReport({ entry, known }),
+            stale: false,
+          });
+        } else
+          output.push({
+            id,
+            status: "pending",
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            account: known.label,
+          });
+        if (!fresh && known.source.refresh !== "manual" && !pending.has(cacheKey)) {
+          const request = this.fetchId(id, known).then((entry) => {
+            const position = output.findIndex((report) => report.id === id);
+            if (position >= 0) {
+              output[position] = {
+                id,
+                status: "ready",
+                entry: presentReport({ entry, known }),
+                stale: false,
+              };
+              publish(output.slice());
+            }
+            return undefined;
+          });
+          pending.set(cacheKey, request);
+        }
+      }
+      publish(output.slice());
+    };
+    current.listeners.add(update);
+    let detached = false;
+    try {
+      let discovery = this.targetDiscovery.get(key);
+      if (!discovery && this.now() - current.at >= 60_000) {
+        discovery = this.discover({
+          scope,
+          previous: new Map(current.reports),
+          onSource: (source, reports) => {
+            if (this.byTarget.get(key) !== current || this.sources.get(source.id) !== source)
+              return;
+            deletePrefixed(current.reports, `${source.id}:`);
+            for (const [id, report] of reports) current.reports.set(id, report);
+            for (const listener of current.listeners) listener();
+          },
+        }).then((reports) => {
+          if (this.targetDiscovery.get(key) === discovery) {
+            current.at = this.now();
+            this.targetDiscovery.delete(key);
+          }
+          return reports;
+        });
+        this.targetDiscovery.set(key, discovery);
+      }
+      update();
+      if (discovery && hadReports) {
+        detached = true;
+        void discovery
+          .then(() => Promise.all(pending.values()))
+          .catch((err) => this.logger.warn({ err }, "Target usage discovery failed"))
+          .finally(() => current.listeners.delete(update));
+        await Promise.all(pending.values());
+        return output;
+      }
+      if (discovery) await discovery;
+      await Promise.all(pending.values());
+      return output;
+    } finally {
+      if (!detached) current.listeners.delete(update);
+    }
+  }
+
+  private pruneTargets(currentKeys: ReadonlySet<string>): void {
+    let removed = false;
+    for (const [key, target] of this.byTarget) {
+      if (
+        currentKeys.has(key) ||
+        this.now() - target.usedAt < this.ttlMs ||
+        this.targetDiscovery.has(key)
+      )
+        continue;
+      if ([...target.reports].some(([id, report]) => this.pending.has(resultKey(id, report))))
+        continue;
+      this.byTarget.delete(key);
+      removed = true;
+    }
+    if (removed) this.mergeKnown();
   }
 
   private configuredProviderScopes(): DiscoverOptions[] {
@@ -418,9 +630,12 @@ export class UsageSourceRegistry {
 
   private activeCacheKeys(): Set<string> {
     return new Set(
-      [this.known, this.defaults, ...this.byAgent.values()].flatMap((reports) =>
-        [...reports].map(([id, report]) => resultKey(id, report)),
-      ),
+      [
+        this.known,
+        this.defaults,
+        ...this.byAgent.values(),
+        ...[...this.byTarget.values()].map((target) => target.reports),
+      ].flatMap((reports) => [...reports].map(([id, report]) => resultKey(id, report))),
     );
   }
 
@@ -429,6 +644,7 @@ export class UsageSourceRegistry {
     matchProvider,
     harness,
     previous = new Map(),
+    onSource,
   }: DiscoverOptions): Promise<Map<string, KnownReport>> {
     const targets = matchProvider
       ? [...this.sources.values()].filter((source) => source.providers?.includes(matchProvider))
@@ -470,6 +686,7 @@ export class UsageSourceRegistry {
             if (report.source === source) reports.set(id, report);
           }
         }
+        onSource?.(source, reports);
         return reports;
       }),
     );
@@ -599,9 +816,6 @@ export class UsageSourceRegistry {
 
   private writeCache(id: string, entry: UsageReportEntry, source: UsageSource): void {
     const at = this.now();
-    for (const [cachedId, cached] of this.cache) {
-      if (at >= cached.staleAt) this.cache.delete(cachedId);
-    }
     this.cache.set(id, { at, staleAt: at + this.freshFor(id, entry, source), entry });
   }
 
@@ -647,6 +861,27 @@ export class UsageSourceRegistry {
       return { status: "error", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {
+  const rank = (report: TargetUsageReport): number => {
+    if (report.status === "pending") return 0;
+    switch (report.entry.report.status) {
+      case "available":
+        return report.stale ? 4 : 5;
+      case "error":
+        return report.entry.lastSuccessful ? 3 : 1;
+      case "unavailable":
+        return 2;
+      case "not_fetched":
+        return 1;
+    }
+  };
+  const difference = rank(a) - rank(b);
+  if (difference) return difference;
+  const timeA = a.status === "ready" ? (a.entry.successfulAt ?? a.entry.fetchedAt) : "";
+  const timeB = b.status === "ready" ? (b.entry.successfulAt ?? b.entry.fetchedAt) : "";
+  return timeA.localeCompare(timeB) || canonicalJson(a).localeCompare(canonicalJson(b));
 }
 
 // The legacy RPC has only an error string; the current app owns its own presentation.

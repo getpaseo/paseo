@@ -8,14 +8,19 @@ import {
   type ComponentProps,
   type MouseEvent,
 } from "react";
-import type {
-  CodeBlockRendererProps,
-  LinkRendererProps,
-  MarkdownRenderers,
+import {
+  registerKaTeXStyleLoader,
+  type CodeBlockRendererProps,
+  type LinkRendererProps,
+  type MarkdownRenderers,
 } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
+import { classifyLink } from "@getpaseo/protocol/link-classification";
+import { parseFileProtocolUrl } from "@/assistant-file-links/parse";
 import { useFileLink } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
+import { getIsElectron } from "@/constants/platform";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
@@ -64,6 +69,26 @@ function WebLink(props: LinkRendererProps) {
   return <InteractiveWebLink {...props} />;
 }
 
+function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
+  if (!rawHref) return undefined;
+  if (parseFileProtocolUrl(rawHref) || /^[A-Za-z]:[\\/]/.test(rawHref)) {
+    return rawHref;
+  }
+  const classified = classifyLink(rawHref);
+  if (classified.kind === "block") {
+    // Blocked schemes and unroutable paseo:// links become inert spans.
+    // Non-URL strings (reason === "invalid") stay intact for relative/workspace file paths.
+    return classified.reason === "invalid" ? rawHref : undefined;
+  }
+  if (classified.kind === "internal") {
+    // On plain browser Web, rewrite navigable paseo:// links to their in-app route so
+    // middle-click opens a new Paseo Web tab instead of launching Desktop. On Electron,
+    // keep paseo:// so setWindowOpenHandler routes it through the desktop opener.
+    return getIsElectron() ? rawHref : buildInternalLinkRoute(classified.target);
+  }
+  return rawHref;
+}
+
 function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) {
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
@@ -72,6 +97,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
     forgeUrl ? markdownLinkSource(forgeUrl) : markdownLinkSource(link.url, link.sourceType),
   );
   const tooltip = forgeUrl ?? tooltipPath;
+  const resolvedHref = resolveWebAnchorHref(forgeUrl ?? anchorProps.href);
   const [hovered, setHovered] = useState(false);
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
@@ -79,9 +105,9 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
     () => ({
       ...anchorProps.style,
       overflowWrap: "anywhere" as const,
-      ...(hovered ? LINK_HOVER_STYLE : null),
+      ...(hovered && resolvedHref !== undefined ? LINK_HOVER_STYLE : null),
     }),
-    [anchorProps.style, hovered],
+    [anchorProps.style, hovered, resolvedHref],
   );
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
@@ -99,10 +125,13 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
     event.preventDefault();
     event.stopPropagation();
   });
+  if (resolvedHref === undefined) {
+    return <span style={anchorStyle}>{children}</span>;
+  }
   const anchor = (
     <a
       {...copyAnchorProps}
-      href={forgeUrl ?? anchorProps.href}
+      href={resolvedHref}
       style={anchorStyle}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
@@ -150,6 +179,11 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
   },
 }));
+
+registerKaTeXStyleLoader(async () => {
+  const mod = await import("./katex-styles.web");
+  mod.ensureKaTeXStyles();
+});
 
 export const WEB_RENDERERS: MarkdownRenderers = {
   codeBlock: WebCodeBlock,

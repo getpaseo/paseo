@@ -308,9 +308,13 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
         >
           <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
         </MenuTrigger>
+        {/* Host, project, and label pages grow with the host's data, so the popover has to
+            scroll once they outgrow the window. A sheet already scrolls; without this the wide
+            presentation clipped every row past the bottom edge. */}
         <MenuSurface
           align="end"
           width={MENU_WIDTH}
+          scrollable
           pages={pages}
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"

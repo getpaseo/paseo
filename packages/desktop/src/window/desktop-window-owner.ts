@@ -1,6 +1,6 @@
 import { PendingOpenProjectStore } from "../pending-open-project-store.js";
 
-export interface OwnedDesktopWindow {
+export interface OwnedDesktopWindow<TNavigationTarget> {
   webContentsId: number;
   isDestroyed(): boolean;
   isVisible(): boolean;
@@ -8,44 +8,51 @@ export interface OwnedDesktopWindow {
   restore(): void;
   show(): void;
   focus(): void;
+  sendNavigation(target: TNavigationTarget): void;
 }
 
-interface DesktopWindowOwnerPort {
+interface DesktopWindowOwnerPort<TNavigationTarget> {
   create(input: {
     initialRoute: string | null;
     restoreWindowState: boolean;
     onCreated(webContentsId: number): void;
     onClosed(webContentsId: number): void;
-  }): Promise<OwnedDesktopWindow>;
-  windows(): OwnedDesktopWindow[];
-  focusedWindow(): OwnedDesktopWindow | null;
+  }): Promise<OwnedDesktopWindow<TNavigationTarget>>;
+  windows(): OwnedDesktopWindow<TNavigationTarget>[];
+  focusedWindow(): OwnedDesktopWindow<TNavigationTarget> | null;
+  navigationRoute(target: TNavigationTarget): string | null;
+  deliverNavigation(webContentsId: number, target: TNavigationTarget): TNavigationTarget | null;
 }
 
-export interface DesktopWindowOwner {
-  openPrimary(input?: {
-    initialRoute?: string | null;
-    pendingProjectPath?: string | null;
-  }): Promise<void>;
+interface PrimaryWindowOptions {
+  initialRoute?: string | null;
+  pendingProjectPath?: string | null;
+}
+
+export interface DesktopWindowOwner<TNavigationTarget> {
+  openPrimary(input?: PrimaryWindowOptions): Promise<OwnedDesktopWindow<TNavigationTarget>>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
-  openOrFocusLink(input: {
-    initialRoute?: string;
-    deliver(webContentsId: number): void;
-  }): Promise<void>;
+  openOrFocusNavigation(
+    target: TNavigationTarget,
+    options?: { preferredWindow?: OwnedDesktopWindow<TNavigationTarget> | null },
+  ): Promise<void>;
   restoreWhenActivated(): Promise<void>;
   takePendingProject(webContentsId: number): string | null;
 }
 
-export function createDesktopWindowOwner(port: DesktopWindowOwnerPort): DesktopWindowOwner {
+export function createDesktopWindowOwner<TNavigationTarget>(
+  port: DesktopWindowOwnerPort<TNavigationTarget>,
+): DesktopWindowOwner<TNavigationTarget> {
   const pendingProjects = new PendingOpenProjectStore();
-  let primaryWindowCreation: Promise<void> | null = null;
+  let primaryWindowCreation: Promise<OwnedDesktopWindow<TNavigationTarget>> | null = null;
   let linkSequence = 0;
 
   const open = async (input: {
     initialRoute: string | null;
     pendingProjectPath: string | null;
     restoreWindowState: boolean;
-  }): Promise<void> => {
-    await port.create({
+  }): Promise<OwnedDesktopWindow<TNavigationTarget>> => {
+    return port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
       onCreated: (webContentsId) => pendingProjects.set(webContentsId, input.pendingProjectPath),
@@ -53,47 +60,50 @@ export function createDesktopWindowOwner(port: DesktopWindowOwnerPort): DesktopW
     });
   };
 
-  const findWindow = () => {
-    const focused = port.focusedWindow();
-    if (focused && !focused.isDestroyed()) return focused;
-    const windows = port.windows().filter((window) => !window.isDestroyed());
-    return windows.find((window) => window.isVisible()) ?? windows[0];
-  };
+  function openPrimary(input: PrimaryWindowOptions = {}) {
+    primaryWindowCreation ??= open({
+      initialRoute: input.initialRoute ?? null,
+      pendingProjectPath: input.pendingProjectPath ?? null,
+      restoreWindowState: true,
+    }).finally(() => {
+      primaryWindowCreation = null;
+    });
+    return primaryWindowCreation;
+  }
 
-  const owner: DesktopWindowOwner = {
-    openPrimary: (input = {}) => {
-      primaryWindowCreation ??= open({
-        initialRoute: input.initialRoute ?? null,
-        pendingProjectPath: input.pendingProjectPath ?? null,
-        restoreWindowState: true,
-      }).finally(() => {
-        primaryWindowCreation = null;
-      });
-      return primaryWindowCreation;
-    },
-    openAdditional: (input = {}) =>
-      open({
+  const owner: DesktopWindowOwner<TNavigationTarget> = {
+    openPrimary,
+    async openAdditional(input = {}) {
+      await open({
         initialRoute: null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
-      }),
-    async openOrFocusLink({ initialRoute, deliver }) {
+      });
+    },
+    async openOrFocusNavigation(target, options) {
       const sequence = ++linkSequence;
-      let window = findWindow();
+      const preferred = options?.preferredWindow;
+      const windows = port.windows().filter((candidate) => !candidate.isDestroyed());
+      const focused = port.focusedWindow();
+      let window =
+        (preferred && !preferred.isDestroyed() ? preferred : null) ??
+        (focused && !focused.isDestroyed() ? focused : null) ??
+        windows.find((candidate) => candidate.isVisible()) ??
+        windows[0];
       if (!window) {
-        const opensAtTarget = !primaryWindowCreation && initialRoute !== undefined;
-        await owner.openPrimary({ initialRoute: initialRoute ?? null });
-        if (sequence !== linkSequence || opensAtTarget) return;
-        window = findWindow();
-        if (!window) return;
+        const route = port.navigationRoute(target);
+        const opensAtTarget = !primaryWindowCreation && route !== null;
+        window = await openPrimary({ initialRoute: route });
+        if (sequence !== linkSequence || opensAtTarget || window.isDestroyed()) return;
       }
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
-      deliver(window.webContentsId);
+      const deliverable = port.deliverNavigation(window.webContentsId, target);
+      if (deliverable) window.sendNavigation(deliverable);
     },
     async restoreWhenActivated() {
-      if (!findWindow()) await owner.openPrimary();
+      if (port.windows().length === 0) await owner.openPrimary();
     },
     takePendingProject: (webContentsId) => pendingProjects.take(webContentsId),
   };
