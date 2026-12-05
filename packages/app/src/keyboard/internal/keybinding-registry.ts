@@ -85,6 +85,7 @@ export interface KeybindingConflictCandidate {
   actionId?: string;
   combo: string;
   when?: When;
+  isOverride?: boolean;
 }
 
 export interface KeybindingConflict {
@@ -484,7 +485,7 @@ export function createKeybindingRegistry(
     }
   }
 
-  function registerSingleInternal(binding: KeybindingInput): () => void {
+  function storeBindingEntry(binding: KeybindingInput): StoredKeybinding {
     const defaultChord = parseChordWithRepeat(binding.combo, binding.repeat);
     const entry: StoredKeybinding = {
       input: binding,
@@ -492,15 +493,22 @@ export function createKeybindingRegistry(
       registeredAt: nextRegistrationOrder++,
     };
     storedById.set(binding.id, entry);
+    return entry;
+  }
 
-    return () => {
-      if (storedById.get(binding.id) !== entry) {
-        return;
+  function removeBindingEntries(entries: readonly StoredKeybinding[]): void {
+    let removed = false;
+    for (const entry of entries) {
+      if (storedById.get(entry.input.id) === entry) {
+        storedById.delete(entry.input.id);
+        removed = true;
       }
-      storedById.delete(binding.id);
-      rebuildEffectiveBindings();
-      notify();
-    };
+    }
+    if (!removed) {
+      return;
+    }
+    rebuildEffectiveBindings();
+    notify();
   }
 
   function sortCandidatesByPrecedence(candidates: EffectiveKeybinding[]): EffectiveKeybinding[] {
@@ -534,12 +542,17 @@ export function createKeybindingRegistry(
     return null;
   }
 
-  function isChordCandidateActionEligible(binding: EffectiveKeybinding): boolean {
-    const def = actions.getAction(binding.actionId);
-    if (!def) {
+  function isChordCandidateActionEligible(
+    binding: EffectiveKeybinding,
+    dispatchOptions?: { hostId?: string | null; surfaceId?: string | null },
+  ): boolean {
+    if (actions.getAction(binding.actionId) === null) {
       return true;
     }
-    return scopeStore.evaluate(def.when);
+    return actions.canDispatch(binding.actionId, {
+      hostId: dispatchOptions?.hostId,
+      surfaceId: dispatchOptions?.surfaceId,
+    });
   }
 
   function startOrAdvanceChord(step: number, candidateIds: readonly string[]): void {
@@ -553,17 +566,7 @@ export function createKeybindingRegistry(
 
   return {
     registerBinding(binding: KeybindingInput): () => void {
-      const cleanup = registerSingleInternal(binding);
-      rebuildEffectiveBindings();
-      notify();
-      return cleanup;
-    },
-
-    registerBindings(bindings: readonly KeybindingInput[]): () => void {
-      if (bindings.length === 0) {
-        return () => {};
-      }
-      const cleanups = bindings.map(registerSingleInternal);
+      const entry = storeBindingEntry(binding);
       rebuildEffectiveBindings();
       notify();
 
@@ -571,11 +574,23 @@ export function createKeybindingRegistry(
       return () => {
         if (disposed) return;
         disposed = true;
-        for (const cleanup of cleanups) {
-          // Detach directly via storedById would require duplicating logic; calling
-          // each cleanup handles replacement safety and updates state cleanly.
-          cleanup();
-        }
+        removeBindingEntries([entry]);
+      };
+    },
+
+    registerBindings(bindings: readonly KeybindingInput[]): () => void {
+      if (bindings.length === 0) {
+        return () => {};
+      }
+      const entries = bindings.map(storeBindingEntry);
+      rebuildEffectiveBindings();
+      notify();
+
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        removeBindingEntries(entries);
       };
     },
 
@@ -632,7 +647,7 @@ export function createKeybindingRegistry(
           if (!scopeStore.evaluate(binding.when)) continue;
 
           if (binding.parsedChord.length > 1) {
-            if (isChordCandidateActionEligible(binding)) {
+            if (isChordCandidateActionEligible(binding, dispatchOptions)) {
               chordCandidates.push(binding);
             }
           } else {
@@ -758,17 +773,22 @@ export function createKeybindingRegistry(
         } catch {
           return [];
         }
-        const effectiveWhen = withEditableFalseForPrintable(target.when, parsedChord);
+        const stored = target.id !== undefined ? storedById.get(target.id) : undefined;
+        const isOverride = target.isOverride === true || stored !== undefined;
+        const baseWhen = target.when ?? stored?.input.when;
+        const effectiveWhen = isOverride
+          ? resolveOverriddenWhen(baseWhen, parsedChord)
+          : withEditableFalseForPrintable(baseWhen, parsedChord);
         subject = {
           id: target.id ?? "__candidate__",
           actionId: target.actionId ?? "__candidate__",
           combo: target.combo,
-          defaultCombo: target.combo,
+          defaultCombo: stored?.input.combo ?? target.combo,
           parsedChord,
           ...(effectiveWhen !== undefined ? { when: effectiveWhen } : {}),
           preventDefault: true,
           stopPropagation: true,
-          isOverridden: false,
+          isOverridden: isOverride,
           registeredAt: 0,
         };
       }

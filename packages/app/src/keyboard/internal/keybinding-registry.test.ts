@@ -466,4 +466,153 @@ describe("KeybindingRegistry", () => {
     expect(allMacConflicts).toHaveLength(4);
     registry.dispose();
   });
+
+  it("matches setOverrides editable stripping when previewing non-printable rebind conflicts", () => {
+    const scopeStore = createActionScopeStore();
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    registry.registerBindings([
+      {
+        id: "pane-focus-left",
+        actionId: "paseo/pane.focus.left",
+        combo: "Cmd+Shift+ArrowLeft",
+        when: { mac: true, editable: false },
+      },
+      {
+        id: "editable-only-digit",
+        actionId: "inbox/insert-snippet",
+        combo: "Cmd+1",
+        when: { mac: true, editable: true },
+      },
+      {
+        id: "other-j",
+        actionId: "inbox/other-j",
+        combo: "J",
+        when: { mac: true, focusScope: "other" },
+      },
+    ]);
+
+    // Previewing a non-printable rebind for an existing binding strips editable: false,
+    // matching setOverrides and detecting conflicts against editable: true bindings.
+    expect(
+      registry
+        .findConflictsForBinding({ id: "pane-focus-left", combo: "Mod+1" }, { mac: true })
+        .map((c) => c.conflictingBinding.id),
+    ).toEqual(["editable-only-digit"]);
+
+    expect(
+      registry
+        .findConflictsForBinding(
+          { combo: "Mod+1", when: { mac: true, editable: false }, isOverride: true },
+          { mac: true },
+        )
+        .map((c) => c.conflictingBinding.id),
+    ).toEqual(["editable-only-digit"]);
+
+    // Previewing a printable rebind preserves editable: false on the candidate's effective when.
+    const printableConflicts = registry.findConflictsForBinding(
+      { id: "pane-focus-left", combo: "J" },
+      { mac: true },
+    );
+    expect(printableConflicts.map((c) => c.conflictingBinding.id)).toEqual(["other-j"]);
+    expect(printableConflicts[0]?.binding.when).toEqual({ mac: true, editable: false });
+
+    registry.dispose();
+  });
+
+  it("falls through to single-key bindings when a chord action has no enabled handler", () => {
+    const scopeStore = createActionScopeStore({ mac: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let singleRuns = 0;
+    let chordRuns = 0;
+    let chordHandlerEnabled = false;
+
+    // Chord action has no `run` — it relies on a mounted React handler.
+    actionRegistry.registerAction({
+      id: "inbox/chord.panel",
+      title: "Chord Panel Action",
+    });
+    actionRegistry.registerAction({
+      id: "paseo/command-center.toggle",
+      title: "Toggle Command Center",
+      run: () => {
+        singleRuns += 1;
+      },
+    });
+
+    registry.registerBindings([
+      {
+        id: "single-cmd-k",
+        actionId: "paseo/command-center.toggle",
+        combo: "Cmd+K",
+      },
+      {
+        id: "chord-cmd-k-j",
+        actionId: "inbox/chord.panel",
+        combo: "Cmd+K J",
+      },
+    ]);
+
+    const cmdK = keyEvent({ key: "k", code: "KeyK", metaKey: true });
+
+    // 1. No mounted handler: prefix falls through directly to single-key Cmd+K without chordPending.
+    const unmountedResult = registry.dispatchKeyDown(cmdK);
+    expect(unmountedResult.handled).toBe(true);
+    expect(unmountedResult.chordPending).toBe(false);
+    expect(unmountedResult.binding?.id).toBe("single-cmd-k");
+    expect(singleRuns).toBe(1);
+
+    // 2. Mounted handler with enabled: false: still falls through to single-key Cmd+K.
+    const unregisterHandler = actionRegistry.registerHandler(
+      "inbox/chord.panel",
+      () => {
+        chordRuns += 1;
+        return true;
+      },
+      { enabled: () => chordHandlerEnabled },
+    );
+    const disabledResult = registry.dispatchKeyDown(cmdK);
+    expect(disabledResult.handled).toBe(true);
+    expect(disabledResult.chordPending).toBe(false);
+    expect(singleRuns).toBe(2);
+
+    // 3. Mounted handler enabled: enters chordPending and completes on J.
+    chordHandlerEnabled = true;
+    const pendingResult = registry.dispatchKeyDown(cmdK);
+    expect(pendingResult.chordPending).toBe(true);
+    expect(registry.dispatchKeyDown(keyEvent({ key: "j", code: "KeyJ" })).handled).toBe(true);
+    expect(chordRuns).toBe(1);
+
+    unregisterHandler();
+    registry.dispose();
+  });
+
+  it("batches registerBindings cleanup into a single rebuild and notification", () => {
+    const scopeStore = createActionScopeStore({ mac: true });
+    const actionRegistry = createActionRegistry({ scopeStore });
+    const registry = createKeybindingRegistry({ scopeStore, actionRegistry });
+
+    let notifications = 0;
+    registry.subscribe(() => {
+      notifications += 1;
+    });
+
+    const unregisterBatch = registry.registerBindings([
+      { id: "b1", actionId: "paseo/a1", combo: "Cmd+1" },
+      { id: "b2", actionId: "paseo/a2", combo: "Cmd+2" },
+      { id: "b3", actionId: "paseo/a3", combo: "Cmd+3" },
+    ]);
+    expect(notifications).toBe(1);
+    expect(registry.getBindings()).toHaveLength(3);
+
+    unregisterBatch();
+    unregisterBatch(); // Idempotent second call must not notify again.
+    expect(notifications).toBe(2);
+    expect(registry.getBindings()).toHaveLength(0);
+
+    registry.dispose();
+  });
 });

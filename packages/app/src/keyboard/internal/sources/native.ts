@@ -60,13 +60,7 @@ function resolveRegistryClaimSnapshot(
 ): ActionScopeSnapshot {
   const scopeSnapshot = scopeStore.getSnapshot();
   const effectiveCommandCenter = commandCenterOpen || scopeSnapshot.context.commandCenter;
-  const surfaceResolved = focusSurfaces.resolve(effectiveCommandCenter, true);
-  // Prefer declared native focus surfaces; fall back to scopeStore's explicit
-  // focusScope when no native surface is declared (e.g. non-default test state).
-  const focusScope =
-    surfaceResolved !== "editable" || scopeSnapshot.context.focusScope === "other"
-      ? surfaceResolved
-      : scopeSnapshot.context.focusScope;
+  const focusScope = focusSurfaces.resolve(effectiveCommandCenter, true);
 
   return {
     activeScopes: scopeSnapshot.activeScopes,
