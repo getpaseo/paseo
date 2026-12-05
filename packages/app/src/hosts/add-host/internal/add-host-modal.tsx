@@ -506,6 +506,7 @@ function DirectFormFields({
   const hostInputRef = useRef<EditingTextInputHandle | null>(null);
   const portInputRef = useRef<EditingTextInputHandle | null>(null);
   const passwordInputRef = useRef<EditingTextInputHandle | null>(null);
+  const sslToggleRef = useRef<View | null>(null);
   const hostSelectionRef = useRef<TextSelection | null>(null);
   const portSelectionRef = useRef<TextSelection | null>(null);
   const suppressedPasteRef = useRef<{ field: "host" | "port"; text: string } | null>(null);
@@ -628,15 +629,30 @@ function DirectFormFields({
     [],
   );
 
-  const handleHostBlur = useCallback(() => {
-    fieldEvents.onBlur();
-    const next = commitHost(input);
-    if (next === input) return;
-    if (next.mode === "form") {
-      syncFormInputs(input, next, { kind: "sync" });
-    }
-    onChange(next);
-  }, [fieldEvents, input, onChange, syncFormInputs]);
+  const handleHostBlur = useCallback(
+    (event: unknown) => {
+      fieldEvents.onBlur();
+      // Clicking Use SSL on web blurs Host before onPress fires. Defer committing to the checkbox
+      // handler so blur's scheme inference cannot flip Use SSL right before the click toggles it.
+      if (isWeb && sslToggleRef.current instanceof Node) {
+        const relatedTarget =
+          (event as { relatedTarget?: unknown; nativeEvent?: { relatedTarget?: unknown } } | null)
+            ?.relatedTarget ??
+          (event as { nativeEvent?: { relatedTarget?: unknown } } | null)?.nativeEvent
+            ?.relatedTarget;
+        if (relatedTarget instanceof Node && sslToggleRef.current.contains(relatedTarget)) {
+          return;
+        }
+      }
+      const next = commitHost(input);
+      if (next === input) return;
+      if (next.mode === "form") {
+        syncFormInputs(input, next, { kind: "sync" });
+      }
+      onChange(next);
+    },
+    [fieldEvents, input, onChange, syncFormInputs],
+  );
 
   const handleHostChange = useCallback(
     (host: string) => {
@@ -745,6 +761,7 @@ function DirectFormFields({
       </View>
 
       <PressHighlight
+        ref={sslToggleRef}
         style={styles.checkboxRow}
         onPress={handleToggleUseTls}
         disabled={isSaving}

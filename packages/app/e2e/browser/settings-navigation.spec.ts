@@ -448,6 +448,18 @@ test.describe("Settings sidebar navigation", () => {
       await expectDirectHostSslDisabled(page);
     });
 
+    await test.step("clicking Use SSL after typing an https URL keeps SSL enabled", async () => {
+      await expectDirectHostSslDisabled(page);
+      await typeDirectHostCharacters(page, "https://typed.example.test:7443");
+      await toggleDirectHostSsl(page);
+      await expectDirectHostFormValues(page, {
+        host: "typed.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
     await test.step("pasting a host:port into Port fills Host and Port", async () => {
       await pasteClipboardIntoDirectField(page, "Port", "hetzner.tail8a2f.ts.net:6768");
       await expectDirectHostFormValues(page, {
