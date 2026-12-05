@@ -64,6 +64,7 @@ import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
 import { setupApplicationMenu } from "./features/menu.js";
 import {
+  BROWSER_GUEST_PRELOAD_PATH,
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
   decideBrowserWindowOpenRequest,
@@ -734,10 +735,6 @@ function getPreloadPath(): string {
   return path.join(__dirname, "preload.js");
 }
 
-function getBrowserGuestPreloadPath(): string {
-  return path.join(__dirname, "features", "browser-webviews", "guest-preload.js");
-}
-
 function getAppDistDir(): string {
   if (app.isPackaged) {
     return path.join(process.resourcesPath, "app-dist");
@@ -1014,7 +1011,7 @@ async function createWindow(
     delete params.preload;
     delete (webPreferences as { preloadURL?: string }).preloadURL;
     delete (params as { preloadURL?: string }).preloadURL;
-    webPreferences.preload = getBrowserGuestPreloadPath();
+    webPreferences.preload = BROWSER_GUEST_PRELOAD_PATH;
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
     applyProxiedWebContentsPolicy(contents, browserProxy.manager);
