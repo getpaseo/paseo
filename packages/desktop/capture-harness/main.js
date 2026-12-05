@@ -5,8 +5,9 @@ const path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
 const { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, session } = require("electron");
 const {
+  BROWSER_GUEST_PRELOAD_PATH,
   buildBrowserPopupWebPreferences,
-} = require("../dist/features/browser-webviews/window-open.js");
+} = require("../dist/features/browser-webviews/index.js");
 const { adaptWebContents } = require("../dist/features/browser-automation/ipc.js");
 
 const ROOT = __dirname;
@@ -17,10 +18,6 @@ const PRODUCTION_BROWSER_KEYBOARD_DIR = path.join(
   "dist",
   "features",
   "browser-keyboard",
-);
-const PRODUCTION_BROWSER_GUEST_PRELOAD_PATH = path.join(
-  PRODUCTION_BROWSER_KEYBOARD_DIR,
-  "guest-preload.js",
 );
 const PRODUCTION_BROWSER_KEYBOARD_PATH = path.join(PRODUCTION_BROWSER_KEYBOARD_DIR, "index.js");
 const PRODUCTION_BROWSER_WEBVIEW_REGISTRY_PATH = path.join(
@@ -2120,7 +2117,7 @@ async function runAutomationGroup() {
   });
   const { win } = handle;
   installHarnessWebviewGuards(win, {
-    preloadPath: PRODUCTION_BROWSER_GUEST_PRELOAD_PATH,
+    preloadPath: BROWSER_GUEST_PRELOAD_PATH,
   });
   const tracker = trackAttachedGuests(win);
   try {
