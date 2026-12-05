@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Locator, TestInfo } from "@playwright/test";
 import { test, expect, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
+import { parseWsJsonFrame } from "./ws-frames";
 import { scrollAgentChatToBottom, waitForScrollableChat } from "./agent-bottom-anchor";
 import { expectTurnCopyButton } from "./agent-stream";
 import { submitMessage } from "./composer";
@@ -360,9 +361,13 @@ export async function withButtonShowcase(
   const released = new Set<string>();
   page.on("websocket", (socket) =>
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.message?.type === "subscription.release.response")
+      const frame = parseWsJsonFrame<{
+        message?: { type?: unknown; payload?: { subscriptionId?: string } };
+      }>(payload);
+      if (
+        frame?.message?.type === "subscription.release.response" &&
+        typeof frame.message.payload?.subscriptionId === "string"
+      )
         released.add(frame.message.payload.subscriptionId);
     }),
   );

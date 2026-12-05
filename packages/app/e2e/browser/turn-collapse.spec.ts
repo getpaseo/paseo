@@ -13,6 +13,7 @@ import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import { createWsTextFrameDecoder } from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -322,8 +323,10 @@ test("a delegated child reports each turn end as a compact tool call until its o
 }, testInfo) => {
   const frames: string[] = [];
   page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload === "string") frames.push(payload);
+      const text = decode(payload);
+      if (text !== null) frames.push(text);
     });
   });
   const childNoticeFrames = () => frames.filter((frame) => frame.includes('"label":"Child"'));

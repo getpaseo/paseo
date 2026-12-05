@@ -8,6 +8,7 @@ import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
+import { parseWsJsonFrame } from "./ws-frames";
 
 const id = "host-clients";
 const source = `import { useHosts, getPaseoClient, usePaseo } from "@getpaseo/plugin/client";
@@ -55,8 +56,15 @@ function observeSubscriptionReleases(page: Page, port: number) {
   page.on("websocket", (socket) => {
     if (new URL(socket.url()).port !== String(port)) return;
     socket.on("framesent", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
-      if (frame.type === "session" && frame.message?.type === "subscription.release.request")
+      const frame = parseWsJsonFrame<{
+        type?: unknown;
+        message?: { type?: unknown; subscriptionId?: string };
+      }>(payload);
+      if (
+        frame?.type === "session" &&
+        frame.message?.type === "subscription.release.request" &&
+        typeof frame.message.subscriptionId === "string"
+      )
         released.add(frame.message.subscriptionId);
     });
   });

@@ -4,6 +4,11 @@ import { expect, test } from "../support/fixtures";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { gotoAppShell } from "../support/helpers/app";
 import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
+import {
   BOTS_PLUGIN_ID,
   COMPACT,
   LEGACY_PLUGIN_ID,
@@ -110,9 +115,13 @@ function trackReleasedSubscriptions(page: Page): Set<string> {
 }
 
 function collectRelease(released: Set<string>, payload: string | Buffer) {
-  if (typeof payload !== "string") return;
-  const frame = JSON.parse(payload);
-  if (frame.message?.type === "subscription.release.response")
+  const frame = parseWsJsonFrame<{
+    message?: { type?: unknown; payload?: { subscriptionId?: string } };
+  }>(payload);
+  if (
+    frame?.message?.type === "subscription.release.response" &&
+    typeof frame.message.payload?.subscriptionId === "string"
+  )
     released.add(frame.message.payload.subscriptionId);
 }
 
@@ -136,10 +145,14 @@ function sidebarFooter(page: Page): Locator {
   return visibleTestId(page, "sidebar-add-project").locator("xpath=..");
 }
 
-function isPluginCatalogResponse(message: string | Buffer): boolean {
-  if (typeof message !== "string") return false;
-  const frame = JSON.parse(message);
-  return frame.type === "session" && frame.message?.type === "plugin.catalog.get.response";
+function isPluginCatalogResponse(text: string | null): boolean {
+  if (text === null) return false;
+  try {
+    const frame = JSON.parse(text) as { type?: unknown; message?: { type?: unknown } };
+    return frame.type === "session" && frame.message?.type === "plugin.catalog.get.response";
+  } catch {
+    return false;
+  }
 }
 
 async function holdNextPluginCatalogResponse(page: Page) {
@@ -147,14 +160,17 @@ async function holdNextPluginCatalogResponse(page: Page) {
   let holdCatalog = true;
   await page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
     const server = socket.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     socket.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      if (holdCatalog && isPluginCatalogResponse(message)) {
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      if (holdCatalog && isPluginCatalogResponse(assembled.text)) {
         holdCatalog = false;
-        response.resolve(() => socket.send(message));
+        response.resolve(() => sendWsFrames(socket, assembled.frames));
         return;
       }
-      socket.send(message);
+      sendWsFrames(socket, assembled.frames);
     });
   });
   return { response: response.promise };
