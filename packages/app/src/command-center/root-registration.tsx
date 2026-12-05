@@ -2,21 +2,19 @@ import { usesDesktopBindings } from "@/keyboard";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import {
-  ArrowLeftRight,
-  CalendarClock,
-  CircleDashed,
-  Copy,
-  Folder,
-  FolderPlus,
-  History,
-  Home,
-  Import,
-  Keyboard,
-  PanelLeft,
-  Plus,
-  Settings,
-} from "lucide-react-native";
+import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import CircleDashed from "lucide-react-native/icons/circle-dashed";
+import Copy from "lucide-react-native/icons/copy";
+import Folder from "lucide-react-native/icons/folder";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import Home from "lucide-react-native/icons/house";
+import Import from "lucide-react-native/icons/import";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import PanelLeft from "lucide-react-native/icons/panel-left";
+import Plus from "lucide-react-native/icons/plus";
+import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";

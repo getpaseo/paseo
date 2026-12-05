@@ -12,14 +12,12 @@ import {
 import { useTranslation } from "react-i18next";
 import { FlatList, ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Layers,
-  Pencil,
-  Plus,
-} from "lucide-react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Layers from "lucide-react-native/icons/layers";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,

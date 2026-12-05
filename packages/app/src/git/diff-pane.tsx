@@ -18,20 +18,18 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  AlignJustify,
-  ArrowRight,
-  ChevronDown,
-  Columns2,
-  ExternalLink,
-  ListChevronsDownUp,
-  ListChevronsUpDown,
-  Maximize,
-  MoreHorizontal,
-  Pilcrow,
-  RotateCw,
-  WrapText,
-} from "lucide-react-native";
+import AlignJustify from "lucide-react-native/icons/text-align-justify";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Columns2 from "lucide-react-native/icons/columns-2";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import ListChevronsDownUp from "lucide-react-native/icons/list-chevrons-down-up";
+import ListChevronsUpDown from "lucide-react-native/icons/list-chevrons-up-down";
+import Maximize from "lucide-react-native/icons/maximize";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import Pilcrow from "lucide-react-native/icons/pilcrow";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import WrapText from "lucide-react-native/icons/text-wrap";
 import { type ParsedDiffFile } from "@/git/use-diff-query";
 import type { ChangesState } from "@/panels/changes/state";
 import { defaultChangesState } from "@/panels/changes/state";

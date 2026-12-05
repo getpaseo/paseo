@@ -15,7 +15,10 @@ import {
 } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
-import { ArrowLeft, Search, X, type LucideIcon } from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Search from "lucide-react-native/icons/search";
+import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,

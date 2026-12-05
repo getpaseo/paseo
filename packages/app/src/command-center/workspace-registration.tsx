@@ -1,31 +1,29 @@
 import { usesDesktopBindings } from "@/keyboard";
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  ArrowDownToLine,
-  ArrowLeft,
-  ArrowRight,
-  Columns2,
-  Copy,
-  FileSearch,
-  Files,
-  Focus,
-  GitBranch,
-  GitCompareArrows,
-  GitPullRequest,
-  Globe,
-  ListChecks,
-  Move,
-  PanelRight,
-  Pencil,
-  Pin,
-  PinOff,
-  RotateCw,
-  Rows2,
-  SquarePen,
-  SquareTerminal,
-  X,
-} from "lucide-react-native";
+import ArrowDownToLine from "lucide-react-native/icons/arrow-down-to-line";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import Columns2 from "lucide-react-native/icons/columns-2";
+import Copy from "lucide-react-native/icons/copy";
+import FileSearch from "lucide-react-native/icons/file-search";
+import Files from "lucide-react-native/icons/files";
+import Focus from "lucide-react-native/icons/focus";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitCompareArrows from "lucide-react-native/icons/git-compare-arrows";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Globe from "lucide-react-native/icons/globe";
+import ListChecks from "lucide-react-native/icons/list-checks";
+import Move from "lucide-react-native/icons/move";
+import PanelRight from "lucide-react-native/icons/panel-right";
+import Pencil from "lucide-react-native/icons/pencil";
+import Pin from "lucide-react-native/icons/pin";
+import PinOff from "lucide-react-native/icons/pin-off";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Rows2 from "lucide-react-native/icons/rows-2";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import X from "lucide-react-native/icons/x";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";

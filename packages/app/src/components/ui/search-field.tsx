@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from "react";
 import { View, type NativeSyntheticEvent, type TextInputKeyPressEventData } from "react-native";
-import { Search } from "lucide-react-native";
+import Search from "lucide-react-native/icons/search";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";

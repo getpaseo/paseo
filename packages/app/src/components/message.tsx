@@ -57,22 +57,20 @@ import type {
   ToolCallDetail,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import {
-  ArrowRightLeft,
-  Check,
-  CheckSquare,
-  ChevronDown,
-  ChevronRight,
-  CircleDot,
-  Copy,
-  FileSymlink,
-  Info,
-  MicVocal,
-  Plus,
-  Scissors,
-  TriangleAlertIcon,
-  XCircle,
-} from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import Check from "lucide-react-native/icons/check";
+import CheckSquare from "lucide-react-native/icons/square-check-big";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import Copy from "lucide-react-native/icons/copy";
+import FileSymlink from "lucide-react-native/icons/file-symlink";
+import Info from "lucide-react-native/icons/info";
+import MicVocal from "lucide-react-native/icons/mic-vocal";
+import Plus from "lucide-react-native/icons/plus";
+import Scissors from "lucide-react-native/icons/scissors";
+import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
+import XCircle from "lucide-react-native/icons/circle-x";
 import type { ComponentType, ReactNode } from "react";
 import * as React from "react";
 import {

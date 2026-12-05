@@ -12,30 +12,28 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import {
-  ArrowLeft,
-  Settings,
-  Palette,
-  Server,
-  Boxes,
-  Gauge,
-  Keyboard,
-  Info,
-  Bell,
-  Plus,
-  FolderOpen,
-  FolderGit2,
-  SquareTerminal,
-  Smartphone,
-  Sparkles,
-  Mic,
-  Blocks,
-  PanelLeft,
-  MessageSquare,
-  ChevronRight,
-  Layers,
-  Laptop,
-} from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Settings from "lucide-react-native/icons/settings";
+import Palette from "lucide-react-native/icons/palette";
+import Server from "lucide-react-native/icons/server";
+import Boxes from "lucide-react-native/icons/boxes";
+import Gauge from "lucide-react-native/icons/gauge";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import Info from "lucide-react-native/icons/info";
+import Bell from "lucide-react-native/icons/bell";
+import Plus from "lucide-react-native/icons/plus";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import Mic from "lucide-react-native/icons/mic";
+import Blocks from "lucide-react-native/icons/blocks";
+import PanelLeft from "lucide-react-native/icons/panel-left";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Layers from "lucide-react-native/icons/layers";
+import Laptop from "lucide-react-native/icons/laptop";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
