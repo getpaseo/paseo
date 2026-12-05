@@ -4,7 +4,7 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../agent-timeline-store-types.js";
-import type { AgentTimeline, TimelineScope } from "../timeline/index.js";
+import type { AgentTimeline, TimelineCommit, TimelineScope } from "../timeline/index.js";
 
 export type ProviderSubagentStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -49,6 +49,20 @@ export type ProviderSubagentInputEvent =
     }
   | { type: "remove"; id: string };
 
+export interface ProviderSubagentHistoryEvent {
+  provider: AgentProvider;
+  event: ProviderSubagentInputEvent;
+}
+
+/** Receives store updates inside the timeline's write queue, in the order they are stored. */
+export type ProviderSubagentPublish = (update: ProviderSubagentStoreEvent) => void;
+
+export interface ProviderSubagentHistoryOptions {
+  /** Whether the parent's current runtime reports the child running. */
+  ownedLive: (subagentId: string) => boolean;
+  publish?: ProviderSubagentPublish;
+}
+
 export type ProviderSubagentStoreEvent =
   | { type: "upsert"; subagent: ProviderSubagentDescriptor }
   | {
@@ -60,6 +74,12 @@ export type ProviderSubagentStoreEvent =
       epoch: string;
     }
   | { type: "remove"; parentAgentId: string; subagentId: string };
+
+function upsertPublisher(publish: ProviderSubagentPublish | undefined): {
+  publish?: (subagent: ProviderSubagentDescriptor) => void;
+} {
+  return { publish: publish && ((subagent) => publish({ type: "upsert", subagent })) };
+}
 
 function childScope(parentAgentId: string, subagentId: string): TimelineScope {
   return { agentId: parentAgentId, subagentId };
@@ -81,61 +101,78 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
 export class ProviderSubagentStore {
   constructor(private readonly timeline: AgentTimeline) {}
 
-  /** Resolves null when the event belongs to a retired child; nothing is recorded. */
+  /**
+   * Resolves null when the event belongs to a retired child; nothing is recorded. `publish`
+   * receives the update in write order; see `AgentTimeline.recordChild`.
+   */
   async apply(
     parentAgentId: string,
     provider: AgentProvider,
     event: ProviderSubagentInputEvent,
+    options: { publish?: ProviderSubagentPublish } = {},
   ): Promise<ProviderSubagentStoreEvent | null> {
+    const { publish } = options;
     const scope = childScope(parentAgentId, event.id);
     if (event.type === "remove") {
-      if (!(await this.timeline.removeChild(scope))) return null;
-      return { type: "remove", parentAgentId, subagentId: event.id };
+      const removed: ProviderSubagentStoreEvent = {
+        type: "remove",
+        parentAgentId,
+        subagentId: event.id,
+      };
+      const published = publish && (() => publish(removed));
+      return (await this.timeline.removeChild(scope, { publish: published })) ? removed : null;
     }
 
     if (event.type === "timeline") {
-      const commits = await this.timeline.recordChildEntries(scope, [
-        { item: event.item, provider, timestamp: event.timestamp },
-      ]);
-      if (!commits) return null;
-      const [{ row, epoch }] = commits;
-      return {
+      const toUpdate = ([{ row, epoch }]: TimelineCommit[]): ProviderSubagentStoreEvent => ({
         type: "timeline",
         parentAgentId,
         subagentId: event.id,
         provider,
         row,
         epoch,
-      };
+      });
+      const commits = await this.timeline.recordChildEntries(
+        scope,
+        [{ item: event.item, provider, timestamp: event.timestamp }],
+        { publish: publish && ((recorded) => publish(toUpdate(recorded))) },
+      );
+      return commits ? toUpdate(commits) : null;
     }
 
-    const subagent = await this.timeline.recordChild(scope, (previous) => {
-      const timestamp = event.timestamp ?? new Date().toISOString();
-      return {
-        id: event.id,
-        parentAgentId,
-        provider,
-        title: stickyField(event.title, previous?.title),
-        description: stickyField(event.description, previous?.description),
-        status: event.status ?? previous?.status ?? "running",
-        createdAt: previous?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
-        cwd: stickyField(event.cwd, previous?.cwd),
-        subtitle: stickyField(event.subtitle, previous?.subtitle),
-        parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
-      };
-    });
+    const subagent = await this.timeline.recordChild(
+      scope,
+      (previous) => {
+        const timestamp = event.timestamp ?? new Date().toISOString();
+        return {
+          id: event.id,
+          parentAgentId,
+          provider,
+          title: stickyField(event.title, previous?.title),
+          description: stickyField(event.description, previous?.description),
+          status: event.status ?? previous?.status ?? "running",
+          createdAt: previous?.createdAt ?? timestamp,
+          updatedAt: timestamp,
+          toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
+          cwd: stickyField(event.cwd, previous?.cwd),
+          subtitle: stickyField(event.subtitle, previous?.subtitle),
+          parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
+        };
+      },
+      upsertPublisher(publish),
+    );
     return subagent ? { type: "upsert", subagent } : null;
   }
 
   /**
-   * Applies the child events of a provider history read. Children the parent already holds,
-   * listed or retired, are skipped: like the parent's, their owned history is never changed.
+   * Applies the child events of a provider history read. Children the parent does not hold are
+   * imported. Children it already holds, listed or retired, keep their owned history; see
+   * `settleHeld` for the one status change the history may still make.
    */
   async applyHistory(
     parentAgentId: string,
-    events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
+    events: readonly ProviderSubagentHistoryEvent[],
+    options: ProviderSubagentHistoryOptions,
   ): Promise<ProviderSubagentStoreEvent[]> {
     const held = new Set(
       (await this.timeline.listChildren(parentAgentId)).map((child) => child.subagentId),
@@ -143,8 +180,56 @@ export class ProviderSubagentStore {
     const updates: ProviderSubagentStoreEvent[] = [];
     for (const { provider, event } of events) {
       if (held.has(event.id)) continue;
-      const update = await this.apply(parentAgentId, provider, event);
+      const update = await this.apply(parentAgentId, provider, event, options);
       if (update) updates.push(update);
+    }
+    updates.push(
+      ...(await this.settleHeld(
+        parentAgentId,
+        events.filter(({ event }) => held.has(event.id)),
+        options,
+      )),
+    );
+    return updates;
+  }
+
+  /**
+   * Ends held children the store still lists as running when the provider history ends them. A
+   * runtime that stopped without reporting its children's end, such as a daemon quitting for an
+   * update, leaves them running; the provider history records how they ended.
+   *
+   * Only the status changes, and only when all of these hold at the write: the stored child is
+   * running, `ownedLive` says no live runtime reports it, and the last status the history reports
+   * for it is completed, failed or canceled. A history without a final status says nothing, so the
+   * child stays running. The child's rows are never changed.
+   */
+  async settleHeld(
+    parentAgentId: string,
+    events: readonly ProviderSubagentHistoryEvent[],
+    options: ProviderSubagentHistoryOptions,
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    const { ownedLive, publish } = options;
+    const endings = new Map<string, { status: ProviderSubagentStatus; timestamp?: string }>();
+    for (const { event } of events) {
+      if (event.type !== "upsert" || event.status === undefined) continue;
+      endings.set(event.id, { status: event.status, timestamp: event.timestamp });
+    }
+    const updates: ProviderSubagentStoreEvent[] = [];
+    for (const [subagentId, ending] of endings) {
+      if (ending.status === "running") continue;
+      const subagent = await this.timeline.recordChild(
+        childScope(parentAgentId, subagentId),
+        (previous) => {
+          if (previous?.status !== "running" || ownedLive(subagentId)) return null;
+          return {
+            ...previous,
+            status: ending.status,
+            updatedAt: ending.timestamp ?? new Date().toISOString(),
+          };
+        },
+        upsertPublisher(publish),
+      );
+      if (subagent) updates.push({ type: "upsert", subagent });
     }
     return updates;
   }

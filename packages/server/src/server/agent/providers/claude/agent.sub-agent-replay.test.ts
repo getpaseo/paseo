@@ -419,6 +419,79 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
     expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({ status: "failed" });
   });
 
+  test("fails a foreground Task whose session ended mid-call, and reads it without consuming the replay", async () => {
+    // Shapes recorded from Claude Code 2.1.335: the daemon quit while the child was thinking, and
+    // the next resume recorded an interrupted result in place of the Task's answer.
+    const interrupted =
+      "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]";
+    writeSession({
+      parentLines: [
+        taskToolUse(),
+        JSON.stringify({
+          type: "user",
+          isSidechain: false,
+          sessionId: "replay-session",
+          timestamp: "2026-07-26T06:30:00.000Z",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                content: interrupted,
+                is_error: true,
+                tool_use_id: TOOL_USE_ID,
+              },
+            ],
+          },
+          toolUseResult: interrupted,
+          toolDenialKind: "interrupted",
+        }),
+      ],
+      meta: JSON.stringify({
+        agentType: "general-purpose",
+        description: "Summarize the docs",
+        toolUseId: TOOL_USE_ID,
+        spawnDepth: 1,
+        requestShape: "foreground",
+      }),
+      sidechainLines: [
+        JSON.stringify({
+          type: "assistant",
+          isSidechain: true,
+          agentId: AGENT_ID,
+          sessionId: "replay-session",
+          timestamp: "2026-07-26T06:28:30.000Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "thinking", thinking: "Planning the summary.", signature: "sig" }],
+            stop_reason: null,
+          },
+        }),
+      ],
+    });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveVersion: async () => "2.1.335",
+    });
+    const session = await client.resumeSession(
+      { provider: "claude", sessionId: "replay-session" },
+      { cwd },
+    );
+    try {
+      expect(session.readProviderSubagentHistory).toBeDefined();
+      const read = await session.readProviderSubagentHistory!();
+      expect(upserts([...read]).at(-1)).toMatchObject({ id: TOOL_USE_ID, status: "failed" });
+      expect(await session.readProviderSubagentHistory!()).toEqual(read);
+
+      const replayed: AgentStreamEvent[] = [];
+      for await (const event of session.streamHistory()) replayed.push(event);
+      expect(replayed.filter((event) => event.type === "provider_subagent")).toEqual(read);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("leaves a subagent running when the transcript records no outcome", async () => {
     writeSession({
       parentLines: [taskToolUse()],
