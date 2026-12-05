@@ -243,6 +243,18 @@ export class SessionDelivery {
     }
   }
 
+  notice(message: SessionOutboundMessage): boolean {
+    const request = this.currentRequest;
+    if (!request?.active || !request.source.active) return false;
+    const owner: DeliveryOwner = { source: request.source, active: true };
+    try {
+      this.sendOwned(owner, message);
+      return true;
+    } finally {
+      owner.active = false;
+    }
+  }
+
   authorizeReply(message: SessionOutboundMessage, socket: object): SessionOutboundMessage {
     message = this.project(socket, message);
     const owner = this.currentRequest;
