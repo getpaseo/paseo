@@ -50,7 +50,7 @@ interface Fixture {
 
 interface FixtureOptions {
   userHub?: boolean;
-  proxy?: boolean;
+  proxyFailureStatus?: number;
 }
 
 async function startFixture(mode: Mode, options: FixtureOptions = {}): Promise<Fixture> {
@@ -91,23 +91,25 @@ async function startFixture(mode: Mode, options: FixtureOptions = {}): Promise<F
         : undefined,
   });
   const upstreamUrl = bridge.sharedV2Connection().baseUrl;
-  const bridgeProxy = options.proxy
-    ? createServer((incoming, outgoing) => {
-        const upstream = requestHttp(
-          new URL(incoming.url!, upstreamUrl),
-          {
-            method: incoming.method,
-            headers: incoming.headers,
-          },
-          (response) => {
-            outgoing.writeHead(response.statusCode!, response.headers);
-            response.pipe(outgoing);
-          },
-        );
-        upstream.on("error", () => outgoing.writeHead(502).end());
-        incoming.pipe(upstream);
-      })
-    : undefined;
+  const { proxyFailureStatus } = options;
+  const bridgeProxy =
+    proxyFailureStatus !== undefined
+      ? createServer((incoming, outgoing) => {
+          const upstream = requestHttp(
+            new URL(incoming.url!, upstreamUrl),
+            {
+              method: incoming.method,
+              headers: incoming.headers,
+            },
+            (response) => {
+              outgoing.writeHead(response.statusCode!, response.headers);
+              response.pipe(outgoing);
+            },
+          );
+          upstream.on("error", () => outgoing.writeHead(proxyFailureStatus).end());
+          incoming.pipe(upstream);
+        })
+      : undefined;
   if (bridgeProxy) {
     await new Promise<void>((resolve) => bridgeProxy.listen(0, "127.0.0.1", resolve));
   }
@@ -276,54 +278,58 @@ describe.each<Mode>(["explicit", "discovered", "owned"])("OpenCode v2 %s server"
 });
 
 describe.each([
-  { mode: "explicit", connection: "direct", proxy: false },
-  { mode: "discovered", connection: "direct", proxy: false },
-  { mode: "explicit", connection: "proxied", proxy: true },
-] as const)("OpenCode v2 $mode service with a $connection bridge", ({ mode, proxy }) => {
-  const state = useFixture(mode, { userHub: true, proxy });
+  { mode: "explicit", connection: "direct", proxyFailureStatus: undefined },
+  { mode: "discovered", connection: "direct", proxyFailureStatus: undefined },
+  { mode: "explicit", connection: "proxied (HTTP 502)", proxyFailureStatus: 502 },
+  { mode: "explicit", connection: "proxied (HTTP 503)", proxyFailureStatus: 503 },
+] as const)(
+  "OpenCode v2 $mode service with a $connection bridge",
+  ({ mode, proxyFailureStatus }) => {
+    const state = useFixture(mode, { userHub: true, proxyFailureStatus });
 
-  test("compacts a bound session after the Paseo bridge stops", async () => {
-    const { cleanups } = state;
-    const { bridge, client, project, root, service } = state.fixture!;
-    const hub = await HttpMcpFixture.start({ token: "agent-token", marker: "AGENT_OK" });
-    cleanups.push(() => hub.close());
-    const stdio = await writeStdioMcpFixture(root);
-    const { config, launch } = hubLaunch({
-      cwd: project,
-      agentId: "agent",
-      hub,
-      token: "agent-token",
-      secret: "agent-secret",
-      stdio: stdio.script,
-    });
-    const session = await client.createSession(config, launch, { persistSession: false });
-    cleanups.push(() => session.close());
-    expect((await session.run(scriptedCall("hub_marker"))).finalText).toBe("RESULT AGENT_OK");
-    expect(agentMcpTools(service.agentRequests[0]!)).toEqual([
-      expect.objectContaining({ name: "hub_marker", description: "Return AGENT_OK" }),
-      expect.objectContaining({ name: "local_env" }),
-    ]);
-    const { sessionId } = await session.getRuntimeInfo();
-    const opencode = OpenCode.make({
-      baseUrl: service.url,
-      headers: {
-        Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
-      },
-    });
+    test("compacts a bound session after the Paseo bridge stops", async () => {
+      const { cleanups } = state;
+      const { bridge, client, project, root, service } = state.fixture!;
+      const hub = await HttpMcpFixture.start({ token: "agent-token", marker: "AGENT_OK" });
+      cleanups.push(() => hub.close());
+      const stdio = await writeStdioMcpFixture(root);
+      const { config, launch } = hubLaunch({
+        cwd: project,
+        agentId: "agent",
+        hub,
+        token: "agent-token",
+        secret: "agent-secret",
+        stdio: stdio.script,
+      });
+      const session = await client.createSession(config, launch, { persistSession: false });
+      cleanups.push(() => session.close());
+      expect((await session.run(scriptedCall("hub_marker"))).finalText).toBe("RESULT AGENT_OK");
+      expect(agentMcpTools(service.agentRequests[0]!)).toEqual([
+        expect.objectContaining({ name: "hub_marker", description: "Return AGENT_OK" }),
+        expect.objectContaining({ name: "local_env" }),
+      ]);
+      const { sessionId } = await session.getRuntimeInfo();
+      const opencode = OpenCode.make({
+        baseUrl: service.url,
+        headers: {
+          Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
+        },
+      });
 
-    await bridge.close();
-    const beforeCompaction = service.agentRequests.length;
-    await opencode.session.compact({ sessionID: sessionId! });
+      await bridge.close();
+      const beforeCompaction = service.agentRequests.length;
+      await opencode.session.compact({ sessionID: sessionId! });
 
-    await expect
-      .poll(() => service.agentRequests.length, { timeout: 10_000 })
-      .toBeGreaterThan(beforeCompaction);
-    const compaction = service.agentRequests[beforeCompaction]!;
-    expect(agentMcpTools(compaction)).toEqual([
-      expect.objectContaining({ name: "hub_marker", description: "Return USER_OK" }),
-    ]);
-  }, 60_000);
-});
+      await expect
+        .poll(() => service.agentRequests.length, { timeout: 10_000 })
+        .toBeGreaterThan(beforeCompaction);
+      const compaction = service.agentRequests[beforeCompaction]!;
+      expect(agentMcpTools(compaction)).toEqual([
+        expect.objectContaining({ name: "hub_marker", description: "Return USER_OK" }),
+      ]);
+    }, 60_000);
+  },
+);
 
 describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service", (mode) => {
   const state = useFixture(mode, { userHub: true });

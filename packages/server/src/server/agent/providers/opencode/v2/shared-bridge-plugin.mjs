@@ -313,14 +313,13 @@ export async function registerSharedBridge(context) {
   });
   const compaction = await context.session.hook("compaction", async (input) => {
     const binding = await find(input.sessionID);
-    // OpenCode can summarize stored history after the bridge stops serving the session.
+    // A missing catalog does not prevent OpenCode from summarizing stored history.
     const scope =
       binding &&
-      (await readBoundContext(binding.sessionID, binding, "?tools").catch((error) => {
-        // A reverse proxy can report a stopped bridge as Bad Gateway.
-        if (error?.status === 502) return null;
-        throw error;
-      }));
+      (await request(
+        binding,
+        `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`,
+      ).catch(() => null));
     filterTools(input, scope);
   });
   return async () => {
