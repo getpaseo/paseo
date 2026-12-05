@@ -1037,7 +1037,9 @@ describe("bundled Paseo skill", () => {
       ).settings;
       const accepted = Object.keys(settingsSchema?.properties ?? {});
       const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
-      expect(destinations).toEqual(expect.arrayContaining(["systemPrompt", "features"]));
+      const mappings = bullets.split(/\r?\n/);
+      expect(mappings).toContain("- copy `systemPrompt` to `settings.systemPrompt`");
+      expect(mappings).toContain("- copy `options` to `settings.features`");
       for (const destination of destinations) expect(accepted).toContain(destination);
     } finally {
       await client.close();
