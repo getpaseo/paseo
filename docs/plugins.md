@@ -498,6 +498,11 @@ the provider process, so a reload must not reopen agents the plugin does not cha
 launch waits until the agent's provider subagents and background work end. If the provider cannot
 confirm that its runtime is safe to stop, the session stays open for the prompt.
 
+Instructions (`appendSystemPrompt`, the daemon's, the agent's saved prompt) reach only providers whose
+snapshot entry has `systemPrompt: true`: `supportsSystemPrompt` in the contract table in
+`provider-registry.ts`, or `ProviderRegistration.systemPrompt` for a plugin provider. ACP has no
+system prompt field, so the ACP providers do not declare it.
+
 ### Launch wrap
 
 An `agent.open.before` result can carry `wrap: [executable, ...args]`. The provider then starts that

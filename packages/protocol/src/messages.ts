@@ -519,6 +519,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   docsUrl: z.string().optional(),
   defaultModeId: z.string().nullable().optional(),
   launchWrap: z.boolean().optional(),
+  systemPrompt: z.boolean().optional(),
   shownModels: z.array(z.string()).optional(),
 });
 

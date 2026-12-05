@@ -433,7 +433,7 @@ server.addHook("agent.open.before", async ({ request }) => ({
 }));
 ```
 
-Instructions follow the saved agent prompt and daemon instructions, in plugin order. They are not saved in the agent configuration and are ignored for history opens. Reload the plugin after changing its data to apply new instructions on the next reopen. Running turns continue; removing an instruction does not remove conversation history. Internal agents also receive these instructions. The ACP adapter does not send system instructions to its providers. Plugin providers receive the composed prompt, but must apply it themselves.
+Instructions follow the saved agent prompt and daemon instructions, in plugin order. They are not saved in the agent configuration and are ignored for history opens. Reload the plugin after changing its data to apply new instructions on the next reopen. Running turns continue; removing an instruction does not remove conversation history. Internal agents also receive these instructions. A provider applies instructions when its provider snapshot entry has `systemPrompt: true`: Claude Code, Codex, OpenCode, Pi, Oh My Pi, Muse Code, and plugin providers that declare it. ACP providers, such as Copilot and custom ACP agents, receive none, because ACP has no system prompt field. Read the field with `paseo.providers.snapshot()` and deliver your instructions another way where it is absent.
 
 Codex instruction updates require Codex 0.121.0 or newer with a recognizable version reported by the app server. Source builds reporting `0.0.0` must use a versioned build. Paseo adds a current instruction snapshot to existing threads; earlier snapshots remain in the conversation. A crash during an update or rewinding a thread can repeat a snapshot.
 
