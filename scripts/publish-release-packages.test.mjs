@@ -651,3 +651,32 @@ test("visibility timeout includes time spent in registry requests", async () => 
   assert.ok(time <= 615_000);
   assert.ok(checks < 121);
 });
+
+test("dist-tag retry deadline includes time spent in npm", async () => {
+  let time = 0;
+  let attempts = 0;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        { version: "0.17.0" },
+        {
+          now: () => time,
+          sleep: async (ms) => {
+            time += ms;
+          },
+          checkVersion: async () => fail("E404"),
+          runNpm(args, options) {
+            if (args[0] === "view") return ok("{}");
+            if (args[0] === "publish") return ok();
+            attempts++;
+            assert.ok(options.timeout <= 600_000 - time);
+            time += Math.min(75_000, options.timeout);
+            return fail("E503");
+          },
+        },
+      ),
+    /Failed to move beta dist-tag/,
+  );
+  assert.ok(attempts < 121);
+  assert.equal(time, 600_000);
+});

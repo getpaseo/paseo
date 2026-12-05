@@ -84,6 +84,7 @@ function defaultRunNpm(args, options = {}) {
     encoding: "utf8",
     shell: process.platform === "win32",
     stdio: getNpmStdio(options),
+    timeout: options.timeout,
   });
 
   if (result.error) {
@@ -260,18 +261,53 @@ async function publishOnePackage(
   }
 }
 
-async function syncBetaDistTags(
+async function moveBetaDistTag(
+  pkg,
   version,
-  { otp },
+  otp,
   {
     runNpm,
     sleep,
     writeStdout,
     writeStderr,
+    now = Date.now,
+    distTagTimeoutMs = 600_000,
     distTagAttempts = VISIBILITY_ATTEMPTS,
     distTagPollMs = VISIBILITY_POLL_MS,
   },
 ) {
+  const spec = `${pkg}@${version}`;
+  const distTagArgs = ["dist-tag", "add", spec, "beta"];
+  if (otp) {
+    distTagArgs.push(`--otp=${otp}`);
+  }
+  const deadline = now() + distTagTimeoutMs;
+  for (let attempt = 1; attempt <= distTagAttempts; attempt += 1) {
+    const result = runNpm(distTagArgs, {
+      interactive: true,
+      timeout: Math.max(1, deadline - now()),
+    });
+    if (result.status === 0) {
+      if (result.stdout) writeStdout(result.stdout);
+      if (result.stderr) writeStderr(result.stderr);
+      break;
+    }
+    const combined = outputOf(result);
+    const remaining = deadline - now();
+    if (
+      attempt < distTagAttempts &&
+      remaining > 0 &&
+      (isTransientNpmError(combined) || isNotFoundOutput(combined) || /\bE409\b/.test(combined))
+    ) {
+      await sleep(Math.min(distTagPollMs, remaining));
+      if (now() < deadline) continue;
+    }
+    throw new Error(`Failed to move beta dist-tag for ${spec}:\n${combined}`);
+  }
+}
+
+async function syncBetaDistTags(version, { otp }, deps) {
+  const { runNpm, sleep } = deps;
   let distTags = {};
   for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
     const result = runNpm(["view", "@getpaseo/cli", "dist-tags", "--json"]);
@@ -294,28 +330,7 @@ async function syncBetaDistTags(
   }
 
   for (const pkg of PUBLISH_WORKSPACES) {
-    const spec = `${pkg}@${version}`;
-    const distTagArgs = ["dist-tag", "add", spec, "beta"];
-    if (otp) {
-      distTagArgs.push(`--otp=${otp}`);
-    }
-    for (let attempt = 1; attempt <= distTagAttempts; attempt += 1) {
-      const result = runNpm(distTagArgs, { interactive: true });
-      if (result.status === 0) {
-        if (result.stdout) writeStdout(result.stdout);
-        if (result.stderr) writeStderr(result.stderr);
-        break;
-      }
-      const combined = outputOf(result);
-      if (
-        attempt < distTagAttempts &&
-        (isTransientNpmError(combined) || isNotFoundOutput(combined) || /\bE409\b/.test(combined))
-      ) {
-        await sleep(distTagPollMs);
-        continue;
-      }
-      throw new Error(`Failed to move beta dist-tag for ${spec}:\n${combined}`);
-    }
+    await moveBetaDistTag(pkg, version, otp, deps);
   }
   console.log(`Moved npm beta dist-tag to ${version} across all published packages.`);
 }
