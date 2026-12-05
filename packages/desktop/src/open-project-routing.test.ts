@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -32,21 +32,24 @@ describe("open-project-routing", () => {
     ).toBe(projectPath);
   });
 
-  it("does not treat flags as project paths", () => {
-    const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
-    const flagLikeDirectory = path.join(projectPath, "--version");
-    mkdirSync(flagLikeDirectory);
+  it("leaves an existing daemon home directory in the CLI arguments", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-daemon-home-"));
+    try {
+      expect(
+        parseOpenProjectPathFromArgv({
+          argv: ["/usr/bin/Paseo", "--no-sandbox", "daemon", "start", "--home", home],
+          isDefaultApp: false,
+        }),
+      ).toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
+  it("leaves a path after a CLI flag in the CLI arguments", () => {
     expect(
       parseOpenProjectPathFromArgv({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--version", flagLikeDirectory],
-        isDefaultApp: false,
-      }),
-    ).toBe(flagLikeDirectory);
-
-    expect(
-      parseOpenProjectPathFromArgv({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--version"],
+        argv: ["/usr/bin/Paseo", "--version", tmpdir()],
         isDefaultApp: false,
       }),
     ).toBeNull();
