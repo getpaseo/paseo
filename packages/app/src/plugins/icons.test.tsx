@@ -70,6 +70,7 @@ function makePlugin(serverId: string): InstalledPlugin {
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
   };
 }

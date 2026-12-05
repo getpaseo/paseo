@@ -1458,6 +1458,12 @@ export default function contribute(client: PluginClientContext) {
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
+### 在时间线下方固定内容 {#pin-content-below-the-timeline}
+
+`client.addTimelineFooter({ id, Component, replaces? })` 注册一个位于可滚动聊天历史下方、编辑器上方的区域。`Component` 接收 `agentId`、`theme`、`host` 和 `layout`，可以使用常规的插件 hooks。没有内容要显示时返回 `null`。请通过 RPC 读取活动状态；底部区域不依赖已加载或分页的历史。多个底部区域共享一个可滚动区域，其高度上限为对话记录高度的 45%。
+
+使用 `replaces: [{ kind, version }]` 在该底部区域注册期间隐藏本插件中匹配的内联时间线行。其他插件的行不受影响。移除注册后会恢复内联渲染器。对于不提供 `addTimelineFooter` 的应用，请保留内联渲染器。
+
 ### 从 daemon 追加时间线行 {#append-a-timeline-row-from-the-daemon}
 
 服务端处理函数可以向标准历史记录中添加一行由插件拥有的内容：

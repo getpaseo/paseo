@@ -242,6 +242,7 @@ export class PluginRegistry {
         themes: [],
         timelineTransformers: [],
         timelineRenderers: [],
+        timelineFooters: [],
         notificationOpenHandlers: [],
       };
       const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
