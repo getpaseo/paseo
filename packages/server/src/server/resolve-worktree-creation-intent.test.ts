@@ -189,6 +189,39 @@ describe("resolveWorktreeCreationIntent", () => {
     },
   );
 
+  test.each(["heads/topic", "heads/*"])(
+    "resolves abbreviated fetch source %s as a canonical local checkout branch",
+    async (source) => {
+      const root = mkdtempSync(join(tmpdir(), "paseo-abbreviated-ref-"));
+      try {
+        function git(args: string[]) {
+          execFileSync("git", args, { cwd: root, stdio: "pipe" });
+        }
+        git(["init", "-b", "main"]);
+        git(["remote", "add", "origin", "."]);
+        const destination = source.includes("*") ? "*" : "topic";
+        git(["config", "remote.origin.fetch", `+${source}:refs/remotes/origin/${destination}`]);
+        await expect(
+          resolveWorktreeCreationIntent(
+            {
+              action: "checkout",
+              refMode: "exact",
+              refName: "refs/remotes/origin/topic",
+            },
+            root,
+            createResolverHarness(),
+          ),
+        ).resolves.toEqual({
+          kind: "checkout-branch",
+          branchName: "topic",
+          remoteRef: "refs/remotes/origin/topic",
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   test.each(["^refs/heads/topic", "^refs/heads/top*"])(
     "does not revive an excluded conventional owner through fallback (%s)",
     async (exclusion) => {

@@ -869,6 +869,37 @@ test.describe("New workspace flow", () => {
       }
     });
 
+    test("keeps custom origin destination refs selectable by search", async ({ page }) => {
+      const tempRepo = await createTempGitRepo("custom-origin-destination-", { withRemote: true });
+      try {
+        function git(args: string[]) {
+          return execFileSync("git", args, {
+            cwd: tempRepo.path,
+            encoding: "utf8",
+            stdio: "pipe",
+          }).trim();
+        }
+        git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"]);
+        git(["push", "origin", "main:refs/heads/topic"]);
+        git(["fetch", "origin"]);
+        git(["update-ref", "-d", "refs/remotes/origin/main"]);
+        git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/cache/main"]);
+        const topicTip = git(["rev-parse", "refs/remotes/cache/topic"]);
+        const opened = await openWorktreeComposerForRepo(page, tempRepo.path);
+        await openStartingRefPicker(page);
+        await page.getByPlaceholder("Search branches").fill("topic");
+        await selectBranchInPicker(page, "topic (origin)");
+        const created = await createWorktreeAndRead(page, opened);
+        expect(created.branchInfo.hasAncestor(topicTip)).toBe(true);
+        expect(await readWorktreeBaseMetadata(created.workspaceDirectory)).toEqual({
+          baseRefName: "topic",
+          baseRef: "refs/remotes/cache/topic",
+        });
+      } finally {
+        await tempRepo.cleanup();
+      }
+    });
+
     test("explains unsupported custom-namespace checkout and recovers with Branch off", async ({
       page,
     }) => {

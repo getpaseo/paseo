@@ -7,6 +7,7 @@ import {
   buildBranchPickerItems,
   buildPickerOptionData,
   defaultBasePickerItem,
+  mergeBranchPickerDetails,
   pickerItemToCheckoutRequest,
   refListOptions,
   startsNewBranch,
@@ -198,6 +199,45 @@ describe("refListOptions", () => {
       [localMain, "main"],
       [branchPickerOptionId("refs/heads/dev"), "dev"],
     ]);
+  });
+});
+
+describe("mergeBranchPickerDetails", () => {
+  it("retains custom origin destinations and refs omitted by the ordinary result cap", () => {
+    const details = mergeBranchPickerDetails({
+      normalized: [{ name: "main", hasLocal: true, hasRemote: true, committerDate: 1 }],
+      exact: [
+        "refs/remotes/origin/main",
+        "refs/remotes/cache/topic",
+        "refs/remotes/origin/topic",
+      ].map((name) => ({
+        name,
+        branchName: name.endsWith("main") ? "main" : "topic",
+        remoteName: "origin",
+        committerDate: 1,
+      })),
+    });
+    expect(details.map((detail) => detail.name)).toEqual([
+      "main",
+      "refs/remotes/cache/topic",
+      "refs/remotes/origin/topic",
+    ]);
+    const data = buildPickerOptionData({ branchDetails: details, prItems: [], baseItem: null });
+    const options = refListOptions({
+      ...data,
+      selectedOptionId: "",
+      kind: "branch",
+      action: "checkout",
+    });
+    expect(options.map((option) => option.id)).toContain(
+      branchPickerOptionId("refs/remotes/cache/topic"),
+    );
+    expect(
+      pickerItemToCheckoutRequest(
+        data.itemById.get(branchPickerOptionId("refs/remotes/cache/topic")) ?? null,
+        "checkout",
+      ),
+    ).toEqual({ action: "checkout", refMode: "exact", refName: "refs/remotes/cache/topic" });
   });
 });
 

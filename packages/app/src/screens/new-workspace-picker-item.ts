@@ -102,6 +102,37 @@ function exactBranchPickerItem({
   };
 }
 
+/** Keep exact remote rows unless the ordinary response already covers that same ref. */
+export function mergeBranchPickerDetails(input: {
+  normalized: readonly BranchPickerDetail[];
+  exact: readonly BranchPickerDetail[];
+}): BranchPickerDetail[] {
+  const covered = new Set(
+    input.normalized
+      .filter((detail) => detail.hasRemote)
+      .map((detail) => `refs/remotes/origin/${detail.name}`),
+  );
+  return [
+    ...input.normalized,
+    ...input.exact
+      .filter(
+        (detail) =>
+          detail.name.startsWith(REMOTE_TRACKING_PREFIX) &&
+          !(
+            covered.has(detail.name) &&
+            (detail.remoteName === "origin" || detail.remoteName === undefined)
+          ),
+      )
+      .map(({ name, committerDate, branchName, remoteName }) => ({
+        name,
+        refName: name,
+        committerDate,
+        branchName,
+        remoteName,
+      })),
+  ];
+}
+
 export function buildBranchPickerItems(details: readonly BranchPickerDetail[]): PickerItem[] {
   const items: PickerItem[] = [];
 
@@ -374,9 +405,8 @@ export function refListOptions(input: {
     if (item?.kind !== "branch") continue;
     if (
       item.refName.startsWith(REMOTE_TRACKING_PREFIX) &&
-      (item.remoteName !== undefined
-        ? item.remoteName !== "origin"
-        : !item.refName.startsWith(`${REMOTE_TRACKING_PREFIX}origin/`))
+      (!item.refName.startsWith(`${REMOTE_TRACKING_PREFIX}origin/`) ||
+        (item.remoteName !== undefined && item.remoteName !== "origin"))
     ) {
       rowByBranch.set(option.id, option);
       continue;

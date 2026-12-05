@@ -29,7 +29,11 @@ import {
   selectWorkspaceIsolation,
   submitNewWorkspaceEmpty,
 } from "../support/helpers/new-workspace";
-import { commitLocalOnly, readWorktreeBranchInfo } from "../support/helpers/workspace";
+import {
+  createTempGitRepo,
+  commitLocalOnly,
+  readWorktreeBranchInfo,
+} from "../support/helpers/workspace";
 
 const test = base.extend<{
   seedForkWorkspace: (options: MockAgentOptions) => Promise<MockAgentWorkspace>;
@@ -250,6 +254,60 @@ test.describe("Assistant fork menu", () => {
     const branchInfo = await readWorktreeBranchInfo({ worktreePath: created.workspaceDirectory });
     expect(branchInfo.hasAncestor(localHead)).toBe(false);
     await session.client.archiveWorkspace(created.id);
+  });
+
+  test("forks from an agent repository attached to a different project repository", async ({
+    page,
+    seedForkWorkspace,
+  }) => {
+    const session = await seedForkWorkspace({
+      repoPrefix: "fork-source-repository-",
+      title: "Fork source repository",
+    });
+    const projectRepo = await createTempGitRepo("fork-project-repository-", { withRemote: false });
+    const added = await session.client.addProject(projectRepo.path);
+    if (!added.project) throw new Error(added.error ?? "Project was not created");
+    const projectId = added.project.projectId;
+    try {
+      execFileSync("git", ["switch", "-c", "source-only"], { cwd: session.cwd });
+      const localHead = commitLocalOnly(session.cwd, "cross-project-source-only");
+      const placed = await session.client.createWorkspace({
+        source: { kind: "directory", path: session.cwd, projectId },
+      });
+      if (!placed.workspace) throw new Error(placed.error ?? "Source workspace was not created");
+      const agent = await session.client.createAgent({
+        provider: "mock",
+        cwd: session.cwd,
+        workspaceId: placed.workspace.id,
+        title: "Cross repository fork",
+        model: "e2e-fast-stream",
+        modeId: "load-test",
+        initialPrompt: "emit 1 coalesced agent stream updates for cross repository fork.",
+      });
+      await openAgentRoute(page, { workspaceId: placed.workspace.id, agentId: agent.id });
+      await expectComposerVisible(page);
+      await awaitAssistantMessage(page);
+      await session.client.waitForFinish(agent.id, 45_000);
+      await forkMostRecentAssistantTurnToNewWorkspace(page);
+      await selectWorkspaceIsolation(page, "worktree");
+      await expectPickerSelected(page, "source-only");
+      await submitNewWorkspaceEmpty(page);
+      await expect(
+        page.getByTestId("user-message").filter({ hasText: "Chat history" }).last(),
+      ).toBeVisible({ timeout: 30_000 });
+      const { entries } = await session.client.fetchWorkspaces();
+      const created = entries.find((entry) =>
+        page.url().includes(buildHostWorkspaceRoute(getServerId(), entry.id)),
+      );
+      if (!created) throw new Error("Fork workspace was not created");
+      expect(created.projectId).toBe(projectId);
+      const branchInfo = await readWorktreeBranchInfo({ worktreePath: created.workspaceDirectory });
+      expect(branchInfo.hasAncestor(localHead)).toBe(true);
+      await session.client.archiveWorkspace(created.id);
+    } finally {
+      await session.client.removeProject(projectId);
+      await projectRepo.cleanup();
+    }
   });
 
   for (const canonicalHost of [true, false]) {

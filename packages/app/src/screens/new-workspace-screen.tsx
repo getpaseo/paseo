@@ -92,6 +92,7 @@ import {
 import {
   buildPickerOptionData,
   defaultBasePickerItem,
+  mergeBranchPickerDetails,
   resolveCheckoutPickerItem,
   pickerItemLabel,
   startsNewBranch,
@@ -347,6 +348,7 @@ async function createMultiplicityWorkspace(input: {
   isolation: "local" | "worktree";
   project: HostProjectListItem;
   sourceDirectory: string;
+  worktreeSourceDirectory: string;
   checkoutRequest: PickerCheckoutRequest | undefined;
   /** Names the new branch of a worktree cut from a branch. */
   branchName: string | null;
@@ -376,7 +378,7 @@ async function createMultiplicityWorkspace(input: {
     source: isWorktree
       ? {
           kind: "worktree",
-          cwd: input.sourceDirectory,
+          cwd: input.worktreeSourceDirectory,
           projectId,
           worktreeSlug: input.worktreeSlug,
           ...input.checkoutRequest,
@@ -1111,7 +1113,7 @@ export function NewWorkspaceScreen({
   const projectWorktrees = useProjectWorktrees({
     client,
     serverId: selectedServerId,
-    cwd: selectedSourceDirectory,
+    cwd: checkoutSourceDirectory,
     enabled: supportsWorktreeList && isConnected,
   });
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
@@ -1193,7 +1195,7 @@ export function NewWorkspaceScreen({
     client,
     clientReady,
     serverId: selectedServerId,
-    sourceDirectory: selectedSourceDirectory,
+    sourceDirectory: checkoutSourceDirectory,
     pickerOpen,
     showRefPicker,
     isScreenFocused,
@@ -1403,6 +1405,7 @@ export function NewWorkspaceScreen({
         isolation: createsWorktree ? "worktree" : "local",
         project: selectedProject,
         sourceDirectory: workingDirectory,
+        worktreeSourceDirectory: baseDirectory,
         checkoutRequest,
         branchName: setup.getSnapshot().branch,
         metadata: setup.getSnapshot().metadata,
@@ -1998,24 +2001,10 @@ function useRefPickerQueries(input: {
       ]);
       return {
         ...suggestions,
-        branchDetails: [
-          ...normalizeBranchDetails(suggestions),
-          ...normalizeBranchDetails(exactRefs)
-            .filter(
-              (detail) =>
-                detail.name.startsWith("refs/remotes/") &&
-                (detail.remoteName !== undefined
-                  ? detail.remoteName !== "origin"
-                  : !detail.name.startsWith("refs/remotes/origin/")),
-            )
-            .map(({ name, committerDate, branchName, remoteName }) => ({
-              name,
-              refName: name,
-              committerDate,
-              branchName,
-              remoteName,
-            })),
-        ],
+        branchDetails: mergeBranchPickerDetails({
+          normalized: normalizeBranchDetails(suggestions),
+          exact: normalizeBranchDetails(exactRefs),
+        }),
       };
     },
     // Keep the previous result while typing a search query in the same project so rows do not

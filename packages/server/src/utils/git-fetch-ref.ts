@@ -44,6 +44,11 @@ function captureFetchRefPattern({ pattern, ref }: { pattern: string; ref: string
   return ref.slice(prefix.length, ref.length - suffix.length);
 }
 
+function canonicalFetchSourceRef(source: string): string {
+  // Git accepts namespace-qualified sources with the leading refs/ omitted.
+  return /^(heads|tags|remotes)\//.test(source) ? `refs/${source}` : source;
+}
+
 interface ResolveTrackingRefOwnershipInput {
   trackingRef: string;
   mappings: GitFetchMapping[];
@@ -67,13 +72,13 @@ export function resolveTrackingRefOwnership({
       const captured = captureFetchRefPattern({ pattern: destination, ref: trackingRef });
       if (captured === null) continue;
       destinationMatched = true;
-      const sourceRef = source.replace("*", captured);
+      const sourceRef = canonicalFetchSourceRef(source.replace("*", captured));
       const excluded = refspecs.some((entry) => {
         const negative = entry.trim();
         return (
           negative.startsWith("^") &&
           captureFetchRefPattern({
-            pattern: negative.slice(1),
+            pattern: canonicalFetchSourceRef(negative.slice(1)),
             ref: sourceRef,
           }) !== null
         );

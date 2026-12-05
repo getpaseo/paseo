@@ -520,13 +520,15 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
     );
 
     it.each([
-      { sourceBranch: "topic", exclusion: null },
-      { sourceBranch: "release/topic", exclusion: null },
-      { sourceBranch: "topic", exclusion: "^refs/heads/topic" },
-      { sourceBranch: "topic", exclusion: "^refs/heads/top*" },
+      { sourceBranch: "topic", exclusion: null, fetchSource: null },
+      { sourceBranch: "release/topic", exclusion: null, fetchSource: null },
+      { sourceBranch: "topic", exclusion: "^refs/heads/topic", fetchSource: null },
+      { sourceBranch: "topic", exclusion: "^refs/heads/top*", fetchSource: null },
+      { sourceBranch: "topic", exclusion: null, fetchSource: "heads/topic" },
+      { sourceBranch: "topic", exclusion: null, fetchSource: "heads/*" },
     ])(
       "derives exact checkout ownership for $sourceBranch with exclusion $exclusion",
-      async ({ sourceBranch, exclusion }) => {
+      async ({ sourceBranch, exclusion, fetchSource }) => {
         function git(args: string[]): string {
           return execFileSync("git", args, {
             cwd: repoDir,
@@ -539,10 +541,15 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         git(["init", "--bare", selected]);
         git(["init", "--bare", unrelated]);
         git(["remote", "add", "origin", selected]);
-        const mapping =
-          sourceBranch === "topic"
-            ? "+refs/heads/*:refs/remotes/cache/*"
-            : `+refs/heads/${sourceBranch}:refs/remotes/cache/topic`;
+        let mapping: string;
+        if (fetchSource) {
+          const destination = fetchSource.includes("*") ? "*" : "topic";
+          mapping = `+${fetchSource}:refs/remotes/cache/${destination}`;
+        } else if (sourceBranch === "topic") {
+          mapping = "+refs/heads/*:refs/remotes/cache/*";
+        } else {
+          mapping = `+refs/heads/${sourceBranch}:refs/remotes/cache/topic`;
+        }
         git(["config", "remote.origin.fetch", mapping]);
         git(["remote", "add", "cache", unrelated]);
         git([
@@ -582,7 +589,9 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         ).toBe(selectedTip);
         expect(git(["rev-parse", refName])).toBe(selectedTip);
         expect(git(["config", `branch.${sourceBranch}.remote`])).toBe("origin");
-        expect(git(["config", `branch.${sourceBranch}.merge`])).toBe(`refs/heads/${sourceBranch}`);
+        expect(git(["config", `branch.${sourceBranch}.merge`])).toBe(
+          fetchSource?.replace("*", "topic") ?? `refs/heads/${sourceBranch}`,
+        );
         expect(git(["config", "remote.origin.fetch"])).toBe(mapping);
         expect(git(["rev-parse", "refs/vendor/cache/topic"])).toBe(unrelatedTip);
       },
