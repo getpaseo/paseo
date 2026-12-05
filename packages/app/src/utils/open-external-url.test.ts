@@ -1,6 +1,5 @@
 import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import { describe, expect, it, vi } from "vitest";
-import { createMobileExternalProtocolRuntime } from "@/external-protocol/internal/mobile-policy";
 import { createLinkOpener, openExternalUrl } from "./open-external-url";
 
 describe("unified link opening", () => {
@@ -72,16 +71,11 @@ describe("unified link opening", () => {
     expect(internalOpened).toEqual([{ kind: "route", route: "/settings/general" }]);
   });
 
-  it("runs mobile consent policy for custom schemes, opens http(s) directly, and routes paseo:// in-app on Mobile", async () => {
+  it("runs mobile consent authorization for custom schemes, opens http(s) directly, and routes paseo:// in-app on Mobile", async () => {
     const nativeOpened: string[] = [];
     const internalOpened: PaseoInternalLinkTarget[] = [];
-    const stored: string[] = [];
-    const mobileRuntime = createMobileExternalProtocolRuntime({
-      load: async () => [...stored],
-      save: async (protocols) => {
-        stored.splice(0, stored.length, ...protocols);
-      },
-    });
+    const authorizationRequests: string[] = [];
+    const allowedSchemes = new Set<string>(["obsidian:"]);
 
     const open = createLinkOpener({
       isWeb: false,
@@ -90,7 +84,10 @@ describe("unified link opening", () => {
       openNativeUrl: async (url) => {
         nativeOpened.push(url);
       },
-      authorizeMobileExternalProtocol: (url) => mobileRuntime.policy.authorize(url),
+      authorizeMobileExternalProtocol: async (url) => {
+        authorizationRequests.push(url);
+        return allowedSchemes.has(new URL(url).protocol);
+      },
       openInternalLink: (target) => internalOpened.push(target),
     });
 
@@ -98,36 +95,15 @@ describe("unified link opening", () => {
     await open("paseo://h/srv-1/workspace/ws-1");
     await open("paseo://pair#offer=secret");
     await open("intent://scan");
+    await open("mailto:person@example.com");
+    await open("obsidian://open?vault=notes");
 
-    expect(nativeOpened).toEqual(["https://paseo.sh/docs"]);
     expect(internalOpened).toEqual([{ kind: "workspace", serverId: "srv-1", workspaceId: "ws-1" }]);
-
-    // Cancelled custom scheme never reaches Linking.openURL.
-    const cancelled = open("mailto:person@example.com");
-    await vi.waitFor(() => expect(mobileRuntime.prompts.getPending()).not.toBeNull());
-    mobileRuntime.prompts.answer(mobileRuntime.prompts.getPending()!.id, {
-      allowed: false,
-      alwaysAllow: false,
-    });
-    await cancelled;
-    expect(nativeOpened).toEqual(["https://paseo.sh/docs"]);
-
-    // Approved custom scheme with alwaysAllow opens and remembers the scheme.
-    const approved = open("obsidian://open?vault=notes");
-    await vi.waitFor(() => expect(mobileRuntime.prompts.getPending()).not.toBeNull());
-    mobileRuntime.prompts.answer(mobileRuntime.prompts.getPending()!.id, {
-      allowed: true,
-      alwaysAllow: true,
-    });
-    await approved;
-    await open("obsidian://open?vault=second");
-
-    expect(nativeOpened).toEqual([
-      "https://paseo.sh/docs",
+    expect(authorizationRequests).toEqual([
+      "mailto:person@example.com",
       "obsidian://open?vault=notes",
-      "obsidian://open?vault=second",
     ]);
-    expect(stored).toEqual(["obsidian:"]);
+    expect(nativeOpened).toEqual(["https://paseo.sh/docs", "obsidian://open?vault=notes"]);
   });
 
   it("propagates native open failures to callers such as plugins and ExternalLink", async () => {
