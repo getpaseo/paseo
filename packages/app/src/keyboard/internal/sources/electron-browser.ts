@@ -5,15 +5,6 @@ import {
   type ParsedShortcutBinding,
 } from "../../keyboard-shortcuts";
 import type { KeyCombo } from "../../shortcut-string";
-import {
-  evaluateWhen,
-  evaluateWhenClause,
-  isWhenArray,
-  type ActionScopeSnapshot,
-  type ActionScopeStore,
-  type When,
-} from "../action-scope-store";
-import type { EffectiveKeybinding, KeybindingRegistry } from "../keybinding-registry";
 
 export interface BrowserShortcutPrefix {
   alt: boolean;
@@ -209,60 +200,6 @@ function buildBrowserShortcutPrefixes(input: BrowserShortcutPolicyInput): Browse
   return [...prefixes.values()];
 }
 
-function isNonEditableInBrowserContext(
-  when: When | undefined,
-  snapshot: ActionScopeSnapshot,
-): boolean {
-  if (when === undefined) {
-    return false;
-  }
-  if (!isWhenArray(when)) {
-    return when.editable === false;
-  }
-  const matchingClauses = when.filter((clause) => evaluateWhenClause(clause, snapshot));
-  return matchingClauses.length > 0 && matchingClauses.every((clause) => clause.editable === false);
-}
-
-function buildCloseWindowGuard(isMac: boolean): BrowserShortcutPrefix | null {
-  if (isMac) {
-    return null;
-  }
-  return {
-    alt: false,
-    code: "KeyW",
-    control: true,
-    key: "w",
-    meta: false,
-    shift: false,
-  };
-}
-
-function canCrossBrowserChord(
-  parsedChord: readonly KeyCombo[],
-  isMac: boolean,
-  editable: false | undefined,
-  holdRelease: boolean,
-): boolean {
-  return parsedChord.every((combo) => {
-    const prefix = prefixFromCombo(combo, isMac, editable, holdRelease);
-    return prefix !== null && !isBrowserNativeNavigationPrefix(prefix, isMac);
-  });
-}
-
-function appendCloseWindowGuard(
-  menuPrefixes: BrowserShortcutPrefix[],
-  isMac: boolean,
-): BrowserShortcutPrefix[] {
-  const closeWindowGuard = buildCloseWindowGuard(isMac);
-  if (
-    closeWindowGuard &&
-    !menuPrefixes.some((prefix) => prefixKey(prefix) === prefixKey(closeWindowGuard))
-  ) {
-    menuPrefixes.push(closeWindowGuard);
-  }
-  return menuPrefixes;
-}
-
 export function buildBrowserKeyboardPolicy(
   input: BrowserShortcutPolicyInput,
 ): BrowserKeyboardPolicy {
@@ -271,77 +208,20 @@ export function buildBrowserKeyboardPolicy(
     input.chordState && input.chordState.step > 0
       ? buildBrowserShortcutPrefixes(input)
       : idlePrefixes;
-  const menuPrefixes = appendCloseWindowGuard([...idlePrefixes], input.isMac);
-  return { menuPrefixes, prefixes };
-}
-
-/**
- * Builds the Electron guest shortcut policy from `KeybindingRegistry` and
- * `ActionScopeStore` while keeping the exact same prefix contract.
- */
-export function buildBrowserKeyboardPolicyFromRegistry(input: {
-  registry: KeybindingRegistry;
-  scopeStore: ActionScopeStore;
-  isMac: boolean;
-  desktop: boolean;
-}): BrowserKeyboardPolicy {
-  const scopeSnapshot = input.scopeStore.getSnapshot();
-  const evalSnapshot: ActionScopeSnapshot = {
-    activeScopes: scopeSnapshot.activeScopes,
-    context: {
-      ...scopeSnapshot.context,
-      mac: input.isMac,
-      desktop: input.desktop,
-      focusScope: "browser",
-      commandCenter: false,
-      editable: false,
-      terminal: false,
-    },
-  };
-
-  function collectPrefixes(bindings: readonly EffectiveKeybinding[], step: number) {
-    const prefixes = new Map<string, BrowserShortcutPrefix>();
-    for (const binding of bindings) {
-      if (binding.preventDefault === false) continue;
-      if (!evaluateWhen(binding.when, evalSnapshot)) continue;
-      const editableGuard: false | undefined = isNonEditableInBrowserContext(
-        binding.when,
-        evalSnapshot,
-      )
-        ? false
-        : undefined;
-      const holdRelease = binding.actionId === "workspace.switcher.cycle";
-      if (!canCrossBrowserChord(binding.parsedChord, input.isMac, editableGuard, holdRelease)) {
-        continue;
-      }
-      const combo = binding.parsedChord[step];
-      if (!combo) continue;
-      const prefix = prefixFromCombo(combo, input.isMac, editableGuard, holdRelease);
-      if (!prefix) continue;
-      const key = prefixKey(prefix);
-      const existing = prefixes.get(key);
-      if (existing?.holdRelease) {
-        prefix.holdRelease = true;
-      }
-      prefixes.set(key, prefix);
+  const menuPrefixes = [...idlePrefixes];
+  if (!input.isMac) {
+    const closeWindowGuard: BrowserShortcutPrefix = {
+      alt: false,
+      code: "KeyW",
+      control: true,
+      key: "w",
+      meta: false,
+      shift: false,
+    };
+    if (!menuPrefixes.some((prefix) => prefixKey(prefix) === prefixKey(closeWindowGuard))) {
+      menuPrefixes.push(closeWindowGuard);
     }
-    return [...prefixes.values()];
   }
-
-  const allBindings = input.registry.getBindings();
-  const idlePrefixes = collectPrefixes(allBindings, 0);
-  const chordState = input.registry.getChordState();
-  const prefixes =
-    chordState.step > 0
-      ? collectPrefixes(
-          chordState.candidateIds.flatMap((id) => {
-            const binding = input.registry.getBinding(id);
-            return binding ? [binding] : [];
-          }),
-          chordState.step,
-        )
-      : idlePrefixes;
-  const menuPrefixes = appendCloseWindowGuard([...idlePrefixes], input.isMac);
   return { menuPrefixes, prefixes };
 }
 

@@ -299,277 +299,33 @@ describe("hardware source adapter", () => {
     expect(blurListeners.size).toBe(0);
   });
 
-  it("diffs claims reactively against KeybindingRegistry + ActionScopeStore and claims chord continuations", async () => {
+  it("claims a pending chord's next key, even unmodified, only while the chord waits", async () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
-    const { createActionScopeStore } = await import("./internal/action-scope-store");
-    const { createActionRegistry } = await import("./internal/action-registry");
-    const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
-
-    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const keybindingRegistry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let chordCompleted = 0;
-    actionRegistry.registerAction({
-      id: "inbox/reply.send",
-      title: "Send Reply",
-      run: () => {
-        chordCompleted += 1;
-      },
-    });
-    actionRegistry.registerAction({
-      id: "inbox/archive",
-      title: "Archive",
-      run: () => {},
-    });
-
-    keybindingRegistry.registerBindings([
-      {
-        id: "inbox-reply-alt",
-        actionId: "inbox/reply.send",
-        combo: "Alt+M",
-        when: { scope: "inbox/compose" },
-      },
-      {
-        // Printable Shift-only key receives editable: false (D522), so it is NOT claimed over a focused text control.
-        id: "inbox-archive-printable",
-        actionId: "inbox/archive",
-        combo: "Shift+R",
-        when: { scope: "inbox/compose" },
-      },
-      {
-        id: "inbox-chord",
-        actionId: "inbox/reply.send",
-        combo: "Cmd+K J",
-      },
-    ]);
-
-    const claimSnapshots: string[][] = [];
-    const source = createHardwareKeyboardSource(
-      {
-        subscribe: () => () => {},
-        setOverlayKeys() {},
-        setClaimedShortcuts(shortcuts) {
-          claimSnapshots.push(
-            shortcuts
-              .map(({ code, shift, alt }) => [alt && "Alt", shift && "Shift", code])
-              .map((parts) => parts.filter(Boolean).join("+"))
-              .sort(),
-          );
-        },
-      },
-      { keybindingRegistry, scopeStore },
-    );
-
-    const detach = source.attach({
-      keyDown() {},
-      keyUp() {},
-      blur() {},
-      commandCenterOpen: () => false,
-      subscribeCommandCenter: () => () => {},
-    });
-
-    // Initial attach emits [].
-    expect(claimSnapshots).toEqual([[]]);
-
-    // Activating an unrelated scope produces identical claims -> diff skips setClaimedShortcuts!
-    const releaseUnrelated = scopeStore.activate("inbox/other");
-    expect(claimSnapshots).toHaveLength(1);
-    releaseUnrelated();
-    expect(claimSnapshots).toHaveLength(1);
-
-    // Activating inbox/compose claims Alt+KeyM (and skips Shift+R because editable: false).
-    const releaseCompose = scopeStore.activate("inbox/compose");
-    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"]]);
-
-    // Entering chord step 1 on Cmd+K claims the step-1 continuation key J so the text field does not type "j".
-    keybindingRegistry.dispatchKeyDown({
-      key: "k",
-      code: "KeyK",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: true,
-      shiftKey: false,
-      repeat: false,
-    });
-    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"], ["KeyJ"]]);
-
-    // Completing the chord resets to idle claims (Alt+KeyM).
-    keybindingRegistry.dispatchKeyDown({
-      key: "j",
-      code: "KeyJ",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      repeat: false,
-    });
-    expect(chordCompleted).toBe(1);
-    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"], ["KeyJ"], ["Alt+KeyM"]]);
-
-    releaseCompose();
-    expect(claimSnapshots).toEqual([[], ["Alt+KeyM"], ["KeyJ"], ["Alt+KeyM"], []]);
-
-    // Detaching when already [] skips redundant setClaimedShortcuts([]).
-    detach();
-    expect(claimSnapshots).toHaveLength(5);
-    keybindingRegistry.dispose();
-  });
-
-  it("keeps editable: false registry bindings unclaimed even when scopeStore reports a non-editable focusScope", async () => {
-    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
-    const { createActionScopeStore } = await import("./internal/action-scope-store");
-    const { createActionRegistry } = await import("./internal/action-registry");
-    const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
-
-    const scopeStore = createActionScopeStore({
-      mac: true,
-      desktop: true,
-      focusScope: "browser",
-      editable: false,
-    });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const keybindingRegistry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    keybindingRegistry.registerBinding({
-      id: "non-editable-alt-arrow",
-      actionId: "paseo/pane.focus.left",
-      combo: "Alt+Shift+ArrowLeft",
-      when: { mac: true, editable: false },
-    });
-
+    const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
-    const source = createHardwareKeyboardSource(
-      {
-        subscribe: () => () => {},
-        setOverlayKeys() {},
-        setClaimedShortcuts(shortcuts) {
-          claimed = shortcuts.map((s) => s.code);
-        },
-      },
-      { keybindingRegistry, scopeStore },
-    );
-
-    const detach = source.attach({
-      keyDown() {},
-      keyUp() {},
-      blur() {},
-      commandCenterOpen: () => false,
-      subscribeCommandCenter: () => () => {},
-    });
-
-    // Claims evaluate with editable: true (generic TextInput), so editable: false must stay unclaimed.
-    expect(claimed).toEqual([]);
-
-    detach();
-    keybindingRegistry.dispose();
-  });
-
-  it("keeps plain chord-continuation Enter in setClaimedShortcuts on shared native source and routes it on iOS bridge", async () => {
-    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
-    const { createIosHardwareClaimBridge } = await import("./internal/sources/ios-claims");
-    const { createActionScopeStore } = await import("./internal/action-scope-store");
-    const { createActionRegistry } = await import("./internal/action-registry");
-    const { createKeybindingRegistry } = await import("./internal/keybinding-registry");
-    const { overlays } = await import("./internal/overlays");
-
-    const scopeStore = createActionScopeStore({ mac: true, desktop: true });
-    const actionRegistry = createActionRegistry({ scopeStore });
-    const keybindingRegistry = createKeybindingRegistry({ scopeStore, actionRegistry });
-
-    let ran = 0;
-    actionRegistry.registerAction({
-      id: "inbox/chord.enter",
-      title: "Chord Enter",
-      run: () => {
-        ran += 1;
-      },
-    });
-    keybindingRegistry.registerBinding({
-      id: "chord-plain-enter",
-      actionId: "inbox/chord.enter",
-      combo: "Cmd+K Enter",
-    });
-
-    // 1. Shared native.ts stays platform-agnostic: chord Enter goes through setClaimedShortcuts,
-    // leaving setOverlayKeys untouched so Android never sees chord Enter in overlayKeys.
-    const nativeOverlaySnapshots: string[][] = [];
-    const nativeClaimSnapshots: Array<Array<{ code: string; shift: boolean; alt: boolean }>> = [];
-    const nativeSource = createHardwareKeyboardSource(
-      {
-        subscribe: () => () => {},
-        setOverlayKeys(keys) {
-          nativeOverlaySnapshots.push([...keys]);
-        },
-        setClaimedShortcuts(shortcuts) {
-          nativeClaimSnapshots.push([...shortcuts]);
-        },
-      },
-      { keybindingRegistry, scopeStore },
-    );
-
-    const detachNative = nativeSource.attach({
-      keyDown() {},
-      keyUp() {},
-      blur() {},
-      commandCenterOpen: () => false,
-      subscribeCommandCenter: () => () => {},
-    });
-
-    expect(nativeOverlaySnapshots).toEqual([[]]);
-    expect(nativeClaimSnapshots).toEqual([[]]);
-
-    keybindingRegistry.dispatchKeyDown({
-      key: "k",
-      code: "KeyK",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: true,
-      shiftKey: false,
-      repeat: false,
-    });
-    expect(nativeOverlaySnapshots).toEqual([[]]);
-    expect(nativeClaimSnapshots).toEqual([[], [{ code: "Enter", shift: false, alt: false }]]);
-
-    keybindingRegistry.dispatchKeyDown({
-      key: "Enter",
-      code: "Enter",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      repeat: false,
-    });
-    expect(ran).toBe(1);
-    expect(nativeOverlaySnapshots).toEqual([[]]);
-    expect(nativeClaimSnapshots).toEqual([[], [{ code: "Enter", shift: false, alt: false }], []]);
-
-    detachNative();
-
-    // 2. iOS bridge routes plain Enter from setClaimedShortcuts into module.setOverlayKeys,
-    // deduplicating against active overlay keys and restoring cleanly when the chord ends.
-    const iosOverlaySnapshots: string[][] = [];
-    const iosClaimedSnapshots: string[][] = [];
-    const iosBridge = createIosHardwareClaimBridge({
-      setOverlayKeys(keys) {
-        iosOverlaySnapshots.push([...keys]);
-      },
+    const source = createHardwareKeyboardSource({
+      subscribe: () => () => {},
+      setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
-        iosClaimedSnapshots.push(
-          shortcuts.map((s) => `${s.shift ? "Shift+" : ""}${s.alt ? "Alt+" : ""}${s.code}`),
+        claimed = shortcuts.map(({ code, shift, alt }) =>
+          [alt && "Alt", shift && "Shift", code].filter(Boolean).join("+"),
         );
       },
     });
-    const bridgedSource = createHardwareKeyboardSource(
-      {
-        subscribe: () => () => {},
-        setOverlayKeys: iosBridge.setOverlayKeys,
-        setClaimedShortcuts: iosBridge.setClaimedShortcuts,
-      },
-      { keybindingRegistry, scopeStore },
+    const bindings = buildEffectiveBindings({ "message-input-mode-cycle-shift-tab": "Mod+J A" });
+    const chordIndex = bindings.findIndex(
+      (binding) => binding.id === "message-input-mode-cycle-shift-tab",
     );
-
-    const detachBridged = bridgedSource.attach({
+    const publish = (step: number) =>
+      source.publishPolicy({
+        bindings,
+        chordState: { step, candidateIndices: step > 0 ? [chordIndex] : [], timeoutId: null },
+        isMac: true,
+        usesDesktopBindings: true,
+        enabled: true,
+      });
+    const releaseComposer = focusSurfaces.declare("message-input");
+    const detach = source.attach({
       keyDown() {},
       keyUp() {},
       blur() {},
@@ -577,69 +333,106 @@ describe("hardware source adapter", () => {
       subscribeCommandCenter: () => () => {},
     });
 
-    expect(iosOverlaySnapshots).toEqual([[]]);
-    expect(iosClaimedSnapshots).toEqual([[]]);
+    publish(0);
+    expect(claimed).toEqual([]);
+    publish(1);
+    expect(claimed).toEqual(["KeyA"]);
+    publish(0);
+    expect(claimed).toEqual([]);
 
-    keybindingRegistry.dispatchKeyDown({
-      key: "k",
-      code: "KeyK",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: true,
-      shiftKey: false,
-      repeat: false,
+    detach();
+    releaseComposer();
+  });
+
+  it("routes a pending chord's plain Enter to iOS overlay keys and leaves the shared source unchanged", async () => {
+    const { createHardwareKeyboardSource } = await import("./internal/sources/native");
+    const { createIosHardwareClaimBridge } = await import("./internal/sources/ios-claims");
+    const { focusSurfaces } = await import("./internal/focus-surfaces");
+    const { overlays } = await import("./internal/overlays");
+    const bindings = buildEffectiveBindings({
+      "message-input-mode-cycle-shift-tab": "Mod+J Enter",
     });
-    expect(iosOverlaySnapshots).toEqual([[], ["Enter"]]);
-    expect(iosClaimedSnapshots).toEqual([[]]);
-
-    keybindingRegistry.dispatchKeyDown({
-      key: "Enter",
-      code: "Enter",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      repeat: false,
+    const chordIndex = bindings.findIndex(
+      (binding) => binding.id === "message-input-mode-cycle-shift-tab",
+    );
+    const policy = (step: number) => ({
+      bindings,
+      chordState: { step, candidateIndices: step > 0 ? [chordIndex] : [], timeoutId: null },
+      isMac: true,
+      usesDesktopBindings: true,
+      enabled: true,
     });
-    expect(ran).toBe(2);
-    expect(iosOverlaySnapshots).toEqual([[], ["Enter"], []]);
+    const handlers = {
+      keyDown() {},
+      keyUp() {},
+      blur() {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+    };
+    const releaseComposer = focusSurfaces.declare("message-input");
 
-    // When an overlay also holds "Enter", the iOS bridge deduplicates and preserves it after chord end.
+    // The shared source stays platform-agnostic: Enter is a claimed shortcut,
+    // so Android never sees it among its overlay keys.
+    let sharedOverlayKeys: readonly string[] = [];
+    let sharedClaims: readonly { code: string }[] = [];
+    const shared = createHardwareKeyboardSource({
+      subscribe: () => () => {},
+      setOverlayKeys(keys) {
+        sharedOverlayKeys = keys;
+      },
+      setClaimedShortcuts(shortcuts) {
+        sharedClaims = shortcuts;
+      },
+    });
+    const detachShared = shared.attach(handlers);
+    shared.publishPolicy(policy(1));
+    expect(sharedClaims).toEqual([{ code: "Enter", shift: false, alt: false }]);
+    expect(sharedOverlayKeys).toEqual([]);
+    detachShared();
+
+    // iOS moves plain Enter into overlay keys, where the native module
+    // suppresses composer Return, and sends each change once.
+    const iosOverlayKeys: string[][] = [];
+    const iosClaims: string[][] = [];
+    const bridge = createIosHardwareClaimBridge({
+      setOverlayKeys(keys) {
+        iosOverlayKeys.push([...keys]);
+      },
+      setClaimedShortcuts(shortcuts) {
+        iosClaims.push(shortcuts.map((shortcut) => shortcut.code));
+      },
+    });
+    const ios = createHardwareKeyboardSource({
+      subscribe: () => () => {},
+      setOverlayKeys: bridge.setOverlayKeys,
+      setClaimedShortcuts: bridge.setClaimedShortcuts,
+    });
+    const detachIos = ios.attach(handlers);
+    ios.publishPolicy(policy(0));
+    expect(iosOverlayKeys).toEqual([[]]);
+    expect(iosClaims).toEqual([[]]);
+
+    ios.publishPolicy(policy(1));
+    expect(iosOverlayKeys).toEqual([[], ["Enter"]]);
+    expect(iosClaims).toEqual([[]]);
+    ios.publishPolicy(policy(0));
+    expect(iosOverlayKeys).toEqual([[], ["Enter"], []]);
+
+    // An overlay that already holds Enter keeps it after the chord ends.
     const releaseOverlay = overlays.register({
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => false,
     });
-    expect(iosOverlaySnapshots).toEqual([[], ["Enter"], [], ["Enter"]]);
-
-    keybindingRegistry.dispatchKeyDown({
-      key: "k",
-      code: "KeyK",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: true,
-      shiftKey: false,
-      repeat: false,
-    });
-    expect(iosOverlaySnapshots).toHaveLength(4);
-
-    keybindingRegistry.dispatchKeyDown({
-      key: "Enter",
-      code: "Enter",
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      repeat: false,
-    });
-    expect(ran).toBe(3);
-    expect(iosOverlaySnapshots).toHaveLength(4);
-
+    expect(iosOverlayKeys).toEqual([[], ["Enter"], [], ["Enter"]]);
+    ios.publishPolicy(policy(1));
+    ios.publishPolicy(policy(0));
+    expect(iosOverlayKeys).toHaveLength(4);
     releaseOverlay();
-    expect(iosOverlaySnapshots).toEqual([[], ["Enter"], [], ["Enter"], []]);
+    expect(iosOverlayKeys).toEqual([[], ["Enter"], [], ["Enter"], []]);
 
-    detachBridged();
-    keybindingRegistry.dispose();
+    detachIos();
+    releaseComposer();
   });
 });
 
