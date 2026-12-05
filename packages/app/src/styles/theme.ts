@@ -293,6 +293,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
     treeGuide: deriveTreeGuide(tint.surfaceSidebar, tint.foreground, "light"),
     surfaceWorkspace: tint.surface0,
+    surfaceSegmentThumb: tint.surface0,
+    borderSegmentThumb: "transparent",
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
@@ -437,6 +439,8 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
     treeGuide: deriveTreeGuide(tint.surfaceSidebar, foreground, "dark"),
     surfaceWorkspace: tint.surface1,
+    surfaceSegmentThumb: tint.surface3,
+    borderSegmentThumb: "rgba(255, 255, 255, 0.08)",
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,

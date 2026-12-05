@@ -25,7 +25,8 @@ import { AgentSheetHome, type AgentSheetControls } from "./sheet-home";
 
 const SERVER_ID = "srv-live-settings";
 const AGENT_ID = "agent-1";
-const SHEET_FRAME_STYLE = { width: 390, height: 640, display: "flex" } as const;
+const SHEET_FRAME_WIDTH = 390;
+const SHEET_FRAME_HEIGHT = 640;
 const GESTURE_ROOT_STYLE = { flex: 1 } as const;
 const PRESENTATION = resolveComposerControlPresentation("compact");
 const ignoreOpenSelect = () => undefined;
@@ -147,7 +148,7 @@ function setupSession() {
 }
 
 // Reads strictly from session-store — zero overlay merging in the view.
-function LiveSheet({ toast }: { toast: ToastApi }) {
+function LiveSheet({ toast, height = SHEET_FRAME_HEIGHT }: { toast: ToastApi; height?: number }) {
   const agent = useSessionStore((state) => state.sessions[SERVER_ID]?.agents.get(AGENT_ID) ?? null);
   const modeControl = useLiveAgentModeControl(SERVER_ID, AGENT_ID);
 
@@ -206,8 +207,13 @@ function LiveSheet({ toast }: { toast: ToastApi }) {
     [items.features, items.thinking, modeControl],
   );
 
+  const frameStyle = useMemo(
+    () => ({ width: SHEET_FRAME_WIDTH, height, display: "flex" as const }),
+    [height],
+  );
+
   return (
-    <div style={SHEET_FRAME_STYLE}>
+    <div style={frameStyle}>
       <AgentSheetHome
         controls={controls}
         disabled={false}
@@ -224,19 +230,29 @@ function createToast() {
   };
 }
 
-function renderSheet() {
+function renderSheet(height = SHEET_FRAME_HEIGHT) {
   const toast = createToast();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
       <QueryClientProvider client={queryClient}>
         <ToastApiProvider api={toast}>
-          <LiveSheet toast={toast} />
+          <LiveSheet toast={toast} height={height} />
         </ToastApiProvider>
       </QueryClientProvider>
     </GestureHandlerRootView>,
   );
   return toast;
+}
+
+function toViewportPoint(x: number, y: number): { x: number; y: number } {
+  const frameRect = window.frameElement?.getBoundingClientRect();
+  const scaleX = frameRect ? frameRect.width / window.innerWidth : 1;
+  const scaleY = frameRect ? frameRect.height / window.innerHeight : 1;
+  return {
+    x: Math.round((frameRect?.left ?? 0) + x * scaleX),
+    y: Math.round((frameRect?.top ?? 0) + y * scaleY),
+  };
 }
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -377,17 +393,16 @@ describe("live agent settings sheet (browser geometry & races)", () => {
     const lowStop = screen.getByTestId("agent-controls-thinking-low");
     const highStop = screen.getByTestId("agent-controls-thinking-high");
     const mediumStop = screen.getByTestId("agent-controls-thinking-medium");
-    const frameRect = window.frameElement?.getBoundingClientRect();
-    const scaleX = frameRect ? frameRect.width / window.innerWidth : 1;
-    const scaleY = frameRect ? frameRect.height / window.innerHeight : 1;
-    const toViewport = (x: number, y: number) => ({
-      x: Math.round((frameRect?.left ?? 0) + x * scaleX),
-      y: Math.round((frameRect?.top ?? 0) + y * scaleY),
-    });
     const lowRect = lowStop.getBoundingClientRect();
     const highRect = highStop.getBoundingClientRect();
-    const start = toViewport(lowRect.left + lowRect.width / 2, lowRect.top + lowRect.height / 2);
-    const end = toViewport(highRect.left + highRect.width / 2, highRect.top + highRect.height / 2);
+    const start = toViewportPoint(
+      lowRect.left + lowRect.width / 2,
+      lowRect.top + lowRect.height / 2,
+    );
+    const end = toViewportPoint(
+      highRect.left + highRect.width / 2,
+      highRect.top + highRect.height / 2,
+    );
     const initialLeft = Math.round(thumb.getBoundingClientRect().left);
     const browserCdp = cdp();
 
@@ -466,7 +481,7 @@ describe("live agent settings sheet (browser geometry & races)", () => {
 
     // A plain tap after the drag still selects immediately.
     const medRect = mediumStop.getBoundingClientRect();
-    const med = toViewport(medRect.left + medRect.width / 2, medRect.top + medRect.height / 2);
+    const med = toViewportPoint(medRect.left + medRect.width / 2, medRect.top + medRect.height / 2);
     await browserCdp.send("Input.dispatchMouseEvent", {
       type: "mousePressed",
       x: med.x,
@@ -487,5 +502,94 @@ describe("live agent settings sheet (browser geometry & races)", () => {
     const mediumLeft = Math.round(thumb.getBoundingClientRect().left);
     expect(mediumLeft).toBeGreaterThan(initialLeft);
     expect(mediumLeft).toBeLessThan(draggedLeft);
+  });
+
+  it("scrolls an overflowing pills row horizontally inside the sheet and selects a clipped option while keeping vertical sheet scroll", async () => {
+    const calls = setupSession();
+    const sevenChoices = [
+      { value: "default", label: "Option One" },
+      { value: "opt-2", label: "Option Two" },
+      { value: "opt-3", label: "Option Three" },
+      { value: "opt-4", label: "Option Four" },
+      { value: "opt-5", label: "Option Five" },
+      { value: "opt-6", label: "Option Six" },
+      { value: "opt-7", label: "Option Seven" },
+    ];
+    pushServerUpdate({
+      controls: [
+        CONTROLS[0],
+        {
+          type: "select",
+          key: "service_tier",
+          label: "Speed",
+          defaultValue: "default",
+          choices: sevenChoices,
+        },
+      ],
+    });
+    renderSheet(240);
+
+    const track = await screen.findByTestId("agent-feature-service_tier");
+    const firstPill = screen.getByTestId("agent-feature-service_tier-default");
+    const lastPill = screen.getByTestId("agent-feature-service_tier-opt-7");
+    await nextPaint();
+
+    // All seven pills sit on one horizontal line inside the recessed track.
+    expect(Math.round(firstPill.getBoundingClientRect().top)).toBe(
+      Math.round(lastPill.getBoundingClientRect().top),
+    );
+
+    const horizontalScroller = track.parentElement?.parentElement;
+    expect(horizontalScroller).toBeTruthy();
+    if (!horizontalScroller) throw new Error("Missing horizontal scroller around pills control");
+    expect(horizontalScroller.scrollWidth).toBeGreaterThan(horizontalScroller.clientWidth);
+    expect(lastPill.getBoundingClientRect().right).toBeGreaterThan(
+      horizontalScroller.getBoundingClientRect().right,
+    );
+
+    const scrollerRect = horizontalScroller.getBoundingClientRect();
+    const pillsCenter = toViewportPoint(
+      scrollerRect.left + scrollerRect.width / 2,
+      scrollerRect.top + scrollerRect.height / 2,
+    );
+    const browserCdp = cdp();
+
+    // Wheel horizontally over the pills row to reveal the clipped trailing option and select it.
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: pillsCenter.x,
+      y: pillsCenter.y,
+      deltaX: horizontalScroller.scrollWidth,
+      deltaY: 0,
+    });
+    await nextPaint();
+    await nextPaint();
+    expect(horizontalScroller.scrollLeft).toBeGreaterThan(0);
+    expect(lastPill.getBoundingClientRect().right).toBeLessThanOrEqual(
+      horizontalScroller.getBoundingClientRect().right + 2,
+    );
+
+    fireEvent.click(lastPill);
+    expect(calls.map((call) => [call.kind, call.value])).toEqual([
+      ["options", { service_tier: "opt-7" }],
+    ]);
+
+    // Vertical wheel input over the pills row scrolls the outer sheet to reveal controls below it.
+    const sheetScroller = screen.getByTestId("agent-controls-settings-list");
+    expect(sheetScroller.scrollHeight).toBeGreaterThan(sheetScroller.clientHeight);
+    const modeCard = screen.getByTestId("mode-control");
+    const modeTopBefore = modeCard.getBoundingClientRect().top;
+
+    await browserCdp.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: pillsCenter.x,
+      y: pillsCenter.y,
+      deltaX: 0,
+      deltaY: 160,
+    });
+    await nextPaint();
+    await nextPaint();
+    expect(sheetScroller.scrollTop).toBeGreaterThan(0);
+    expect(modeCard.getBoundingClientRect().top).toBeLessThan(modeTopBefore);
   });
 });

@@ -49,6 +49,7 @@ export const Folder = StubIcon;
 export const FolderOpen = StubIcon;
 export const FolderPlus = StubIcon;
 export const FolderTree = StubIcon;
+export const Form = StubIcon;
 export const Gift = StubIcon;
 export const GitBranch = StubIcon;
 export const GitCommitHorizontal = StubIcon;
