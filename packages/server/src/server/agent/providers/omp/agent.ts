@@ -71,6 +71,7 @@ import {
 import {
   formatOmpVersionSupport,
   mergeOmpRuntimeSettings,
+  readOmpCommandProfile,
   resolveOmpDiagnosticPaths,
   resolveOmpLaunchMode,
   resolveOmpProviderOptions,
@@ -223,6 +224,7 @@ interface StartTurnResult {
 
 interface OmpAgentSessionOptions {
   runtimeSession: OmpRuntimeSession;
+  commandProfile?: string;
   hostTools?: OmpHostToolRouter;
   restartRuntime: (
     sessionFile: string | null,
@@ -802,8 +804,11 @@ export class OmpAgentSession implements AgentSession {
     };
   }
 
+  private readonly commandProfile?: string;
+
   constructor(options: OmpAgentSessionOptions) {
     this.runtimeSession = options.runtimeSession;
+    this.commandProfile = options.commandProfile;
     this.hostTools = options.hostTools;
     this.canStopBackgroundJobs = options.canStopBackgroundJobs;
     this.restartRuntime = options.restartRuntime;
@@ -1100,7 +1105,7 @@ export class OmpAgentSession implements AgentSession {
       runtimeSession: this.runtimeSession,
       provider: this.provider,
       bridgedTools: this.hostTools?.bridge?.toolIdentities(),
-      blobDirectory: resolveOmpBlobDirectory(this.runtimeSession.environment),
+      blobDirectory: resolveOmpBlobDirectory(this.runtimeSession.environment, this.commandProfile),
     });
     this.lastReply ??= replay.lastReply;
     const stats = await this.runtimeSession.getSessionStats().catch((error: unknown) => {
@@ -2766,6 +2771,7 @@ export class OmpAgentClient implements AgentClient {
       );
       return new OmpAgentSession({
         runtimeSession,
+        commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
         hostTools,
         restartRuntime: this.buildRestartRuntime(startInput, config, launchContext),
         config,
@@ -2806,11 +2812,14 @@ export class OmpAgentClient implements AgentClient {
         sessionFile,
         this.provider,
         persistenceMetadata.bridgedTools,
-        resolveOmpBlobDirectory({
-          ...process.env,
-          ...this.runtimeSettings?.env,
-          ...launchContext?.env,
-        }),
+        resolveOmpBlobDirectory(
+          {
+            ...process.env,
+            ...this.runtimeSettings?.env,
+            ...launchContext?.env,
+          },
+          readOmpCommandProfile(this.runtimeSettings?.command),
+        ),
       );
     }
 
@@ -2843,6 +2852,7 @@ export class OmpAgentClient implements AgentClient {
       const initialState = await this.restoreFastMode(runtimeSession, config, resumedState);
       return new OmpAgentSession({
         runtimeSession,
+        commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
         hostTools,
         restartRuntime: this.buildRestartRuntime(startInput, config, launchContext),
         config,

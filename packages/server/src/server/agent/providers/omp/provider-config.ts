@@ -68,6 +68,41 @@ function resolveOmpModelRoleArgs(modelRoles: OmpModelRoles): string[] {
   return args;
 }
 
+export function readOmpCommandProfile(
+  command: ProviderRuntimeSettings["command"],
+): string | undefined {
+  if (command?.mode !== "replace") return undefined;
+  let profile: string | undefined;
+  for (let index = 1; index < command.argv.length; index += 1) {
+    const arg = command.argv[index]!;
+    if (arg === "--") break;
+    if (arg === "--profile") {
+      const value = command.argv[++index];
+      if (!value || value.startsWith("-")) throw new Error("--profile requires a profile name");
+      profile = value;
+    } else if (arg.startsWith("--profile=")) {
+      profile = arg.slice("--profile=".length);
+      if (!profile) throw new Error("--profile requires a profile name");
+    }
+  }
+  return profile;
+}
+
+export function resolveOmpProfile(env: NodeJS.ProcessEnv): string | undefined {
+  const profile = (env.OMP_PROFILE ?? env.PI_PROFILE)?.trim();
+  if (!profile || profile === "default") return undefined;
+  if (
+    profile === "." ||
+    profile === ".." ||
+    profile.endsWith(".") ||
+    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||
+    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(profile)
+  ) {
+    throw new Error(`Invalid OMP profile "${profile}"`);
+  }
+  return profile;
+}
+
 export interface OmpDiagnosticPaths {
   profile: string;
   configRoot: string;
@@ -83,9 +118,7 @@ export function resolveOmpDiagnosticPaths(
   home: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): OmpDiagnosticPaths {
-  const normalizedProfile = (env.OMP_PROFILE ?? env.PI_PROFILE)?.trim();
-  const profile =
-    normalizedProfile && normalizedProfile !== "default" ? normalizedProfile : "default";
+  const profile = resolveOmpProfile(env) ?? "default";
   const baseConfigRoot = join(home, env.PI_CONFIG_DIR || ".omp");
   const configRoot =
     profile === "default" ? baseConfigRoot : join(baseConfigRoot, "profiles", profile);

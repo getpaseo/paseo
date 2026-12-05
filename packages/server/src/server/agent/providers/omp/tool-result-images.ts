@@ -55,8 +55,9 @@ export async function renderOmpToolResultImages(
   return events;
 }
 
-export function resolveOmpBlobDirectory(env?: NodeJS.ProcessEnv): string {
-  return join(dirname(resolveOmpDiagnosticPaths(env).agentDb), "blobs");
+export function resolveOmpBlobDirectory(env: NodeJS.ProcessEnv, commandProfile?: string): string {
+  const profileEnv = commandProfile === undefined ? env : { ...env, OMP_PROFILE: commandProfile };
+  return join(dirname(resolveOmpDiagnosticPaths(profileEnv).agentDb), "blobs");
 }
 
 // OMP 18 replaces inline image bytes in the transcript with a content hash.

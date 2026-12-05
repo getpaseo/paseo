@@ -1,7 +1,8 @@
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
@@ -132,6 +133,81 @@ test("OMP import uses the runtime's custom agent directory without a configured 
     expect.objectContaining({ providerHandleId: sessionFile }),
   ]);
 });
+test.each([{ profileArgs: ["--profile", "work"] }, { profileArgs: ["--profile=work"] }])(
+  "replays an OMP screenshot from the command-selected profile ($profileArgs)",
+  async ({ profileArgs }) => {
+    const configRoot = await mkdtemp(path.join(tmpdir(), "paseo-omp-profile-"));
+    onTestFinished(() => rm(configRoot, { recursive: true, force: true }));
+    const agentDir = path.join(configRoot, "profiles", "work", "agent");
+    const sessionFile = path.join(agentDir, "sessions", "project", "session.jsonl");
+    const png = Buffer.from(ONE_PIXEL_PNG, "base64");
+    const hash = createHash("sha256").update(png).digest("hex");
+    await mkdir(path.dirname(sessionFile), { recursive: true });
+    await mkdir(path.join(agentDir, "blobs"), { recursive: true });
+    await writeFile(path.join(agentDir, "blobs", hash), png);
+    await writeFile(
+      sessionFile,
+      [
+        { type: "session", id: "profile-session", cwd: configRoot },
+        {
+          type: "message",
+          id: "capture",
+          parentId: null,
+          message: {
+            role: "toolResult",
+            toolCallId: "shot-1",
+            toolName: "browser_screenshot",
+            content: [{ type: "image", data: `blob:sha256:${hash}`, mimeType: "image/png" }],
+          },
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n",
+    );
+    const env = {
+      PI_CONFIG_DIR: path.relative(homedir(), configRoot),
+      OMP_PROFILE: "unrelated",
+      XDG_DATA_HOME: configRoot,
+    };
+    const command: [string, ...string[]] = ["omp", ...profileArgs];
+    const client = new OmpAgentClient({
+      logger: createTestLogger(),
+      runtime: new FakeOmp(command),
+      runtimeSettings: { command: { mode: "replace", argv: command }, env },
+    });
+    const config = {
+      provider: "omp",
+      cwd: configRoot,
+      providerOptions: { sessionDir: path.dirname(sessionFile) },
+    };
+    const context = { config, storedConfig: config, launchContext: { env } };
+    const imported = await client.importSession(
+      { providerHandleId: sessionFile, cwd: configRoot },
+      context,
+    );
+    onTestFinished(() => imported.session.close());
+    const session = await client.resumeSession(
+      imported.persistence,
+      config,
+      context.launchContext,
+      { purpose: "history" },
+    );
+    onTestFinished(() => session.close());
+
+    const items = [];
+    for await (const event of session.streamHistory()) {
+      if (event.type === "timeline") items.push(event.item);
+    }
+    for (const timeline of [imported.timeline.map(({ item }) => item), items]) {
+      const screenshot = timeline.find((item) => item.type === "assistant_message");
+      expect(screenshot?.text).toContain(`${hash}.png`);
+      const url = screenshot?.text.match(/\(([^()]+)\)/)?.[1];
+      if (!url) throw new Error("Missing screenshot URL");
+      expect(await readFile(new URL(url))).toEqual(png);
+    }
+  },
+);
+
 test("OMP resumes a session whose model was removed on the model OMP falls back to", async () => {
   const runtime = new FakeOmp();
   runtime.removeModel("9router/deepseek-v4-flash");
@@ -2595,7 +2671,6 @@ test.each([false, true])(
     else {
       const imagePath = prompt.message.match(/\[Image available at: (.+)\]/)?.[1];
       expect(imagePath).toBeTruthy();
-      const { readFile, rm } = await import("node:fs/promises");
       expect(await readFile(imagePath!)).toEqual(bytes);
       await rm(imagePath!);
     }
