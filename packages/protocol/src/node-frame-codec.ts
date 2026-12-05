@@ -17,8 +17,9 @@ function asUint8Array(buf: Buffer): Uint8Array {
 
 /**
  * Node.js `node:zlib` stateless per-frame deflate-raw codec with hard `maxOutputLength` cap.
- * Uses the synchronous fast path below `asyncThresholdBytes` and offloads larger payloads to
- * libuv worker threads so multi-MiB frames do not block the daemon event loop.
+ * Uses the synchronous fast path only when output work is bounded below `asyncThresholdBytes`
+ * (raw input length on encode; `maxOutputBytes` cap on decode) and offloads everything else to
+ * libuv worker threads so neither multi-MiB frames nor small high-ratio payloads block the event loop.
  */
 export function createNodeDeflateRawCodec(options?: NodeDeflateRawCodecOptions): FrameCodec {
   const level = options?.level ?? 4;
@@ -42,7 +43,7 @@ export function createNodeDeflateRawCodec(options?: NodeDeflateRawCodecOptions):
       if (input.byteLength === 0) {
         throw new Error("Empty deflate-raw payload");
       }
-      if (input.byteLength < asyncThresholdBytes) {
+      if (maxOutputBytes < asyncThresholdBytes) {
         return asUint8Array(inflateRawSync(input, { maxOutputLength: maxOutputBytes }));
       }
       return new Promise<Uint8Array>((resolve, reject) => {

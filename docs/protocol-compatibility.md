@@ -96,7 +96,8 @@ decodes UTF-8 only after END and decode complete. Transfers cannot interleave.
 Disconnect clears partial state and negotiation.
 
 Codecs are host-supplied (`DaemonClientConfig.frameCodecs`), not sniffed in client core:
-Node entry points supply `node:zlib` (sync fast path below 256 KiB, libuv async above),
+Node entry points supply `node:zlib` (sync fast path only when work is bounded below
+256 KiB, libuv async otherwise so high-ratio inbound frames never stall the event loop),
 web/Electron supplies `CompressionStream("deflate-raw")`, and native iOS/Android
 supplies the `paseo-compression` Expo module. Async codecs preserve strict FIFO order on
 both send and receive; a protocol error during async decode closes the socket via

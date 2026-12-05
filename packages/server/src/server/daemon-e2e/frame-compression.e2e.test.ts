@@ -347,33 +347,36 @@ describe("FrameTransport deflate-raw E2E", () => {
         await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
       };
 
-      const relayPort = await new Promise<number>((resolve, reject) => {
-        let out = "";
-        const timer = setTimeout(() => reject(new Error(`Relay startup timeout:\n${out}`)), 60_000);
-        const onData = (chunk: Buffer) => {
-          out += chunk.toString("utf8");
-          const m = /Ready on http:\/\/127\.0\.0\.1:(\d+)\r?\n/.exec(out);
-          if (m) {
-            clearTimeout(timer);
-            resolve(Number(m[1]));
-          }
-        };
-        child.stdout?.on("data", onData);
-        child.stderr?.on("data", onData);
-        child.once("exit", (code) => {
-          clearTimeout(timer);
-          reject(new Error(`Relay exited early (${code}):\n${out}`));
-        });
-      });
-
-      const daemon = await createTestPaseoDaemon({
-        relayEnabled: true,
-        relayEndpoint: `127.0.0.1:${relayPort}`,
-        relayUseTls: false,
-        relayPublicUseTls: false,
-      });
-
+      let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
       try {
+        const relayPort = await new Promise<number>((resolve, reject) => {
+          let out = "";
+          const timer = setTimeout(
+            () => reject(new Error(`Relay startup timeout:\n${out}`)),
+            60_000,
+          );
+          const onData = (chunk: Buffer) => {
+            out += chunk.toString("utf8");
+            const m = /Ready on http:\/\/127\.0\.0\.1:(\d+)\r?\n/.exec(out);
+            if (m) {
+              clearTimeout(timer);
+              resolve(Number(m[1]));
+            }
+          };
+          child.stdout?.on("data", onData);
+          child.stderr?.on("data", onData);
+          child.once("exit", (code) => {
+            clearTimeout(timer);
+            reject(new Error(`Relay exited early (${code}):\n${out}`));
+          });
+        });
+
+        daemon = await createTestPaseoDaemon({
+          relayEnabled: true,
+          relayEndpoint: `127.0.0.1:${relayPort}`,
+          relayUseTls: false,
+          relayPublicUseTls: false,
+        });
         const pairing = await generateLocalPairingOffer({
           paseoHome: daemon.paseoHome,
           relayEnabled: true,
@@ -595,7 +598,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         expect(Math.abs(nodeRes[5]!.bytes - baseline[5]!.bytes)).toBeLessThanOrEqual(64);
         expect(Math.abs(webRes[5]!.bytes - baseline[5]!.bytes)).toBeLessThanOrEqual(64);
       } finally {
-        await daemon.close();
+        await daemon?.close();
         await stopRelay();
       }
     },

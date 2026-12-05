@@ -243,6 +243,7 @@ describe("FrameTransport compression and framing", () => {
       (_, i) => `line-${i}: ${i.toString(36)} value=${i * 7919}`,
     ).join("\n");
     await sender.send(text);
+    await receiver.flushInbound();
 
     expect(delivered).toEqual([text]);
     expect(wireFrames.length).toBeGreaterThan(2);
@@ -275,6 +276,7 @@ describe("FrameTransport compression and framing", () => {
 
     const payload = "compressible mobile payload ".repeat(120);
     await sender.send(payload);
+    await receiver.flushInbound();
 
     expect(delivered).toEqual([payload]);
     expect(wireFrames).toHaveLength(1);
@@ -437,13 +439,19 @@ describe("createNodeDeflateRawCodec sync/async threshold", () => {
 
     const codec = createNodeDeflateRawCodec({ asyncThresholdBytes: 4096 });
 
-    // Below threshold: both encode and decode return Uint8Array synchronously
+    // Below threshold: encode returns Uint8Array synchronously, and decode is sync only when maxOutputBytes < threshold
     const smallRaw = new TextEncoder().encode("small-sync-payload ".repeat(100)); // ~1900 B < 4096
     const smallEncoded = codec.encode(smallRaw);
     expect(smallEncoded).toBeInstanceOf(Uint8Array);
     const smallDecoded = codec.decode(smallEncoded as Uint8Array, smallRaw.byteLength);
     expect(smallDecoded).toBeInstanceOf(Uint8Array);
     expect(smallDecoded).toEqual(smallRaw);
+
+    // Small compressed payload with unbounded/large maxOutputBytes (>= threshold) must decode asynchronously
+    // so a small high-ratio frame cannot expand to 100 MiB on the main thread.
+    const smallInputLargeCapPromise = codec.decode(smallEncoded as Uint8Array, 100 * 1024 * 1024);
+    expect(smallInputLargeCapPromise).toBeInstanceOf(Promise);
+    expect(await smallInputLargeCapPromise).toEqual(smallRaw);
 
     // At/above threshold for encode: returns a Promise<Uint8Array>
     const largeRaw = new Uint8Array(randomBytes(8192)); // incompressible -> compressed >= 8192 >= 4096

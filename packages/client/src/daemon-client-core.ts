@@ -8243,15 +8243,16 @@ export class DaemonClientCore {
         ...DEFAULT_CLIENT_CAPABILITIES,
         ...this.config.capabilities,
       };
+      const advertised = this.advertisedFrameCodecs();
       if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
         delete capabilities[CLIENT_CAPS.frameCodecs];
-      } else if (
-        capabilities[CLIENT_CAPS.frameCodecs] === undefined &&
-        this.config.frameCodecs &&
-        this.config.frameCodecs.length > 0
-      ) {
+      } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
         capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(this.config.frameCodecs.map((codec) => codec.id)),
+          new Set(advertised.map((codec) => codec.id)),
+        );
+      } else if (advertised.length > 0) {
+        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+          new Set(advertised.map((codec) => codec.id)),
         );
       }
       this.sendJsonMessage("hello", "hello", {
@@ -8861,16 +8862,28 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
+  private advertisedFrameCodecs(): readonly FrameCodec[] {
+    const installed = this.config.frameCodecs;
+    if (!installed?.length) return [];
+    const override = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
+    if (override === false) return [];
+    if (Array.isArray(override)) {
+      const allowed = new Set(override.filter((id): id is string => typeof id === "string"));
+      return installed.filter((codec) => allowed.has(codec.id));
+    }
+    return installed;
+  }
+
   private applyServerFrameNegotiation(serverInfo: ServerInfoStatusPayload): void {
     if (!this.frameTransport) return;
     this.frameTransport.enabled =
       serverInfo.features?.binaryChunkingV1 === true &&
       this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
     // COMPAT(frameCodecs): added in v0.20.0; older daemons omit features.frameCodecs and stay uncompressed.
-    const clientCodecOptOut = this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false;
-    this.frameTransport.codec = clientCodecOptOut
-      ? undefined
-      : selectFrameCodec(serverInfo.features?.frameCodecs, this.config.frameCodecs);
+    this.frameTransport.codec = selectFrameCodec(
+      serverInfo.features?.frameCodecs,
+      this.advertisedFrameCodecs(),
+    );
   }
 
   private deliverSessionMessage(msg: SessionOutboundMessage): void {
