@@ -4,7 +4,7 @@ import { I18nextProvider } from "react-i18next";
 import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
 import { i18n, loadLocale } from "./i18next";
-import { resolveSupportedLocale } from "./locales";
+import { type AppLanguage, resolveSupportedLocale } from "./locales";
 import { createLanguageSwitcher } from "./sync-language";
 
 const switchLanguage = createLanguageSwitcher({
@@ -22,6 +22,12 @@ function getSystemLocales(): string[] {
   }
 
   return Localization.getLocales().map((locale) => locale.languageTag);
+}
+
+// Selecting the language that is already saved changes no setting, so the provider's effect does
+// not run again. Settings calls this to download the locale again after a failed download.
+export function retryLanguage(language: AppLanguage): void {
+  void switchLanguage(resolveSupportedLocale(language, getSystemLocales()));
 }
 
 export function I18nProvider({ children }: I18nProviderProps) {
