@@ -196,8 +196,9 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
 
 export interface ShortcutRow {
   /**
-   * The action id for the action's first binding on this platform; the binding
-   * id for any further one, so every row has its own id.
+   * The action id for the action's first binding on this platform; the action
+   * id and the binding id for any further one. `#` cannot appear in an action
+   * id, so no row's id is another action's.
    */
   id: string;
   label: string;
@@ -232,7 +233,7 @@ function rowsFor(
       continue;
     }
     const row: ShortcutRow = {
-      id: rows.length === 0 ? definition.actionId : binding.id,
+      id: rows.length === 0 ? definition.actionId : `${definition.actionId}#${binding.id}`,
       label: definition.label,
       binding,
       chord: binding.parsedChord.length === 0 ? null : chordStringToShortcutKeys(binding.combo),

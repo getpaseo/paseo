@@ -1072,7 +1072,7 @@ describe("shortcut sections", () => {
     ]);
     expect(rows.map((row) => row.id)).toEqual([
       "paseo/sidebar.toggle.right",
-      "sidebar-toggle-right-ctrl-backquote",
+      "paseo/sidebar.toggle.right#sidebar-toggle-right-ctrl-backquote",
     ]);
     expect(new Set(rows.map((row) => row.label)).size).toBe(1);
   });
@@ -1108,7 +1108,7 @@ describe("shortcut sections", () => {
     ).toEqual([
       { id: "plugin-inbox/answer", key: "plugin-inbox/answer", label: "Answer decision" },
       {
-        id: "plugin-inbox/answer-enter",
+        id: "plugin-inbox/answer#plugin-inbox/answer-enter",
         key: "plugin-inbox/answer-enter",
         label: "Answer decision",
       },

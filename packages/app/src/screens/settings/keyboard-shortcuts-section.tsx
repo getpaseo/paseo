@@ -21,7 +21,11 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { usePluginShortcutSections } from "@/plugins/shortcuts";
 import { useInstalledPlugins } from "@/plugins/registry";
-import { buildShortcutSections, type ShortcutRow as ShortcutRowModel } from "@/core-actions";
+import {
+  buildShortcutSections,
+  type ShortcutRow as ShortcutRowModel,
+  type ShortcutSection,
+} from "@/core-actions";
 import {
   getDisplayPlatform,
   isCaptureComplete,
@@ -41,6 +45,8 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getDesktopHost } from "@/desktop/host";
 import { useActionRegistry } from "@/actions";
+import { getShortcutOs } from "@/utils/shortcut-platform";
+import { menuNameFor, rowCountByAction } from "./shortcut-row-name";
 import {
   actionLabeler,
   captureNoticeFor,
@@ -73,6 +79,10 @@ function ShortcutNoticeText({ rowId, notice }: { rowId: string; notice: Shortcut
       {t("settings.shortcuts.collidesWith", { actions: notice.actionLabels.join(", ") })}
     </Text>
   );
+}
+
+function rowsOfSection(section: ShortcutSection): ShortcutRowModel[] {
+  return section.rows;
 }
 
 function findBinding(
@@ -120,6 +130,8 @@ function ShortcutSequence({
 
 interface ShortcutRowContainerProps {
   row: ShortcutRowModel;
+  /** What the row's menu button is called to a screen reader. */
+  menuName: string;
   hasOverride: boolean;
   isCapturing: boolean;
   capturedCombos: string[];
@@ -136,6 +148,7 @@ interface ShortcutRowContainerProps {
 
 function ShortcutRowContainer({
   row,
+  menuName,
   hasOverride,
   isCapturing,
   capturedCombos,
@@ -156,6 +169,7 @@ function ShortcutRowContainer({
   return (
     <ShortcutRow
       row={row}
+      menuName={menuName}
       hasOverride={hasOverride}
       isCapturing={isCapturing}
       capturedCombos={capturedCombos}
@@ -195,6 +209,7 @@ function ShortcutRowKeys({
 
 function ShortcutActionsMenu({
   row,
+  menuName,
   bindLabel,
   showClear,
   showReset,
@@ -203,6 +218,7 @@ function ShortcutActionsMenu({
   onReset,
 }: {
   row: ShortcutRowModel;
+  menuName: string;
   bindLabel: "bind" | "rebind";
   showClear: boolean;
   showReset: boolean;
@@ -230,7 +246,7 @@ function ShortcutActionsMenu({
         hitSlop={8}
         style={triggerStyle}
         accessibilityRole="button"
-        accessibilityLabel={t("settings.shortcuts.actions.menu", { name: row.label })}
+        accessibilityLabel={t("settings.shortcuts.actions.menu", { name: menuName })}
         testID={`shortcut-actions-${row.id}`}
       >
         {({ hovered, open }) => (
@@ -273,6 +289,7 @@ function ShortcutActionsMenu({
 
 function ShortcutRow({
   row,
+  menuName,
   hasOverride,
   isCapturing,
   capturedCombos,
@@ -286,6 +303,7 @@ function ShortcutRow({
   onReset,
 }: {
   row: ShortcutRowModel;
+  menuName: string;
   hasOverride: boolean;
   isCapturing: boolean;
   capturedCombos: string[];
@@ -347,6 +365,7 @@ function ShortcutRow({
             <View style={styles.menuSlot}>
               <ShortcutActionsMenu
                 row={row}
+                menuName={menuName}
                 bindLabel={bindLabel}
                 showClear={showClear}
                 showReset={showReset}
@@ -389,6 +408,7 @@ export function KeyboardShortcutsSection() {
       }),
     [bindings, pluginSections, t],
   );
+  const rowCounts = useMemo(() => rowCountByAction(sections.flatMap(rowsOfSection)), [sections]);
   const capturingBinding = findBinding(bindings, capturingBindingId);
   const labelForAction = useMemo(() => actionLabeler(sections, actions), [sections, actions]);
   const collisionNotices = useMemo(
@@ -526,6 +546,7 @@ export function KeyboardShortcutsSection() {
                   <View key={row.id}>
                     <ShortcutRowContainer
                       row={row}
+                      menuName={menuNameFor(row, rowCounts, getShortcutOs())}
                       hasOverride={hasOverride}
                       isCapturing={capturingBindingId === bindingId}
                       capturedCombos={
