@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { Pressable, Text } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Tooltip, TooltipTrigger } from "./tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 vi.mock("@/constants/platform", () => ({
   isWeb: true,
@@ -27,8 +27,8 @@ vi.mock("react-native-reanimated", () => ({
   default: {
     View: "div",
   },
-  FadeIn: {},
-  FadeOut: {},
+  FadeIn: { duration: () => ({}) },
+  FadeOut: { duration: () => ({}) },
 }));
 
 vi.mock("react-native-unistyles", () => ({
@@ -112,5 +112,33 @@ describe("TooltipTrigger", () => {
     pressTrigger();
 
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a tooltip opened by a tap", () => {
+  it("closes when the page scrolls", () => {
+    const onOpenChange = vi.fn();
+    act(() => {
+      root?.render(
+        <Tooltip delayDuration={0} enabledOnMobile onOpenChange={onOpenChange}>
+          <TooltipTrigger asChild>
+            <Pressable testID="trigger">
+              <Text>Info</Text>
+            </Pressable>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Details</Text>
+          </TooltipContent>
+        </Tooltip>,
+      );
+    });
+
+    pressTrigger();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+    act(() => {
+      window.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 });

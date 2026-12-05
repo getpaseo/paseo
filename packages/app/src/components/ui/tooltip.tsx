@@ -532,6 +532,15 @@ export function TooltipContent({
 
   const handleDismiss = useCallback(() => ctx.setOpen(false), [ctx]);
 
+  // A tooltip opened by a tap has no pointer leaving to close it, and the web measures its anchor
+  // once, so scrolling the page would strand it over other content.
+  const closesOnScroll = isWeb && ctx.openOnPress && ctx.open;
+  useEffect(() => {
+    if (!closesOnScroll) return;
+    window.addEventListener("scroll", handleDismiss, { capture: true, passive: true });
+    return () => window.removeEventListener("scroll", handleDismiss, { capture: true });
+  }, [closesOnScroll, handleDismiss]);
+
   if (!ctx.open || !ctx.enabled) return null;
 
   // On web, avoid React Native's <Modal/> implementation (it uses <dialog> and can
