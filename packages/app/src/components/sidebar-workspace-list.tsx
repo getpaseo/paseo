@@ -55,6 +55,7 @@ import {
 } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useHostFeatureMap } from "@/runtime/host-features";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useProjectIcons } from "@/projects/icons";
 import {
@@ -1105,6 +1106,9 @@ function WorkspaceRowInner({
   const isSelectionMode = useIsSidebarSelectionMode();
   const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
   const isTouchPlatform = useRevealsWithoutHover();
+  // Service status is row metadata, not a hover control: it follows the layout, not the pointer.
+  const isCompact = useIsCompactFormFactor();
+  const showsServiceStatus = !(platformIsNative || isCompact);
   const interaction = useLongPressDragInteraction({
     drag,
     menuController,
@@ -1145,8 +1149,9 @@ function WorkspaceRowInner({
       showArchiveIndicator={showArchiveIndicator}
     >
       {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
-        const isDesktop = !isTouchPlatform;
-        const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
+        const serviceSummary = showsServiceStatus
+          ? selectWorkspaceServiceSummary(workspace.scripts)
+          : null;
         const workspaceRowStyle = getProjectWorkspaceRowStyle({
           isDragging,
           selected: rowSelected,
