@@ -19,7 +19,7 @@ import {
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
-import { expandUserPath, isSameOrDescendantPath } from "./path-utils.js";
+import { isSameOrDescendantFilterPath } from "./path-utils.js";
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { WorkspaceGitRuntimeSnapshot } from "./workspace-git-service.js";
@@ -363,7 +363,7 @@ export function resolveWorkspaceRecencyMs(
 function matchesWorkspaceCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
-  return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
+  return isSameOrDescendantFilterPath(trimmed, candidateCwd);
 }
 
 export function matchesWorkspaceFilterFields(input: {

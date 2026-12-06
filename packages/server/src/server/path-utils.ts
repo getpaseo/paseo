@@ -23,9 +23,6 @@ export function expandUserPath(value: string, options?: { platform?: NodeJS.Plat
         : trimmed.slice(2);
     return resolve(homedir(), relative);
   }
-  if (!posix.isAbsolute(trimmed) && win32.isAbsolute(trimmed)) {
-    return win32.normalize(trimmed);
-  }
   return resolve(trimmed);
 }
 
@@ -36,10 +33,26 @@ export function resolvePathFromBase(
 ): string {
   const platform = options?.platform ?? process.platform;
   const trimmed = requestedPath.trim();
-  if (hasHomePrefix(trimmed, platform) || isAbsolute(trimmed) || win32.isAbsolute(trimmed)) {
+  if (hasHomePrefix(trimmed, platform) || isAbsolute(trimmed)) {
     return expandUserPath(trimmed, { platform });
   }
   return resolve(baseCwd, trimmed);
+}
+
+function isExplicitWindowsPath(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\]+[\\/][^\\]+/.test(value);
+}
+
+export function isSameOrDescendantFilterPath(filterCwd: string, candidateCwd: string): boolean {
+  const trimmedFilter = filterCwd.trim();
+  const trimmedCandidate = candidateCwd.trim();
+  const normalizedFilter = isExplicitWindowsPath(trimmedFilter)
+    ? win32.normalize(trimmedFilter)
+    : expandUserPath(trimmedFilter);
+  const normalizedCandidate = isExplicitWindowsPath(trimmedCandidate)
+    ? win32.normalize(trimmedCandidate)
+    : expandUserPath(trimmedCandidate);
+  return isSameOrDescendantPath(normalizedFilter, normalizedCandidate);
 }
 
 export function isSameOrDescendantPath(basePath: string, candidatePath: string): boolean {
