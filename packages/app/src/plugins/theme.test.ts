@@ -84,6 +84,7 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     themes,
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
   };
 }

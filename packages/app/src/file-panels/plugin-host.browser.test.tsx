@@ -128,6 +128,7 @@ function createPluginFilePanel(
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
   };
   return {

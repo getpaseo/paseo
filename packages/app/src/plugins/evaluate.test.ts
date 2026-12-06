@@ -126,6 +126,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addTheme({ id: "night", name: "Night", appearance: "dark", colors: { background: "#000", foreground: "#fff", raised: "#111", control: "#222", border: "#333", mutedForeground: "#aaa", ring: "#555" } }),
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
+          plugin.addTimelineFooter({ id: "pending", replaces: [{ kind: "card", version: 1 }], Component }),
           plugin.onNotificationOpen(function handleOpen() {}),
         ];
       `),
@@ -159,6 +160,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.themes,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
+        plugin.timelineFooters,
         plugin.notificationOpenHandlers,
       ].every((items) => items.length === 1),
     ).toBe(true);
@@ -182,6 +184,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.themes,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
+        plugin.timelineFooters,
         plugin.notificationOpenHandlers,
       ].every((items) => items.length === 0),
     ).toBe(true);
@@ -755,6 +758,54 @@ describe("evaluatePluginClientBundle", () => {
         bundle(`plugin.addComposerItem({ id: "flag", Component: "nope" })`),
       ),
     ).toThrow("Composer item flag is not a component");
+  });
+
+  it.each(["memo", "forwardRef"])(
+    "accepts %s timeline footers alongside other contributions",
+    (wrapper) => {
+      const plugin = evaluatePluginClientBundle(
+        "reports",
+        bundle(`
+      const Component = require("react").${wrapper}(function Footer() { return null; });
+      plugin.addTimelineFooter({ id: "pending", Component });
+      plugin.addTimelineRenderer({ kind: "card", version: 1, schema: { safeParse(data) { return { success: true, data }; } }, Component() { return null; } });
+    `),
+      );
+      expect(plugin.timelineFooters.map((footer) => footer.id)).toEqual(["pending"]);
+      expect(plugin.timelineRenderers.map((renderer) => renderer.kind)).toEqual(["card"]);
+    },
+  );
+
+  it("rejects invalid footer components", () => {
+    expect(() =>
+      evaluatePluginClientBundle(
+        "reports",
+        bundle(`
+      plugin.addTimelineFooter({ id: "pending", Component: {} });
+    `),
+      ),
+    ).toThrow("Timeline footer pending is not a component");
+  });
+
+  it("rejects duplicate footer ids and invalid replacement versions", () => {
+    expect(() =>
+      evaluatePluginClientBundle(
+        "review",
+        bundle(`
+      const contribution = { id: "pending", Component() { return null; } };
+      plugin.addTimelineFooter(contribution);
+      plugin.addTimelineFooter(contribution);
+    `),
+      ),
+    ).toThrow("Duplicate timeline footer: pending");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "review",
+        bundle(`
+      plugin.addTimelineFooter({ id: "pending", Component() { return null; }, replaces: [{ kind: "message", version: 0 }] });
+    `),
+      ),
+    ).toThrow("Timeline footer pending has invalid version");
   });
 
   it("runs the client entry with the full runtime context", () => {

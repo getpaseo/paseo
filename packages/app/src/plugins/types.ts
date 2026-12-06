@@ -25,6 +25,7 @@ import type {
   PluginScreenContribution as SDKPluginScreenContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginTimelineRendererContribution,
+  PluginTimelineFooterContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
   PluginIcon,
@@ -117,6 +118,7 @@ export interface EvaluatedPlugin {
   themes: PluginThemeContribution[];
   timelineTransformers: PluginTimelineTransformerContribution[];
   timelineRenderers: PluginTimelineRendererContribution[];
+  timelineFooters: PluginTimelineFooterContribution[];
   notificationOpenHandlers: PluginNotificationOpenHandler[];
 }
 
@@ -153,6 +155,7 @@ export type {
   PluginSettingsScreenContribution,
   PluginThemeContribution,
   PluginTimelineRendererContribution,
+  PluginTimelineFooterContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
 };
