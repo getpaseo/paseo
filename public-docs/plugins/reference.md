@@ -1835,6 +1835,12 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+For a single replacement of a user message or tool call, return `preserveSourceForFolding: true`
+to keep the source row eligible for Paseo's turn anchors and tool groups. The replacement renderer
+still draws the prompt or tool details when visible, including in an expanded group or turn.
+Check `supportsSourceFolding` on the transform input before relying on this behavior. Older
+clients omit it and treat the result as a regular replacement.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 

@@ -9,6 +9,7 @@ import type { InstalledPlugin } from "../types";
 export interface InstalledPluginTimelineItem extends PluginTimelineItem {
   id: string;
   pluginId: string;
+  preserveSourceForFolding?: true;
 }
 
 export interface TimelineItemTransformInput {
@@ -68,7 +69,10 @@ function parseTransformResult(value: unknown): PluginTimelineTransformResult {
       throw new Error(`transformed timeline item ${kind} data must be JSON-compatible`);
     }
   }
-  return { items: items as PluginTimelineItem[] };
+  return {
+    items: items as PluginTimelineItem[],
+    preserveSourceForFolding: Reflect.get(value, "preserveSourceForFolding") === true,
+  };
 }
 
 export function transformTimelineItem(
@@ -81,18 +85,29 @@ export function transformTimelineItem(
         const transform = transformer.transform as (input: {
           item: AgentTimelineItem;
           phase: "streaming" | "complete";
+          supportsSourceFolding: true;
         }) => PluginTimelineTransformResult | undefined;
-        const output = transform({ item: input.item, phase: input.phase });
+        const output = transform({
+          item: input.item,
+          phase: input.phase,
+          supportsSourceFolding: true,
+        });
         if (output === undefined) continue;
         const parsed = parseTransformResult(output);
-        return parsed.items.map((transformedItem, index) => ({
-          type: "plugin",
-          id: transformedItem.id ?? `${input.sourceId}/${index}`,
-          kind: transformedItem.kind,
-          version: transformedItem.version,
-          data: JSON.parse(JSON.stringify(transformedItem.data)) as PluginTimelineData,
-          pluginId: plugin.id,
-        }));
+        const preserveSourceForFolding =
+          parsed.items.length === 1 && parsed.preserveSourceForFolding;
+        return parsed.items.map((transformedItem, index) => {
+          const installedItem: InstalledPluginTimelineItem = {
+            type: "plugin",
+            id: transformedItem.id ?? `${input.sourceId}/${index}`,
+            kind: transformedItem.kind,
+            version: transformedItem.version,
+            data: JSON.parse(JSON.stringify(transformedItem.data)) as PluginTimelineData,
+            pluginId: plugin.id,
+          };
+          if (preserveSourceForFolding) installedItem.preserveSourceForFolding = true;
+          return installedItem;
+        });
       } catch (error) {
         console.warn(
           `[Plugins] Timeline transformer failed: ${plugin.id}/${transformer.id}`,

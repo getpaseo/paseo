@@ -14,6 +14,7 @@ import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-p
 import {
   isAgentToolCallItem,
   type AgentToolCallItem,
+  type PluginTimelineStreamItem,
   type StreamItem,
   type UserMessageItem,
 } from "@/types/stream";
@@ -64,6 +65,7 @@ const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
 export function createStreamPresentation() {
   const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
   const legacyNotificationCache = new WeakMap<AgentToolCallItem, AgentToolCallItem>();
+  const foldableReplacementCache = new WeakMap<PluginTimelineStreamItem, StreamItem>();
 
   function presentUserMessage(item: UserMessageItem): UserMessageItem {
     const cached = userMessageCache.get(item);
@@ -95,6 +97,7 @@ export function createStreamPresentation() {
 
   let historySource: StreamItem[] | undefined;
   let historyTransform: TimelineItemTransform | undefined;
+  let historyDisplay: ChatDisplay | undefined;
   let historyRows: StreamItem[] = [];
   let preparedTail: StreamItem[] | undefined;
   let preparedAutoExpandReasoning: boolean | undefined;
@@ -106,7 +109,19 @@ export function createStreamPresentation() {
   let collapsedExpandedHostIds: ReadonlySet<string> | undefined;
   let collapsed: TurnCollapse | undefined;
 
-  function presentRows(item: StreamItem): StreamItem[] {
+  function presentRows(item: StreamItem, display: ChatDisplay): StreamItem[] {
+    if (item.kind === "plugin" && item.preserveSourceForFolding && item.source) {
+      const source = item.source;
+      const foldsTool = source.kind === "tool_call" && display !== "full";
+      const anchorsTurn = source.kind === "user_message" && display === "collapseTurns";
+      if (foldsTool || anchorsTurn) {
+        const cached = foldableReplacementCache.get(item);
+        if (cached) return [cached];
+        const presented = { ...source, pluginReplacement: item };
+        foldableReplacementCache.set(item, presented);
+        return [presented];
+      }
+    }
     if (isAgentToolCallItem(item)) {
       const message = item.payload.data.agentMessage;
       if (message?.event === "message") {
@@ -184,16 +199,21 @@ export function createStreamPresentation() {
   return (input: PresentationInput): StreamPresentation => {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
     // Retained history is not reprojected or regrouped on each live text update.
-    if (historySource !== input.tail || historyTransform !== input.transform) {
+    if (
+      historySource !== input.tail ||
+      historyTransform !== input.transform ||
+      historyDisplay !== input.display
+    ) {
       historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
-        (item) => presentRows(item),
+        (item) => presentRows(item, input.display),
       );
       historySource = input.tail;
       historyTransform = input.transform;
+      historyDisplay = input.display;
     }
     const head: StreamItem[] = [];
     for (const item of projectPluginTimelineItems(input.head, input.transform, "streaming")) {
-      const blocks = presentRows(item);
+      const blocks = presentRows(item, input.display);
       head.push(...blocks);
     }
     if (

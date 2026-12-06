@@ -133,6 +133,8 @@ export interface PluginTimelineItem {
 
 export interface PluginTimelineTransformResult {
   items: PluginTimelineItem[];
+  /** Keep the source prompt or tool call in native folding when rendering one replacement. */
+  preserveSourceForFolding?: boolean;
 }
 
 export type PluginCleanup = () => void | Promise<void>;

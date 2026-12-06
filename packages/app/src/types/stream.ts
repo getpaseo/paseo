@@ -163,6 +163,8 @@ export interface UserMessageItem {
   timestamp: Date;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
+  /** A plugin renderer to show while preserving this row as a turn anchor. */
+  pluginReplacement?: PluginTimelineStreamItem;
 }
 
 export interface UserMessageInput {
@@ -917,6 +919,8 @@ export interface ToolCallItem {
   turnId?: string;
   timestamp: Date;
   payload: ToolCallPayload;
+  /** A plugin renderer to show in place of this call's native details. */
+  pluginReplacement?: PluginTimelineStreamItem;
   /** Set when this call carries its turn's footer. */
   turnMetrics?: AgentMetric[];
 }
@@ -977,6 +981,7 @@ export interface PluginTimelineStreamItem {
    * duration, and stats.
    */
   source?: StreamItem;
+  preserveSourceForFolding?: true;
   timelineCursor?: TimelinePosition;
   turnId?: string;
   timestamp: Date;

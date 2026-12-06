@@ -59,6 +59,49 @@ test("Overview preserves both consecutive tool plugin cards", async ({ page }, i
   });
 });
 
+test("a compact tool group reveals plugin cards in its sheet", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await withTimelinePlugin(page, info, "foldedTools", async (agent) => {
+    await requestPluginTimeline(agent);
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    const group = page.getByTestId("tool-call-group").first();
+    const card = page.getByRole("heading", { name: "Tool read complete", exact: true }).first();
+    const sheet = page.getByTestId("tool-call-group-sheet");
+    await expect(card).toHaveCount(0);
+    await group.click();
+    await expect(
+      sheet.getByRole("heading", { name: "Tool read complete", exact: true }),
+    ).toBeVisible();
+    await expect(
+      sheet.getByRole("heading", { name: "Tool grep complete", exact: true }),
+    ).toBeVisible();
+    await sheet.getByTestId("tool-call-group-sheet-close").click();
+    await expect(sheet).toBeHidden();
+    await expect(card).toHaveCount(0);
+  });
+});
+
+test("an enhanced prompt anchors a folded turn and reveals its tool cards inline", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await withTimelinePlugin(page, info, "foldedTurns", async (agent) => {
+    await requestPluginTimeline(agent);
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    const summary = page.getByTestId("turn-summary").last().getByRole("button");
+    const reply = page.getByRole("heading", { name: "Assistant complete", exact: true }).last();
+    const card = page.getByRole("heading", { name: "Tool read complete", exact: true }).first();
+    await expect(page.getByRole("heading", { name: "Prompt complete", exact: true })).toBeVisible();
+    await expect(reply).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await summary.click();
+    await expectBothConsecutiveTools(page);
+    await summary.click();
+    await expect(card).toHaveCount(0);
+    await expect(reply).toBeVisible();
+  });
+});
+
 test("inline-thinking example renders a streamed thought through host UI", async ({
   page,
 }, info) => {

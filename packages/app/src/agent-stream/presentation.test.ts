@@ -34,15 +34,17 @@ const runtime = {
 function installProbe(
   itemType: "user_message" | "assistant_message" | "tool_call" | "reasoning",
   condition = "true",
+  preserveSourceForFolding = false,
 ): InstalledPlugin {
   const clientBundle = `(function() {
     return { default: function(client) {
       client.addTimelineTransformer({
         id: "probe",
         query: { itemType: ${JSON.stringify(itemType)} },
-        transform: function({ item, phase }) {
+        transform: function({ item, phase, supportsSourceFolding }) {
           if (!(${condition})) return undefined;
           return {
+            preserveSourceForFolding: ${preserveSourceForFolding} && supportsSourceFolding,
             items: [{
               type: "plugin",
               kind: "probe",
@@ -159,6 +161,66 @@ describe("whole-message Markdown presentation", () => {
 });
 
 describe("stream presentation through installed plugins", () => {
+  it("uses the source calls to group plugin cards across history and live rows", () => {
+    const first = toolCall("first", "read");
+    const second = toolCall("second", "grep");
+    const transform = installedTransform(installProbe("tool_call", "true", true));
+    const rendered = createStreamPresentation()({
+      ...presentationOptions,
+      tail: [first],
+      head: [second],
+      transform,
+    });
+
+    expect(rendered.groupsByHostId.get(first.id)?.run.calls).toMatchObject([
+      { id: first.id, pluginReplacement: { data: { callId: "first" } } },
+      { id: second.id, pluginReplacement: { data: { callId: "second" } } },
+    ]);
+  });
+
+  it("keeps the transformed prompt as the turn anchor and reveals plugin cards with the work", () => {
+    const present = createStreamPresentation();
+    const timestamp = new Date();
+    const tail: StreamItem[] = [
+      { kind: "user_message", id: "prompt", text: "Work", timestamp },
+      toolCall("one", "read"),
+      toolCall("two", "grep"),
+      { kind: "assistant_message", id: "reply", text: "Done", timestamp },
+    ];
+    const tools = installedTransform(installProbe("tool_call", "true", true));
+    const prompts = installedTransform(installProbe("user_message", "true", true));
+    const transform: TimelineItemTransform = (item) => tools(item) ?? prompts(item);
+    const input = { ...presentationOptions, tail, head: [], transform, isTurnActive: false };
+
+    const full = present({ ...input, display: "full" });
+    expect(full.tail.map((item) => item.kind)).toEqual([
+      "plugin",
+      "plugin",
+      "plugin",
+      "assistant_message",
+    ]);
+    const closed = present({ ...input, display: "collapseTurns" });
+    expect(closed.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
+    expect(closed.tail[0]).toMatchObject({ pluginReplacement: { data: { text: "Work" } } });
+
+    const opened = present({
+      ...input,
+      display: "collapseTurns",
+      expandedTurnHostIds: new Set(["prompt"]),
+    });
+    expect(opened.tail.map((item) => item.id)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "tool-one",
+      "tool-two",
+      "reply",
+    ]);
+    expect(opened.tail.slice(2, 4)).toMatchObject([
+      { pluginReplacement: { data: { callId: "one" } } },
+      { pluginReplacement: { data: { callId: "two" } } },
+    ]);
+  });
+
   it("offers every source tool call to an installed transformer in Overview mode", () => {
     const calls = [toolCall("call-1", "bash"), toolCall("call-2", "read")];
     const rendered = createStreamPresentation()({

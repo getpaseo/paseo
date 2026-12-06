@@ -730,6 +730,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
+        if (item.pluginReplacement) {
+          return (
+            <PluginTimelineItemView
+              agentId={agentId}
+              item={item.pluginReplacement}
+              serverId={resolvedServerId}
+            />
+          );
+        }
         const canRewindPrompt = isPromptInActiveSegment(item.timelineCursor, activeSegmentStartSeq);
         return (
           <UserMessage
@@ -825,6 +834,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         isLastInSequence: boolean,
         options: { maxDetailHeight?: number; standalone?: boolean } = {},
       ) => {
+        if (item.pluginReplacement) {
+          return (
+            <PluginTimelineItemView
+              agentId={agentId}
+              item={item.pluginReplacement}
+              serverId={resolvedServerId}
+            />
+          );
+        }
         const { payload } = item;
 
         if (payload.source === "agent") {
@@ -876,7 +894,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity

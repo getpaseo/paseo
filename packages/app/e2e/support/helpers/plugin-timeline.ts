@@ -82,7 +82,11 @@ export async function reconnectPluginChat(
 export const ASSISTANT_TEXT =
   "Skill header\n\n# Instructions\n\nRead every paragraph and preserve the full message while this response is still streaming.";
 
-const CLIENT_SOURCE = `import React, { useState } from "react";
+function timelineClientSource(folded: boolean): string {
+  const itemTypes = folded
+    ? ["assistant_message", "tool_call", "user_message"]
+    : ["assistant_message", "tool_call"];
+  return `import React, { useState } from "react";
 import { Text, View, Pressable } from "react-native";
 import { z } from "zod";
 
@@ -98,14 +102,18 @@ function Card({ item }) {
 }
 
 export default function contribute(client) {
-  for (const itemType of ["assistant_message", "tool_call"]) {
+  for (const itemType of ${JSON.stringify(itemTypes)}) {
     client.addTimelineTransformer({
       id: itemType.replaceAll("_", "-"),
       query: { itemType },
-      transform({ item, phase }) {
-        return { items: [{ type: "plugin", kind: "card", version: 1, data: {
-          label: item.type === "tool_call" ? "Tool " + item.name : "Assistant",
-          text: item.type === "tool_call" ? item.callId : item.text,
+      transform({ item, phase, supportsSourceFolding }) {
+        const isTool = item.type === "tool_call";
+        const label = isTool ? "Tool " + item.name : item.type === "user_message" ? "Prompt" : "Assistant";
+        return {
+          preserveSourceForFolding: ${folded} && supportsSourceFolding === true,
+          items: [{ type: "plugin", kind: "card", version: 1, data: {
+          label,
+          text: isTool ? item.callId : item.text,
           phase,
         } }] };
       },
@@ -118,6 +126,7 @@ export default function contribute(client) {
   });
   return () => {};
 }`;
+}
 
 export const PROMPT_PLUGIN_ID = "timeline-prompt-e2e";
 export const POPOVER_PLUGIN_ID = "timeline-popover-e2e";
@@ -182,16 +191,14 @@ export async function withDirectoryPlugin(options: {
 export async function withTimelinePlugin(
   page: Page,
   info: TestInfo,
-  mode: "assistant" | "tools",
+  mode: "assistant" | "tools" | "foldedTools" | "foldedTurns",
   run: (agent: MockAgentWorkspace) => Promise<void>,
 ): Promise<void> {
   info.setTimeout(120_000);
-  await page.addInitScript(() => {
-    localStorage.setItem(
-      "@paseo:app-settings",
-      JSON.stringify({ chatDisplay: "collapseToolCalls" }),
-    );
-  });
+  const chatDisplay = mode === "foldedTurns" ? "collapseTurns" : "collapseToolCalls";
+  await page.addInitScript((display) => {
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatDisplay: display }));
+  }, chatDisplay);
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "timeline-plugin-",
     title: "Timeline plugin regression",
@@ -207,7 +214,7 @@ export async function withTimelinePlugin(
   try {
     await withDirectoryPlugin({
       pluginId: PLUGIN_ID,
-      source: CLIENT_SOURCE,
+      source: timelineClientSource(mode === "foldedTools" || mode === "foldedTurns"),
       run: async () => {
         try {
           await openAgentRoute(page, agent);

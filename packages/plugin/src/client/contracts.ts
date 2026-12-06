@@ -530,6 +530,8 @@ export type PluginTimelineTransformerContribution<
       transform(input: {
         item: Extract<AgentTimelineItem, { type: ItemType }>;
         phase: "streaming" | "complete";
+        /** Older clients omit this flag and use standard timeline replacements. */
+        supportsSourceFolding?: true;
       }): PluginTimelineTransformResult | undefined;
     }
   : never;

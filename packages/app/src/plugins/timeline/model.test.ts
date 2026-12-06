@@ -224,6 +224,7 @@ describe("plugin timeline transforms", () => {
     expect(transform).toHaveBeenCalledWith({
       item: { ...toolCall, status: "running" },
       phase: "streaming",
+      supportsSourceFolding: true,
     });
     expect(transformed?.[0]?.id).toBe("summary");
   });
