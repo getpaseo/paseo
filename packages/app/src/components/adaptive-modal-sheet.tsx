@@ -592,11 +592,14 @@ export interface AdaptiveModalSheetProps {
   header?: SheetHeader;
   /**
    * Leave out the header's close button when `header.back` is the only way out, as for a sheet
-   * that stands in for a page of the surface beneath it. Escape still closes the sheet.
+   * that stands in for a page of the surface beneath it. Escape stays available while the sheet
+   * permits dismissal.
    */
   showCloseButton?: boolean;
   visible: boolean;
   onClose: () => void;
+  /** Return false to prevent user-driven dismissal while an owner-managed operation is pending. */
+  canClose?: () => boolean;
   onDismiss?: () => void;
   children: ReactNode;
   /** Sticky footer rendered below the scrollable content. */
@@ -728,6 +731,7 @@ function AdaptiveModalSheetPresentation({
   showCloseButton = true,
   visible,
   onClose,
+  canClose,
   onDismiss,
   children,
   footer,
@@ -747,8 +751,11 @@ function AdaptiveModalSheetPresentation({
   const isMobile = useIsCompactFormFactor();
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const isSheet = isMobile || !isWeb;
+  const requestClose = useCallback(() => {
+    if (canClose?.() !== false) onClose();
+  }, [canClose, onClose]);
   // The sheet registers itself; the desktop dialog does not use it.
-  useDismissibleOverlay(visible && !isSheet, onClose);
+  useDismissibleOverlay(visible && !isSheet, requestClose);
   const footerView = useMemo(
     () => (footer ? <SheetFooter style={footerContainerStyle}>{footer}</SheetFooter> : null),
     [footer, footerContainerStyle],
@@ -767,18 +774,20 @@ function AdaptiveModalSheetPresentation({
     headerBack();
     return true;
   }, [headerBack]);
-  const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
-    visible,
-    isEnabled: isSheet,
-    onClose,
-    onBack: handleBack,
-  });
+  const { sheetRef, handleSheetChange, handleSheetClosed, handleSheetDismiss } =
+    useIsolatedBottomSheetVisibility({
+      visible,
+      isEnabled: isSheet,
+      onClose: requestClose,
+      onBack: handleBack,
+      canClose,
+    });
+  const onClosed = canClose ? handleSheetClosed : undefined;
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
   const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
   const handleDismiss = useCallback(() => {
-    handleSheetDismiss();
-    onDismiss?.();
+    if (handleSheetDismiss()) onDismiss?.();
   }, [handleSheetDismiss, onDismiss]);
 
   const desktopCardStyle = useMemo(
@@ -816,10 +825,10 @@ function AdaptiveModalSheetPresentation({
       // A body that lists Escape among its keys undoes its own step first, such as a page that
       // returns to the one before it; Escape closes the sheet when the body has nothing to undo.
       if (keyboard?.keys.includes("Escape") && keyboard.onKeyDown(event)) return true;
-      onClose();
+      requestClose();
       return true;
     },
-    [keyboard, onClose],
+    [keyboard, requestClose],
   );
   const overlayKeys = useMemo(
     () => ["Escape", ...(keyboard?.keys ?? []).filter((key) => key !== "Escape")],
@@ -858,8 +867,10 @@ function AdaptiveModalSheetPresentation({
         index={0}
         enableDynamicSizing={false}
         onChange={handleSheetChange}
+        onClosed={onClosed}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
+        enableDismissOnClose={!canClose}
         enablePanDownToClose
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
@@ -872,7 +883,7 @@ function AdaptiveModalSheetPresentation({
           <CompactSheetBody
             header={header}
             showCloseButton={showCloseButton}
-            onClose={onClose}
+            onClose={requestClose}
             testID={testID}
             footer={footerView}
             scrollable={scrollable}
@@ -891,7 +902,7 @@ function AdaptiveModalSheetPresentation({
   const cardInner = (
     <OverlayLayerProvider layer={modalLayer}>
       {header ? (
-        <SheetHeaderView header={header} onClose={onClose} showCloseButton={showCloseButton} />
+        <SheetHeaderView header={header} onClose={requestClose} showCloseButton={showCloseButton} />
       ) : null}
       <View style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}>
         {scrollable ? (
@@ -911,7 +922,11 @@ function AdaptiveModalSheetPresentation({
       {header ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
-            <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            <SheetHeaderIconButton
+              icon={X}
+              label={t("common.actions.close")}
+              onPress={requestClose}
+            />
           </View>
         </IconButtonChromeProvider>
       )}
@@ -920,7 +935,7 @@ function AdaptiveModalSheetPresentation({
 
   const desktopContent = (
     <View style={desktopOverlayStyle} testID={testID}>
-      <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
+      <DismissBackdrop label={t("common.actions.dismiss")} onPress={requestClose} />
       <View ref={setOverlayScope} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
         {cardInner}
       </View>
@@ -944,7 +959,9 @@ function AdaptiveModalSheetPresentation({
       index={0}
       enableDynamicSizing={false}
       onChange={handleSheetChange}
+      onClosed={onClosed}
       onDismiss={handleDismiss}
+      enableDismissOnClose={!canClose}
       handleComponent={null}
       backgroundStyle={styles.nativeDialogBackground}
       enablePanDownToClose={false}
