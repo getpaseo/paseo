@@ -4,6 +4,8 @@ import { z } from "zod";
 import { WorkspaceContextSchema } from "./context-storage";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { createDraftPersistStorage } from "@/stores/draft-store/persistence";
+import { withCreationAdmissionLock } from "@/composer/draft/creation-admission-lock";
+import { withLocalCreationAdmissionLock } from "@/composer/draft/creation-admission-lock.local";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
@@ -150,10 +152,65 @@ function persistedContext(state: WorkspaceAttachmentsStoreState): WorkspaceAttac
     ),
   };
 }
-export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncStorage) {
-  const checkpointStorage = createDraftPersistStorage(
-    createValidatedPersistStorage(storage, ContextStateSchema),
-  );
+export function createWorkspaceAttachmentsStore(
+  storage: StateStorage = AsyncStorage,
+  withLock = withLocalCreationAdmissionLock,
+) {
+  const validatedStorage = createValidatedPersistStorage(storage, ContextStateSchema);
+  let lastWritten: WorkspaceAttachmentsStoreState = { attachmentsByScope: {} };
+  const admittedScopes = new WeakMap<WorkspaceAttachmentsStoreState, string>();
+  const checkpointStorage = createDraftPersistStorage<WorkspaceAttachmentsStoreState>({
+    getItem: (name) =>
+      withLock(CONTEXT_STORAGE_KEY, async () => {
+        const saved = await validatedStorage.getItem(name);
+        lastWritten = saved?.state ?? { attachmentsByScope: {} };
+        return saved;
+      }),
+    setItem: (name, value) =>
+      withLock(CONTEXT_STORAGE_KEY, async () => {
+        // Diff against this window's last successful snapshot, not the shared record.
+        // Replaying unchanged local scopes would resurrect consumed peer context.
+        const keys = new Set([
+          ...Object.keys(lastWritten.attachmentsByScope),
+          ...Object.keys(value.state.attachmentsByScope),
+          ...Object.keys(lastWritten.reviewRecoveryByDraftScope ?? {}),
+          ...Object.keys(value.state.reviewRecoveryByDraftScope ?? {}),
+        ]);
+        const admittedScope = admittedScopes.get(value.state);
+        if (admittedScope) keys.add(admittedScope);
+        const saved = await validatedStorage.getItem(name);
+        const attachments = { ...saved?.state.attachmentsByScope };
+        const recoveries = { ...saved?.state.reviewRecoveryByDraftScope };
+        for (const scope of keys) {
+          const before = [
+            lastWritten.attachmentsByScope[scope],
+            lastWritten.reviewRecoveryByDraftScope?.[scope],
+          ];
+          const after = [
+            value.state.attachmentsByScope[scope],
+            value.state.reviewRecoveryByDraftScope?.[scope],
+          ];
+          if (scope !== admittedScope && JSON.stringify(before) === JSON.stringify(after)) continue;
+          // Context and its review ownership are one scope update, including deletion.
+          const context = value.state.attachmentsByScope[scope];
+          const recovery = value.state.reviewRecoveryByDraftScope?.[scope];
+          if (context) attachments[scope] = context;
+          else delete attachments[scope];
+          if (recovery) recoveries[scope] = recovery;
+          else delete recoveries[scope];
+        }
+        await validatedStorage.setItem(name, {
+          ...value,
+          state: { attachmentsByScope: attachments, reviewRecoveryByDraftScope: recoveries },
+        });
+        lastWritten = value.state;
+      }),
+    removeItem: (name) =>
+      withLock(CONTEXT_STORAGE_KEY, async () => {
+        await validatedStorage.removeItem(name);
+        lastWritten = { attachmentsByScope: {} };
+      }),
+  });
   const touched = new Set<string>();
   const published = new Set<string>();
   let hydration: Promise<void> | undefined;
@@ -352,8 +409,11 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
         scopeKey: buildDraftWorkspaceAttachmentScopeKey(input.draftId),
         attachments: input.attachments,
       });
+      // Admission deliberately owns this scope even when its context is unchanged.
+      const snapshot = persistedContext(store.getState());
+      admittedScopes.set(snapshot, scope);
       await checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, {
-        state: persistedContext(store.getState()),
+        state: snapshot,
         version: 1,
       });
     },
@@ -366,7 +426,10 @@ export function createWorkspaceAttachmentsStore(storage: StateStorage = AsyncSto
     },
   });
 }
-export const useWorkspaceAttachmentsStore = createWorkspaceAttachmentsStore();
+export const useWorkspaceAttachmentsStore = createWorkspaceAttachmentsStore(
+  AsyncStorage,
+  withCreationAdmissionLock,
+);
 
 export function useWorkspaceAttachmentScopeKey(input: WorkspaceAttachmentScope): string {
   const isDraftScope = input.kind === "draft";

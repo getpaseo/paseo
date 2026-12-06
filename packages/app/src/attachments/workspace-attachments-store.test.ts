@@ -462,3 +462,109 @@ it("keeps review edits frozen until failure is conclusive, then retains the curr
   store.getState().clearWorkspaceAttachments({ scopeKey });
   expect(store.getState().attachmentsByScope[draftScope]).toEqual([corrected]);
 });
+
+it("preserves peer recovery context across unrelated writes and concurrent admissions", async () => {
+  const values = new Map<string, string>();
+  const disk = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const first = createWorkspaceAttachmentsStore(disk);
+  const peer = createWorkspaceAttachmentsStore(disk);
+  await Promise.all([first.hydrate(), peer.hydrate()]);
+  const review = reviewAttachment("Submitted feedback");
+  const history = chatHistoryAttachment("original-history");
+  first.getState().setWorkspaceAttachments({ scopeKey: "live", attachments: [review] });
+  await first.checkpointDraftContext({
+    draftId: "pending",
+    attachments: [history, review],
+    workspaceScopeKey: "live",
+  });
+  peer.getState().setWorkspaceAttachments({
+    scopeKey: "unrelated-workspace",
+    attachments: [contextAttachment("unrelated")],
+  });
+  await peer.checkpoint();
+  await Promise.all([
+    first.checkpointDraftContext({ draftId: "concurrent-first", attachments: [history] }),
+    peer.checkpointDraftContext({
+      draftId: "concurrent-peer",
+      attachments: [contextAttachment("peer")],
+    }),
+  ]);
+  const restored = createWorkspaceAttachmentsStore(disk);
+  await restored.hydrate();
+  expect(restored.getState().attachmentsByScope).toEqual({
+    [buildDraftWorkspaceAttachmentScopeKey("pending")]: [history, review],
+    [buildDraftWorkspaceAttachmentScopeKey("concurrent-first")]: [history],
+    [buildDraftWorkspaceAttachmentScopeKey("concurrent-peer")]: [contextAttachment("peer")],
+  });
+  restored.getState().allowDraftReviewEdits({ draftId: "pending", workspaceScopeKey: "live" });
+  restored.getState().setWorkspaceAttachments({ scopeKey: "live", attachments: [] });
+  expect(
+    restored.getState().attachmentsByScope[buildDraftWorkspaceAttachmentScopeKey("pending")],
+  ).toEqual([history]);
+  await restored.checkpoint();
+});
+
+it("does not resurrect consumed peer context or overwrite its review recovery on unrelated writes", async () => {
+  const values = new Map<string, string>();
+  const disk = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const first = createWorkspaceAttachmentsStore(disk);
+  const original = reviewAttachment("Original");
+  const corrected = reviewAttachment("Corrected");
+  first.getState().setWorkspaceAttachments({ scopeKey: "live", attachments: [original] });
+  await first.checkpointDraftContext({
+    draftId: "consumed",
+    attachments: [original],
+    workspaceScopeKey: "live",
+  });
+  await first.checkpointDraftContext({
+    draftId: "editable",
+    attachments: [original],
+    workspaceScopeKey: "live",
+  });
+  const stale = createWorkspaceAttachmentsStore(disk);
+  await stale.hydrate();
+  first
+    .getState()
+    .clearWorkspaceAttachments({ scopeKey: buildDraftWorkspaceAttachmentScopeKey("consumed") });
+  first.getState().allowDraftReviewEdits({ draftId: "editable", workspaceScopeKey: "live" });
+  first.getState().setWorkspaceAttachments({ scopeKey: "live", attachments: [corrected] });
+  await first.checkpoint();
+  await stale.checkpointDraftContext({
+    draftId: "other",
+    attachments: [chatHistoryAttachment("other")],
+  });
+  const restored = createWorkspaceAttachmentsStore(disk);
+  await restored.hydrate();
+  expect(
+    restored.getState().attachmentsByScope[buildDraftWorkspaceAttachmentScopeKey("consumed")],
+  ).toBeUndefined();
+  expect(
+    restored.getState().reviewRecoveryByDraftScope?.[
+      buildDraftWorkspaceAttachmentScopeKey("consumed")
+    ],
+  ).toBeUndefined();
+  expect(
+    restored.getState().attachmentsByScope[buildDraftWorkspaceAttachmentScopeKey("editable")],
+  ).toEqual([corrected]);
+  restored.getState().setWorkspaceAttachments({ scopeKey: "live", attachments: [] });
+  expect(
+    restored.getState().attachmentsByScope[buildDraftWorkspaceAttachmentScopeKey("editable")],
+  ).toBeUndefined();
+  await restored.checkpoint();
+});
