@@ -87,6 +87,9 @@ const antigravity: AcpTransformer = {
 const MIN_AGY_VERSION = [1, 5, 1] as const;
 const MIN_AGY_VERSION_LABEL = "1.5.1";
 const VERSION_CACHE_LIMIT = 32;
+// Cold-starting agy acp under swap/CPU or macOS syspolicyd contention can exceed the 10s
+// default; 20s doubles the budget while staying below PluginRuntime's 30s RPC deadline.
+export const ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS = 20_000;
 
 const agyVersionCache = new Map<string, string | undefined>();
 const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
@@ -198,6 +201,7 @@ export function createAntigravityProvider(): ProviderRegistration {
     icon: "icon.svg",
     command: ["agy", "acp"],
     acpOptions: {
+      startupTimeoutMs: ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS,
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
