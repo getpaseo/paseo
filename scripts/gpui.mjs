@@ -468,8 +468,8 @@ function packageMacosDmg(appPath, outDir) {
     execFileSync("hdiutil", ["detach", mountDir], { stdio: "inherit" });
     mountedDir = null;
 
-    const dmgPath = path.join(resolvedOut, "Paseo-GPUI-nightly-macos-arm64.dmg");
-    const zipPath = path.join(resolvedOut, "Paseo-GPUI-nightly-macos-arm64.zip");
+    const dmgPath = path.join(resolvedOut, "Paseo-GPUI-experimental-macos-arm64.dmg");
+    const zipPath = path.join(resolvedOut, "Paseo-GPUI-experimental-macos-arm64.zip");
     rmSync(dmgPath, { force: true });
     rmSync(zipPath, { force: true });
 
@@ -678,7 +678,7 @@ async function packageLinux(artifacts, sourceBundle, extra) {
 
   const archLabel = process.arch === "arm64" ? "arm64" : "x64";
   const packageName = `paseo-gpui-linux-${archLabel}`;
-  const archiveName = `paseo-gpui-nightly-linux-${archLabel}.tar.gz`;
+  const archiveName = `paseo-gpui-experimental-linux-${archLabel}.tar.gz`;
   const stageRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-linux-pkg-"));
   const verifyRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-linux-verify-"));
   try {

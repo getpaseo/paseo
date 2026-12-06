@@ -1392,7 +1392,7 @@ test("update-nix.sh --check reports the exact expected hash when stale without m
   }
 });
 
-test("gpui-nightly updates an existing prerelease in place and formats title and notes", async (t) => {
+test("gpui-experimental is manual-only and publishes timestamped prereleases via draft staging", async (t) => {
   const parsed = JSON.parse(
     execFileSync(
       "ruby",
@@ -1405,6 +1405,10 @@ test("gpui-nightly updates an existing prerelease in place and formats title and
       { cwd: repoRoot, encoding: "utf8" },
     ),
   );
+  assert.equal(parsed.name, "GPUI Experimental");
+  const trigger = parsed.true ?? parsed.on;
+  assert.equal(trigger.schedule, undefined, "must not run on a cron schedule");
+  assert.ok(trigger.workflow_dispatch, "must support manual workflow_dispatch");
   assert.deepEqual(parsed.permissions, { contents: "read" });
   const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
     (step) => step.name === "Install Linux GPUI build dependencies",
@@ -1435,24 +1439,23 @@ test("gpui-nightly updates an existing prerelease in place and formats title and
   const publishJob = parsed.jobs.publish;
   assert.deepEqual(publishJob.permissions, { contents: "write" });
   assert.deepEqual(publishJob.concurrency, {
-    group: "gpui-nightly-release",
+    group: "gpui-experimental-release",
     "cancel-in-progress": false,
   });
 
   const publishStep = publishJob.steps.find(
-    (step) => step.name === "Publish rolling gpui-nightly prerelease",
+    (step) => step.name === "Publish gpui-experimental prerelease",
   );
   assert.ok(publishStep, "publish step exists");
-  assert.doesNotMatch(publishStep.run, /gh release edit/);
 
   const script = publishStep.run.replaceAll("${{ github.repository }}", "getpaseo/paseo");
 
   const runPublishScript = (initialState) => {
-    const directory = mkdtempSync(join(tmpdir(), "gpui-nightly-test-"));
+    const directory = mkdtempSync(join(tmpdir(), "gpui-experimental-test-"));
     try {
       const binDir = join(directory, "bin");
       const runnerTemp = join(directory, "runner-temp");
-      const assetsDir = join(runnerTemp, "nightly-assets");
+      const assetsDir = join(runnerTemp, "experimental-assets");
       const scriptsDir = join(directory, "scripts");
       const statePath = join(directory, "state.json");
 
@@ -1469,16 +1472,16 @@ test("gpui-nightly updates an existing prerelease in place and formats title and
         readFileSync(new URL("scripts/is-main-module.mjs", repoRoot), "utf8"),
       );
 
-      writeFileSync(join(assetsDir, "Paseo-GPUI-nightly-macos-arm64.dmg"), "dmg");
-      writeFileSync(join(assetsDir, "Paseo-GPUI-nightly-macos-arm64.zip"), "zip");
-      writeFileSync(join(assetsDir, "paseo-gpui-nightly-linux-x64.tar.gz"), "tgz");
+      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.dmg"), "dmg");
+      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.zip"), "zip");
+      writeFileSync(join(assetsDir, "paseo-gpui-experimental-linux-x64.tar.gz"), "tgz");
       writeFileSync(
-        join(assetsDir, "SHA256SUMS-gpui-nightly-macos-arm64.txt"),
-        "aaa  Paseo-GPUI-nightly-macos-arm64.dmg\nbbb  Paseo-GPUI-nightly-macos-arm64.zip\n",
+        join(assetsDir, "SHA256SUMS-gpui-experimental-macos-arm64.txt"),
+        "aaa  Paseo-GPUI-experimental-macos-arm64.dmg\nbbb  Paseo-GPUI-experimental-macos-arm64.zip\n",
       );
       writeFileSync(
-        join(assetsDir, "SHA256SUMS-gpui-nightly-linux-x64.txt"),
-        "ccc  paseo-gpui-nightly-linux-x64.tar.gz\n",
+        join(assetsDir, "SHA256SUMS-gpui-experimental-linux-x64.txt"),
+        "ccc  paseo-gpui-experimental-linux-x64.tar.gz\n",
       );
 
       writeFileSync(statePath, JSON.stringify({ ...initialState, calls: [] }));
@@ -1530,39 +1533,16 @@ if (args[0] === "api") {
     }
   }
 
-  if (method === "GET" && endpoint === "repos/getpaseo/paseo/releases/tags/gpui-nightly") {
-    save();
-    if (state.getReleaseError) {
-      process.stderr.write(state.getReleaseError + "\\n");
-      process.exit(1);
-    }
-    if (!state.existingRelease) {
-      process.stderr.write("gh: Not Found (HTTP 404)\\n");
-      process.exit(1);
-    }
-    process.stdout.write(JSON.stringify(state.existingRelease) + "\\n");
-    process.exit(0);
-  }
-
   if (method === "GET" && endpoint.startsWith("repos/getpaseo/paseo/releases/") && endpoint.includes("/assets")) {
     const id = Number(endpoint.split("/")[4]);
     const rel = state.releases?.[id];
     const assets = rel?.assets ?? [];
     save();
-    if (jq.includes("\\\\t") || jq.includes("\\t")) {
-      for (const a of assets) process.stdout.write(a.id + "\\t" + a.name + "\\n");
+    if (jq === ".[].name") {
+      for (const a of assets) process.stdout.write(a.name + "\\n");
     } else {
       process.stdout.write(JSON.stringify(assets) + "\\n");
     }
-    process.exit(0);
-  }
-
-  if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/releases/assets/")) {
-    const assetId = Number(endpoint.split("/").pop());
-    for (const rel of Object.values(state.releases ?? {})) {
-      rel.assets = (rel.assets ?? []).filter((a) => a.id !== assetId);
-    }
-    save();
     process.exit(0);
   }
 
@@ -1570,27 +1550,6 @@ if (args[0] === "api") {
     const id = Number(endpoint.split("/").pop());
     delete state.releases[id];
     save();
-    process.exit(0);
-  }
-
-  if (method === "GET" && endpoint === "repos/getpaseo/paseo/git/refs/tags/gpui-nightly") {
-    save();
-    if (!state.tagSha) {
-      process.stderr.write("gh: Not Found (HTTP 404)\\n");
-      process.exit(1);
-    }
-    if (jq === ".object.sha") {
-      process.stdout.write(String(state.tagSha) + "\\n");
-    } else {
-      process.stdout.write(JSON.stringify({ object: { sha: state.tagSha } }) + "\\n");
-    }
-    process.exit(0);
-  }
-
-  if (method === "PATCH" && endpoint === "repos/getpaseo/paseo/git/refs/tags/gpui-nightly") {
-    state.tagSha = fields.sha;
-    save();
-    process.stdout.write(JSON.stringify({ object: { sha: state.tagSha } }) + "\\n");
     process.exit(0);
   }
 
@@ -1662,22 +1621,6 @@ if (args[0] === "release" && args[1] === "view") {
   process.exit(0);
 }
 
-if (args[0] === "release" && args[1] === "download") {
-  const tag = args[2];
-  const dirIdx = args.indexOf("--dir");
-  const outDir = dirIdx !== -1 ? args[dirIdx + 1] : process.cwd();
-  const rel = Object.values(state.releases ?? {}).find((r) => r.tag_name === tag);
-  save();
-  if (!rel) {
-    process.stderr.write("release not found\\n");
-    process.exit(1);
-  }
-  for (const a of rel.assets ?? []) {
-    fs.writeFileSync(path.join(outDir, a.name), a.content ?? a.name);
-  }
-  process.exit(0);
-}
-
 if (args[0] === "release" && args[1] === "upload") {
   const tag = args[2];
   const file = args[3];
@@ -1745,162 +1688,43 @@ process.exit(1);
       "### SHA-256 Checksums",
       "",
       "```",
-      "ccc  paseo-gpui-nightly-linux-x64\\.tar\\.gz",
-      "aaa  Paseo-GPUI-nightly-macos-arm64\\.dmg",
-      "bbb  Paseo-GPUI-nightly-macos-arm64\\.zip",
+      "ccc  paseo-gpui-experimental-linux-x64\\.tar\\.gz",
+      "aaa  Paseo-GPUI-experimental-macos-arm64\\.dmg",
+      "bbb  Paseo-GPUI-experimental-macos-arm64\\.zip",
       "```\\n$",
     ].join("\\n"),
   );
 
   await t.test(
-    "creates and promotes a draft prerelease once when gpui-nightly does not exist",
+    "stages draft, verifies assets, tags timestamped release, and promotes prerelease",
     () => {
       const res = runPublishScript({ releases: {} });
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const created = res.state.releases[500];
-      assert.ok(created, "initial release created");
-      assert.equal(created.tag_name, "gpui-nightly");
+      assert.ok(created, "release created");
+      assert.match(created.tag_name, /^gpui-experimental-\d{2}-\d{2}-\d{4}-\d{4}$/);
       assert.equal(created.draft, false);
       assert.equal(created.prerelease, true);
       assert.equal(created.make_latest, "false");
-      assert.match(created.name, /^Paseo GPUI Nightly \d{2}-\d{2}-\d{4} \(Experimental\)$/);
+      assert.match(created.name, /^Paseo GPUI Experimental \d{2}-\d{2}-\d{4} \d{2}:\d{2} UTC$/);
       assert.match(created.body, expectedBodyPattern);
       assert.equal(res.state.tagSha, "1234567890abcdef1234567890abcdef12345678");
       assert.deepEqual(created.assets.map((a) => a.name).sort(), [
-        "Paseo-GPUI-nightly-macos-arm64.dmg",
-        "Paseo-GPUI-nightly-macos-arm64.zip",
-        "SHA256SUMS-gpui-nightly.txt",
-        "paseo-gpui-nightly-linux-x64.tar.gz",
+        "Paseo-GPUI-experimental-macos-arm64.dmg",
+        "Paseo-GPUI-experimental-macos-arm64.zip",
+        "SHA256SUMS-gpui-experimental.txt",
+        "paseo-gpui-experimental-linux-x64.tar.gz",
       ]);
     },
   );
 
-  await t.test("cleans up staging draft if initial verification fails", () => {
+  await t.test("cleans up staging draft if asset verification fails", () => {
     const res = runPublishScript({
       releases: {},
-      omitAsset: "Paseo-GPUI-nightly-macos-arm64.dmg",
+      omitAsset: "Paseo-GPUI-experimental-macos-arm64.dmg",
     });
     assert.notEqual(res.status, 0);
     assert.deepEqual(res.state.releases, {});
     assert.equal(res.state.tagSha, undefined);
   });
-
-  await t.test("updates existing gpui-nightly release in place and deletes stale assets", () => {
-    const res = runPublishScript({
-      existingRelease: { id: 9001, draft: false, tag_name: "gpui-nightly" },
-      tagSha: "0000000000000000000000000000000000000000",
-      releases: {
-        9001: {
-          id: 9001,
-          tag_name: "gpui-nightly",
-          name: "Old Title",
-          draft: false,
-          prerelease: true,
-          body: "Old body",
-          assets: [
-            { id: 101, name: "Paseo-GPUI-nightly-macos-arm64.dmg" },
-            { id: 102, name: "Stale-Old-Artifact.dmg" },
-          ],
-        },
-      },
-    });
-    assert.equal(res.status, 0, res.stdout + res.stderr);
-    assert.equal(Object.keys(res.state.releases).length, 1);
-    const updated = res.state.releases[9001];
-    assert.ok(updated, "existing release ID preserved");
-    assert.equal(updated.draft, false);
-    assert.equal(updated.prerelease, true);
-    assert.equal(updated.make_latest, "false");
-    assert.match(updated.name, /^Paseo GPUI Nightly \d{2}-\d{2}-\d{4} \(Experimental\)$/);
-    assert.match(updated.body, expectedBodyPattern);
-    assert.equal(res.state.tagSha, "1234567890abcdef1234567890abcdef12345678");
-    assert.deepEqual(updated.assets.map((a) => a.name).sort(), [
-      "Paseo-GPUI-nightly-macos-arm64.dmg",
-      "Paseo-GPUI-nightly-macos-arm64.zip",
-      "SHA256SUMS-gpui-nightly.txt",
-      "paseo-gpui-nightly-linux-x64.tar.gz",
-    ]);
-    assert.equal(
-      res.state.calls.some((c) => c.args[0] === "release" && c.args[1] === "create"),
-      false,
-      "must not create a new release when gpui-nightly already exists",
-    );
-    const patchCall = res.state.calls.find(
-      (c) =>
-        c.args[0] === "api" &&
-        c.args.includes("PATCH") &&
-        c.args.includes("repos/getpaseo/paseo/releases/9001"),
-    );
-    assert.ok(patchCall, "patches existing release in place");
-    assert.equal(
-      patchCall.args.some((a) => a.startsWith("draft=") || a.startsWith("tag_name=")),
-      false,
-      "in-place PATCH must not toggle draft or resend tag_name",
-    );
-  });
-
-  await t.test(
-    "restores existing assets and keeps prior tag when in-place verification fails",
-    () => {
-      const res = runPublishScript({
-        existingRelease: { id: 9001, draft: false, tag_name: "gpui-nightly" },
-        tagSha: "0000000000000000000000000000000000000000",
-        omitAsset: "paseo-gpui-nightly-linux-x64.tar.gz",
-        releases: {
-          9001: {
-            id: 9001,
-            tag_name: "gpui-nightly",
-            name: "Old Title",
-            draft: false,
-            prerelease: true,
-            body: "Old body",
-            assets: [
-              { id: 101, name: "Paseo-GPUI-nightly-macos-arm64.dmg", content: "old-dmg" },
-              { id: 102, name: "Stale-Old-Artifact.dmg", content: "old-stale" },
-            ],
-          },
-        },
-      });
-      assert.notEqual(res.status, 0);
-      assert.equal(res.state.tagSha, "0000000000000000000000000000000000000000");
-      const restored = res.state.releases[9001];
-      assert.equal(restored.name, "Old Title");
-      assert.equal(restored.body, "Old body");
-      assert.deepEqual(
-        restored.assets
-          .map((a) => ({ name: a.name, content: a.content }))
-          .sort((a, b) => a.name.localeCompare(b.name)),
-        [
-          { name: "Paseo-GPUI-nightly-macos-arm64.dmg", content: "old-dmg" },
-          { name: "Stale-Old-Artifact.dmg", content: "old-stale" },
-        ],
-      );
-      const untouchedStale = restored.assets.find((a) => a.name === "Stale-Old-Artifact.dmg");
-      assert.equal(untouchedStale?.id, 102, "untouched asset keeps its original asset ID");
-      const restoreUploadCalls = res.state.calls.filter(
-        (c) =>
-          c.args[0] === "release" &&
-          c.args[1] === "upload" &&
-          c.args[3]?.includes("nightly-assets-backup"),
-      );
-      assert.equal(restoreUploadCalls.length, 1, "only replaced asset is re-uploaded");
-      assert.match(restoreUploadCalls[0].args[3], /Paseo-GPUI-nightly-macos-arm64\.dmg$/);
-    },
-  );
-
-  await t.test(
-    "fails loudly when querying existing gpui-nightly release errors with non-404",
-    () => {
-      const res = runPublishScript({
-        releases: {},
-        getReleaseError: "gh: Internal Server Error (HTTP 500)",
-      });
-      assert.notEqual(res.status, 0);
-      assert.equal(
-        res.state.calls.some((c) => c.args[0] === "release" && c.args[1] === "create"),
-        false,
-        "must not create a duplicate release on transient API failure",
-      );
-    },
-  );
 });
