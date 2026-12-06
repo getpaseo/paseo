@@ -7297,6 +7297,460 @@ describe("deferTurnOnRunningTools", () => {
     });
     await connection.close();
   });
+
+  it("emits a warning notice naming the blocking tool when a deferred turn goes silent after end_turn", async () => {
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-hung",
+            name: "run_command",
+            title: "Run background job",
+            status: "in_progress",
+            rawInput: { CommandLine: "sleep 120" },
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-quick",
+            name: "run_command",
+            title: "Run quick check",
+            status: "completed",
+            rawInput: { CommandLine: "echo ok" },
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: textChunk("Final reply."),
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "usage_update", used: 100, size: 1000 },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "deferred-blocked-notice",
+      label: "Deferred Blocked Notice",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          settleDelayMs: 25,
+          quietLimitMs: 500,
+          blockedNoticeDelayMs: 40,
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "blocked-notice-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run job" }] },
+        },
+      });
+      const noticeEvent = await waitForEvent(events, (event) => event.type === "session.notice");
+      expect(noticeEvent.notice).toMatchObject({
+        severity: "warning",
+        title: "Background tool keeping turn open",
+      });
+      expect(noticeEvent.notice.description).toContain("`run_command`");
+      expect(noticeEvent.notice.description).toContain("sleep 120");
+
+      // Notice fires once for the same blocking set while silent, and the turn stays open.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(events.filter((event) => event.type === "session.notice")).toHaveLength(1);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:blocked-notice-turn" &&
+            event.state !== "started",
+        ),
+      ).toBe(false);
+
+      // Completing the tool later still settles the turn cleanly.
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cmd-hung",
+          status: "completed",
+        },
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: textChunk("Background job also completed."),
+      });
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "usage_update", used: 200, size: 1000 },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:blocked-notice-turn" &&
+          event.state === "completed",
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("emits a warning notice naming the blocking tool when session/prompt stays in flight after a reply", async () => {
+    let promptRequest: { method: string; id: number | string } | null = null;
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        promptRequest = request;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-inflight",
+            name: "run_command",
+            title: "Run background task",
+            status: "in_progress",
+            rawInput: { CommandLine: "sleep 90 && echo BG_DONE" },
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: textChunk("Done with other work."),
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "usage_update", used: 120, size: 1000 },
+        });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "inflight-blocked-notice",
+      label: "Inflight Blocked Notice",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          settleDelayMs: 25,
+          quietLimitMs: 500,
+          blockedNoticeDelayMs: 40,
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "inflight-notice-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run task" }] },
+        },
+      });
+      const noticeEvent = await waitForEvent(events, (event) => event.type === "session.notice");
+      expect(noticeEvent.notice).toMatchObject({
+        severity: "warning",
+        title: "Background tool keeping turn open",
+      });
+      expect(noticeEvent.notice.description).toContain("`run_command`");
+      expect(noticeEvent.notice.description).toContain("sleep 90 && echo BG_DONE");
+
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cmd-inflight",
+          status: "completed",
+        },
+      });
+      instances[1].respond(promptRequest!, { stopReason: "end_turn" });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:inflight-notice-turn" &&
+          event.state === "completed",
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("emits a warning notice when session/prompt stays held open silently after a reply with no open tools", async () => {
+    let promptRequest: { method: string; id: number | string } | null = null;
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        promptRequest = request;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "swarm-tool",
+            name: "swarm",
+            title: "Swarm",
+            status: "completed",
+          },
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: textChunk("All primary workers finished."),
+        });
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: { sessionUpdate: "usage_update", used: 150, size: 1000 },
+        });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "stalled-prompt-notice",
+      label: "Stalled Prompt Notice",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          settleDelayMs: 25,
+          quietLimitMs: 500,
+          blockedNoticeDelayMs: 40,
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "stalled-prompt-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "finish swarm" }] },
+        },
+      });
+      const noticeEvent = await waitForEvent(events, (event) => event.type === "session.notice");
+      expect(noticeEvent.notice).toMatchObject({
+        severity: "warning",
+        title: "Turn held open after reply",
+      });
+      expect(noticeEvent.notice.description).toContain("no open tools");
+
+      instances[1].respond(promptRequest!, { stopReason: "end_turn" });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:stalled-prompt-turn" &&
+          event.state === "completed",
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("restarts the blocked notice delay when the provider sends a live configuration update", async () => {
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-running",
+            title: "Running command",
+            status: "in_progress",
+          },
+        });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "blocked-notice-config-update",
+      label: "Blocked Notice Config Update",
+      connector,
+      acpOptions: { deferTurnOnRunningTools: { blockedNoticeDelayMs: 1_000 } },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      vi.useFakeTimers();
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "config-update-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run job" }] },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          item: expect.objectContaining({ id: "cmd-running", status: "running" }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(600);
+      const beforeUpdate = events.length;
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "config_option_update", configOptions: [] },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events.slice(beforeUpdate)).toContainEqual(
+        expect.objectContaining({ type: "session.config" }),
+      );
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(events.filter((event) => event.type === "session.notice")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(events.filter((event) => event.type === "session.notice")).toMatchObject([
+        { notice: { severity: "warning", title: "Waiting on background tool" } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await connection.close();
+    }
+  });
+
+  it("resets the blocked notice timer on active updates and suppresses it while permissions are pending", async () => {
+    let promptRequest: { method: string; id: number | string } | null = null;
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        promptRequest = request;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "cmd-perm",
+            name: "run_command",
+            title: "Run job",
+            status: "in_progress",
+            rawInput: { CommandLine: "long-job" },
+          },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "blocked-notice-suppression",
+      label: "Blocked Notice Suppression",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          settleDelayMs: 25,
+          quietLimitMs: 500,
+          blockedNoticeDelayMs: 150,
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "suppression-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "cmd-perm",
+      );
+      expect(promptRequest).not.toBeNull();
+
+      // Active stream updates reset the timer before 150ms.
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      instances[1].notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "still thinking" },
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(events.some((event) => event.type === "session.notice")).toBe(false);
+
+      // A permission request arriving before the reset threshold clears the timer.
+      const permissionPromise = instances[1].request("session/request_permission", {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "perm-tool", title: "Confirm", kind: "other" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      await waitForEvent(events, (event) => event.type === "session.permission");
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      expect(events.some((event) => event.type === "session.notice")).toBe(false);
+
+      await connection.send({
+        type: "session.permission",
+        sessionId: "session-1",
+        permissionId: "permission:perm-tool",
+        response: { behavior: "allow" },
+      });
+      await permissionPromise;
+
+      // Once resolved, silence past blockedNoticeDelayMs publishes the notice.
+      const noticeEvent = await waitForEvent(events, (event) => event.type === "session.notice");
+      expect(noticeEvent.notice).toMatchObject({
+        severity: "warning",
+        title: "Background tool keeping turn open",
+      });
+      expect(noticeEvent.notice.description).toContain("long-job");
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("ACP tool call rows", () => {

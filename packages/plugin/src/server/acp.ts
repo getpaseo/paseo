@@ -86,6 +86,11 @@ export interface AcpOptions {
     settleDelayMs?: number;
     /** Quiet limit after qualifying tools finish if no reply settles via `usage_update`. Defaults to 120_000ms. */
     quietLimitMs?: number;
+    /**
+     * Silence delay before publishing a `session.notice` naming the open tool(s) or stalled
+     * prompt keeping the turn open. Defaults to 300_000ms. Set to `null` to disable.
+     */
+    blockedNoticeDelayMs?: number | null;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
   };
