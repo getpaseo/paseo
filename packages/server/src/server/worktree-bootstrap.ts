@@ -9,6 +9,7 @@ import {
   processCarriageReturns,
   readPaseoConfig,
   runWorktreeSetupCommands,
+  type ServiceScriptConfig,
   type WorktreeConfig,
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
@@ -377,7 +378,7 @@ interface ServiceScriptSetupResult {
 async function setupServiceScript(params: {
   repoRoot: string;
   scriptConfigs: ReturnType<typeof getScriptConfigs>;
-  config: { port?: number };
+  config: ServiceScriptConfig;
   scriptName: string;
   branchName: string | null;
   workspaceId: string;
@@ -423,22 +424,22 @@ async function setupServiceScript(params: {
         reservedPorts,
       }),
   });
-  const port =
-    existingRuntimeEntry?.lifecycle === "stopped"
-      ? await refreshWorkspaceServicePort({
-          workspaceId,
-          service: { scriptName, port: config.port },
-          allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-            allocateWorkspaceServicePort({
-              allocation: servicePortAllocation,
-              cwd: repoRoot,
-              scriptName: serviceScriptName,
-              workspaceId,
-              branchName,
-              reservedPorts,
-            }),
-        })
-      : requirePlannedWorkspaceServicePort(plannedPorts, scriptName);
+  const refreshPort = existingRuntimeEntry?.lifecycle === "stopped" && !config.reusePortOnRestart;
+  const port = refreshPort
+    ? await refreshWorkspaceServicePort({
+        workspaceId,
+        service: { scriptName, port: config.port },
+        allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
+          allocateWorkspaceServicePort({
+            allocation: servicePortAllocation,
+            cwd: repoRoot,
+            scriptName: serviceScriptName,
+            workspaceId,
+            branchName,
+            reservedPorts,
+          }),
+      })
+    : requirePlannedWorkspaceServicePort(plannedPorts, scriptName);
 
   const peers: WorkspaceServicePeer[] = [];
   for (const [peerScriptName, peerPort] of plannedPorts) {

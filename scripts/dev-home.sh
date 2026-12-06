@@ -18,16 +18,27 @@ configure_dev_daemon_config() {
   mkdir -p "$PASEO_HOME"
   node -e '
 const fs = require("fs");
-const [path, listen] = [process.argv[1], process.argv[2]];
+const [path, listen, corsOrigins] = process.argv.slice(1);
 let cfg = {};
 try { cfg = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
 cfg.version = cfg.version || 1;
 cfg.daemon = cfg.daemon || {};
 cfg.daemon.listen = listen;
-cfg.daemon.cors = cfg.daemon.cors || {};
-cfg.daemon.cors.allowedOrigins = ["*"];
+if (corsOrigins !== undefined) {
+  cfg.daemon.cors = cfg.daemon.cors || {};
+  cfg.daemon.cors.allowedOrigins = corsOrigins.split(",").map((origin) => origin.trim()).filter(Boolean);
+}
 fs.writeFileSync(path, JSON.stringify(cfg, null, 2));
-' "$PASEO_HOME/config.json" "$PASEO_LISTEN"
+' "$PASEO_HOME/config.json" "$PASEO_LISTEN" "$@"
+}
+
+resolve_dev_cors_origins() {
+  # Workspace services receive the planned peer URLs even before those peers start.
+  local peer_origins="${PASEO_SERVICE_APP_URL:-}"
+  if [ -n "${PASEO_SERVICE_DESKTOP_URL:-}" ]; then
+    peer_origins="${peer_origins:+$peer_origins,}$PASEO_SERVICE_DESKTOP_URL"
+  fi
+  echo "${PASEO_CORS_ORIGINS:-${peer_origins:-$1}}"
 }
 
 resolve_dev_daemon_endpoint() {
@@ -50,7 +61,9 @@ configure_dev_paseo_home() {
       seed_worktree_paseo_home "$PASEO_HOME"
     fi
     mkdir -p "$PASEO_HOME"
-    if [ "${PASEO_DEV_MANAGED_HOME:-0}" = "1" ] || [ -n "${PASEO_DEV_SEED_HOME:-}" ]; then
+    if [ "${PASEO_DEV_MANAGED_HOME:-0}" = "1" ]; then
+      configure_dev_daemon_config "$@"
+    elif [ -n "${PASEO_DEV_SEED_HOME:-}" ]; then
       configure_dev_daemon_config
     fi
     return
@@ -67,7 +80,7 @@ configure_dev_paseo_home() {
   fi
 
   mkdir -p "$PASEO_HOME"
-  configure_dev_daemon_config
+  configure_dev_daemon_config "$@"
 }
 
 configure_dev_command_env() {

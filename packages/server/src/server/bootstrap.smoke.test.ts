@@ -1021,14 +1021,21 @@ describe("paseo daemon bootstrap", () => {
   });
 
   test("wildcard CORS allowlist never reflects an arbitrary origin together with credentials", async () => {
-    const daemonHandle = await createTestPaseoDaemon({ corsAllowedOrigins: ["*"] });
+    const metroOrigin = "http://localhost:8081";
+    const daemonHandle = await createTestPaseoDaemon({ corsAllowedOrigins: ["*", metroOrigin] });
     const { port } = daemonHandle;
     try {
       const evil = await fetch(`http://127.0.0.1:${port}/api/health`, {
         headers: { Origin: "https://evil.example" },
       });
-      expect(evil.headers.get("access-control-allow-origin")).not.toBe("https://evil.example");
+      expect(evil.headers.get("access-control-allow-origin")).toBe("*");
       expect(evil.headers.get("access-control-allow-credentials")).toBeNull();
+
+      const metro = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { Origin: metroOrigin },
+      });
+      expect(metro.headers.get("access-control-allow-origin")).toBe(metroOrigin);
+      expect(metro.headers.get("access-control-allow-credentials")).toBe("true");
 
       // Same-origin pages keep the reflected origin and credentials.
       const sameOrigin = `http://127.0.0.1:${port}`;
