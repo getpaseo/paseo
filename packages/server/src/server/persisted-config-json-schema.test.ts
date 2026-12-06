@@ -21,6 +21,9 @@ test("editors accept the daemon's browser, profile, plugin and metadata configur
       terminalProfiles: [],
       agentProfiles: [],
     },
+    app: {
+      defaultSidebarView: "accounts/accounts",
+    },
     pluginsEnabled: true,
     plugins: {},
     agents: {
@@ -77,6 +80,7 @@ test.each([
   { plugins: [] },
   { agents: { metadataGeneration: { providers: [{ provider: "" }] } } },
   { agents: { metadataGeneration: { instructions: 42 } } },
+  { app: { defaultSidebarView: "" } },
   { unknownSetting: true },
 ])("editors still reject invalid configuration: %j", (config) => {
   expect(PersistedConfigSchema.safeParse(config).success).toBe(false);

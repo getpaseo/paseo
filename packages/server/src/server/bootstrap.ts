@@ -410,6 +410,7 @@ export interface PaseoDaemonConfig {
     distDir: string | null;
   };
   appBaseUrl?: string;
+  appDefaultSidebarView?: string;
   auth?: DaemonAuthConfig;
   openai?: PaseoOpenAIConfig;
   speech?: PaseoSpeechConfig;
@@ -570,7 +571,12 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     cors: { allowedOrigins: config.corsAllowedOrigins },
     trustedProxies: config.trustedProxies ?? ["loopback"],
     git: config.git ?? resolveGitProcessPolicy({ env: process.env }),
-    app: { baseUrl: config.appBaseUrl ?? "https://app.paseo.sh" },
+    app: {
+      baseUrl: config.appBaseUrl ?? "https://app.paseo.sh",
+      ...(config.appDefaultSidebarView !== undefined
+        ? { defaultSidebarView: config.appDefaultSidebarView }
+        : {}),
+    },
     ...(config.providerCatalogRefreshTimeoutMs !== undefined
       ? { catalogRefreshTimeoutMs: config.providerCatalogRefreshTimeoutMs }
       : {}),

@@ -24,7 +24,7 @@ import { useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { sidebarViews, type SidebarViewEntry } from "./catalog";
-import { useSidebarViewSelection } from "./selection";
+import { useHostDefaultSidebarView, useSidebarViewSelection } from "./selection";
 
 const source = createPluginClientStateSource();
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
@@ -32,7 +32,13 @@ const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; dismiss(): void }) {
   const { t } = useTranslation();
   const installed = useInstalledPlugins();
-  const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
+  const views = useMemo(() => sidebarViews(installed), [installed]);
+  const availableViewIds = useMemo(() => views.map((view) => view.id), [views]);
+  const hostDefault = useHostDefaultSidebarView();
+  const { state, reload, setSelection, pending, error } = useSidebarViewSelection(undefined, {
+    hostDefault,
+    availableViewIds,
+  });
   const restoreDefault = useCallback(() => setSelection("default"), [setSelection]);
   const renderError = useCallback(
     () => (
@@ -47,9 +53,7 @@ export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; di
     [restoreDefault, pending, error, t],
   );
   const entry =
-    state.status === "ready"
-      ? sidebarViews(installed).find((view) => view.id === state.selection)
-      : undefined;
+    state.status === "ready" ? views.find((view) => view.id === state.selection) : undefined;
   const view = entry ? (
     <View style={styles.content} testID="plugin-sidebar-view">
       <SurfaceErrorBoundary
