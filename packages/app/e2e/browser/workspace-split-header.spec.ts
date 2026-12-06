@@ -70,14 +70,7 @@ test.describe("Workspace header with split panes", () => {
         await expectPanesKeepTabRails(page);
       });
 
-      await test.step("A narrow viewport keeps the shared header and both rails", async () => {
-        await page.setViewportSize({ width: 760, height: 900 });
-        await expectPanesKeepTabRails(page);
-        await expectOneSharedWorkspaceHeader(page);
-      });
-
       await test.step("A narrow pane keeps its rail beside a wide pane", async () => {
-        await page.setViewportSize({ width: 1600, height: 900 });
         await dragDivider(splitDividers(page), -300);
         const [left, right] = await panes(page).all();
         const leftBox = await left.boundingBox();
@@ -88,8 +81,15 @@ test.describe("Workspace header with split panes", () => {
         await expectOneSharedWorkspaceHeader(page);
       });
 
-      await test.step("Closing the split restores the compact single-pane header", async () => {
+      await test.step("A narrow viewport keeps the shared header and both rails", async () => {
         await dragDivider(splitDividers(page), 300);
+        await page.setViewportSize({ width: 760, height: 900 });
+        await expectPanesKeepTabRails(page);
+        await expectOneSharedWorkspaceHeader(page);
+      });
+
+      await test.step("Closing the split restores the compact single-pane header", async () => {
+        await page.setViewportSize({ width: 1600, height: 900 });
         const [, emptyPane] = await panes(page).all();
         const emptyPaneRail = emptyPane.getByTestId("workspace-tabs-row");
         await emptyPaneRail.locator('[data-testid^="workspace-tab-"]').first().hover();
