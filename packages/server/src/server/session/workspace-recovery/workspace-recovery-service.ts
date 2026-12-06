@@ -358,6 +358,7 @@ export function createWorkspaceRecoveryService(deps: {
     }
 
     const result = await createWorktree({
+      preserveProjectDirectory: Boolean(managerPluginId && hasRecordedWorktreePath),
       cwd: sourceRepoRoot,
       worktreeSlug: basename(previousWorktreePath),
       source,
