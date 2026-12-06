@@ -354,7 +354,7 @@ impl Element for TableScrollLifecycle {
     ) -> Self::PrepaintState {
         if let Some(global_id) = id {
             window.with_element_state::<TableScrollGuard, _>(global_id, |prev, _| {
-                let mut guard = prev.unwrap_or(TableScrollGuard {
+                let mut guard = prev.unwrap_or_else(|| TableScrollGuard {
                     tag: self.tag,
                     table_idx: self.table_idx,
                     generation: self.generation,

@@ -397,15 +397,27 @@ jobs:
           tag="gpui-nightly"
           staging_tag="gpui-nightly-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           staging_id=""
+          old_id=""
+          old_sha=""
+          swapping="false"
           cleanup_staging() {
-            if [[ -n "$staging_id" ]]; then
+            local ec=$?
+            set +e
+            if [[ "$swapping" == "true" && $ec -ne 0 && -n "$old_id" && -n "$old_sha" ]]; then
+              gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" \
+                -X PATCH -f sha="${old_sha}" -F force=true > /dev/null 2>&1 || true
+              gh api "repos/${{ github.repository }}/releases/${old_id}" \
+                -X PATCH -f tag_name="$tag" -F draft=false -F prerelease=true -f make_latest="false" > /dev/null 2>&1 || true
+              return 0
+            fi
+            if [[ -n "$staging_id" && "$swapping" != "true" ]]; then
               gh api "repos/${{ github.repository }}/releases/${staging_id}" -X DELETE > /dev/null 2>&1 || true
             fi
           }
           trap cleanup_staging EXIT
 
-          # Stage the complete build set onto a draft release first so any upload error leaves
-          # the public rolling gpui-nightly release untouched.
+          # Stage and verify the full asset set on a draft first so upload failures never touch
+          # the public gpui-nightly release or its downloads.
           gh release create "$staging_tag" \
             --repo "${{ github.repository }}" \
             --title "Paseo GPUI Nightly (${short_sha})" \
@@ -428,8 +440,16 @@ jobs:
             fi
           done
 
-          if gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1; then
-            gh release delete "$tag" --repo "${{ github.repository }}" --yes
+          if old_id="$(gh release view "$tag" --repo "${{ github.repository }}" --json databaseId --jq '.databaseId' 2>/dev/null)"; then
+            old_sha="$(gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" --jq '.object.sha' 2>/dev/null || true)"
+            swapping="true"
+            # Hold the prior release as a draft rather than deleting it before promotion completes.
+            gh api "repos/${{ github.repository }}/releases/${old_id}" \
+              -X PATCH \
+              -F draft=true > /dev/null
+          else
+            old_id=""
+            swapping="true"
           fi
 
           if gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" > /dev/null 2>&1; then
@@ -451,4 +471,16 @@ jobs:
             -F draft=false \
             -F prerelease=true \
             -f make_latest="false"
+
+          # Verify the promoted release is live on gpui-nightly before retiring the previous one.
+          is_draft="$(gh release view "$tag" --repo "${{ github.repository }}" --json isDraft --jq '.isDraft')"
+          if [[ "$is_draft" != "false" ]]; then
+            echo "::error::Promoted release is still a draft"
+            exit 1
+          fi
+          swapping="false"
           staging_id=""
+
+          if [[ -n "$old_id" ]]; then
+            gh api "repos/${{ github.repository }}/releases/${old_id}" -X DELETE > /dev/null 2>&1 || true
+          fi
