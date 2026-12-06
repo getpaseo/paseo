@@ -5,7 +5,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { CreateAgentRequestOptions, CreateWorkspaceRequestOptions } from "../daemon-client.js";
 
-/** Creation failed locally before handing any creation to the transport. */
+/** This transmission failed before creation dispatch, including dispatcher authorization denial. */
 export class CreationNotSentError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });

@@ -12,6 +12,10 @@ import { draftCreationKey } from "@/composer/draft/creation-key";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { DRAFT_STORE_VERSION } from "./state";
 
+beforeEach(async () => {
+  await useDraftStore.persist.clearStorage();
+});
+
 const draftKey = "draft:metadata";
 const serverId = "host-A";
 
@@ -35,7 +39,7 @@ describe("a draft's plugin metadata", () => {
     expect(
       state.ensureDraftCreationId({ serverId: "host-B", draftKey, proposedId: "terminal-on-B" }),
     ).toBe("terminal-on-B");
-    state.clearDraftCreationId({ serverId: "host-B", draftKey });
+    await state.clearDraftCreationId({ serverId: "host-B", draftKey });
     const saved = PersistedDraftStoreSchema.parse(
       JSON.parse(
         JSON.stringify(useDraftStore.persist.getOptions().partialize!(useDraftStore.getState())),
@@ -67,7 +71,7 @@ describe("a draft's plugin metadata", () => {
     expect(
       state.ensureDraftCreationId({ serverId: "host-B", draftKey, proposedId: "ignored" }),
     ).toBe("legacy-pending");
-    state.clearDraftCreationId({ serverId: "host-B", draftKey });
+    await state.clearDraftCreationId({ serverId: "host-B", draftKey });
     const saved = PersistedDraftStoreSchema.parse(
       JSON.parse(
         JSON.stringify(useDraftStore.persist.getOptions().partialize!(useDraftStore.getState())),
@@ -130,7 +134,7 @@ describe("a draft's plugin metadata", () => {
         metadata: remounted.metadataByDraftKey[draftKey],
       }),
     ).toBe(originalKey);
-    remounted.clearDraftCreationId({ serverId, draftKey });
+    await remounted.clearDraftCreationId({ serverId, draftKey });
     expect(
       useDraftStore
         .getState()
@@ -175,7 +179,7 @@ it("allocates a fresh creation identity for an explicit content draft after reti
   const original = await prepareDraftCreation(input);
   const store = useDraftStore.getState();
   store.editDraftText({ draftKey, text: "A newer fork idea" });
-  store.clearDraftCreationId(input);
+  await store.clearDraftCreationId(input);
   const saved = PersistedDraftStoreSchema.parse(
     JSON.parse(
       JSON.stringify(useDraftStore.persist.getOptions().partialize!(useDraftStore.getState())),
@@ -205,10 +209,10 @@ it("reclaims a prepared ID retired before admission without overriding a newer o
   });
   const input = { serverId, draftKey, proposedId: "explicit-route-to-claim" };
   const prepared = await prepareDraftCreation(input);
-  useDraftStore.getState().clearDraftCreationId(input);
+  await useDraftStore.getState().clearDraftCreationId(input);
   await claimDraftCreation({ serverId, draftKey, expectedId: prepared });
   expect(useDraftStore.getState().getDraftCreationId(input)).toBe(prepared);
-  useDraftStore.getState().clearDraftCreationId(input);
+  await useDraftStore.getState().clearDraftCreationId(input);
   const newer = await prepareDraftCreation(input);
   await expect(claimDraftCreation({ serverId, draftKey, expectedId: prepared })).rejects.toThrow(
     "The draft now belongs to another start",
@@ -460,7 +464,7 @@ it("rejects stale retirement snapshots after a newer creation is admitted", asyn
     creationVersionByDraftKey: {},
   });
   const input = { serverId, draftKey, proposedId: "new-start" };
-  useDraftStore.getState().clearDraftCreationId(input);
+  await useDraftStore.getState().clearDraftCreationId(input);
   const stale = useDraftStore.persist.getOptions().partialize!(useDraftStore.getState());
   const admitted = await prepareDraftCreation(input);
   const state = useDraftStore.getState();

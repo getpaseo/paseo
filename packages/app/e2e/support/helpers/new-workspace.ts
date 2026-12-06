@@ -20,6 +20,7 @@ type NewWorkspaceDaemonClient = Pick<
   | "createWorkspace"
   | "createTerminal"
   | "killTerminal"
+  | "waitForCreation"
   | "fetchAgents"
   | "fetchWorkspaces"
   | "getPaseoWorktreeList"

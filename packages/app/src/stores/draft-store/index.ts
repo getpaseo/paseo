@@ -83,7 +83,11 @@ interface DraftStoreActions {
     draftKey: string;
     proposedId: string;
   }) => string;
-  clearDraftCreationId: (input: { serverId: string; draftKey: string }) => void;
+  clearDraftCreationId: (input: {
+    serverId: string;
+    draftKey: string;
+    expectedId?: string;
+  }) => Promise<boolean>;
   attachWorkspaceFile: (input: {
     draftKey: string;
     attachment: WorkspaceFileComposerAttachment;
@@ -199,6 +203,42 @@ export async function claimDraftCreation(input: {
     throw new Error(
       "The draft now belongs to another start. Submit it again from the current draft.",
     );
+}
+
+/** Compare completion with shared ownership before stamping a retirement version. */
+export async function retireDraftCreation(input: {
+  serverId: string;
+  draftKey: string;
+  expectedId?: string;
+}): Promise<boolean> {
+  await initialHydration;
+  if (hydrationError !== undefined) {
+    await useDraftStore.persist.rehydrate();
+    if (hydrationError !== undefined) throw hydrationError;
+  }
+  if (!input.expectedId) return false;
+  return withCreationAdmissionLock(
+    `draft-owner:${JSON.stringify([input.serverId, input.draftKey])}`,
+    async () => {
+      await draftPersistStorage.flush();
+      applyPersistedDraftStorageUpdate(await AsyncStorage.getItem(DRAFT_STORE_STORAGE_KEY));
+      const state = useDraftStore.getState();
+      if (state.getDraftCreationId(input) !== input.expectedId) return false;
+      const key = JSON.stringify([input.serverId, input.draftKey]);
+      useDraftStore.setState({
+        creationIdByDraftKey: { ...state.creationIdByDraftKey, [key]: null },
+        creationVersionByDraftKey: {
+          ...state.creationVersionByDraftKey,
+          [key]: Math.max(Date.now(), (state.creationVersionByDraftKey[key] ?? 0) + 1),
+        },
+      });
+      await draftPersistStorage.checkpoint(DRAFT_STORE_STORAGE_KEY, {
+        state: persistedDraftState(useDraftStore.getState()),
+        version: DRAFT_STORE_VERSION,
+      });
+      return true;
+    },
+  );
 }
 
 function persistedDraftState({
@@ -429,21 +469,10 @@ export const useDraftStore = create<DraftStore>()(
         }
         return id;
       },
-      clearDraftCreationId: (input) =>
-        set((state) => ({
-          creationIdByDraftKey: {
-            ...state.creationIdByDraftKey,
-            [JSON.stringify([input.serverId, input.draftKey])]: null,
-          },
-          creationVersionByDraftKey: {
-            ...state.creationVersionByDraftKey,
-            [JSON.stringify([input.serverId, input.draftKey])]: Math.max(
-              Date.now(),
-              (state.creationVersionByDraftKey[JSON.stringify([input.serverId, input.draftKey])] ??
-                0) + 1,
-            ),
-          },
-        })),
+      clearDraftCreationId: (input) => {
+        const expectedId = input.expectedId ?? get().getDraftCreationId(input);
+        return retireDraftCreation({ ...input, expectedId });
+      },
 
       getDraftRevision: (draftKey) => {
         get().flushDraftText(draftKey);

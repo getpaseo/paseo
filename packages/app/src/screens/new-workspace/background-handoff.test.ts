@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import { useDraftStore } from "@/stores/draft-store";
+import { useDraftStore, prepareDraftCreation } from "@/stores/draft-store";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   buildDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -43,8 +44,9 @@ function run(createAgent: () => Promise<unknown>, clearConsumedDraft = captureCl
   return createWorkspaceAgentInBackground({ createAgent, clearConsumedDraft });
 }
 
-beforeEach(() => {
-  useDraftStore.setState({ creationIdByDraftKey: {} });
+beforeEach(async () => {
+  await useDraftStore.persist.clearStorage();
+  useDraftStore.setState({ creationIdByDraftKey: {}, creationVersionByDraftKey: {} });
   useDraftStore
     .getState()
     .ensureDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY, proposedId: DRAFT_ID });
@@ -161,7 +163,7 @@ describe("createWorkspaceAgentInBackground", () => {
   it("keeps a newer creation owner even when its draft content has not changed", async () => {
     const cleanup = captureCleanup();
     const store = useDraftStore.getState();
-    store.clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
+    await store.clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
     store.ensureDraftCreationId({
       serverId: SERVER_ID,
       draftKey: DRAFT_KEY,
@@ -191,12 +193,12 @@ describe("createWorkspaceAgentInBackground", () => {
       }),
     ).toBe("next-creation");
   });
-  it("keeps text typed while workspace creation was pending that has not been published yet", () => {
+  it("keeps text typed while workspace creation was pending that has not been published yet", async () => {
     const clearConsumedDraft = captureCleanup();
     useDraftStore.getState().stageDraftText({ draftKey: DRAFT_KEY, text: "Keep this newer draft" });
 
     // Creation completes before the staged text is published after the next paint.
-    clearConsumedDraft();
+    await clearConsumedDraft();
     useDraftStore.getState().flushDraftText(DRAFT_KEY);
 
     expect(draftText()).toBe("Keep this newer draft");
@@ -231,7 +233,7 @@ describe("createWorkspaceAgentInBackground", () => {
 
 it("clears consumed fork setup by its content route ID when the creation identity is fresh", async () => {
   const store = useDraftStore.getState();
-  store.clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
+  await store.clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
   const creationId = store.ensureDraftCreationId({
     serverId: SERVER_ID,
     draftKey: DRAFT_KEY,
@@ -265,7 +267,7 @@ it("clears consumed fork setup by its content route ID when the creation identit
 
 it("preserves newer input when an empty submission receives its creation ID after preparation", async () => {
   saveDraft("");
-  useDraftStore.setState({ creationIdByDraftKey: {} });
+  useDraftStore.setState({ creationIdByDraftKey: {}, creationVersionByDraftKey: {} });
   const cleanup = captureWorkspaceDraftCleanup({
     serverId: SERVER_ID,
     draftKey: DRAFT_KEY,
@@ -277,11 +279,11 @@ it("preserves newer input when an empty submission receives its creation ID afte
   const preparation = new Promise<string>((resolve) => {
     prepared = resolve;
   });
-  const completed = preparation.then((id) => {
+  const completed = preparation.then(async (id) => {
     useDraftStore
       .getState()
       .ensureDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY, proposedId: id });
-    cleanup(id);
+    await cleanup(id);
     return null;
   });
   saveDraft("A new prompt entered after remount");
@@ -293,9 +295,9 @@ it("preserves newer input when an empty submission receives its creation ID afte
   ).toBeUndefined();
 });
 
-it("consumes the unchanged empty draft after its prepared identity is bound", () => {
+it("consumes the unchanged empty draft after its prepared identity is bound", async () => {
   saveDraft("");
-  useDraftStore.setState({ creationIdByDraftKey: {} });
+  useDraftStore.setState({ creationIdByDraftKey: {}, creationVersionByDraftKey: {} });
   let clears = 0;
   const cleanup = captureWorkspaceDraftCleanup({
     serverId: SERVER_ID,
@@ -308,7 +310,7 @@ it("consumes the unchanged empty draft after its prepared identity is bound", ()
   useDraftStore
     .getState()
     .ensureDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY, proposedId: DRAFT_ID });
-  cleanup(DRAFT_ID);
+  await cleanup(DRAFT_ID);
   expect(clears).toBe(1);
   expect(
     useDraftStore.getState().getDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY }),
@@ -351,7 +353,7 @@ it("hands submitted fork context to a replacement identity while preserving newe
 
 it.each(["unchanged", "text", "context", "setup", "same identity"] as const)(
   "cleans only consumed replacement handoff context when source is %s",
-  (edit) => {
+  async (edit) => {
     const sourceScopeKey = buildDraftWorkspaceAttachmentScopeKey(DRAFT_ID);
     const destinationId = edit === "same identity" ? DRAFT_ID : "replacement";
     const context = {
@@ -380,7 +382,9 @@ it.each(["unchanged", "text", "context", "setup", "same identity"] as const)(
     useWorkspaceDraftSubmissionStore
       .getState()
       .setDraftSetup({ draftId: DRAFT_ID, setup: originalSetup });
-    useDraftStore.getState().clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
+    await useDraftStore
+      .getState()
+      .clearDraftCreationId({ serverId: SERVER_ID, draftKey: DRAFT_KEY });
     useDraftStore.getState().ensureDraftCreationId({
       serverId: SERVER_ID,
       draftKey: DRAFT_KEY,
@@ -412,7 +416,7 @@ it.each(["unchanged", "text", "context", "setup", "same identity"] as const)(
       useWorkspaceAttachmentsStore.getState().attachmentsByScope[sourceScopeKey];
     const sourceSetup = useWorkspaceDraftSubmissionStore.getState().setupByDraftId[DRAFT_ID];
     handOffDraftContext({ draftId: destinationId, sourceScopeKey, attachments: [context] });
-    cleanup(destinationId, "handoff");
+    await cleanup(destinationId, "handoff");
     expect(
       useWorkspaceAttachmentsStore.getState().attachmentsByScope[
         buildDraftWorkspaceAttachmentScopeKey(destinationId)
@@ -441,7 +445,7 @@ it.each(["unchanged", "text", "context", "setup", "same identity"] as const)(
 
 it.each(["text", "context"] as const)(
   "preserves newer fork %s context after background completion",
-  (edit) => {
+  async (edit) => {
     const context = {
       kind: "chat_history" as const,
       id: "original",
@@ -472,8 +476,26 @@ it.each(["text", "context"] as const)(
         .getState()
         .setWorkspaceAttachments({ scopeKey, attachments: [{ ...context, id: "newer" }] });
     const newer = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
-    cleanup();
+    await cleanup();
     clearCopiedDraftContext({ draftId: DRAFT_ID, sourceScopeKey: scopeKey });
     expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey]).toBe(newer);
   },
 );
+
+it("a delayed peer completion cannot retire the successor saved by another window", async () => {
+  const identity = { serverId: SERVER_ID, draftKey: DRAFT_KEY };
+  await prepareDraftCreation({ ...identity, proposedId: DRAFT_ID });
+  const cleanup = captureCleanup();
+  const saved = JSON.parse((await AsyncStorage.getItem("paseo-drafts"))!);
+  const scope = JSON.stringify([SERVER_ID, DRAFT_KEY]);
+  saved.state.creationIdByDraftKey[scope] = "successor-pending";
+  saved.state.creationVersionByDraftKey[scope] += 1;
+  await AsyncStorage.setItem("paseo-drafts", JSON.stringify(saved));
+  expect(useDraftStore.getState().getDraftCreationId(identity)).toBe(DRAFT_ID);
+  await cleanup();
+  expect(useDraftStore.getState().getDraftCreationId(identity)).toBe("successor-pending");
+  expect(draftText()).toBe("do the thing");
+  expect(await prepareDraftCreation({ ...identity, proposedId: "must-not-start-duplicate" })).toBe(
+    "successor-pending",
+  );
+});

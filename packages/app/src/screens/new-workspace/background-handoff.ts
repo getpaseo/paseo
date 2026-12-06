@@ -58,14 +58,14 @@ interface WorkspaceDraftCleanupInput {
   draftId?: string;
   sourceDraftId?: string;
   draftKey: string;
-  clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  clearDraft: (lifecycle: "sent" | "abandoned") => void | Promise<void>;
   draftContextScopeKey: string | null;
 }
 
 /** Capture content before async preparation; bind the creation ID when preparation finishes. */
 export function captureWorkspaceDraftCleanup(
   input: WorkspaceDraftCleanupInput,
-): (preparedDraftId?: string, mode?: "handoff") => void {
+): (preparedDraftId?: string, mode?: "handoff") => void | Promise<void> {
   const capturedSourceDraftId = input.sourceDraftId?.trim() || input.draftId?.trim() || "";
   const scopeKey = input.draftContextScopeKey ?? "";
   const draftVersion = useDraftStore.getState().drafts[input.draftKey]?.version;
@@ -75,31 +75,39 @@ export function captureWorkspaceDraftCleanup(
   return (preparedDraftId = input.draftId, mode) => {
     const draftId = preparedDraftId?.trim() ?? "";
     const sourceDraftId = capturedSourceDraftId || draftId;
-    const store = useDraftStore.getState();
-    if (mode !== "handoff")
-      useWorkspaceDraftSubmissionStore.getState().clearPlacement({ ...input, creationId: draftId });
-    if (store.getDraftCreationId(input) !== draftId) return;
-    // Completion releases admission even when newer input must remain for the next creation.
-    if (mode !== "handoff") store.clearDraftCreationId(input);
-    // Text typed into a newer draft is published after the next paint; it is newer state too.
-    useDraftStore.getState().flushDraftText(input.draftKey);
-    // These stores update independently. A context-only edit does not bump the text version.
-    // Any newer draft state owns the whole draft, including its unchanged context.
-    if (
-      useDraftStore.getState().drafts[input.draftKey]?.version !== draftVersion ||
-      useWorkspaceDraftSubmissionStore.getState().setupByDraftId[sourceDraftId] !== setup ||
-      useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey] !== attachments
-    ) {
+    const finishCleanup = () => {
+      if (mode !== "handoff")
+        useWorkspaceDraftSubmissionStore
+          .getState()
+          .clearPlacement({ ...input, creationId: draftId });
+      // Text typed into a newer draft is published after the next paint; it is newer state too.
+      useDraftStore.getState().flushDraftText(input.draftKey);
+      // These stores update independently. A context-only edit does not bump the text version.
+      // Any newer draft state owns the whole draft, including its unchanged context.
+      if (
+        useDraftStore.getState().drafts[input.draftKey]?.version !== draftVersion ||
+        useWorkspaceDraftSubmissionStore.getState().setupByDraftId[sourceDraftId] !== setup ||
+        useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey] !== attachments
+      ) {
+        return;
+      }
+      // A same-identity handoff still reads this context in the destination draft.
+      if (mode !== "handoff" || sourceDraftId !== draftId) {
+        useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId: sourceDraftId });
+        if (scopeKey) {
+          useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
+        }
+      }
+      return input.clearDraft("sent");
+    };
+    if (mode === "handoff") {
+      if (useDraftStore.getState().getDraftCreationId(input) === draftId) return finishCleanup();
       return;
     }
-    // A same-identity handoff still reads this context in the destination draft.
-    if (mode !== "handoff" || sourceDraftId !== draftId) {
-      useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId: sourceDraftId });
-      if (scopeKey) {
-        useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
-      }
-    }
-    input.clearDraft("sent");
+    return useDraftStore
+      .getState()
+      .clearDraftCreationId({ ...input, expectedId: draftId })
+      .then((retired) => (retired ? finishCleanup() : undefined));
   };
 }
 
@@ -114,9 +122,9 @@ export function captureWorkspaceDraftCleanup(
  * clientMessageId, so a leftover entry would create a second agent when the workspace is opened.
  */
 export async function createWorkspaceAgentInBackground(input: {
-  clearConsumedDraft: () => void;
+  clearConsumedDraft: () => void | Promise<void>;
   createAgent: () => Promise<unknown>;
 }): Promise<void> {
   await input.createAgent();
-  input.clearConsumedDraft();
+  await input.clearConsumedDraft();
 }

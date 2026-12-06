@@ -70,7 +70,10 @@ export interface AgentInputDraft {
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
   getRevision: () => number;
-  clear: (lifecycle: "sent" | "abandoned") => void;
+  clear: (
+    lifecycle: "sent" | "abandoned",
+    options?: { preserveCreation?: boolean },
+  ) => Promise<void>;
   isHydrated: boolean;
   hydrationError: Error | null;
   retryHydration: () => void;
@@ -213,12 +216,14 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   );
 
   const clear = useCallback(
-    (lifecycle: "sent" | "abandoned") => {
+    async (lifecycle: "sent" | "abandoned", options?: { preserveCreation?: boolean }) => {
       useDraftStore.getState().clearDraftInput({ draftKey, lifecycle });
       if (lifecycle === "sent") {
         useDraftStore.getState().clearDraftMetadata({ draftKey });
-        if (creationServerId)
-          useDraftStore.getState().clearDraftCreationId({ serverId: creationServerId, draftKey });
+        if (creationServerId && !options?.preserveCreation)
+          await useDraftStore
+            .getState()
+            .clearDraftCreationId({ serverId: creationServerId, draftKey });
       }
     },
     [draftKey, creationServerId],

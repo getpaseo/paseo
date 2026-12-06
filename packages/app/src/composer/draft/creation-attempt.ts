@@ -482,7 +482,7 @@ export function createDraftCreations(deps: Dependencies) {
   }
 
   async function retireWorkspace(
-    input: Identity & { workspaceId: string; retire: () => void },
+    input: Identity & { workspaceId: string; retire: () => void | Promise<void> },
   ): Promise<boolean> {
     const scope = await scopeFor(input);
     return serialize(
@@ -497,7 +497,7 @@ export function createDraftCreations(deps: Dependencies) {
             prior.outcome === "completed"
           : scope.record.workspace !== undefined;
         if (!canRetire || scope.record.workspace?.id !== input.workspaceId) return false;
-        input.retire();
+        await input.retire();
         return true;
       },
       "admission",

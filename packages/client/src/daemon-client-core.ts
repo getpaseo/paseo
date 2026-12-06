@@ -2813,6 +2813,15 @@ export class DaemonClientCore {
       return result.value;
     } catch (error) {
       let err = error instanceof Error ? error : new Error(String(error));
+      // The permission dispatcher rejected this transmission before creation dispatch.
+      // CreationClient still preserves uncertainty from any earlier transmission.
+      if (
+        isCreationRequest(wire.message.type) &&
+        err instanceof DaemonRpcError &&
+        err.code === "access_denied"
+      ) {
+        err = new CreationNotSentError(err);
+      }
       // Close clears both waiters and the queue. Keep callback ownership proof locally
       // so either rejection can release admission without reclassifying a dispatched frame.
       if (

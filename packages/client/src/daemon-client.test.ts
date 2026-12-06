@@ -12689,3 +12689,34 @@ describe("agent queue RPCs and observation", () => {
     );
   });
 });
+
+test.each(["agent", "workspace", "legacy agent", "legacy workspace"] as const)(
+  "authorization rejection settles the first %s transmission before creation dispatch",
+  async (kind) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "creation-authorization",
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { creationLifecycle: !kind.startsWith("legacy") } });
+    await connected;
+    const creation = kind.endsWith("workspace")
+      ? client.createWorkspace({ source: { kind: "directory", path: "/project" } })
+      : client.createAgent({ provider: "codex", cwd: "/project", initialPrompt: "Original" });
+    const outcome = creation.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(1));
+    const request = parseSentFrame(mock.sent[0]);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "rpc_error",
+        payload: { requestId: request.requestId, error: "Denied", code: "access_denied" },
+      }),
+    );
+    expect(await outcome).toBeInstanceOf(CreationNotSentError);
+    expect(await outcome).toMatchObject({ cause: { code: "access_denied" } });
+  },
+);

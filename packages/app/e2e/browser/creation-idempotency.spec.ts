@@ -1717,8 +1717,8 @@ test("a second window synchronizes draft text and retains an unresolved creation
   }
 });
 
-for (const correction of ["delete", "edit"] as const) {
-  test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback`, async ({
+for (const correction of ["delete", "edit", "edit-after-reload"] as const) {
+  test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback${correction === "edit-after-reload" ? " after reload" : ""}`, async ({
     page,
     startup,
   }) => {
@@ -1758,15 +1758,31 @@ for (const correction of ["delete", "edit"] as const) {
       await page.getByTestId("inline-review-editor-input").fill("Original feedback");
       await page.getByTestId("inline-review-editor-save").click();
       await page.getByTestId(draftTab).filter({ visible: true }).click();
-      await startup.fail();
+      if (correction === "edit-after-reload") await startup.hold();
+      else await startup.fail();
       await fillComposerDraft(page, "Start with review feedback");
       await page.getByRole("button", { name: "Send message", exact: true }).click();
-      await expect(
-        page
-          .getByText(/Creation startup failed for test/)
-          .filter({ visible: true })
-          .first(),
-      ).toBeVisible();
+      if (correction === "edit-after-reload") {
+        await expect.poll(() => submitted.length).toBe(1);
+        await page.reload();
+        await expect(composerLocator(page)).toBeEditable();
+        await startup.fail();
+        const key = (submitted[0] as { idempotencyKey: string }).idempotencyKey;
+        const observer = await connectNewWorkspaceDaemonClient();
+        try {
+          const receipt = await observer.waitForCreation("agent", key, () => {});
+          expect(receipt).toMatchObject({ phase: "failed", outcomeUnknown: false });
+        } finally {
+          await observer.close();
+        }
+      } else {
+        await expect(
+          page
+            .getByText(/Creation startup failed for test/)
+            .filter({ visible: true })
+            .first(),
+        ).toBeVisible();
+      }
       expect(submitted[0]).toMatchObject({
         attachments: [{ type: "review", comments: [{ body: "Original feedback" }] }],
       });
@@ -1796,13 +1812,13 @@ for (const correction of ["delete", "edit"] as const) {
           .getByTestId("user-message")
           .filter({ visible: true, hasText: "Retry corrected review" }),
       ).toBeVisible();
-      expect(submitted).toHaveLength(2);
+      await expect.poll(() => submitted.length).toBe(2);
       if (correction === "delete") expect(submitted[1]).not.toHaveProperty("attachments");
       else
         expect(submitted[1]).toMatchObject({
           attachments: [{ type: "review", comments: [{ body: "Corrected feedback" }] }],
         });
-      expect((await project.client.fetchAgents()).entries).toHaveLength(1);
+      await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
     } finally {
       await startup.release();
       await project.cleanup();

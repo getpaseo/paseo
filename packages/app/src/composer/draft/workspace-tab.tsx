@@ -41,6 +41,8 @@ import type {
 import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
 import {
   buildWorkspaceAttachmentScopeKey,
+  buildDraftWorkspaceAttachmentScopeKey,
+  collectWorkspaceAttachmentsForScopes,
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -54,6 +56,11 @@ import {
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreations } from "@/composer/draft/creation-attempts";
+import {
+  splitComposerAttachmentsForSubmit,
+  resolveComposerAttachmentSubmitFormat,
+} from "@/composer/attachments/submit";
+import { useSessionStore } from "@/stores/session-store";
 
 interface AutoSubmitConfig {
   provider: string;
@@ -227,7 +234,37 @@ async function submitDraftCreateRequest(input: {
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
+  let workspaceContext = attempt.workspaceContext;
+  const format = resolveComposerAttachmentSubmitFormat({
+    supportsForgeAttachments:
+      useSessionStore.getState().sessions[input.serverId]?.serverInfo?.features?.forgeSearch ===
+      true,
+  });
   const result = await submitAgentWithWorkspaceReceipt({
+    rebuildRequest: () => {
+      if (!workspaceContext) return request;
+      const original = splitComposerAttachmentsForSubmit([...workspaceContext], {
+        format,
+      }).attachments.map((attachment) => JSON.stringify(attachment));
+      workspaceContext = collectWorkspaceAttachmentsForScopes({
+        attachmentsByScope: useWorkspaceAttachmentsStore.getState().attachmentsByScope,
+        scopeKeys: [
+          buildDraftWorkspaceAttachmentScopeKey(input.draftId),
+          buildWorkspaceAttachmentScopeKey({ serverId: input.serverId, workspaceId, cwd }),
+        ],
+      });
+      const preserved = mergedAttachments.filter((attachment) => {
+        const index = original.indexOf(JSON.stringify(attachment));
+        if (index === -1) return true;
+        original.splice(index, 1);
+        return false;
+      });
+      const corrected = [
+        ...preserved,
+        ...splitComposerAttachmentsForSubmit([...workspaceContext], { format }).attachments,
+      ];
+      return { ...request, attachments: corrected.length ? corrected : undefined };
+    },
     persistConfig: async () => {
       const workspaceKey = buildWorkspaceTabPersistenceKey({
         serverId: input.serverId,
@@ -245,10 +282,10 @@ async function submitDraftCreateRequest(input: {
           providerOptions: config.providerOptions ?? {},
           systemPrompt: config.systemPrompt ?? null,
         });
-      if (attempt.workspaceContext) {
+      if (workspaceContext) {
         await useWorkspaceAttachmentsStore.checkpointDraftContext({
           draftId: input.draftId,
-          attachments: attempt.workspaceContext,
+          attachments: workspaceContext,
           workspaceScopeKey: buildWorkspaceAttachmentScopeKey({
             serverId: input.serverId,
             workspaceId,
@@ -278,6 +315,7 @@ async function submitAgentWithWorkspaceReceipt(input: {
   draftStoreKey: string;
   contextDraftId: string;
   persistConfig: () => Promise<void>;
+  rebuildRequest: () => CreateAgentRequestOptions;
   serverId: string;
   draftId: string;
   workspaceId: string;
@@ -308,6 +346,7 @@ async function submitAgentWithWorkspaceReceipt(input: {
           if (onEvent(snapshot)) onSnapshot(snapshot);
         }),
     });
+    const request = allowsReviewEdits ? input.rebuildRequest() : input.request;
     return (
       reconciled ??
       (await draftCreations.submit({
@@ -323,8 +362,8 @@ async function submitAgentWithWorkspaceReceipt(input: {
           });
           await input.persistConfig();
         },
-        request: input.request,
-        send: (options) => input.client.createAgent({ ...input.request, ...options }),
+        request,
+        send: (options) => input.client.createAgent({ ...request, ...options }),
       }))
     );
   } finally {
@@ -606,8 +645,8 @@ export function WorkspaceDraftComposer({
           selectModelMessage: t("workspaceSetup.errors.selectModel"),
         });
       },
-      onCreateSuccess: ({ result }) => {
-        clearDraftInput("sent");
+      onCreateSuccess: async ({ result }) => {
+        await clearDraftInput("sent");
         clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
         useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
         onCreated(result);

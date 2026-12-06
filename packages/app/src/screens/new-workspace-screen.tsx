@@ -306,7 +306,7 @@ function normalizeBranchDetails(
 type SubmitOutcome = "navigated" | "background";
 
 interface SubmitDraftInput {
-  clearConsumedDraft: (mode?: "handoff") => void;
+  clearConsumedDraft: (mode?: "handoff") => void | Promise<void>;
   agentCreation?: {
     result: Promise<AgentSnapshotPayload>;
   };
@@ -486,7 +486,7 @@ interface CreateChatAgentInput {
   serverId: string;
   draftKey: string;
   draftId: string;
-  clearConsumedDraft: (mode?: "handoff") => void;
+  clearConsumedDraft: (mode?: "handoff") => void | Promise<void>;
   sourceDraftId?: string;
   draftContextScopeKey: string | null;
   supportsForgeSearch: boolean;
@@ -689,7 +689,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     if (delivery.outcome === "navigated") return delivery.outcome;
     throw error;
   }
-  clearConsumedDraft();
+  await clearConsumedDraft();
   if (delivery.outcome === "background") {
     clearCopiedDraftContext({ draftId: input.draftId, sourceScopeKey: input.draftContextScopeKey });
   }
@@ -1236,6 +1236,7 @@ function NewWorkspaceScreenReady({
     }),
   });
   const composerState = chatDraft.composerState;
+  const clearChatDraft = chatDraft.clear;
   const supportsWorktreeList = useHostFeature(selectedServerId, "checkoutWorktreeList");
   const projectWorktrees = useProjectWorktrees({
     client,
@@ -1601,7 +1602,7 @@ function NewWorkspaceScreenReady({
           serverId: selectedServerId,
           sourceDraftId: draftId,
           draftKey,
-          clearDraft: chatDraft.clear,
+          clearDraft: (lifecycle) => clearChatDraft(lifecycle, { preserveCreation: true }),
           draftContextScopeKey,
         });
         setErrorMessage(null);
@@ -1686,7 +1687,7 @@ function NewWorkspaceScreenReady({
       composerState,
       draftContextScopeKey,
       draftId,
-      chatDraft.clear,
+      clearChatDraft,
       draftKey,
       ensureWorkspace,
       forkDraftSetup,
@@ -1772,12 +1773,12 @@ function NewWorkspaceScreenReady({
         await draftCreations.retireWorkspace({
           ...owner,
           serverId: selectedServerId,
-          retire: () => {
-            const store = useDraftStore.getState();
-            if (
-              store.getDraftCreationId({ serverId: selectedServerId, draftKey }) === owner.draftId
-            )
-              store.clearDraftCreationId({ serverId: selectedServerId, draftKey });
+          retire: async () => {
+            await useDraftStore.getState().clearDraftCreationId({
+              serverId: selectedServerId,
+              draftKey,
+              expectedId: owner.draftId,
+            });
           },
         });
       await flushDraftPersistStorage();
