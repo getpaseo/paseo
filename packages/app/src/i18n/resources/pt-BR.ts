@@ -1373,12 +1373,14 @@ export const ptBR: TranslationResources = {
         created: "Criação",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        statusChange: "Mudança de status",
         updateHost: "Atualize os hosts para ordenar os espaços de trabalho",
       },
       grouping: {
         label: "Agrupamento",
         project: "Projeto",
         status: "Status",
+        none: "Nenhum",
         labels: "Etiquetas",
       },
       titleSource: {

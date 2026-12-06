@@ -1346,12 +1346,14 @@ export const ar: TranslationResources = {
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",
+        statusChange: "تغيّر الحالة",
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },
       grouping: {
         label: "التجميع",
         project: "المشروع",
         status: "الحالة",
+        none: "بلا",
         labels: "التسميات",
       },
       titleSource: {

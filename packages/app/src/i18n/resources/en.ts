@@ -1357,12 +1357,14 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
+        statusChange: "Status change",
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {
         label: "Grouping",
         project: "Project",
         status: "Status",
+        none: "None",
         labels: "Labels",
       },
       titleSource: {
