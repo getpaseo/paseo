@@ -644,6 +644,8 @@ export interface ToolPolicy {
 export interface AgentSessionConfig {
   provider: AgentProvider;
   cwd: string;
+  /** Optional host agent-profile ID this session was launched from, resolved by the daemon. */
+  profileId?: string;
   /**
    * Provider-agnostic system/developer instruction string.
    * Mapped by each provider to its native instruction field.
