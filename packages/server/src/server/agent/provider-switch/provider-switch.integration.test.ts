@@ -780,6 +780,14 @@ describe("AgentManager provider switching", () => {
     );
     expect(unknownProfileAgent.profile).toBeUndefined();
 
+    // Known profileId with an unrelated systemPrompt launches cleanly without false attribution.
+    const mismatchedPromptAgent = await manager.createAgent(
+      { provider: "claude", cwd, profileId: "team-lead", systemPrompt: "Completely different." },
+      randomUUID(),
+      { workspaceId: undefined },
+    );
+    expect(mismatchedPromptAgent.profile).toBeUndefined();
+
     // Known profileId resolves attribution and persists to storage.
     const created = await manager.createAgent(
       { provider: "claude", cwd, profileId: "team-lead", systemPrompt: "Coordinate work." },
