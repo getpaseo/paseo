@@ -1653,21 +1653,21 @@ it("reuses uploaded image descriptors after reload within their host and creatio
   expect(uploads).toBe(4);
 });
 
-it("coalesces concurrent image uploads and checkpoints their descriptor before returning", async () => {
+it("shares concurrent image upload identity across controllers and checkpoints before returning", async () => {
   const disk = storage();
   const gate = deferredValue<void>();
   const started = deferredValue<void>();
   const creations = creationsFor(disk);
   let uploads = 0;
   const upload = async () => {
-    uploads += 1;
+    const uploadNumber = ++uploads;
     started.resolve();
     await gate.promise;
     return {
       type: "uploaded_file" as const,
       role: "image" as const,
-      id: "shared-upload",
-      path: "/uploads/shared/image.png",
+      id: `shared-upload-${uploadNumber}`,
+      path: `/uploads/shared-${uploadNumber}/image.png`,
       fileName: "image.png",
       mimeType: "image/png",
       size: 4,
@@ -1676,9 +1676,11 @@ it("coalesces concurrent image uploads and checkpoints their descriptor before r
   const input = { ...scope, image: { id: "shared-image" }, upload };
   const first = creations.imageUpload(input);
   const second = creations.imageUpload(input);
+  const peer = creationsFor(disk).imageUpload(input);
   await started.promise;
   gate.resolve();
   expect(await first).toEqual(await second);
+  expect(await peer).toEqual(await first);
   expect(await creationsFor(disk).imageUpload(input)).toEqual(await first);
   expect(uploads).toBe(1);
 });

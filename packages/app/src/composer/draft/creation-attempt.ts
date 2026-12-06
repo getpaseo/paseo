@@ -209,13 +209,13 @@ export function createDraftCreations(deps: Dependencies) {
     const key = `draft-creation-image:${JSON.stringify([input.serverId, input.draftId, draftCreationKey("image", input.image)])}`;
     const existing = pendingImageUploads.get(key);
     if (existing) return existing;
-    const pending = (async () => {
+    const pending = withLock(key, async () => {
       const stored = await deps.storage.getItem(key);
       if (stored !== null) return UploadedFileAttachmentSchema.parse(JSON.parse(stored));
       const uploaded = await input.upload();
       await deps.storage.setItem(key, JSON.stringify(uploaded));
       return uploaded;
-    })();
+    });
     pendingImageUploads.set(key, pending);
     try {
       return await pending;

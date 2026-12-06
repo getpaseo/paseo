@@ -1529,7 +1529,7 @@ function NewWorkspaceScreenReady({
               },
             },
           });
-          await workspaceDraftSetups.checkpoint();
+          await workspaceDraftSetups.checkpoint({ draftId });
         },
         worktreeSlug: creationIdentity.worktreeSlug,
         client: connectedClient,
@@ -1605,7 +1605,7 @@ function NewWorkspaceScreenReady({
           draftContextScopeKey,
         });
         setErrorMessage(null);
-        await workspaceDraftSetups.checkpoint();
+        await workspaceDraftSetups.checkpoint({ draftId });
         await composerState?.persistFormPreferences();
         await updateFormPreferences({ launchTarget });
         const emptyWorkspace = isEmptyWorkspaceSubmission(payload);

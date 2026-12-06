@@ -312,6 +312,10 @@ test("peer setup writes preserve admitted placement, inherited options and consu
         providerOptions: { inherited: true },
       },
     });
+    first.getState().setDraftSetup({
+      draftId: "unrelated-consumed",
+      ...first.getState().setupByDraftId.pending!,
+    });
     first.getState().setPlacement({ ...identity, placement });
     peer.getState().setDraftSetup({
       draftId: "other",
@@ -333,6 +337,7 @@ test("peer setup writes preserve admitted placement, inherited options and consu
     expect(restored.getState().setupByDraftId.other).toBeDefined();
     first.getState().clearPlacement({ ...identity, creationId: "pending" });
     first.getState().clearDraftSetup({ draftId: "pending" });
+    first.getState().clearDraftSetup({ draftId: "unrelated-consumed" });
     await persistence.checkpoint();
     restored.getState().setDraftSetup({
       draftId: "third",
@@ -353,6 +358,22 @@ test("peer setup writes preserve admitted placement, inherited options and consu
       expect(after.getState().getPlacement(identity)).toBeUndefined();
       expect(after.getState().setupByDraftId.pending).toBeUndefined();
       expect(Object.keys(after.getState().setupByDraftId).sort()).toEqual(["other", "third"]);
+      restored
+        .getState()
+        .setPlacement({ ...identity, placement: { ...placement, creationId: "new-task" } });
+      await reload.checkpoint({ draftId: "pending" });
+      const readmitted = createWorkspaceDraftSubmissionStore();
+      const readmittedPersistence = createWorkspaceDraftSetupPersistence(disk, readmitted);
+      try {
+        await readmittedPersistence.hydrate();
+        expect(readmitted.getState().getPlacement(identity)?.creationId).toBe("new-task");
+        expect(readmitted.getState().setupByDraftId.pending?.setup.providerOptions).toEqual({
+          inherited: true,
+        });
+        expect(readmitted.getState().setupByDraftId["unrelated-consumed"]).toBeUndefined();
+      } finally {
+        readmittedPersistence.dispose();
+      }
     } finally {
       afterPersistence.dispose();
     }

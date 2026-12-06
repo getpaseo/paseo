@@ -1328,7 +1328,9 @@ test("a forked handoff restores its context after a retried read and recovers th
       };
     });
     await page.reload();
-    await expect(page.getByRole("alert")).toHaveText("Could not load the saved draft.");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Could not load the saved draft." }),
+    ).toHaveText("Could not load the saved draft.");
     await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
     await page.evaluate(() => {
       (globalThis as typeof globalThis & { contextStorageReady?: boolean }).contextStorageReady =

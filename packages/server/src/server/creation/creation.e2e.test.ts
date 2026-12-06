@@ -676,26 +676,70 @@ test.each(["create_agent_request", "agent.create.request", "directory", "worktre
       expect((await client.fetchAgents()).entries).toEqual([]);
       expect((await client.fetchWorkspaces()).entries).toEqual([]);
       expect((await client.getPaseoWorktreeList({ cwd: directory })).worktrees).toEqual([]);
-      if (kind === "directory" || kind === "worktree") {
-        expect(response).toMatchObject({
-          payload: {
-            creation: {
-              phase: "failed",
-              outcomeUnknown: false,
-              failedStage: "workspace",
-            },
+    } finally {
+      peer.close();
+      await client.close();
+      await daemon.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);
+
+test.each(["directory", "worktree"] as const)(
+  "%s workspace image rejection has a conclusive receipt and allows corrected creation",
+  async (kind) => {
+    const directory = await mkdtemp(join(tmpdir(), "creation-image-limit-"));
+    const daemon = await createCreationDaemon();
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const peer = await connectCreationPeer(daemon.port);
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.writeUInt32BE(13, 8);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(60_000, 16);
+    header.writeUInt32BE(60_000, 20);
+    const agent = {
+      config: { provider: "codex", cwd: directory },
+      initialPrompt: "Describe this image.",
+      images: [{ data: header.toString("base64"), mimeType: "image/png" }],
+    };
+    try {
+      await initializeSetupRepository(directory);
+      await client.connect();
+      const response = await peer.request({
+        type: "workspace.create.request",
+        requestId: "rejected-image",
+        source:
+          kind === "directory"
+            ? { kind: "directory", path: directory }
+            : { kind: "worktree", cwd: directory, worktreeSlug: "rejected-image" },
+        agent,
+      });
+      expect(response).toMatchObject({
+        payload: { error: expect.stringContaining("pixel decode ceiling") },
+      });
+      expect((await client.fetchAgents()).entries).toEqual([]);
+      expect((await client.fetchWorkspaces()).entries).toEqual([]);
+      expect((await client.getPaseoWorktreeList({ cwd: directory })).worktrees).toEqual([]);
+      expect(response).toMatchObject({
+        payload: {
+          creation: {
+            phase: "failed",
+            outcomeUnknown: false,
+            failedStage: "workspace",
           },
-        });
-        const receipt = await client.waitForCreation("workspace", "rejected-image", () => {});
-        expect(response).toMatchObject({ payload: { creation: receipt } });
-        const corrected = await client.createWorkspace({
-          idempotencyKey: "corrected-image",
-          source: { kind: "directory", path: directory },
-          agent: { provider: "codex", cwd: directory, initialPrompt: "Without image" },
-        });
-        expect(corrected.creation).toMatchObject({ phase: "completed", error: null });
-        expect((await client.fetchAgents()).entries).toHaveLength(1);
-      }
+        },
+      });
+      const receipt = await client.waitForCreation("workspace", "rejected-image", () => {});
+      expect(response).toMatchObject({ payload: { creation: receipt } });
+      const corrected = await client.createWorkspace({
+        idempotencyKey: "corrected-image",
+        source: { kind: "directory", path: directory },
+        agent: { provider: "codex", cwd: directory, initialPrompt: "Without image" },
+      });
+      expect(corrected.creation).toMatchObject({ phase: "completed", error: null });
+      expect((await client.fetchAgents()).entries).toHaveLength(1);
     } finally {
       peer.close();
       await client.close();

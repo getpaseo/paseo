@@ -19,10 +19,14 @@ function mergeScopeUpdates<T>(
   previous: Record<string, T>,
   next: Record<string, T>,
   saved: Record<string, T>,
+  admittedKey?: string,
 ) {
   const merged = { ...saved };
-  for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
-    if (JSON.stringify(previous[key]) === JSON.stringify(next[key])) continue;
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
+  if (admittedKey) keys.add(admittedKey);
+  for (const key of keys) {
+    if (key !== admittedKey && JSON.stringify(previous[key]) === JSON.stringify(next[key]))
+      continue;
     if (next[key] !== undefined) merged[key] = next[key];
     else delete merged[key];
   }
@@ -53,6 +57,7 @@ export function createWorkspaceDraftSetupPersistence(
 ) {
   const validated = createValidatedPersistStorage(storage, Schema);
   let lastWritten: z.infer<typeof Schema> = { setupByDraftId: {}, placementByScope: {} };
+  const admittedSetups = new WeakMap<z.infer<typeof Schema>, string>();
   const persistence = createDraftPersistStorage({
     getItem: (name) =>
       withLock(KEY, async () => {
@@ -70,6 +75,7 @@ export function createWorkspaceDraftSetupPersistence(
               lastWritten.setupByDraftId,
               value.state.setupByDraftId,
               saved?.state.setupByDraftId ?? {},
+              admittedSetups.get(value.state),
             ),
             placementByScope: mergeScopeUpdates(
               lastWritten.placementByScope,
@@ -140,10 +146,13 @@ export function createWorkspaceDraftSetupPersistence(
   return {
     hydrate,
     hasHydrated: () => ready,
-    checkpoint: async () => {
+    checkpoint: async (input?: { draftId?: string }) => {
       await hydrate();
+      const snapshot = stateForStorage();
+      // A new admission owns its setup even if a peer consumed the old copy.
+      if (input?.draftId) admittedSetups.set(snapshot, input.draftId);
       await persistence.checkpoint(KEY, {
-        state: stateForStorage(),
+        state: snapshot,
         version: 1,
       });
     },
