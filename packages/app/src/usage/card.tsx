@@ -1,4 +1,5 @@
-import { GripVertical, RotateCw } from "lucide-react-native";
+import GripVertical from "lucide-react-native/icons/grip-vertical";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type StyleProp, type TextStyle } from "react-native";
@@ -13,7 +14,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { TFunction } from "i18next";
 import { useCallback } from "react";
 import { UsageBalanceBar } from "./balance-bar";
@@ -27,7 +28,7 @@ import { UsageWindowBar } from "./window-bar";
 import { useRelativeTimeTick } from "./use-relative-time-tick";
 
 function statusText(report: UsageReport, t: TFunction): string | null {
-  if (report.status === "available") return null;
+  if (report.status === "available" || report.status === "not_fetched") return null;
   return report.status === "error"
     ? t("providerUsage.status.error")
     : t("providerUsage.status.unavailable");
@@ -67,12 +68,15 @@ export function UsageCard({
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const { refresh, refreshState } = useReportRefresh(serverId, entry, agentId);
   // Where there is no hover the freshness is printed on the card; elsewhere the Refresh tooltip.
-  const showsFreshnessInline = isNative || isCompact || !refreshable;
+  const showsFreshnessInline = revealsWithoutHover || !refreshable;
   const usage = entry.report;
   const status = statusText(usage, t);
-  const report = resolveUsageReport(entry, t);
+  // A failure that says when it is retried counts down to that time.
+  const now = useRelativeTimeTick({ enabled: usage.status === "error" });
+  const report = resolveUsageReport(entry, t, now);
   const { planLabel, successfulAt, retained } = report;
 
   const containerStyle = useMemo(
@@ -149,10 +153,19 @@ function UsageCardBody({
   refreshState: UsageRefresh;
 }) {
   const { t } = useTranslation();
-  const { windows, balances, details, retained, successfulAt, forecastAt, messages } = report;
+  const { windows, balances, details, retained, successfulAt, forecastAt, messages, notice } =
+    report;
   const footer = entry.account.label ?? null;
+  // A notice already says the report was never fetched.
+  const showsFreshness = showsFreshnessInline && !notice;
   return (
     <>
+      {notice ? (
+        <Text style={styles.notice} testID="usage-notice">
+          {notice}
+        </Text>
+      ) : null}
+
       {messages.length > 0 ? (
         <Text style={styles.error} testID="usage-login-error">
           {messages.join("\n")}
@@ -193,12 +206,12 @@ function UsageCardBody({
         </View>
       ) : null}
 
-      {footer || showsFreshnessInline ? (
+      {footer || showsFreshness ? (
         <View style={styles.footerRow}>
           <Text style={styles.footer} numberOfLines={1}>
             {footer}
           </Text>
-          {showsFreshnessInline ? (
+          {showsFreshness ? (
             <UsageFreshness
               successfulAt={successfulAt}
               retained={retained}
@@ -451,6 +464,11 @@ const styles = StyleSheet.create((theme) => ({
   detailValue: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
+  },
+  notice: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: theme.fontSize.sm * 1.4,
   },
   error: {
     color: theme.colors.palette.red[300],

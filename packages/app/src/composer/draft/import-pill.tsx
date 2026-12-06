@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import { Import as ImportIcon } from "lucide-react-native";
+import ImportIcon from "lucide-react-native/icons/import";
 import type { Theme } from "@/styles/theme";
 import { ComposerDraftActionPill } from "./action-pill";
 

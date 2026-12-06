@@ -1,5 +1,6 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { PortalProvider } from "@gorhom/portal";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +27,7 @@ beforeEach(() => {
   host = document.createElement("div");
   host.style.width = "880px";
   document.body.appendChild(host);
-  root = createRoot(host);
+  root = createRegistriesRoot(host);
 });
 
 afterEach(async () => {
@@ -149,4 +150,45 @@ describe("turn stats", () => {
 
     expect(host.getBoundingClientRect().height).toBe(without);
   });
+});
+
+const projectedReply: StreamItem = {
+  kind: "plugin",
+  id: "genui/reply/1",
+  source: {
+    kind: "assistant_message",
+    id: "reply",
+    messageId: "provider-reply-1",
+    text: 'Done.\n\n```ui\nCard("Summary", [])\n```',
+    timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
+    timestamp: FRIDAY_NIGHT,
+  },
+  timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
+  timestamp: FRIDAY_NIGHT,
+  pluginId: "genui",
+  pluginItemId: "reply/1",
+  itemKind: "genui-block",
+  version: 1,
+  data: {},
+};
+
+it("renders copy, fork, and duration for a plugin-projected assistant reply", () => {
+  const onFork = vi.fn();
+
+  act(() =>
+    root.render(
+      <CompletedTurnFooterRow
+        strategy={createNativeStreamStrategy()}
+        items={[projectedReply]}
+        timing={COMPLETED_TIMING}
+        startIndex={0}
+        supportsTimelineCursor={true}
+        onForkAssistantTurn={onFork}
+      />,
+    ),
+  );
+
+  expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="Fork chat from here"]')).not.toBeNull();
+  expect(host.textContent).toContain("Worked for 26s");
 });

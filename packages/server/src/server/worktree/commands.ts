@@ -5,6 +5,7 @@ import {
   archiveByScope,
   resolveWorkspaceIdAtPath,
   type ArchiveDependencies,
+  type ArchiveResult,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
 import type {
@@ -104,13 +105,14 @@ export interface ArchiveCommandInput {
   branchName?: string;
   workspaceId?: string;
   scope?: ArchiveScope["kind"];
+  force?: boolean;
 }
 
 export type ArchiveCommandResult =
-  | {
+  | ({
       ok: true;
       removedAgents: string[];
-    }
+    } & Pick<ArchiveResult, "removedDirectory" | "directoryLeftBehind">)
   | {
       ok: false;
       code: "NOT_ALLOWED";
@@ -141,12 +143,15 @@ export async function archiveCommand(
 
     const result = await archiveByScope(dependencies, {
       scope: { kind: "worktree", targetPath },
+      force: input.force,
       requestId: input.requestId,
     });
 
     return {
       ok: true,
       removedAgents: result.archivedAgentIds,
+      removedDirectory: result.removedDirectory,
+      directoryLeftBehind: result.directoryLeftBehind,
     };
   }
 
@@ -161,17 +166,21 @@ export async function archiveCommand(
     return {
       ok: true,
       removedAgents: [],
+      removedDirectory: false,
     };
   }
 
   const result = await archiveByScope(dependencies, {
     scope: { kind: "workspace", workspaceId },
+    force: input.force,
     requestId: input.requestId,
   });
 
   return {
     ok: true,
     removedAgents: result.archivedAgentIds,
+    removedDirectory: result.removedDirectory,
+    directoryLeftBehind: result.directoryLeftBehind,
   };
 }
 
