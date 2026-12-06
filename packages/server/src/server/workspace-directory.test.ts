@@ -1273,6 +1273,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
   function makeQueryWorkspaceHarness(input: {
     projects: PersistedProjectRecord[];
     workspaces: PersistedWorkspaceRecord[];
+    agents?: AgentSnapshotPayload[];
     lastUserMessageTimes?: ReadonlyMap<string, string>;
     liveBranchByWorkspaceId?: ReadonlyMap<string, string>;
     onBuildDescriptor?: (workspaceId: string) => void;
@@ -1292,7 +1293,10 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
       },
       listAgentPayloads: async (workspaceIds) => {
         input.onListAgents?.(workspaceIds ? Array.from(workspaceIds) : undefined);
-        return [];
+        const allowed = workspaceIds ? new Set(workspaceIds) : null;
+        return (input.agents ?? []).filter(
+          (agent) => !allowed || (agent.workspaceId != null && allowed.has(agent.workspaceId)),
+        );
       },
       workspaceLastUserMessageTimes: async (workspaceIds) => {
         const result = new Map<string, string>();
@@ -1498,9 +1502,12 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(
       (await directory.queryWorkspaces({ query: "live-branch-match" })).workspaces.map((w) => w.id),
     ).toEqual(["wks_live_branch"]);
-    // Normalized cwd match expanding ~ and avoiding sibling prefix match (paseo vs paseo-other)
+    // Normalized cwd match expanding ~ and ~/ or ~\ while avoiding sibling prefix match (paseo vs paseo-other)
     expect(
       (await directory.queryWorkspaces({ cwd: "~/dev/paseo" })).workspaces.map((w) => w.id),
+    ).toEqual(["wks_meta"]);
+    expect(
+      (await directory.queryWorkspaces({ cwd: "~\\dev\\paseo" })).workspaces.map((w) => w.id),
     ).toEqual(["wks_meta"]);
     // fetch_workspaces_request also honors filter.cwd and populates pageInfo.totalCount
     const rpc = await directory.listFetchEntries({
@@ -1675,5 +1682,87 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(page2.entries.map((e) => e.id)).toEqual(["wks_middle"]);
     expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
     expect(builtIds).toEqual(["wks_middle"]);
+  });
+
+  test("sorted fetch pages with status_priority slice before hydrating descriptors", async () => {
+    const builtIds: string[] = [];
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_done",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/done",
+        kind: "worktree",
+        displayName: "done-ws",
+        createdAt: "2026-06-03T10:00:00.000Z",
+        updatedAt: "2026-06-03T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_running",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/running",
+        kind: "worktree",
+        displayName: "running-ws",
+        createdAt: "2026-06-01T10:00:00.000Z",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_attention",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/attention",
+        kind: "worktree",
+        displayName: "attention-ws",
+        createdAt: "2026-06-02T10:00:00.000Z",
+        updatedAt: "2026-06-02T10:00:00.000Z",
+      }),
+    ];
+    const baseAgent = {
+      provider: "codex",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha],
+      workspaces,
+      agents: [
+        {
+          ...baseAgent,
+          id: "ag-run",
+          cwd: "/repo/alpha/running",
+          workspaceId: "wks_running",
+          status: "running",
+        } as AgentSnapshotPayload,
+        {
+          ...baseAgent,
+          id: "ag-attn",
+          cwd: "/repo/alpha/attention",
+          workspaceId: "wks_attention",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "permission",
+        } as AgentSnapshotPayload,
+      ],
+      onBuildDescriptor: (id) => builtIds.push(id),
+    });
+
+    const page1 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-status-p1",
+      sort: [{ key: "status_priority", direction: "asc" }],
+      page: { limit: 1 },
+    });
+    expect(page1.entries.map((e) => e.id)).toEqual(["wks_attention"]);
+    expect(page1.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
+    expect(builtIds).toEqual(["wks_attention"]);
+
+    builtIds.length = 0;
+    const page2 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-status-p2",
+      sort: [{ key: "status_priority", direction: "asc" }],
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+    });
+    expect(page2.entries.map((e) => e.id)).toEqual(["wks_running"]);
+    expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
+    expect(builtIds).toEqual(["wks_running"]);
   });
 });

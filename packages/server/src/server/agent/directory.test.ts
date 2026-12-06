@@ -265,11 +265,14 @@ test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and b
       isStoredProviderAvailable: () => true,
     });
 
-    // cwd expands ~ and matches descendants but not sibling prefix (sorted by updated_at desc)
+    // cwd expands ~/ and ~\ and matches descendants but not sibling prefix (sorted by updated_at desc)
     const byCwd = await queryDir.queryAgents({ cwd: "~/dev/paseo" });
     expect(byCwd.entries.map((e) => e.agent.id)).toEqual(["ag-idle", "ag-running"]);
     expect(byCwd.totalCount).toBe(2);
     expect(byCwd.hasMore).toBe(false);
+    expect(
+      (await queryDir.queryAgents({ cwd: "~\\dev\\paseo" })).entries.map((e) => e.agent.id),
+    ).toEqual(["ag-idle", "ag-running"]);
 
     // workspaceId filter
     expect(
@@ -306,21 +309,32 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
   const sortHome = await mkdtemp(join(tmpdir(), "agent-directory-sort-"));
   try {
     const queryStorage = new AgentStorage(sortHome, createTestLogger());
-    const ws: PersistedWorkspaceRecord = {
-      workspaceId: "wks_sort",
+    const wsNewer: PersistedWorkspaceRecord = {
+      workspaceId: "wks_newer",
       projectId: "prj_sort",
       cwd: home,
       kind: "local_checkout",
-      displayName: "main",
+      displayName: "newer",
       createdAt: NOW,
       updatedAt: NOW,
       archivedAt: null,
     };
+    const wsOlder: PersistedWorkspaceRecord = {
+      workspaceId: "wks_older",
+      projectId: "prj_sort",
+      cwd: home,
+      kind: "local_checkout",
+      displayName: "older",
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+    };
+    const workspaces = [wsNewer, wsOlder];
     await queryStorage.upsert({
       id: "ag-idle-attention",
       provider: "codex",
       cwd: home,
-      workspaceId: "wks_sort",
+      workspaceId: "wks_older",
       title: "relay attention",
       lastStatus: "idle",
       requiresAttention: true,
@@ -332,7 +346,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       id: "ag-running-word",
       provider: "codex",
       cwd: home,
-      workspaceId: "wks_sort",
+      workspaceId: "wks_older",
       title: "relay worker",
       lastStatus: "running",
       createdAt: NOW,
@@ -342,7 +356,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       id: "ag-inside-word",
       provider: "codex",
       cwd: home,
-      workspaceId: "wks_sort",
+      workspaceId: "wks_newer",
       title: "unrelayed",
       lastStatus: "idle",
       createdAt: NOW,
@@ -352,17 +366,40 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       id: "ag-scattered",
       provider: "codex",
       cwd: home,
-      workspaceId: "wks_sort",
+      workspaceId: "wks_newer",
       title: "rxexlxaxy",
       lastStatus: "idle",
       createdAt: NOW,
       updatedAt: "2026-03-05T12:00:00.000Z",
     });
 
+    const resolvedPlacementIds: string[] = [];
     const queryDir = new AgentDirectory({
       storage: queryStorage,
       manager: { listAgents: () => [] },
-      workspaces: { get: async (id) => (id === "wks_sort" ? ws : null) },
+      workspaces: {
+        get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
+      },
+      listWorkspaceProjectKeys: async () =>
+        new Map(workspaces.map((entry) => [entry.workspaceId, entry.projectId])),
+      resolveProjectPlacement: async (workspaceId) => {
+        resolvedPlacementIds.push(workspaceId);
+        const ws = workspaces.find((entry) => entry.workspaceId === workspaceId);
+        if (!ws) return null;
+        return {
+          projectKey: ws.projectId,
+          projectName: "Sort Project",
+          workspaceName: ws.displayName,
+          checkout: {
+            isGit: false,
+            currentBranch: null,
+            repoRoot: ws.cwd,
+            worktreeRoot: ws.cwd,
+            isPaseoWorktree: false,
+            remoteUrl: null,
+          },
+        };
+      },
       projectLive: () => {
         throw new Error("No live agents");
       },
@@ -372,14 +409,17 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       isStoredProviderAvailable: () => true,
     });
 
-    // Without query: updated_at desc (matching fetch_agents_request) with usable cursor pagination
-    const unfilteredP1 = await queryDir.queryAgents({ limit: 2 });
+    // Without query: updated_at desc (matching fetch_agents_request), cursor pagination, and bounded placement resolution
+    const unfilteredP1 = await queryDir.queryAgents({ requireProjectPlacement: true, limit: 2 });
     expect(unfilteredP1.totalCount).toBe(4);
     expect(unfilteredP1.hasMore).toBe(true);
     expect(unfilteredP1.nextCursor).toBeTypeOf("string");
     expect(unfilteredP1.entries.map((e) => e.agent.id)).toEqual(["ag-scattered", "ag-inside-word"]);
+    expect(resolvedPlacementIds).toEqual(["wks_newer"]);
 
+    resolvedPlacementIds.length = 0;
     const unfilteredP2 = await queryDir.queryAgents({
+      requireProjectPlacement: true,
       limit: 2,
       cursor: unfilteredP1.nextCursor!,
     });
@@ -390,6 +430,7 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       "ag-running-word",
       "ag-idle-attention",
     ]);
+    expect(resolvedPlacementIds).toEqual(["wks_older"]);
 
     // With query: word matches first (ordered by recency desc), then inside-word, then scattered
     const ranked = await queryDir.queryAgents({ query: "relay", limit: 3 });

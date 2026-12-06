@@ -1409,6 +1409,7 @@ export class Session {
       manager: this.agentManager,
       storage: this.agentStorage,
       workspaces: this.workspaceRegistry,
+      listWorkspaceProjectKeys: () => this.listWorkspaceProjectKeys(),
       resolveProjectPlacement: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
       projectLive: (agent) => this.buildAgentPayload(agent),
@@ -2690,6 +2691,24 @@ export class Session {
     const project = await this.projectRegistry.get(workspace.projectId);
     if (!project) return null;
     return this.buildProjectPlacementForWorkspace(workspace, project);
+  }
+
+  private async listWorkspaceProjectKeys(): Promise<Map<string, string>> {
+    const workspaces = await this.workspaceRegistry.listAll();
+    const uniqueProjectIds = [...new Set(workspaces.map((workspace) => workspace.projectId))];
+    const projects = await Promise.all(
+      uniqueProjectIds.map((projectId) => this.projectRegistry.get(projectId)),
+    );
+    const validProjectIds = new Set(
+      uniqueProjectIds.filter((_, index) => projects[index] !== null),
+    );
+    const keysByWorkspaceId = new Map<string, string>();
+    for (const workspace of workspaces) {
+      if (validProjectIds.has(workspace.projectId)) {
+        keysByWorkspaceId.set(workspace.workspaceId, workspace.projectId);
+      }
+    }
+    return keysByWorkspaceId;
   }
 
   /**

@@ -8,13 +8,16 @@ export function assertAbsolutePath(cwd: string): void {
 }
 
 function hasHomePrefix(value: string): boolean {
-  return value === "~" || value.startsWith("~/");
+  return value === "~" || value.startsWith("~/") || value.startsWith("~\\");
 }
 
 export function expandUserPath(value: string): string {
   const trimmed = value.trim();
   if (hasHomePrefix(trimmed)) {
-    return resolve(homedir(), trimmed.slice(2));
+    const relative = trimmed.startsWith("~\\")
+      ? trimmed.slice(2).replace(/\\/g, "/")
+      : trimmed.slice(2);
+    return resolve(homedir(), relative);
   }
   return resolve(trimmed);
 }

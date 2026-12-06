@@ -428,6 +428,7 @@ export class WorkspaceDirectory {
   private readonly recordPager = new SortablePager<
     {
       workspace: PersistedWorkspaceRecord;
+      status: WorkspaceStateBucket;
       name: string;
       recencyMs: number;
     },
@@ -439,6 +440,8 @@ export class WorkspaceDirectory {
     getId: (item) => item.workspace.workspaceId,
     getSortValue: (item, key) => {
       switch (key) {
+        case "status_priority":
+          return getWorkspaceStateBucketPriority(item.status);
         case "activity_at":
           return item.recencyMs > 0 ? item.recencyMs : null;
         case "name":
@@ -446,7 +449,7 @@ export class WorkspaceDirectory {
         case "project_id":
           return item.workspace.projectId.toLocaleLowerCase();
         default:
-          throw new Error("status_priority requires hydrated workspace descriptors");
+          throw new Error("unreachable");
       }
     },
   });
@@ -599,7 +602,7 @@ export class WorkspaceDirectory {
   private applyProviderSubagentContributions(params: {
     activeAgents: AgentSnapshotPayload[];
     providerSubagentActivity: ProviderSubagentWorkspaceActivity[];
-    descriptorsByWorkspaceId: Map<string, WorkspaceDescriptorPayload>;
+    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
   }): void {
     const {
@@ -646,7 +649,7 @@ export class WorkspaceDirectory {
   // running activity to the nearest ancestor in that workspace.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
-    descriptorsByWorkspaceId: Map<string, WorkspaceDescriptorPayload>;
+    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
   }): void {
     const { activeAgents, descriptorsByWorkspaceId } = params;
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
@@ -696,7 +699,7 @@ export class WorkspaceDirectory {
       workspaceId?: string;
       activity: TerminalActivity | null;
     }>,
-    descriptorsByWorkspaceId: Map<string, WorkspaceDescriptorPayload>,
+    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>,
   ): Map<string, WorkspaceBucketTimestampEntry[]> {
     const activityEntriesByWorkspaceId = new Map<string, WorkspaceBucketTimestampEntry[]>();
     for (const { workspaceId, activity } of terminalContributions) {
@@ -1232,60 +1235,58 @@ export class WorkspaceDirectory {
     );
     const totalCount = candidateRecords.length;
     const decodedCursor = cursorToken ? this.pager.decode(cursorToken, sort) : null;
-
-    if (!sort.some((spec) => spec.key === "status_priority")) {
-      const page = await this.listSortedRecordsWithoutStatus({
-        candidateRecords,
-        persistedProjects,
-        sort,
-        limit,
-        decodedCursor,
-      });
-      return {
-        ...page,
-        totalCount,
-        listedCount: activeRecords.length,
-      };
-    }
-
-    let entries: WorkspaceDescriptorPayload[] = [];
-    if (candidateRecords.length > 0) {
-      const requestedIds = new Set(candidateRecords.map((workspace) => workspace.workspaceId));
-      entries = Array.from(
-        (
-          await this.buildDescriptorsForRecords({
-            activeRecords: candidateRecords,
-            persistedProjects,
-            includeGitData: true,
-            requestedIds,
-          })
-        ).values(),
-      );
-    }
-
-    entries.sort((left, right) => this.pager.compare(left, right, sort));
-    if (decodedCursor) {
-      entries = entries.filter(
-        (workspace) => this.pager.compareWithCursor(workspace, decodedCursor, sort) > 0,
-      );
-    }
-
-    const pagedEntries = entries.slice(0, limit);
-    const hasMore = entries.length > limit;
-    const nextCursor =
-      hasMore && pagedEntries.length > 0
-        ? this.pager.encode(pagedEntries[pagedEntries.length - 1], sort)
-        : null;
+    const page = await this.listSortedRecordsPage({
+      candidateRecords,
+      persistedProjects,
+      sort,
+      limit,
+      decodedCursor,
+    });
     return {
-      entries: pagedEntries,
+      ...page,
       totalCount,
       listedCount: activeRecords.length,
-      hasMore,
-      nextCursor,
     };
   }
 
-  private async listSortedRecordsWithoutStatus(input: {
+  private async resolveCandidateStatusBuckets(
+    candidateRecords: PersistedWorkspaceRecord[],
+  ): Promise<Map<string, WorkspaceStateBucket>> {
+    const requestedIds = new Set(candidateRecords.map((workspace) => workspace.workspaceId));
+    const [agents, providerSubagentActivity, terminalContributions] = await Promise.all([
+      this.deps.listAgentPayloads(requestedIds),
+      this.deps.listProviderSubagentActivity(),
+      this.deps.listTerminalActivityContributions(),
+    ]);
+    const activeAgents = agents.filter(
+      (agent) =>
+        !agent.archivedAt &&
+        !agent.background &&
+        this.deps.isProviderVisibleToClient(agent.provider),
+    );
+    const statusHolders = new Map<string, { status: WorkspaceStateBucket }>(
+      candidateRecords.map((workspace) => [workspace.workspaceId, { status: "done" }]),
+    );
+    this.applyAgentBucketContributions({
+      activeAgents,
+      descriptorsByWorkspaceId: statusHolders,
+    });
+    const activityEntriesByWorkspaceId = this.applyTerminalContributions(
+      terminalContributions,
+      statusHolders,
+    );
+    this.applyProviderSubagentContributions({
+      activeAgents,
+      providerSubagentActivity,
+      descriptorsByWorkspaceId: statusHolders,
+      activityEntriesByWorkspaceId,
+    });
+    return new Map(
+      Array.from(statusHolders, ([workspaceId, entry]) => [workspaceId, entry.status]),
+    );
+  }
+
+  private async listSortedRecordsPage(input: {
     candidateRecords: PersistedWorkspaceRecord[];
     persistedProjects: PersistedProjectRecord[];
     sort: ReturnType<WorkspaceDirectory["pager"]["normalizeSort"]>;
@@ -1302,14 +1303,21 @@ export class WorkspaceDirectory {
     }
 
     const needsActivity = sort.some((spec) => spec.key === "activity_at");
-    const lastUserMessageTimes = needsActivity
-      ? await this.deps.workspaceLastUserMessageTimes(
-          candidateRecords.map((workspace) => workspace.workspaceId),
-        )
-      : undefined;
+    const needsStatus = sort.some((spec) => spec.key === "status_priority");
+    const [lastUserMessageTimes, statusByWorkspaceId] = await Promise.all([
+      needsActivity
+        ? this.deps.workspaceLastUserMessageTimes(
+            candidateRecords.map((workspace) => workspace.workspaceId),
+          )
+        : Promise.resolve(undefined),
+      needsStatus
+        ? this.resolveCandidateStatusBuckets(candidateRecords)
+        : Promise.resolve(new Map<string, WorkspaceStateBucket>()),
+    ]);
 
     const sortableItems = candidateRecords.map((workspace) => ({
       workspace,
+      status: statusByWorkspaceId.get(workspace.workspaceId) ?? ("done" as WorkspaceStateBucket),
       name: this.deps.resolveWorkspaceName(workspace, { includeGitData: true }).toLocaleLowerCase(),
       recencyMs: lastUserMessageTimes
         ? resolveWorkspaceRecencyMs(workspace, lastUserMessageTimes.get(workspace.workspaceId))

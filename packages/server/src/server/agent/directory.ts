@@ -257,6 +257,7 @@ export class AgentDirectory {
         "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
       >;
       workspaces: Pick<WorkspaceRegistry, "get">;
+      listWorkspaceProjectKeys?(): Promise<ReadonlyMap<string, string>>;
       resolveProjectPlacement?(workspaceId: string): Promise<ProjectPlacementPayload | null>;
       projectLive(agent: ManagedAgent): Promise<AgentSnapshotPayload>;
       projectStored(record: StoredAgentRecord): AgentSnapshotPayload;
@@ -434,22 +435,76 @@ export class AgentDirectory {
     const sort: SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined);
     const decodedCursor = input.cursor ? this.pager.decode(input.cursor, sort) : null;
     const candidates = await this.loadQueryCandidates(input, loadCandidates);
-    const matched = await this.matchAndRankAgents(candidates, input, "", sort);
+    const projectKeys =
+      input.projectKeys && input.projectKeys.length > 0
+        ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
+        : null;
+    const activePlacements = input.activePlacementsByWorkspaceId ?? null;
+    const getPlacement = this.createCachedPlacementLoader(activePlacements);
 
-    const totalCount = matched.length;
+    const eligible = await this.filterDefaultSortMembership({
+      candidates,
+      activePlacements,
+      projectKeys,
+      requireProjectPlacement: input.requireProjectPlacement === true,
+      getPlacement,
+    });
+
+    eligible.sort((left, right) => this.pager.compare(left, right, sort));
+    const totalCount = eligible.length;
     const afterCursor = decodedCursor
-      ? matched.filter(
-          (item) => this.pager.compareWithCursor(item.entry.agent, decodedCursor, sort) > 0,
-        )
-      : matched;
+      ? eligible.filter((agent) => this.pager.compareWithCursor(agent, decodedCursor, sort) > 0)
+      : eligible;
 
     const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
-    const entries = sliced.map((item) => item.entry);
+    const entries = await Promise.all(
+      sliced.map(async (agent) => ({
+        agent,
+        project: await getPlacement(agent.workspaceId),
+      })),
+    );
     const hasMore = sliced.length < afterCursor.length;
     const lastSelected = sliced.at(-1);
-    const nextCursor =
-      hasMore && lastSelected ? this.pager.encode(lastSelected.entry.agent, sort) : null;
+    const nextCursor = hasMore && lastSelected ? this.pager.encode(lastSelected, sort) : null;
     return { entries, totalCount, hasMore, nextCursor };
+  }
+
+  private async filterDefaultSortMembership(input: {
+    candidates: AgentSnapshotPayload[];
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null;
+    projectKeys: ReadonlySet<string> | null;
+    requireProjectPlacement: boolean;
+    getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
+  }): Promise<AgentSnapshotPayload[]> {
+    const { candidates, activePlacements, projectKeys, requireProjectPlacement, getPlacement } =
+      input;
+    if (activePlacements) {
+      if (!projectKeys?.size) return candidates;
+      return candidates.filter((agent) => {
+        const placement = agent.workspaceId ? activePlacements.get(agent.workspaceId) : undefined;
+        return Boolean(placement && projectKeys.has(placement.projectKey));
+      });
+    }
+    if (!requireProjectPlacement && !projectKeys?.size) {
+      return candidates;
+    }
+    if (this.deps.listWorkspaceProjectKeys) {
+      const projectKeysByWorkspaceId = await this.deps.listWorkspaceProjectKeys();
+      return candidates.filter((agent) => {
+        if (!agent.workspaceId) return false;
+        const projectKey = projectKeysByWorkspaceId.get(agent.workspaceId);
+        if (!projectKey) return false;
+        return !projectKeys?.size || projectKeys.has(projectKey);
+      });
+    }
+    const placements = await Promise.all(
+      candidates.map((agent) => getPlacement(agent.workspaceId)),
+    );
+    return candidates.filter((_, index) => {
+      const placement = placements[index];
+      if (!placement) return false;
+      return !projectKeys?.size || projectKeys.has(placement.projectKey);
+    });
   }
 
   private async loadQueryCandidates(
