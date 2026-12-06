@@ -3451,9 +3451,9 @@ function WorkspaceScreenContent({
               onReorderTabsInPane={handleReorderTabsInPane}
               onSplitPane={handleSplitPane}
             >
-              {explorerControls.titlebarAction}
               {workspaceCenterColumn}
               {sharedExplorer}
+              {explorerControls.titlebarAction}
             </WorkspaceTabDragScope>
           </FloatingPanelPortalHostNameProvider>
           <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />
