@@ -907,3 +907,58 @@ test("older remote daemon fallback finds background workspace on exact ID query 
     workspaces: [],
   });
 });
+
+test("older remote host without backgroundWorkspaces succeeds on query searches without includeBackground", async () => {
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "hello") {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "srv_very_old",
+              hostname: null,
+              version: null,
+              features: {
+                providerUsageList: true,
+                providersSnapshotCwd: true,
+                ownedSubscriptions: true,
+              },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://very-old.test",
+    clientId: "very-old-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const result = await resolverFor(client, null).use("srv_very_old", (host) =>
+    host.listWorkspaces({ query: "older" }, {} as never),
+  );
+  expect(result.structuredContent).toEqual({
+    totalCount: 1,
+    hasMore: false,
+    workspaces: [expect.objectContaining({ workspaceId: "workspace_older" })],
+  });
+  expect(socket.requests[0]).not.toHaveProperty("includeBackground", true);
+
+  await expect(
+    resolverFor(client, null).use("srv_very_old", (host) =>
+      host.listWorkspaces({ query: "older", includeBackground: true }, {} as never),
+    ),
+  ).rejects.toThrow(/background workspaces/i);
+});

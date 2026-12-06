@@ -38,7 +38,6 @@ import {
   isToolAllowedInScope,
   type BuiltInToolName,
 } from "./tool-metadata.js";
-import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
@@ -131,7 +130,6 @@ import {
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
   WorkspaceDirectory,
-  type WorkspaceBucketHistoryEntry,
 } from "../../workspace-directory.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
@@ -187,9 +185,6 @@ export interface PaseoToolHostDependencies {
   workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
-  agentDirectory?: AgentDirectory;
-  workspaceDirectory?: WorkspaceDirectory;
-  workspaceStatusHistory?: Map<string, WorkspaceBucketHistoryEntry>;
   getArchivingAt?: (workspaceId: string) => string | null;
   createDirectoryWorkspace?: (
     cwd: string,
@@ -1783,45 +1778,118 @@ function createToolCatalog(
     },
   );
 
-  let cachedAgentDirectory: AgentDirectory | undefined = options.agentDirectory;
-  let cachedWorkspaceDirectory: WorkspaceDirectory | undefined = options.workspaceDirectory;
+  let cachedAgentDirectory: AgentDirectory | undefined;
 
-  function ensureDirectories(): {
-    agentDirectory: AgentDirectory;
-    workspaceDirectory: WorkspaceDirectory;
-  } {
-    if (!cachedAgentDirectory || !cachedWorkspaceDirectory) {
+  function getAgentDirectory(): AgentDirectory {
+    if (!cachedAgentDirectory) {
       if (!options.workspaceRegistry) {
         throw new Error("Workspace registry is not configured");
       }
-      const created = createAgentMcpDirectories({
-        agentManager,
-        agentStorage,
-        workspaceRegistry: options.workspaceRegistry,
-        projectRegistry: options.projectRegistry,
-        providerSnapshotManager,
-        workspaceRuntimeStore: options.workspaceRuntimeStore,
-        terminalManager,
-        getArchivingAt: options.getArchivingAt,
-        logger: childLogger,
-        agentDirectory: cachedAgentDirectory,
-        workspaceStatusHistory: options.workspaceStatusHistory,
+      const workspaceRegistry = options.workspaceRegistry;
+      cachedAgentDirectory = new AgentDirectory({
+        manager: agentManager,
+        storage: agentStorage,
+        workspaces: workspaceRegistry,
+        resolveProjectPlacement: async (workspaceId) => {
+          const workspace = await workspaceRegistry.get(workspaceId);
+          if (!workspace) return null;
+          const project = await options.projectRegistry?.get(workspace.projectId);
+          if (!project) return null;
+          const snapshot = options.workspaceRuntimeStore?.get(workspace.cwd);
+          return {
+            projectKey: project.projectId,
+            projectName: resolveProjectDisplayName(project),
+            workspaceName: resolveWorkspaceDisplayName(workspace),
+            checkout: checkoutFromPersistedWorkspacePlacement({
+              workspace,
+              fallbackBranch: snapshot?.git.currentBranch ?? null,
+              fallbackWorktreeRoot: snapshot?.git.repoRoot,
+            }),
+          };
+        },
+        projectLive: (agent) =>
+          projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent),
+        projectStored: (record) =>
+          projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record),
+        isProviderVisible: () => true,
+        isStoredProviderAvailable: (record) =>
+          isStoredAgentProviderAvailable(
+            record,
+            new Set(providerSnapshotManager.listRegisteredProviderIds()),
+          ),
       });
-      cachedAgentDirectory ??= created.agentDirectory;
-      cachedWorkspaceDirectory ??= created.workspaceDirectory;
     }
-    return {
-      agentDirectory: cachedAgentDirectory,
-      workspaceDirectory: cachedWorkspaceDirectory,
-    };
-  }
-
-  function getAgentDirectory(): AgentDirectory {
-    return ensureDirectories().agentDirectory;
+    return cachedAgentDirectory;
   }
 
   function getWorkspaceDirectory(): WorkspaceDirectory {
-    return ensureDirectories().workspaceDirectory;
+    if (!options.workspaceRegistry) {
+      throw new Error("Workspace registry is not configured");
+    }
+    const workspaceRegistry = options.workspaceRegistry;
+    const agentDirectory = getAgentDirectory();
+    return new WorkspaceDirectory({
+      logger: childLogger,
+      projectRegistry: options.projectRegistry ?? { list: async () => [] },
+      workspaceRegistry,
+      getArchivingAt: options.getArchivingAt ?? (() => null),
+      listAgentPayloads: (workspaceIds) =>
+        agentDirectory.list({
+          workspaceIds,
+          includeBackground: true,
+          includeAncestors: true,
+        }),
+      workspaceLastUserMessageTimes: (workspaceIds) =>
+        agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
+      listProviderSubagentActivity: async () =>
+        typeof agentManager.listProviderSubagentActivity === "function"
+          ? agentManager.listProviderSubagentActivity()
+          : [],
+      listTerminalActivityContributions: async () => {
+        if (!terminalManager || typeof terminalManager.listDirectories !== "function") {
+          return [];
+        }
+        const directories = terminalManager.listDirectories();
+        const terminalsByDirectory = await Promise.all(
+          directories.map((cwd) => terminalManager.getTerminals(cwd)),
+        );
+        return terminalsByDirectory.flat().map((session) => {
+          const item: {
+            cwd: string;
+            workspaceId?: string;
+            activity: ReturnType<typeof session.getActivity>;
+          } = {
+            cwd: session.cwd,
+            activity: session.getActivity(),
+          };
+          if (session.workspaceId) {
+            item.workspaceId = session.workspaceId;
+          }
+          return item;
+        });
+      },
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace, nameOptions) =>
+        resolveWorkspaceDescriptorName({
+          workspace,
+          includeGitData: nameOptions.includeGitData,
+          snapshot: options.workspaceRuntimeStore?.get(workspace.cwd),
+        }),
+      resolveWorkspaceBranch: (workspace) =>
+        options.workspaceRuntimeStore?.get(workspace.cwd)?.git.currentBranch ??
+        workspace.branch ??
+        null,
+      buildWorkspaceDescriptor: async ({ workspace, projectRecord, includeGitData }) => {
+        const resolvedProjectRecord =
+          projectRecord ?? (await options.projectRegistry?.get(workspace.projectId)) ?? null;
+        return projectWorkspaceDescriptorRecord({
+          workspace,
+          resolvedProjectRecord,
+          snapshot: options.workspaceRuntimeStore?.get(workspace.cwd),
+          includeGitData,
+        });
+      },
+    });
   }
 
   registerTool(
@@ -4049,253 +4117,4 @@ function projectStoredAgentSnapshot(
     (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
   );
-}
-
-/**
- * Construct persistent `AgentDirectory` and `WorkspaceDirectory` owners for MCP
- * tools so workspace `statusEnteredAt` history and agent ranking stay consistent
- * across stateless MCP calls.
- */
-export function createAgentMcpDirectories(input: {
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
-  workspaceRegistry: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
-  projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
-  providerSnapshotManager: ProviderSnapshotManager;
-  workspaceRuntimeStore?: WorkspaceRuntimeStore;
-  terminalManager?: TerminalManager | null;
-  getArchivingAt?: (workspaceId: string) => string | null;
-  logger: Logger;
-  agentDirectory?: AgentDirectory;
-  workspaceStatusHistory?: Map<string, WorkspaceBucketHistoryEntry>;
-}): {
-  agentDirectory: AgentDirectory;
-  workspaceDirectory: WorkspaceDirectory;
-} {
-  const agentDirectory =
-    input.agentDirectory ??
-    new AgentDirectory({
-      manager: input.agentManager,
-      storage: input.agentStorage,
-      workspaces: input.workspaceRegistry,
-      resolveProjectPlacement: async (workspaceId) => {
-        const workspace = await input.workspaceRegistry.get(workspaceId);
-        if (!workspace) return null;
-        const project = await input.projectRegistry?.get(workspace.projectId);
-        if (!project) return null;
-        const snapshot = input.workspaceRuntimeStore?.get(workspace.cwd);
-        return {
-          projectKey: project.projectId,
-          projectName: resolveProjectDisplayName(project),
-          workspaceName: resolveWorkspaceDisplayName(workspace),
-          checkout: checkoutFromPersistedWorkspacePlacement({
-            workspace,
-            fallbackBranch: snapshot?.git.currentBranch ?? null,
-            fallbackWorktreeRoot: snapshot?.git.repoRoot,
-          }),
-        };
-      },
-      projectLive: (agent) =>
-        projectLiveAgentSnapshot(
-          {
-            agentManager: input.agentManager,
-            agentStorage: input.agentStorage,
-            logger: input.logger,
-          },
-          agent,
-        ),
-      projectStored: (record) =>
-        projectStoredAgentSnapshot(
-          {
-            agentManager: input.agentManager,
-            providerSnapshotManager: input.providerSnapshotManager,
-          },
-          record,
-        ),
-      isProviderVisible: () => true,
-      isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(
-          record,
-          new Set(input.providerSnapshotManager.listRegisteredProviderIds()),
-        ),
-    });
-
-  const workspaceDirectory = new WorkspaceDirectory({
-    logger: input.logger,
-    bucketHistory: input.workspaceStatusHistory,
-    projectRegistry: input.projectRegistry ?? { list: async () => [] },
-    workspaceRegistry: input.workspaceRegistry,
-    getArchivingAt: input.getArchivingAt ?? (() => null),
-    listAgentPayloads: (workspaceIds) =>
-      agentDirectory.list({
-        workspaceIds,
-        includeBackground: true,
-        includeAncestors: true,
-      }),
-    workspaceLastUserMessageTimes: (workspaceIds) =>
-      agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
-    listProviderSubagentActivity: async () =>
-      typeof input.agentManager.listProviderSubagentActivity === "function"
-        ? input.agentManager.listProviderSubagentActivity()
-        : [],
-    listTerminalActivityContributions: async () => {
-      const terminalManager = input.terminalManager;
-      if (!terminalManager || typeof terminalManager.listDirectories !== "function") {
-        return [];
-      }
-      const directories = terminalManager.listDirectories();
-      const terminalsByDirectory = await Promise.all(
-        directories.map((cwd) => terminalManager.getTerminals(cwd)),
-      );
-      return terminalsByDirectory.flat().map((session) => {
-        const item: {
-          cwd: string;
-          workspaceId?: string;
-          activity: ReturnType<typeof session.getActivity>;
-        } = {
-          cwd: session.cwd,
-          activity: session.getActivity(),
-        };
-        if (session.workspaceId) {
-          item.workspaceId = session.workspaceId;
-        }
-        return item;
-      });
-    },
-    isProviderVisibleToClient: () => true,
-    resolveWorkspaceName: (workspace, nameOptions) =>
-      resolveWorkspaceDescriptorName({
-        workspace,
-        includeGitData: nameOptions.includeGitData,
-        snapshot: input.workspaceRuntimeStore?.get(workspace.cwd),
-      }),
-    resolveWorkspaceBranch: (workspace) =>
-      input.workspaceRuntimeStore?.get(workspace.cwd)?.git.currentBranch ??
-      workspace.branch ??
-      null,
-    buildWorkspaceDescriptor: async ({ workspace, projectRecord, includeGitData }) => {
-      const resolvedProjectRecord =
-        projectRecord ?? (await input.projectRegistry?.get(workspace.projectId)) ?? null;
-      return projectWorkspaceDescriptorRecord({
-        workspace,
-        resolvedProjectRecord,
-        snapshot: input.workspaceRuntimeStore?.get(workspace.cwd),
-        includeGitData,
-      });
-    },
-  });
-
-  return { agentDirectory, workspaceDirectory };
-}
-
-function liveAgentStatusBucketSignature(agent: ManagedAgent, agentManager: AgentManager): string {
-  const bucket = deriveAgentStateBucket({
-    status: agent.lifecycle,
-    pendingPermissionCount: agent.pendingPermissions.size,
-    requiresAttention: agent.attention.requiresAttention,
-    attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
-    backgroundWork: agentManager.getAgentBackgroundWorkSummary(agent.id),
-  });
-  return `${agent.workspaceId ?? ""}|${bucket}|${agent.background ? "bg" : ""}`;
-}
-
-function captureLiveAgentOverrides(
-  agentManager: AgentManager,
-  targetWorkspaceIds: ReadonlySet<string>,
-): Map<string, ReturnType<typeof toAgentPayload>> {
-  const overrides = new Map<string, ReturnType<typeof toAgentPayload>>();
-  for (const agent of agentManager.listAgents()) {
-    if (!agent.workspaceId || !targetWorkspaceIds.has(agent.workspaceId)) {
-      continue;
-    }
-    const payload = toAgentPayload(agent);
-    const backgroundWork = agentManager.getAgentBackgroundWorkSummary(agent.id);
-    overrides.set(agent.id, backgroundWork ? { ...payload, backgroundWork } : payload);
-  }
-  return overrides;
-}
-
-/**
- * Keep the daemon-wide workspace status history updated whenever agents or terminals
- * change status, even when no WebSocket client or MCP caller is polling between runs.
- */
-export function connectWorkspaceStatusObserver(input: {
-  agentManager: AgentManager;
-  terminalManager?: TerminalManager | null;
-  workspaceDirectory: WorkspaceDirectory;
-  logger: Logger;
-}): () => void {
-  const agentSignatures = new Map<string, { workspaceId?: string; key: string }>();
-
-  const refreshWorkspaces = (
-    workspaceIds: Array<string | undefined>,
-    captureLiveAgents: boolean,
-  ) => {
-    const filteredIds = Array.from(
-      new Set(
-        workspaceIds.filter((workspaceId): workspaceId is string =>
-          Boolean(workspaceId && workspaceId.trim()),
-        ),
-      ),
-    );
-    if (filteredIds.length === 0) return;
-    const liveAgentOverrides = captureLiveAgents
-      ? captureLiveAgentOverrides(input.agentManager, new Set(filteredIds))
-      : undefined;
-    void input.workspaceDirectory
-      .refreshStatusHistory(filteredIds, { liveAgentOverrides })
-      .catch((error) => {
-        input.logger.warn(
-          { err: error, workspaceIds: filteredIds },
-          "Failed to refresh workspace status history",
-        );
-      });
-  };
-
-  const unsubscribeAgents = input.agentManager.subscribe(
-    (event) => {
-      if (event.type === "agent_state") {
-        const key = liveAgentStatusBucketSignature(event.agent, input.agentManager);
-        const previous = agentSignatures.get(event.agent.id);
-        if (previous?.key === key) {
-          return;
-        }
-        agentSignatures.set(event.agent.id, { workspaceId: event.agent.workspaceId, key });
-        refreshWorkspaces([previous?.workspaceId, event.agent.workspaceId], true);
-        return;
-      }
-      if (event.type === "agent_removed") {
-        const previous = agentSignatures.get(event.agentId);
-        agentSignatures.delete(event.agentId);
-        if (!event.internal) {
-          refreshWorkspaces([previous?.workspaceId, event.workspaceId], true);
-        }
-        return;
-      }
-      if (event.type === "background_work") {
-        const agent = input.agentManager.getAgent(event.agentId);
-        refreshWorkspaces([agent?.workspaceId], true);
-        return;
-      }
-      if (event.type === "provider_subagent" && event.event.type !== "timeline") {
-        const parentAgentId =
-          event.event.type === "upsert"
-            ? event.event.subagent.parentAgentId
-            : event.event.parentAgentId;
-        const parent = input.agentManager.getAgent(parentAgentId);
-        refreshWorkspaces([parent?.workspaceId], true);
-      }
-    },
-    { replayState: true },
-  );
-
-  const unsubscribeTerminals =
-    input.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
-      refreshWorkspaces([event.workspaceId], false);
-    }) ?? (() => {});
-
-  return () => {
-    unsubscribeAgents();
-    unsubscribeTerminals();
-  };
 }
