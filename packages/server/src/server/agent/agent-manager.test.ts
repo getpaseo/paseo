@@ -14994,6 +14994,32 @@ test("listImportableSessions skips missing default CLIs without skipping disk-ba
   }
 });
 
+test("listImportableSessions reports missing explicitly configured launchers", async () => {
+  const missingDirectory = join(tmpdir(), `missing-provider-launchers-${randomUUID()}`);
+  const codexCommand = join(missingDirectory, "codex-launcher");
+  const copilotCommand = join(missingDirectory, "copilot-launcher");
+  const manager = new AgentManager({
+    clients: {
+      codex: new CodexAppServerAgentClient(logger, {
+        command: { mode: "replace", argv: [codexCommand] },
+      }),
+      copilot: new CopilotACPAgentClient({
+        logger,
+        runtimeSettings: { command: { mode: "replace", argv: [copilotCommand] } },
+      }),
+    },
+    logger,
+  });
+
+  expect(await manager.listImportableSessions()).toEqual({
+    sessions: [],
+    providerErrors: [
+      { provider: "codex", message: `Codex command '${codexCommand}' not found` },
+      { provider: "copilot", message: `copilot command '${copilotCommand}' not found` },
+    ],
+  });
+});
+
 test("listImportableSessions returns healthy rows alongside thrown and timed-out provider errors", async () => {
   vi.useFakeTimers();
   try {

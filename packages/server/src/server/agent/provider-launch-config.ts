@@ -51,10 +51,10 @@ export interface ProviderLaunchAvailability {
   resolvedPath: string | null;
 }
 
-export class ProviderExecutableNotFoundError extends Error {
+export class DefaultProviderExecutableNotFoundError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "ProviderExecutableNotFoundError";
+    this.name = "DefaultProviderExecutableNotFoundError";
   }
 }
 
