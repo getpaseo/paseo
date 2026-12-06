@@ -5,7 +5,7 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DaemonClient,
   WorkspaceLabelListPayload,
@@ -1271,6 +1271,58 @@ describe("DirectorySync session readiness", () => {
       projectKey: "remote:github.com/acme/app",
     });
     directory.dispose();
+  });
+
+  it("retries a failed replacement subscription from its last committed workspace cursor", async () => {
+    const serverId = "failed-replacement-cursor";
+    const { client, directory } = createDirectory(serverId);
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: {
+        workspaceMultiplicity: true,
+        projectList: true,
+        directorySync: true,
+      },
+    });
+    const initial = client.holdWorkspaceFetch();
+    directory.setDemand({}, true);
+    initial({
+      requestId: "initial",
+      entries: [],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq: 1, mode: "snapshot", removals: [] },
+    });
+    await directory.refreshDemand();
+    const failedProject = vi
+      .spyOn(client, "listProjects")
+      .mockRejectedValueOnce(new Error("timeout"));
+    try {
+      await expect(directory.refreshDemand()).rejects.toThrow("timeout");
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: createWorkspaceEntry("live"),
+          generation: "g",
+          seq: 3,
+        },
+      });
+      await expect
+        .poll(() => useSessionStore.getState().sessions[serverId]?.workspaces.has("live"))
+        .toBe(true);
+      await directory.refreshDemand();
+      expect(client.lastWorkspaceOptions).toMatchObject({
+        sync: { generation: "g", afterSeq: 1 },
+      });
+    } finally {
+      failedProject.mockRestore();
+      directory.dispose();
+    }
   });
 
   it("merges project changes from the existing list RPC and advances its cursor", async () => {
