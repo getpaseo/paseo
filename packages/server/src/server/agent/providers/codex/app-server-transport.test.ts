@@ -10,6 +10,123 @@ import {
 import { CodexAppServerClient, CodexAppServerExitError } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test("shows guidance immediately and logs final stderr with the original context once", async () => {
+    const child = createCodexAppServerChildProcess();
+    const logger = createTestLogger();
+    const logError = vi.spyOn(logger, "error");
+    let turnId: string | undefined = "crashed-turn";
+    const client = new CodexAppServerClient(child, logger, () => ({
+      agentId: "crashed-agent",
+      sessionId: "crashed-session",
+      turnId,
+    }));
+    const onTermination = vi.fn<(error: Error) => void>(() => {
+      turnId = undefined;
+    });
+    client.setUnexpectedTerminationHandler(onTermination);
+    const expectedMessage = [
+      "Codex stopped unexpectedly.",
+      "Check any interrupted commands, then send a message to continue.",
+      "Technical details are in the host's daemon log.",
+    ].join("\n\n");
+    const requestResult = expect(client.request("turn/start", {})).rejects.toThrow(expectedMessage);
+    // Stderr chunks need not align with lines or ANSI escape sequences.
+    child.stderr.write("\u001b[31mCustom tool call output is missing for call id: call_");
+    child.stderr.write("123\u001b[0m\n");
+    child.stderr.write("write_stdin failed: Unknown process id 9076\n");
+    child.emit("exit", null, "SIGKILL");
+    child.emit("exit", null, "SIGKILL");
+    expect(onTermination).toHaveBeenCalledTimes(1);
+    expect(logError).not.toHaveBeenCalled();
+    child.stderr.write("Final provider diagnostic\n");
+    child.emit("close", null, "SIGKILL");
+    child.emit("close", null, "SIGKILL");
+
+    await requestResult;
+    expect(onTermination).toHaveBeenCalledTimes(1);
+    expect(onTermination.mock.calls[0]![0].message).toBe(expectedMessage);
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "crashed-agent",
+        sessionId: "crashed-session",
+        turnId: "crashed-turn",
+        code: null,
+        signal: "SIGKILL",
+        stderr:
+          "\u001b[31mCustom tool call output is missing for call id: call_123\u001b[0m\n" +
+          "write_stdin failed: Unknown process id 9076\n" +
+          "Final provider diagnostic\n",
+      }),
+      "Codex app-server terminated unexpectedly",
+    );
+    await expect(client.request("model/list")).rejects.toThrow("client is closed");
+    child.stdout.end();
+    child.stderr.end();
+    child.stdin.end();
+  });
+
+  test("ordinary exits show recovery guidance and keep provider errors in logs", () => {
+    const child = createCodexAppServerChildProcess();
+    const logger = createTestLogger();
+    const logError = vi.spyOn(logger, "error");
+    const client = new CodexAppServerClient(child, logger);
+    const onTermination = vi.fn();
+    client.setUnexpectedTerminationHandler(onTermination);
+    child.stderr.write("\u001b[31mprovider crashed\u001b[0m\n");
+    child.emit("exit", 17, null);
+    child.emit("close", 17, null);
+
+    expect(onTermination.mock.calls[0]![0].message).toBe(
+      [
+        "Codex stopped unexpectedly.",
+        "Check any interrupted commands, then send a message to continue.",
+        "Technical details are in the host's daemon log.",
+      ].join("\n\n"),
+    );
+    expect(logError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 17,
+        signal: null,
+        stderr: "\u001b[31mprovider crashed\u001b[0m\n",
+      }),
+      "Codex app-server terminated unexpectedly",
+    );
+    child.stdout.end();
+    child.stderr.end();
+    child.stdin.end();
+  });
+
+  test("bounds stderr received after exit while retaining its final diagnostic", () => {
+    const child = createCodexAppServerChildProcess();
+    const logger = createTestLogger();
+    const logError = vi.spyOn(logger, "error");
+    const client = new CodexAppServerClient(child, logger);
+    const onTermination = vi.fn();
+    client.setUnexpectedTerminationHandler(onTermination);
+    child.stderr.write("early diagnostic\n");
+    child.emit("exit", 17, null);
+    const finalDiagnostic = "final diagnostic\n";
+    child.stderr.write("x".repeat(10_000));
+    child.stderr.write(finalDiagnostic);
+    child.emit("close", 17, null);
+    child.emit("close", 17, null);
+
+    expect(onTermination).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 17,
+        signal: null,
+        stderr: "x".repeat(8192 - finalDiagnostic.length) + finalDiagnostic,
+      }),
+      "Codex app-server terminated unexpectedly",
+    );
+    child.stdout.end();
+    child.stderr.end();
+    child.stdin.end();
+  });
+
   test.skipIf(process.platform === "win32")(
     "keeps the provider exit diagnostic when initialization hits a closed stdin",
     async () => {
@@ -158,12 +275,15 @@ describe("Codex app-server transport", () => {
 
   test("dispose rejects pending requests instead of leaving them hanging", async () => {
     const child = createCodexAppServerChildProcess();
-    const client = new CodexAppServerClient(child, createTestLogger());
+    const logger = createTestLogger();
+    const logError = vi.spyOn(logger, "error");
+    const client = new CodexAppServerClient(child, logger);
 
     const request = client.request("initialize", {});
     await client.dispose();
 
     await expect(request).rejects.toThrow("Codex app-server client is closed");
+    expect(logError).not.toHaveBeenCalled();
   });
 
   test("dispose rejects until the child has actually exited", async () => {
