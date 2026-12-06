@@ -65,6 +65,7 @@ import { classifyGitMetadataPath, getPrunedGitMetadataPaths } from "./git-metada
 import {
   fetchWorkspaceGitRemote,
   isGitFetchAuthError,
+  isGitFetchTimeoutError,
   type WorkspaceGitFetchResult,
   type WorkspaceGitFetchObserver,
   type WorkspaceGitRemoteRefChange,
@@ -95,6 +96,13 @@ const WORKSPACE_GIT_WATCH_DEBOUNCE_MS = 1_000;
 const WORKSPACE_GIT_RELEASE_GRACE_MS = 90_000;
 export const BACKGROUND_GIT_FETCH_INTERVAL_MS = 180_000;
 export const BACKGROUND_GIT_FETCH_MAX_BACKOFF_MS = 3_600_000;
+// Every background fetch killed by its timeout mid-transfer leaves a partial
+// `objects/pack/tmp_pack_*` that Git only prunes after `gc.pruneExpire` (two weeks by default).
+// A repository whose fetch cannot finish inside the timeout would otherwise gain one partial pack
+// per retry until the disk is full, so after this many backed-off retries stop retrying for the
+// same two weeks. A forced refresh still fetches immediately.
+export const BACKGROUND_GIT_FETCH_TIMEOUT_MAX_RETRIES = 3;
+export const BACKGROUND_GIT_FETCH_TIMEOUT_PAUSE_MS = 14 * 24 * 60 * 60 * 1000;
 const FETCH_METADATA_ECHO_TTL_MS = 5_000;
 export const WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS = 60_000;
 const FORGE_PR_STATUS_POLL_FAST_INTERVAL_MS = 20_000;
@@ -4332,6 +4340,28 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     if (fetchError !== null) {
       const consecutiveErrors = previousErrors + 1;
+      if (
+        isGitFetchTimeoutError(fetchError) &&
+        consecutiveErrors > BACKGROUND_GIT_FETCH_TIMEOUT_MAX_RETRIES
+      ) {
+        this.logger.warn(
+          {
+            err: fetchError,
+            repoGitRoot: target.repoGitRoot,
+            cwd: target.cwd,
+            attempt: consecutiveErrors,
+            retryInMs: BACKGROUND_GIT_FETCH_TIMEOUT_PAUSE_MS,
+          },
+          "Background git fetch keeps timing out; pausing retries",
+        );
+        this.armRepoFetchTimer(
+          target,
+          remoteUrl,
+          consecutiveErrors,
+          BACKGROUND_GIT_FETCH_TIMEOUT_PAUSE_MS,
+        );
+        return;
+      }
       const delayMs = computeBackgroundGitFetchDelayMs(consecutiveErrors);
       this.logger.warn(
         {

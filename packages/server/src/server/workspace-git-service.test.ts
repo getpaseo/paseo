@@ -16,6 +16,8 @@ import type {
 import {
   BACKGROUND_GIT_FETCH_INTERVAL_MS,
   BACKGROUND_GIT_FETCH_MAX_BACKOFF_MS,
+  BACKGROUND_GIT_FETCH_TIMEOUT_MAX_RETRIES,
+  BACKGROUND_GIT_FETCH_TIMEOUT_PAUSE_MS,
   WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS,
   WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
   WORKSPACE_GIT_REFRESH_CONCURRENCY,
@@ -3104,6 +3106,64 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     await vi.advanceTimersByTimeAsync(1);
     await settle(() => {
       expect(git.fetchesIn(workspace)).toBe(countAfterSuccess + 1);
+    });
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("stops retrying timed-out background fetches for two weeks after three backed-off retries", async () => {
+    const workspace = await createTemporaryFolder();
+    const logger = createLogger();
+    const git = createFolderBackedGit();
+    git.deps.runGitFetch.mockResolvedValue({
+      changes: [],
+      error: new Error("Git command timed out after 120000ms: git fetch origin --prune"),
+    });
+
+    const service = createService({ ...git.deps, logger });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    await waitForObservationToSettle(service, 1);
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(1);
+    });
+
+    // Three retries follow the normal exponential backoff.
+    const retryDelays = [1, 2, 3].map((attempt) => computeBackgroundGitFetchDelayMs(attempt));
+    expect(retryDelays).toHaveLength(BACKGROUND_GIT_FETCH_TIMEOUT_MAX_RETRIES);
+    for (const delayMs of retryDelays) {
+      const countBefore = git.fetchesIn(workspace);
+      await vi.advanceTimersByTimeAsync(delayMs);
+      await settle(() => {
+        expect(git.fetchesIn(workspace)).toBe(countBefore + 1);
+        expect(service.getMetrics().fetchInFlightCount).toBe(0);
+      });
+    }
+
+    // The fourth consecutive timeout pauses retries for two weeks.
+    await vi.advanceTimersByTimeAsync(BACKGROUND_GIT_FETCH_TIMEOUT_PAUSE_MS - 1);
+    expect(git.fetchesIn(workspace)).toBe(4);
+    expect(
+      logger.warn.mock.calls.filter(([, message]) =>
+        String(message).includes("keeps timing out; pausing retries"),
+      ),
+    ).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(5);
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+
+    // A forced refresh still fetches immediately, and success restores the normal cadence.
+    git.deps.runGitFetch.mockResolvedValue({ changes: [], error: null });
+    await service.getSnapshot(workspace, { force: true, reason: "user-refresh" });
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(6);
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+    await vi.advanceTimersByTimeAsync(BACKGROUND_GIT_FETCH_INTERVAL_MS);
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(7);
     });
 
     subscription.unsubscribe();

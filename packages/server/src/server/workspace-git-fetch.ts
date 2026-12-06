@@ -35,6 +35,19 @@ export function isGitFetchAuthError(error: unknown): boolean {
   return GIT_FETCH_AUTH_ERROR_PATTERN.test(extractGitFetchErrorText(error));
 }
 
+const GIT_FETCH_TIMEOUT_ERROR_PATTERN = /\bGit command timed out after \d+ms: git fetch\b/;
+
+/**
+ * Classifies a background fetch that was killed by the runner's timeout. A fetch killed while
+ * `git index-pack` is receiving leaves a partial `objects/pack/tmp_pack_*` behind.
+ */
+export function isGitFetchTimeoutError(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false;
+  }
+  return GIT_FETCH_TIMEOUT_ERROR_PATTERN.test(extractGitFetchErrorText(error));
+}
+
 export interface BackgroundFetchEnvOptions {
   platform?: NodeJS.Platform;
   env?: ProcessEnvRecord;

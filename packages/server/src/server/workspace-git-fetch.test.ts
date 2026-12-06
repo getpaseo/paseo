@@ -10,6 +10,7 @@ import {
   diffWorkspaceGitRemoteRefs,
   fetchWorkspaceGitRemote,
   isGitFetchAuthError,
+  isGitFetchTimeoutError,
   parseWorkspaceGitRefs,
 } from "./workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
@@ -476,5 +477,25 @@ describe("isGitFetchAuthError", () => {
     new Error("error: RPC failed; curl 56 Recv failure: Connection reset by peer"),
   ])("classifies network/timeout/server failure as transient: %s", (error) => {
     expect(isGitFetchAuthError(error)).toBe(false);
+  });
+});
+
+describe("isGitFetchTimeoutError", () => {
+  test("classifies a fetch killed by the runner timeout", () => {
+    expect(
+      isGitFetchTimeoutError(
+        new Error("Git command timed out after 120000ms: git fetch origin --prune"),
+      ),
+    ).toBe(true);
+  });
+
+  test.each([
+    new Error("Git command timed out after 120000ms: git status"),
+    new Error(
+      "fatal: unable to access 'https://github.com/org/repo.git/': Failed to connect to github.com port 443: Connection timed out",
+    ),
+    new Error("fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
+  ])("does not classify other failures as fetch timeouts: %s", (error) => {
+    expect(isGitFetchTimeoutError(error)).toBe(false);
   });
 });
