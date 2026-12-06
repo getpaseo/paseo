@@ -606,6 +606,8 @@ describe("bare URL sentence punctuation", () => {
     ["（https://example.com/a）", ["（", "https://example.com/a", "）"]],
     ["见【https://example.com/a】。", ["见【", "https://example.com/a", "】。"]],
     ["“https://example.com/a”…", ["“", "https://example.com/a", "”…"]],
+    ["链接——https://example.com/a——见上", ["链接——", "https://example.com/a", "——见上"]],
+    ["地址·https://example.com/a·备用", ["地址·", "https://example.com/a", "·备用"]],
     [
       "见https://zh.wikipedia.org/wiki/人工智能。",
       ["见", "https://zh.wikipedia.org/wiki/人工智能", "。"],
@@ -1286,6 +1288,9 @@ it.each([
   ["参考「src/index.ts:12」、「README.md」", ["src/index.ts:12", "README.md"]],
   ["“./scripts/run”…", ["./scripts/run"]],
   ["文档在 docs/说明.md 里", ["docs/说明.md"]],
+  ["修改了文件——src/index.ts，然后提交。", ["src/index.ts"]],
+  ["文件·src/index.ts", ["src/index.ts"]],
+  ["see src/a.ts—it works", ["src/a.ts"]],
 ])("ends prose paths at CJK and typographic punctuation: %s", (source, expected) => {
   const { linkRecognition } = prepareMarkdownSource(source, "/repo");
   expect([...source.matchAll(linkRecognition.text)].map(([text]) => text)).toEqual(expected);
