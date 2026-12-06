@@ -175,11 +175,12 @@ New-agent run workspaces are archived when each run ends by default. Pass `archi
 
 Before delegating, read each profile's `notes` and choose the profile the user named or the one that fits the task. See [Agent profiles](/docs/agent-profiles) for setup and example notes.
 
-`create_agent` has no profile parameter and requires a `provider/model` pair. If the profile has no model, call `list_models` for its provider and choose an available model for the task before launching. Apply the chosen profile's values to the launch request:
+`create_agent` requires a `provider/model` pair. If the profile has no model, call `list_models` for its provider and choose an available model for the task before launching. Apply the chosen profile's values to the launch request:
 
 | Profile field                   | `create_agent` field                                                        |
 | ------------------------------- | --------------------------------------------------------------------------- |
 | `provider` and optional `model` | `provider` as `provider/model`, using the saved or discovered model ID      |
+| `id`                            | `settings.profileId`                                                        |
 | `modeId`                        | `settings.modeId`                                                           |
 | `thinkingOptionId`              | `settings.thinkingOptionId`                                                 |
 | `systemPrompt`                  | `settings.systemPrompt`                                                     |
