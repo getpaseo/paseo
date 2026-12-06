@@ -19,11 +19,14 @@ async function rowHeight(page: Page, workspaceId: string): Promise<number> {
   return box.height;
 }
 
-async function seedBackgroundShellAgent(title: string): Promise<MockAgentWorkspace> {
+async function seedBackgroundShellAgent(
+  title: string,
+  commandMs = BACKGROUND_COMMAND_MS,
+): Promise<MockAgentWorkspace> {
   return await seedMockAgentWorkspace({
     repoPrefix: "waiting-status-",
     title,
-    initialPrompt: `Please start a background shell command for ${BACKGROUND_COMMAND_MS}ms.`,
+    initialPrompt: `Please start a background shell command for ${commandMs}ms.`,
   });
 }
 
@@ -37,7 +40,8 @@ test.describe("Waiting on background work", () => {
   });
 
   test("the agent's tab shows waiting, not running, once its turn has ended", async ({ page }) => {
-    const subject = await seedBackgroundShellAgent("Tab subject");
+    // The app opens after the agent exists, so the command must outlast a slow startup.
+    const subject = await seedBackgroundShellAgent("Tab subject", 90_000);
     seeded.push(subject);
     await openAgentRoute(page, { workspaceId: subject.workspaceId, agentId: subject.agentId });
 

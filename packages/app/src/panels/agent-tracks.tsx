@@ -10,7 +10,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
-import { useSessionStore } from "@/stores/session-store";
+import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
   useArchiveSubagent,
@@ -59,10 +59,14 @@ export const AgentTracks = memo(function AgentTracks({
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return agent?.backgroundWork?.count ?? 0;
   });
+  // The same turn state the tab reads, so a follow-up being sent turns both marks to running.
   const backgroundWorkBucket = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return agent && !isAgentTurnRunning(agent) && isAgentBusy(agent) ? "waiting" : "running";
+    const turnRunning =
+      selectAgentTurnPresentation(session, agentId).isActive ||
+      isAgentTurnRunning({ status: agent?.status });
+    return !turnRunning && agent && isAgentBusy(agent) ? "waiting" : "running";
   });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
