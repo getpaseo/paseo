@@ -1,12 +1,10 @@
 import { getIsElectronRuntime } from "@/constants/layout";
+import { getDesktopWindow } from "@/desktop/electron/window";
 import {
-  closeDesktopWindow,
-  getDesktopWindow,
-  minimizeDesktopWindow,
-  toggleDesktopMaximize,
-  updateDesktopWindowChrome,
-} from "@/desktop/electron/window";
-import { getDesktopWindowChromeMode } from "@/desktop/host";
+  getDesktopWindowChromeMode,
+  type DesktopWindowBridge,
+  type DesktopWindowChromeMode,
+} from "@/desktop/host";
 import type {
   DesktopWindowChromeHost,
   DesktopWindowChromeSnapshot,
@@ -19,15 +17,27 @@ export type {
   DesktopWindowChromeUpdate,
 } from "./window-chrome-host.types";
 
+export interface ElectronWindowChromeDeps {
+  isElectronRuntime: () => boolean;
+  getChromeMode: () => DesktopWindowChromeMode | null;
+  getWindow: () => DesktopWindowBridge | null;
+}
+
+const DEFAULT_ELECTRON_DEPS: ElectronWindowChromeDeps = {
+  isElectronRuntime: getIsElectronRuntime,
+  getChromeMode: getDesktopWindowChromeMode,
+  getWindow: getDesktopWindow,
+};
+
 const MAX_PRELOAD_RETRIES = 40;
 const PRELOAD_RETRY_DELAY_MS = 250;
 
-function readCurrentMode() {
-  return getIsElectronRuntime() ? getDesktopWindowChromeMode() : null;
-}
-
-export function createElectronWindowChromeHost(): DesktopWindowChromeHost {
+export function createElectronWindowChromeHost(
+  deps: ElectronWindowChromeDeps = DEFAULT_ELECTRON_DEPS,
+): DesktopWindowChromeHost {
   const listeners = new Set<() => void>();
+  const readCurrentMode = () => (deps.isElectronRuntime() ? deps.getChromeMode() : null);
+
   let snapshot: DesktopWindowChromeSnapshot = {
     mode: readCurrentMode(),
     isFullscreen: false,
@@ -97,11 +107,11 @@ export function createElectronWindowChromeHost(): DesktopWindowChromeHost {
     ) {
       return;
     }
-    if (!getIsElectronRuntime()) {
+    if (!deps.isElectronRuntime()) {
       scheduleRetry(generation);
       return;
     }
-    const desktopWindow = getDesktopWindow();
+    const desktopWindow = deps.getWindow();
     if (
       !desktopWindow ||
       typeof desktopWindow.isFullscreen !== "function" ||
@@ -191,13 +201,26 @@ export function createElectronWindowChromeHost(): DesktopWindowChromeHost {
         }
       };
     },
-    minimize: () => minimizeDesktopWindow(),
-    toggleMaximize: () => toggleDesktopMaximize(),
-    close: () => closeDesktopWindow(),
+    async minimize() {
+      await deps.getWindow()?.minimize?.();
+    },
+    async toggleMaximize() {
+      const win = deps.getWindow();
+      if (typeof win?.toggleMaximize === "function") {
+        await win.toggleMaximize();
+      }
+    },
+    async close() {
+      await deps.getWindow()?.close?.();
+    },
     async setFullscreen(fullscreen: boolean) {
-      await getDesktopWindow()?.setFullscreen?.(fullscreen);
+      await deps.getWindow()?.setFullscreen?.(fullscreen);
     },
     async updateChrome(update: DesktopWindowChromeUpdate) {
+      const win = deps.getWindow();
+      if (typeof win?.updateChrome !== "function") {
+        return;
+      }
       const electronUpdate = {
         ...(update.backgroundColor !== undefined
           ? { backgroundColor: update.backgroundColor }
@@ -212,7 +235,7 @@ export function createElectronWindowChromeHost(): DesktopWindowChromeHost {
       ) {
         return;
       }
-      await updateDesktopWindowChrome(electronUpdate);
+      await win.updateChrome(electronUpdate);
     },
   };
 }

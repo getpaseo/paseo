@@ -1,63 +1,71 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createElectronWindowChromeHost } from "@/desktop/window-chrome-host.web";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DesktopWindowBridge, DesktopWindowChromeMode } from "@/desktop/host";
+import { desktopWindowChromeHost as defaultWindowChromeHost } from "@/desktop/window-chrome-host.noop";
+import {
+  createElectronWindowChromeHost,
+  type ElectronWindowChromeDeps,
+} from "@/desktop/window-chrome-host.web";
 
-interface FakeElectronWindowOptions {
-  mode: "native-mac" | "custom-windows" | "custom-linux";
+interface FakeElectronBridgeOptions {
+  mode: DesktopWindowChromeMode;
+  ready?: boolean;
   isFullscreen?: boolean;
   isMaximized?: boolean;
 }
 
-function installFakeElectronWindow(options: FakeElectronWindowOptions) {
+function createFakeElectronDeps(options: FakeElectronBridgeOptions) {
+  let ready = options.ready ?? true;
   let isFullscreen = options.isFullscreen ?? false;
   let isMaximized = options.isMaximized ?? false;
-  let resizeHandler: ((event: unknown) => void) | null = null;
+  let resizeHandler: (() => void) | null = null;
   const calls: Array<{ method: string; arg?: unknown }> = [];
 
-  Object.assign(globalThis, {
-    window: {
-      paseoDesktop: {
-        platform: options.mode === "native-mac" ? "darwin" : "linux",
-        windowChromeMode: options.mode,
-        window: {
-          getCurrentWindow: () => ({
-            minimize: async () => {
-              calls.push({ method: "minimize" });
-            },
-            toggleMaximize: async () => {
-              calls.push({ method: "toggleMaximize" });
-            },
-            close: async () => {
-              calls.push({ method: "close" });
-            },
-            setFullscreen: async (fullscreen: boolean) => {
-              calls.push({ method: "setFullscreen", arg: fullscreen });
-            },
-            updateChrome: async (update: unknown) => {
-              calls.push({ method: "updateChrome", arg: update });
-            },
-            isFullscreen: async () => isFullscreen,
-            isMaximized: async () => isMaximized,
-            onResized: (handler: (event: unknown) => void) => {
-              resizeHandler = handler;
-              return () => {
-                if (resizeHandler === handler) {
-                  resizeHandler = null;
-                }
-              };
-            },
-          }),
-        },
-      },
+  const bridge: DesktopWindowBridge = {
+    minimize: async () => {
+      calls.push({ method: "minimize" });
     },
-  });
+    toggleMaximize: async () => {
+      calls.push({ method: "toggleMaximize" });
+    },
+    close: async () => {
+      calls.push({ method: "close" });
+    },
+    setFullscreen: async (fullscreen: boolean) => {
+      calls.push({ method: "setFullscreen", arg: fullscreen });
+    },
+    updateChrome: async (update) => {
+      calls.push({ method: "updateChrome", arg: update });
+    },
+    isFullscreen: async () => isFullscreen,
+    isMaximized: async () => isMaximized,
+    onResized: <TEvent = unknown>(handler: (event: TEvent) => void) => {
+      const invoke = () => handler({} as TEvent);
+      resizeHandler = invoke;
+      return () => {
+        if (resizeHandler === invoke) {
+          resizeHandler = null;
+        }
+      };
+    },
+  };
+
+  const deps: ElectronWindowChromeDeps = {
+    isElectronRuntime: () => ready,
+    getChromeMode: () => (ready ? options.mode : null),
+    getWindow: () => (ready ? bridge : null),
+  };
 
   return {
+    deps,
     calls,
     hasResizeListener: () => resizeHandler !== null,
+    setReady(nextReady: boolean) {
+      ready = nextReady;
+    },
     emitResize(next: { isFullscreen?: boolean; isMaximized?: boolean }) {
       if (next.isFullscreen !== undefined) isFullscreen = next.isFullscreen;
       if (next.isMaximized !== undefined) isMaximized = next.isMaximized;
-      resizeHandler?.({});
+      resizeHandler?.();
     },
   };
 }
@@ -69,48 +77,36 @@ async function flushAsyncWork() {
 }
 
 describe("window-chrome-host", () => {
-  const originalWindow = (globalThis as { window?: unknown }).window;
-
-  beforeEach(() => {
-    delete (globalThis as { window?: unknown }).window;
-  });
-
   afterEach(() => {
     vi.useRealTimers();
-    if (originalWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window;
-    } else {
-      Object.assign(globalThis, { window: originalWindow });
-    }
   });
 
-  it("provides a null-mode no-op host outside desktop runtimes", async () => {
-    const host = createElectronWindowChromeHost();
-    expect(host.getSnapshot()).toEqual({
+  it("provides a null-mode no-op host through the default module", async () => {
+    expect(defaultWindowChromeHost.getSnapshot()).toEqual({
       mode: null,
       isFullscreen: false,
       isMaximized: false,
     });
     const listener = vi.fn();
-    const unsubscribe = host.subscribe(listener);
-    await expect(host.minimize()).resolves.toBeUndefined();
-    await expect(host.toggleMaximize()).resolves.toBeUndefined();
-    await expect(host.close()).resolves.toBeUndefined();
-    await expect(host.setFullscreen(true)).resolves.toBeUndefined();
+    const unsubscribe = defaultWindowChromeHost.subscribe(listener);
+    await expect(defaultWindowChromeHost.minimize()).resolves.toBeUndefined();
+    await expect(defaultWindowChromeHost.toggleMaximize()).resolves.toBeUndefined();
+    await expect(defaultWindowChromeHost.close()).resolves.toBeUndefined();
+    await expect(defaultWindowChromeHost.setFullscreen(true)).resolves.toBeUndefined();
     await expect(
-      host.updateChrome({ backgroundColor: "#181b1a", appearance: "dark" }),
+      defaultWindowChromeHost.updateChrome({ backgroundColor: "#181b1a", appearance: "dark" }),
     ).resolves.toBeUndefined();
     unsubscribe();
     expect(listener).not.toHaveBeenCalled();
   });
 
   it("syncs Electron window state, forwards commands, and strips GPUI-only chrome fields", async () => {
-    const fake = installFakeElectronWindow({
+    const fake = createFakeElectronDeps({
       mode: "custom-linux",
       isFullscreen: false,
       isMaximized: false,
     });
-    const host = createElectronWindowChromeHost();
+    const host = createElectronWindowChromeHost(fake.deps);
     expect(host.getSnapshot()).toEqual({
       mode: "custom-linux",
       isFullscreen: false,
@@ -165,7 +161,13 @@ describe("window-chrome-host", () => {
 
   it("retries until the Electron preload bridge becomes available", async () => {
     vi.useFakeTimers();
-    const host = createElectronWindowChromeHost();
+    const fake = createFakeElectronDeps({
+      mode: "native-mac",
+      ready: false,
+      isFullscreen: false,
+      isMaximized: false,
+    });
+    const host = createElectronWindowChromeHost(fake.deps);
     expect(host.getSnapshot()).toEqual({
       mode: null,
       isFullscreen: false,
@@ -176,11 +178,7 @@ describe("window-chrome-host", () => {
     const unsubscribe = host.subscribe(onChange);
     expect(onChange).not.toHaveBeenCalled();
 
-    const fake = installFakeElectronWindow({
-      mode: "native-mac",
-      isFullscreen: false,
-      isMaximized: false,
-    });
+    fake.setReady(true);
     await vi.advanceTimersByTimeAsync(250);
     await flushAsyncWork();
 
