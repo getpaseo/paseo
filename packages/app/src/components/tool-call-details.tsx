@@ -159,9 +159,9 @@ interface ShellDetailProps {
 
 function ShellDetailSection({ detail, ds }: ShellDetailProps) {
   const { t } = useTranslation();
-  const { command, output, exitCode } = detail;
+  const { command, output, outputHeaderLength, exitCode } = detail;
   const normalizedCommand = command.replace(/\n+$/, "");
-  const commandOutput = (output ?? "").replace(/^\n+/, "");
+  const commandOutput = (output ?? "").slice(outputHeaderLength ?? 0).replace(/^\n+/, "");
   const hasOutput = commandOutput.length > 0;
   return (
     <View style={ds.sectionFillStyle}>
@@ -184,7 +184,7 @@ function ShellDetailSection({ detail, ds }: ShellDetailProps) {
                 <Text style={styles.shellMetadata}>$ </Text>
                 {normalizedCommand}
                 {hasOutput ? `\n\n${commandOutput}` : ""}
-                {exitCode != null ? (
+                {outputHeaderLength != null && exitCode != null ? (
                   <Text style={styles.shellMetadata}>
                     {"\n\n"}
                     {t("toolCallDetails.exitCode", { code: exitCode })}

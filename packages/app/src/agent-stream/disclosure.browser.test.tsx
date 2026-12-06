@@ -286,10 +286,13 @@ function SearchBadge() {
   );
 }
 
+const commandResultHeader = "Command exited with code 7.\n\nCommand output:\n";
+
 const completedShellDetail = {
   type: "shell",
   command: "printf test; exit 7",
-  output: "test",
+  output: `${commandResultHeader}test`,
+  outputHeaderLength: commandResultHeader.length,
   exitCode: 7,
 } as const;
 
@@ -311,6 +314,13 @@ describe("tool detail interaction", () => {
       expect(container.textContent).not.toContain("Command exited with code");
     },
   );
+
+  it("shows the original status once for a shell result from an older daemon", async () => {
+    const { outputHeaderLength: _headerLength, ...legacyDetail } = completedShellDetail;
+    act(() => root.render(<ToolCallDetailsContent detail={legacyDetail} />));
+    await expect.element(page.getByText(/Command exited with code 7/)).toBeVisible();
+    expect(container.textContent).not.toContain("Exit code: 7");
+  });
 
   it("shows the query when an expanded search has no results", async () => {
     act(() => root.render(<SearchBadge />));

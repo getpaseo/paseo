@@ -486,19 +486,22 @@ it.each(["live", "replay"] as const)(
       expect(completed.shell.detail).toEqual({
         type: "shell",
         command: "printf test; exit 7",
-        output: "test",
+        output: completedToolCalls[0].rawOutput?.output,
+        outputHeaderLength: "Command exited with code 7.\n\nCommand output:\n".length,
         exitCode: 7,
       });
       expect(completed["shell-timestamps"].detail).toEqual({
         type: "shell",
         command: "printf 'alpha\\nbeta\\n'",
-        output: "alpha\nbeta\n",
+        output: completedToolCalls[1].rawOutput?.output?.replace(/\r\n/g, "\n"),
+        outputHeaderLength: completedToolCalls[1].rawOutput?.output?.indexOf("alpha"),
         exitCode: 0,
       });
       expect(completed["shell-quiet"].detail).toEqual({
         type: "shell",
         command: "echo hello > out.txt",
-        output: "",
+        output: completedToolCalls[2].rawOutput?.output,
+        outputHeaderLength: completedToolCalls[2].rawOutput?.output?.length,
         exitCode: 0,
       });
       expect(completed.read.detail).toEqual({

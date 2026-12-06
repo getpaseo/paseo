@@ -15,17 +15,9 @@ const fileRead = z.object({
 const fileWrite = z.object({ Path: z.string(), Content: z.string().optional() });
 const webSearch = z.object({ query: z.string() });
 
-// agy prefixes a finished command's output with its exit code, which the row already shows.
-// agy 1.5.15 also writes Created At and Completed At lines first.
+// agy prefixes finished commands with an exit status and, since 1.5.15, timestamps.
 const commandResultHeader =
   /^(?:Created At: [^\n]*\n)?(?:Completed At: [^\n]*\n)?Command exited with code -?\d+\.\n\n(?:Command output:\n|No output from the command\.$)/;
-
-/** The command's own output: agy's result header removed and its PTY line endings normalized. */
-function commandOutput(output: string | undefined): string | undefined {
-  if (output === undefined) return undefined;
-  const header = commandResultHeader.exec(output);
-  return (header ? output.slice(header[0].length) : output).replace(/\r\n/g, "\n");
-}
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
   if (call.name?.startsWith("mcp_")) {
@@ -35,18 +27,29 @@ export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, conte
   return detail ? { ...call, detail } : call;
 };
 
+function mapShellDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
+  const input = shellInput.safeParse(call.input).data;
+  if (!input) return undefined;
+  const result = shellOutput.safeParse(call.output).data;
+  const output = result?.output?.replace(/\r\n/g, "\n");
+  const exitCode = result?.exit_code;
+  // Older apps show the status from output. Only mark a header that the app can replace.
+  const header = output != null && exitCode != null ? commandResultHeader.exec(output) : null;
+  return {
+    type: "shell",
+    command: input.CommandLine,
+    output,
+    ...(header && { outputHeaderLength: header[0].length }),
+    exitCode,
+  };
+}
+
 function mapNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
   switch (call.name) {
     case "run_command": {
-      const input = shellInput.safeParse(call.input).data;
-      if (!input) break;
-      const output = shellOutput.safeParse(call.output).data;
-      return {
-        type: "shell",
-        command: input.CommandLine,
-        output: commandOutput(output?.output),
-        exitCode: output?.exit_code,
-      };
+      const detail = mapShellDetail(call);
+      if (detail) return detail;
+      break;
     }
     case "write_file": {
       const input = fileWrite.safeParse(call.input).data;

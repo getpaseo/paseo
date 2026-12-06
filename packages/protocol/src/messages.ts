@@ -634,6 +634,7 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
       command: z.string(),
       cwd: z.string().optional(),
       output: z.string().optional(),
+      outputHeaderLength: z.int().nonnegative().optional(),
       exitCode: z.number().nullable().optional(),
     }),
     z.object({
