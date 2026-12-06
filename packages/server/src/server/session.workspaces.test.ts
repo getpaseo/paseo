@@ -1152,7 +1152,6 @@ test("create_agent_request launches from an exact subdirectory in a created work
         mainRepoRoot: null,
       }),
       resolveRepoRoot: async () => parent,
-      resolveDefaultBranch: async () => "main",
     });
     await projectRegistry.upsert(
       createPersistedProjectRecord({
@@ -9394,7 +9393,6 @@ test("workspace.create worktree source checks out a GitHub PR from githubPrNumbe
     workspaceRegistry,
     workspaceGitService: createNoopWorkspaceGitService({
       resolveRepoRoot: async () => fixture.repoDir,
-      resolveDefaultBranch: async () => "main",
     }),
   });
 

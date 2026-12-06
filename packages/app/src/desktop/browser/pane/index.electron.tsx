@@ -25,21 +25,19 @@ import {
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
 import { FormTextInput } from "@/components/ui/form-field";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Camera,
-  ChevronDown,
-  Maximize,
-  Monitor,
-  MousePointer2,
-  RotateCw,
-  Smartphone,
-  Tablet,
-  Wrench,
-  X,
-  type LucideIcon,
-} from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import Camera from "lucide-react-native/icons/camera";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Maximize from "lucide-react-native/icons/maximize";
+import Monitor from "lucide-react-native/icons/monitor";
+import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Tablet from "lucide-react-native/icons/tablet";
+import Wrench from "lucide-react-native/icons/wrench";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";

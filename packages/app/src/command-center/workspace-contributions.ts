@@ -1,13 +1,11 @@
 import { actionsWithoutPrimary, type GitAction, type GitActions } from "@/git/policy";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
-import type {
-  WorkspacePanelPlacement,
-  WorkspacePanelTarget,
-} from "@/keyboard/keyboard-action-dispatcher";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
 import { COMMAND_CENTER_FILES_SUBLIST_ID } from "./sublist";
+
+type WorkspacePanelTarget = "changes" | "files" | "pull-request";
+type WorkspacePanelPlacement = "supporting" | "side-pane" | "focused-pane";
 
 export interface WorkspaceCommandCenterLabelChoice {
   name: string;
@@ -134,27 +132,12 @@ export interface WorkspaceCommandCenterIcons {
   git?(action: GitAction): CommandCenterIcon | undefined;
 }
 
-export interface WorkspaceCommandCenterShortcuts {
-  newAgent?: ShortcutKey[][];
-  searchFiles?: ShortcutKey[][];
-  newTerminal?: ShortcutKey[][];
-  splitRight?: ShortcutKey[][];
-  splitDown?: ShortcutKey[][];
-  archiveWorkspace?: ShortcutKey[][];
-  previousTab?: ShortcutKey[][];
-  nextTab?: ShortcutKey[][];
-  closeCurrentTab?: ShortcutKey[][];
-  closePane?: ShortcutKey[][];
-  toggleFocusMode?: ShortcutKey[][];
-  toggleExplorerSidebar?: ShortcutKey[][];
-  pinWorkspace?: ShortcutKey[][];
-}
-
 export interface WorkspaceCommandCenterSource {
   gitActions: GitActions;
   labels: WorkspaceCommandCenterLabels;
   icons: WorkspaceCommandCenterIcons;
-  shortcuts: WorkspaceCommandCenterShortcuts;
+  /** The keys a row's badge shows for `actionId`, if it has any. */
+  shortcutKeys(actionId: string): ShortcutKey[][] | undefined;
   capabilities: {
     canSplitPanes: boolean;
     canOpenBrowserTabs: boolean;
@@ -175,7 +158,7 @@ export interface WorkspaceCommandCenterSource {
    * before the catalog has loaded — omits the whole group rather than showing it empty.
    */
   labelCatalog: readonly WorkspaceCommandCenterLabelChoice[] | null;
-  dispatch(action: KeyboardActionDefinition): void;
+  dispatch(actionId: string): void;
   runGitAction(action: GitAction): void;
   /** Null while the workspace cannot be archived. A Git workspace archives through `gitActions`. */
   archiveWorkspace: (() => void) | null;
@@ -204,7 +187,9 @@ function buildGitContribution(
       sectionTitle: source.labels.section,
       icon: source.icons.git?.(action),
       shortcutKeys:
-        action.id === "archive-workspace" ? source.shortcuts.archiveWorkspace : undefined,
+        action.id === "archive-workspace"
+          ? source.shortcutKeys("paseo/workspace.archive")
+          : undefined,
     },
   };
 }
@@ -216,8 +201,7 @@ function buildWorkspaceAction(input: {
   title: string;
   keywords: readonly string[];
   icon?: CommandCenterIcon;
-  shortcutKeys?: ShortcutKey[][];
-  action: KeyboardActionDefinition;
+  actionId: string;
   visibility: "always" | "query";
 }): CommandCenterContribution {
   return {
@@ -227,13 +211,13 @@ function buildWorkspaceAction(input: {
     rank: input.rank,
     keywords: input.keywords,
     visibility: input.visibility,
-    run: () => input.source.dispatch(input.action),
+    run: () => input.source.dispatch(input.actionId),
     presentation: {
       kind: "action",
       title: input.title,
       sectionTitle: input.source.labels.section,
       icon: input.icon,
-      shortcutKeys: input.shortcutKeys,
+      shortcutKeys: input.source.shortcutKeys(input.actionId),
     },
   };
 }
@@ -273,12 +257,7 @@ function buildPanelContributions(
         title: source.labels.openPanel(panel.name, "supporting"),
         keywords: ["open", panel.target, "tab", "supporting"],
         icon: panel.icon,
-        action: {
-          id: "workspace.tab.open",
-          scope: "workspace",
-          target: panel.target,
-          placement: "supporting",
-        },
+        actionId: `paseo/workspace.tab.open.${panel.target}`,
       }),
     );
     if (!source.capabilities.canSplitPanes) continue;
@@ -292,12 +271,7 @@ function buildPanelContributions(
           title: source.labels.openPanel(panel.name, placement),
           keywords: ["open", panel.target, "tab", placement, "pane"],
           icon: panel.icon,
-          action: {
-            id: "workspace.tab.open",
-            scope: "workspace",
-            target: panel.target,
-            placement,
-          },
+          actionId: `paseo/workspace.tab.open.${panel.target}.${placement}`,
         }),
       );
     }
@@ -316,8 +290,7 @@ function buildActiveTabContributions(
       title: source.labels.previousTab,
       keywords: ["tab", "previous", "switch", "navigate"],
       icon: source.icons.previousTab,
-      shortcutKeys: source.shortcuts.previousTab,
-      action: { id: "workspace.tab.navigate-relative", scope: "workspace", delta: -1 },
+      actionId: "paseo/workspace.tab.previous",
     }),
     buildQueryAction(source, {
       id: "tab:next",
@@ -325,8 +298,7 @@ function buildActiveTabContributions(
       title: source.labels.nextTab,
       keywords: ["tab", "next", "switch", "navigate"],
       icon: source.icons.nextTab,
-      shortcutKeys: source.shortcuts.nextTab,
-      action: { id: "workspace.tab.navigate-relative", scope: "workspace", delta: 1 },
+      actionId: "paseo/workspace.tab.next",
     }),
     buildQueryAction(source, {
       id: "tab:close-current",
@@ -334,8 +306,7 @@ function buildActiveTabContributions(
       title: source.labels.closeCurrentTab,
       keywords: ["tab", "close", "current"],
       icon: source.icons.close,
-      shortcutKeys: source.shortcuts.closeCurrentTab,
-      action: { id: "workspace.tab.close-current", scope: "workspace" },
+      actionId: "paseo/workspace.tab.close-current",
     }),
   ];
   if (source.activeTabKind === "agent" || source.activeTabKind === "terminal") {
@@ -349,7 +320,7 @@ function buildActiveTabContributions(
             : source.labels.renameTerminal,
         keywords: ["tab", "rename", "current"],
         icon: source.icons.rename,
-        action: { id: "workspace.tab.rename-current", scope: "workspace" },
+        actionId: "paseo/workspace.tab.rename-current",
       }),
       buildQueryAction(source, {
         id: "tab:copy-id",
@@ -360,7 +331,7 @@ function buildActiveTabContributions(
             : source.labels.copyTerminalId,
         keywords: ["tab", "copy", "id"],
         icon: source.icons.copy,
-        action: { id: "workspace.tab.copy-id", scope: "workspace" },
+        actionId: "paseo/workspace.tab.copy-id",
       }),
     );
   }
@@ -372,7 +343,7 @@ function buildActiveTabContributions(
         title: source.labels.reloadAgent,
         keywords: ["tab", "agent", "reload"],
         icon: source.icons.reload,
-        action: { id: "workspace.tab.reload-current", scope: "workspace" },
+        actionId: "paseo/workspace.tab.reload-current",
       }),
       buildQueryAction(source, {
         id: "tab:copy-resume-command",
@@ -380,7 +351,7 @@ function buildActiveTabContributions(
         title: source.labels.copyResumeCommand,
         keywords: ["tab", "agent", "copy", "resume", "command"],
         icon: source.icons.copy,
-        action: { id: "workspace.tab.copy-resume-command", scope: "workspace" },
+        actionId: "paseo/workspace.tab.copy-resume-command",
       }),
     );
   }
@@ -392,7 +363,7 @@ function buildActiveTabContributions(
         title: source.labels.copyFilePath,
         keywords: ["tab", "file", "copy", "path"],
         icon: source.icons.copy,
-        action: { id: "workspace.tab.copy-file-path", scope: "workspace" },
+        actionId: "paseo/workspace.tab.copy-file-path",
       }),
       buildQueryAction(source, {
         id: "tab:reveal-in-files",
@@ -400,7 +371,7 @@ function buildActiveTabContributions(
         title: source.labels.revealInFiles,
         keywords: ["tab", "file", "reveal", "files", "explorer"],
         icon: source.icons.files,
-        action: { id: "workspace.tab.reveal-in-files", scope: "workspace" },
+        actionId: "paseo/workspace.tab.reveal-in-files",
       }),
     );
   }
@@ -412,7 +383,7 @@ function buildActiveTabContributions(
         title: source.labels.closeTabsLeft,
         keywords: ["tab", "close", "left"],
         icon: source.icons.close,
-        action: { id: "workspace.tab.close-left", scope: "workspace" },
+        actionId: "paseo/workspace.tab.close-left",
       }),
     );
   }
@@ -424,7 +395,7 @@ function buildActiveTabContributions(
         title: source.labels.closeTabsRight,
         keywords: ["tab", "close", "right"],
         icon: source.icons.close,
-        action: { id: "workspace.tab.close-right", scope: "workspace" },
+        actionId: "paseo/workspace.tab.close-right",
       }),
     );
   }
@@ -436,7 +407,7 @@ function buildActiveTabContributions(
         title: source.labels.closeOtherTabs,
         keywords: ["tab", "close", "others"],
         icon: source.icons.close,
-        action: { id: "workspace.tab.close-others", scope: "workspace" },
+        actionId: "paseo/workspace.tab.close-others",
       }),
     );
   }
@@ -449,9 +420,8 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
     rank: number;
     title: string;
     keywords: string[];
-    action: KeyboardActionDefinition;
+    actionId: string;
     icon?: CommandCenterIcon;
-    shortcutKeys?: ShortcutKey[][];
   }> = [
     {
       id: "pane:split-right",
@@ -459,8 +429,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.splitRight,
       keywords: ["split", "pane", "vertical"],
       icon: source.icons.splitRight,
-      shortcutKeys: source.shortcuts.splitRight,
-      action: { id: "workspace.pane.split.right", scope: "workspace" },
+      actionId: "paseo/workspace.pane.split.right",
     },
     {
       id: "pane:split-down",
@@ -468,8 +437,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.splitDown,
       keywords: ["split", "pane", "horizontal"],
       icon: source.icons.splitDown,
-      shortcutKeys: source.shortcuts.splitDown,
-      action: { id: "workspace.pane.split.down", scope: "workspace" },
+      actionId: "paseo/workspace.pane.split.down",
     },
     {
       id: "pane:focus-left",
@@ -477,7 +445,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.focusPaneLeft,
       keywords: ["pane", "focus", "left"],
       icon: source.icons.focusPane,
-      action: { id: "workspace.pane.focus.left", scope: "workspace" },
+      actionId: "paseo/workspace.pane.focus.left",
     },
     {
       id: "pane:focus-right",
@@ -485,7 +453,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.focusPaneRight,
       keywords: ["pane", "focus", "right"],
       icon: source.icons.focusPane,
-      action: { id: "workspace.pane.focus.right", scope: "workspace" },
+      actionId: "paseo/workspace.pane.focus.right",
     },
     {
       id: "pane:focus-up",
@@ -493,7 +461,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.focusPaneUp,
       keywords: ["pane", "focus", "up"],
       icon: source.icons.focusPane,
-      action: { id: "workspace.pane.focus.up", scope: "workspace" },
+      actionId: "paseo/workspace.pane.focus.up",
     },
     {
       id: "pane:focus-down",
@@ -501,7 +469,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.focusPaneDown,
       keywords: ["pane", "focus", "down"],
       icon: source.icons.focusPane,
-      action: { id: "workspace.pane.focus.down", scope: "workspace" },
+      actionId: "paseo/workspace.pane.focus.down",
     },
     {
       id: "pane:move-tab-left",
@@ -509,7 +477,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.moveTabLeft,
       keywords: ["pane", "tab", "move", "left"],
       icon: source.icons.moveTab,
-      action: { id: "workspace.pane.move-tab.left", scope: "workspace" },
+      actionId: "paseo/workspace.pane.move-tab.left",
     },
     {
       id: "pane:move-tab-right",
@@ -517,7 +485,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.moveTabRight,
       keywords: ["pane", "tab", "move", "right"],
       icon: source.icons.moveTab,
-      action: { id: "workspace.pane.move-tab.right", scope: "workspace" },
+      actionId: "paseo/workspace.pane.move-tab.right",
     },
     {
       id: "pane:move-tab-up",
@@ -525,7 +493,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.moveTabUp,
       keywords: ["pane", "tab", "move", "up"],
       icon: source.icons.moveTab,
-      action: { id: "workspace.pane.move-tab.up", scope: "workspace" },
+      actionId: "paseo/workspace.pane.move-tab.up",
     },
     {
       id: "pane:move-tab-down",
@@ -533,7 +501,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.moveTabDown,
       keywords: ["pane", "tab", "move", "down"],
       icon: source.icons.moveTab,
-      action: { id: "workspace.pane.move-tab.down", scope: "workspace" },
+      actionId: "paseo/workspace.pane.move-tab.down",
     },
     {
       id: "pane:close",
@@ -541,8 +509,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.closePane,
       keywords: ["pane", "close"],
       icon: source.icons.close,
-      shortcutKeys: source.shortcuts.closePane,
-      action: { id: "workspace.pane.close", scope: "workspace" },
+      actionId: "paseo/workspace.pane.close",
     },
     {
       id: "pane:focus-mode-toggle",
@@ -550,8 +517,7 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       title: source.labels.toggleFocusMode,
       keywords: ["pane", "focus", "mode", "toggle"],
       icon: source.icons.focusMode,
-      shortcutKeys: source.shortcuts.toggleFocusMode,
-      action: { id: "workspace.focus.toggle", scope: "workspace" },
+      actionId: "paseo/workspace.focus.toggle",
     },
   ];
   return paneActions.map((action) => buildQueryAction(source, action));
@@ -597,8 +563,7 @@ function buildCreationContributions(
       title: source.labels.newAgent,
       keywords: ["tab", "new", "agent", "chat"],
       icon: source.icons.newAgent,
-      shortcutKeys: source.shortcuts.newAgent,
-      action: { id: "workspace.agent.new", scope: "workspace" },
+      actionId: "paseo/workspace.tab.target.agent",
       visibility: "always",
     }),
   ];
@@ -611,8 +576,7 @@ function buildCreationContributions(
       title: source.labels.newTerminal,
       keywords: ["terminal", "shell", "console"],
       icon: source.icons.newTerminal,
-      shortcutKeys: source.shortcuts.newTerminal,
-      action: { id: "workspace.terminal.new", scope: "workspace" },
+      actionId: "paseo/workspace.terminal.new",
     }),
   );
   if (source.capabilities.canOpenBrowserTabs) {
@@ -623,7 +587,7 @@ function buildCreationContributions(
         title: source.labels.newBrowser,
         keywords: ["browser", "web", "preview"],
         icon: source.icons.newBrowser,
-        action: { id: "workspace.browser.new", scope: "workspace" },
+        actionId: "paseo/workspace.tab.target.browser",
       }),
     );
   }
@@ -654,7 +618,7 @@ export function buildWorkspaceCommandCenterContributions(
         title: source.labels.archiveWorkspace,
         keywords: ["archive", "workspace"],
         icon: source.icons.archiveWorkspace,
-        shortcutKeys: source.shortcuts.archiveWorkspace,
+        shortcutKeys: source.shortcutKeys("paseo/workspace.archive"),
         run: source.archiveWorkspace,
         visibility: "query",
       }),
@@ -670,8 +634,7 @@ export function buildWorkspaceCommandCenterContributions(
         title: source.isPinned ? source.labels.unpin : source.labels.pin,
         keywords: ["pin", "unpin", "favorite", "sticky"],
         icon: source.isPinned ? source.icons.unpin : source.icons.pin,
-        shortcutKeys: source.shortcuts.pinWorkspace,
-        action: { id: "workspace.pin", scope: "sidebar" },
+        actionId: "paseo/workspace.pin",
         visibility: "always",
       }),
     );
@@ -685,7 +648,7 @@ export function buildWorkspaceCommandCenterContributions(
       title: source.labels.rename,
       keywords: ["rename", "title", "name", "label"],
       icon: source.icons.rename,
-      action: { id: "workspace.rename", scope: "workspace" },
+      actionId: "paseo/workspace.rename",
       visibility: "query",
     }),
     buildWorkspaceCallback({
@@ -725,7 +688,7 @@ export function buildWorkspaceCommandCenterContributions(
         title: source.labels.showSetup,
         keywords: ["setup", "provision", "install", "bootstrap"],
         icon: source.icons.showSetup,
-        action: { id: "workspace.setup.show", scope: "workspace" },
+        actionId: "paseo/workspace.setup.show",
         visibility: "query",
       }),
     );
@@ -744,8 +707,7 @@ export function buildWorkspaceCommandCenterContributions(
       title: source.labels.toggleExplorerSidebar,
       keywords: ["toggle", "sidebar", "explorer", "files", "changes"],
       icon: source.icons.explorerSidebar,
-      shortcutKeys: source.shortcuts.toggleExplorerSidebar,
-      action: { id: "sidebar.toggle.right", scope: "sidebar" },
+      actionId: "paseo/sidebar.toggle.right",
       visibility: "query",
     }),
   );
@@ -762,8 +724,7 @@ export function buildWorkspaceCommandCenterContributions(
         title: source.labels.toggleFocusMode,
         keywords: ["toggle", "focus", "zen", "distraction", "fullscreen"],
         icon: source.icons.toggleFocusMode,
-        shortcutKeys: source.shortcuts.toggleFocusMode,
-        action: { id: "workspace.focus.toggle", scope: "workspace" },
+        actionId: "paseo/workspace.focus.toggle",
         visibility: "query",
       }),
     );

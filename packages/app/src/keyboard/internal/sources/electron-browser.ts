@@ -1,10 +1,7 @@
-import {
-  type ChordState,
-  matchesKeyboardShortcutContext,
-  type KeyboardShortcutInput,
-  type ParsedShortcutBinding,
-} from "../../keyboard-shortcuts";
 import type { KeyCombo } from "../../shortcut-string";
+import type { KeyboardShortcutInput } from "../key-event";
+import type { EffectiveKeybinding, RegistryChordState } from "../keybinding-registry";
+import { evaluateWhen, toWhenClauses } from "../when";
 
 export interface BrowserShortcutPrefix {
   alt: boolean;
@@ -31,16 +28,16 @@ export interface BrowserKeyboardPolicy {
 }
 
 interface BrowserShortcutPolicyInput {
-  bindings: readonly ParsedShortcutBinding[];
-  chordState?: ChordState;
+  bindings: readonly EffectiveKeybinding[];
+  chordState?: RegistryChordState;
   isMac: boolean;
   usesDesktopBindings: boolean;
 }
 
 export function shouldPublishBrowserShortcutPolicy(input: {
   isBrowserInput: boolean;
-  nextChordState: ChordState;
-  previousChordState: ChordState;
+  nextChordState: RegistryChordState;
+  previousChordState: RegistryChordState;
 }): boolean {
   return (
     input.isBrowserInput || (input.previousChordState.step > 0 && input.nextChordState.step === 0)
@@ -131,10 +128,16 @@ function isBrowserNativeNavigationPrefix(prefix: BrowserShortcutPrefix, isMac: b
   );
 }
 
-function canCrossBrowserBoundary(binding: ParsedShortcutBinding, isMac: boolean): boolean {
-  const holdRelease = binding.action === "workspace.switcher.cycle";
+/** `false` when the binding never fires in a text field, so the pane forwards it only outside one. */
+function editableGuard(binding: EffectiveKeybinding): false | undefined {
+  return toWhenClauses(binding.when).every((clause) => clause.editable === false)
+    ? false
+    : undefined;
+}
+
+function canCrossBrowserBoundary(binding: EffectiveKeybinding, isMac: boolean): boolean {
   return binding.parsedChord.every((combo) => {
-    const prefix = prefixFromCombo(combo, isMac, binding.when?.editable, holdRelease);
+    const prefix = prefixFromCombo(combo, isMac, editableGuard(binding), binding.holdRelease);
     return prefix !== null && !isBrowserNativeNavigationPrefix(prefix, isMac);
   });
 }
@@ -163,18 +166,13 @@ function buildBrowserShortcutPrefixes(input: BrowserShortcutPolicyInput): Browse
     commandCenterOpen: false,
   };
 
-  const candidates =
-    input.chordState && input.chordState.step > 0
-      ? input.chordState.candidateIndices
-      : input.bindings.map((_, index) => index);
   const step = input.chordState?.step ?? 0;
+  const candidateIds = new Set(input.chordState?.candidateIds ?? []);
+  const candidates =
+    step > 0 ? input.bindings.filter((binding) => candidateIds.has(binding.id)) : input.bindings;
 
-  for (const index of candidates) {
-    const binding = input.bindings[index];
-    if (!binding) {
-      continue;
-    }
-    if (!matchesKeyboardShortcutContext(binding.when, context)) {
+  for (const binding of candidates) {
+    if (!evaluateWhen(binding.when, context, [])) {
       continue;
     }
     if (!canCrossBrowserBoundary(binding, input.isMac)) {
@@ -184,8 +182,7 @@ function buildBrowserShortcutPrefixes(input: BrowserShortcutPolicyInput): Browse
     if (!combo) {
       continue;
     }
-    const holdRelease = binding.action === "workspace.switcher.cycle";
-    const prefix = prefixFromCombo(combo, input.isMac, binding.when?.editable, holdRelease);
+    const prefix = prefixFromCombo(combo, input.isMac, editableGuard(binding), binding.holdRelease);
     if (!prefix) {
       continue;
     }

@@ -36,7 +36,11 @@ export async function bindCommandCenterToEnter(page: Page) {
 export async function activateSidebarHostSettingsWithKeyboard(page: Page) {
   const host = sidebarHostRowButton(page);
   await expect(host).toBeVisible();
-  await expect(host).toBeFocused();
+  const popup = page.getByTestId("combobox-desktop-container");
+  await expect(popup).toBeFocused();
+  const hostId = await host.getAttribute("id");
+  expect(hostId).toBeTruthy();
+  await expect(popup).toHaveAttribute("aria-activedescendant", hostId!);
   await page.keyboard.press("Enter");
 }
 
