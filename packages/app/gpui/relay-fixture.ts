@@ -55,7 +55,12 @@ export async function startRelayFixture(daemon: FixtureDaemon) {
     };
     const channel =
       daemon.security === "protected"
-        ? openDaemonSecureChannel(wire, { daemonKeyPair: daemonKeys, events })
+        ? openDaemonSecureChannel(wire, {
+            daemonKeyPair: daemonKeys,
+            // A client that falls back to legacy encryption must fail this check.
+            minimumMode: "protected",
+            events,
+          })
         : createDaemonChannel(wire, daemonKeys, events);
     void channel.catch(() => {});
   });
