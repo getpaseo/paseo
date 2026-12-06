@@ -288,3 +288,29 @@ This opens an isolated native window and uses a loopback peer for 128 rejected
 handshakes, 128 server closes, and 128 client closes under a 256-descriptor limit.
 It needs an active display and the GPUI npm dependencies, but no Paseo daemon.
 Without the executable path it is skipped. Its bundle and logs stay in `.artifacts/gpui/`.
+
+### Runtime globals and the relay regression
+
+V8 gives the app no web platform beyond the language: no `atob`, `btoa`,
+`TextEncoder`, `TextDecoder` or `DOMException`, and React Native's `URL` is a stub
+(its `hostname` is empty). Shared code reads all of them while it parses a
+pairing link and opens a relay session. They are installed by `bootstrap.js`,
+which `index.js` and every native fixture import first: `adapters/text-encoding.js`
+before `adapters/web-globals.js`, because the URL implementation reads
+`TextEncoder` while it loads. Add a missing global there, not behind a platform
+check in `packages/app/src`.
+
+`relay.native.test.ts` runs the real `HostRuntimeStore` inside the V8 binary.
+It imports a pairing link, confirms the new host, completes the E2EE handshake
+with a fake relay and daemon (protected and legacy endpoint security), sends an
+encrypted `ping` and reads the `pong`, then boots a second store from the saved
+registry and does it again. It needs the same executable and display as the
+WebSocket test, and no daemon:
+
+```sh
+PASEO_GPUI_TEST_BINARY="/absolute/path/to/react-native-gpui-paseo-gpui" \
+npx vitest run packages/app/gpui/relay.native.test.ts --bail=1
+```
+
+The first run bundles the whole app and takes several minutes. In tests in this
+directory `ws` resolves to React Native's 6.x, which has no `isBinary` argument.
