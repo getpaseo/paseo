@@ -1044,42 +1044,35 @@ export class PluginService {
     const isRunning = this.runtime.catalog().some((plugin) => plugin.id === pluginId);
     const shouldActivate =
       current.enabled !== false && this.configStore.get().pluginsEnabled === true;
-    if (shouldActivate) {
-      await this.restart(async () => {
-        if (isRunning) await this.stopPlugin(pluginId);
+    await this.restart(async () => {
+      if (shouldActivate && isRunning) await this.stopPlugin(pluginId);
+      try {
+        if (shouldActivate) await this.startExplicit(pluginId, candidate.directory);
+        await this.patchSource(pluginId, (currentSource) => ({
+          ...currentSource,
+          path: candidate.directory,
+        }));
+      } catch (error) {
         try {
-          await this.startExplicit(pluginId, candidate.directory);
-        } catch (error) {
-          let recoveryError: unknown;
+          if (shouldActivate) await this.stopPlugin(pluginId);
           try {
             this.errors.delete(pluginId);
             if (isRunning && this.canPublish(pluginId))
               await this.startExplicit(pluginId, source.path);
-          } catch (restoreError) {
-            recoveryError = restoreError;
           } finally {
             await managedSources.discard(candidate);
-            this.notify(pluginId);
           }
-          if (recoveryError)
-            throw new Error(
-              `Update failed: ${error instanceof Error ? error.message : String(error)}; restoring previous plugin also failed: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
-              { cause: error },
-            );
-          throw error;
+        } catch (recoveryError) {
+          throw new Error(
+            `Update failed: ${error instanceof Error ? error.message : String(error)}; restoring previous plugin also failed: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
+            { cause: recoveryError },
+          );
+        } finally {
+          this.notify(pluginId);
         }
-      });
-    }
-    const activatedSource = this.configStore.get().plugins?.[pluginId];
-    if (!activatedSource) {
-      await this.stopPlugin(pluginId);
-      await managedSources.discard(candidate);
-      throw new Error(`Plugin is no longer configured: ${pluginId}`);
-    }
-    await this.patchSource(pluginId, (currentSource) => ({
-      ...currentSource,
-      path: candidate.directory,
-    }));
+        throw error;
+      }
+    });
     this.errors.delete(pluginId);
     this.notify(pluginId);
     let warning: string | undefined;
