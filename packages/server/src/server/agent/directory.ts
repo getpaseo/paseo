@@ -8,7 +8,7 @@ import {
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 import { CursorError } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
-import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
+import { isSameOrDescendantFilterPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
@@ -268,7 +268,7 @@ export function matchesAgentSnapshotFilters(
 export function matchesAgentCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
-  return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
+  return isSameOrDescendantFilterPath(trimmed, candidateCwd);
 }
 
 export function agentQueryMatchClass(
