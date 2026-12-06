@@ -1,4 +1,5 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import { isAgentBusy, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
 import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
 import type { View } from "react-native";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
@@ -57,6 +58,11 @@ export const AgentTracks = memo(function AgentTracks({
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return agent?.backgroundWork?.count ?? 0;
+  });
+  const backgroundWorkBucket = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return agent && !isAgentTurnRunning(agent) && isAgentBusy(agent) ? "waiting" : "running";
   });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
@@ -123,7 +129,11 @@ export const AgentTracks = memo(function AgentTracks({
 
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
-      <BackgroundWorkTrack model={backgroundModel} count={backgroundWorkCount} />
+      <BackgroundWorkTrack
+        model={backgroundModel}
+        count={backgroundWorkCount}
+        bucket={backgroundWorkBucket}
+      />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack

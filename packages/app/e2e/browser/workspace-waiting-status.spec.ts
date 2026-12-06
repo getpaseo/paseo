@@ -43,22 +43,27 @@ test.describe("Waiting on background work", () => {
 
     await expect(page.getByLabel("Agent waiting").first()).toBeVisible({ timeout: 30_000 });
     await expect(page.getByLabel("Agent running")).toHaveCount(0);
+    const pill = page.getByTestId("background-work");
+    await expect(pill.getByTestId("status-waiting-ring")).toBeVisible();
+    await expect(pill.getByTestId("status-ring")).toHaveCount(0);
   });
 
   test("the row shows the waiting mark at a steady height, then the unread dot when the command ends", async ({
     page,
   }) => {
-    const subject = await seedBackgroundShellAgent("Row subject");
     const other = await seedMockAgentWorkspace({
       repoPrefix: "waiting-status-other-",
       title: "Other agent",
       initialPrompt: "Finish this turn.",
     });
-    seeded.push(subject, other);
+    seeded.push(other);
     await other.client.waitForFinish(other.agentId, 20_000);
     await other.client.clearWorkspaceAttention(other.workspaceId);
-
     await openAgentRoute(page, { workspaceId: other.workspaceId, agentId: other.agentId });
+
+    // The command's timer starts when the agent is seeded, so seed it once the app is open.
+    const subject = await seedBackgroundShellAgent("Row subject");
+    seeded.push(subject);
     const row = workspaceRow(page, subject.workspaceId);
 
     await expect(row.getByTestId("workspace-status-indicator-waiting")).toBeVisible({
