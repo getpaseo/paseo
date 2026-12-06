@@ -22,6 +22,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-source.js";
 import { readPluginManifest } from "./manifest.js";
+import { readPluginManifestIcon } from "./manifest-icon.js";
 import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
 import { PluginRuntime, type PluginWorktreeManagerRuntime } from "./runtime.js";
@@ -352,11 +353,16 @@ export class PluginService {
             running: running.has(id),
           }),
         };
-        const manifest = await readPluginManifest(path.resolve(source.path)).catch(() => null);
+        const pluginDirectory = path.resolve(source.path);
+        const manifest = await readPluginManifest(pluginDirectory).catch(() => null);
         if (manifest) {
           item.name = manifest.name;
           item.description = manifest.description;
           item.icon = manifest.icon;
+          if (manifest.icon) {
+            const iconDataUrl = await readPluginManifestIcon(pluginDirectory, manifest.icon);
+            if (iconDataUrl) item.iconDataUrl = iconDataUrl;
+          }
           item.media = manifest.media;
         }
         item.installation = await this.managedSources

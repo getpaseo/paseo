@@ -8015,6 +8015,7 @@ export const PluginListItemSchema = z.object({
   id: PluginIdSchema,
   name: z.string().optional(),
   icon: z.string().optional(),
+  iconDataUrl: z.string().optional(),
   media: z.array(z.string()).optional(),
   description: z.string().optional(),
   path: z.string(),

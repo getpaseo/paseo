@@ -907,6 +907,50 @@ export default function contribute(server) {
     await service.stopAllPlugins();
   });
 
+  it("resolves a local plugin manifest PNG icon to iconDataUrl in listPlugins", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const valid = await createPlugin("with-icon", "export default () => () => {};");
+    const broken = await createPlugin("bad-icon", "export default () => () => {};");
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00,
+    ]);
+    await mkdir(path.join(valid, "assets"), { recursive: true });
+    await writeFile(path.join(valid, "assets", "icon.png"), png);
+    await writeFile(
+      path.join(valid, "paseo-plugin.json"),
+      JSON.stringify({ id: "with-icon", name: "With Icon", icon: "assets/icon.png" }),
+    );
+    await writeFile(path.join(broken, "icon.png"), "not a png");
+    await writeFile(
+      path.join(broken, "paseo-plugin.json"),
+      JSON.stringify({ id: "bad-icon", icon: "icon.png" }),
+    );
+    const service = createService(home, {
+      "with-icon": { source: "directory", path: valid },
+      "bad-icon": { source: "directory", path: broken },
+    });
+
+    await service.start();
+
+    expect(
+      (await service.listPlugins()).map(({ id, icon, iconDataUrl }) => ({
+        id,
+        icon,
+        iconDataUrl,
+      })),
+    ).toEqual([
+      { id: "bad-icon", icon: "icon.png", iconDataUrl: undefined },
+      {
+        id: "with-icon",
+        icon: "assets/icon.png",
+        iconDataUrl: `data:image/png;base64,${png.toString("base64")}`,
+      },
+    ]);
+    await service.stopAllPlugins();
+  });
+
   it("names a missing explicit directory instead of trying a managed source", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);

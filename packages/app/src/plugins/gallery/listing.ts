@@ -70,6 +70,21 @@ export function formatPluginDate(iso: string): string {
   });
 }
 
+const PLUGIN_ICON_DATA_URL_PREFIX = "data:image/png;base64,";
+
+function localPluginIconDataUrl(value: string | undefined): string | undefined {
+  if (!value || !value.startsWith(PLUGIN_ICON_DATA_URL_PREFIX)) return undefined;
+  return value.length > PLUGIN_ICON_DATA_URL_PREFIX.length ? value : undefined;
+}
+
+/** Icon URI for a plugin: the listing's hosted icon, falling back to the host's local icon data URL. */
+export function installedPluginIcon(
+  plugin: Pick<PluginListItem, "iconDataUrl"> | undefined,
+  listing?: Pick<PluginListing, "icon">,
+): string | undefined {
+  return listing?.icon ?? localPluginIconDataUrl(plugin?.iconDataUrl);
+}
+
 /** The registry listing an installed plugin came from, if it came from one. */
 export function installedListingId(plugin: PluginListItem): string | undefined {
   const identity = plugin.installation?.identity;
