@@ -465,7 +465,8 @@ test.describe("Sidebar project grouping", () => {
         .click();
       await expect(page.getByText("Verified matches", { exact: true })).toBeVisible();
       const backdrop = page.getByRole("button", { name: "Bottom sheet backdrop", exact: true });
-      await backdrop.click({ position: { x: 24, y: 24 } });
+      await expect(backdrop).toHaveCount(1);
+      await backdrop.press("Enter");
       await expect(sheet).toBeHidden();
       await expect(backdrop).toHaveCount(0);
       await expect(page).toHaveURL(workspaceUrl);
