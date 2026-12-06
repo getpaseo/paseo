@@ -8,6 +8,7 @@ import path from "node:path";
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
 const appearanceFixture = process.env.PASEO_GPUI_TEST_SCENE === "appearance";
+const allowSend = process.env.PASEO_GPUI_TEST_ALLOW_SEND === "1";
 let socket: WebSocket;
 let nextId = 0;
 interface Node {
@@ -186,7 +187,7 @@ async function openWorkspaceAndWaitForComposer(workspaceRow: Node): Promise<Node
   return (await nodes()).find((node) => node.component === "TextInput")!;
 }
 
-test.skipIf(!endpoint || appearanceFixture)(
+test.skipIf(!endpoint || appearanceFixture || !allowSend)(
   "real Paseo submits the composer on Enter and inserts a newline on Shift+Enter",
   async () => {
     await expect
@@ -244,6 +245,7 @@ test.skipIf(!endpoint || appearanceFixture)(
     const rows = (await nodes()).filter((n) => n.testID.startsWith("sidebar-workspace-row-"));
     const firstInput = await openWorkspaceAndWaitForComposer(rows[0]!);
     const firstTitle = (await nodes()).find((n) => n.testID === "workspace-header-title")?.text;
+    const original = (await request<{ text: string }>("getProps", { tag: firstInput.tag })).text;
 
     await request("click", { tag: firstInput.tag });
     await request("press", { key: "secondary-a" });
@@ -282,6 +284,12 @@ test.skipIf(!endpoint || appearanceFixture)(
       await request("click", { tag: firstInput.tag });
       await request("press", { key: "secondary-a" });
       await request("press", { key: "backspace" });
+      if (original) await request("type", { tag: firstInput.tag, text: original });
+      await expect
+        .poll(
+          async () => (await request<{ text: string }>("getProps", { tag: firstInput.tag })).text,
+        )
+        .toBe(original);
     }
   },
   45_000,

@@ -115,6 +115,7 @@ import {
   applyDictationTranscript,
   computeCanStartDictation,
   resolveAlternateSendAction,
+  resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveMessageInputEnterAction,
@@ -460,14 +461,6 @@ function SendButtonContent({
       uniProps={iconAccentForegroundMapping}
     />
   );
-}
-
-function resolveComposerSubmitBehavior(
-  shouldSubmitOnEnter: boolean,
-  sendShortcut: SendShortcut,
-): EditingTextInputProps["submitBehavior"] {
-  if (!shouldSubmitOnEnter || sendShortcut !== "enter" || isWeb) return undefined;
-  return "submit";
 }
 
 interface DesktopKeyPressContext {
@@ -1928,7 +1921,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
     const shouldSubmitOnEnter = supportsConfigurableComposerSendKeys && !isCompact;
-    const composerSubmitBehavior = resolveComposerSubmitBehavior(shouldSubmitOnEnter, sendShortcut);
+    const composerSubmitBehavior = resolveComposerSubmitBehavior(
+      shouldSubmitOnEnter,
+      sendShortcut,
+      isWeb,
+    );
 
     const handleDesktopKeyPress = useCallback(
       (event: WebTextInputKeyPressEvent) => {

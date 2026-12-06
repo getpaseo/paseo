@@ -3,7 +3,7 @@ import "@formatjs/intl-datetimeformat/polyfill-force.js";
 import "@formatjs/intl-datetimeformat/locale-data/en.js";
 import "@formatjs/intl-datetimeformat/add-all-tz.js";
 import { afterEach, expect, test } from "vitest";
-import { setDefaultTimeZone } from "./intl-timezone";
+import { applySystemTimeZone, setDefaultTimeZone } from "./intl-timezone";
 
 afterEach(() => setDefaultTimeZone("UTC"));
 
@@ -21,3 +21,16 @@ test.each([
 test("does not silently replace an invalid system timezone", () => {
   expect(() => setDefaultTimeZone("Invalid/Zone")).toThrow(RangeError);
 });
+
+test.each([
+  [":/etc/localtime", "UTC"],
+  ["EST5EDT,M3.2.0,M11.1.0", "UTC"],
+  ["Europe/Berlin", "Europe/Berlin"],
+  ["GMT", "UTC"],
+])(
+  "falls back to UTC on startup when host timezone %s is unsupported by FormatJS",
+  (systemZone, expectedZone) => {
+    expect(applySystemTimeZone(systemZone)).toBe(expectedZone);
+    expect(new Intl.DateTimeFormat("en").resolvedOptions().timeZone).toBe(expectedZone);
+  },
+);

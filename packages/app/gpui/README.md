@@ -164,8 +164,10 @@ and builds the C++ runtime when needed; release packaging has not been verified 
 
 Verified on Linux x86_64 and macOS arm64: all 24 app routes in the bundle, connection to the
 daemon, the real project/workspace sidebar, opening an existing workspace,
-existing message rendering, and native composer typing/deletion. The native
-regression test restores the draft and does not send a message. Rust tests cover
+existing message rendering, and native composer typing/deletion. The default native
+regression restores existing drafts and does not send a message (an opt-in
+Enter-to-send check sends a disposable test message when
+`PASEO_GPUI_TEST_ALLOW_SEND=1` is set). Rust tests cover
 SHA-256/random-byte bounds and real SQLite parameter binding/transaction rollback.
 The macOS build also passed draft restoration after restarting the native process.
 
@@ -256,8 +258,12 @@ PASEO_GPUI_TEST_URL=ws://127.0.0.1:PORT PASEO_GPUI_TEST_TOKEN=local-test \
 npx vitest run packages/app/gpui/native.test.ts --bail=1
 ```
 
-Without a driver URL the test is skipped. Put diagnostic logs/captures in
-`.artifacts/gpui/`; do not commit them or publish private workspace contents as QA.
+Without a driver URL the test is skipped. The default suite restores drafts and
+sends no messages; to include the Enter-to-send test (which clears the composer
+and sends `GPUI Enter <timestamp>\nline2` to the first workspace), run against a
+disposable workspace and session with `PASEO_GPUI_TEST_ALLOW_SEND=1`. Put
+diagnostic logs/captures in `.artifacts/gpui/`; do not commit them or publish
+private workspace contents as QA.
 
 For border and hover regressions, bundle the isolated scene from `packages/app/gpui`:
 

@@ -88,13 +88,24 @@ impl NativePaseoDesktopSpec for PaseoDesktop {
     }
     fn timezone(&self) -> Result<String, ModuleError> {
         if let Ok(zone) = std::env::var("TZ") {
-            if !zone.is_empty() {
-                return Ok(zone.trim_start_matches(':').into());
+            let trimmed = zone.trim();
+            if !trimmed.is_empty() {
+                if let Some(path) = trimmed.strip_prefix(':') {
+                    if let Some(iana) = zoneinfo_name(std::path::Path::new(path)) {
+                        return Ok(iana);
+                    }
+                    if let Ok(target) = std::fs::read_link(path) {
+                        if let Some(iana) = zoneinfo_name(&target) {
+                            return Ok(iana);
+                        }
+                    }
+                }
+                return Ok(trimmed.trim_start_matches(':').into());
             }
         }
         if let Ok(path) = std::fs::read_link("/etc/localtime") {
-            if let Some((_, zone)) = path.to_string_lossy().split_once("/zoneinfo/") {
-                return Ok(zone.into());
+            if let Some(iana) = zoneinfo_name(&path) {
+                return Ok(iana);
             }
         }
         Ok(std::fs::read_to_string("/etc/timezone")
@@ -121,6 +132,13 @@ impl NativePaseoDesktopSpec for PaseoDesktop {
             .map_err(|error| ModuleError::new(error.to_string()))?;
         Ok(bytes.into_iter().map(f64::from).collect())
     }
+}
+
+fn zoneinfo_name(path: &std::path::Path) -> Option<String> {
+    path.to_string_lossy()
+        .split_once("/zoneinfo/")
+        .map(|(_, zone)| zone.trim().to_owned())
+        .filter(|zone| !zone.is_empty())
 }
 
 #[cfg(test)]
