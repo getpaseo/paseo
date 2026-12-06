@@ -132,6 +132,7 @@ describe("listing presentation", () => {
     expect(listingImages(entry, "en-US")).toEqual(["https://cdn.test/en.png"]);
     expect(listingImages(entry, "zh-CN")).toEqual(["https://cdn.test/zh.png"]);
     expect(listingImages(entry, "fr-CA")).toEqual(["https://cdn.test/fr.png"]);
+    expect(listingImages(entry, "ja")).toEqual(["https://cdn.test/en.png"]);
     expect(listingImages(entry, "ko")).toEqual(["https://cdn.test/en.png"]);
 
     expect(listingFirstImage(entry, "en")).toBe("https://cdn.test/en.png");

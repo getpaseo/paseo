@@ -1,6 +1,7 @@
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
@@ -41,11 +42,11 @@ const avatar = 'src="https://github.com/acme.png?size=80"';
 /** Renders a card on a page at `path`, inside the router and language provider every page has. */
 async function renderOnPage(card: ReactElement, path = "/"): Promise<string> {
   const rootRoute = createRootRoute();
-  const localeRoute = createRootRoute({
+  const localeRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/{-$locale}",
     component: () => createElement(LocaleProvider, null, card),
-  } as never);
+  });
   const router = createRouter({
     routeTree: rootRoute.addChildren([localeRoute]),
     history: createMemoryHistory({ initialEntries: [path] }),

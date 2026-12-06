@@ -41,14 +41,17 @@ export function listingSource(listing: PluginListing): string {
   return listing.artifact.package ?? listing.repository.url;
 }
 
-/** Image media in display order for `language`. Videos are left to the website. */
+/** Image media in display order for `language`, falling back to default images when localized media is video-only. */
 export function listingImages(listing: PluginListing, language: string): string[] {
-  return pluginLocalizedMedia(listing, language).filter((url) => pluginMediaKind(url) === "image");
+  const media = pluginLocalizedMedia(listing, language);
+  const images = media.filter((url) => pluginMediaKind(url) === "image");
+  if (images.length > 0 || media === listing.media) return images;
+  return listing.media.filter((url) => pluginMediaKind(url) === "image");
 }
 
 /** First image URL for a card thumbnail in `language`, falling back to default media if localized media is video-only. */
 export function listingFirstImage(listing: PluginListing, language: string): string | undefined {
-  return pluginFirstMediaImage(listing, language);
+  return pluginFirstMediaImage({ plugin: listing, locale: language });
 }
 
 /** "1.1k" style counts: one decimal below ten thousand, whole thousands above. */

@@ -432,31 +432,44 @@ describe("plugin registry helpers", () => {
     expect(pluginLocalizedMedia(translated, "fr-BE")).toEqual([frImg]);
     expect(pluginLocalizedMedia(translated, "ja")).toEqual([enVid, enImg]);
     expect(pluginLocalizedMedia(translated, "ko")).toEqual([enVid, enImg]);
-
-    expect(pluginFirstMediaImage(translated, "en")).toBe(enImg);
-    expect(pluginFirstMediaImage(translated, "zh-CN")).toBe(zhCnImg);
-    expect(pluginFirstMediaImage(translated, "fr-CA")).toBe(enImg);
     expect(
-      pluginFirstMediaImage(
+      pluginLocalizedMedia(
         {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: {
+            "zh-CN": { media: [] },
+            zh: { media: [zhCnImg] },
+          },
+        },
+        "zh-CN",
+      ),
+    ).toEqual([enImg]);
+
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "en" })).toBe(enImg);
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "zh-CN" })).toBe(zhCnImg);
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "fr-CA" })).toBe(enImg);
+    expect(
+      pluginFirstMediaImage({
+        plugin: {
           ...LEGACY_PLUGIN,
           media: [enImg],
           translations: { "zh-CN": { media: ["data:image/png;base64,AAAA", zhCnImg] } },
         },
-        "zh-CN",
-        (url) => url.startsWith("https://"),
-      ),
+        locale: "zh-CN",
+        isAllowedUrl: (url) => url.startsWith("https://"),
+      }),
     ).toBe(zhCnImg);
     expect(
-      pluginFirstMediaImage(
-        {
+      pluginFirstMediaImage({
+        plugin: {
           ...LEGACY_PLUGIN,
           media: [enImg],
           translations: { "zh-CN": { media: ["./relative.png"] } },
         },
-        "zh-CN",
-        (url) => url.startsWith("https://"),
-      ),
+        locale: "zh-CN",
+        isAllowedUrl: (url) => url.startsWith("https://"),
+      }),
     ).toBe(enImg);
 
     expect(pluginHasMediaUrl(translated, enImg)).toBe(true);

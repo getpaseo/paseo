@@ -72,7 +72,11 @@ export function firstMediaImage(
   plugin: Plugin,
   locale: Locale = DEFAULT_LOCALE,
 ): string | undefined {
-  return pluginFirstMediaImage(plugin, locale, (url) => Boolean(pluginOverviewUrl(url)));
+  return pluginFirstMediaImage({
+    plugin,
+    locale,
+    isAllowedUrl: (url) => Boolean(pluginOverviewUrl(url)),
+  });
 }
 export function getPluginsInCategory(plugins: Plugin[], slug: string): Plugin[] {
   return plugins.filter((plugin) => plugin.categories.includes(slug));

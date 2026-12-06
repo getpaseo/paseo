@@ -161,11 +161,17 @@ function isEnglishLocale(locale: string): boolean {
   return translationBaseTag(locale).toLowerCase() === "en";
 }
 
-function resolveTranslationField<T>(
-  plugin: Pick<PluginListing, "translations">,
-  locale: string,
-  pick: (entry: PluginListingTranslation) => T | undefined,
-): T | undefined {
+interface TranslationFieldLookup<T> {
+  plugin: Pick<PluginListing, "translations">;
+  locale: string;
+  pick: (entry: PluginListingTranslation) => T | undefined;
+}
+
+function resolveTranslationField<T>({
+  plugin,
+  locale,
+  pick,
+}: TranslationFieldLookup<T>): T | undefined {
   if (isEnglishLocale(locale)) return undefined;
   const translations = plugin.translations;
   if (!translations) return undefined;
@@ -203,9 +209,10 @@ export function pluginLocalizedText(
   locale: string,
 ): { name: string; description: string } {
   return {
-    name: resolveTranslationField(plugin, locale, (entry) => entry.name) ?? plugin.name,
+    name: resolveTranslationField({ plugin, locale, pick: (entry) => entry.name }) ?? plugin.name,
     description:
-      resolveTranslationField(plugin, locale, (entry) => entry.description) ?? plugin.description,
+      resolveTranslationField({ plugin, locale, pick: (entry) => entry.description }) ??
+      plugin.description,
   };
 }
 
@@ -217,22 +224,25 @@ export function pluginLocalizedMedia(
   plugin: Pick<PluginListing, "media" | "translations">,
   locale: string,
 ): string[] {
-  return (
-    resolveTranslationField(plugin, locale, (entry) =>
-      entry.media && entry.media.length > 0 ? entry.media : undefined,
-    ) ?? plugin.media
-  );
+  const localized = resolveTranslationField({ plugin, locale, pick: (entry) => entry.media });
+  return localized && localized.length > 0 ? localized : plugin.media;
+}
+
+export interface PluginFirstMediaImageOptions {
+  plugin: Pick<PluginListing, "media" | "translations">;
+  locale: string;
+  isAllowedUrl?: (url: string) => boolean;
 }
 
 /**
  * First image URL for card thumbnails and social previews in `locale`. Falls back to default
  * `media`'s first image if localized `media` has no allowed image (such as a video-only entry).
  */
-export function pluginFirstMediaImage(
-  plugin: Pick<PluginListing, "media" | "translations">,
-  locale: string,
-  isAllowedUrl?: (url: string) => boolean,
-): string | undefined {
+export function pluginFirstMediaImage({
+  plugin,
+  locale,
+  isAllowedUrl,
+}: PluginFirstMediaImageOptions): string | undefined {
   const localized = pluginLocalizedMedia(plugin, locale);
   const localizedImage = localized.find((url) => isAllowedImageUrl(url, isAllowedUrl));
   if (localizedImage) return localizedImage;
