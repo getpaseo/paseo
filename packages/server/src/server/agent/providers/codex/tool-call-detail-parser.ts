@@ -12,6 +12,7 @@ import {
   ToolShellOutputSchema,
   ToolWriteInputSchema,
   ToolWriteOutputSchema,
+  type ParsedToolSearchInput,
   toEditToolDetail,
   toReadToolDetail,
   toSearchToolDetail,
@@ -181,7 +182,7 @@ const CodexToolDetailPass2Schema = z.union([
     toSearchToolDetail({ input, toolName: "search" }),
   ),
   toolDetailBranchByNameWithCwd("web_search", ToolSearchInputSchema, z.unknown(), (input, output) =>
-    withCodexWebResults(toSearchToolDetail({ input, toolName: "web_search" }), output),
+    toCodexWebSearchDetail(input, output),
   ),
   CodexSpeakToolDetailSchema,
 ]);
@@ -192,20 +193,19 @@ const CodexWebSearchHitSchema = z
   .object({ url: z.string().min(1), title: z.string().nullable().optional() })
   .passthrough();
 
-function withCodexWebResults(
-  detail: ToolCallDetail | undefined,
+const CodexWebSearchResultsSchema = z.object({ results: z.array(z.unknown()) });
+
+function toCodexWebSearchDetail(
+  input: ParsedToolSearchInput | null,
   output: unknown,
 ): ToolCallDetail | undefined {
-  if (detail?.type !== "search" || typeof output !== "object" || output === null) {
-    return detail;
-  }
-  const results = (output as { results?: unknown }).results;
-  if (!Array.isArray(results)) {
-    return detail;
+  const results = CodexWebSearchResultsSchema.safeParse(output);
+  if (!results.success) {
+    return toSearchToolDetail({ input, toolName: "web_search" });
   }
   const webResults: Array<{ title: string; url: string }> = [];
   const seen = new Set<string>();
-  for (const entry of results) {
+  for (const entry of results.data.results) {
     const hit = CodexWebSearchHitSchema.safeParse(entry);
     if (!hit.success || seen.has(hit.data.url)) {
       continue;
@@ -213,7 +213,10 @@ function withCodexWebResults(
     seen.add(hit.data.url);
     webResults.push({ title: hit.data.title?.trim() || hit.data.url, url: hit.data.url });
   }
-  return webResults.length > 0 ? { ...detail, webResults } : detail;
+  if (webResults.length === 0) {
+    return toSearchToolDetail({ input, toolName: "web_search" });
+  }
+  return { type: "search", query: input?.query ?? "", toolName: "web_search", webResults };
 }
 
 export function deriveCodexToolDetail(params: {
