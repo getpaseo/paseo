@@ -22,8 +22,6 @@ import {
   type OmpUsageReport,
 } from "./omp.js";
 
-const SNAPSHOT_CONSUME_TTL_MS = 30_000;
-
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",
   "openai-codex": "OpenAI Codex",
@@ -52,12 +50,6 @@ interface MappedAccount {
   key: string;
   label: string;
   report: UsageReport;
-}
-
-interface CachedSnapshot {
-  at: number;
-  entries: Map<string, MappedAccount>;
-  unconsumed: Set<string>;
 }
 
 type LoadedSnapshot =
@@ -524,7 +516,6 @@ function modelProviderPrefix(model: string | undefined): string | undefined {
 export class OmpUsageSource {
   private readonly launches = new Map<string, ProviderLaunch>();
   private readonly inFlight = new Map<string, Promise<LoadedSnapshot>>();
-  private readonly latest = new Map<string, CachedSnapshot>();
   private readonly timeoutMs?: number;
   private readonly killGraceMs?: number;
   private readonly baseEnv: NodeJS.ProcessEnv;
@@ -583,17 +574,6 @@ export class OmpUsageSource {
     const launch = this.launches.get(locator);
     if (!launch) throw new Error("Oh My Pi launch no longer exists");
 
-    const cached = this.latest.get(locator);
-    if (
-      cached &&
-      this.now() - cached.at < SNAPSHOT_CONSUME_TTL_MS &&
-      cached.unconsumed.has(accountKey)
-    ) {
-      cached.unconsumed.delete(accountKey);
-      const hit = cached.entries.get(accountKey);
-      if (hit) return hit.report;
-    }
-
     const loaded = await this.loadSnapshot(locator, launch, options.signal);
     if (loaded.status === "unavailable") {
       return {
@@ -605,7 +585,6 @@ export class OmpUsageSource {
       return { status: "error", error: loaded.error };
     }
 
-    this.latest.get(locator)?.unconsumed.delete(accountKey);
     const entry = loaded.entries.get(accountKey);
     if (!entry) throw new Error("Oh My Pi account no longer exists");
     return entry.report;
@@ -631,11 +610,6 @@ export class OmpUsageSource {
       if (result.status === "malformed") return { status: "malformed", error: result.error };
       if (result.status !== "ok") return { status: "error", error: result.error };
       const entries = mapPayload(result.payload, locator, this.now());
-      this.latest.set(locator, {
-        at: this.now(),
-        entries,
-        unconsumed: new Set(entries.keys()),
-      });
       return { status: "ok", entries };
     })();
 

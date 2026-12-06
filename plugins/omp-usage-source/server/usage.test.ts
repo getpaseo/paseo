@@ -332,9 +332,9 @@ describe("OmpUsageSource", () => {
       "OpenAI Codex · rejected@example.com",
     ]);
 
-    // Immediate fetch for all 5 discovered accounts consumes the discovery snapshot (1 subprocess total).
+    // Concurrent fetch for all 5 discovered accounts coalesces into one subprocess.
     const reports = await Promise.all(accounts.map((account) => source.fetch(account.input)));
-    expect(Number(await readFile(countFile, "utf8"))).toBe(1);
+    expect(Number(await readFile(countFile, "utf8"))).toBe(2);
 
     expect(reports[0]).toMatchObject({
       status: "available",
@@ -387,7 +387,49 @@ describe("OmpUsageSource", () => {
 
     // A subsequent manual refresh fetch runs omp fresh (1 new subprocess, coalesced across accounts).
     await Promise.all([source.fetch(accounts[0]!.input), source.fetch(accounts[2]!.input)]);
-    expect(Number(await readFile(countFile, "utf8"))).toBe(2);
+    expect(Number(await readFile(countFile, "utf8"))).toBe(3);
+  });
+
+  test("per-account fetch refreshes live data even immediately after an unconsumed rediscovery", async () => {
+    const pctFile = join(tempDir, "pct.txt");
+    await writeFile(pctFile, "10");
+    const fakeOmp = await writeFakeOmp(
+      "fake-omp-refresh.mjs",
+      `
+      import { readFileSync } from "node:fs";
+      const pct = Number(readFileSync(${JSON.stringify(pctFile)}, "utf8").trim());
+      process.stdout.write(JSON.stringify({
+        generatedAt: 1750000000000,
+        reports: [{
+          provider: "anthropic",
+          fetchedAt: 1750000000000,
+          limits: [{
+            id: "anthropic:5h",
+            label: "Claude 5 Hour",
+            scope: { provider: "anthropic", windowId: "5h", shared: true },
+            window: { id: "5h", label: "5 Hour", durationMs: 18000000, resetsAt: 1750018000000 },
+            amount: { used: pct, limit: 100, remaining: 100 - pct, usedFraction: pct / 100, unit: "percent" },
+            status: "ok",
+          }],
+          metadata: { email: "alice@example.com", accountId: "acct-1", orgId: "org-1" },
+        }],
+      }));
+      `,
+    );
+
+    const source = new OmpUsageSource();
+    const launch = launchOf(fakeOmp);
+    const [account] = await source.discover({ kind: "global", launch });
+    const first = await source.fetch(account!.input);
+    expect(first.status === "available" ? first.windows[0]?.usedPct : null).toBe(10);
+
+    // A second host list runs discovery while the daemon cache serves the cached report (no fetch).
+    await source.discover({ kind: "global", launch });
+    await writeFile(pctFile, "90");
+
+    // Per-account refresh skips discovery and must observe 90%, not the earlier 10% discovery snapshot.
+    const refreshed = await source.fetch(account!.input);
+    expect(refreshed.status === "available" ? refreshed.windows[0]?.usedPct : null).toBe(90);
   });
 
   test("scopes session discovery to OMP and filters by model provider while coalescing concurrent scopes", async () => {
@@ -551,6 +593,44 @@ describe("OmpUsageSource", () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     expect(isProcessAlive(pid)).toBe(false);
+  });
+
+  test("terminates wrapped command process trees when launcher exits on SIGTERM while grandchild holds stdout", async () => {
+    const childPidFile = join(tempDir, "grandchild.pid");
+    const grandchildScript = join(tempDir, "grandchild.mjs");
+    await writeFile(
+      grandchildScript,
+      `
+      import { writeFileSync } from "node:fs";
+      process.on("SIGTERM", () => {});
+      writeFileSync(${JSON.stringify(childPidFile)}, String(process.pid));
+      setInterval(() => {}, 1000);
+      `,
+      "utf8",
+    );
+    const wrapperOmp = await writeFakeOmp(
+      "wrapper-omp.mjs",
+      `
+      import { spawn } from "node:child_process";
+      spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { stdio: ["ignore", "inherit", "inherit"] });
+      process.on("SIGTERM", () => process.exit(0));
+      setInterval(() => {}, 1000);
+      `,
+    );
+
+    const source = new OmpUsageSource({ timeoutMs: 150, killGraceMs: 60 });
+    const startedAt = Date.now();
+    await expect(source.discover({ kind: "global", launch: launchOf(wrapperOmp) })).rejects.toThrow(
+      /timed out/i,
+    );
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+
+    const childPid = Number((await readFile(childPidFile, "utf8")).trim());
+    const deadline = Date.now() + 1_000;
+    while (isProcessAlive(childPid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(isProcessAlive(childPid)).toBe(false);
   });
 
   test("honors AbortSignal cancellation and terminates the child process", async () => {

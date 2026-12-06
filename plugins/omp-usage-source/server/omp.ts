@@ -167,24 +167,42 @@ export function parseOmpUsagePayload(raw: string): OmpUsageCommandResult {
   };
 }
 
+function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform === "win32") {
+    void terminateProcess(child, "SIGKILL").catch(() => undefined);
+    return;
+  }
+  if (child.pid !== undefined) {
+    try {
+      // Negative PID signals the entire process group created by `detached: true`,
+      // including grandchildren left alive after a wrapper launcher exits.
+      process.kill(-child.pid, signal);
+      return;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
 function stopChild(
   child: ChildProcess,
   killGraceMs: number,
   onForceTimer: (timer: ReturnType<typeof setTimeout>) => void,
 ): void {
-  if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32") {
-    void terminateProcess(child, "SIGKILL").catch(() => undefined);
+    signalProcessTree(child, "SIGKILL");
     return;
   }
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    return;
-  }
+  signalProcessTree(child, "SIGTERM");
+  // Do not gate on `child.exitCode`: a wrapper launcher may exit on SIGTERM while a
+  // grandchild in the same process group stays alive and keeps stdout open.
   const forceTimer = setTimeout(() => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    void terminateProcess(child, "SIGKILL").catch(() => undefined);
+    signalProcessTree(child, "SIGKILL");
   }, killGraceMs);
   forceTimer.unref?.();
   onForceTimer(forceTimer);
@@ -240,6 +258,8 @@ export async function runOmpUsageCommand(
     child = spawnProcess(launch.command, [...launch.args, "usage", "--json"], {
       env: { ...launch.env, NO_COLOR: "1" },
       stdio: ["ignore", "pipe", "pipe"],
+      // Own a process group on POSIX so timeout/abort terminates wrapped command trees.
+      detached: process.platform !== "win32",
     });
   } catch (error) {
     if (isNotFoundError(error)) return { status: "unavailable" };
@@ -258,7 +278,10 @@ export async function runOmpUsageCommand(
   let overflowed = false;
   let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
 
+  let stopping = false;
   const stop = () => {
+    if (stopping) return;
+    stopping = true;
     stopChild(child, killGraceMs, (timer) => {
       forceKillTimer = timer;
     });
@@ -322,5 +345,8 @@ export async function runOmpUsageCommand(
     clearTimeout(timeoutTimer);
     if (forceKillTimer !== undefined) clearTimeout(forceKillTimer);
     signal?.removeEventListener("abort", onAbort);
+    if (aborted || timedOut || overflowed) {
+      signalProcessTree(child, "SIGKILL");
+    }
   }
 }
