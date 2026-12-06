@@ -22,6 +22,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -31,6 +32,7 @@ import { spawnSync } from "node:child_process";
 import * as pty from "node-pty";
 import xterm from "@xterm/headless";
 import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
@@ -652,6 +654,39 @@ describe("createTerminal", () => {
     expect(session.getExitInfo()).toEqual(exitInfo);
   });
 
+  it.runIf(isPlatform("win32"))(
+    "starts a ConPTY program when the event loop stalls past five seconds after spawn",
+    async () => {
+      // node-pty reports the ConPTY output worker ready by a worker message, and failed the
+      // spawn with exit code -1 when that message came after 5 s. A loaded runner delays it
+      // that long; blocking the event loop for 6 s makes the delay certain. Spawning and
+      // blocking inside a check-phase callback makes the next loop iteration start with the
+      // timers phase, so the old 5 s timer always runs before the worker message is delivered.
+      const child = await new Promise<pty.IPty>((resolve) => {
+        setImmediate(() => {
+          const spawned = pty.spawn(process.execPath, ["-e", "process.stdout.write('STARTED')"], {
+            cols: 80,
+            rows: 24,
+            cwd: realpathSync(tmpdir()),
+          });
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
+          resolve(spawned);
+        });
+      });
+      let output = "";
+      child.onData((data) => {
+        output += data;
+      });
+      const exited = new Promise<number>((resolve) => {
+        child.onExit(({ exitCode }) => resolve(exitCode));
+      });
+
+      expect(await exited).toBe(0);
+      expect(output).toContain("STARTED");
+    },
+    30_000,
+  );
+
   it("retains the final lines after output far exceeds the recent-output char cap", async () => {
     // Emit many small chunks whose total length is well past the 16000-char
     // recent-output cap, so the chunk-trimming path runs repeatedly. The final
@@ -672,16 +707,12 @@ describe("createTerminal", () => {
     );
 
     // Poll the parsed buffer until the final line lands, so the exit summary
-    // (which reads the headless buffer) can't race the async xterm parse.
-    const finalLineParsed = (): boolean =>
-      session.captureLines({ start: -12 }).lines.some((line) => line.includes("line-2999"));
-    const deadline = Date.now() + 10000;
-    while (!finalLineParsed()) {
-      if (Date.now() > deadline) {
-        throw new Error("Timed out waiting for the final line to be parsed");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    // (which reads the headless buffer) can't race the async xterm parse. On a
+    // loaded Windows runner these 3000 writes take from under 1s to over 10s.
+    // A failure here prints the last rows, which shows how far the output got.
+    await expect
+      .poll(() => session.captureLines({ start: -12 }).lines, { timeout: 25_000, interval: 20 })
+      .toContainEqual("line-2999");
 
     const exitInfo = await new Promise<NonNullable<ReturnType<TerminalSession["getExitInfo"]>>>(
       (resolve) => {
@@ -1185,6 +1216,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
 
       const env = buildTerminalEnvironment({
         shell: "/bin/zsh",
+        env: {},
         baseEnv: {
           HOME: homeDir,
           PATH: `${appDir}:${appDir}/usr/sbin:/usr/local/bin:/usr/bin:/bin`,
@@ -1215,6 +1247,47 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       expect(result.stdout.trim()).toBe("sh");
     },
   );
+
+  it("derives COLORFGBG from defaultColors unless already set in env", () => {
+    const defaultEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(defaultEnv.COLORFGBG).toBe("15;0");
+
+    const lightEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
+      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(lightEnv.COLORFGBG).toBe("0;15");
+
+    const darkEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
+      defaultColors: { foreground: "#fafafa", background: "#181b1a" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(darkEnv.COLORFGBG).toBe("15;0");
+
+    const explicitEnv = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORFGBG: "7;0" },
+      baseEnv: { PATH: "/usr/bin:/bin" },
+      defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(explicitEnv.COLORFGBG).toBe("7;0");
+  });
 
   it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
     const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-command-finished-home-"));
@@ -1536,6 +1609,98 @@ describe("terminal activity interruption", () => {
     session.send({ type: "input", data });
 
     expect(session.getActivity()).toMatchObject({ state: "working" });
+  });
+});
+
+describe("killAndWait", () => {
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // A program that ignores SIGHUP, so only a hard kill ends it.
+  async function startStubbornProgram() {
+    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-wait-"));
+    temporaryDirs.push(dir);
+    const pidFile = join(dir, "program.pid");
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: dir,
+        name: "Stubborn",
+        command: process.execPath,
+        args: [
+          "-e",
+          `process.on("SIGHUP", () => {});
+           require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+           setInterval(() => {}, 1e9);`,
+        ],
+      }),
+    );
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(pidFile) && Date.now() < deadline) await delay(50);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    return { session, pid };
+  }
+
+  // The worker's shutdown and "Restart and close terminals" end every terminal with
+  // killAndWait and then exit, so the program must be gone when it resolves.
+  it("ends a program that survives the soft kill before it resolves", async () => {
+    const { session, pid } = await startStubbornProgram();
+    expect(isAlive(pid)).toBe(true);
+
+    await session.killAndWait({ gracefulTimeoutMs: 0 });
+
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  // The terminal worker's shutdown calls killAndWait and exits at once. On Windows, node-pty's
+  // kill reports an exit when it closes the console, and kills the program only later, from a
+  // helper process whose report the exited worker never receives.
+  it("ends the program before the process that called it exits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-exit-"));
+    temporaryDirs.push(dir);
+    const pidFile = join(dir, "program.pid");
+    const script = join(dir, "kill-and-exit.mts");
+    const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
+    const program = `process.on("SIGHUP", () => {});
+      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      setInterval(() => {}, 1e9);`;
+    writeFileSync(
+      script,
+      `import { existsSync } from "node:fs";
+       import { setTimeout as delay } from "node:timers/promises";
+       const { createTerminal } = await import(${JSON.stringify(terminalModule)});
+       const session = await createTerminal({
+         workspaceId: "ws-test",
+         cwd: ${JSON.stringify(dir)},
+         name: "Stubborn",
+         command: process.execPath,
+         args: ["-e", ${JSON.stringify(program)}],
+       });
+       const deadline = Date.now() + 10_000;
+       while (!existsSync(${JSON.stringify(pidFile)}) && Date.now() < deadline) await delay(50);
+       await session.killAndWait();
+       process.exit(0);`,
+    );
+    const caller = spawnSync(process.execPath, ["--import", "tsx", script], {
+      cwd: join(import.meta.dirname, "../.."),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(caller.status, caller.stderr).toBe(0);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    try {
+      const deadline = Date.now() + 5_000;
+      while (isAlive(pid) && Date.now() < deadline) await delay(100);
+      expect(isAlive(pid)).toBe(false);
+    } finally {
+      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+    }
   });
 });
 

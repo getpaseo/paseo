@@ -1,4 +1,4 @@
-import type { KeyboardShortcutInput } from "../keyboard-shortcuts";
+import type { KeyboardShortcutInput } from "./key-event";
 
 export interface KeyboardInputEvent extends KeyboardShortcutInput {
   isComposing?: boolean;

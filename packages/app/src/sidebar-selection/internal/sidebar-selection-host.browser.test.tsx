@@ -13,11 +13,8 @@ import type { ToastApi } from "@/components/toast-host";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { i18n } from "@/i18n/i18next";
 import { dispatchTopOverlayKeyDown } from "@/keyboard";
-import {
-  KeyboardActionDispatcherProvider,
-  useKeyboardActionDispatcher,
-} from "@/keyboard/keyboard-action-dispatcher-context";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
+import { ActionRegistryProvider, useActionHandler } from "@/actions";
+import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
@@ -27,6 +24,7 @@ import {
   useSidebarSelectionStore,
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
+import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -65,21 +63,13 @@ function makeEntry(id: string): SidebarWorkspaceEntry {
   };
 }
 
-let capturedDispatcher: ReturnType<typeof useKeyboardActionDispatcher> | null = null;
+let core: CoreRegistries | null = null;
 let capturedSidebarToast: ToastApi | null = null;
 let fallbackArchiveCount = 0;
 
 function FallbackArchiveProbe() {
-  capturedDispatcher = useKeyboardActionDispatcher();
-  useKeyboardActionHandler({
-    handlerId: "test-global-workspace-archive-fallback",
-    actions: ["workspace.archive"],
-    enabled: true,
-    priority: 0,
-    handle: () => {
-      fallbackArchiveCount += 1;
-      return true;
-    },
+  useActionHandler("paseo/workspace.archive", () => {
+    fallbackArchiveCount += 1;
   });
   return null;
 }
@@ -126,7 +116,10 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
   );
 }
 
-function mountHost(entries: readonly SidebarWorkspaceEntry[]) {
+function mountHost(
+  entries: readonly SidebarWorkspaceEntry[],
+  sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
+) {
   const entriesByKey = new Map(entries.map((entry) => [entry.workspaceKey, entry]));
   releaseVisibleKeys = registerSidebarVisibleWorkspaceKeysReader(() =>
     entries.map((entry) => entry.workspaceKey),
@@ -134,15 +127,17 @@ function mountHost(entries: readonly SidebarWorkspaceEntry[]) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement("div");
   // Give the sidebar room so the floating selection bar sits below the rows instead of on them.
-  container.style.cssText = "display:flex;flex-direction:column;width:320px;height:640px;";
+  container.style.cssText = `display:flex;flex-direction:column;width:${sidebarWidth}px;height:640px;`;
   document.body.appendChild(container);
   root = createRoot(container);
+  const registries = createCoreRegistries();
+  core = registries;
   act(() => {
     root?.render(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider>
-            <KeyboardActionDispatcherProvider>
+            <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
               <FallbackArchiveProbe />
               <ToastProvider>
                 <SidebarToastRegion active>
@@ -153,7 +148,7 @@ function mountHost(entries: readonly SidebarWorkspaceEntry[]) {
                   <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
                 </SidebarToastRegion>
               </ToastProvider>
-            </KeyboardActionDispatcherProvider>
+            </ActionRegistryProvider>
           </SafeAreaProvider>
         </I18nextProvider>
       </QueryClientProvider>,
@@ -162,7 +157,7 @@ function mountHost(entries: readonly SidebarWorkspaceEntry[]) {
 }
 
 afterEach(() => {
-  capturedDispatcher = null;
+  core = null;
   capturedSidebarToast = null;
   fallbackArchiveCount = 0;
   navigatedKeys = [];
@@ -184,6 +179,12 @@ function row(id: string): HTMLElement {
   );
   if (!element) throw new Error(`Row ${id} is not mounted`);
   return element;
+}
+
+function rectOf(testID: string): DOMRect {
+  const element = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+  if (!element) throw new Error(`${testID} is not mounted`);
+  return element.getBoundingClientRect();
 }
 
 function selectedIds(): string[] {
@@ -218,14 +219,24 @@ async function slowClick(element: HTMLElement) {
 const MOD_KEY = getShortcutOs() === "mac" ? "Meta" : "Control";
 
 describe("sidebar workspace row presses", () => {
-  it("enters select mode on the Cmd/Ctrl+clicked row alone and toggles rows without navigating", async () => {
+  it("navigates on Cmd/Ctrl+click and Cmd/Ctrl+Shift+click outside select mode, and toggles with Cmd/Ctrl+click once active", async () => {
     mountHost(["a", "b", "c", "d"].map(makeEntry));
 
     await userEvent.click(row("a"));
     expect(navigatedKeys).toEqual(["srv:a"]);
     expect(useSidebarSelectionStore.getState().active).toBe(false);
 
+    // Cmd/Ctrl+click (and Cmd/Ctrl+Shift+click) must not enter select mode from idle.
     await userEvent.click(row("c"), { modifiers: [MOD_KEY] });
+    expect(useSidebarSelectionStore.getState().active).toBe(false);
+    expect(navigatedKeys).toEqual(["srv:a", "srv:c"]);
+
+    await userEvent.click(row("d"), { modifiers: [MOD_KEY, "Shift"] });
+    expect(useSidebarSelectionStore.getState().active).toBe(false);
+    expect(navigatedKeys).toEqual(["srv:a", "srv:c", "srv:d"]);
+
+    // Once select mode is entered (e.g. via Shift+click), Cmd/Ctrl+click and plain clicks toggle.
+    await userEvent.click(row("c"), { modifiers: ["Shift"] });
     expect(selectedIds()).toEqual(["c"]);
 
     await userEvent.click(row("b"), { modifiers: [MOD_KEY] });
@@ -238,31 +249,38 @@ describe("sidebar workspace row presses", () => {
     // Plain clicks keep toggling while select mode is on.
     await userEvent.click(row("a"));
     expect(selectedIds()).toEqual(["a", "b", "d"]);
-    expect(navigatedKeys).toEqual(["srv:a"]);
+    expect(navigatedKeys).toEqual(["srv:a", "srv:c", "srv:d"]);
   });
 
-  it("selects on the first modifier or select-mode click after an earlier gesture ended as a long press", async () => {
-    mountHost(["a", "b"].map(makeEntry));
+  it("selects on the first Shift+click or select-mode click after an earlier gesture ended as a long press", async () => {
+    mountHost(["a", "b", "c"].map(makeEntry));
 
     // A scroll, swipe, drag, or long-press menu leaves the flag set without firing onPress.
     // Ctrl+click on Windows/Linux gets no press-in on web, so nothing clears it first.
     markGestureCanceled("a");
-    await userEvent.click(row("a"), { modifiers: [MOD_KEY] });
+    await userEvent.click(row("a"), { modifiers: ["Shift"] });
     expect(selectedIds()).toEqual(["a"]);
 
     markGestureCanceled("b");
-    await userEvent.click(row("b"));
+    await userEvent.click(row("b"), { modifiers: [MOD_KEY] });
     expect(selectedIds()).toEqual(["a", "b"]);
+
+    markGestureCanceled("c");
+    await userEvent.click(row("c"));
+    expect(selectedIds()).toEqual(["a", "b", "c"]);
   });
 
-  it("opens a row on a slow click and still selects it on the next Cmd/Ctrl+click", async () => {
+  it("opens a row on a slow click and still selects it on the next Shift+click and Cmd/Ctrl+click", async () => {
     mountHost(["a", "b"].map(makeEntry));
 
     await act(() => slowClick(row("a")));
     expect(navigatedKeys).toEqual(["srv:a"]);
 
-    await userEvent.click(row("a"), { modifiers: [MOD_KEY] });
+    await userEvent.click(row("a"), { modifiers: ["Shift"] });
     expect(selectedIds()).toEqual(["a"]);
+
+    await userEvent.click(row("b"), { modifiers: [MOD_KEY] });
+    expect(selectedIds()).toEqual(["a", "b"]);
   });
 
   it("enters select mode on the Shift+clicked row alone, then extends and shrinks the range", async () => {
@@ -356,9 +374,7 @@ describe("SidebarSelectionHost", () => {
 
     // Outside select mode, the global fallback receives workspace.archive.
     act(() => {
-      expect(capturedDispatcher?.dispatch({ id: "workspace.archive", scope: "sidebar" })).toBe(
-        true,
-      );
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
     });
     expect(fallbackArchiveCount).toBe(1);
 
@@ -373,9 +389,7 @@ describe("SidebarSelectionHost", () => {
 
     // The archive shortcut must be absorbed by select mode rather than archiving the open workspace.
     act(() => {
-      expect(capturedDispatcher?.dispatch({ id: "workspace.archive", scope: "sidebar" })).toBe(
-        true,
-      );
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
     });
     expect(fallbackArchiveCount).toBe(1);
 
@@ -385,9 +399,7 @@ describe("SidebarSelectionHost", () => {
       useSidebarSelectionStore.getState().setArchiving(true);
     });
     act(() => {
-      expect(capturedDispatcher?.dispatch({ id: "workspace.archive", scope: "sidebar" })).toBe(
-        true,
-      );
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
       expect(
         dispatchTopOverlayKeyDown({
           key: "Escape",
@@ -404,6 +416,15 @@ describe("SidebarSelectionHost", () => {
     });
     expect(fallbackArchiveCount).toBe(1);
     expect(useSidebarSelectionStore.getState().active).toBe(true);
+
+    // A dialog over select mode hides both select mode and the global fallback, so the archive
+    // shortcut archives nothing rather than the open workspace.
+    const dialog = core?.scopes.activate("paseo/dialog", { covers: true });
+    act(() => {
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(false);
+    });
+    dialog?.release();
+    expect(fallbackArchiveCount).toBe(1);
   });
 
   it("keeps the selection bar visible when an Undo toast is already displayed in the sidebar", () => {
@@ -471,4 +492,36 @@ describe("SidebarSelectionHost", () => {
       "1 selected",
     );
   });
+});
+
+describe("WorkspaceSelectionToast layout", () => {
+  it.each([MIN_SIDEBAR_WIDTH, DEFAULT_SIDEBAR_WIDTH])(
+    "keeps the count, Archive and Exit on one line with Exit in the trailing corner (%i px sidebar)",
+    (width) => {
+      mountHost([makeEntry("a")], width);
+      act(() => {
+        useSidebarSelectionStore.getState().enter("srv:a");
+      });
+
+      const count = rectOf("workspace-selection-count");
+      const archive = rectOf("workspace-selection-archive");
+      const exit = rectOf("workspace-selection-exit");
+      const card = document
+        .querySelector('[data-testid="workspace-selection-exit"]')
+        ?.closest('[data-testid="app-toast-message"]')?.parentElement;
+      if (!card) throw new Error("Selection toast card is not mounted");
+      const cardStyle = getComputedStyle(card);
+      const cardContentRight =
+        card.getBoundingClientRect().right -
+        Number.parseFloat(cardStyle.borderRightWidth) -
+        Number.parseFloat(cardStyle.paddingRight);
+
+      const middle = (rect: DOMRect) => rect.top + rect.height / 2;
+      expect(Math.abs(middle(count) - middle(exit))).toBeLessThan(1);
+      expect(Math.abs(middle(archive) - middle(exit))).toBeLessThan(1);
+      expect(count.right).toBeLessThanOrEqual(archive.left);
+      expect(archive.right).toBeLessThanOrEqual(exit.left);
+      expect(Math.abs(exit.right - cardContentRight)).toBeLessThan(1);
+    },
+  );
 });

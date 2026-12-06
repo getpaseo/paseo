@@ -5,7 +5,8 @@ import type {
   ProviderUsageWindow,
   ProviderUsageBalance,
 } from "@getpaseo/protocol/messages";
-import { renderTable, type OutputSchema } from "../../output/index.js";
+import type { OutputSchema } from "../../output/index.js";
+import { renderTable } from "../../output/table.js";
 
 function value(input: string | number | null | undefined): string {
   return input == null ? "-" : String(input);
@@ -24,8 +25,10 @@ function problemText(problem: UsageProblem): string {
   return `Login rejected (HTTP ${problem.status}). ${remedy}`;
 }
 
-function failureText(report: UsageReport): string {
-  if (report.status === "error") return report.error;
+function failureText(report: UsageReportEntry["report"]): string {
+  if (report.status === "not_fetched") return "Not fetched yet. Run with --refresh to fetch it.";
+  if (report.status === "error")
+    return report.retryAt ? `${report.error} Retrying at ${report.retryAt}.` : report.error;
   if (report.status === "unavailable") return problemText(report.problem);
   return "-";
 }

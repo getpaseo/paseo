@@ -1,5 +1,9 @@
 import { mapCustomMessageToToolCall } from "../custom-message.js";
-import type { AgentStreamEvent, AgentTimelineItem, ToolCallDetail } from "../../agent-sdk-types.js";
+import type {
+  AgentStreamEvent,
+  ToolCallDetail,
+  ToolCallTimelineItem,
+} from "../../agent-sdk-types.js";
 import type { OmpAgentMessage, OmpImageContent, OmpTextContent } from "./rpc-types.js";
 import type { OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import {
@@ -14,9 +18,11 @@ import {
   resolveToolCallName,
   toolFailureMessage,
   isOmpToolFailure,
+  withOmpToolIntent,
   type OmpToolResult,
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
+import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
 
 export interface OmpCapturedUserMessageEntry {
   id: string;
@@ -72,9 +78,10 @@ export class OmpHistoryMapper {
     private readonly userEntries: readonly OmpCapturedUserMessageEntry[] = [],
     private readonly hooks: OmpHistoryMapperHooks = {},
     private readonly bridgedTools: ReadonlyMap<string, OmpBridgedToolIdentity> = new Map(),
+    private readonly blobDirectory?: string,
   ) {}
 
-  mapMessages(messages: readonly OmpAgentMessage[]): AgentStreamEvent[] {
+  async mapMessages(messages: readonly OmpAgentMessage[]): Promise<AgentStreamEvent[]> {
     const events: AgentStreamEvent[] = [];
 
     for (const message of messages) {
@@ -89,10 +96,7 @@ export class OmpHistoryMapper {
           events.push(...this.mapAssistantMessage(message));
           break;
         case "toolResult": {
-          const event = this.mapToolResultMessage(message);
-          if (event) {
-            events.push(event);
-          }
+          events.push(...(await this.mapToolResultMessage(message)));
           break;
         }
         case "bashExecution":
@@ -186,7 +190,7 @@ export class OmpHistoryMapper {
         continue;
       }
       if (content.type === "toolCall") {
-        const tracked = parseToolArgs(content.name, content.arguments);
+        const tracked = parseToolArgs(content.name, content.arguments, content.intent);
         this.pendingToolCalls.set(content.id, tracked);
         const detail = this.mapToolDetail(content.id, tracked, null);
         if (!detail) {
@@ -195,42 +199,56 @@ export class OmpHistoryMapper {
         events.push({
           type: "timeline",
           provider: this.provider,
-          item: {
-            type: "tool_call",
-            callId: this.resolveToolCallId(content.id, tracked),
-            name: this.toolName(tracked, null),
-            status: "running",
-            detail,
-            error: null,
-          },
+          item: withOmpToolIntent(
+            {
+              type: "tool_call",
+              callId: this.resolveToolCallId(content.id, tracked),
+              name: this.toolName(tracked, null),
+              status: "running",
+              detail,
+              error: null,
+            },
+            tracked,
+          ),
         });
       }
     }
     return events;
   }
 
-  private mapToolResultMessage(
+  private async mapToolResultMessage(
     message: Extract<OmpAgentMessage, { role: "toolResult" }>,
-  ): AgentStreamEvent | null {
+  ): Promise<AgentStreamEvent[]> {
     const tracked =
       this.pendingToolCalls.get(message.toolCallId) ?? parseToolArgs(message.toolName, null);
     this.pendingToolCalls.delete(message.toolCallId);
-    const result = parseToolResult({ content: message.content, details: message.details });
+    const { images, result } = splitOmpToolResultImages(
+      parseToolResult({ content: message.content, details: message.details }),
+    );
     const detail = this.mapToolDetail(message.toolCallId, tracked, result);
-    if (!detail) {
-      return null;
-    }
-    return {
+    if (!detail) return [];
+    const event: AgentStreamEvent = {
       type: "timeline",
       provider: this.provider,
-      item: toToolResultTimelineItem({
-        callId: this.resolveToolCallId(message.toolCallId, tracked),
-        name: this.toolName(tracked, result),
-        isError: isOmpToolFailure(tracked, result, Boolean(message.isError)),
-        detail,
-        errorText: toolFailureMessage(result),
-      }),
+      item: withOmpToolIntent(
+        toToolResultTimelineItem({
+          callId: this.resolveToolCallId(message.toolCallId, tracked),
+          name: this.toolName(tracked, result),
+          isError: isOmpToolFailure(tracked, result, Boolean(message.isError)),
+          detail,
+          errorText: toolFailureMessage(result),
+        }),
+        tracked,
+      ),
     };
+    return [
+      event,
+      ...(await renderOmpToolResultImages({
+        images,
+        provider: this.provider,
+        blobDirectory: this.blobDirectory,
+      })),
+    ];
   }
 
   private mapBashExecutionMessage(
@@ -287,11 +305,7 @@ export async function* streamOmpCoreHistory(
   hooks: OmpHistoryMapperHooks = {},
 ): AsyncGenerator<AgentStreamEvent> {
   const mapper = new OmpHistoryMapper(provider, userEntries, hooks);
-  for (const event of mapper.mapMessages(messages)) {
-    if (event) {
-      yield event;
-    }
-  }
+  yield* await mapper.mapMessages(messages);
 }
 
 function toToolResultTimelineItem(input: {
@@ -300,7 +314,7 @@ function toToolResultTimelineItem(input: {
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
-}): AgentTimelineItem {
+}): ToolCallTimelineItem {
   if (input.isError) {
     return {
       type: "tool_call",

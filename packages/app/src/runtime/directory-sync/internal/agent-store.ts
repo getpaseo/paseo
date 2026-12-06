@@ -1,6 +1,7 @@
 import equal from "fast-deep-equal";
 import type { FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import type { PendingPermission } from "@/types/shared";
 import { acceptAgentDirectoryUpdate } from "@/utils/agent-directory-update-policy";
 import { buildAgentDirectoryState, type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -97,12 +98,11 @@ export class AgentStoreProjection {
 
   applyDelta(delta: AgentDirectoryDelta): {
     agentId: string;
-    stoppedRunning: boolean;
     agent?: Agent;
   } {
     if (delta.kind === "remove") {
       this.removeFromDirectory(delta.agentId);
-      return { agentId: delta.agentId, stoppedRunning: false };
+      return { agentId: delta.agentId };
     }
     const normalized = normalizeAgentSnapshot(delta.agent, this.serverId);
     const session = useSessionStore.getState().sessions[this.serverId];
@@ -128,7 +128,6 @@ export class AgentStoreProjection {
     useSessionStore.getState().setAgentLastActivity(accepted.id, accepted.lastActivityAt);
     return {
       agentId: accepted.id,
-      stoppedRunning: previous?.turn.phase === "open" && accepted.turn.phase === "idle",
       agent: accepted,
     };
   }
@@ -169,14 +168,18 @@ export class AgentStoreProjection {
     return agents;
   }
 
+  /** Most agent updates carry the same permissions; those leave the store untouched. */
   replacePendingPermissions(agent: Agent): void {
-    const pending = new Map(useSessionStore.getState().sessions[this.serverId]?.pendingPermissions);
-    for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
-    for (const request of agent.pendingPermissions) {
-      const key = derivePendingPermissionKey(agent.id, request);
-      pending.set(key, { key, agentId: agent.id, request });
-    }
-    useSessionStore.getState().setPendingPermissions(this.serverId, pending);
+    useSessionStore.getState().setPendingPermissions(this.serverId, (current) => {
+      if (holdsExactly(current, agent)) return current;
+      const pending = new Map(current);
+      for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
+      for (const request of agent.pendingPermissions) {
+        const key = derivePendingPermissionKey(agent.id, request);
+        pending.set(key, { key, agentId: agent.id, request });
+      }
+      return pending;
+    });
   }
 
   removeFromDirectory(agentId: string): void {
@@ -193,7 +196,6 @@ export class AgentStoreProjection {
       next.delete(agentId);
       return next;
     });
-    store.setQueuedMessages(this.serverId, removeKey);
     store.setInitializingAgents(this.serverId, removeKey);
     store.setPendingPermissions(this.serverId, (current) => {
       const next = new Map(current);
@@ -217,6 +219,7 @@ export class AgentStoreProjection {
     useSessionStore.getState().setAgentDetails(this.serverId, withoutAgent(agentId));
     useDraftStore.getState().clearDraftInput({
       draftKey: buildDraftStoreKey({ serverId: this.serverId, agentId }),
+      lifecycle: "abandoned",
     });
     // Leaving the active list does not release the transcript: an archived chat open in
     // History stays readable. The viewed timeline owner releases it once nobody shows it.
@@ -258,4 +261,14 @@ export class AgentStoreProjection {
     });
     return accepted;
   }
+}
+
+/** Whether the store's pending permissions for the agent are exactly the ones it carries. */
+function holdsExactly(pending: ReadonlyMap<string, PendingPermission>, agent: Agent): boolean {
+  let held = 0;
+  for (const entry of pending.values()) if (entry.agentId === agent.id) held += 1;
+  if (held !== agent.pendingPermissions.length) return false;
+  return agent.pendingPermissions.every((request) =>
+    equal(pending.get(derivePendingPermissionKey(agent.id, request))?.request, request),
+  );
 }

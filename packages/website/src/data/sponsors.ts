@@ -37,7 +37,7 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
       onDark: "/sponsors/hoplite-on-dark.svg",
       onLight: "/sponsors/hoplite-on-light.svg",
     },
-    description: "Cloud coding agents",
+    description: "Hoplite runs swarms of coding agents in the cloud.",
   },
   {
     name: "Encore",
@@ -47,6 +47,15 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
       onLight: "/sponsors/encore-on-light.svg",
     },
     description: "Encore lets AI agents ship to production safely, at scale, in your own cloud.",
+  },
+  {
+    name: "Logits",
+    url: "https://logits.com",
+    logo: {
+      onDark: "/sponsors/logits-on-dark.svg",
+      onLight: "/sponsors/logits-on-light.svg",
+    },
+    description: "Optimized intelligence per token, second, dollar.",
   },
 ];
 
