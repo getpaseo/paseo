@@ -1,3 +1,4 @@
+import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
@@ -26,13 +27,16 @@ import {
 } from "react-native";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { BottomSheetScrollView, type BottomSheetBackgroundProps } from "@gorhom/bottom-sheet";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { Check, File, Folder, Search } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import File from "lucide-react-native/icons/file";
+import Folder from "lucide-react-native/icons/folder";
+import Search from "lucide-react-native/icons/search";
 import {
   flip,
   offset as floatingOffset,
@@ -55,7 +59,6 @@ import {
   useIsolatedBottomSheetVisibility,
 } from "./isolated-bottom-sheet-modal";
 import {
-  AdaptiveTextInput,
   InlineHeaderView,
   SheetHeaderView,
   type SheetHeader,
@@ -212,7 +215,6 @@ export function SearchInput({
   useBottomSheetInput: _useBottomSheetInput = false,
   resetKey,
 }: SearchInputProps): ReactElement {
-  const { theme } = useUnistyles();
   const inputRef = useRef<EditingTextInputHandle>(null);
 
   useEffect(() => {
@@ -227,12 +229,10 @@ export function SearchInput({
   return (
     <View style={styles.searchInputContainer}>
       <DensityIcon icon={Search} size="md" color="foregroundMuted" />
-      <AdaptiveTextInput
+      <EditingTextInput
         ref={inputRef}
-        // @ts-expect-error - outlineStyle is web-only
-        style={[styles.searchInput, IS_WEB && { outlineStyle: "none" }]}
+        style={styles.searchInput}
         placeholder={placeholder}
-        placeholderTextColor={theme.colors.foregroundMuted}
         resetKey={resetKey}
         onChangeText={onChangeText}
         autoCapitalize="none"
@@ -1771,7 +1771,7 @@ export function Combobox({
     },
     [handleClose, handleDesktopKey, hasChildren, keyboard],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     active: isOpen,
     layer: floatingLayer,
     keys: overlayKeys,
@@ -1780,6 +1780,9 @@ export function Combobox({
   });
 
   const effectiveSearchPlaceholder = searchPlaceholder ?? resolvedPlaceholder;
+  const coveredChildren = (
+    <ActionScope activation={overlayHandle.actionScope}>{children}</ActionScope>
+  );
 
   if (isMobile) {
     return (
@@ -1812,7 +1815,7 @@ export function Combobox({
         handleSelect={handleSelect}
         renderOption={renderOption}
       >
-        {children}
+        {coveredChildren}
       </MobileComboboxBody>
     );
   }
@@ -1825,7 +1828,7 @@ export function Combobox({
       isOpen={isOpen}
       handleClose={handleClose}
       handleDesktopKey={handleDesktopKey}
-      setOverlayScope={setOverlayScope}
+      setOverlayScope={overlayHandle.ref}
       refs={refs}
       shouldUseDesktopFade={shouldUseDesktopFade}
       desktopFrameStyle={desktopFrameStyle}
@@ -1852,7 +1855,7 @@ export function Combobox({
       hasChildren={hasChildren}
       childrenScrollEnabled={desktopChildrenScrollEnabled}
     >
-      {children}
+      {coveredChildren}
     </DesktopComboboxBody>
   );
 }
@@ -1893,6 +1896,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   comboboxItem: {
     flexDirection: "row",
@@ -1930,19 +1935,19 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
   },
   comboboxItemHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   comboboxItemHoveredElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemPressed: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemPressedElevated: {
     backgroundColor: theme.colors.surface2,
   },
   comboboxItemActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemDisabled: {
     opacity: 0.55,

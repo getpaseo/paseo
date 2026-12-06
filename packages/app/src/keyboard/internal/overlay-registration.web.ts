@@ -77,6 +77,7 @@ function getFocusableElements(scope: HTMLElement): HTMLElement[] {
 
   return Array.from(scope.querySelectorAll<HTMLElement>(selector)).filter(
     (element) =>
+      element.tabIndex >= 0 &&
       element.getAttribute("aria-hidden") !== "true" &&
       !element.hasAttribute("hidden") &&
       element.getClientRects().length > 0,
@@ -239,7 +240,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
  * Only the highest painted overlay receives keyboard input. By default, focus is trapped
  * there and restored to the opener when it closes; hover surfaces preserve focus instead.
  */
-export function useOverlayRegistration({
+export function useOverlayKeys({
   active,
   layer,
   keys,

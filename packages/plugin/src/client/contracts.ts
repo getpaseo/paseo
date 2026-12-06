@@ -1,3 +1,4 @@
+import type { PluginActionContribution, PluginKeybindingContribution } from "./actions.js";
 import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
 import type { PluginText } from "../text.js";
 import type { ComponentType } from "react";
@@ -5,7 +6,7 @@ import type { PluginPaseoApi } from "./reference-api.js";
 import type { AgentTimelineItem, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginFile } from "./file.js";
-import type { PluginWorkspaceLayout } from "./workspace-layout.js";
+import type { PluginPanelTargetParams, PluginWorkspaceLayout } from "./workspace-layout.js";
 import type {
   PluginComposer,
   PluginComposerItemContribution,
@@ -198,25 +199,58 @@ interface PluginWorkspacePanelBase<Text extends PluginText = string> {
   title: Text;
   icon: PluginIcon;
   locations?: readonly PluginPanelLocation[];
+  /**
+   * Minimum width in px when shown in desktop Explorer. Ignored on compact/mobile overlays
+   * and capped so the main workspace keeps >= 360px.
+   */
+  minWidth?: number;
 }
 
+/**
+ * Per-tab handle passed to every panel component.
+ *
+ * `tab.state` is strictly panel-owned, opaque persisted JSON (unlike `params`, which are sent by
+ * whoever opens or retargets the tab). `tab.state` is never passed to `workspaceLayout.open(...)`
+ * and is preserved across in-place `params` updates, `revision` bumps, and app reloads.
+ */
 export interface PluginTab {
   /** This tab in its workspace's layout, as `useWorkspaceLayout` reads and arranges it. */
   readonly id: string;
   /** Shows the tab's unsaved dot and asks before closing. */
   setModified(modified: boolean): void;
-  /** Opaque persisted JSON. Undefined until written; the panel validates it. */
+  /** Overrides this tab's title while mounted. Pass null or empty string to reset to the static panel title. */
+  setTitle(title: string | null): void;
+  /**
+   * Panel-owned persisted JSON state for this tab instance.
+   * Undefined until the panel calls `setState`; validate it with `useTabState`.
+   */
   readonly state: unknown;
+  /** Replaces this tab's persisted UI state. Callers of `workspaceLayout.open` cannot set it. */
   setState(state: JsonValue): void;
 }
 
+/**
+ * Props delivered to every workspace, agent, and file panel component.
+ *
+ * - **`params`**: caller-sent, read-only inputs and retargeting hints validated by the panel's
+ *   schema (with host-enforced `agentId` on agent panels).
+ * - **`revision`**: increments every time `workspaceLayout.open` delivers or re-sends `params` to
+ *   this tab (via `"reveal"` or `"background"`), even when `params` values did not change.
+ * - **`tab`**: handle for panel-owned persisted UI state (`tab.state` / `tab.setState`), dirty
+ *   status (`tab.setModified`), and layout tab ID (`tab.id`).
+ */
 export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
   workspaceId: string;
+  /** Caller-sent, read-only inputs and retargeting hints for what this tab should show. */
   readonly params: Readonly<Params>;
+  /** Increments on each `workspaceLayout.open` targeting this tab so repeated hints are observable. */
   revision: number;
+  /** Per-tab handle for panel-owned persisted UI state and unsaved-work status. */
   tab: PluginTab;
   openScreen(input: PluginOpenScreenInput): void;
 }
+/** Zod schema accepted by `addWorkspacePanel` and `addAgentPanel` for flat primitive `params`. */
+export type PluginPanelParamsSchema = ZodType<PluginPanelTargetParams>;
 export interface PluginWorkspacePanelParams {}
 export interface PluginAgentPanelParams {
   readonly agentId: string;
@@ -226,12 +260,16 @@ export interface PluginFilePanelParams {
   readonly lineStart?: number;
   readonly lineEnd?: number;
 }
-export interface PluginWorkspacePanelProps extends PluginPanelProps<PluginWorkspacePanelParams> {
+export interface PluginWorkspacePanelProps<
+  Params = PluginWorkspacePanelParams,
+> extends PluginPanelProps<Params> {
   // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
   /** @deprecated Use the panel registration to select the context. */
   context: "workspace";
 }
-export interface PluginAgentPanelProps extends PluginPanelProps<PluginAgentPanelParams> {
+export interface PluginAgentPanelProps<
+  Params = PluginWorkspacePanelParams,
+> extends PluginPanelProps<PluginAgentPanelParams & Params> {
   // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
   /** @deprecated Use the panel registration to select the context. */
   context: "agent";
@@ -249,6 +287,11 @@ export interface PluginFilePanelContribution<Text extends PluginText = string> {
   icon: PluginIcon;
   /** Extensions without the dot, case-insensitive, and exact filenames. */
   files: { extensions: readonly string[]; filenames?: readonly string[] };
+  /**
+   * Minimum width in px when shown in desktop Explorer. Ignored on compact/mobile overlays
+   * and capped so the main workspace keeps >= 360px.
+   */
+  minWidth?: number;
   Component: ComponentType<PluginFilePanelProps>;
 }
 
@@ -274,13 +317,47 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;
   addSidebarHeaderItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   addSidebarFooterItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
+  /**
+   * Registers an agent-scoped workspace panel.
+   *
+   * - **`params`**: optional Zod schema for extra flat `string | number | undefined` fields
+   *   alongside required, host-enforced `agentId: string`. When omitted, `params` is `{ agentId }`.
+   * - **`identity(params)`**: optional tab-coalescing key over `{ agentId, ...extra }`. Omit to
+   *   keep one tab per `agentId`; return a key so tabs with different keys open separately while
+   *   same-key opens update `params` in place, bump `revision`, and preserve `tab.state`.
+   */
+  addAgentPanel<Schema extends PluginPanelParamsSchema>(
+    contribution: PluginAgentPanelContribution<PluginText, Schema>,
+  ): PluginCleanup;
+  /**
+   * Registers an agent-scoped workspace panel receiving `{ agentId }` in `params`.
+   */
   addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>): PluginCleanup;
   addWorkspaceRowBadgeItem(
     contribution: PluginWorkspaceRowBadgeItemContribution<PluginText>,
   ): PluginCleanup;
+  /**
+   * Registers a workspace-scoped panel.
+   *
+   * - **`params`**: optional Zod schema for caller-sent, read-only flat `string | number | undefined`
+   *   inputs/hints. Panels whose schema rejects `{}` are omitted from parameterless UI tab launchers.
+   * - **`identity(params)`**: optional tab-coalescing key. Omit to keep one tab per workspace;
+   *   provide a key so tabs with different keys open separately while same-key opens update
+   *   `params` in place, bump `revision`, and preserve `tab.state`.
+   */
+  addWorkspacePanel<Schema extends PluginPanelParamsSchema>(
+    contribution: PluginWorkspacePanelContribution<PluginText, Schema>,
+  ): PluginCleanup;
+  /**
+   * Registers a workspace-scoped panel receiving `{}` in `params`.
+   */
   addWorkspacePanel(contribution: PluginWorkspacePanelContribution<PluginText>): PluginCleanup;
+  /** Adds an action the user can run by keybinding or Command Center; see `useActionHandler`. */
+  addAction(contribution: PluginActionContribution<PluginText>): PluginCleanup;
+  /** Adds keys that run one of this plugin's actions. Users can change them in Settings. */
+  addKeybinding(contribution: PluginKeybindingContribution): PluginCleanup;
   addCommandCenterItem(
-    contribution: PluginCommandCenterItemContribution<PluginText>,
+    contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
   addHeaderButton(
@@ -328,25 +405,74 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
 
 export type PluginClientContribution = (client: PluginClientContext) => PluginCleanup;
 
-export type PluginWorkspacePanelContribution<Text extends PluginText = string> =
-  | (PluginWorkspacePanelBase<Text> & {
+export type PluginWorkspacePanelContribution<
+  Text extends PluginText = string,
+  Schema extends PluginPanelParamsSchema | undefined = undefined,
+> = [Schema] extends [PluginPanelParamsSchema]
+  ? PluginWorkspacePanelBase<Text> & {
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       /** @deprecated Omit context. */
       context?: "workspace";
-      Component: ComponentType<PluginWorkspacePanelProps>;
-    })
-  | (PluginWorkspacePanelBase<Text> & {
-      // COMPAT(pluginAgentPanelAlias): added in v0.13.0, remove after 2027-04-23
-      /** @deprecated Register with `addAgentPanel`. */
-      context: "agent";
-      Component: ComponentType<PluginAgentPanelProps>;
-    });
+      /**
+       * Zod schema validating caller-sent `params` (`Record<string, string | number | undefined>`).
+       * Panels that reject `{}` are not offered in parameterless UI tab launchers.
+       */
+      params: Schema;
+      /**
+       * Maps validated `params` to a tab-coalescing key. Omit to keep one tab per workspace; any
+       * param excluded from the key acts as a retargeting hint that updates `params` and bumps
+       * `revision` in place while preserving `tab.state`.
+       */
+      identity?: (params: Readonly<ZodOutput<Schema>>) => string;
+      Component: ComponentType<PluginWorkspacePanelProps<ZodOutput<Schema>>>;
+    }
+  :
+      | (PluginWorkspacePanelBase<Text> & {
+          // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
+          /** @deprecated Omit context. */
+          context?: "workspace";
+          params?: undefined;
+          /**
+           * Maps `params` (`{}`) to a tab-coalescing key. Omit to keep one tab per workspace.
+           */
+          identity?: (params: Readonly<PluginWorkspacePanelParams>) => string;
+          Component: ComponentType<PluginWorkspacePanelProps>;
+        })
+      | (PluginWorkspacePanelBase<Text> & {
+          // COMPAT(pluginAgentPanelAlias): added in v0.13.0, remove after 2027-04-23
+          /** @deprecated Register with `addAgentPanel`. */
+          context: "agent";
+          params?: undefined;
+          identity?: undefined;
+          Component: ComponentType<PluginAgentPanelProps>;
+        });
 
-export interface PluginAgentPanelContribution<
+export type PluginAgentPanelContribution<
   Text extends PluginText = string,
-> extends PluginWorkspacePanelBase<Text> {
-  Component: ComponentType<PluginAgentPanelProps>;
-}
+  Schema extends PluginPanelParamsSchema | undefined = undefined,
+> = [Schema] extends [PluginPanelParamsSchema]
+  ? PluginWorkspacePanelBase<Text> & {
+      /**
+       * Zod schema for extra caller-sent `params` (`Record<string, string | number | undefined>`)
+       * alongside host-enforced `agentId: string`.
+       */
+      params: Schema;
+      /**
+       * Maps validated `params` (including `agentId`) to a tab-coalescing key. Omit to keep one
+       * tab per `agentId`; any param excluded from the key acts as a retargeting hint that updates
+       * `params` and bumps `revision` in place while preserving `tab.state`.
+       */
+      identity?: (params: Readonly<PluginAgentPanelParams & ZodOutput<Schema>>) => string;
+      Component: ComponentType<PluginAgentPanelProps<ZodOutput<Schema>>>;
+    }
+  : PluginWorkspacePanelBase<Text> & {
+      params?: undefined;
+      /**
+       * Maps `params` (`{ agentId }`) to a tab-coalescing key. Omit to keep one tab per `agentId`.
+       */
+      identity?: (params: Readonly<PluginAgentPanelParams>) => string;
+      Component: ComponentType<PluginAgentPanelProps>;
+    };
 
 export interface PluginSettingsScreenContribution<Text extends PluginText = string> {
   id: string;
@@ -469,6 +595,17 @@ interface PluginCommandCenterItemBase<Text extends PluginText = string> {
   id: string;
   title: Text;
   icon: PluginIcon;
+  keywords?: readonly string[];
+}
+
+/**
+ * A Command Center row that runs one of the plugin's actions. It shows the action's title, icon and
+ * keys, and appears where the action's `context` can run.
+ */
+export interface PluginCommandCenterActionItem {
+  id: string;
+  /** The id of an action this plugin added. */
+  action: string;
   keywords?: readonly string[];
 }
 

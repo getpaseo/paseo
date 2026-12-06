@@ -38,6 +38,11 @@ export const openSettings = async (page: Page) => {
   await expect(page).toHaveURL(/\/settings\/general$/);
 };
 
+export async function openSettingsWithShortcut(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+}
+
 export const setWorkingDirectory = async (page: Page, directory: string) => {
   const workingDirectorySelect = page
     .locator('[data-testid="working-directory-select"]:visible')

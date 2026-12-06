@@ -71,6 +71,16 @@ export interface StreamedTextProps extends Omit<TextProps, "children"> {
 /** Plain assistant text with host-owned streaming pacing and typography. */
 export declare const StreamedText: ComponentType<StreamedTextProps>;
 
+export interface ShortcutProps {
+  /** The id of an action this plugin added. */
+  action: string;
+}
+/**
+ * The keys that run `action` on this device, with the user's changes, drawn as Paseo draws its own
+ * shortcut badges. Renders nothing when the action has no keys or no hardware keyboard is present.
+ */
+export declare const Shortcut: ComponentType<ShortcutProps>;
+
 export type { PluginIconProps } from "../icons.js";
 export type { PluginProviderIconProps } from "./contracts.js";
 
@@ -206,6 +216,94 @@ export declare const Loading: ComponentType;
 
 /** Render a local document URL in an isolated frame. */
 export declare const DocumentFrame: ComponentType<{ url: string; testID?: string }>;
+
+export interface HtmlFrameCsp {
+  /**
+   * Origins (optionally with a path prefix ending in "/") the page may load scripts, styles,
+   * images, fonts and media from: "https://host[:port][/path/]", with an optional leading "*." on
+   * the host. Anything else is dropped and reported through `onError`.
+   */
+  resourceDomains?: readonly string[];
+  /**
+   * Origins the page may reach with fetch, XHR, WebSocket and EventSource: "https://..." or
+   * "wss://...", same rules. Default: none.
+   */
+  connectDomains?: readonly string[];
+}
+
+export interface HtmlFrameHandle {
+  /** Deliver a JSON-serializable value (4 MB at most) to the page as a `message` event. */
+  postMessage(message: unknown): void;
+}
+
+export interface HtmlFrameContentHeightEvent {
+  /** The page's measured content height in px, before clamping. */
+  height: number;
+}
+
+export type HtmlFrameErrorEvent =
+  | {
+      type: "csp";
+      message: string;
+      list: "resourceDomains" | "connectDomains";
+      entry?: string;
+    }
+  | {
+      type: "script";
+      message: string;
+    }
+  | {
+      type: "message";
+      message: string;
+      direction: "inbound" | "outbound";
+    }
+  | {
+      type: "navigation";
+      message: string;
+    }
+  | {
+      type: "load";
+      message: string;
+    };
+
+export interface HtmlFrameProps {
+  /** A full document or a fragment. Paseo adds the doctype, CSP, viewport and a bootstrap script first. */
+  html: string;
+  csp?: HtmlFrameCsp;
+  /**
+   * Size to the content, clamped to `min`/`max` px (default `{ min: 80, max: 1400 }`).
+   * `false` uses `height`. Passing `height` without `autoHeight` also uses a fixed height.
+   */
+  autoHeight?: { min?: number; max?: number } | false;
+  /** Fixed height in px when `autoHeight` is omitted or `false`, or the starting height when `autoHeight` is set. */
+  height?: number;
+  /** Fill the parent (`flex: 1`), for a full-screen host. Overrides `height` and `autoHeight`. */
+  fill?: boolean;
+  /** Scroll inside the frame. Default false when auto-sizing (unless content outgrows `max`), true otherwise. */
+  scrollEnabled?: boolean;
+  /** When false the frame is unmounted on web and native and a same-size placeholder is kept. Default true. */
+  active?: boolean;
+  /** The page's measured content height in px, before clamping. */
+  onContentHeight?(event: HtmlFrameContentHeightEvent): void;
+  /** Every JSON value the page posts with `window.parent.postMessage`. */
+  onMessage?(message: unknown): void;
+  /** Script errors in the page, refused messages, blocked navigations, load failures, and dropped CSP entries. */
+  onError?(event: HtmlFrameErrorEvent): void;
+  onLoad?(): void;
+  testID?: string;
+}
+
+/**
+ * Run HTML in an isolated, sandboxed frame: no storage, cookies or navigation, and network only to
+ * the origins in `csp`. The page sees `document.documentElement.dataset.paseoPlatform` ("ios",
+ * "android" or "web") and talks to the host with `window.parent.postMessage` on every platform;
+ * the host talks back with `ref.postMessage`. A message the host posts before the page loads is
+ * held until it has, but the page may still register its listener later, so start with a handshake
+ * from the page.
+ */
+export declare const HtmlFrame: ForwardRefExoticComponent<
+  HtmlFrameProps & RefAttributes<HtmlFrameHandle>
+>;
 
 export interface MarkdownProps {
   children: string;

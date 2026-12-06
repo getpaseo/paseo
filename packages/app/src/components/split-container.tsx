@@ -785,11 +785,7 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   const createNewTab = useCallback(() => onCreateNewTab({ paneId }), [onCreateNewTab, paneId]);
   useWorkspaceNewTabKeyboardAction({
-    handlerName: "workspace-chrome-new-tab",
     ownsKeyboardShortcuts: isFocused && isWorkspaceFocused,
-    normalizedServerId,
-    normalizedWorkspaceId,
-    paneId,
     createNewTab,
   });
   const compactHeader = useMemo(

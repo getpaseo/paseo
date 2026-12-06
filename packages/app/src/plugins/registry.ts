@@ -236,6 +236,8 @@ export class PluginRegistry {
         composerPillItems: [],
         newWorkspaceItems: [],
         workspacePanels: [],
+        actions: [],
+        keybindings: [],
         commandCenterItems: [],
         clientSlashCommands: [],
         attachmentSources: [],

@@ -1,10 +1,10 @@
 import { useCallback, type ReactNode, type RefObject } from "react";
-import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import type { View } from "react-native";
 import { MenuSurface, useMenuContext, type MenuSurfaceProps } from "@/components/ui/menu";
 import { ToastApiProvider, type useToast } from "@/contexts/toast-context";
 import type { createPluginClientStateSource } from "./client-state/source";
 import { PluginInstallationProvider } from "./installation-provider";
+import { PluginSurfaceScope } from "./shortcuts";
 import type { InstalledPlugin } from "./types";
 
 export interface PluginEnvironment {
@@ -38,19 +38,36 @@ export function PluginEnvironmentProvider({
 
 type PluginPopoverSurfaceProps = Pick<
   MenuSurfaceProps,
-  "children" | "pages" | "sheetTitle" | "sheetTrailing" | "side" | "align" | "offset" | "testID"
+  | "children"
+  | "pages"
+  | "sheetTitle"
+  | "sheetTrailing"
+  | "side"
+  | "align"
+  | "offset"
+  | "scrollable"
+  | "testID"
 >;
 
 /**
  * The surface every plugin popover opens in: anchored to its trigger on wide layouts, a bottom
- * sheet on compact ones when the enclosing `MenuRoot` uses `compactMode="sheet"`.
+ * sheet on compact ones when the enclosing `MenuRoot` uses `compactMode="sheet"`. Hands plugins a
+ * raw bounded canvas (`scrollable={false}`) unless a menu caller opts into `scrollable`.
  */
-export function PluginPopoverSurface(props: PluginPopoverSurfaceProps) {
-  return <MenuSurface {...props} minWidth={280} maxWidth={420} maxHeight={440} scrollable />;
+export function PluginPopoverSurface({ scrollable = false, ...props }: PluginPopoverSurfaceProps) {
+  return (
+    <MenuSurface {...props} minWidth={280} maxWidth={420} maxHeight={440} scrollable={scrollable} />
+  );
 }
 
+/**
+ * Raw canvas boundary inside `PluginPopoverSurface`. Hands spacing and flex sizing directly to
+ * the plugin so `<View style={{ flex: 1, minHeight: 0 }}>` + `<ScrollView style={{ flex: 1 }}>`
+ * receives the bounded host container without an intermediate wrapper breaking flex sizing.
+ * While open, the popover is the plugin surface the user is in, so its scopes take the keys.
+ */
 export function PluginPopoverContent({ children }: { children: ReactNode }) {
-  return <View style={styles.content}>{children}</View>;
+  return <PluginSurfaceScope active>{children}</PluginSurfaceScope>;
 }
 
 function assignRef(ref: RefObject<View | null>, node: View | null) {
@@ -89,7 +106,3 @@ export function usePluginPopoverAnchor(name: string): {
   );
   return { triggerRef, anchorTo, offerAnchor, releaseAnchor, anchorToFallback };
 }
-
-const styles = StyleSheet.create((theme) => ({
-  content: { padding: theme.spacing[3], gap: theme.spacing[2] },
-}));
