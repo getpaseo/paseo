@@ -741,8 +741,19 @@ describe("server data push router", () => {
     const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
 
     const serverSubscriptionId = fake.subscribeCheckoutDiffCalls[0]!.subscriptionId;
+    const plainObserver = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: skipToken,
+      enabled: true,
+      gcTime: Infinity,
+      staleTime: Infinity,
+    });
+    const unsubscribePlainObserver = plainObserver.subscribe(() => undefined);
     const query = queryClient.getQueryCache().find({ queryKey, exact: true });
     query?.setOptions({ ...query.options, meta: undefined });
+    unsubscribeObserver();
+
+    expect(fake.unsubscribeCheckoutDiffCalls).toEqual([]);
 
     fake.emit({
       type: "checkout_diff_update",
@@ -767,7 +778,7 @@ describe("server data push router", () => {
       requestId: "diff:2:ready",
     });
 
-    unsubscribeObserver();
+    unsubscribePlainObserver();
     unmount();
   });
 

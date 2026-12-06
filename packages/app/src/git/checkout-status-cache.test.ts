@@ -346,6 +346,14 @@ describe("applyCheckoutStatusUpdateFromEvent", () => {
       checkoutStatusQueryKey(serverId, "/repo"),
       checkoutStatus({ cwd: "/repo", isDirty: false }),
     );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "/work/team\\repo"),
+      checkoutStatus({ cwd: "/work/team\\repo", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "/work/team/repo"),
+      checkoutStatus({ cwd: "/work/team/repo", isDirty: false }),
+    );
 
     applyCheckoutStatusUpdateFromEvent({
       queryClient,
@@ -371,6 +379,11 @@ describe("applyCheckoutStatusUpdateFromEvent", () => {
       serverId,
       message: checkoutStatusUpdate(checkoutStatus({ cwd: "/repo", isDirty: true })),
     });
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(checkoutStatus({ cwd: "/work/team\\repo", isDirty: true })),
+    });
 
     expect(
       queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, worktreeA)),
@@ -392,6 +405,16 @@ describe("applyCheckoutStatusUpdateFromEvent", () => {
     expect(
       queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, "/Repo")),
     ).toMatchObject({ isDirty: false });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(
+        checkoutStatusQueryKey(serverId, "/work/team\\repo"),
+      ),
+    ).toMatchObject({ cwd: "/work/team\\repo", isDirty: true });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(
+        checkoutStatusQueryKey(serverId, "/work/team/repo"),
+      ),
+    ).toMatchObject({ cwd: "/work/team/repo", isDirty: false });
   });
 
   it("refreshes draft slash commands on Windows branch change and avoids invalidation when branch is unchanged", () => {

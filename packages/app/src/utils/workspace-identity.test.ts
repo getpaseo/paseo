@@ -63,6 +63,8 @@ describe("normalizeWorkspacePath", () => {
     );
     expect(normalizeWorkspacePath("/Repo/App/")).toBe("/Repo/App");
     expect(normalizeWorkspacePath("/repo/app/")).toBe("/repo/app");
+    expect(normalizeWorkspacePath("/work/team\\repo/")).toBe("/work/team\\repo");
+    expect(normalizeWorkspacePath("/work/team/repo/")).toBe("/work/team/repo");
     expect(normalizeWorkspacePath("/")).toBe("/");
     expect(normalizeWorkspacePath("/repo ")).toBe("/repo ");
   });
