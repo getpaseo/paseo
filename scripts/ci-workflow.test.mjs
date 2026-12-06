@@ -1406,6 +1406,13 @@ test("gpui-nightly updates an existing prerelease in place and formats title and
     ),
   );
   assert.deepEqual(parsed.permissions, { contents: "read" });
+  const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
+    (step) => step.name === "Install Linux GPUI build dependencies",
+  );
+  assert.ok(linuxDepsStep, "linux deps step exists");
+  assert.match(linuxDepsStep.run, /\blibfontconfig-dev\b/);
+  assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
+
   const publishJob = parsed.jobs.publish;
   assert.deepEqual(publishJob.permissions, { contents: "write" });
   assert.deepEqual(publishJob.concurrency, {

@@ -275,6 +275,8 @@ jobs:
             ninja-build \
             pkg-config \
             libssl-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
             libvulkan-dev \
             libwayland-dev \
             libx11-xcb-dev \
