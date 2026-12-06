@@ -188,10 +188,15 @@ async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineK
   }
 }
 
-export async function detectHostMachineKind(
-  platform: NodeJS.Platform = process.platform,
-  runMacProbe: RunMacProbe = execFileAsync,
-): Promise<HostMachineKind | null> {
+interface DetectHostMachineKindOptions {
+  platform?: NodeJS.Platform;
+  runMacProbe?: RunMacProbe;
+}
+
+export async function detectHostMachineKind({
+  platform = process.platform,
+  runMacProbe = execFileAsync,
+}: DetectHostMachineKindOptions = {}): Promise<HostMachineKind | null> {
   if (platform === "darwin") {
     return detectMacMachineKind(runMacProbe);
   }

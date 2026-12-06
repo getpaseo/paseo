@@ -127,7 +127,9 @@ describe("Apple Silicon host icon (issue #10997)", () => {
         [sysctlCommand, "Mac15,7\n"],
       ]),
     );
-    expect(await detectHostMachineKind("darwin", probe.run)).toBe("laptop");
+    expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
+      "laptop",
+    );
     expect(probe.calls).toEqual([expertCommand, productCommand]);
   });
 
@@ -135,7 +137,9 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     const intel = `"model" = <"MacBookPro16,1">
 "product-name" = <"MacBook Pro">`;
     const probe = macProbe(new Map([[expertCommand, intel]]));
-    expect(await detectHostMachineKind("darwin", probe.run)).toBe("laptop");
+    expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
+      "laptop",
+    );
     expect(probe.calls).toEqual([expertCommand]);
   });
 
@@ -146,7 +150,9 @@ describe("Apple Silicon host icon (issue #10997)", () => {
         [sysctlCommand, "Macmini8,1\n"],
       ]),
     );
-    expect(await detectHostMachineKind("darwin", probe.run)).toBe("mini");
+    expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
+      "mini",
+    );
     expect(probe.calls).toEqual([expertCommand, productCommand, sysctlCommand]);
   });
 });
