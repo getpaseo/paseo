@@ -350,7 +350,7 @@ describe("Kimi usage source usage windows", () => {
     vi.restoreAllMocks();
   });
 
-  it("reports monthly quota windows and the five-hour request balance once", async () => {
+  it("keeps the five-hour window first and reports the monthly total", async () => {
     process.env["KIMI_TOKEN"] = "kimi_test_token";
     const monthlyReset = "2027-01-06T00:00:00Z";
     const rollingReset = "2026-12-06T13:00:00Z";
@@ -374,58 +374,21 @@ describe("Kimi usage source usage windows", () => {
       status: "available",
       windows: [
         {
+          id: "coding_limit_300_time_unit_minute",
+          label: "5-hour limit",
+          usedPct: expect.closeTo(17.38),
+          remainingPct: expect.closeTo(82.62),
+          resetsAt: rollingReset,
+        },
+        {
           id: "limit_month_total",
           label: "Monthly total",
           usedPct: expect.closeTo(1.39),
           remainingPct: expect.closeTo(98.61),
           resetsAt: monthlyReset,
         },
-        {
-          id: "limit_month_code",
-          label: "Monthly code",
-          usedPct: expect.closeTo(1.39),
-          remainingPct: expect.closeTo(98.61),
-          resetsAt: monthlyReset,
-        },
       ],
-      balances: [
-        {
-          label: "5-hour limit",
-          used: 1738,
-          remaining: 8262,
-          limit: 10000,
-          unit: "requests",
-          resetsAt: rollingReset,
-        },
-      ],
-    });
-  });
-
-  it("reports request balances only for positive limits and derives a missing count", async () => {
-    process.env["KIMI_TOKEN"] = "kimi_test_token";
-    const reset = "2027-01-06T00:00:00Z";
-    const fetchApi = vi.fn(async () =>
-      jsonResponse({
-        limits: [
-          { name: "Daily limit", detail: { limit: 50, remaining: 49, reset_time: reset } },
-          { detail: { limit: 0, used: 0 } },
-          { detail: { limit: -10, used: 2 } },
-        ],
-      }),
-    );
-
-    expect(await fetchFirst(fetchApi)).toMatchObject({
-      status: "available",
-      balances: [
-        {
-          label: "Daily limit",
-          used: 1,
-          remaining: 49,
-          limit: 50,
-          unit: "requests",
-          resetsAt: reset,
-        },
-      ],
+      balances: [],
     });
   });
 

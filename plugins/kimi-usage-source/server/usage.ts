@@ -70,11 +70,7 @@ const KimiUsageEntrySchema = z.object({
   used_ratio: ApiNumberSchema.nullish(),
   reset_time: ApiOptionalStringSchema,
 });
-const MONTHLY_WINDOWS = [
-  { id: "limit_month_total", label: "Monthly total" },
-  { id: "limit_month_code", label: "Monthly code" },
-] as const;
-const FIVE_HOUR_LABEL = "5-hour limit";
+const MONTHLY_WINDOWS = [{ id: "limit_month_total", label: "Monthly total" }] as const;
 
 type KimiUsageFields = z.infer<typeof KimiUsageFieldsSchema>;
 type KimiUsageLimit = z.infer<typeof KimiUsageLimitSchema>;
@@ -151,14 +147,12 @@ function hasUsageData(fields: KimiUsageFields | null): fields is KimiUsageFields
 function limitFields(limit: KimiUsageLimit): {
   fields: KimiUsageFields | null;
   metadata: KimiUsageFields | null;
-  detail: KimiUsageFields | null;
 } {
   const metadata = parseUsageFields(limit);
   const detail = parseUsageFields(limit.detail);
   return {
     fields: hasUsageData(detail) ? detail : metadata,
     metadata,
-    detail,
   };
 }
 
@@ -171,7 +165,7 @@ function limitIdentity(input: {
   fields: KimiUsageFields;
   window: KimiUsageFields | null;
   index: number;
-}): { id: string; label: string; isFiveHour?: boolean } {
+}): { id: string; label: string } {
   const label = explicitUsageLabel(input.metadata, input.fields);
   const duration = durationFrom(
     input.window?.duration ?? input.metadata?.duration ?? input.fields.duration,
@@ -183,7 +177,6 @@ function limitIdentity(input: {
     return {
       id: `coding_limit_${idPart(duration)}_${idPart(timeUnit)}`,
       label: label ?? generatedLabel ?? `Limit ${input.index + 1}`,
-      isFiveHour: generatedLabel === FIVE_HOUR_LABEL,
     };
   }
 
@@ -223,35 +216,13 @@ function uniqueUsageId(baseId: string, seenIds: Set<string>): string {
   return id;
 }
 
-function requestBalance(
-  id: string,
-  label: string,
-  detail: KimiUsageFields | null,
-): UsageBalance | null {
-  if (!detail) return null;
-  const limit = ApiNumberSchema.safeParse(detail.limit).data;
-  if (limit === undefined || limit <= 0) return null;
-
-  const used = ApiNumberSchema.safeParse(detail.used).data;
-  const remaining = ApiNumberSchema.safeParse(detail.remaining).data;
-  return {
-    id: `requests_${id}`,
-    label,
-    used: used ?? (remaining === undefined ? null : Math.max(0, limit - remaining)),
-    remaining: remaining ?? (used === undefined ? null : Math.max(0, limit - used)),
-    limit,
-    unit: "requests",
-    resetsAt: resetTimeFromFields(detail),
-    tone: toneFromUsedPct(usedPctFromFields(detail)),
-  };
-}
-
 function kimiUsageFromPayload(payload: unknown): {
   windows: UsageWindow[];
   balances: UsageBalance[];
 } {
   const response = KimiUsageResponseSchema.parse(payload);
   const windows: UsageWindow[] = [];
+  // The five-hour quota is a window now, so no absolute balances are reported.
   const balances: UsageBalance[] = [];
   const seenIds = new Set<string>();
   const usage = parseUsageFields(response.usage);
@@ -279,25 +250,16 @@ function kimiUsageFromPayload(payload: unknown): {
     }
 
     const limit = parsedLimit.data;
-    const { fields, metadata, detail } = limitFields(limit);
+    const { fields, metadata } = limitFields(limit);
     if (!hasUsageData(fields)) {
       continue;
     }
 
     const window = windowMetadata(limit);
     const identity = limitIdentity({ metadata, fields, window, index });
-    const id = uniqueUsageId(identity.id, seenIds);
-    const balance = requestBalance(id, identity.label, detail);
-    if (balance) {
-      balances.push(balance);
-      // In the plural response the rolling quota is already shown as a request balance.
-      if (usages?.limit_5h != null && (identity.isFiveHour || identity.label === FIVE_HOUR_LABEL)) {
-        continue;
-      }
-    }
     windows.push(
       windowFromFields({
-        id,
+        id: uniqueUsageId(identity.id, seenIds),
         label: identity.label,
         fields,
       }),
