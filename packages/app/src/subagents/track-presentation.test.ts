@@ -27,6 +27,7 @@ function row(
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
     backgroundWork: overrides.backgroundWork,
+    waitingOn: overrides.waitingOn,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
   };
 }
@@ -215,6 +216,12 @@ describe("buildSubagentRowPresentationData", () => {
       buildSubagentRowPresentationData(
         row({ id: "a", status: "idle", backgroundWork: { count: 1 } }),
       ).statusBucket,
+    ).toBe("waiting");
+  });
+
+  it("shows a child that ended its turn waiting on agents it started as waiting", () => {
+    expect(
+      buildSubagentRowPresentationData(row({ id: "a", status: "idle", waitingOn: 2 })).statusBucket,
     ).toBe("waiting");
   });
 

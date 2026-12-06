@@ -23,12 +23,12 @@ function presentationStatus(row: SubagentRow) {
  */
 export function deriveSubagentStatusBucket(
   status: AgentLifecycleStatus,
-  backgroundWork?: AgentBackgroundWorkSummary | null,
+  waiting?: { backgroundWork?: AgentBackgroundWorkSummary | null; waitingOn?: number | null },
 ): SidebarStateBucket {
   if (status === "error") return "failed";
   // Running, waiting and done come from the shared rule, so the track cannot disagree with the
   // sidebar about a child that has ended its turn with background work still alive.
-  return deriveAgentStateBucket({ status, backgroundWork });
+  return deriveAgentStateBucket({ status, ...waiting });
 }
 
 export interface SubagentRowPresentationData {
@@ -57,7 +57,9 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     titleState: label ? "ready" : "loading",
     statusBucket: deriveSubagentStatusBucket(
       status,
-      row.kind === "paseo" ? row.backgroundWork : undefined,
+      row.kind === "paseo"
+        ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
+        : undefined,
     ),
   };
 }

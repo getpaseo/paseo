@@ -1397,6 +1397,7 @@ export const fr: TranslationResources = {
         checks: "Vérifications",
         services: "Services",
         labels: "Libellés",
+        waitingCount: "Nombre en attente",
         diff: "Statistiques du diff",
         timestamp: "Dernière activité",
       },

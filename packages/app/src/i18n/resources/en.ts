@@ -1379,6 +1379,7 @@ export const en = {
         checks: "Checks",
         services: "Services",
         labels: "Labels",
+        waitingCount: "Waiting count",
         diff: "Diff stats",
         timestamp: "Last activity",
       },

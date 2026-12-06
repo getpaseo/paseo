@@ -1395,6 +1395,7 @@ export const ptBR: TranslationResources = {
         checks: "Verificações",
         services: "Serviços",
         labels: "Etiquetas",
+        waitingCount: "Contagem de espera",
         diff: "Estatísticas de diff",
         timestamp: "Última atividade",
       },

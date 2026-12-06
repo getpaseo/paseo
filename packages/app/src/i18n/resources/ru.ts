@@ -1387,6 +1387,7 @@ export const ru: TranslationResources = {
         checks: "Проверки",
         services: "Сервисы",
         labels: "Метки",
+        waitingCount: "Число ожидаемых",
         diff: "Статистика изменений",
         timestamp: "Последняя активность",
       },

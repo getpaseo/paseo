@@ -1382,6 +1382,7 @@ export const ja: TranslationResources = {
         checks: "チェック",
         services: "サービス",
         labels: "ラベル",
+        waitingCount: "待機数",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },
