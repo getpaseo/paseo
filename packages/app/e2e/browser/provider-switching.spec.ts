@@ -4,10 +4,15 @@ import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { expectAgentIdle, expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
 import {
+  applyProfileFromPicker,
+  closeModelPicker,
   drillIntoProvider,
   expectComposerMode,
   expectComposerModel,
+  expectComposerProfileAndModel,
+  expectProfileRowSelected,
   openModelPicker,
+  seedAgentProfiles,
   selectModelRow,
 } from "../support/helpers/agent-profiles";
 import { expectWorkspaceAgentConfiguration } from "../support/helpers/command-center-agent-controls";
@@ -605,6 +610,118 @@ test.describe.serial("Provider switching in chat", () => {
       await captureQaScreenshot(page, "compact-switched-expanded.png");
     } finally {
       await workspace.cleanup();
+    }
+  });
+
+  test("cross-provider profile staging previews matching-prompt adoption and toasts on differing prompts", async ({
+    page,
+  }) => {
+    const teamLead = {
+      id: "agent_profile_switch_team_lead",
+      name: "Team Lead",
+      icon: "🧭",
+      color: "#3b82f6",
+      provider: "mock",
+      model: "ten-second-stream",
+      modeId: "load-test",
+      systemPrompt: "Coordinate the release.",
+    };
+    const reviewer = {
+      id: "agent_profile_switch_reviewer",
+      name: "Reviewer",
+      icon: "🔍",
+      color: "#f59e0b",
+      provider: DIRECT_PROVIDER.id,
+      model: DIRECT_PROVIDER.modelId,
+      systemPrompt: "Audit changes for bugs.",
+    };
+    const leadDirect = {
+      id: "agent_profile_switch_lead_direct",
+      name: "Lead Direct",
+      icon: "🚀",
+      color: "#10b981",
+      provider: DIRECT_PROVIDER.id,
+      model: DIRECT_PROVIDER.modelId,
+      systemPrompt: "Coordinate the release.",
+    };
+    const seed = await seedAgentProfiles([teamLead, reviewer, leadDirect]);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "provider-switch-profile-",
+      title: "Provider switch profile",
+      model: "ten-second-stream",
+      modeId: "load-test",
+      profileId: teamLead.id,
+      systemPrompt: teamLead.systemPrompt,
+    });
+
+    try {
+      await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
+      await expectComposerVisible(page);
+      await expectComposerProfileAndModel(page, {
+        profileName: teamLead.name,
+        modelLabel: "Ten second stream",
+      });
+
+      await test.step("staging a cross-provider profile with a different prompt keeps the current profile and toasts immediately", async () => {
+        await openModelPicker(page);
+        await applyProfileFromPicker(page, reviewer.name);
+        await expect(page.getByTestId("staged-provider-switch-banner")).toBeVisible({
+          timeout: 30_000,
+        });
+        await expect(
+          page.getByText("Applied Reviewer settings. System prompts only apply to new agents.", {
+            exact: true,
+          }),
+        ).toBeVisible({ timeout: 15_000 });
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: DIRECT_PROVIDER.modelLabel,
+        });
+
+        await openModelPicker(page);
+        await expectProfileRowSelected(page, teamLead.name, true);
+        await expectProfileRowSelected(page, reviewer.name, false);
+        await closeModelPicker(page);
+      });
+
+      await test.step("staging a cross-provider profile with a matching prompt previews adoption before send and commits it", async () => {
+        await openModelPicker(page);
+        await applyProfileFromPicker(page, leadDirect.name);
+        await expect(page.getByTestId("staged-provider-switch-banner")).toBeVisible({
+          timeout: 30_000,
+        });
+        await expectComposerProfileAndModel(page, {
+          profileName: leadDirect.name,
+          modelLabel: DIRECT_PROVIDER.modelLabel,
+        });
+
+        await openModelPicker(page);
+        await expectProfileRowSelected(page, leadDirect.name, true);
+        await expectProfileRowSelected(page, teamLead.name, false);
+        await closeModelPicker(page);
+
+        await completeDirectTurn(page, workspace, "Continue on Direct with matching prompt");
+        await expectComposerProfileAndModel(page, {
+          profileName: leadDirect.name,
+          modelLabel: DIRECT_PROVIDER.modelLabel,
+        });
+        await expectWorkspaceAgentConfiguration(workspace, {
+          id: workspace.agentId,
+          provider: DIRECT_PROVIDER.id,
+          model: DIRECT_PROVIDER.modelId,
+          modeId: "build",
+          profile: {
+            id: leadDirect.id,
+            name: leadDirect.name,
+            icon: leadDirect.icon,
+            color: leadDirect.color,
+          },
+        });
+      });
+    } finally {
+      await workspace.cleanup();
+      await seed.restore();
     }
   });
 });
