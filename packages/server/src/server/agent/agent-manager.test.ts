@@ -33,6 +33,8 @@ import {
 } from "./providers/codex-app-server-agent.js";
 import { spawnProcess } from "../../utils/spawn.js";
 import { createFakeCodexAppServer } from "./providers/codex/test-utils/fake-app-server.js";
+import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
+import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
@@ -13018,6 +13020,8 @@ test.each([
   ["claude", "claude", "success"],
   ["claude", "claude", "revision"],
   ["codex", "codex", "revision startup failed"],
+  ["codex", "codex", "replace revision startup"],
+  ["codex", "codex", "replace implementation startup"],
   ["codex", "codex", "success"],
   ["claude", "custom-claude", "success"],
   ["codex", "custom-codex", "success"],
@@ -13038,6 +13042,7 @@ test.each([
     const calls: string[] = [];
     let mode = "plan";
     let implementationAttempts = 0;
+    const replacing = outcome.startsWith("replace ");
     let request: AgentPermissionRequest | undefined = {
       id: "plan-request",
       provider,
@@ -13076,6 +13081,11 @@ test.each([
             this.pushEvent({ type: "turn_completed", provider, turnId: "planning" });
           })();
           return { turnId: "planning" };
+        }
+        if (prompt === "Composer replacement") {
+          calls.push(prompt);
+          this.pushEvent({ type: "turn_completed", provider, turnId: "replacement" });
+          return { turnId: "replacement" };
         }
         if (outcome === "revision startup failed") {
           startingRevision.resolve();
@@ -13138,6 +13148,7 @@ test.each([
     const manager = new AgentManager({
       clients: { [configuredProvider]: new ReviewClient(configuredProvider) },
       logger,
+      rescueTimeouts: replacing ? { interruptSessionMs: 25 } : undefined,
     });
     const agent = await manager.createAgent(
       {
@@ -13193,12 +13204,50 @@ test.each([
       },
       { agentId: agent.id, replayState: false },
     );
+    const expectComposerReplacement = async () => {
+      const review = manager.reviewPlan(
+        {
+          agentId: agent.id,
+          permissionRequestId: "plan-request",
+          action:
+            outcome === "replace revision startup" ? "request_changes" : "implement_with_notes",
+          text: "Use the feedback.",
+        },
+        delivery,
+      );
+      const rejected = expect(review).rejects.toThrow("The plan review was canceled");
+      const signal = await startingImplementation.promise;
+      const replacement = delivery.sendDirect(
+        {
+          recipientId: agent.id,
+          prompt: "Composer replacement",
+          activeTurnBehavior: "interrupt",
+        },
+        (joined) =>
+          startAgentRun(manager, agent.id, joined.prompt, logger, {
+            replaceRunning: true,
+          }),
+      );
+      // The provider's only way out of its startup barrier is the interruption.
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      await rejected;
+      const result = await replacement;
+      expect(result.disposition).toBe("turn_started");
+      if (result.disposition === "turn_started") await result.started;
+      expect(calls.filter((call) => !call.startsWith("plan-mode:"))).toEqual([
+        "Composer replacement",
+      ]);
+    };
     const planning = manager.runAgent(agent.id, "prepare");
     try {
       await vi.waitFor(() => expect(agent.pendingPermissions.has("plan-request")).toBe(true));
       if (provider === "codex") {
         releasePlanningTurn.resolve();
         await planning;
+      }
+      if (replacing) {
+        await expectComposerReplacement();
+        return;
       }
       if (outcome === "revision startup failed") {
         const proposal = request;
@@ -15299,6 +15348,100 @@ test("listImportableSessions skips providers that lack supportsSessionListing ev
   expect(listableClient.calls).toBe(1);
   expect(nonListableClient.calls).toBe(0);
   expect(result.sessions.map((d) => d.provider)).toEqual(["claude"]);
+});
+
+test("listImportableSessions skips missing default CLIs without skipping disk-backed history", async () => {
+  const emptyPath = join(process.cwd(), `missing-provider-path-${randomUUID()}`);
+  vi.stubEnv("PATH", emptyPath);
+  vi.stubEnv("LOCALAPPDATA", emptyPath);
+  vi.stubEnv("XDG_STATE_HOME", emptyPath);
+  vi.stubEnv("PASEO_OPENCODE_SERVER_URL", undefined);
+  const historyClient = new RecordingPersistedAgentsClient("claude");
+  historyClient.isAvailable = async () => false;
+  const opencode = new OpenCodeRuntimeClient(logger);
+  try {
+    const manager = new AgentManager({
+      clients: {
+        claude: historyClient,
+        codex: new CodexAppServerAgentClient(logger),
+        copilot: new CopilotACPAgentClient({ logger }),
+        opencode,
+      },
+      logger,
+    });
+
+    const result = await manager.listImportableSessions();
+    expect(
+      result.sessions.map(({ provider, providerHandleId }) => [provider, providerHandleId]),
+    ).toEqual([["claude", "claude-session"]]);
+    expect(result.providerErrors).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    await opencode.shutdown();
+  }
+});
+
+test.skipIf(process.platform === "win32").each([
+  { failure: "missing interpreters", mode: 0o755 },
+  { failure: "missing execute permission", mode: 0o644 },
+])("listImportableSessions reports installed default CLIs with $failure", async ({ mode }) => {
+  const directory = mkdtempSync(join(tmpdir(), "broken-provider-launchers-"));
+  const interpreter = join(directory, "missing-interpreter");
+  vi.stubEnv("PATH", directory);
+  vi.stubEnv("XDG_STATE_HOME", directory);
+  vi.stubEnv("PASEO_OPENCODE_SERVER_URL", undefined);
+  const opencode = new OpenCodeRuntimeClient(logger);
+  try {
+    for (const command of ["codex", "copilot", "opencode"]) {
+      writeFileSync(join(directory, command), `#!${interpreter}\n`, { mode });
+    }
+    const manager = new AgentManager({
+      clients: {
+        codex: new CodexAppServerAgentClient(logger),
+        copilot: new CopilotACPAgentClient({ logger }),
+        opencode,
+      },
+      logger,
+    });
+
+    const result = await manager.listImportableSessions();
+    expect(result.sessions).toEqual([]);
+    expect(result.providerErrors.map(({ provider }) => provider).sort()).toEqual([
+      "codex",
+      "copilot",
+      "opencode",
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    await opencode.shutdown();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("listImportableSessions reports missing explicitly configured launchers", async () => {
+  const missingDirectory = join(tmpdir(), `missing-provider-launchers-${randomUUID()}`);
+  const codexCommand = join(missingDirectory, "codex-launcher");
+  const copilotCommand = join(missingDirectory, "copilot-launcher");
+  const manager = new AgentManager({
+    clients: {
+      codex: new CodexAppServerAgentClient(logger, {
+        command: { mode: "replace", argv: [codexCommand] },
+      }),
+      copilot: new CopilotACPAgentClient({
+        logger,
+        runtimeSettings: { command: { mode: "replace", argv: [copilotCommand] } },
+      }),
+    },
+    logger,
+  });
+
+  expect(await manager.listImportableSessions()).toEqual({
+    sessions: [],
+    providerErrors: [
+      { provider: "codex", message: `Codex command '${codexCommand}' not found` },
+      { provider: "copilot", message: `copilot command '${copilotCommand}' not found` },
+    ],
+  });
 });
 
 test("listImportableSessions returns healthy rows alongside thrown and timed-out provider errors", async () => {

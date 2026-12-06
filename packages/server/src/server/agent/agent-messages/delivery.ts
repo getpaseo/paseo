@@ -1410,16 +1410,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           }
           resolve(result);
           const mayReopenHeld = !direct.resumesTurn && !isCommand(direct.prompt);
-          if (mayReopenHeld && hasHeldMessages() && result.disposition === "turn_started") {
-            try {
-              await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);
-            } catch {
-              return;
-            }
+          if (!mayReopenHeld) return;
+          if (hasHeldMessages() && result.disposition === "turn_started") {
+            const started =
+              dependencies.awaitStart?.(recipientId, result.started) ?? result.started;
+            // A rescue interrupt must reach the recipient even while this start is pending.
+            void started.then(
+              () => run(recipientId, () => reopenHeld(recipientId, stopped)),
+              () => undefined,
+            );
+            return;
           }
-          if (mayReopenHeld) {
-            await reopenHeld(recipientId, stopped);
-          }
+          await reopenHeld(recipientId, stopped);
         });
       });
     },

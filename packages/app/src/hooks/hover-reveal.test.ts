@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { resolveRevealsWithoutHover } from "./hover-reveal";
-import { createPointerCapabilitiesSource, type PointerCapabilities } from "./pointer-capabilities";
+import {
+  createNativePointerCapabilitiesSource,
+  createPointerCapabilitiesSource,
+  type PointerCapabilities,
+} from "./pointer-capabilities";
+import { usePointerCapabilities as gpuiPointerCapabilities } from "./pointer-capabilities.gpui";
 
 function browserPointer(queries: Record<string, boolean>): PointerCapabilities {
   const matchMedia = (query: string) =>
@@ -23,10 +28,12 @@ const touchBrowser = browserPointer({
   "(any-pointer: coarse)": true,
   "(pointer: coarse)": true,
 });
-const nativeTouch: PointerCapabilities = { finePointer: false, touchScreen: true };
+const gpuiDesktop = gpuiPointerCapabilities();
+const nativeTouch = createNativePointerCapabilitiesSource().getSnapshot();
 
 describe("hover-revealed controls per target", () => {
-  it("hides them until hover on a desktop browser", () => {
+  it("hides them until hover on GPUI and desktop web", () => {
+    expect(resolveRevealsWithoutHover(gpuiDesktop, false)).toBe(false);
     expect(resolveRevealsWithoutHover(desktopBrowser, false)).toBe(false);
   });
 
@@ -36,6 +43,7 @@ describe("hover-revealed controls per target", () => {
   });
 
   it("pins them in the compact layout whatever the pointer", () => {
+    expect(resolveRevealsWithoutHover(gpuiDesktop, true)).toBe(true);
     expect(resolveRevealsWithoutHover(desktopBrowser, true)).toBe(true);
   });
 });

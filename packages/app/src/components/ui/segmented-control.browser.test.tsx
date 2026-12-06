@@ -1,6 +1,7 @@
 import React from "react";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Button } from "./button";
 import { SegmentedControl } from "./segmented-control";
 
 afterEach(cleanup);
@@ -59,5 +60,58 @@ describe("SegmentedControl", () => {
     fireEvent.click(getByTestId("mode-uri"));
     expect(onValueChange).toHaveBeenCalledTimes(1);
     expect(onValueChange).toHaveBeenCalledWith("uri");
+  });
+
+  it("renders trackless pills with surface3 selected fill and segment size in pills variant", () => {
+    const onValueChange = vi.fn();
+    const onOptionLayout = vi.fn();
+    const { getByTestId } = render(
+      <>
+        <SegmentedControl
+          size="sm"
+          testID="track-tabs"
+          value="all"
+          onValueChange={vi.fn()}
+          options={[{ value: "all", label: "All", testID: "track-all" }]}
+        />
+        <Button size="sm" testID="button-sm">
+          All
+        </Button>
+        <SegmentedControl
+          variant="pills"
+          size="sm"
+          testID="filter-tabs"
+          value="all"
+          onValueChange={onValueChange}
+          onOptionLayout={onOptionLayout}
+          options={[
+            { value: "all", label: "All", testID: "tab-all" },
+            { value: "actions", label: "Actions", testID: "tab-actions" },
+          ]}
+        />
+      </>,
+    );
+
+    const strip = getByTestId("filter-tabs");
+    const selected = getByTestId("tab-all");
+    const unselected = getByTestId("tab-actions");
+    const trackSegment = getByTestId("track-all");
+    const buttonSm = getByTestId("button-sm");
+
+    expect(getComputedStyle(strip).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(selected).backgroundColor).toBe("rgb(228, 228, 231)");
+    expect(getComputedStyle(unselected).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(selected.getBoundingClientRect().height).toBe(
+      trackSegment.getBoundingClientRect().height,
+    );
+    expect(selected.getBoundingClientRect().height).toBeLessThan(
+      buttonSm.getBoundingClientRect().height,
+    );
+    expect(selected.getAttribute("aria-selected")).toBe("true");
+    expect(unselected.getAttribute("aria-selected")).toBe("false");
+
+    fireEvent.click(unselected);
+    expect(onValueChange).toHaveBeenCalledTimes(1);
+    expect(onValueChange).toHaveBeenCalledWith("actions");
   });
 });

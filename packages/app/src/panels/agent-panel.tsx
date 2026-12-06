@@ -5,7 +5,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonClient, DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
-import { SquarePen } from "lucide-react-native";
+import SquarePen from "lucide-react-native/icons/square-pen";
 import React, {
   memo,
   type ReactNode,

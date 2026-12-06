@@ -150,6 +150,7 @@ import {
   projectAgentMessages,
 } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
+import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
 import {
   PASEO_MCP_SERVER_NAME,
   stripInternalPaseoMcpServer,
@@ -1827,6 +1828,10 @@ export class AgentManager {
           };
         } catch (error) {
           cancellation.abort(error);
+          // Some providers read history without a CLI, so only skip when listing needs one.
+          if (error instanceof DefaultProviderExecutableNotFoundError) {
+            return { sessions: [], error: null };
+          }
           this.logger.warn(
             { err: error, provider },
             "Failed to list importable sessions for provider",
@@ -5670,7 +5675,7 @@ export class AgentManager {
 
       // Enter recipient delivery without holding the foreground lane. Delivery may already
       // be dispatching a prompt for this agent and waiting to enter that lane itself.
-      await delivery.sendDirect(
+      const result = await delivery.sendDirect(
         { recipientId: agentId, prompt, messageId, unarchive: false },
         (joined) =>
           this.dispatchPlanReview({
@@ -5683,6 +5688,8 @@ export class AgentManager {
             uploadedImages: joined.uploadedImages,
           }),
       );
+      // Keep the proposal claimed through admission, after recipient delivery has handed it off.
+      if (result.disposition === "turn_started") await result.started;
     } finally {
       if (this.planReviewStarts.get(agentId)?.startup === startup) {
         this.planReviewStarts.delete(agentId);
@@ -5736,7 +5743,6 @@ export class AgentManager {
     });
     if (!review) return { disposition: "steered" };
 
-    if (review.run) await this.waitForPlanReviewTurn(review.run.settledPromise);
     const reserve = () => {
       signal.throwIfAborted();
       if (this.agents.get(agentId) !== agent || this.hasInFlightRun(agentId)) {
@@ -5749,13 +5755,22 @@ export class AgentManager {
         planReview: { mode, permissionRequestId, signal },
       });
     };
-    if (mode === "plan") {
+    const reserveStartup = async () => {
+      if (mode === "implement")
+        return this.startPlanImplementation(agent, review.provider, reserve);
       const stream = await this.runForegroundMutation(agentId, async () => reserve());
-      await this.startPlanReviewTurn(agentId, stream);
-    } else {
-      await this.startPlanImplementation(agent, review.provider, reserve);
-    }
-    return { disposition: "turn_started", started: Promise.resolve() };
+      return { started: this.startPlanReviewTurn(agentId, stream) };
+    };
+    // When there is still a planning turn, leave the recipient lane before waiting for it.
+    // Otherwise reserve now so the next composer send can see the pending run.
+    const { started } = review.run
+      ? {
+          started: this.waitForPlanReviewTurn(review.run.settledPromise)
+            .then(reserveStartup)
+            .then((startup) => startup.started),
+        }
+      : await reserveStartup();
+    return { disposition: "turn_started", started };
   }
 
   private readPlanReview(
@@ -5820,7 +5835,7 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     provider: "claude" | "codex",
     reserve: () => AsyncGenerator<AgentStreamEvent>,
-  ): Promise<void> {
+  ): Promise<{ started: Promise<void> }> {
     const { id: agentId } = agent;
     // Reload acquires lifecycle before foreground. Reserve and configure in that same order.
     const { stream, restoreMode } = await this.runLifecycleMutation(agentId, () =>
@@ -5836,10 +5851,7 @@ export class AgentManager {
         }
       }),
     );
-    try {
-      // The provider may do slow startup work. Stop must be able to enter the lane meanwhile.
-      await this.startPlanReviewTurn(agentId, stream);
-    } catch (error) {
+    const started = this.startPlanReviewTurn(agentId, stream).catch(async (error: unknown) => {
       await this.runLifecycleMutation(agentId, async () => {
         if (this.agents.get(agentId) === agent && !this.hasInFlightRun(agentId)) {
           await restoreMode();
@@ -5848,7 +5860,8 @@ export class AgentManager {
         this.logger.warn({ err: restoreError, agentId }, "Failed to restore plan mode");
       });
       throw error;
-    }
+    });
+    return { started };
   }
 
   private async preparePlanImplementation(

@@ -12,31 +12,28 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Buffer } from "buffer";
-import {
-  ArrowLeft,
-  Settings,
-  Palette,
-  Server,
-  Boxes,
-  Gauge,
-  Keyboard,
-  Info,
-  Bell,
-  Plus,
-  FolderOpen,
-  FolderGit2,
-  SquareTerminal,
-  Smartphone,
-  Sparkles,
-  Mic,
-  Blocks,
-  PanelLeft,
-  MessageSquare,
-  ChevronRight,
-  Layers,
-  Laptop,
-} from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Settings from "lucide-react-native/icons/settings";
+import Palette from "lucide-react-native/icons/palette";
+import Server from "lucide-react-native/icons/server";
+import Boxes from "lucide-react-native/icons/boxes";
+import Gauge from "lucide-react-native/icons/gauge";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import Info from "lucide-react-native/icons/info";
+import Bell from "lucide-react-native/icons/bell";
+import Plus from "lucide-react-native/icons/plus";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import Mic from "lucide-react-native/icons/mic";
+import Blocks from "lucide-react-native/icons/blocks";
+import PanelLeft from "lucide-react-native/icons/panel-left";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Layers from "lucide-react-native/icons/layers";
+import Laptop from "lucide-react-native/icons/laptop";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
@@ -62,7 +59,7 @@ import {
   resolveActiveHostServerId,
   type HostProfile,
 } from "@/types/host-connection";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
@@ -90,7 +87,7 @@ import { resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
-import { THINKING_TONE_NATIVE_PCM_BASE64 } from "@/utils/thinking-tone.native-pcm";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import {
   LANGUAGE_OPTIONS,
@@ -99,6 +96,7 @@ import {
   type AppLanguage,
   type SupportedLocale,
 } from "@/i18n/locales";
+import { retryLanguage } from "@/i18n/provider";
 import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
@@ -1225,8 +1223,7 @@ function SettingsSidebar({
     >
       {isDesktop ? (
         <View style={innerContainerStyle}>
-          <View style={sidebarStyles.sidebarDragArea}>
-            <TitlebarDragRegion />
+          <TitlebarDragSurface style={sidebarStyles.sidebarDragArea}>
             <WindowChromeSafeArea placement="below" />
             <SidebarHeaderRow
               icon={ArrowLeft}
@@ -1234,7 +1231,7 @@ function SettingsSidebar({
               onPress={onBackToWorkspace}
               testID="settings-back-to-workspace"
             />
-          </View>
+          </TitlebarDragSurface>
           <ScrollView
             style={sidebarStyles.scrollBody}
             showsVerticalScrollIndicator={false}
@@ -1434,9 +1431,13 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   const handleLanguageChange = useCallback(
     (language: AppLanguage) => {
+      if (language === settings.language) {
+        retryLanguage(language);
+        return;
+      }
       void updateSettings({ language });
     },
-    [updateSettings],
+    [settings.language, updateSettings],
   );
 
   const handlePlaybackTest = useCallback(async () => {
@@ -1448,16 +1449,10 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     setPlaybackTestResult(null);
 
     try {
-      const bytes = Buffer.from(THINKING_TONE_NATIVE_PCM_BASE64, "base64");
+      const { source } = await loadThinkingCue();
       await voiceAudioEngine.initialize();
       voiceAudioEngine.stop();
-      await voiceAudioEngine.play({
-        type: "audio/pcm;rate=16000;bits=16",
-        size: bytes.byteLength,
-        async arrayBuffer() {
-          return Uint8Array.from(bytes).buffer;
-        },
-      });
+      await voiceAudioEngine.play(source);
       setPlaybackTestResult(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

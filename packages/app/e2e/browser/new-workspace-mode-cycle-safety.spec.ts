@@ -97,7 +97,8 @@ test.describe("New Workspace mode cycle safety", () => {
   // Regression guard for the P1 safety bug: cycling the execution mode with Shift+Tab in
   // the New Workspace composer must never reach a backgrounded, still-mounted agent's mode
   // control and silently change that (possibly running) agent's mode — e.g. into a
-  // permissive/bypass mode. See use-keyboard-action-handler.ts.
+  // permissive/bypass mode. The New Workspace screen's `paseo/new-workspace` action scope
+  // must shadow a backgrounded composer's handler.
   test("Shift+Tab in New Workspace never changes a backgrounded agent's mode", async ({ page }) => {
     const seeded = await seedWorkspace({ repoPrefix: "mode-cycle-safety-" });
     await seedCodexDefaultPreferences(page);

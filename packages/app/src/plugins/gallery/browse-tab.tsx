@@ -24,7 +24,7 @@ import {
   formatInstallCount,
   listingAuthor,
   listingAuthorAvatar,
-  listingImages,
+  listingFirstImage,
   listingText,
   type DirectorySort,
 } from "./listing";
@@ -120,7 +120,7 @@ function FeaturedCard({
   const { i18n } = useTranslation();
   const meta = useListingMeta();
   const { name, description } = listingText(listing, i18n.language);
-  const image = listingImages(listing)[0];
+  const image = listingFirstImage(listing, i18n.language);
   const source = useMemo(() => (image ? { uri: image } : null), [image]);
   const open = useCallback(
     () => router.push(buildPluginListingRoute(serverId, listing.id)),

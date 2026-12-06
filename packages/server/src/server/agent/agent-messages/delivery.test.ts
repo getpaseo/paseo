@@ -3391,6 +3391,7 @@ test("a direct prompt while idle with a Stop-held queue runs alone, unpauses the
   });
 
   const next = await recipient.person("New direction", "person-after-stop");
+  await recipient.settle();
   expect(next.prompt).toBe("New direction");
   expect(recipient.sent).toEqual([]);
   expect(await recipient.delivery.list("recipient")).toMatchObject({
@@ -3739,51 +3740,74 @@ test("finish notice after waiting human message does not demote phase to collect
   await delivery.close();
 });
 
-test("unheld sendDirect does not block a rescue interrupt behind a stalled turn start", async () => {
-  let resolveStart!: () => void;
-  const stalledStart = new Promise<void>((resolve) => {
-    resolveStart = resolve;
-  });
-  const delivery = createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
-    isRunning: () => false,
-    awaitStart: async (_recipientId, started) => await started,
-    dispatch: async () => "turn_started",
-    onError: (error) => {
-      throw error;
-    },
-  });
+test.each([false, true])(
+  "sendDirect does not block a rescue interrupt behind a stalled turn start (held=%s)",
+  async (held) => {
+    let resolveStart!: () => void;
+    const stalledStart = new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    });
+    let stop: (() => void) | undefined;
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      isRunning: () => held,
+      onStop: (listener) => {
+        stop = () => listener("agent");
+        return () => undefined;
+      },
+      awaitStart: async (_recipientId, started) => await started,
+      dispatch: async () => "turn_started",
+      onError: (error) => {
+        throw error;
+      },
+    });
 
-  const first = await delivery.sendDirect(
-    {
-      recipientId: "agent",
-      messageId: "direct-1",
-      prompt: "First turn",
-      text: "First turn",
-      fingerprint: "human:direct-1",
-    },
-    async () => ({ disposition: "turn_started" as const, started: stalledStart }),
-  );
-  expect(first.disposition).toBe("turn_started");
+    if (held) {
+      await delivery.enqueue({
+        recipientId: "agent",
+        text: "Queued before Stop",
+        activeTurnBehavior: "queue",
+      });
+      stop?.();
+      expect((await delivery.list("agent")).held).toBe(true);
+    }
 
-  // Even while the first direct send's `started` promise is still stalled, a rescue interrupt
-  // runs immediately instead of deadlocking behind `awaitStart`.
-  const rescue = await delivery.sendDirect(
-    {
-      recipientId: "agent",
-      messageId: "rescue-2",
-      prompt: "Rescue interrupt",
-      text: "Rescue interrupt",
-      fingerprint: "human:rescue-2",
-      activeTurnBehavior: "interrupt",
-    },
-    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
-  );
-  expect(rescue.disposition).toBe("turn_started");
+    try {
+      const first = await delivery.sendDirect(
+        {
+          recipientId: "agent",
+          messageId: "direct-1",
+          prompt: "First turn",
+          text: "First turn",
+          fingerprint: "human:direct-1",
+        },
+        async () => ({ disposition: "turn_started" as const, started: stalledStart }),
+      );
+      expect(first.disposition).toBe("turn_started");
 
-  resolveStart();
-  await delivery.close();
-});
+      // Even while the first direct send's `started` promise is still stalled, a rescue interrupt
+      // runs immediately instead of deadlocking behind `awaitStart`.
+      const rescue = await delivery.sendDirect(
+        {
+          recipientId: "agent",
+          messageId: "rescue-2",
+          prompt: "Rescue interrupt",
+          text: "Rescue interrupt",
+          fingerprint: "human:rescue-2",
+          activeTurnBehavior: "interrupt",
+        },
+        async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+      );
+      expect(rescue.disposition).toBe("turn_started");
+      if (held) {
+        await vi.waitFor(async () => expect((await delivery.list("agent")).held).toBe(false));
+      }
+    } finally {
+      resolveStart();
+      await delivery.close();
+    }
+  },
+);
 
 test("sendDirect clears lingering held flags even when post-Stop queued activity moved phase out of held", async () => {
   const recipient = createRecipient({ running: true });
@@ -3795,6 +3819,7 @@ test("sendDirect clears lingering held flags even when post-Stop queued activity
   const postStop = recipient.send("queue", "post-stop");
   await recipient.settle();
   await recipient.person("direct resume", "direct-1");
+  await recipient.settle();
   expect((await recipient.delivery.list("recipient")).held).toBe(false);
   expect((await recipient.delivery.list("recipient")).items.every((item) => !item.held)).toBe(true);
 
