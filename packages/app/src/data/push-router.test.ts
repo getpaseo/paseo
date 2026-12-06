@@ -716,6 +716,61 @@ describe("server data push router", () => {
     unmount();
   });
 
+  it("routes diff updates for Windows paths even when fallback query-key matching is used", () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const rawCwd = "f:\\repo\\";
+    const queryKey = checkoutDiffQueryKey(serverId, rawCwd, "uncommitted", undefined, false);
+    const subscriptionId = `checkoutDiff:${JSON.stringify(queryKey)}`;
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: skipToken,
+      enabled: true,
+      gcTime: Infinity,
+      staleTime: Infinity,
+      meta: checkoutDiffPushRoute({
+        enabled: true,
+        serverId,
+        subscriptionId,
+        cwd: rawCwd,
+        compare: { mode: "uncommitted", ignoreWhitespace: false },
+      }),
+    });
+    const unsubscribeObserver = observer.subscribe(() => undefined);
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+
+    const serverSubscriptionId = fake.subscribeCheckoutDiffCalls[0]!.subscriptionId;
+    const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+    query?.setOptions({ ...query.options, meta: undefined });
+
+    fake.emit({
+      type: "checkout_diff_update",
+      payload: {
+        subscriptionId: serverSubscriptionId,
+        cwd: rawCwd,
+        files: [],
+        error: null,
+        diffTooLarge: false,
+      },
+    });
+
+    expect(
+      queryClient.getQueryData(
+        checkoutDiffQueryKey(serverId, "F:/repo", "uncommitted", undefined, false),
+      ),
+    ).toEqual({
+      cwd: rawCwd,
+      files: [],
+      error: null,
+      diffTooLarge: false,
+      requestId: "diff:2:ready",
+    });
+
+    unsubscribeObserver();
+    unmount();
+  });
+
   it("does not retry failed subscriptions on unrelated cache events", async () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient({ rejectCheckoutDiffSubscribe: true });
