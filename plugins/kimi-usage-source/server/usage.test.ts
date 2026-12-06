@@ -350,6 +350,48 @@ describe("Kimi usage source usage windows", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the five-hour window first and reports the monthly total", async () => {
+    process.env["KIMI_TOKEN"] = "kimi_test_token";
+    const monthlyReset = "2027-01-06T00:00:00Z";
+    const rollingReset = "2026-12-06T13:00:00Z";
+    const fetchApi = vi.fn(async () =>
+      jsonResponse({
+        usages: {
+          limit_5h: { used_ratio: 0.1738, reset_time: rollingReset },
+          limit_month_total: { used_ratio: 0.0139, reset_time: monthlyReset },
+          limit_month_code: { used_ratio: 0.0139, reset_time: monthlyReset },
+        },
+        limits: [
+          {
+            window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+            detail: { limit: "10000", used: "1738", remaining: "8262", resetTime: rollingReset },
+          },
+        ],
+      }),
+    );
+
+    expect(await fetchFirst(fetchApi)).toMatchObject({
+      status: "available",
+      windows: [
+        {
+          id: "coding_limit_300_time_unit_minute",
+          label: "5-hour limit",
+          usedPct: expect.closeTo(17.38),
+          remainingPct: expect.closeTo(82.62),
+          resetsAt: rollingReset,
+        },
+        {
+          id: "limit_month_total",
+          label: "Monthly total",
+          usedPct: expect.closeTo(1.39),
+          remainingPct: expect.closeTo(98.61),
+          resetsAt: monthlyReset,
+        },
+      ],
+      balances: [],
+    });
+  });
+
   it("normalizes weekly and enforced rolling usage windows", async () => {
     process.env["KIMI_TOKEN"] = "kimi_test_token";
     const fetchApi = vi.fn(async () =>
