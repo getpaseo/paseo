@@ -257,7 +257,9 @@ export class AgentDirectory {
         "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
       >;
       workspaces: Pick<WorkspaceRegistry, "get">;
-      listWorkspaceProjectKeys?(): Promise<ReadonlyMap<string, string>>;
+      listWorkspaceProjectKeys?(
+        workspaceIds: readonly string[],
+      ): Promise<ReadonlyMap<string, string>>;
       resolveProjectPlacement?(workspaceId: string): Promise<ProjectPlacementPayload | null>;
       projectLive(agent: ManagedAgent): Promise<AgentSnapshotPayload>;
       projectStored(record: StoredAgentRecord): AgentSnapshotPayload;
@@ -489,7 +491,14 @@ export class AgentDirectory {
       return candidates;
     }
     if (this.deps.listWorkspaceProjectKeys) {
-      const projectKeysByWorkspaceId = await this.deps.listWorkspaceProjectKeys();
+      const uniqueWorkspaceIds = [
+        ...new Set(
+          candidates
+            .map((agent) => agent.workspaceId)
+            .filter((workspaceId): workspaceId is string => Boolean(workspaceId)),
+        ),
+      ];
+      const projectKeysByWorkspaceId = await this.deps.listWorkspaceProjectKeys(uniqueWorkspaceIds);
       return candidates.filter((agent) => {
         if (!agent.workspaceId) return false;
         const projectKey = projectKeysByWorkspaceId.get(agent.workspaceId);

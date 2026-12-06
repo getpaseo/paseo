@@ -382,8 +382,12 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       workspaces: {
         get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
       },
-      listWorkspaceProjectKeys: async () =>
-        new Map(workspaces.map((entry) => [entry.workspaceId, entry.projectId])),
+      listWorkspaceProjectKeys: async (workspaceIds) =>
+        new Map(
+          workspaces
+            .filter((entry) => workspaceIds.includes(entry.workspaceId))
+            .map((entry) => [entry.workspaceId, entry.projectId]),
+        ),
       resolveProjectPlacement: async (workspaceId) => {
         resolvedPlacementIds.push(workspaceId);
         const ws = workspaces.find((entry) => entry.workspaceId === workspaceId);
