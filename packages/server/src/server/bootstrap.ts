@@ -1,7 +1,11 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
-import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
+import {
+  AgentRecipientArchivedError,
+  sendPromptToAgent,
+  unarchiveAgentState,
+} from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -1573,7 +1577,7 @@ async function assemblePaseoDaemon({
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
     await wsServer?.agentMessages
-      .clearRecipient(agentId)
+      .clearRecipient(agentId, new AgentRecipientArchivedError(agentId))
       .catch((err) => logger.warn({ err, agentId }, "Could not clear archived agent's queue"));
     wsServer?.agentQueue.evict({ agentId });
     await changeRequestWatches
@@ -1608,9 +1612,10 @@ async function assemblePaseoDaemon({
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
       return wsServer.agentMessages;
     },
-    callerIsActive: async (agentId) => {
+    callerStatus: async (agentId) => {
       const record = await agentStorage.get(agentId);
-      return record ? !record.archivedAt : Boolean(agentManager.getAgent(agentId));
+      if (record?.archivedAt) return "archived";
+      return record || agentManager.getAgent(agentId) ? "active" : "deleted";
     },
     ...createFinishObservation({
       agentManager,
@@ -1628,6 +1633,7 @@ async function assemblePaseoDaemon({
       },
     }),
   });
+  agentManager.setAgentArchiveDetachCallback(finishSubscriptions.preserveOnArchiveDetach);
 
   /** A deleted agent's queue goes with it, and a withdrawn message has no completion to report. */
   function connectAgentMessageLifecycle(

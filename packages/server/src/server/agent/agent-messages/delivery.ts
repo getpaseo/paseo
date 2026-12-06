@@ -1,4 +1,5 @@
 import {
+  AgentRecipientArchivedError,
   AgentTurnBusyError,
   AgentTurnChangedError,
   type PromptDispatchDisposition,
@@ -236,7 +237,7 @@ export interface AgentMessageDelivery {
     urgency: QueuedMessageUrgency,
   ): Promise<"promoted" | "not_found" | "already_dispatching">;
   /** Drop the recipient's queue because the recipient is archived or deleted. */
-  clearRecipient(recipientId: string): Promise<void>;
+  clearRecipient(recipientId: string, error?: Error): Promise<void>;
   /** Remove matching messages that the queue still owns before dispatcher handoff. */
   withdrawPending(recipientId: string, matches: (source: AgentPromptSource) => boolean): number;
   /** The recipient's saved queue changed. */
@@ -601,9 +602,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     message.reject(error);
   }
 
-  function withdrawFromInbox(message: Admitted): void {
+  function withdrawFromInbox(message: Admitted, error?: Error): void {
     settle(message, "withdrawn");
-    message.reject(new DOMException("Agent message withdrawn", "AbortError"));
+    message.reject(error ?? new DOMException("Agent message withdrawn", "AbortError"));
   }
 
   /** The provider may receive these from here on. Returns the ones that are still saved. */
@@ -745,6 +746,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (!request.idleOnly && !request.replaceRunning && request.activeTurnBehavior === "steer") {
         await clearUrgency(recipientId, messages);
       }
+      return "done";
+    }
+    if (error instanceof AgentRecipientArchivedError) {
+      await discard(recipientId, messages, error);
       return "done";
     }
     // Shutdown cut this dispatch off. The next start tries it again.
@@ -1468,10 +1473,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       lineUp(recipientId, inbox);
       return "promoted";
     },
-    async clearRecipient(recipientId) {
+    async clearRecipient(recipientId, error) {
       // A copy: withdrawing takes the message out of the inbox.
       for (const message of inboxes.get(recipientId)?.messages.slice() ?? [])
-        withdrawFromInbox(message);
+        withdrawFromInbox(message, error);
       const removed = await store.clearRecipient(recipientId);
       if (!removed.length) return;
       changed(recipientId);
