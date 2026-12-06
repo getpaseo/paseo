@@ -10,6 +10,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { FileUploadStore } from "./index.js";
+import { UploadBudget } from "./upload-budget.js";
 
 const tempDirs: string[] = [];
 
@@ -54,6 +55,87 @@ describe("file uploads", () => {
       },
     });
     expect(readFileSync(path, "utf8")).toBe("hello world");
+  });
+
+  it("limits open uploads and queued bytes across a session and principal", async () => {
+    const paseoHome = makePaseoHome();
+    const firstQueuedBytes = 2 * (64 + Buffer.byteLength("first")) + 4;
+    const secondBeginBytes = 64 + Buffer.byteLength("second");
+    const principalBudget = new UploadBudget({
+      maxUploads: 2,
+      maxBufferBytes: firstQueuedBytes + secondBeginBytes,
+    });
+    const limits = { maxUploads: 1, maxBufferBytes: firstQueuedBytes };
+    const first = new FileUploadStore({ paseoHome, limits, principalBudget });
+    const second = new FileUploadStore({ paseoHome, limits, principalBudget });
+    const third = new FileUploadStore({ paseoHome, limits, principalBudget });
+    const source = {};
+    const begin = (store: FileUploadStore, requestId: string, finished = vi.fn()) =>
+      store.beginUpload(
+        {
+          type: "file.upload.request",
+          requestId,
+          fileName: "notes.txt",
+          mimeType: "text/plain",
+          size: 11,
+          modifiedAt: "2026-05-02T00:00:00.000Z",
+        },
+        source,
+        finished,
+      );
+
+    const cancelFirst = begin(first, "first");
+    const rejected = vi.fn();
+    begin(first, "session-rejected", rejected);
+    const cancelSecond = begin(second, "second");
+    begin(third, "principal-rejected", rejected);
+    for (const requestId of ["session-rejected", "principal-rejected"]) {
+      expect(rejected).toHaveBeenCalledWith({
+        type: "file.upload.response",
+        payload: {
+          requestId,
+          file: null,
+          error: "Too many concurrent uploads",
+          code: "resource_limit",
+        },
+      });
+    }
+    await expect(
+      third.receiveFrame(uploadBegins("principal-rejected"), source),
+    ).resolves.toBeNull();
+    expect(first.usage).toEqual({ openUploads: 1, bufferedBytes: 0 });
+    expect(third.usage).toEqual({ openUploads: 0, bufferedBytes: 0 });
+
+    const beginWrite = first.receiveFrame(uploadBegins("first"), source);
+    const queuedWrite = first.receiveFrame(uploadChunk("first", "1234"), source);
+    expect(first.usage).toEqual({ openUploads: 1, bufferedBytes: firstQueuedBytes });
+
+    const secondBeginWrite = second.receiveFrame(uploadBegins("second"), source);
+    const overBudget = second.receiveFrame(uploadChunk("second", "12"), source);
+    expect(second.usage).toEqual({ openUploads: 0, bufferedBytes: secondBeginBytes });
+    expect(principalBudget.buffer.bufferedBytes).toBe(firstQueuedBytes + secondBeginBytes);
+    const overSessionBudget = first.receiveFrame(uploadChunk("first", "1"), source);
+    expect(first.usage).toEqual({ openUploads: 0, bufferedBytes: firstQueuedBytes });
+    const rejectedDuringCleanup = vi.fn();
+    begin(first, "first", rejectedDuringCleanup);
+    begin(third, "third", rejectedDuringCleanup);
+    expect(rejectedDuringCleanup).toHaveBeenCalledTimes(2);
+    await expect(overBudget).resolves.toMatchObject({
+      type: "file.upload.response",
+      payload: { requestId: "second", file: null, code: "resource_limit" },
+    });
+
+    await expect(overSessionBudget).resolves.toMatchObject({
+      type: "file.upload.response",
+      payload: { requestId: "first", file: null, code: "resource_limit" },
+    });
+    await Promise.all([beginWrite, queuedWrite, secondBeginWrite, cancelFirst(), cancelSecond()]);
+    expect(first.usage).toEqual({ openUploads: 0, bufferedBytes: 0 });
+    expect(principalBudget.idle).toBe(true);
+    const acceptedAfterCleanup = vi.fn();
+    const cancelReplacement = begin(first, "first", acceptedAfterCleanup);
+    expect(acceptedAfterCleanup).not.toHaveBeenCalled();
+    await cancelReplacement();
   });
 
   it("keeps the original file name for non-ASCII and punctuated names", async () => {
