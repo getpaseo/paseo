@@ -41,7 +41,7 @@ describe("grouping command center contribution", () => {
       icon: StatusIcon,
     });
 
-    contribution.run();
+    contribution.run?.();
     expect(fixture.applied).toEqual(["status"]);
   });
 
@@ -54,7 +54,7 @@ describe("grouping command center contribution", () => {
       icon: ProjectIcon,
     });
 
-    contribution.run();
+    contribution.run?.();
     expect(fixture.applied).toEqual(["project"]);
   });
 

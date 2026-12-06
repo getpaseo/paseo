@@ -805,3 +805,36 @@ test.describe("Half-screen desktop layout", () => {
     }
   });
 });
+
+test.describe("Wide touch layout", () => {
+  test.use({ viewport: { width: 1400, height: 900 }, hasTouch: true, isMobile: true });
+
+  test("tapping a sidebar row opens its workspace without a hover card and shows the row menu", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "sidebar-touch-tap-" });
+
+    try {
+      const created = await workspace.client.createWorkspace({
+        source: { kind: "directory", path: workspace.repoPath, projectId: workspace.projectId },
+        title: "Tapped workspace",
+      });
+      if (!created.workspace) throw new Error(created.error ?? "Failed to create a second row");
+      const tappedId = created.workspace.id;
+
+      await gotoAppShell(page);
+      const row = await waitForSidebarWorkspace(page, tappedId);
+      await expect(
+        page.getByTestId(`sidebar-workspace-kebab-${getServerId()}:${tappedId}`),
+      ).toBeVisible();
+
+      await row.tap();
+      await expect(page).toHaveURL(new RegExp(`/workspace/${escapeRegex(tappedId)}`), {
+        timeout: 30_000,
+      });
+      await expectWorkspaceHoverCardClosed(page);
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+});

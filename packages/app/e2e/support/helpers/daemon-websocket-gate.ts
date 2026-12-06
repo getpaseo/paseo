@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
 export interface DirectoryBootstrapCounts {
   agents: number;
@@ -46,9 +47,10 @@ interface HeldAgentUpdate {
 
 interface HeldServerMessage {
   browser: WebSocketRoute;
-  message: string | Buffer;
+  frames: Array<string | Buffer>;
+  text: string | null;
   key: string;
-  agentStreamFollowers: Array<string | Buffer>;
+  agentStreamFollowers: Array<Array<string | Buffer>>;
   blockedAgentId?: string;
 }
 
@@ -58,9 +60,10 @@ interface PendingServerMessageHold {
   keepHolding?: boolean;
 }
 
-function readSessionMessage(message: string | Buffer): ClientRequest | null {
+function readSessionMessage(text: string | null): ClientRequest | null {
+  if (text === null) return null;
   try {
-    const envelope = JSON.parse(typeof message === "string" ? message : message.toString()) as {
+    const envelope = JSON.parse(text) as {
       type?: unknown;
       message?: ClientRequest;
     };
@@ -70,10 +73,10 @@ function readSessionMessage(message: string | Buffer): ClientRequest | null {
   }
 }
 
-function readClientRequest(message: string | Buffer): ClientRequest | null {
-  if (typeof message !== "string") return null;
+function readClientRequest(text: string | null): ClientRequest | null {
+  if (text === null) return null;
   try {
-    const envelope = JSON.parse(message) as {
+    const envelope = JSON.parse(text) as {
       type?: unknown;
       message?: ClientRequest;
     };
@@ -91,45 +94,45 @@ function directoryForRequest(request: ClientRequest): keyof DirectoryBootstrapCo
 }
 
 function stripAssistantMessageId(
-  message: string | Buffer,
+  text: string | null,
   enabled: boolean,
   messageType: unknown,
-): string | Buffer {
-  if (!enabled || messageType !== "agent_stream" || typeof message !== "string") return message;
-  const envelope = JSON.parse(message) as {
+): string | null {
+  if (!enabled || messageType !== "agent_stream" || text === null) return null;
+  const envelope = JSON.parse(text) as {
     message?: { payload?: { event?: { type?: unknown; item?: Record<string, unknown> } } };
     payload?: { event?: { type?: unknown; item?: Record<string, unknown> } };
   };
   const event = (envelope.message?.payload ?? envelope.payload)?.event;
-  if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return message;
+  if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return null;
   delete event.item.messageId;
   return JSON.stringify(envelope);
 }
 
 function stripCanonicalSubmittedPrompts(
-  message: string | Buffer,
+  text: string | null,
   enabled: boolean,
   messageType: unknown,
-): string | Buffer {
-  if (!enabled || messageType !== "status" || typeof message !== "string") return message;
-  const envelope = JSON.parse(message) as {
+): string | null {
+  if (!enabled || messageType !== "status" || text === null) return null;
+  const envelope = JSON.parse(text) as {
     message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
     payload?: { status?: unknown; features?: Record<string, unknown> };
   };
   const payload = envelope.message?.payload ?? envelope.payload;
-  if (payload?.status !== "server_info" || !payload.features) return message;
+  if (payload?.status !== "server_info" || !payload.features) return null;
   delete payload.features.canonicalSubmittedPrompts;
   return JSON.stringify(envelope);
 }
 
-function forceTimelineReset(message: string | Buffer, enabled: boolean): string | Buffer {
-  if (!enabled || typeof message !== "string") return message;
-  const envelope = JSON.parse(message) as {
+function forceTimelineReset(text: string | null, enabled: boolean): string | null {
+  if (!enabled || text === null) return null;
+  const envelope = JSON.parse(text) as {
     message?: { payload?: Record<string, unknown> };
     payload?: Record<string, unknown>;
   };
   const payload = envelope.message?.payload ?? envelope.payload;
-  if (!payload) return message;
+  if (!payload) return null;
   payload.epoch = `playwright-reset-${Date.now()}`;
   payload.reset = true;
   return JSON.stringify(envelope);
@@ -139,33 +142,30 @@ function forceTimelineReset(message: string | Buffer, enabled: boolean): string 
 const TIMELINE_WRITER_CONFLICT_ERROR =
   "Failed to resume Codex thread playwright-thread: thread playwright-thread already has an active writer";
 
-function failTimelineResponse(message: string | Buffer, agentId: string | null): string | Buffer {
-  if (!agentId || typeof message !== "string") return message;
-  const envelope = JSON.parse(message) as {
+function failTimelineResponse(text: string | null, agentId: string | null): string | null {
+  if (!agentId || text === null) return null;
+  const envelope = JSON.parse(text) as {
     message?: { payload?: Record<string, unknown> };
     payload?: Record<string, unknown>;
   };
   const payload = envelope.message?.payload ?? envelope.payload;
-  if (!payload || payload.agentId !== agentId) return message;
+  if (!payload || payload.agentId !== agentId) return null;
   payload.error = TIMELINE_WRITER_CONFLICT_ERROR;
   payload.entries = [];
   return JSON.stringify(envelope);
 }
 
-function rewriteShellToolCommand(
-  message: string | Buffer,
-  command: string | null,
-): string | Buffer {
-  if (!command || typeof message !== "string") return message;
-  const envelope = JSON.parse(message) as {
+function rewriteShellToolCommand(text: string | null, command: string | null): string | null {
+  if (!command || text === null) return null;
+  const envelope = JSON.parse(text) as {
     message?: { payload?: { event?: { type?: unknown; item?: Record<string, unknown> } } };
     payload?: { event?: { type?: unknown; item?: Record<string, unknown> } };
   };
   const event = (envelope.message?.payload ?? envelope.payload)?.event;
-  if (event?.type !== "timeline" || event.item?.type !== "tool_call") return message;
+  if (event?.type !== "timeline" || event.item?.type !== "tool_call") return null;
   const detail = event.item.detail;
   if (!detail || typeof detail !== "object" || (detail as { type?: unknown }).type !== "shell") {
-    return message;
+    return null;
   }
   (detail as { command?: unknown }).command = command;
   return JSON.stringify(envelope);
@@ -309,7 +309,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
   let heldClientRequestType: string | null = null;
-  let heldClientRequest: { server: WebSocketRoute; message: string | Buffer } | null = null;
+  let heldClientRequest: { server: WebSocketRoute; frames: Array<string | Buffer> } | null = null;
   let resolveHeldClientRequest: (() => void) | null = null;
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
@@ -390,7 +390,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
 
   const holdServerMessage = (input: {
     browser: WebSocketRoute;
-    message: string | Buffer;
+    frames: Array<string | Buffer>;
+    text: string | null;
     parsed: ClientRequest | null;
   }): boolean => {
     const agentId = readAgentStreamAgentId(input.parsed);
@@ -405,7 +406,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       suppressAgentStream,
     });
     if (blocked) {
-      if (!suppressed) blocked.agentStreamFollowers.push(input.message);
+      if (!suppressed) blocked.agentStreamFollowers.push(input.frames);
       return true;
     }
     const matchedHold = Array.from(pendingServerMessageHolds).find(([, hold]) =>
@@ -416,7 +417,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     if (!hold.keepHolding) pendingServerMessageHolds.delete(key);
     heldServerMessages.push({
       browser: input.browser,
-      message: input.message,
+      frames: input.frames,
+      text: input.text,
       key,
       agentStreamFollowers: [],
       blockedAgentId:
@@ -431,7 +433,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
 
   const holdReadyFileUpdate = (
     browser: WebSocketRoute,
-    message: string | Buffer,
+    frames: Array<string | Buffer>,
     fileMessage: ServerMessage | null,
   ): boolean => {
     if (
@@ -442,9 +444,40 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     ) {
       return false;
     }
-    heldReadyFileUpdate = () => browser.send(message);
+    heldReadyFileUpdate = () => sendWsFrames(browser, frames);
     resolveHeldReadyFileUpdate?.();
     return true;
+  };
+
+  const rewriteServerText = (
+    text: string | null,
+    serverMessage: ClientRequest | null,
+  ): string | null => {
+    let current = text;
+    let mutated = false;
+    const apply = (next: string | null) => {
+      if (next !== null) {
+        current = next;
+        mutated = true;
+      }
+    };
+    const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
+    apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
+    apply(rewriteShellToolCommand(current, shellToolCommandOverride));
+    apply(
+      stripCanonicalSubmittedPrompts(
+        current,
+        stripCanonicalSubmittedPromptsFeature,
+        serverMessage?.type,
+      ),
+    );
+    if (isTimelineResponse) {
+      apply(failTimelineResponse(current, failingTimelineAgentId));
+    }
+    const shouldForceTimelineReset = forceTimelineEpochReset && isTimelineResponse;
+    apply(forceTimelineReset(current, shouldForceTimelineReset));
+    if (shouldForceTimelineReset) forceTimelineEpochReset = false;
+    return mutated ? current : null;
   };
 
   const routePattern =
@@ -463,20 +496,25 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     activeSockets.add(ws);
     const server = ws.connectToServer();
     latestServer = server;
+    const assembleClient = createWsFrameAssembler();
+    const assembleServer = createWsFrameAssembler();
 
-    ws.onMessage((message) => {
+    ws.onMessage((raw) => {
       if (!acceptingConnections) return;
-      if (reconnectWithFreshClient && typeof message === "string") {
-        const hello = readClientRequest(message);
+      const assembled = assembleClient(raw);
+      if (!assembled) return;
+      const text = assembled.text;
+      if (reconnectWithFreshClient && text !== null) {
+        const hello = readClientRequest(text);
         if (hello?.type === "hello") {
-          const parsed = JSON.parse(message) as { clientId?: string };
+          const parsed = JSON.parse(text) as { clientId?: string };
           parsed.clientId = `${parsed.clientId ?? "playwright"}-fresh-${Date.now()}`;
           reconnectWithFreshClient = false;
           server.send(JSON.stringify(parsed));
           return;
         }
       }
-      const request = readClientRequest(message);
+      const request = readClientRequest(text);
       recordClientRequest(request, clientRequestCounts, timelineRequestCounts, directoryStarts);
       if (typeof request?.type === "string") {
         const requests = clientRequests.get(request.type) ?? [];
@@ -484,7 +522,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         clientRequests.set(request.type, requests);
       }
       if (request?.type === heldClientRequestType) {
-        heldClientRequest = { server, message };
+        heldClientRequest = { server, frames: assembled.frames };
         resolveHeldClientRequest?.();
         resolveHeldClientRequest = null;
         return;
@@ -494,57 +532,50 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         request.mode === "file" &&
         request.path === fileReadPathToHold
       ) {
-        heldFileReads.push(() => server.send(message));
+        heldFileReads.push(() => sendWsFrames(server, assembled.frames));
         resolveHeldFileRead?.();
         return;
       }
       try {
-        server.send(message);
+        sendWsFrames(server, assembled.frames);
       } catch {
         activeSockets.delete(ws);
       }
     });
 
-    server.onMessage((message) => {
+    server.onMessage((raw) => {
       if (!acceptingConnections) return;
-      const serverMessage = readSessionMessage(message);
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      const serverMessage = readSessionMessage(assembled.text);
       const fileMessage = serverMessage as ServerMessage | null;
       observeFileMessage(fileMessage);
-      let outboundMessage = stripAssistantMessageId(
-        message,
-        stripAssistantMessageIds,
-        serverMessage?.type,
-      );
-      outboundMessage = rewriteShellToolCommand(outboundMessage, shellToolCommandOverride);
-      outboundMessage = stripCanonicalSubmittedPrompts(
-        outboundMessage,
-        stripCanonicalSubmittedPromptsFeature,
-        serverMessage?.type,
-      );
+      const rewrittenText = rewriteServerText(assembled.text, serverMessage);
+      const currentText = rewrittenText ?? assembled.text;
+      const outboundFrames = rewrittenText !== null ? [rewrittenText] : assembled.frames;
       const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
-      if (isTimelineResponse) {
-        outboundMessage = failTimelineResponse(outboundMessage, failingTimelineAgentId);
-      }
-      const shouldForceTimelineReset =
-        forceTimelineEpochReset && serverMessage?.type === "fetch_agent_timeline_response";
-      outboundMessage = forceTimelineReset(outboundMessage, shouldForceTimelineReset);
-      if (shouldForceTimelineReset) forceTimelineEpochReset = false;
       recordServerMessage(serverMessage);
       if (isTimelineResponse && holdingTimelineAgentId) {
         const payload = (serverMessage as { payload?: { agentId?: unknown } } | null)?.payload;
         if (payload?.agentId === holdingTimelineAgentId) {
-          const forward = outboundMessage;
-          heldTimelineResponses.push(() => ws.send(forward));
+          heldTimelineResponses.push(() => sendWsFrames(ws, outboundFrames));
           for (const resolve of heldTimelineResponseWaiters) resolve();
           heldTimelineResponseWaiters.clear();
           return;
         }
       }
-      if (holdServerMessage({ browser: ws, message: outboundMessage, parsed: serverMessage }))
+      if (
+        holdServerMessage({
+          browser: ws,
+          frames: outboundFrames,
+          text: currentText,
+          parsed: serverMessage,
+        })
+      )
         return;
-      if (holdReadyFileUpdate(ws, outboundMessage, fileMessage)) return;
+      if (holdReadyFileUpdate(ws, outboundFrames, fileMessage)) return;
       try {
-        ws.send(outboundMessage);
+        sendWsFrames(ws, outboundFrames);
       } catch {
         activeSockets.delete(ws);
       }
@@ -552,9 +583,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   });
 
   const sendHeldServerMessage = (heldServerMessage: HeldServerMessage): void => {
-    heldServerMessage.browser.send(heldServerMessage.message);
+    sendWsFrames(heldServerMessage.browser, heldServerMessage.frames);
     for (const follower of heldServerMessage.agentStreamFollowers) {
-      heldServerMessage.browser.send(follower);
+      sendWsFrames(heldServerMessage.browser, follower);
     }
   };
 
@@ -664,7 +695,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     },
     releaseHeldClientRequest(): void {
       if (!heldClientRequest) throw new Error("No held client request to release");
-      heldClientRequest.server.send(heldClientRequest.message);
+      sendWsFrames(heldClientRequest.server, heldClientRequest.frames);
       heldClientRequest = null;
       heldClientRequestType = null;
     },
@@ -789,7 +820,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     getHeldTimelineLastItemType(): string | null {
       const heldServerMessage = heldServerMessages[0];
       if (!heldServerMessage) throw new Error("No held server message to inspect");
-      const response = readSessionMessage(heldServerMessage.message);
+      const response = readSessionMessage(heldServerMessage.text);
       const payload = response?.payload;
       if (!payload || typeof payload !== "object") return null;
       const entries = (payload as { entries?: unknown }).entries;
@@ -799,10 +830,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     },
     truncateHeldTimelineAfterLast(itemType: string): void {
       const heldServerMessage = heldServerMessages[0];
-      if (!heldServerMessage || typeof heldServerMessage.message !== "string") {
+      if (!heldServerMessage || heldServerMessage.text === null) {
         throw new Error("No held text server message to truncate");
       }
-      const envelope = JSON.parse(heldServerMessage.message) as {
+      const envelope = JSON.parse(heldServerMessage.text) as {
         message?: { payload?: Record<string, unknown> };
         payload?: Record<string, unknown>;
       };
@@ -827,7 +858,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         (payload.window as Record<string, unknown>).maxSeq = lastSeq;
         (payload.window as Record<string, unknown>).nextSeq = lastSeq + 1;
       }
-      heldServerMessage.message = JSON.stringify(envelope);
+      const updatedText = JSON.stringify(envelope);
+      heldServerMessage.text = updatedText;
+      heldServerMessage.frames = [updatedText];
     },
     setServerMessageSuppressed(type: string, suppressed: boolean): void {
       if (suppressed) {

@@ -1,4 +1,5 @@
-import type { Session } from "electron";
+import type { BrowserWindow, Session, WebContents } from "electron";
+import type { ExternalProtocolPolicy } from "./external-protocol-policy.js";
 
 /**
  * Subset of Electron's `Session` surface needed to enforce permission handlers.
@@ -29,7 +30,7 @@ const configuredSessionPolicies = new WeakMap<object, SessionPermissionPolicyKin
  * Extracts `scheme://host[:port]` from a URL or origin string, including custom
  * privileged schemes such as `paseo://app/` whose WHATWG `URL.origin` is `"null"`.
  */
-function extractOrigin(raw: string | undefined): string | null {
+export function extractOrigin(raw: string | undefined): string | null {
   if (!raw) {
     return null;
   }
@@ -123,7 +124,11 @@ export function installBrowserWebviewSessionPermissions(
  */
 export function installAppSessionPermissions(
   targetSession: PermissionSessionLike,
-  options: { trustedOrigin: string | null },
+  options: {
+    trustedOrigin: string | null;
+    externalProtocolPolicy?: Pick<ExternalProtocolPolicy, "authorize">;
+    resolveParentWindow?: (webContents: WebContents) => BrowserWindow | null;
+  },
 ): void {
   if (configuredSessionPolicies.get(targetSession) === "app") {
     return;
@@ -162,6 +167,27 @@ export function installAppSessionPermissions(
     }
     if (permission === "media") {
       callback(isAudioOnlyMediaRequest(mediaDetails.mediaTypes));
+      return;
+    }
+    if (permission === "openExternal") {
+      const externalUrl =
+        "externalURL" in details && typeof details.externalURL === "string"
+          ? details.externalURL
+          : undefined;
+      if (!externalUrl || !options.externalProtocolPolicy) {
+        callback(false);
+        return;
+      }
+      const policy = options.externalProtocolPolicy;
+      const parentWindow = options.resolveParentWindow?.(webContents) ?? null;
+      const respond = callback;
+      void (async () => {
+        try {
+          respond(await policy.authorize(externalUrl, { parentWindow }));
+        } catch {
+          respond(false);
+        }
+      })();
       return;
     }
     callback(APP_ALLOWED_PERMISSIONS.has(permission));

@@ -1,3 +1,4 @@
+import { ActionCover } from "@/actions";
 import {
   createContext,
   useCallback,
@@ -29,7 +30,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
 } from "react-native-reanimated";
-import { ChevronLeft } from "lucide-react-native";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import {
@@ -61,7 +62,7 @@ import {
   resolveSheetCanvasStaticContentHeight,
 } from "./menu-sheet-layout";
 import type { Alignment, Placement } from "../anchor";
-import type { KeyboardFocusScope } from "@/keyboard/actions";
+import type { KeyboardFocusScope } from "@/keyboard";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -447,7 +448,9 @@ function MenuSheetSurface({
   const contextBridge = useCallback<ContextBridge>(
     (content) => (
       <MenuContextProvider value={menu}>
-        <MenuSurfaceContext.Provider value={surfaceValue}>{content}</MenuSurfaceContext.Provider>
+        <MenuSurfaceContext.Provider value={surfaceValue}>
+          <ActionCover name="paseo/menu">{content}</ActionCover>
+        </MenuSurfaceContext.Provider>
       </MenuContextProvider>
     ),
     [menu, surfaceValue],

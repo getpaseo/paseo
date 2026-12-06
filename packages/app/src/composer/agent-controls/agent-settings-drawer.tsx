@@ -23,6 +23,7 @@ import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal"
 import type { KeyboardInputEvent } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ICON_SIZE } from "@/styles/theme";
+import { KeyboardToggleClose } from "@/hooks/use-keyboard-toggle";
 import { AGENT_SHEET_HOME, resolveAgentSheetEscape, type AgentSheetPage } from "./model-sheet-flow";
 import {
   AgentSheetHome,
@@ -38,6 +39,8 @@ const ESCAPE_KEYS = ["Escape"] as const;
 export interface AgentSettingsDrawerProps {
   visible: boolean;
   onClose: () => void;
+  /** The keyboard action that opened the drawer; it closes it too. */
+  toggleActionId?: string;
   contextBridge: ContextBridge | null;
   providers: readonly ProviderSelectorProvider[];
   selectedProvider: string;
@@ -67,6 +70,7 @@ export interface AgentSettingsDrawerProps {
 export function AgentSettingsDrawer({
   visible,
   onClose,
+  toggleActionId,
   contextBridge,
   providers,
   selectedProvider,
@@ -363,6 +367,7 @@ export function AgentSettingsDrawer({
       contextBridge={contextBridge}
       testID="agent-controls-model-sheet"
     >
+      <KeyboardToggleClose actionId={toggleActionId} onClose={close} />
       {/* Keyed by page, so each page opens at its top. */}
       <View key={pageKey(page)} style={styles.page}>
         {body}

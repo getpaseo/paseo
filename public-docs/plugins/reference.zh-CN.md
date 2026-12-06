@@ -16,7 +16,7 @@ nav: 参考
 - 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)；
 - 作为工作区标签页打开的工作区面板和 Agent 面板，以及这些标签页的[布局](#workspace-layout)；
 - 用于查看或编辑匹配文件的[文件面板](#file-panels)；
-- Command Center 中的全局、工作区和 Agent 操作；
+- Command Center 中的全局、工作区和 Agent 操作，以及它们的[键盘快捷键](#actions)；
 - 消息 Composer 中的斜杠命令、[控件](#composer-items)、胶囊和可搜索的外部资源；
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
@@ -287,21 +287,23 @@ export async function openDocumentation() {
 
 请直接在用户交互中调用该函数，以便浏览器允许打开新标签页。
 
-| 平台          | 外部链接                            | `navigation.openBrowser`             |
-| ------------- | ----------------------------------- | ------------------------------------ |
-| Electron      | 系统浏览器                          | 可用；创建一个本地工作区浏览器标签页 |
-| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页 | `undefined`                          |
-| iOS / Android | 操作系统的 URL 处理程序             | `undefined`                          |
+| 平台          | 外部链接                                                      | `navigation.openBrowser`             |
+| ------------- | ------------------------------------------------------------- | ------------------------------------ |
+| Electron      | HTTP(S) 打开系统浏览器；自定义应用协议经过确认弹窗            | 可用；创建一个本地工作区浏览器标签页 |
+| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页；浏览器处理自定义应用协议 | `undefined`                          |
+| iOS / Android | HTTP(S) 交给系统处理；自定义应用协议经过应用内确认弹窗        | `undefined`                          |
+
+可导航的 `paseo://` 链接（例如 `paseo://h/<serverId>/agent/<agentId>`）在所有平台上都在 Paseo 应用内直接导航，而不会跳转到操作系统。
 
 #### ExternalLink 属性 {#externallink-props}
 
-| 属性                            | 是否必填 | 行为 / 默认值                      |
-| ------------------------------- | -------- | ---------------------------------- |
-| `href: string`                  | 是       | 绝对的 HTTP(S) 目标地址            |
-| `children: ReactNode`           | 是       | 链接文本或内联的 React Native 内容 |
-| `accessibilityLabel: string`    | 否       | 覆盖从内容推导出的无障碍名称       |
-| `testID: string`                | 否       | 测试标识符；默认不设置             |
-| `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志   |
+| 属性                            | 是否必填 | 行为 / 默认值                                                 |
+| ------------------------------- | -------- | ------------------------------------------------------------- |
+| `href: string`                  | 是       | 目标地址（HTTP(S)、自定义应用协议或可导航的 `paseo://` 链接） |
+| `children: ReactNode`           | 是       | 链接文本或内联的 React Native 内容                            |
+| `accessibilityLabel: string`    | 否       | 覆盖从内容推导出的无障碍名称                                  |
+| `testID: string`                | 否       | 测试标识符；默认不设置                                        |
+| `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志                              |
 
 #### 打开工作区浏览器 {#open-a-workspace-browser}
 
@@ -346,14 +348,14 @@ openBrowser({ url, workspaceId: remoteWorkspaceId, serverId: remoteServerId });
 
 #### 错误与拒绝 {#errors-and-refusal}
 
-| 条件                                             | 结果                                                                   |
-| ------------------------------------------------ | ---------------------------------------------------------------------- |
-| 外部 URL 格式错误或使用非 HTTP(S) 协议           | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
-| 操作系统打开失败                                 | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
-| 浏览器拦截了新的外部标签页                       | 无法与成功的 `noopener` 打开区分                                       |
-| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议 | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
-| 应用内浏览器的工作区 ID 为空                     | 在创建标签页之前抛出 `workspaceId is required.`                        |
-| 目标主机/工作区未知，或其工作区列表尚未加载      | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
+| 条件                                                | 结果                                                                   |
+| --------------------------------------------------- | ---------------------------------------------------------------------- |
+| 外部 URL 格式错误、使用被阻止的协议，或用户取消授权 | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
+| 操作系统打开失败                                    | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
+| 浏览器拦截了新的外部标签页                          | 无法与成功的 `noopener` 打开区分                                       |
+| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议    | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
+| 应用内浏览器的工作区 ID 为空                        | 在创建标签页之前抛出 `workspaceId is required.`                        |
+| 目标主机/工作区未知，或其工作区列表尚未加载         | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
 
 跨客户端的、带类型的主机范围持久化请使用[设置 API](#settings-screens)。打开你自己注册的贡献请使用 `openSettings` 和 `openScreen`，打开面板请使用[工作区布局](#workspace-layout)句柄。
 
@@ -2276,14 +2278,15 @@ client.addCommandCenterItem({
 
 `addCommandCenterItem` 的字段：
 
-| 字段       | 是否必填 | 含义                                                |
-| ---------- | -------- | --------------------------------------------------- |
-| `id`       | 是       | 插件内部的条目 ID。                                 |
-| `title`    | 是       | 搜索结果的标题。                                    |
-| `icon`     | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。 |
-| `keywords` | 否       | 额外的 Command Center 搜索词。                      |
-| `context`  | 是       | `global`、`workspace` 或 `agent`。                  |
-| `onSelect` | 是       | 对应上下文的客户端回调。                            |
+| 字段       | 是否必填         | 含义                                                                            |
+| ---------- | ---------------- | ------------------------------------------------------------------------------- |
+| `id`       | 是               | 插件内部的条目 ID。                                                             |
+| `action`   | 否               | 插件某个[操作](#actions)的 ID。该行从操作获取标题、图标和上下文，并显示其按键。 |
+| `title`    | 没有 `action` 时 | 搜索结果的标题。                                                                |
+| `icon`     | 没有 `action` 时 | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                             |
+| `keywords` | 否               | 额外的 Command Center 搜索词。                                                  |
+| `context`  | 没有 `action` 时 | `global`、`workspace` 或 `agent`。                                              |
+| `onSelect` | 没有 `action` 时 | 对应上下文的客户端回调。                                                        |
 
 全局条目出现在该安装所选择的主机上。只有当该主机有一个处于活动状态的缓存工作区时，工作区条目才会出现。只有当获得焦点的工作区标签页是一个 Agent，或者是一个缓存记录属于该工作区的 Agent 上下文插件面板时，Agent 条目才会出现。缺少上下文时条目会被移除，而不是调用插件去获取上下文。
 
@@ -2303,6 +2306,132 @@ client.addCommandCenterItem({
 
 **已弃用，2027-05-01 之后移除：** 命令上下文和 `client` 上的 `openPanel(id, options?)` 仍然可用。请按照
 [迁移指南](/docs/plugins/migration#openpanel-in-v018)通过[工作区布局](#workspace-layout)打开面板。
+
+## 操作和键盘快捷键 {#actions}
+
+操作是用户可以通过按键或 Command Center 执行的事情。使用 `addAction` 添加操作，使用
+`addKeybinding` 为它绑定按键，并在已挂载的组件中使用 `useActionHandler` 处理它。**设置 → 快捷键**
+会在插件名称下列出插件的操作，用户可以在那里修改它们的按键。需要高于 0.19.2 的 Paseo 应用。请将
+[`requirements.app`](#requirements) 设置为 `>0.19.2`。
+
+```tsx
+import {
+  type PluginClientContext,
+  useActionHandler,
+  useActionScope,
+} from "@getpaseo/plugin/client";
+import { Shortcut } from "@getpaseo/plugin/client/ui";
+
+export default function contribute(client: PluginClientContext) {
+  client.addAction({
+    id: "open",
+    title: "Open Inbox",
+    icon: "Inbox",
+    context: "global",
+    run: ({ openScreen }) => openScreen({ screenId: "inbox" }),
+  });
+  client.addAction({ id: "decision.next", title: "Next decision", context: "global" });
+  client.addAction({ id: "decision.submit", title: "Submit decision", context: "global" });
+
+  client.addKeybinding({ action: "open", combo: "Mod+Shift+I" });
+  client.addKeybinding({ action: "decision.next", combo: "J", when: { scope: "list" } });
+  client.addKeybinding({
+    action: "decision.submit",
+    combo: "Mod+Enter",
+    when: { scope: "decision" },
+  });
+
+  client.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: ["decisions"] });
+  return () => {};
+}
+
+function DecisionPanel() {
+  const [submitted, setSubmitted] = useState(false);
+  useActionScope("decision");
+  useActionHandler("decision.submit", () => setSubmitted(true), { enabled: !submitted });
+  return (
+    <Pressable onPress={() => setSubmitted(true)}>
+      <Text>Submit decision</Text>
+      <Shortcut action="decision.submit" />
+    </Pressable>
+  );
+}
+
+function DecisionList({ decisions, active }: { decisions: string[]; active: boolean }) {
+  const [index, setIndex] = useState(0);
+  const list = useActionScope("list", { active });
+  useActionHandler("decision.next", () => setIndex((current) => (current + 1) % decisions.length), {
+    scope: list,
+  });
+  return <Text>{decisions[index]}</Text>;
+}
+```
+
+[快捷键示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/shortcuts)包含一个带有两个列表和一个搜索框的界面、一个带有自己列表的弹出框，以及一个可在两个窗格中打开的面板。
+
+### 添加操作 {#add-an-action}
+
+`addAction` 的字段：
+
+| 字段      | 是否必填 | 含义                                                                                                                     |
+| --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `id`      | 是       | 插件内部 ID：用点连接的小写单词，例如 `open` 或 `decision.next`。请在各版本之间保持不变。                                |
+| `title`   | 是       | 操作在 **设置 → 快捷键** 和其 Command Center 行中的名称。支持[运行时翻译](#runtime-translations)。                       |
+| `icon`    | 否       | Lucide 名称、`{ svg }` 或组件，显示在其 Command Center 行中。参见[图标](#icons)。                                        |
+| `context` | 是       | `global`、`workspace` 或 `agent`。它决定 `run` 收到哪种命令上下文，与 [Command Center 条目](#command-center-items)相同。 |
+| `run`     | 否       | 当用户触发操作且没有已挂载的处理函数接管时运行。没有 `run` 时，操作只在有处理函数挂载时起作用。                          |
+
+全局操作在插件的一个安装上运行。Paseo 使用活动主机上的安装。如果该主机没有此插件，Paseo 使用用户上次使用此插件的主机，然后是第一个在线主机。工作区和 Agent 操作只在活动主机上运行，并且只在该主机有活动工作区或获得焦点的 Agent 时运行。
+
+安装在两台主机上的插件，其每个操作在 **设置 → 快捷键** 中只显示一次。一台主机离线时，操作在另一台主机上运行。
+
+### 绑定按键 {#bind-keys}
+
+`addKeybinding` 的字段：
+
+| 字段         | 是否必填 | 含义                                                                                                                            |
+| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `action`     | 是       | 此插件添加的某个操作的 ID。                                                                                                     |
+| `combo`      | 是       | 按键，例如 `Mod+Shift+I`、`J`，或表示先按 G 再按 I 的 `G I`。`Mod` 在 macOS 上是 Cmd，在 Windows 和 Linux 上是 Ctrl。           |
+| `id`         | 否       | 设置保存用户按键时使用的 ID。操作的第一个绑定默认使用操作的 ID。同一操作的第二个绑定必须传入自己的 ID。请在各版本之间保持不变。 |
+| `when.scope` | 否       | 只有当某个已挂载的组件激活了此作用域时，按键才起作用。参见[处理操作](#handle-an-action)。                                       |
+
+修饰键有 `Mod`、`Cmd`、`Ctrl`、`Alt` 和 `Shift`，用 `+` 与按键连接。不含 `Mod`、`Cmd`、`Ctrl` 或 `Alt` 的组合，在用户于文本框或终端中输入时，或 Command Center 打开时不起作用，按键会输入对应字母。
+
+### 处理操作 {#handle-an-action}
+
+从 `@getpaseo/plugin/client` 导入 `useActionScope` 和 `useActionHandler`。
+
+`useActionScope(name, { active })` 在组件挂载且 `active` 为 `true` 时激活一个作用域。`active` 默认为 `true`。它返回一个供 `useActionHandler` 使用的句柄。
+
+`useActionHandler(action, handler, { enabled, scope })` 让组件接管操作：
+
+- `handler` 收到 `{ action }`。返回空值或 promise 时，它接管操作。
+- 同步返回 `{ handled: false }`，把操作留给下一个处理函数，然后是 `run`。
+- `enabled: false` 把操作留给下一个处理函数。
+- `scope` 把处理函数绑定到 `useActionScope` 返回的作用域，使它只在该作用域激活时运行。不传时，处理函数属于组件所在的界面、面板或弹出框。传入 `null` 会关闭处理函数。
+
+界面、面板或弹出框中的作用域和处理函数，只在以下情况下处于激活状态：
+
+- 界面是当前打开的路由；
+- 面板所在的窗格获得焦点；
+- 弹出框处于打开状态。
+
+侧边栏项和侧边栏视图、设置界面、Composer 胶囊和时间线条目都不是界面、面板或弹出框，Paseo 不会为它们激活作用域。请在界面、面板或弹出框中处理操作，或为操作提供 `run`。
+
+当多个激活的处理函数都能接管一个操作时，最近激活的作用域中的处理函数运行。因此，在界面上打开的弹出框会在打开期间接管按键，关闭后界面重新获得按键。同一界面上的两个列表激活同一个作用域名称，只有 `active` 为 `true` 的列表接管按键。像上面的 `DecisionList` 那样，把每个列表的作用域作为 `scope` 传给它的处理函数。
+
+对话框、菜单或 Command Center 打开时，会隐藏其下方的作用域和处理函数，操作的 `run` 仍会运行。组件在 [Modal](#modal) 中激活的作用域保持激活。
+
+插件未添加的操作 ID 会在渲染时抛出错误。
+
+### 显示按键 {#show-the-keys}
+
+`@getpaseo/plugin/client/ui` 中的 `<Shortcut action="decision.submit" />` 以 Paseo 绘制自身快捷键徽标的方式绘制操作的按键。用户在设置中修改按键后，它显示新的按键。操作没有按键或设备没有硬件键盘时，它不渲染任何内容。
+
+### 从 Command Center 运行操作 {#run-an-action-from-the-command-center}
+
+`addCommandCenterItem({ id, action, keywords })` 添加一个运行插件某个操作的 Command Center 行。该行从操作获取标题、图标和上下文，并显示其按键。带有 `action` 的条目没有 `title`、`icon`、`context` 或 `onSelect`。
 
 ## 斜杠命令 {#slash-commands}
 

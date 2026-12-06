@@ -110,6 +110,70 @@ describe("wire schemas never reject unknown keys", () => {
   });
 });
 
+describe("checkout status base fields", () => {
+  function checkoutStatus(fields: Record<string, unknown>) {
+    return session({
+      type: "checkout_status_response",
+      payload: {
+        cwd: "/repo/.paseo/worktrees/on-main",
+        error: null,
+        requestId: "request-1",
+        isGit: true,
+        isPaseoOwnedWorktree: true,
+        repoRoot: "/repo/.paseo/worktrees/on-main",
+        mainRepoRoot: "/repo",
+        currentBranch: "main",
+        isDirty: false,
+        baseRef: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        aheadBehind: null,
+        aheadOfOrigin: 0,
+        behindOfOrigin: 0,
+        hasRemote: true,
+        remoteUrl: "https://github.com/acme/repo.git",
+        ...fields,
+      },
+    });
+  }
+
+  function payloadOf(envelope: unknown): Record<string, unknown> {
+    const parsed = WSOutboundMessageSchema.parse(envelope);
+    if (parsed.type !== "session" || parsed.message.type !== "checkout_status_response") {
+      throw new Error("expected a checkout status response");
+    }
+    return parsed.message.payload;
+  }
+
+  it("reads the default base and base branch a newer daemon reports", () => {
+    const envelope = checkoutStatus({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(payloadOf(envelope)).toMatchObject({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+  });
+
+  it("reads a status from a daemon that predates them", () => {
+    const envelope = checkoutStatus({});
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    const payload = payloadOf(envelope);
+    expect(payload.defaultBaseRef).toBeUndefined();
+    expect(payload.baseRefBranch).toBeUndefined();
+  });
+
+  it("reads a repository without a default and a tag base", () => {
+    const envelope = checkoutStatus({ defaultBaseRef: null, baseRefBranch: null });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(payloadOf(envelope)).toMatchObject({ defaultBaseRef: null, baseRefBranch: null });
+  });
+});
+
 describe("unknown list variants degrade to one skipped element", () => {
   it("keeps a timeline page when one entry has an unknown item type", () => {
     const result = validateWSOutboundMessage(
