@@ -1287,3 +1287,170 @@ describe("author-defined panel params and identity", () => {
     );
   });
 });
+
+describe("the workspace.opened event", () => {
+  const OTHER_SERVER_ID = "server-other";
+  // The plugin records what it hears; `globalThis.__lateOn()` adds a handler after setup.
+  const LISTENING = `
+    globalThis.__opened = [];
+    const hear = function(event) { globalThis.__opened.push(event); };
+    globalThis.__off = plugin.on("workspace.opened", hear);
+    globalThis.__lateOn = function() { return plugin.on("workspace.opened", hear); };
+  `;
+
+  function heard(): string[] {
+    const events = Reflect.get(globalThis, "__opened") as { workspaceId: string }[];
+    return events.map((event) => event.workspaceId);
+  }
+
+  /** Lets the handlers that Paseo schedules after a change run. */
+  function settle(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  beforeEach(() => {
+    seedSessionWorkspaces(
+      SERVER_ID,
+      new Map([
+        [WORKSPACE_ID, descriptor()],
+        ["workspace-2", descriptor("workspace-2")],
+      ]),
+    );
+  });
+
+  afterEach(() => {
+    for (const key of ["__opened", "__off", "__lateOn"]) Reflect.deleteProperty(globalThis, key);
+  });
+
+  it("waits for the stored layouts to load, then fires with the layout handle", async () => {
+    // Stands in for an app start whose stored layouts are still loading.
+    const loading = vi.spyOn(useWorkspaceLayoutStore.persist, "hasHydrated").mockReturnValue(false);
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    await settle();
+    expect(heard()).toEqual([]);
+
+    loading.mockRestore();
+    await useWorkspaceLayoutStore.persist.rehydrate();
+    await settle();
+
+    expect(heard()).toEqual([WORKSPACE_ID]);
+    const [event] = Reflect.get(globalThis, "__opened") as { layout: unknown }[];
+    expect(event.layout).toBe(handle());
+  });
+
+  it("waits for the session to know the workspace", async () => {
+    showScreen("workspace-3");
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    await settle();
+    expect(heard()).toEqual([]);
+
+    seedSessionWorkspaces(SERVER_ID, new Map([["workspace-3", descriptor("workspace-3")]]));
+    await settle();
+
+    expect(heard()).toEqual(["workspace-3"]);
+  });
+
+  it("fires once per workspace, however often the user goes back to it", async () => {
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    await settle();
+    showScreen("workspace-2");
+    await settle();
+    showScreen(null);
+    await settle();
+    showScreen(WORKSPACE_ID);
+    await settle();
+    showScreen("workspace-2");
+    await settle();
+
+    expect(heard()).toEqual([WORKSPACE_ID, "workspace-2"]);
+  });
+
+  it("does not fire for a workspace of another host", async () => {
+    seedSessionHosts([SERVER_ID, OTHER_SERVER_ID]);
+    await vi.waitFor(() =>
+      expect(useSessionStore.getState().sessions[OTHER_SERVER_ID]?.hasRestoredCachedDirectory).toBe(
+        true,
+      ),
+    );
+    seedSessionWorkspaces(OTHER_SERVER_ID, new Map([[WORKSPACE_ID, descriptor()]]));
+    showScreen(WORKSPACE_ID, OTHER_SERVER_ID);
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    await settle();
+    expect(heard()).toEqual([]);
+
+    showScreen("workspace-2");
+    await settle();
+
+    expect(heard()).toEqual(["workspace-2"]);
+  });
+
+  it("gives a handler added later the workspace on screen, after `on` returns", async () => {
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    await settle();
+    expect(heard()).toEqual([WORKSPACE_ID]);
+
+    (Reflect.get(globalThis, "__lateOn") as () => () => void)();
+    expect(heard()).toEqual([WORKSPACE_ID]);
+    await settle();
+
+    expect(heard()).toEqual([WORKSPACE_ID, WORKSPACE_ID]);
+  });
+
+  it("stops firing after the cleanup runs", async () => {
+    showScreen(null);
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    (Reflect.get(globalThis, "__off") as () => void)();
+
+    showScreen(WORKSPACE_ID);
+    await settle();
+
+    expect(heard()).toEqual([]);
+  });
+
+  it("stops firing when the plugin stops, including for a workspace opened just before", async () => {
+    showScreen(null);
+    install(`${REVIEW_PANELS}\n${LISTENING}`);
+    showScreen(WORKSPACE_ID);
+    pluginRegistry.removeHost(SERVER_ID);
+    await settle();
+    showScreen("workspace-2");
+    await settle();
+
+    expect(heard()).toEqual([]);
+  });
+
+  it("logs a failing handler and still runs the others", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      install(`${REVIEW_PANELS}
+        globalThis.__opened = [];
+        plugin.on("workspace.opened", function() { throw new Error("thrown"); });
+        plugin.on("workspace.opened", async function() { throw new Error("rejected"); });
+        plugin.on("workspace.opened", function(event) { globalThis.__opened.push(event); });
+      `);
+      await settle();
+
+      expect(heard()).toEqual([WORKSPACE_ID]);
+      expect(warn.mock.calls.map(([, error]) => (error as Error).message).sort()).toEqual([
+        "rejected",
+        "thrown",
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("lets a handler open the plugin's own panel in the Explorer", async () => {
+    install(`${REVIEW_PANELS}
+      plugin.on("workspace.opened", function(event) {
+        event.layout.open({ panelId: "tree" }, { placement: { type: "explorer" }, intent: "background" });
+      });
+    `);
+    await settle();
+
+    const tree = handle()
+      .get()
+      .tabs.find((open) => open.panelId === "review/tree");
+    expect(tree?.paneId).toBe(explorerPaneId());
+  });
+});

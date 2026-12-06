@@ -12,7 +12,7 @@ import type { PluginClientRuntime } from "./evaluate";
 import { createPluginNavigation } from "./navigation";
 import { pluginButtonStore } from "./buttons";
 import type { InstalledPlugin } from "./types";
-import { pluginWorkspaceLayoutSource } from "./workspace-layout";
+import { onWorkspaceOpened, pluginWorkspaceLayoutSource } from "./workspace-layout";
 
 export function createPluginClientRuntime(
   installation: InstalledPlugin,
@@ -35,6 +35,8 @@ export function createPluginClientRuntime(
       return pluginButtonStore.addHeaderButton(installation, contribution);
     },
     workspaceLayout: (workspaceId) => pluginWorkspaceLayoutSource(installation).layout(workspaceId),
+    // `runPluginClientBundle` has checked the name and the handler.
+    on: (_name, handler) => onWorkspaceOpened(installation, handler),
     openPanel(panelId, options) {
       openClientPanel({ installation, state, panelId, options });
     },

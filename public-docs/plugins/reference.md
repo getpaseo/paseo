@@ -2513,6 +2513,42 @@ Paseo adds a tab by itself for a new terminal and for a new agent that has no pa
 happen before your `open` runs, and `open` leaves an open tab where it is. Call `move` to put such a
 tab in its place. A child agent, created with `parent`, gets no tab by itself.
 
+### Arrange a workspace when it opens
+
+`client.on("workspace.opened", handler)` calls `handler({ workspaceId, layout })` when a workspace
+of the plugin's host is on screen on this client and its layout can be arranged. `layout` is the
+handle `client.workspaceLayout(workspaceId)` returns. `on` returns the cleanup that removes the
+handler. Requires a Paseo app newer than 0.19.2. Set [`requirements.app`](#requirements) to
+`>0.19.2`.
+
+```ts
+export default function contribute(client: PluginClientContext) {
+  client.addWorkspacePanel({
+    id: "notes",
+    title: "Notes",
+    icon: "NotebookPen",
+    locations: ["explorer"],
+    Component: NotesPanel,
+  });
+  return client.on("workspace.opened", ({ layout }) => {
+    layout.open({ panelId: "notes" }, { placement: { type: "explorer" }, intent: "background" });
+  });
+}
+```
+
+- The handler runs once for each workspace while the plugin runs. Going to another workspace and
+  back does not call it again.
+- A handler added while a workspace is on screen gets that workspace after `on` returns. This
+  includes the handler your entry function adds when the plugin starts, so the handler can open
+  your own panels.
+- The handler runs only for workspaces of the plugin's host that the user opens on this client.
+  A workspace created on another device does not call it until the user opens it here.
+- A plugin that reloads runs again, and so does the app after a reload. The handler then gets the
+  workspace on screen again. Keep the handler idempotent: `open` reuses an open tab of the same
+  panel and `identity` key.
+- When a handler throws or rejects, Paseo logs the error and still calls the other handlers. Paseo
+  removes the handlers that are left when the plugin stops.
+
 ## File panels
 
 Register a component that renders a file as the body of its file tab. Your component receives a

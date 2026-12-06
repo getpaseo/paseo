@@ -395,6 +395,15 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   ): PluginCleanup;
   onNotificationOpen(handler: PluginNotificationOpenHandler): PluginCleanup;
   /**
+   * Calls `handler` when something happens on this client. Returns the cleanup that removes it.
+   * Paseo removes what is left when the plugin stops. A handler that throws or rejects is logged
+   * and does not stop the other handlers. See `PluginClientEvents`.
+   */
+  on<Name extends keyof PluginClientEvents>(
+    name: Name,
+    handler: (event: PluginClientEvents[Name]) => void | Promise<void>,
+  ): PluginCleanup;
+  /**
    * A handle on a workspace's panes and tabs on this client, for any workspace of the plugin's
    * host. Components use `useWorkspaceLayout`, which returns the same handle.
    */
@@ -415,6 +424,24 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     onEvent: (event: ZodOutput<EventSchema>) => void,
     options?: PluginSubscribeOptions,
   ): PluginSubscriptionHandle;
+}
+
+/** The events `client.on` takes, by name. */
+export interface PluginClientEvents {
+  /**
+   * A workspace of the plugin's host is on screen on this client and its layout can be arranged.
+   * Fires once per workspace while the plugin runs: going to another workspace and back does not
+   * fire again. A handler added while a workspace is on screen gets that workspace after `on`
+   * returns. A plugin that reloads runs again, so the handler can see the same workspace again.
+   */
+  "workspace.opened": PluginWorkspaceOpenedEvent;
+}
+
+/** The payload is an object so later versions can add fields. */
+export interface PluginWorkspaceOpenedEvent {
+  readonly workspaceId: string;
+  /** The handle `client.workspaceLayout(workspaceId)` returns. */
+  readonly layout: PluginWorkspaceLayout;
 }
 
 export type PluginClientContribution = (client: PluginClientContext) => PluginCleanup;

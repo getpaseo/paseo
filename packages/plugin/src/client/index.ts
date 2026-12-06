@@ -34,6 +34,8 @@ export type {
   PluginClientOpenPanelOptions,
   PluginClientContext,
   PluginClientContribution,
+  PluginClientEvents,
+  PluginWorkspaceOpenedEvent,
   PluginWorkspacePanelContribution,
   PluginSettingsScreenContribution,
   PluginSurfaceContribution,

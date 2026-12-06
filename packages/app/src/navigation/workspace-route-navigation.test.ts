@@ -4,6 +4,7 @@ import {
   getFocusedWorkspaceSelection,
   navigateToHostWorkspaceRoute,
   registerWorkspaceRouteNavigationRef,
+  subscribeFocusedWorkspaceSelection,
 } from "./workspace-route-navigation";
 
 function createNavigationRef(
@@ -12,15 +13,16 @@ function createNavigationRef(
 ) {
   const dispatch = vi.fn();
   let ready = options.ready ?? true;
-  const readyListeners = new Set<() => void>();
+  const listeners = { ready: new Set<() => void>(), state: new Set<() => void>() };
   const navigation = {
     isReady: () => ready,
     getRootState: () => rootState,
     getCurrentRoute: () => options.currentRoute,
     dispatch,
     addListener: (event: string, listener: () => void) => {
-      if (event === "ready") readyListeners.add(listener);
-      return () => readyListeners.delete(listener);
+      if (event !== "ready" && event !== "state") return () => {};
+      listeners[event].add(listener);
+      return () => listeners[event].delete(listener);
     },
   };
   const navigationRef = {
@@ -33,7 +35,10 @@ function createNavigationRef(
     dispatch,
     becomeReady() {
       ready = true;
-      for (const listener of readyListeners) listener();
+      for (const listener of listeners.ready) listener();
+    },
+    changeState() {
+      for (const listener of listeners.state) listener();
     },
   };
 }
@@ -242,5 +247,26 @@ describe("getFocusedWorkspaceSelection", () => {
     focus({ name: "settings/[section]", params: { section: "general" } });
 
     expect(getFocusedWorkspaceSelection()).toBeNull();
+  });
+});
+
+describe("subscribeFocusedWorkspaceSelection", () => {
+  it("calls back when the navigator registers, changes state, becomes ready and goes away", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeFocusedWorkspaceSelection(listener);
+    const navigation = createNavigationRef({}, { ready: false });
+
+    const unregister = registerWorkspaceRouteNavigationRef(navigation.navigationRef);
+    expect(listener).toHaveBeenCalledTimes(1);
+    navigation.becomeReady();
+    expect(listener).toHaveBeenCalledTimes(2);
+    navigation.changeState();
+    expect(listener).toHaveBeenCalledTimes(3);
+    unregister();
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    unsubscribe();
+    registerWorkspaceRouteNavigationRef(navigation.navigationRef)();
+    expect(listener).toHaveBeenCalledTimes(4);
   });
 });

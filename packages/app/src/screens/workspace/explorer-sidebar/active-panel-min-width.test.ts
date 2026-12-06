@@ -50,6 +50,7 @@ function createTestPlugin(): InstalledPlugin {
       composers: (() => []) as never,
       openPanel: () => {},
       workspaceLayout: (() => ({})) as never,
+      on: () => () => {},
       subscribe: (() => ({ close: () => {} })) as never,
       addComposerPill: () => ({ update: () => {}, remove: () => {} }),
       addHeaderButton: () => ({ update: () => {}, remove: () => {} }),

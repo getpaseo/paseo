@@ -175,6 +175,7 @@ function harness() {
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },
+        on: () => () => {},
         openPanel() {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
@@ -729,6 +730,7 @@ function approvalHarness(initial?: Record<string, Record<string, "approved" | "d
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },
+        on: () => () => {},
         openPanel() {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),

@@ -274,6 +274,10 @@ See `public-docs/plugins/reference.md`.
 A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
 `packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
 so add behavior to those owners and keep layout mechanics out of the SDK types.
+`client.on("workspace.opened")` fires from the same facade, and only when the handle's commands
+would not throw `PluginWorkspaceUnavailableError`: the workspace is on screen, the session knows it
+and the stored layouts have loaded. It keeps no record across plugin runs, so a reloaded plugin hears
+the workspace on screen again.
 
 ### SDK import boundaries
 

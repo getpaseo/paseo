@@ -1194,6 +1194,66 @@ it("binds imported getters to each originating installation across delayed callb
   await second.cleanup();
 });
 
+describe("client events", () => {
+  it.each([
+    [
+      "an unknown event name",
+      `plugin.on("workspace.closed", function() {})`,
+      /Unknown client event/,
+    ],
+    ["a missing event name", `plugin.on(undefined, function() {})`, /Unknown client event/],
+    ["a handler that is not a function", `plugin.on("workspace.opened", "open")`, /callback/],
+    ["a missing handler", `plugin.on("workspace.opened")`, /callback/],
+  ])("rejects %s", (_name, call, message) => {
+    expect(() => evaluatePluginClientBundle("events", bundle(call))).toThrow(message);
+  });
+
+  it("hands the handler to the host and releases it once, by cleanup or plugin stop", async () => {
+    const subscriptions: { name: string; handler: unknown; released: number }[] = [];
+    const plugin = runPluginClientBundle(
+      { serverId: "test-host", pluginId: "events" },
+      bundle(`
+        function handler() {}
+        globalThis.__pluginEventHandler = handler;
+        globalThis.__pluginEventRemovals = [
+          plugin.on("workspace.opened", handler),
+          plugin.on("workspace.opened", handler),
+        ];
+      `),
+      {
+        ...runtime,
+        on(name, handler) {
+          const subscription = { name, handler, released: 0 };
+          subscriptions.push(subscription);
+          return () => {
+            subscription.released += 1;
+          };
+        },
+      },
+    );
+    const [remove] = Reflect.get(globalThis, "__pluginEventRemovals") as Array<() => void>;
+
+    expect(subscriptions).toEqual([
+      {
+        name: "workspace.opened",
+        handler: Reflect.get(globalThis, "__pluginEventHandler"),
+        released: 0,
+      },
+      {
+        name: "workspace.opened",
+        handler: Reflect.get(globalThis, "__pluginEventHandler"),
+        released: 0,
+      },
+    ]);
+    remove();
+    remove();
+    expect(subscriptions.map((subscription) => subscription.released)).toEqual([1, 0]);
+
+    await plugin.cleanup();
+    expect(subscriptions.map((subscription) => subscription.released)).toEqual([1, 1]);
+  });
+});
+
 describe("file panels", () => {
   const panel =
     '{ id: "pdf", title: "PDF", icon: "FileText", files: { extensions: ["pdf"] }, Component() { return null; } }';
