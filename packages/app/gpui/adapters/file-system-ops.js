@@ -160,13 +160,17 @@ export function createFileSystem({ fs, promises, paths }) {
     }
   }
 
+  const stagingDirectory = `${paths.appCache}/paseo-gpui-staging`;
+
   function createDownloadResumable(url, uri, options = {}, onProgress) {
     const controller = new AbortController();
     const target = pathOf(uri);
     // Reserve the cache slot synchronously before awaiting fetch so concurrent downloads
     // picking unused filenames with `File.exists` never collide on the same target path.
     const reservedTarget = reserveExclusiveSync(target);
-    const partPath = `${target}.${++nextDownloadPartId}.part`;
+    // Stage in a private sibling directory with a short synthetic name so staging never
+    // collides with user filenames or pushes a 255-byte filename past OS limits.
+    const partPath = `${stagingDirectory}/${++nextDownloadPartId}-${Math.random().toString(36).slice(2, 8)}.part`;
     let downloaded = false;
 
     const cleanup = async () => {
@@ -186,8 +190,15 @@ export function createFileSystem({ fs, promises, paths }) {
           if (!response.ok) throw new Error(`Download failed: ${response.status}`);
           const bytes = new Uint8Array(await response.arrayBuffer());
           await ensureParentAsync(target);
+          await ensureParentAsync(partPath);
           await promises.writeFile(partPath, bytes);
-          await promises.rename(partPath, target);
+          try {
+            await promises.rename(partPath, target);
+          } catch (error) {
+            if (error?.code !== "EXDEV") throw error;
+            await promises.copyFile(partPath, target);
+            await promises.rm(partPath, { force: true }).catch(() => {});
+          }
           downloaded = true;
           onProgress?.({
             totalBytesWritten: bytes.length,

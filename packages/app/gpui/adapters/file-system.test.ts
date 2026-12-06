@@ -108,6 +108,32 @@ test("overlapping createDownloadResumable transfers keep distinct targets and cl
     const failed = createDownloadResumable(`${baseUrl}/error`, failedUri);
     await expect(failed.downloadAsync()).rejects.toThrow("Download failed: 500");
     expect(new File(failedUri).exists).toBe(false);
+
+    // Staging in a private directory must neither collide with `.part` filenames nor exceed 255B.
+    const partNamedUri = resolveSlot("report.txt.2.part");
+    const partNamedResult = await createDownloadResumable(
+      `${baseUrl}/b/report.txt`,
+      partNamedUri,
+    ).downloadAsync();
+    const adjacentResult = await createDownloadResumable(
+      `${baseUrl}/b/report.txt`,
+      resolveSlot("adjacent.txt"),
+    ).downloadAsync();
+    expect(fs.readFileSync(partNamedResult.uri.replace(/^file:\/\//, ""), "utf8")).toBe(
+      "second-report",
+    );
+    expect(fs.readFileSync(adjacentResult.uri.replace(/^file:\/\//, ""), "utf8")).toBe(
+      "second-report",
+    );
+
+    const maxName = `${"x".repeat(251)}.txt`;
+    const maxNameResult = await createDownloadResumable(
+      `${baseUrl}/b/report.txt`,
+      resolveSlot(maxName),
+    ).downloadAsync();
+    expect(fs.readFileSync(maxNameResult.uri.replace(/^file:\/\//, ""), "utf8")).toBe(
+      "second-report",
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
