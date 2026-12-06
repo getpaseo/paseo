@@ -48,6 +48,31 @@ export function checkoutCommitFileDiffQueryKey(
   return ["checkoutCommitFileDiff", serverId, cwd, sha, path] as const;
 }
 
+export function gitImageDiffQueryKey(
+  serverId: string,
+  cwd: string,
+  baseRef: string,
+  targetRef: string | undefined,
+  refreshKey: string | number | undefined,
+  path: string,
+  oldPath: string,
+  isNew: boolean,
+  isDeleted: boolean,
+) {
+  return [
+    "gitImageDiff",
+    serverId,
+    cwd,
+    baseRef,
+    targetRef ?? "",
+    refreshKey ?? "",
+    path,
+    oldPath,
+    isNew === true,
+    isDeleted === true,
+  ] as const;
+}
+
 export async function invalidateCheckoutGitQueriesForClient(
   queryClient: QueryClient,
   identity: CheckoutQueryIdentity,
@@ -64,6 +89,9 @@ export async function invalidateCheckoutGitQueriesForClient(
     }),
     queryClient.invalidateQueries({
       queryKey: checkoutCommitsQueryKey(identity.serverId, identity.cwd),
+    }),
+    queryClient.invalidateQueries({
+      predicate: checkoutQueryPredicate("gitImageDiff", identity),
     }),
     queryClient.invalidateQueries({
       predicate: checkoutQueryPredicate(prPaneTimelineQueryKind, identity),
@@ -85,6 +113,7 @@ export async function invalidateCheckoutGitQueriesForServer(
     "checkoutStatus",
     "checkoutPrStatus",
     "checkoutCommits",
+    "gitImageDiff",
     prPaneTimelineQueryKind,
     prPanePipelineQueryKind,
   ];
