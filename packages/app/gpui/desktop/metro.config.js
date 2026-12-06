@@ -37,6 +37,7 @@ const adapters = {
   "expo-file-system": "file-system.js",
   "expo-file-system/legacy": "file-system.js",
   "react-native-keyboard-controller": "keyboard.jsx",
+  "@react-native-masked-view/masked-view": "masked-view.jsx",
   crypto: "node-crypto.js",
   "node:crypto": "node-crypto.js",
   "expo-sqlite": "sqlite.js",

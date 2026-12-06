@@ -142,6 +142,7 @@ pub struct LaidOutTable {
     pub border_width: f32,
     pub border_radius: f32,
     pub cells: Vec<LaidOutTableCell>,
+    pub links: Vec<InteractiveLinkRect>,
 }
 
 #[derive(Clone, Debug)]
@@ -1440,6 +1441,7 @@ impl<'a> LayoutEngine<'a> {
                 let content_width: f32 = col_widths.iter().sum();
 
                 let mut laid_cells = Vec::with_capacity(prepared_rows.len() * col_count);
+                let mut table_links = Vec::new();
                 let mut cur_y = y;
                 let mut body_row_idx = 0usize;
                 for (is_header, row_cells) in prepared_rows {
@@ -1478,7 +1480,7 @@ impl<'a> LayoutEngine<'a> {
                                 text_w.max(1.0),
                                 link.byte_range.clone(),
                             ) {
-                                self.doc.links.push(InteractiveLinkRect {
+                                table_links.push(InteractiveLinkRect {
                                     x: cur_x + pad_x + rx,
                                     y: cur_y + pad_y + ry,
                                     width: rw,
@@ -1516,6 +1518,7 @@ impl<'a> LayoutEngine<'a> {
                     border_width: border_w,
                     border_radius: tb.border_radius.max(6.0),
                     cells: laid_cells,
+                    links: table_links,
                 }));
 
                 y = cur_y;

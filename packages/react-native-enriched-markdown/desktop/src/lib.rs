@@ -245,7 +245,7 @@ impl ComponentRenderer for MarkdownRenderer {
         _cx: &mut App,
     ) -> Option<AnyElement> {
         let doc = self.layout_for_node(node)?;
-        Some(render::render_document(&doc, node.tag))
+        Some(render::render_document(&doc, node.tag, &self.interaction))
     }
 
     fn input(&self, _node: &ComponentNode) -> InputSpec {

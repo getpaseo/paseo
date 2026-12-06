@@ -1,13 +1,19 @@
 use crate::layout::{
     InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
-    LaidOutDocument,
+    LaidOutDocument, LaidOutItem,
 };
+use gpui::ScrollHandle;
 use react_native_gpui::extensions::input::{
     ButtonSet, InputContext, InputSpec, MouseEvent, Propagation,
 };
 use serde_json::json;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
+
+thread_local! {
+    static TABLE_SCROLLS: RefCell<HashMap<(i32, usize), ScrollHandle>> = RefCell::new(HashMap::new());
+}
 
 const CLICK_DRAG_THRESHOLD_PX: f32 = 6.0;
 
@@ -58,6 +64,37 @@ pub fn hit_test_link<'a>(
         .find(|r| contains(r.x, r.y, r.width, r.height, x, y))
 }
 
+pub fn hit_test_link_with_scroll<'a, F>(
+    doc: &'a LaidOutDocument,
+    x: f32,
+    y: f32,
+    mut table_scroll_x: F,
+) -> Option<&'a InteractiveLinkRect>
+where
+    F: FnMut(usize) -> f32,
+{
+    if let Some(link) = hit_test_link(doc, x, y) {
+        return Some(link);
+    }
+    for (idx, item) in doc.items.iter().enumerate() {
+        let LaidOutItem::Table(table) = item else {
+            continue;
+        };
+        if !contains(table.x, table.y, table.width, table.height, x, y) {
+            continue;
+        }
+        let scrolled_x = x + table_scroll_x(idx);
+        if let Some(link) = table
+            .links
+            .iter()
+            .find(|r| contains(r.x, r.y, r.width, r.height, scrolled_x, y))
+        {
+            return Some(link);
+        }
+    }
+    None
+}
+
 pub fn hit_test_task<'a>(
     doc: &'a LaidOutDocument,
     x: f32,
@@ -89,7 +126,19 @@ pub fn hit_test_copy<'a>(
 }
 
 pub fn hit_test_target(doc: &LaidOutDocument, x: f32, y: f32) -> Option<PressTarget> {
-    if let Some(link) = hit_test_link(doc, x, y) {
+    hit_test_target_with_scroll(doc, x, y, |_| 0.0)
+}
+
+pub fn hit_test_target_with_scroll<F>(
+    doc: &LaidOutDocument,
+    x: f32,
+    y: f32,
+    table_scroll_x: F,
+) -> Option<PressTarget>
+where
+    F: FnMut(usize) -> f32,
+{
+    if let Some(link) = hit_test_link_with_scroll(doc, x, y, table_scroll_x) {
         return Some(PressTarget::Link {
             url: link.url.clone(),
             source_type: link.source_type.clone(),
@@ -125,6 +174,26 @@ impl InteractionState {
         }
     }
 
+    pub fn table_scroll_handle(&self, tag: i32, table_idx: usize) -> ScrollHandle {
+        TABLE_SCROLLS.with(|scrolls| {
+            scrolls
+                .borrow_mut()
+                .entry((tag, table_idx))
+                .or_default()
+                .clone()
+        })
+    }
+
+    fn table_scroll_x(&self, tag: i32, table_idx: usize) -> f32 {
+        TABLE_SCROLLS.with(|scrolls| {
+            scrolls
+                .borrow()
+                .get(&(tag, table_idx))
+                .map(|handle| -f32::from(handle.offset().x))
+                .unwrap_or(0.0)
+        })
+    }
+
     pub fn on_mouse_down(
         &self,
         tag: i32,
@@ -136,7 +205,7 @@ impl InteractionState {
         }
         let x = f32::from(event.local.x);
         let y = f32::from(event.local.y);
-        let Some(target) = hit_test_target(doc, x, y) else {
+        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx)) else {
             return Propagation::Continue;
         };
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,7 +241,9 @@ impl InteractionState {
         if dx * dx + dy * dy > CLICK_DRAG_THRESHOLD_PX * CLICK_DRAG_THRESHOLD_PX {
             return Propagation::Stop;
         }
-        let Some(released_target) = hit_test_target(doc, x, y) else {
+        let Some(released_target) =
+            hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx))
+        else {
             return Propagation::Stop;
         };
         if released_target != press.target {
@@ -239,5 +310,54 @@ mod tests {
         );
         assert_eq!(hit_test_target(&doc, 10.0, 20.0), None);
         assert_eq!(hit_test_target(&doc, 150.0, 20.0), None);
+    }
+
+    #[test]
+    fn hit_test_applies_table_scroll_and_clips_to_visible_bounds() {
+        use crate::layout::LaidOutTable;
+
+        let doc = LaidOutDocument {
+            width: 300.0,
+            height: 120.0,
+            items: vec![LaidOutItem::Table(LaidOutTable {
+                x: 20.0,
+                y: 10.0,
+                width: 160.0,
+                height: 60.0,
+                content_width: 340.0,
+                border_color: 0xFF00_0000,
+                border_width: 1.0,
+                border_radius: 6.0,
+                cells: Vec::new(),
+                links: vec![InteractiveLinkRect {
+                    x: 220.0,
+                    y: 25.0,
+                    width: 60.0,
+                    height: 18.0,
+                    url: "https://example.com/cell".to_string(),
+                    source_type: "link".to_string(),
+                }],
+            })],
+            ..Default::default()
+        };
+
+        // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
+        assert_eq!(hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0), None);
+        assert_eq!(hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0), None);
+
+        // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
+            Some(PressTarget::Link {
+                url: "https://example.com/cell".to_string(),
+                source_type: "link".to_string(),
+            })
+        );
+
+        // Even when scrolled, clicks outside the table's visible box do not match.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
+            None
+        );
     }
 }

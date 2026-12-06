@@ -1,3 +1,4 @@
+use crate::interaction::InteractionState;
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
 use gpui::{
@@ -8,7 +9,11 @@ use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
 };
 
-pub fn render_document(doc: &LaidOutDocument, node_tag: i32) -> AnyElement {
+pub fn render_document(
+    doc: &LaidOutDocument,
+    node_tag: i32,
+    interaction: &InteractionState,
+) -> AnyElement {
     let mut root = div()
         .relative()
         .w(px(doc.width.max(0.0)))
@@ -171,6 +176,17 @@ pub fn render_document(doc: &LaidOutDocument, node_tag: i32) -> AnyElement {
                     ));
                     content = content.child(cell_div);
                 }
+                for link in &table.links {
+                    content = content.child(
+                        div()
+                            .absolute()
+                            .left(px(link.x - table.x))
+                            .top(px(link.y - table.y))
+                            .w(px(link.width.max(1.0)))
+                            .h(px(link.height.max(1.0)))
+                            .cursor(CursorStyle::PointingHand),
+                    );
+                }
 
                 let mut outer = div()
                     .absolute()
@@ -184,6 +200,7 @@ pub fn render_document(doc: &LaidOutDocument, node_tag: i32) -> AnyElement {
                     .border_color(border_c);
 
                 if table.content_width > table.width + 1.0 {
+                    let scroll_handle = interaction.table_scroll_handle(node_tag, idx);
                     outer = outer.child(
                         div()
                             .id(("md-table-scroll", ((node_tag as u64) << 24) | idx as u64))
@@ -191,6 +208,7 @@ pub fn render_document(doc: &LaidOutDocument, node_tag: i32) -> AnyElement {
                             .h(px(table.height.max(0.0)))
                             .overflow_x_scroll()
                             .overflow_y_hidden()
+                            .track_scroll(&scroll_handle)
                             .child(content),
                     );
                 } else {

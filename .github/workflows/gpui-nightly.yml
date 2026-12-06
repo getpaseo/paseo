@@ -161,6 +161,7 @@ jobs:
             "$app_path"
 
           node packages/app/gpui/verify-macos-package.mjs "$app_path"
+          codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
 
           export PASEO_REAL_XCRUN="$(command -v xcrun)"
           xcrun_bin="$(mktemp -d)"
@@ -209,6 +210,7 @@ jobs:
           app_path="$repo_root/.artifacts/gpui/macos/dist/Paseo GPUI.app"
           test -d "$app_path"
           node packages/app/gpui/verify-macos-package.mjs "$app_path"
+          codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
 
           out_dir="$RUNNER_TEMP/gpui-nightly-macos-arm64"
           dmg_stage="$RUNNER_TEMP/dmg-stage"
@@ -326,7 +328,10 @@ jobs:
   publish:
     name: Publish gpui-nightly prerelease
     needs: [build-macos, build-linux]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.publish != 'false') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-linux.result == 'success') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.publish != 'false') && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
+    concurrency:
+      group: gpui-nightly-release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -410,5 +415,12 @@ jobs:
               --latest=false \
               --target "${GITHUB_SHA}"
           fi
+
+          existing_assets="$(gh release view "$tag" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')"
+          for asset in $existing_assets; do
+            if [[ ! -f "${assets_dir}/${asset}" ]]; then
+              gh release delete-asset "$tag" "$asset" --repo "${{ github.repository }}" --yes
+            fi
+          done
 
           node scripts/upload-release-assets.mjs "$tag" "${assets_dir}" "${{ github.repository }}"
