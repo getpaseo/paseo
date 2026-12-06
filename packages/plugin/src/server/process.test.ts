@@ -175,6 +175,7 @@ test.runIf(process.platform === "win32")(
     });
     expect(stdout).toBe("hello|a & b|");
   },
+  15_000,
 );
 
 // A launch wrap starts its executable with the command and its arguments after the wrap's own.

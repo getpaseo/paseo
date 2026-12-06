@@ -9,6 +9,7 @@ import { openAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from 
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { expectReconnectingToastVisible } from "./workspace-ui";
 import { userScrollsTimelineToHistoryStart } from "./timeline-pagination";
+import { createWsTextFrameDecoder } from "./ws-frames";
 
 const PLUGIN_ID = "timeline-transform-e2e";
 
@@ -19,13 +20,20 @@ export function trackPluginChatRecovery(page: Page) {
     payload?: { plugins?: { id: string; clientBundle?: string }[] };
   }[] = [];
   page.on("websocket", (socket) => {
-    const collect = ({ payload }: { payload: string | Buffer }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.type === "session") messages.push(frame.message);
+    const collectWith = (decode: (payload: string | Buffer) => string | null) => {
+      return ({ payload }: { payload: string | Buffer }) => {
+        const text = decode(payload);
+        if (text === null) return;
+        try {
+          const frame = JSON.parse(text);
+          if (frame.type === "session") messages.push(frame.message);
+        } catch {
+          // ignore non-JSON frames
+        }
+      };
     };
-    socket.on("framesent", collect);
-    socket.on("framereceived", collect);
+    socket.on("framesent", collectWith(createWsTextFrameDecoder()));
+    socket.on("framereceived", collectWith(createWsTextFrameDecoder()));
   });
   return {
     reset() {

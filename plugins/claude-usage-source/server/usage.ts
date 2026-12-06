@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import {
   hashAccountKey,
+  isWrapperLaunch,
   toneFromUsedPct,
   unavailable,
   usedPctOf,
@@ -531,29 +532,26 @@ function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function isWrapperLaunch(
-  launch: UsageScope["launch"] | undefined,
-  expectedBinary: string,
-): boolean {
-  if (!launch) return false;
-  if (launch.args.length > 0) return true;
-  const command = launch.command.trim();
-  if (!command) return false;
-  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  return stem !== expectedBinary;
-}
+export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
 
 /**
  * Suppresses reading default local `~/.claude` / Keychain credentials when the provider or session
- * authenticates through explicit env tokens, a non-Anthropic endpoint, or a wrapper command.
- * Custom `CLAUDE_CONFIG_DIR` profiles on the default CLI binary are unaffected.
+ * authenticates through explicit env tokens, a non-Anthropic endpoint, or a wrapper/isolated launch.
+ * Custom `CLAUDE_CONFIG_DIR` profiles and harmless flags (e.g. `--chrome`) on the stock CLI binary
+ * are unaffected.
  */
 function shouldSuppressLocalClaudeAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "claude")) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "claude",
+      isolatingFlags: CLAUDE_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   if (
     hasNonEmpty(env.CLAUDE_CODE_OAUTH_TOKEN) ||
     hasNonEmpty(env.ANTHROPIC_API_KEY) ||

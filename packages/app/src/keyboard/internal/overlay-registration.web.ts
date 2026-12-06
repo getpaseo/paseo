@@ -77,6 +77,7 @@ function getFocusableElements(scope: HTMLElement): HTMLElement[] {
 
   return Array.from(scope.querySelectorAll<HTMLElement>(selector)).filter(
     (element) =>
+      element.tabIndex >= 0 &&
       element.getAttribute("aria-hidden") !== "true" &&
       !element.hasAttribute("hidden") &&
       element.getClientRects().length > 0,

@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -283,7 +285,21 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
   expect((await readFile(paths[0]!)).equals(firstBytes)).toBe(true);
   expect((await readFile(paths[1]!)).equals(secondBytes)).toBe(true);
 
-  const binary = wire.frames.filter((frame) => frame.binary);
+  const unwrapped = wire.frames.map((frame) => {
+    if (
+      frame.binary &&
+      frame.bytes.length > 4 &&
+      frame.bytes[0] === 0x31 &&
+      (frame.bytes[3]! & 0x07) === 0x07
+    ) {
+      return {
+        binary: frame.bytes[2] === 1,
+        bytes: inflateRawSync(frame.bytes.subarray(4)),
+      };
+    }
+    return frame;
+  });
+  const binary = unwrapped.filter((frame) => frame.binary);
   expect(binary.length).toBeGreaterThan(0);
   expect(binary.every((frame) => decodeHostRouteFrame(frame.bytes) !== null)).toBe(true);
   expect(
@@ -298,7 +314,7 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
       );
     }),
   ).toBe(true);
-  const json = wire.frames
+  const json = unwrapped
     .filter((frame) => !frame.binary)
     .map((frame) => JSON.parse(frame.bytes.toString()));
   expect(json.filter((frame) => frame.type === "hello")).toHaveLength(1);
@@ -551,6 +567,8 @@ test("server plugins use ordinary remote SDK operations and retain qualified sou
     join(directory, "index.server.ts"),
     `
 import { defineRpc } from "@getpaseo/plugin";
+import { randomBytes } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 const operate = defineRpc({ name: "operate", input: z.object({ serverId: z.string(), path: z.string() }), output: z.object({ workspaceId: z.string(), registrationId: z.string(), sourceId: z.string() }) });
 export default function contribute(server) {
@@ -1578,7 +1596,7 @@ test(
       source: { kind: "directory", path: a.staticDir },
     });
     const parent = await workspace.agents.create({
-      config: { provider: "claude/claude-test" },
+      config: { provider: "claude/claude-test", modeId: "bypassPermissions" },
       title: "Fleet parent",
     });
     const mcp = new Client({ name: "fleet-delegation", version: "1" });
@@ -2346,8 +2364,14 @@ test(
       arguments: { serverId, agentId: child.id, prompt: "Never sent" },
     });
     expect(response.isError).toBe(true);
-    const records = () =>
-      readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8").then(JSON.parse);
+    const records = async () => {
+      try {
+        return JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+    };
     expect(await records()).toEqual([]);
     await origin.paseo.hosts.update(saved.registrationId, { enabled: true });
     await online(origin.paseo);
@@ -2675,7 +2699,7 @@ test("a pre-write host budget rejection leaves sibling routes connected", async 
     await peer.connect();
   }
   await expect(async () =>
-    origin.sendHostFrame(routeIds[0]!, new Uint8Array(2 * 1024 * 1024)),
+    origin.sendHostFrame(routeIds[0]!, new Uint8Array(randomBytes(2 * 1024 * 1024))),
   ).rejects.toMatchObject({ code: "resource_limit" });
   await peers[1]!.ping({ timeoutMs: 2000 });
   expect([origin.isConnected, ...peers.map((peer) => peer.isConnected)]).toEqual([
@@ -2951,3 +2975,79 @@ test("dropping the physical A to B link tears down B's active routed tunnel sess
   await expect.poll(() => target.closed(), { timeout: 10000 }).toBe(1);
   await tunnel.closed;
 });
+
+test(
+  "remote agent tools accept unique 7-char shortId prefixes and deliver finish notifications (#8556)",
+  { timeout: 30000 },
+  async () => {
+    const parentPrompts: string[] = [];
+    const a = await daemon({
+      agentClients: createTestAgentClients({
+        onStartTurn: (prompt, config) => {
+          if (config.title === "ShortId remote parent") parentPrompts.push(JSON.stringify(prompt));
+        },
+      }),
+    });
+    const b = await daemon();
+    const { paseo } = await api(a);
+    await paseo.hosts.add({ connection: `127.0.0.1:${b.port}`, label: "ShortId B" });
+    const serverId = (await online(paseo)).hosts[0]!.serverId!;
+    const workspace = await paseo.workspaces.create({
+      source: { kind: "directory", path: a.staticDir },
+    });
+    const parent = await workspace.agents.create({
+      config: { provider: "claude/claude-test" },
+      title: "ShortId remote parent",
+    });
+    const destination = await api(b);
+    const remoteWorkspace = await destination.paseo.workspaces.create({
+      source: { kind: "directory", path: b.staticDir },
+    });
+    const child = await remoteWorkspace.agents.create({
+      config: { provider: "claude/claude-test", modeId: "full-access" },
+      title: "ShortId remote child",
+    });
+    const shortId = child.id.slice(0, 7);
+
+    const mcp = new Client({ name: "remote-shortid-caller", version: "1" });
+    cleanup.push(() => mcp.close());
+    await mcp.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
+      ),
+    );
+
+    const status = await mcp.callTool({
+      name: "get_agent_status",
+      arguments: { serverId, agentId: shortId },
+    });
+    expect(status.isError, JSON.stringify(status)).not.toBe(true);
+    expect(status.structuredContent).toMatchObject({
+      serverId,
+      snapshot: { id: child.id, title: "ShortId remote child" },
+    });
+
+    const prompted = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: { serverId, agentId: shortId, prompt: "REMOTE_SHORTID_MARKER" },
+    });
+    expect(prompted.isError, JSON.stringify(prompted)).not.toBe(true);
+    await destination.client.waitForFinish(child.id, 10000);
+
+    const activity = await mcp.callTool({
+      name: "get_agent_activity",
+      arguments: { serverId, agentId: shortId },
+    });
+    expect(activity.isError, JSON.stringify(activity)).not.toBe(true);
+    expect(activity.structuredContent).toMatchObject({
+      serverId,
+      agentId: child.id,
+      content: expect.stringContaining("REMOTE_SHORTID_MARKER"),
+    });
+
+    await expect
+      .poll(() => parentPrompts.join("\n"), { timeout: 10000 })
+      .toContain(`Agent ${child.id}`);
+    expect(parentPrompts.join("\n")).toContain(`Server: ${serverId}`);
+  },
+);

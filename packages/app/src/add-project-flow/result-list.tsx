@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, type ComponentType, type RefObject } from "react";
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { Text, View, type ScrollView as NativeScrollView } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";

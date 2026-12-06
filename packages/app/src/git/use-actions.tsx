@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, type ReactElement } from "react";
-import { Info } from "lucide-react-native";
+import Info from "lucide-react-native/icons/info";
 import { withUnistyles } from "react-native-unistyles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { z } from "zod";
@@ -25,7 +25,7 @@ import {
 } from "@/git/policy";
 import { deriveMergeCapability } from "@/git/merge-capability";
 import type { CheckoutPrMergeMethod } from "@getpaseo/protocol/messages";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { useToast } from "@/contexts/toast-context";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
@@ -81,7 +81,7 @@ function forgeVocabulary(forge: Forge): { context: "mr" | undefined } {
 }
 
 function openURLInNewTab(url: string): void {
-  void openExternalUrl(url);
+  void openForgeUrl(url);
 }
 
 function isActionDisabled(actionsDisabled: boolean, status: CheckoutGitActionStatus): boolean {

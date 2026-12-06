@@ -1,30 +1,29 @@
 import { usesDesktopBindings } from "@/keyboard";
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  ArrowDownToLine,
-  ArrowLeft,
-  ArrowRight,
-  Columns2,
-  Copy,
-  Files,
-  Focus,
-  GitBranch,
-  GitCompareArrows,
-  GitPullRequest,
-  Globe,
-  ListChecks,
-  Move,
-  PanelRight,
-  Pencil,
-  Pin,
-  PinOff,
-  RotateCw,
-  Rows2,
-  SquarePen,
-  SquareTerminal,
-  X,
-} from "lucide-react-native";
+import ArrowDownToLine from "lucide-react-native/icons/arrow-down-to-line";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import Columns2 from "lucide-react-native/icons/columns-2";
+import Copy from "lucide-react-native/icons/copy";
+import FileSearch from "lucide-react-native/icons/file-search";
+import Files from "lucide-react-native/icons/files";
+import Focus from "lucide-react-native/icons/focus";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitCompareArrows from "lucide-react-native/icons/git-compare-arrows";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Globe from "lucide-react-native/icons/globe";
+import ListChecks from "lucide-react-native/icons/list-checks";
+import Move from "lucide-react-native/icons/move";
+import PanelRight from "lucide-react-native/icons/panel-right";
+import Pencil from "lucide-react-native/icons/pencil";
+import Pin from "lucide-react-native/icons/pin";
+import PinOff from "lucide-react-native/icons/pin-off";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Rows2 from "lucide-react-native/icons/rows-2";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import X from "lucide-react-native/icons/x";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
@@ -58,6 +57,7 @@ import type { CommandCenterIcon } from "./contributions";
 import { useCommandCenterActions } from "./provider";
 import {
   buildWorkspaceCommandCenterContributions,
+  buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterLabelChoice,
   type WorkspaceCommandCenterShortcuts,
 } from "./workspace-contributions";
@@ -65,6 +65,7 @@ import { resolveWorkspaceCommandCenterShortcuts } from "./workspace-shortcuts";
 
 const WORKSPACE_COMMAND_CENTER_ICONS = {
   newAgent: getCommandCenterIcon(SquarePen),
+  searchFiles: getCommandCenterIcon(FileSearch),
   newTerminal: getCommandCenterIcon(SquareTerminal),
   newBrowser: getCommandCenterIcon(Globe),
   splitRight: getCommandCenterIcon(Columns2),
@@ -162,6 +163,31 @@ function useWorkspaceLabelCatalog(
   return { labelCatalog, toggleLabel };
 }
 
+function useWorkspaceFileSearchAction(
+  serverId: string | null,
+  workspaceId: string | null,
+  shortcutKeys: WorkspaceCommandCenterShortcuts["searchFiles"],
+) {
+  const { t } = useTranslation();
+  const actions = useMemo(
+    () => [
+      buildWorkspaceFileSearchContribution({
+        sectionTitle: t("workspace.header.actions.workspaceActions"),
+        title: t("shell.commandCenter.searchFiles"),
+        placeholder: t("shell.commandCenter.filePlaceholder"),
+        icon: WORKSPACE_COMMAND_CENTER_ICONS.searchFiles,
+        shortcutKeys,
+      }),
+    ],
+    [shortcutKeys, t],
+  );
+  useCommandCenterActions({
+    sourceId: "workspace-files",
+    enabled: Boolean(serverId && workspaceId),
+    actions,
+  });
+}
+
 export function useWorkspaceCommandCenterActions(): void {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const { t } = useTranslation();
@@ -231,6 +257,8 @@ export function useWorkspaceCommandCenterActions(): void {
   }, [clipboard, fields]);
 
   const { labelCatalog, toggleLabel } = useWorkspaceLabelCatalog(serverId, fields);
+  const shortcuts = useMemo(() => resolveWorkspaceShortcuts(overrides), [overrides]);
+  useWorkspaceFileSearchAction(serverId, workspaceId, shortcuts.searchFiles);
 
   const actions = useMemo(
     () =>
@@ -287,7 +315,7 @@ export function useWorkspaceCommandCenterActions(): void {
           archiveWorkspace: staticIcon(GIT_ACTION_ICONS.archive),
           git: (action) => staticIcon(action.icon),
         },
-        shortcuts: resolveWorkspaceShortcuts(overrides),
+        shortcuts,
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
           canOpenBrowserTabs: getIsElectron(),
@@ -327,8 +355,8 @@ export function useWorkspaceCommandCenterActions(): void {
       isPinned,
       keyboardActionDispatcher,
       labelCatalog,
-      overrides,
       runGitAction,
+      shortcuts,
       t,
       toggleLabel,
     ],

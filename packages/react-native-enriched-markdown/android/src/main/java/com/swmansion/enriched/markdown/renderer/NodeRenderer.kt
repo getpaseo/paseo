@@ -152,7 +152,7 @@ class RendererFactory(
           // genuinely mid-line display math (e.g. `a $$x$$ b`); render it inline
           // rather than dropping it via the TextRenderer fallback.
           put(MarkdownASTNode.NodeType.LatexMathDisplay, mathInlineRenderer)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
           // math not available
         }
       }

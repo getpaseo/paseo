@@ -50,3 +50,21 @@ it("aligns columns after Arabic combining marks and newer emoji", () => {
   );
   expect(output.split("\n")).toEqual(["Name  ID", "مُحَمَّد  42", "🫠    42"]);
 });
+
+it("distinguishes text symbols from emoji and measures less common wide characters", () => {
+  const output = render(
+    {
+      type: "list",
+      data: [{ name: "©" }, { name: "𖿠" }, { name: "ok" }],
+      schema: {
+        idField: "name",
+        columns: [
+          { header: "Name", field: "name" },
+          { header: "ID", field: () => "42" },
+        ],
+      },
+    },
+    { format: "table", noColor: true },
+  );
+  expect(output.split("\n")).toEqual(["Name  ID", "©     42", "𖿠    42", "ok    42"]);
+});

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { GitBranch } from "lucide-react-native";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
 import { useTranslation } from "react-i18next";

@@ -28,6 +28,7 @@ import { runBrowserPermissionsRegression } from "./browser-permissions.electron.
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
+import { runWorkspaceSwitcherDesktopRegression } from "./workspace-switcher.electron.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -258,6 +259,7 @@ async function settleDesktopStartup(page, { approveSeededPlugin = false } = {}) 
 }
 
 const CSP_PAGE_PATH = "/csp-no-eval";
+const UPLOAD_FIXTURE_PATH = "/upload-fixture";
 
 async function startTargetPage() {
   const fillFixture = await buildFillFixture();
@@ -279,6 +281,19 @@ async function startTargetPage() {
     if (request.url === FOCUS_FIXTURE_PATH) {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(focusFixture);
+      return;
+    }
+    if (request.url === UPLOAD_FIXTURE_PATH) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(`<!doctype html>
+        <html>
+          <head><title>Upload fixture</title></head>
+          <body>
+            <h1>Upload fixture</h1>
+            <label for="file-upload">File upload</label>
+            <input id="file-upload" type="file" />
+          </body>
+        </html>`);
       return;
     }
     if (request.url === CSP_PAGE_PATH) {
@@ -562,6 +577,88 @@ async function verifyEvaluateOnPageWithoutUnsafeEval(client, targetUrl) {
     );
   } finally {
     await callBrowserTool(client, "browser_close_tab", { browserId });
+  }
+}
+
+async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, runtimeDir }) {
+  const allowedPath = path.join(workspaceDir, "allowed-upload.txt");
+  const outsideDir = path.join(runtimeDir, "outside-upload-target");
+  const outsideFile = path.join(outsideDir, "outside.txt");
+  const outsideLink = path.join(workspaceDir, "outside-link.txt");
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(allowedPath, "workspace-upload-ok");
+  fs.writeFileSync(outsideFile, "outside-content");
+  fs.symlinkSync(outsideFile, outsideLink);
+
+  let browserId = null;
+  try {
+    const created = await callBrowserTool(client, "browser_new_tab", {
+      url: new URL(UPLOAD_FIXTURE_PATH, targetUrl).href,
+    });
+    browserId = created.browserId;
+    assert(
+      typeof browserId === "string",
+      "browser_new_tab returned no browserId for upload fixture",
+    );
+    await callBrowserTool(client, "browser_wait", {
+      browserId,
+      text: "Upload fixture",
+      timeoutMs: 15_000,
+    });
+    const snapshot = await callBrowserTool(client, "browser_snapshot", { browserId });
+    const refMatch = snapshot.snapshot.match(/File upload"[^\n]*ref=(@e\d+)/);
+    assert(
+      refMatch,
+      `Could not find file input ref in upload fixture snapshot:\n${snapshot.snapshot}`,
+    );
+    const ref = refMatch[1];
+
+    const uploaded = await callBrowserTool(client, "browser_upload", {
+      browserId,
+      ref,
+      filePaths: ["allowed-upload.txt"],
+    });
+    assert(
+      uploaded.filePaths.length === 1,
+      `Expected 1 uploaded file, got ${JSON.stringify(uploaded)}`,
+    );
+    const readAllowed = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function:
+        "async () => await document.getElementById('file-upload')?.files?.[0]?.text() ?? null",
+    });
+    assert(
+      JSON.parse(readAllowed.resultJson) === "workspace-upload-ok",
+      `Expected uploaded workspace file contents, got ${readAllowed.resultJson}`,
+    );
+
+    await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "() => { document.getElementById('file-upload').value = ''; return true; }",
+    });
+    const rejected = await client.callTool({
+      name: "browser_upload",
+      args: { browserId, ref, filePaths: ["outside-link.txt"] },
+    });
+    assert(
+      rejected.structuredContent?.ok === false &&
+        rejected.structuredContent?.error?.code === "browser_unsupported",
+      `Expected outside-workspace symlink upload to be rejected, got ${JSON.stringify(rejected.structuredContent)}`,
+    );
+    const remainingFiles = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "() => document.getElementById('file-upload')?.files?.length ?? -1",
+    });
+    assert(
+      JSON.parse(remainingFiles.resultJson) === 0,
+      `Expected file input to stay empty after rejected symlink upload, got ${remainingFiles.resultJson}`,
+    );
+    return { allowedUpload: "passed", outsideSymlinkRejected: "passed" };
+  } finally {
+    if (browserId) await callBrowserTool(client, "browser_close_tab", { browserId });
+    fs.rmSync(allowedPath, { force: true });
+    fs.rmSync(outsideLink, { force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 }
 
@@ -1088,6 +1185,23 @@ async function runRegression({
     { id: browserId, webContentsId: firstGuest.webContentsId },
     { timeout: timeoutMs },
   );
+  const parkedAppRegions = await page.evaluate((id) => {
+    const surface = document.querySelector(`[data-paseo-browser-surface="${id}"]`);
+    const webview = document.querySelector(`[data-paseo-browser-id="${id}"]`);
+    const shadowIframe = webview?.shadowRoot?.querySelector("iframe") ?? null;
+    return [surface, webview, shadowIframe]
+      .filter((node) => node instanceof Element)
+      .map((node) => ({
+        tag: node.tagName,
+        appRegion: getComputedStyle(node).getPropertyValue("-webkit-app-region"),
+      }))
+      .filter((entry) => entry.appRegion !== "none");
+  }, browserId);
+  if (parkedAppRegions.length > 0) {
+    failures.push(
+      `parked browser webview must emit no window app-regions: ${JSON.stringify(parkedAppRegions)}`,
+    );
+  }
   try {
     await callBrowserTool(client, "browser_screenshot", { browserId });
   } catch (error) {
@@ -1591,6 +1705,7 @@ async function main() {
         url: target.url,
         artifactDir,
         externalOpenLog,
+        evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
       });
     const checkFocusIsolation = (browserClient, callerAgentId, typingAgent) =>
       runBrowserFocusIsolationRegression({
@@ -1631,6 +1746,21 @@ async function main() {
       const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
       writeJson(path.join(artifactDir, "result.json"), { focusIsolation });
       console.log("Desktop browser focus isolation regression passed.");
+      return;
+    }
+    if (process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1") {
+      const callerAgentId = await createCallerAgent(daemonPort);
+      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      const workspaceSwitcher = await runWorkspaceSwitcherDesktopRegression({
+        page,
+        call: (name, args) => callBrowserTool(client, name, args),
+        serverId: status.serverId,
+        workspaceIds,
+        targetUrl: new URL(FOCUS_FIXTURE_PATH, target.url).toString(),
+        evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+      });
+      writeJson(path.join(artifactDir, "result.json"), { workspaceSwitcher });
+      console.log("Desktop workspace switcher Electron regression passed.");
       return;
     }
     if (process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1") {
@@ -1675,7 +1805,21 @@ async function main() {
       typingAgent,
       artifactDir,
     });
+    const localUploadContainment = await verifyLocalUploadContainment({
+      client,
+      targetUrl: target.url,
+      workspaceDir: path.join(workspaceRoot, "workspace-1"),
+      runtimeDir,
+    });
     const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
+    const workspaceSwitcher = await runWorkspaceSwitcherDesktopRegression({
+      page,
+      call: (name, args) => callBrowserTool(client, name, args),
+      serverId: status.serverId,
+      workspaceIds,
+      targetUrl: new URL(FOCUS_FIXTURE_PATH, target.url).toString(),
+      evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+    });
     const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
     const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
@@ -1693,7 +1837,9 @@ async function main() {
     const profiles = await checkProfiles();
     writeJson(path.join(artifactDir, "result.json"), {
       ...report,
+      localUploadContainment,
       focusIsolation,
+      workspaceSwitcher,
       permissions,
       settingsMemory,
       pluginLinks,

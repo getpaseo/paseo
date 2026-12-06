@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SessionInboundMessageSchema,
+  WSHelloRejectedMessageSchema,
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
@@ -289,5 +290,53 @@ describe("what still fails", () => {
       success: false,
       unknownVariant: false,
     });
+  });
+});
+
+describe("evolvable hello.rejected refusals", () => {
+  it("accepts known reasons, future reasons, future accepts, omitted accepts, and optional message in Zod and AOT", () => {
+    const validFrames = [
+      { type: "hello.rejected", reason: "password_required", accepts: ["password"] },
+      { type: "hello.rejected", reason: "incorrect_password", accepts: ["password"] },
+      { type: "hello.rejected", reason: "incompatible_protocol", accepts: [] },
+      {
+        type: "hello.rejected",
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair this device again.",
+      },
+      {
+        type: "hello.rejected",
+        reason: "credential_revoked",
+        accepts: ["password", "invite"],
+        message: "Device access was revoked.",
+      },
+      { type: "hello.rejected", reason: "maintenance", accepts: [], message: "Back in 5m" },
+      { type: "hello.rejected", reason: "rate_limited" },
+      { type: "hello.rejected", reason: "future_reason", extraField: true },
+    ];
+
+    for (const frame of validFrames) {
+      expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(true);
+      expect(WSOutboundMessageSchema.safeParse(frame).success).toBe(true);
+      expect(validateWSOutboundMessage(frame).success).toBe(true);
+    }
+  });
+
+  it("rejects malformed hello.rejected payloads", () => {
+    const invalidFrames = [
+      { type: "hello.rejected", reason: "" },
+      { type: "hello.rejected", reason: 42 },
+      { type: "hello.rejected" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: "invite" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [""] },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [123] },
+      { type: "hello.rejected", reason: "pairing_required", message: 123 },
+    ];
+
+    for (const frame of invalidFrames) {
+      expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(false);
+      expect(validateWSOutboundMessage(frame).success).toBe(false);
+    }
   });
 });
