@@ -27,11 +27,12 @@ Animate only `transform` and `opacity`. Anything else is painted on the main thr
 ## The waiting mark
 
 A workspace or agent with no turn running and counted background work alive shows the waiting mark
-instead of the ring: eight flat blue dashes, no centre dot, drawn in the ring's box
-(`components/status-ring/waiting.tsx`). It does not move, so it needs none of the machinery above.
-Draw it wherever the ring shows for this state and nowhere else, and keep its box equal to the ring's
-so a row never changes height when the state changes. The dashes are plain Views, so they follow
-theme changes through `StyleSheet.create` like any other themed surface.
+instead of the ring: eight flat blue dashes, no centre dot, in a 10 px ring centred in the running
+ring's frame (`components/status-ring/waiting.tsx`). It does not move, so it needs none of the
+machinery above. Draw it wherever the ring shows for this state and nowhere else. The frame and its
+knockout stay the running ring's size so a row never changes height when the state changes; the
+smaller ring only leaves more space between the mark and the icon it sits on. The dashes are plain
+Views, so they follow theme changes through `StyleSheet.create` like any other themed surface.
 
 ## Hidden panels
 

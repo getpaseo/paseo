@@ -3,14 +3,14 @@ import { StyleSheet as RNStyleSheet, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { StatusMarkFrame, type StatusRingProps } from "@/components/status-ring/frame";
 import {
-  STATUS_RING_SIZE,
   STATUS_RING_STROKE,
   STATUS_WAITING_DASH_COUNT,
   STATUS_WAITING_DASH_LENGTH,
+  STATUS_WAITING_RING_SIZE,
 } from "@/components/status-ring/geometry";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 
-// Each wrapper is a full ring box turned around its centre, holding a dash at the top and one at
+// Each wrapper is a full waiting-ring box turned around its centre, holding a dash at the top and one at
 // the bottom, so half as many wrappers as dashes put every dash on the ring.
 const WRAPPER_TURNS = Array.from({ length: STATUS_WAITING_DASH_COUNT / 2 }, (_, index) => ({
   transform: [{ rotate: `${(index * 360) / STATUS_WAITING_DASH_COUNT}deg` }],
@@ -18,8 +18,8 @@ const WRAPPER_TURNS = Array.from({ length: STATUS_WAITING_DASH_COUNT / 2 }, (_, 
 const wrapperStyles = RNStyleSheet.create({
   wrapper: {
     position: "absolute",
-    width: STATUS_RING_SIZE,
-    height: STATUS_RING_SIZE,
+    width: STATUS_WAITING_RING_SIZE,
+    height: STATUS_WAITING_RING_SIZE,
     alignItems: "center",
     justifyContent: "space-between",
   },
@@ -27,7 +27,8 @@ const wrapperStyles = RNStyleSheet.create({
 
 /**
  * The indicator for an agent that has no turn running and is waiting on something it started:
- * the running ring's box, stroke and colour, drawn as flat dashes with no centre dot and no motion.
+ * the running ring's frame, stroke and colour, drawn as flat dashes in a smaller ring centred in it,
+ * with no centre dot and no motion.
  */
 export const StatusWaitingRing = memo(function StatusWaitingRing({ backdrop }: StatusRingProps) {
   return (
