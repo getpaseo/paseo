@@ -1,3 +1,4 @@
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const http = require("node:http");
@@ -2710,6 +2711,103 @@ async function runBrowserProfileGroup() {
   }
 }
 
+async function runBrowserPermissionsGroup() {
+  const {
+    installBrowserWebviewSessionPermissions,
+  } = require("../dist/features/session-permissions.js");
+  const origin = "https://login.example.test";
+  let requests = 0;
+  const server = http.createServer((_request, response) => {
+    requests += 1;
+    response.writeHead(200, {
+      "access-control-allow-origin": "*",
+      "content-type": "text/plain",
+    });
+    response.end("local app reached");
+  });
+  const results = [];
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const localAppUrl = `http://127.0.0.1:${address.port}/`;
+
+    for (const allowed of [false, true]) {
+      const partition = `paseo-browser-permissions-harness-${allowed}`;
+      const browserSession = session.fromPartition(partition);
+      let prompts = 0;
+      requests = 0;
+      installBrowserWebviewSessionPermissions(browserSession, {
+        requestLoopbackAccess(_contents, requestingOrigin) {
+          assert.equal(requestingOrigin, origin);
+          prompts += 1;
+          return allowed;
+        },
+      });
+      await browserSession.protocol.handle(
+        "https",
+        () =>
+          new Response("<!doctype html><title>Local app permission fixture</title>", {
+            headers: { "content-type": "text/html" },
+          }),
+      );
+      let fixture;
+
+      try {
+        fixture = await createBrowserProfileHarnessWindow([partition, partition], origin);
+        const states = [];
+
+        for (const guest of fixture.guests) {
+          await waitForGuestLoad(guest);
+          const outcome = await withTimeout(
+            guest.executeJavaScript(`(async () => {
+            const permission = await navigator.permissions.query({ name: "loopback-network" });
+            const body = permission.state === "granted"
+              ? await fetch(${JSON.stringify(localAppUrl)}).then(response => response.text())
+              : null;
+            return { state: permission.state, body };
+          })()`),
+            "browser permission query-first flow",
+          );
+          assert.deepEqual(outcome, {
+            state: allowed ? "granted" : "denied",
+            body: allowed ? "local app reached" : null,
+          });
+          states.push(outcome);
+        }
+
+        assert.equal(prompts, 1);
+        assert.equal(requests, allowed ? 2 : 0);
+        results.push({
+          group: "browser-permissions",
+          allowed,
+          prompts,
+          requests,
+          states,
+          pass: true,
+        });
+        pass(
+          `browser permission query-first ${allowed ? "approval reaches localhost" : "denial prevents access"}`,
+        );
+      } finally {
+        if (fixture) {
+          await closeHarnessWindow(fixture.handle.win);
+        }
+
+        browserSession.protocol.unhandle("https");
+      }
+    }
+
+    return results;
+  } finally {
+    await closeServer(server);
+  }
+}
+
 async function main() {
   ensureDirSync(OUT_DIR);
   if (
@@ -2719,6 +2817,7 @@ async function main() {
       "permanent-parking",
       "automation",
       "browser-profile",
+      "browser-permissions",
       "titlebar-drag",
     ].includes(HARNESS_GROUP)
   ) {
@@ -2729,6 +2828,16 @@ async function main() {
     const { runTitlebarDragGroup } = require("./titlebar-drag.js");
     await runTitlebarDragGroup(OUT_DIR);
     pass(`capture harness titlebar-drag complete output=${OUT_DIR}`);
+    return;
+  }
+
+  if (HARNESS_GROUP === "browser-permissions") {
+    const browserPermissionResults = await runBrowserPermissionsGroup();
+    await fsp.writeFile(
+      path.join(OUT_DIR, "results.json"),
+      `${JSON.stringify({ generatedAt: new Date().toISOString(), browserPermissionResults }, null, 2)}\n`,
+    );
+    pass(`capture harness browser-permissions complete output=${OUT_DIR}`);
     return;
   }
 

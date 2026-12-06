@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { clearPaseoBrowserProfile } from "./browser-profile.js";
 import {
   installAppSessionPermissions,
   installBrowserWebviewSessionPermissions,
@@ -228,6 +229,322 @@ describe("browser webview session permissions", () => {
         }),
       ).toBe(true);
     }
+  });
+
+  it.each([false, true])(
+    "asks for consent on a query-first flow and returns the %s decision",
+    (allowed) => {
+      const fake = createFakeSession();
+      const requestLoopbackAccess = vi.fn(() => allowed);
+      const guest = {
+        getType: () => "webview",
+        getURL: () => "https://login.example.com/signin",
+        isDestroyed: () => false,
+      };
+
+      installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+      expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(allowed);
+      expect(requestLoopbackAccess).toHaveBeenCalledExactlyOnceWith(
+        guest,
+        "https://login.example.com",
+      );
+      expect(
+        fake.request(guest, "loopback-network", {
+          isMainFrame: true,
+          requestingUrl: guest.getURL(),
+        }),
+      ).toBe(allowed);
+      expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(allowed);
+      expect(requestLoopbackAccess).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("prompts on a request-first flow and shares the decision with tabs and popups in its session", () => {
+    const fake = createFakeSession();
+    const requestLoopbackAccess = vi.fn(() => true);
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/signin",
+      isDestroyed: () => false,
+    };
+    const details = { isMainFrame: true, requestingUrl: guest.getURL() };
+
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+    expect(fake.request(guest, "loopback-network", details)).toBe(true);
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(true);
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+    const popup = {
+      ...guest,
+      getType: () => "window",
+      getURL: () => "https://login.example.com/popup",
+    };
+    expect(fake.check(popup, "loopback-network", popup.getURL())).toBe(true);
+    expect(
+      fake.request(popup, "loopback-network", {
+        isMainFrame: true,
+        requestingUrl: popup.getURL(),
+      }),
+    ).toBe(true);
+    expect(requestLoopbackAccess).toHaveBeenCalledExactlyOnceWith(
+      guest,
+      "https://login.example.com",
+    );
+
+    const otherSession = createFakeSession();
+    const denyOtherProfile = vi.fn(() => false);
+    installBrowserWebviewSessionPermissions(otherSession.session, {
+      requestLoopbackAccess: denyOtherProfile,
+    });
+    expect(otherSession.check(guest, "loopback-network", guest.getURL())).toBe(false);
+    expect(denyOtherProfile).toHaveBeenCalledTimes(1);
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(true);
+  });
+
+  it("keeps approvals separate between sites and ports in the same profile", () => {
+    const fake = createFakeSession();
+    const requestLoopbackAccess = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/",
+      isDestroyed: () => false,
+    };
+
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(true);
+
+    for (const origin of ["https://other.example.com", "https://login.example.com:8443"]) {
+      const otherGuest = { ...guest, getURL: () => origin };
+      expect(fake.check(otherGuest, "loopback-network", origin)).toBe(false);
+      expect(
+        fake.request(otherGuest, "loopback-network", {
+          isMainFrame: true,
+          requestingUrl: origin,
+        }),
+      ).toBe(false);
+    }
+
+    expect(requestLoopbackAccess.mock.calls.map(([, origin]) => origin)).toEqual([
+      "https://login.example.com",
+      "https://other.example.com",
+      "https://login.example.com:8443",
+    ]);
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(true);
+  });
+
+  it("denies other sensitive permissions when loopback prompts are enabled", () => {
+    const fake = createFakeSession();
+    const requestLoopbackAccess = vi.fn(() => true);
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/",
+      isDestroyed: () => false,
+    };
+
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+    for (const permission of deniedPermissions.filter(
+      (candidate) => candidate !== "loopback-network",
+    )) {
+      expect(fake.check(guest, permission, guest.getURL())).toBe(false);
+      expect(
+        fake.request(guest, permission, {
+          isMainFrame: true,
+          requestingUrl: guest.getURL(),
+        }),
+      ).toBe(false);
+    }
+
+    expect(requestLoopbackAccess).not.toHaveBeenCalled();
+  });
+
+  it("denies reentrant checks and requests until the open dialog is answered", () => {
+    const fake = createFakeSession();
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/",
+      isDestroyed: () => false,
+    };
+    const details = { isMainFrame: true, requestingUrl: guest.getURL() };
+    const requestLoopbackAccess = vi.fn(() => {
+      expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(false);
+      expect(fake.request(guest, "loopback-network", details)).toBe(false);
+      return true;
+    });
+
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(true);
+    expect(fake.request(guest, "loopback-network", details)).toBe(true);
+    expect(requestLoopbackAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects insecure origins, subframes, closed tabs, and origins different from the requesting tab", () => {
+    const fake = createFakeSession();
+    const requestLoopbackAccess = vi.fn(() => true);
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/",
+      isDestroyed: () => false,
+    };
+
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+    for (const requestingUrl of [
+      "http://login.example.com/",
+      "https://other.example.com/",
+      "null",
+    ]) {
+      expect(fake.check(guest, "loopback-network", requestingUrl)).toBe(false);
+      expect(fake.request(guest, "loopback-network", { isMainFrame: true, requestingUrl })).toBe(
+        false,
+      );
+    }
+
+    expect(fake.check(guest, "loopback-network", guest.getURL(), { isMainFrame: false })).toBe(
+      false,
+    );
+    expect(
+      fake.request(guest, "loopback-network", {
+        isMainFrame: false,
+        requestingUrl: guest.getURL(),
+      }),
+    ).toBe(false);
+    expect(fake.check(null, "loopback-network", guest.getURL())).toBe(false);
+
+    const closedGuest = { ...guest, isDestroyed: () => true };
+    expect(fake.check(closedGuest, "loopback-network", guest.getURL())).toBe(false);
+    expect(
+      fake.request(closedGuest, "loopback-network", {
+        isMainFrame: true,
+        requestingUrl: guest.getURL(),
+      }),
+    ).toBe(false);
+    expect(requestLoopbackAccess).not.toHaveBeenCalled();
+  });
+
+  it.each(["navigation", "closed tab"])(
+    "discards approval after %s while the prompt is open",
+    (change) => {
+      const fake = createFakeSession();
+      let currentUrl = "https://login.example.com/";
+      let destroyed = false;
+      const guest = {
+        getType: () => "webview",
+        getURL: () => currentUrl,
+        isDestroyed: () => destroyed,
+      };
+      const details = { isMainFrame: true, requestingUrl: currentUrl };
+      const requestLoopbackAccess = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          currentUrl = change === "navigation" ? "https://other.example.com/" : currentUrl;
+          destroyed = change === "closed tab";
+          return true;
+        })
+        .mockReturnValue(false);
+
+      installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+      expect(fake.request(guest, "loopback-network", details)).toBe(false);
+      currentUrl = details.requestingUrl;
+      destroyed = false;
+      expect(fake.check(guest, "loopback-network", currentUrl)).toBe(false);
+      expect(requestLoopbackAccess).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("denies a dialog failure without caching it and lets the site retry", () => {
+    const fake = createFakeSession();
+    const requestLoopbackAccess = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("window closed");
+      })
+      .mockReturnValueOnce(true);
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/",
+      isDestroyed: () => false,
+    };
+    const details = { isMainFrame: true, requestingUrl: guest.getURL() };
+
+    installBrowserWebviewSessionPermissions(fake.session, { requestLoopbackAccess });
+
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(false);
+    expect(fake.request(guest, "loopback-network", details)).toBe(true);
+    expect(requestLoopbackAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])(
+    "clears the saved %s decision before reloading the browser profile",
+    async (allowed) => {
+      const fake = createFakeSession();
+      const profileSession = Object.assign(fake.session, {
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+        clearAuthCache: async () => {},
+      });
+      const guest = {
+        id: 1,
+        getType: () => "webview",
+        getURL: () => "https://login.example.com/",
+        isDestroyed: () => false,
+        reload() {
+          expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(!allowed);
+        },
+      };
+      const requestLoopbackAccess = vi.fn().mockReturnValueOnce(allowed).mockReturnValue(!allowed);
+
+      installBrowserWebviewSessionPermissions(profileSession, { requestLoopbackAccess });
+      expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(allowed);
+
+      await clearPaseoBrowserProfile({
+        profileSessions: [profileSession],
+        listGuests: () => [guest],
+        logReloadError: (id, error) => {
+          throw new Error(`Failed to reload ${id}`, { cause: error });
+        },
+      });
+
+      expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(!allowed);
+      expect(requestLoopbackAccess).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("discards an open dialog's approval when the browser profile is cleared", async () => {
+    const fake = createFakeSession();
+    const profileSession = Object.assign(fake.session, {
+      clearStorageData: async () => {},
+      clearCache: async () => {},
+      clearAuthCache: async () => {},
+    });
+    const guest = {
+      getType: () => "webview",
+      getURL: () => "https://login.example.com/",
+      isDestroyed: () => false,
+    };
+    let clearing = Promise.resolve();
+    const requestLoopbackAccess = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        clearing = clearPaseoBrowserProfile({
+          profileSessions: [profileSession],
+          listGuests: () => [],
+          logReloadError: vi.fn(),
+        });
+        return true;
+      })
+      .mockReturnValue(false);
+
+    installBrowserWebviewSessionPermissions(profileSession, { requestLoopbackAccess });
+
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(false);
+    await clearing;
+    expect(fake.check(guest, "loopback-network", guest.getURL())).toBe(false);
+    expect(requestLoopbackAccess).toHaveBeenCalledTimes(2);
   });
 
   it("denies all device permissions, keeps USB classes protected, and cancels Bluetooth pairing", () => {
