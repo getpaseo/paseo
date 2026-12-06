@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { subagentActivityStatus } from "./activity";
 import { isAgentRunning } from "@getpaseo/protocol/agent-state-bucket";
 import type { AgentBackgroundWorkSummary } from "@getpaseo/protocol/messages";
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
@@ -11,10 +12,17 @@ import { providerSubagentLifecycleStatus } from "./provider-store";
 
 function presentationStatus(row: SubagentRow) {
   if (row.kind === "paseo") {
-    if (row.turn.phase === "open") return "running";
-    return row.status === "running" ? "idle" : row.status;
+    return subagentActivityStatus({
+      status: row.status === "running" ? "idle" : row.status,
+      isSelfActive: row.turn.phase === "open",
+      hasActiveDescendants: row.hasActiveDescendants,
+    });
   }
-  return providerSubagentLifecycleStatus(row.status);
+  return subagentActivityStatus({
+    status: providerSubagentLifecycleStatus(row.status),
+    isSelfActive: row.status === "running",
+    hasActiveDescendants: row.hasActiveDescendants,
+  });
 }
 
 /**

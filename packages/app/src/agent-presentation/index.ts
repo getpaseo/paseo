@@ -1,3 +1,5 @@
+import { useHasActiveDescendants } from "@/subagents/select";
+import { isAgentRunning } from "@getpaseo/protocol/agent-state-bucket";
 import { useShallow } from "zustand/shallow";
 import { useTranslation } from "react-i18next";
 import { i18n } from "@/i18n/i18next";
@@ -42,8 +44,12 @@ export function useAgentDescriptor(
       };
     }),
   );
+  const hasActiveDescendants = useHasActiveDescendants({
+    serverId: context.serverId,
+    parentAgentId: target.agentId,
+  });
   const icon = useProviderIcon(descriptorState.provider, context.serverId);
-  return buildAgentDescriptor({ ...descriptorState, icon });
+  return buildAgentDescriptor({ ...descriptorState, hasActiveDescendants, icon });
 }
 
 export function buildAgentDescriptor(input: {
@@ -55,13 +61,14 @@ export function buildAgentDescriptor(input: {
   requiresAttention: boolean;
   attentionReason: Agent["attentionReason"];
   isTurnActive: boolean;
+  hasActiveDescendants: boolean;
   icon: PanelDescriptor["icon"];
 }): PanelDescriptor {
   const provider = input.provider;
   const label = resolveAgentLabel(input.title);
   const statusBucket = input.status
     ? deriveSidebarStateBucket({
-        status: input.isTurnActive ? "running" : input.status,
+        status: input.isTurnActive || input.hasActiveDescendants ? "running" : input.status,
         backgroundWork: input.backgroundWork,
         pendingPermissionCount: input.pendingPermissionCount,
         requiresAttention: input.requiresAttention,
@@ -72,7 +79,10 @@ export function buildAgentDescriptor(input: {
   return {
     label: label ?? "",
     subtitle:
-      statusBucket === "running" && !input.isTurnActive && input.status !== "running"
+      statusBucket === "running" &&
+      !input.isTurnActive &&
+      input.status !== "running" &&
+      isAgentRunning({ status: null, backgroundWork: input.backgroundWork })
         ? i18n.t("message.backgroundWork.running")
         : `${formatProviderLabel(provider)} agent`,
     tooltip: label ?? `${formatProviderLabel(provider)} agent`,
