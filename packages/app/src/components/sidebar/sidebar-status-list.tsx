@@ -488,6 +488,7 @@ function StatusGroupRows({
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
         onWorkspacePress={onWorkspacePress}
+        inStatusGroup={hasHeader}
       />
     );
   }
@@ -508,7 +509,7 @@ function StatusGroupRows({
             <SidebarGroupToggleRow
               expanded={workspacesExpanded}
               onPress={toggleWorkspacesExpanded}
-              indented
+              indented={hasHeader}
               testID={`sidebar-status-group-show-more-${group.key}`}
             />
           ) : null}

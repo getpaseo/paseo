@@ -41,6 +41,22 @@ async function expectFlatListOrder(page: Page, workspaces: MockAgentWorkspace[])
     .toEqual(workspaces.map((workspace) => workspace.workspaceId));
 }
 
+interface RowEdges {
+  rowLeft: number;
+  rowRight: number;
+  iconLeft: number;
+}
+
+/** Left and right edges of a workspace row's highlight, and the left edge of its project icon. */
+async function readRowEdges(page: Page, workspaceId: string): Promise<RowEdges> {
+  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+  const icon = page.getByTestId(`sidebar-row-project-icon-${getServerId()}:${workspaceId}`);
+  const rowBox = await row.boundingBox();
+  const iconBox = await icon.boundingBox();
+  if (!rowBox || !iconBox) throw new Error(`Row ${workspaceId} is not laid out`);
+  return { rowLeft: rowBox.x, rowRight: rowBox.x + rowBox.width, iconLeft: iconBox.x };
+}
+
 test.describe("Sidebar group: none", () => {
   test.describe.configure({ timeout: 180_000 });
 
@@ -135,5 +151,35 @@ test.describe("Sidebar group: none", () => {
     });
 
     expect(await readSidebarSortValue(page)).toContain("Manual");
+  });
+
+  test("a flat-list row sits on the same left edge as a Pinned row; a status-group row stays indented", async ({
+    page,
+  }) => {
+    const pinned = await seedFinishedWorkspace("Pinned one");
+    const flat = await seedFinishedWorkspace("Flat one");
+    seeded.push(pinned, flat);
+
+    await gotoAppShell(page);
+    await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
+      timeout: 30_000,
+    });
+    await selectSidebarGrouping(page, "none");
+    await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
+    await pinWorkspaceFromSidebar(page, pinned.workspaceId);
+    await expectFlatListOrder(page, [flat]);
+
+    const pinnedEdges = await readRowEdges(page, pinned.workspaceId);
+    const flatEdges = await readRowEdges(page, flat.workspaceId);
+    expect(flatEdges).toEqual(pinnedEdges);
+
+    await selectSidebarGrouping(page, "status");
+    await expect(page.getByTestId("sidebar-status-group-rows-all")).toHaveCount(0, {
+      timeout: 30_000,
+    });
+    const grouped = await readRowEdges(page, flat.workspaceId);
+    // The indent is padding inside the row: its highlight keeps the edges, the icon moves in.
+    expect(grouped.rowLeft).toBe(pinnedEdges.rowLeft);
+    expect(grouped.iconLeft).toBeGreaterThan(pinnedEdges.iconLeft);
   });
 });
