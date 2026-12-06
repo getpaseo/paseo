@@ -9087,6 +9087,15 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
       );
       await waitForEvent(events, (event) => event.type === "session.closed", 3_000);
       expect(
+        events
+          .filter(
+            (event) =>
+              event.type === "session.closed" ||
+              (event.type === "request.completed" && event.requestId === "stop-retry-2"),
+          )
+          .map((event) => event.type),
+      ).toEqual(["request.completed", "session.closed"]);
+      expect(
         events.some(
           (event) =>
             event.type === "request.failed" &&

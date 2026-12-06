@@ -1087,7 +1087,17 @@ class AcpRuntime {
     if (this.activeInterrupt) return this.activeInterrupt;
     if (this.pendingRetirement) {
       const pending = this.pendingRetirement;
-      const retry = this.retryPendingRetirement(pending).catch((error) => {
+      const killGraceMs =
+        this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
+      const retry = this.closeAndRetire(
+        pending.turnId,
+        {
+          force: true,
+          timeoutMs: killGraceMs,
+          killGraceMs,
+        },
+        pending.error,
+      ).catch((error) => {
         if (this.activeRetirement === retry) this.activeRetirement = null;
         throw error;
       });
@@ -1174,23 +1184,28 @@ class AcpRuntime {
     return this.whenConnectorClosed();
   }
 
-  private async retryPendingRetirement(pending: {
-    turnId: string;
-    error?: ProviderError;
-  }): Promise<InterruptResult> {
-    const killGraceMs =
-      this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
+  private async closeAndRetire(
+    turnId: string,
+    options: { force: boolean; timeoutMs: number; killGraceMs?: number },
+    error?: ProviderError,
+  ): Promise<InterruptResult> {
+    const attempt = { turnId, error };
+    this.pendingRetirement = attempt;
     try {
-      await this.close({ force: true, timeoutMs: killGraceMs, killGraceMs });
+      await this.close(options);
     } catch (closeError) {
       void this.whenCloseSettles()?.then(
-        () => this.finalizeRetiredTurn(pending.turnId, true, pending.error),
+        () => {
+          // A retry owns retirement once it starts. Its request must complete before session closure.
+          if (this.pendingRetirement === attempt) this.finalizeRetiredTurn(turnId, true, error);
+          return undefined;
+        },
         () => undefined,
       );
       throw closeError;
     }
-    this.finalizeRetiredTurn(pending.turnId, false, pending.error);
-    return { retired: true, ...(pending.error ? { error: pending.error } : {}) };
+    this.finalizeRetiredTurn(turnId, false, error);
+    return { retired: true, ...(error ? { error } : {}) };
   }
 
   private async retireUnresponsivePrompt(
@@ -1206,18 +1221,11 @@ class AcpRuntime {
       : {
           message: `Stopped unresponsive ${this.options.options.id} process after cancel timed out. This provider does not support session resume; start a new agent or reload to continue.`,
         };
-    this.pendingRetirement = { turnId: active.turnId, error };
-    try {
-      await this.close({ force: forceClose, timeoutMs: killGraceMs, killGraceMs });
-    } catch (closeError) {
-      void this.whenCloseSettles()?.then(
-        () => this.finalizeRetiredTurn(active.turnId, true, error),
-        () => undefined,
-      );
-      throw closeError;
-    }
-    this.finalizeRetiredTurn(active.turnId, false, error);
-    return { retired: true, ...(error ? { error } : {}) };
+    return this.closeAndRetire(
+      active.turnId,
+      { force: forceClose, timeoutMs: killGraceMs, killGraceMs },
+      error,
+    );
   }
 
   private async retireDeferredTurn(
@@ -1248,18 +1256,7 @@ class AcpRuntime {
     // already returned. Close the process first while the turn still appears running,
     // then emit the canceled turn synchronously before request.completed and session.closed
     // so queued work and config changes immediately observe the retired session.
-    this.pendingRetirement = { turnId: deferredTurnId };
-    try {
-      await this.close({ force: cancelTimedOut, timeoutMs: 1_000 });
-    } catch (error) {
-      void this.whenCloseSettles()?.then(
-        () => this.finalizeRetiredTurn(deferredTurnId, true),
-        () => undefined,
-      );
-      throw error;
-    }
-    this.finalizeRetiredTurn(deferredTurnId, false);
-    return { retired: true };
+    return this.closeAndRetire(deferredTurnId, { force: cancelTimedOut, timeoutMs: 1_000 });
   }
 
   /** Selects the most recent sessions from a bounded scan of the provider's pages. */
