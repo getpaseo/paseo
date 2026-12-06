@@ -235,7 +235,9 @@ export interface AgentMessageDelivery {
     messageId: string,
     urgency: QueuedMessageUrgency,
   ): Promise<"promoted" | "not_found" | "already_dispatching">;
-  /** Drop the recipient's queue because the recipient is archived or deleted. */
+  /** Keep the recipient's queue paused until a later prompt or promotion. */
+  holdRecipient(recipientId: string): Promise<void>;
+  /** Drop a deleted recipient's queue. */
   clearRecipient(recipientId: string): Promise<void>;
   /** Remove matching messages that the queue still owns before dispatcher handoff. */
   withdrawPending(recipientId: string, matches: (source: AgentPromptSource) => boolean): number;
@@ -1108,6 +1110,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       changed(recipientId);
     } catch (error) {
       fail(item, error);
+      holdIfNothingReopensIt(recipientId);
       throw error;
     }
   }
@@ -1127,7 +1130,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    * The stopped recipient stays stopped. Its queue, steers and interrupts included, waits until
    * a later prompt reopens it or a queued item is promoted.
    */
-  function hold(recipientId: string, inbox: Inbox): void {
+  function hold(recipientId: string, inbox: Inbox): Promise<void> {
     inbox.cancelTimer();
     clearCap(inbox);
     inbox.phase = "held";
@@ -1137,7 +1140,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       message.promoted = false;
       message.held = true;
     }
-    void write(store.markHeld(recipientId), recipientId);
+    return write(store.markHeld(recipientId), recipientId);
   }
 
   /** A prompt admitted after a Stop unpauses any held queue so it drains after this turn. */
@@ -1467,6 +1470,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.phase = "waiting";
       lineUp(recipientId, inbox);
       return "promoted";
+    },
+    async holdRecipient(recipientId) {
+      const inbox = inboxes.get(recipientId);
+      if (inbox) await hold(recipientId, inbox);
     },
     async clearRecipient(recipientId) {
       // A copy: withdrawing takes the message out of the inbox.

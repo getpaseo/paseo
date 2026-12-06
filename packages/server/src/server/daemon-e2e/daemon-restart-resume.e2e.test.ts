@@ -533,7 +533,7 @@ test("Stop holds the queue and its finish notice across a restart until the next
   });
 }, 60000);
 
-test("archive and delete drop a recipient's queue, and shutdown keeps it", async () => {
+test("archive holds a recipient's queue across restart, delete drops it, and shutdown keeps it", async () => {
   await withDaemons(async ({ root, start, connect }) => {
     const first = await start();
     const client = await connect(first.port);
@@ -546,7 +546,9 @@ test("archive and delete drop a recipient's queue, and shutdown keeps it", async
     await client.archiveAgent(archived);
     await client.deleteAgent(deleted);
 
-    await expect.poll(() => readSavedQueue(first.paseoHome, archived), SETTLE).toEqual([]);
+    expect(await readSavedQueue(first.paseoHome, archived)).toMatchObject([
+      { text: `NOTE_FOR_${archived}`, held: true },
+    ]);
     await expect.poll(() => readSavedQueue(first.paseoHome, deleted), SETTLE).toEqual([]);
     await client.close();
     await stopFixture(first.child, false);
@@ -556,6 +558,19 @@ test("archive and delete drop a recipient's queue, and shutdown keeps it", async
     expect(await promptsContaining(root, `NOTE_FOR_${archived}`)).toEqual([]);
     expect(await promptsContaining(root, `NOTE_FOR_${deleted}`)).toEqual([]);
     expect(await promptsContaining(root, `NOTE_FOR_${kept}`)).toEqual([]);
+
+    const second = await start();
+    const restarted = await connect(second.port);
+    expect((await restarted.fetchAgent(archived))?.agent.status).toBe("closed");
+    expect(await readSavedQueue(second.paseoHome, archived)).toMatchObject([
+      { text: `NOTE_FOR_${archived}`, held: true },
+    ]);
+
+    await restarted.sendAgentMessage(archived, "REOPEN_ARCHIVED", { activeTurnBehavior: "queue" });
+    await expect
+      .poll(() => promptsContaining(root, `NOTE_FOR_${archived}`), SETTLE)
+      .toHaveLength(1);
+    await expect.poll(() => promptsContaining(root, "REOPEN_ARCHIVED"), SETTLE).toHaveLength(1);
   });
 }, 60000);
 
