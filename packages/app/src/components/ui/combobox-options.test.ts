@@ -46,6 +46,29 @@ describe("buildVisibleComboboxOptions", () => {
       { id: "/Users/me/project-a", label: "/Users/me/project-a", kind: "directory" },
     ]);
   });
+
+  it("keeps a custom row visible when search differs only by case", () => {
+    const visible = buildVisibleComboboxOptions({
+      options: [
+        { id: "gpt-4o-transcribe", label: "gpt-4o-transcribe" },
+        { id: "whisper-1", label: "whisper-1" },
+      ],
+      searchQuery: "GPT-4o-transcribe",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+
+    expect(visible).toEqual([
+      {
+        id: "GPT-4o-transcribe",
+        label: 'Use "GPT-4o-transcribe"',
+        description: undefined,
+        kind: undefined,
+      },
+      { id: "gpt-4o-transcribe", label: "gpt-4o-transcribe" },
+    ]);
+  });
 });
 
 describe("filterAndRankComboboxOptions", () => {

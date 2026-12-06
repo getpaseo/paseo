@@ -2917,6 +2917,9 @@ export const ptBR: TranslationResources = {
         missingKey: "Chave de API ausente",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatíveis com a OpenAI. Deixe vazio para usar a OpenAI.",
+        modelPlaceholder: "Pesquisar ou digitar ID do modelo...",
+        voicePlaceholder: "Pesquisar ou digitar ID da voz...",
+        useCustomPrefix: "Usar",
       },
       models: {
         loading: "Carregando modelos...",

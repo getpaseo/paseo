@@ -2901,6 +2901,9 @@ export const ja: TranslationResources = {
         missingKey: "API キーがありません",
         baseUrl: "ベース URL",
         baseUrlHint: "OpenAI 互換サーバー用です。OpenAI を使う場合は空欄のままにします。",
+        modelPlaceholder: "モデル ID を検索または入力...",
+        voicePlaceholder: "ボイス ID を検索または入力...",
+        useCustomPrefix: "使用",
       },
       models: {
         loading: "モデルを読み込み中...",

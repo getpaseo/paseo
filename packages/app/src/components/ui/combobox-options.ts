@@ -50,9 +50,7 @@ export function shouldShowCustomComboboxOption(input: {
   }
 
   return !input.options.some(
-    (opt) =>
-      opt.id.toLowerCase() === sanitizedSearchValue.toLowerCase() ||
-      opt.label.toLowerCase() === sanitizedSearchValue.toLowerCase(),
+    (opt) => opt.id === sanitizedSearchValue || opt.label === sanitizedSearchValue,
   );
 }
 

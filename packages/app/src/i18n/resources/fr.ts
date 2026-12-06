@@ -2934,6 +2934,9 @@ export const fr: TranslationResources = {
         missingKey: "Clé d'API manquante",
         baseUrl: "URL de base",
         baseUrlHint: "Pour les serveurs compatibles OpenAI. Laissez vide pour utiliser OpenAI.",
+        modelPlaceholder: "Rechercher ou saisir un ID de modèle...",
+        voicePlaceholder: "Rechercher ou saisir un ID de voix...",
+        useCustomPrefix: "Utiliser",
       },
       models: {
         loading: "Chargement des modèles...",
