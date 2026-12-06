@@ -1,19 +1,12 @@
-import { existsSync } from "node:fs";
-import path from "node:path";
 import type pino from "pino";
 
+import { assertSherpaModelFileExists, joinSherpaModelPath } from "../worker-paths.js";
 import { engineFiles, type SttEngine } from "./model-catalog.js";
 import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
 
-function assertFileExists(filePath: string, label: string): void {
-  if (!existsSync(filePath)) {
-    throw new Error(`Missing ${label}: ${filePath}`);
-  }
-}
-
 // Each engine family takes its own block under sherpa's modelConfig.
 function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, unknown> {
-  const file = (name: string) => path.join(modelDir, name);
+  const file = (name: string) => joinSherpaModelPath(modelDir, name);
   switch (engine.family) {
     case "transducer":
       return {
@@ -76,7 +69,15 @@ export class SherpaOfflineRecognizerEngine {
   public readonly sampleRate: number;
   private readonly logger: pino.Logger;
 
-  constructor(config: SherpaOfflineRecognizerConfig, logger: pino.Logger) {
+  constructor(
+    config: SherpaOfflineRecognizerConfig,
+    logger: pino.Logger,
+    loadNative: () => Pick<
+      ReturnType<typeof loadSherpaOnnxNode>,
+      "OfflineRecognizer"
+    > = loadSherpaOnnxNode,
+    fileExists?: (filePath: string) => boolean,
+  ) {
     this.logger = logger.child({
       module: "speech",
       provider: "local",
@@ -84,10 +85,14 @@ export class SherpaOfflineRecognizerEngine {
     });
 
     for (const name of engineFiles(config.engine)) {
-      assertFileExists(path.join(config.modelDir, name), `${config.engine.family} model file`);
+      assertSherpaModelFileExists(
+        joinSherpaModelPath(config.modelDir, name),
+        `${config.engine.family} model file`,
+        fileExists,
+      );
     }
 
-    const sherpa = loadSherpaOnnxNode();
+    const sherpa = loadNative();
 
     const recognizerConfig = {
       featConfig: {
@@ -96,7 +101,7 @@ export class SherpaOfflineRecognizerEngine {
       },
       modelConfig: {
         ...buildModelConfig(config.modelDir, config.engine),
-        tokens: path.join(config.modelDir, config.engine.tokens),
+        tokens: joinSherpaModelPath(config.modelDir, config.engine.tokens),
         numThreads: config.numThreads ?? 1,
         provider: config.provider ?? "cpu",
         debug: config.debug ?? 0,
