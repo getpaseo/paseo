@@ -314,7 +314,10 @@ import {
   WorkspaceDirectory,
   type WorkspaceUpdatesFilter,
 } from "./workspace-directory.js";
-import { shouldEmitPendingBootstrapUpdate } from "./workspace-bootstrap-dedupe.js";
+import {
+  shouldEmitPendingBootstrapUpdate,
+  type BootstrapUpdateSnapshot,
+} from "./workspace-bootstrap-dedupe.js";
 import {
   createPaseoWorktree,
   type CreatePaseoWorktreeInput,
@@ -7012,10 +7015,7 @@ export class Session {
   private flushBootstrappedWorkspaceUpdates(
     subscription: WorkspaceUpdatesSubscriptionState,
     options?: {
-      snapshotByWorkspaceId?: Map<
-        string,
-        { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
-      >;
+      snapshotByWorkspaceId?: Map<string, BootstrapUpdateSnapshot>;
     },
   ): void {
     if (
@@ -7042,12 +7042,14 @@ export class Session {
                 status: snapshot.status,
                 statusEnteredAt: snapshot.statusEnteredAt,
                 activityAtMs: snapshot.activityAtMs,
+                waitingOn: snapshot.waitingOn,
               }
             : null,
           update: {
             status: payload.workspace.status,
             statusEnteredAt: payload.workspace.statusEnteredAt ?? null,
             activityAtMs: Number.isNaN(updateActivityAtMs) ? null : updateActivityAtMs,
+            waitingOn: payload.workspace.waitingOn,
           },
         });
         if (!shouldEmit) {
@@ -8040,21 +8042,16 @@ export class Session {
   // change (e.g. a fresh unmask time), AND a fresher activity all still
   // ship to the client.
   private buildBootstrapSnapshot(entries: FetchWorkspacesResponseEntry[]): {
-    snapshotByWorkspaceId: Map<
-      string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
-    >;
+    snapshotByWorkspaceId: Map<string, BootstrapUpdateSnapshot>;
   } {
-    const snapshotByWorkspaceId = new Map<
-      string,
-      { status: string; statusEnteredAt: string | null; activityAtMs: number | null }
-    >();
+    const snapshotByWorkspaceId = new Map<string, BootstrapUpdateSnapshot>();
     for (const entry of entries) {
       const parsedActivity = entry.activityAt ? Date.parse(entry.activityAt) : null;
       snapshotByWorkspaceId.set(entry.id, {
         status: entry.status,
         statusEnteredAt: entry.statusEnteredAt ?? null,
         activityAtMs: Number.isNaN(parsedActivity) ? null : parsedActivity,
+        waitingOn: entry.waitingOn,
       });
     }
     return { snapshotByWorkspaceId };
