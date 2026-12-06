@@ -1,3 +1,5 @@
+import { useNativeComposerSuggestion } from "./use-native-composer-suggestion";
+import { getIsElectron } from "@/constants/platform";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -1506,6 +1508,23 @@ function ComposerContentImpl({
   const isPanelActive = useRetainedPanelActive();
   const { isActiveComposer } = useComposerKeyboardScope();
   const inputRevealed = isPanelActive && isActiveComposer;
+  const supportsNativeComposerSuggestions = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.nativeComposerSuggestions === true,
+  );
+  const { suggestion: nativeSuggestion, dismiss: dismissNativeSuggestion } =
+    useNativeComposerSuggestion({
+      client,
+      agentId,
+      provider: agentState.provider,
+      enabled:
+        getIsElectron() &&
+        appSettings.showTextComposer &&
+        inputRevealed &&
+        inputMode !== "terminal" &&
+        !readOnly &&
+        supportsNativeComposerSuggestions,
+      connected: isConnected,
+    });
   const isActiveComposerRef = useRef(isActiveComposer);
   isActiveComposerRef.current = isActiveComposer;
   const isInputRevealed = useCallback(
@@ -2212,10 +2231,39 @@ function ComposerContentImpl({
     [attachments, buildOutgoingAttachments, runComposerClientCommand, sendMessageWithContent],
   );
 
+  const isComposerEmpty = useSyncExternalStore(
+    textSource.subscribe,
+    () => textSource.getSnapshot().length === 0,
+    () => true,
+  );
+  const visibleNativeSuggestion =
+    getIsElectron() &&
+    appSettings.showTextComposer &&
+    isComposerEmpty &&
+    !isAgentRunning &&
+    !isSubmitLoading &&
+    !isVoiceModeForAgent &&
+    inputMode !== "terminal" &&
+    !readOnly &&
+    attachments.length === 0
+      ? nativeSuggestion
+      : null;
+
   // An open autocomplete owns the arrows; otherwise they may recall sent messages.
   const handleCommandKeyPress = useCallback(
     (event: ComposerKeyPressEvent) => {
       if (autocompleteRef.current?.onKeyPress(event)) return true;
+      if (
+        event.key === "Tab" &&
+        !event.hasModifier &&
+        visibleNativeSuggestion &&
+        textSource.getSnapshot().length === 0
+      ) {
+        event.preventDefault();
+        replaceUserInput(visibleNativeSuggestion);
+        dismissNativeSuggestion();
+        return true;
+      }
       const recalledText = recall.handleKeyPress(event, () =>
         selectAgentSentMessages(useSessionStore.getState().sessions[serverId], agentId),
       );
@@ -2224,7 +2272,15 @@ function ComposerContentImpl({
       replaceUserInput(recalledText);
       return true;
     },
-    [agentId, recall, replaceUserInput, serverId],
+    [
+      agentId,
+      recall,
+      replaceUserInput,
+      serverId,
+      visibleNativeSuggestion,
+      dismissNativeSuggestion,
+      textSource,
+    ],
   );
 
   const cancelButtonStyle = useCallback(
@@ -2715,7 +2771,9 @@ function ComposerContentImpl({
         onPasteImages={mode.showAttachments ? handleNativePasteImages : undefined}
         client={client}
         isReadyForDictation={isDictationReady}
-        placeholder={messagePlaceholder}
+        placeholder={
+          visibleNativeSuggestion ? `${visibleNativeSuggestion}  ⇥ Tab` : messagePlaceholder
+        }
         autoFocus={messageInputAutoFocus}
         autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
         disabled={isSubmitLoading}

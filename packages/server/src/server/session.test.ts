@@ -481,6 +481,72 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   return new Session(sessionOptions);
 }
 
+test("native composer suggestions stay with the subscribing source and stop on disconnect", async () => {
+  const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+  const callbacks = new Set<(suggestion: { text: string; sourceTurnId: string } | null) => void>();
+  const stop = vi.fn();
+  const session = createSessionForTest({
+    targetedMessages,
+    agentManager: {
+      subscribeComposerSuggestions: vi.fn(
+        (
+          _agentId: string,
+          receive: (suggestion: { text: string; sourceTurnId: string } | null) => void,
+        ) => {
+          callbacks.add(receive);
+          return () => {
+            callbacks.delete(receive);
+            stop();
+          };
+        },
+      ),
+    },
+  });
+  const desktop = {};
+  const phone = {};
+  session.updateClientCapabilities({ owned_subscriptions: true }, desktop);
+  session.updateClientCapabilities({ owned_subscriptions: true }, phone);
+  try {
+    await session.handleMessage(
+      {
+        type: "agent.composer_suggestions.set.request",
+        agentId: "a",
+        readerId: "reader",
+        enabled: true,
+        requestId: "enable",
+      },
+      desktop,
+    );
+    expect(targetedMessages).toContainEqual({
+      source: desktop,
+      message: {
+        type: "agent.composer_suggestions.set.response",
+        payload: { agentId: "a", requestId: "enable", accepted: true },
+      },
+    });
+    targetedMessages.length = 0;
+    for (const receive of callbacks) receive({ text: "Run tests", sourceTurnId: "native-a" });
+    expect(targetedMessages).toEqual([
+      {
+        source: desktop,
+        message: {
+          type: "agent.composer_suggestion",
+          payload: {
+            agentId: "a",
+            subscriptionId: expect.any(String),
+            suggestion: { text: "Run tests", sourceTurnId: "native-a" },
+          },
+        },
+      },
+    ]);
+    session.clearAgentTimelineSubscription(desktop);
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    expect(callbacks.size).toBe(0);
+  } finally {
+    await session.cleanup();
+  }
+});
+
 test("routes host-scoped agent skills requests through the daemon owner", async () => {
   const messages: SessionOutboundMessage[] = [];
   const status = {
