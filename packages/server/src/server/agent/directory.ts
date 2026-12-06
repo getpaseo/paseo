@@ -12,6 +12,8 @@ import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
+  AGENT_STATUS_SORT_ORDER,
+  compareAgentListItems,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
 } from "./agent-projections.js";
@@ -73,6 +75,7 @@ export function createFetchAgentsPager(): SortablePager<AgentSnapshotPayload, Fe
 
 export interface QueryAgentsInput {
   query?: string;
+  order?: "updated_at" | "attention";
   workspaceId?: string;
   cwd?: string;
   statuses?: readonly AgentSnapshotPayload["status"][];
@@ -170,6 +173,69 @@ function isAfterAgentQueryCursor(
     return item.recencyMs < cursor.recencyMs;
   }
   return item.entry.agent.id.localeCompare(cursor.id) > 0;
+}
+
+interface AgentAttentionCursor {
+  mode: "agent_attention";
+  requiresAttention: boolean;
+  statusRank: number;
+  recencyMs: number;
+  id: string;
+}
+
+function encodeAgentAttentionCursor(agent: AgentSnapshotPayload): string {
+  const payload: AgentAttentionCursor = {
+    mode: "agent_attention",
+    requiresAttention: agent.requiresAttention ?? false,
+    statusRank: AGENT_STATUS_SORT_ORDER[agent.status] ?? 999,
+    recencyMs: resolveAgentListActivityTime(agent),
+    id: agent.id,
+  };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeAgentAttentionCursor(token: string): AgentAttentionCursor {
+  const invalid = new CursorError("Invalid fetch_agents cursor");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw invalid;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw invalid;
+  }
+  const candidate = parsed as Partial<AgentAttentionCursor>;
+  if (
+    candidate.mode !== "agent_attention" ||
+    typeof candidate.requiresAttention !== "boolean" ||
+    typeof candidate.statusRank !== "number" ||
+    typeof candidate.recencyMs !== "number" ||
+    typeof candidate.id !== "string"
+  ) {
+    throw invalid;
+  }
+  return candidate as AgentAttentionCursor;
+}
+
+function isAfterAgentAttentionCursor(
+  agent: AgentSnapshotPayload,
+  cursor: AgentAttentionCursor,
+): boolean {
+  const attentionDelta =
+    Number(cursor.requiresAttention) - Number(agent.requiresAttention ?? false);
+  if (attentionDelta !== 0) {
+    return attentionDelta > 0;
+  }
+  const statusRank = AGENT_STATUS_SORT_ORDER[agent.status] ?? 999;
+  if (statusRank !== cursor.statusRank) {
+    return statusRank > cursor.statusRank;
+  }
+  const recencyMs = resolveAgentListActivityTime(agent);
+  if (recencyMs !== cursor.recencyMs) {
+    return recencyMs < cursor.recencyMs;
+  }
+  return agent.id.localeCompare(cursor.id) > 0;
 }
 
 export function matchesAgentSnapshotFilters(
@@ -434,8 +500,12 @@ export class AgentDirectory {
       filter?: Parameters<AgentDirectory["list"]>[0],
     ) => Promise<AgentSnapshotPayload[]>,
   ): Promise<QueryAgentsResult> {
+    const attentionOrder = input.order === "attention";
     const sort: SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined);
-    const decodedCursor = input.cursor ? this.pager.decode(input.cursor, sort) : null;
+    const decodedAttentionCursor =
+      attentionOrder && input.cursor ? decodeAgentAttentionCursor(input.cursor) : null;
+    const decodedDefaultCursor =
+      !attentionOrder && input.cursor ? this.pager.decode(input.cursor, sort) : null;
     const candidates = await this.loadQueryCandidates(input, loadCandidates);
     const projectKeys =
       input.projectKeys && input.projectKeys.length > 0
@@ -452,11 +522,20 @@ export class AgentDirectory {
       getPlacement,
     });
 
-    eligible.sort((left, right) => this.pager.compare(left, right, sort));
+    eligible.sort((left, right) =>
+      attentionOrder ? compareAgentListItems(left, right) : this.pager.compare(left, right, sort),
+    );
     const totalCount = eligible.length;
-    const afterCursor = decodedCursor
-      ? eligible.filter((agent) => this.pager.compareWithCursor(agent, decodedCursor, sort) > 0)
-      : eligible;
+    let afterCursor = eligible;
+    if (decodedAttentionCursor) {
+      afterCursor = eligible.filter((agent) =>
+        isAfterAgentAttentionCursor(agent, decodedAttentionCursor),
+      );
+    } else if (decodedDefaultCursor) {
+      afterCursor = eligible.filter(
+        (agent) => this.pager.compareWithCursor(agent, decodedDefaultCursor, sort) > 0,
+      );
+    }
 
     const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
     const entries = await Promise.all(
@@ -467,7 +546,12 @@ export class AgentDirectory {
     );
     const hasMore = sliced.length < afterCursor.length;
     const lastSelected = sliced.at(-1);
-    const nextCursor = hasMore && lastSelected ? this.pager.encode(lastSelected, sort) : null;
+    let nextCursor: string | null = null;
+    if (hasMore && lastSelected) {
+      nextCursor = attentionOrder
+        ? encodeAgentAttentionCursor(lastSelected)
+        : this.pager.encode(lastSelected, sort);
+    }
     return { entries, totalCount, hasMore, nextCursor };
   }
 
