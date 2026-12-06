@@ -1342,6 +1342,8 @@ function DesktopComboboxOptionsBody(props: {
   renderOption: RenderOptionFn | undefined;
   optionIdPrefix: string;
   listboxId: string;
+  hasBuiltInSearch: boolean;
+  hasHeaderSearch: boolean;
   isSearchOwned: boolean;
   activeOptionId: string | undefined;
 }): ReactElement {
@@ -1361,15 +1363,35 @@ function DesktopComboboxOptionsBody(props: {
   if (IS_WEB && props.isSearchOwned) {
     renderedList = createElement(
       "div",
-      { id: props.listboxId, role: "listbox", "aria-label": props.searchPlaceholder },
+      {
+        id: props.listboxId,
+        role: "listbox",
+        "aria-label": props.header?.title ?? props.searchPlaceholder,
+      },
       list,
     );
   }
+  const resolvedHeader = useMemo(() => {
+    if (!props.header) return undefined;
+    if (!IS_WEB || !props.hasHeaderSearch || !props.header.search) {
+      return props.header;
+    }
+    return {
+      ...props.header,
+      search: {
+        ...props.header.search,
+        role: "combobox" as const,
+        ariaExpanded: true,
+        ariaControls: props.listboxId,
+        ariaActiveDescendant: props.activeOptionId,
+      },
+    };
+  }, [props.activeOptionId, props.hasHeaderSearch, props.header, props.listboxId]);
 
   return (
     <>
-      {props.header ? <InlineHeaderView header={props.header} /> : props.stickyHeader}
-      {props.isSearchOwned ? (
+      {resolvedHeader ? <InlineHeaderView header={resolvedHeader} /> : props.stickyHeader}
+      {props.hasBuiltInSearch ? (
         <SearchInput
           placeholder={props.searchPlaceholder}
           onChangeText={props.setSearchQueryWithCallback}
@@ -1408,19 +1430,58 @@ function DesktopComboboxOptionsBody(props: {
   );
 }
 
+function resolveDesktopComboboxAria(
+  input: {
+    hasChildren: boolean;
+    searchable: boolean;
+    header: SheetHeader | undefined;
+    activeIndex: number;
+    optionCount: number;
+  },
+  optionIdPrefix: string,
+) {
+  const listboxId = `${optionIdPrefix}-listbox`;
+  const hasBuiltInSearch = !input.hasChildren && input.searchable && !input.header;
+  const hasHeaderSearch = !input.hasChildren && Boolean(input.header?.search);
+  const isSearchOwned = hasBuiltInSearch || hasHeaderSearch;
+  const containerIsListbox = !input.hasChildren && !isSearchOwned;
+  const hasValidOption =
+    !input.hasChildren && input.activeIndex >= 0 && input.activeIndex < input.optionCount;
+  const activeOptionId = hasValidOption
+    ? `${optionIdPrefix}-option-${input.activeIndex}`
+    : undefined;
+  return {
+    listboxId,
+    hasBuiltInSearch,
+    hasHeaderSearch,
+    isSearchOwned,
+    containerIsListbox,
+    activeOptionId,
+    containerActiveDescendant: containerIsListbox ? activeOptionId : undefined,
+  };
+}
+
 function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
   const active = useRetainedPanelActive();
   const optionIdPrefix = useId();
-  const listboxId = `${optionIdPrefix}-listbox`;
-  const isSearchOwned = !props.hasChildren && props.searchable && !props.header;
-  const containerIsListbox = !props.hasChildren && !isSearchOwned;
-  const activeOptionId =
-    !props.hasChildren &&
-    props.activeIndex >= 0 &&
-    props.activeIndex < props.orderedVisibleOptions.length
-      ? `${optionIdPrefix}-option-${props.activeIndex}`
-      : undefined;
-  const containerActiveDescendant = containerIsListbox ? activeOptionId : undefined;
+  const {
+    listboxId,
+    hasBuiltInSearch,
+    hasHeaderSearch,
+    isSearchOwned,
+    containerIsListbox,
+    activeOptionId,
+    containerActiveDescendant,
+  } = resolveDesktopComboboxAria(
+    {
+      hasChildren: props.hasChildren,
+      searchable: props.searchable,
+      header: props.header,
+      activeIndex: props.activeIndex,
+      optionCount: props.orderedVisibleOptions.length,
+    },
+    optionIdPrefix,
+  );
   const setOverlayScope = props.setOverlayScope;
   // Floating UI allocates a fresh `refs` object per render; keep the callback ref stable so
   // React does not detach and re-register the overlay focus scope on every state update.
@@ -1500,6 +1561,8 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
               renderOption={props.renderOption}
               optionIdPrefix={optionIdPrefix}
               listboxId={listboxId}
+              hasBuiltInSearch={hasBuiltInSearch}
+              hasHeaderSearch={hasHeaderSearch}
               isSearchOwned={isSearchOwned}
               activeOptionId={activeOptionId}
             />

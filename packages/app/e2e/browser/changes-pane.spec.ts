@@ -570,13 +570,13 @@ test("Changes selects exact local and remote bases and retains the selection aft
   const picker = tree.getByTestId("workspace-base-branch-trigger");
   await expect(picker).toBeVisible();
   await picker.click();
-  await expect(page.getByRole("button", { name: "release", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "release", exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-picker.png") });
-  await page.getByRole("button", { name: "release", exact: true }).click();
+  await page.getByRole("option", { name: "release", exact: true }).click();
   await expect(picker).toContainText("release");
   await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
   await picker.click();
-  await page.getByRole("button", { name: "upstream/release", exact: true }).click();
+  await page.getByRole("option", { name: "upstream/release", exact: true }).click();
   await expect(picker).toContainText("upstream/release");
   await expect(tree.getByText("committed-only.ts", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-selected.png") });
@@ -639,7 +639,7 @@ test("Changes shows a failed base selection and lets the user retry", async ({ p
     .filter({ visible: true })
     .first();
   await picker.click();
-  const option = page.getByRole("button", { name: "release", exact: true });
+  const option = page.getByRole("option", { name: "release", exact: true });
   await expect(option).toBeVisible();
   execFileSync("git", ["branch", "-D", "release"], { cwd: workspace.repoPath });
   await option.click();
@@ -2307,7 +2307,7 @@ async function chooseBase(page: Page, picker: Locator, label: string): Promise<v
   await picker.click();
   await page
     .getByTestId("combobox-desktop-container")
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("option", { name: label, exact: true })
     .click();
 }
 

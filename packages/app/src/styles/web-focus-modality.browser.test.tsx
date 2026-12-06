@@ -7,6 +7,7 @@ import { userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { HostPicker, type HostPickerHost } from "@/components/hosts/host-picker";
 import { Button } from "@/components/ui/button";
+import { Combobox, ComboboxItem } from "@/components/ui/combobox";
 import { ExternalLink } from "@/components/ui/external-link";
 import { FormTextInput } from "@/components/ui/form-field";
 import { SearchField } from "@/components/ui/search-field";
@@ -36,6 +37,68 @@ const PICKER_HOSTS: HostPickerHost[] = [
 
 function hostOptionTestId(serverId: string): string {
   return `picker-host-${serverId}`;
+}
+
+function HeaderSearchComboboxSurface() {
+  const anchorRef = useRef<View | null>(null);
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("default");
+  const [query, setQuery] = useState("");
+  const handleToggle = useCallback(() => setOpen((prev) => !prev), []);
+  const options = useMemo(
+    () =>
+      [
+        { id: "default", label: "Default permissions" },
+        { id: "full", label: "Full access" },
+      ].filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase())),
+    [query],
+  );
+  const header = useMemo(
+    () => ({
+      title: "Mode",
+      search: {
+        onChange: setQuery,
+        placeholder: "Search modes",
+        testID: "mode-header-search",
+      },
+    }),
+    [],
+  );
+  const renderOption = useCallback(
+    (args: {
+      option: { id: string; label: string };
+      selected: boolean;
+      active: boolean;
+      onPress: () => void;
+    }) => (
+      <ComboboxItem
+        label={args.option.label}
+        selected={args.selected}
+        active={args.active}
+        onPress={args.onPress}
+        testID={`mode-option-${args.option.id}`}
+      />
+    ),
+    [],
+  );
+
+  return (
+    <View ref={anchorRef}>
+      <Button testID="mode-picker-trigger" onPress={handleToggle}>
+        Mode
+      </Button>
+      <Combobox
+        options={options}
+        value={value}
+        onSelect={setValue}
+        open={open}
+        onOpenChange={setOpen}
+        anchorRef={anchorRef}
+        header={header}
+        renderOption={renderOption}
+      />
+    </View>
+  );
 }
 
 function SearchableHostPickerSurface() {
@@ -323,5 +386,49 @@ describe("web focus modality", () => {
     expect(searchInput?.getAttribute("aria-activedescendant")).toBe(host2?.id);
     expect(getComputedStyle(host1!).outlineStyle).toBe("none");
     expect(getComputedStyle(host2!).outlineStyle).toBe("none");
+  });
+
+  it("connects header.search combobox input to listbox options on desktop pickers such as Mode", async () => {
+    const { getByTestId } = render(
+      <CoreRegistriesProvider>
+        <HeaderSearchComboboxSurface />
+      </CoreRegistriesProvider>,
+    );
+
+    await userEvent.click(getByTestId("mode-picker-trigger"));
+    await nextFrame();
+    await nextFrame();
+
+    const searchInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="mode-header-search"]',
+    );
+    const popup = document.querySelector<HTMLElement>('[data-testid="combobox-desktop-container"]');
+    const listbox = document.querySelector<HTMLElement>(
+      '[data-testid="combobox-desktop-container"] [role="listbox"]',
+    );
+    const optDefault = document.querySelector<HTMLElement>('[data-testid="mode-option-default"]');
+    const optFull = document.querySelector<HTMLElement>('[data-testid="mode-option-full"]');
+
+    expect(searchInput).toBeTruthy();
+    expect(popup).toBeTruthy();
+    expect(listbox).toBeTruthy();
+    expect(optDefault).toBeTruthy();
+    expect(optFull).toBeTruthy();
+
+    expect(document.activeElement).toBe(searchInput);
+    expect(popup?.getAttribute("role")).toBe("dialog");
+    expect(popup?.getAttribute("aria-activedescendant")).toBeNull();
+    expect(searchInput?.getAttribute("role")).toBe("combobox");
+    expect(searchInput?.getAttribute("aria-expanded")).toBe("true");
+    expect(searchInput?.getAttribute("aria-controls")).toBe(listbox?.id);
+    expect(searchInput?.getAttribute("aria-activedescendant")).toBe(optDefault?.id);
+
+    await userEvent.keyboard("{ArrowDown}");
+    await nextFrame();
+
+    expect(document.activeElement).toBe(searchInput);
+    expect(searchInput?.getAttribute("aria-activedescendant")).toBe(optFull?.id);
+    expect(getComputedStyle(optDefault!).outlineStyle).toBe("none");
+    expect(getComputedStyle(optFull!).outlineStyle).toBe("none");
   });
 });
