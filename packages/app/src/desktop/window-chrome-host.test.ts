@@ -5,6 +5,12 @@ import {
   createElectronWindowChromeHost,
   type ElectronWindowChromeDeps,
 } from "@/desktop/window-chrome-host.web";
+import {
+  createGpuiWindowChromeHost,
+  type GpuiDesktopModule,
+  type GpuiWindowChromeDeps,
+  type GpuiWindowsModule,
+} from "@/desktop/window-chrome-host.gpui";
 
 interface FakeElectronBridgeOptions {
   mode: DesktopWindowChromeMode;
@@ -191,5 +197,193 @@ describe("window-chrome-host", () => {
     expect(onChange).toHaveBeenCalled();
 
     unsubscribe();
+  });
+
+  it("reads GPUI sync window state, maps OS/CSD chrome modes, subscribes to main-window events, and forwards commands", async () => {
+    let platformOS = "macos";
+    let clientDecorations = true;
+    let isFullscreen = false;
+    let isMaximized = true;
+    const listeners = new Map<string, Set<(payload: unknown) => void>>();
+    const calls: Array<{ method: string; args: unknown[] }> = [];
+
+    const windowsModule: GpuiWindowsModule = {
+      windowGetStateSync: (windowId) => ({
+        windowId,
+        isFullscreen,
+        isMaximized,
+      }),
+      windowMinimize: async (windowId) => {
+        calls.push({ method: "windowMinimize", args: [windowId] });
+      },
+      windowToggleMaximize: async (windowId) => {
+        calls.push({ method: "windowToggleMaximize", args: [windowId] });
+      },
+      windowClose: async (windowId, force) => {
+        calls.push({ method: "windowClose", args: [windowId, force] });
+      },
+      windowSetFullscreen: async (windowId, fullscreen) => {
+        calls.push({ method: "windowSetFullscreen", args: [windowId, fullscreen] });
+      },
+      windowSetBackgroundColor: async (windowId, color) => {
+        calls.push({ method: "windowSetBackgroundColor", args: [windowId, color] });
+      },
+      windowSetChromeAppearance: async (windowId, appearance) => {
+        calls.push({ method: "windowSetChromeAppearance", args: [windowId, appearance] });
+      },
+    };
+
+    const desktopModule: GpuiDesktopModule = {
+      capabilities: () => ({ clientDecorations, menuBarInWindow: platformOS !== "macos" }),
+    };
+
+    const deps: GpuiWindowChromeDeps = {
+      getPlatformOS: () => platformOS,
+      getWindowsModule: () => windowsModule,
+      getDesktopModule: () => desktopModule,
+      getAppMenuModule: () => ({
+        menuSetMenuBarVisible: async (visible, windowId) => {
+          calls.push({ method: "menuSetMenuBarVisible", args: [visible, windowId] });
+        },
+      }),
+      addEventListener: (eventName, handler) => {
+        let bucket = listeners.get(eventName);
+        if (!bucket) {
+          bucket = new Set();
+          listeners.set(eventName, bucket);
+        }
+        bucket.add(handler);
+        return {
+          remove: () => {
+            bucket.delete(handler);
+          },
+        };
+      },
+      resolveColor: () => 0xff181b1a,
+    };
+
+    const emit = (eventName: string, payload: unknown) => {
+      for (const handler of listeners.get(eventName) ?? []) {
+        handler(payload);
+      }
+    };
+
+    // macOS -> native-mac with initial sync state
+    const macHost = createGpuiWindowChromeHost(deps);
+    expect(macHost.getSnapshot()).toEqual({
+      mode: "native-mac",
+      isFullscreen: false,
+      isMaximized: true,
+    });
+
+    // Windows -> custom-windows
+    platformOS = "windows";
+    expect(createGpuiWindowChromeHost(deps).getSnapshot().mode).toBe("custom-windows");
+
+    // Linux -> custom-linux when CSD is active, null when SSD
+    platformOS = "linux";
+    isMaximized = false;
+    const linuxHost = createGpuiWindowChromeHost(deps);
+    expect(linuxHost.getSnapshot()).toEqual({
+      mode: "custom-linux",
+      isFullscreen: false,
+      isMaximized: false,
+    });
+
+    const onChange = vi.fn();
+    const unsubscribe = linuxHost.subscribe(onChange);
+    expect(listeners.get("gpuiDesktop:windowStateChange")?.size).toBe(1);
+    expect(listeners.get("gpuiDesktop:windowDecorations")?.size).toBe(1);
+
+    // Secondary window state changes must not affect main window snapshot
+    emit("gpuiDesktop:windowStateChange", {
+      windowId: 2,
+      isFullscreen: true,
+      isMaximized: true,
+    });
+    expect(linuxHost.getSnapshot()).toEqual({
+      mode: "custom-linux",
+      isFullscreen: false,
+      isMaximized: false,
+    });
+
+    // Main window state changes update snapshot
+    emit("gpuiDesktop:windowStateChange", {
+      windowId: 1,
+      isFullscreen: true,
+      isMaximized: true,
+    });
+    expect(linuxHost.getSnapshot()).toEqual({
+      mode: "custom-linux",
+      isFullscreen: true,
+      isMaximized: true,
+    });
+
+    // Wayland decorations settling to SSD switches mode to null
+    clientDecorations = false;
+    emit("gpuiDesktop:windowDecorations", {});
+    expect(linuxHost.getSnapshot()).toEqual({
+      mode: null,
+      isFullscreen: true,
+      isMaximized: true,
+    });
+    expect(onChange).toHaveBeenCalledTimes(2);
+
+    await linuxHost.minimize();
+    await linuxHost.toggleMaximize();
+    await linuxHost.close();
+    await linuxHost.setFullscreen(false);
+    // Non-macOS updateChrome skips unsupported macOS-only calls; macOS forwards them.
+    await linuxHost.updateChrome({
+      backgroundColor: "#181B1A",
+      appearance: "dark",
+      trafficLightOffsetY: -4,
+    });
+    platformOS = "macos";
+    await linuxHost.updateChrome({
+      backgroundColor: "#181B1A",
+      appearance: "dark",
+      trafficLightOffsetY: -4,
+    });
+    expect(calls).toEqual([
+      { method: "menuSetMenuBarVisible", args: [false, 1] },
+      { method: "windowMinimize", args: [1] },
+      { method: "windowToggleMaximize", args: [1] },
+      { method: "windowClose", args: [1, false] },
+      { method: "windowSetFullscreen", args: [1, false] },
+      { method: "windowSetBackgroundColor", args: [1, 0xff181b1a] },
+      { method: "windowSetChromeAppearance", args: [1, "dark"] },
+    ]);
+
+    unsubscribe();
+    expect(listeners.get("gpuiDesktop:windowStateChange")?.size).toBe(0);
+    expect(listeners.get("gpuiDesktop:windowDecorations")?.size).toBe(0);
+  });
+
+  it("ignores unsupported rejections in GPUI updateChrome", async () => {
+    const unsupported = Object.assign(
+      new Error("window background colors are not supported on this platform"),
+      {
+        code: "",
+      },
+    );
+    const host = createGpuiWindowChromeHost({
+      getPlatformOS: () => "macos",
+      getWindowsModule: () => ({
+        windowSetBackgroundColor: async () => {
+          throw unsupported;
+        },
+        windowSetChromeAppearance: async () => {
+          throw Object.assign(new Error("unsupported"), { code: "unsupported" });
+        },
+      }),
+      getDesktopModule: () => ({ capabilities: () => ({ clientDecorations: true }) }),
+      addEventListener: () => ({ remove: () => {} }),
+      resolveColor: () => 0xff181b1a,
+    });
+
+    await expect(
+      host.updateChrome({ backgroundColor: "#181B1A", appearance: "dark" }),
+    ).resolves.toBeUndefined();
   });
 });
