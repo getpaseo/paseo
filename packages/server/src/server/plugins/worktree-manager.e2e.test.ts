@@ -1,5 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1240,6 +1251,38 @@ export default function contribute(server) {
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await stat(projectDirectory)).isDirectory()).toBe(true);
     await expect(readFile(removeCallsFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    // A built-in checkout can share the project directory with a plugin checkout.
+    const pluginCheckout = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "plugin-checkout" },
+    });
+    expect(pluginCheckout.error).toBeNull();
+    await client.disablePlugin("owner-tracking-manager");
+    const builtinCheckout = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "builtin-checkout" },
+    });
+    expect(builtinCheckout.error).toBeNull();
+    expect(path.dirname(builtinCheckout.workspace!.workspaceDirectory)).toBe(projectDirectory);
+
+    expect((await client.archiveWorkspace(pluginCheckout.workspace!.id)).error).toBeNull();
+    expect((await client.archiveWorkspace(builtinCheckout.workspace!.id)).error).toBeNull();
+    await expect(stat(pluginCheckout.workspace!.workspaceDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(builtinCheckout.workspace!.workspaceDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await readdir(projectDirectory)).toEqual([]);
+
+    // A replacement directory at the same path does not inherit the previous directory's owner.
+    await rename(projectDirectory, projectDirectory + "-old");
+    const replacement = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "replacement-checkout" },
+    });
+    expect(replacement.error).toBeNull();
+    expect(path.dirname(replacement.workspace!.workspaceDirectory)).toBe(projectDirectory);
+    expect((await client.archiveWorkspace(replacement.workspace!.id)).error).toBeNull();
+    await expect(stat(projectDirectory)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await client.close();
     await daemon.close();

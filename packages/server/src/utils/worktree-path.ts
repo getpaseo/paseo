@@ -1,6 +1,8 @@
-import { realpath, lstat, rmdir } from "node:fs/promises";
+import { realpath, lstat, readFile, rm, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import pLimit from "p-limit";
+import { writeFileAtomic } from "../server/atomic-file.js";
 import { areEquivalentPaths, getRelativePathInsideRoot } from "./path.js";
 
 async function normalizeAbsolute(path: string): Promise<string> {
@@ -40,33 +42,76 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
+// A plugin archive must record ownership before a sibling archive tests whether it can prune.
+const updateProjectDirectory = pLimit(1);
+
+async function inspectWorktreeProjectDirectory(worktreePath: string, worktreesBaseRoot: string) {
+  const parent = dirname(worktreePath);
+  const info = await lstat(parent, { bigint: true });
+  if (!info.isDirectory()) return null;
+
+  const [directory, base] = await Promise.all([realpath(parent), realpath(worktreesBaseRoot)]);
+  if (!areEquivalentPaths(dirname(directory), base)) return null;
+
+  return {
+    directory,
+    // Keep ownership outside the directory so a plugin can still remove it when empty.
+    ownershipFile: join(base, `.${basename(directory)}.paseo-worktree-owner`),
+    // A replacement directory at the same path has its own ownership.
+    identity: `${info.dev}:${info.ino}:${info.birthtimeNs}`,
+  };
+}
+
+export async function preserveWorktreeProjectDirectory(
+  worktreePath: string,
+  worktreesBaseRoot: string,
+): Promise<void> {
+  await updateProjectDirectory(async () => {
+    const project = await inspectWorktreeProjectDirectory(worktreePath, worktreesBaseRoot).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      },
+    );
+    if (project) await writeFileAtomic(project.ownershipFile, project.identity);
+  });
+}
+
 export async function removeEmptyWorktreeProjectDirectory(options: {
   worktreePath: string;
   projectWorktreesRoot: string;
   worktreesBaseRoot: string;
 }): Promise<void> {
   const { worktreePath, projectWorktreesRoot, worktreesBaseRoot } = options;
-  try {
-    if (!(await lstat(projectWorktreesRoot)).isDirectory()) return;
+  await updateProjectDirectory(async () => {
+    try {
+      if (!(await lstat(projectWorktreesRoot)).isDirectory()) return;
 
-    const [projectDirectory, baseDirectory, worktreeParent] = await Promise.all([
-      realpath(projectWorktreesRoot),
-      realpath(worktreesBaseRoot),
-      realpath(dirname(worktreePath)),
-    ]);
-    if (
-      !areEquivalentPaths(projectDirectory, worktreeParent) ||
-      !areEquivalentPaths(dirname(projectDirectory), baseDirectory)
-    )
-      return;
+      const project = await inspectWorktreeProjectDirectory(worktreePath, worktreesBaseRoot);
+      if (
+        !project ||
+        !areEquivalentPaths(project.directory, await realpath(projectWorktreesRoot))
+      ) {
+        return;
+      }
 
-    await rmdir(projectDirectory);
-  } catch (error) {
-    // An occupied or inaccessible parent does not make the completed archive fail.
-    if (!(error instanceof Error && "code" in error && typeof error.code === "string")) {
-      throw error;
+      const owner = await readFile(project.ownershipFile, "utf8").catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        },
+      );
+      if (owner === project.identity) return;
+
+      await rmdir(project.directory);
+      if (owner !== null) await rm(project.ownershipFile, { force: true });
+    } catch (error) {
+      // An occupied or inaccessible parent does not make the completed archive fail.
+      if (!(error instanceof Error && "code" in error && typeof error.code === "string")) {
+        throw error;
+      }
     }
-  }
+  });
 }
 
 /**
