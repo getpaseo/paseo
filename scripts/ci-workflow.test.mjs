@@ -1528,7 +1528,7 @@ if (args[0] === "api") {
   if (method === "GET" && endpoint.startsWith("repos/getpaseo/paseo/releases/") && endpoint.includes("/assets")) {
     const id = Number(endpoint.split("/")[4]);
     const rel = state.releases?.[id];
-    const assets = (rel?.assets ?? []).filter((a) => !state.omitAsset || a.name !== state.omitAsset);
+    const assets = rel?.assets ?? [];
     save();
     if (jq.includes("\\\\t") || jq.includes("\\t")) {
       for (const a of assets) process.stdout.write(a.id + "\\t" + a.name + "\\n");
@@ -1560,7 +1560,11 @@ if (args[0] === "api") {
       process.stderr.write("gh: Not Found (HTTP 404)\\n");
       process.exit(1);
     }
-    process.stdout.write(JSON.stringify({ object: { sha: state.tagSha } }) + "\\n");
+    if (jq === ".object.sha") {
+      process.stdout.write(String(state.tagSha) + "\\n");
+    } else {
+      process.stdout.write(JSON.stringify({ object: { sha: state.tagSha } }) + "\\n");
+    }
     process.exit(0);
   }
 
@@ -1630,11 +1634,27 @@ if (args[0] === "release" && args[1] === "view") {
   if (args.includes("--jq") && args[args.indexOf("--jq") + 1] === ".databaseId") {
     process.stdout.write(String(rel.id) + "\\n");
   } else if (args.includes("--jq") && args[args.indexOf("--jq") + 1] === ".assets[].name") {
-    for (const a of rel.assets.filter((item) => !state.omitAsset || item.name !== state.omitAsset)) {
+    for (const a of rel.assets) {
       process.stdout.write(a.name + "\\n");
     }
   } else {
     process.stdout.write(JSON.stringify({ databaseId: rel.id, assets: rel.assets }) + "\\n");
+  }
+  process.exit(0);
+}
+
+if (args[0] === "release" && args[1] === "download") {
+  const tag = args[2];
+  const dirIdx = args.indexOf("--dir");
+  const outDir = dirIdx !== -1 ? args[dirIdx + 1] : process.cwd();
+  const rel = Object.values(state.releases ?? {}).find((r) => r.tag_name === tag);
+  save();
+  if (!rel) {
+    process.stderr.write("release not found\\n");
+    process.exit(1);
+  }
+  for (const a of rel.assets ?? []) {
+    fs.writeFileSync(path.join(outDir, a.name), a.content ?? a.name);
   }
   process.exit(0);
 }
@@ -1646,9 +1666,11 @@ if (args[0] === "release" && args[1] === "upload") {
   if (!rel) process.exit(1);
   const name = path.basename(file);
   rel.assets = (rel.assets ?? []).filter((a) => a.name !== name);
-  const assetId = state.nextAssetId ?? 1000;
-  state.nextAssetId = assetId + 1;
-  rel.assets.push({ id: assetId, name });
+  if (!state.omitAsset || name !== state.omitAsset) {
+    const assetId = state.nextAssetId ?? 1000;
+    state.nextAssetId = assetId + 1;
+    rel.assets.push({ id: assetId, name, content: fs.readFileSync(file, "utf8") });
+  }
   save();
   process.exit(0);
 }
@@ -1797,6 +1819,45 @@ process.exit(1);
       "in-place PATCH must not toggle draft or resend tag_name",
     );
   });
+
+  await t.test(
+    "restores existing assets and keeps prior tag when in-place verification fails",
+    () => {
+      const res = runPublishScript({
+        existingRelease: { id: 9001, draft: false, tag_name: "gpui-nightly" },
+        tagSha: "0000000000000000000000000000000000000000",
+        omitAsset: "paseo-gpui-nightly-linux-x64.tar.gz",
+        releases: {
+          9001: {
+            id: 9001,
+            tag_name: "gpui-nightly",
+            name: "Old Title",
+            draft: false,
+            prerelease: true,
+            body: "Old body",
+            assets: [
+              { id: 101, name: "Paseo-GPUI-nightly-macos-arm64.dmg", content: "old-dmg" },
+              { id: 102, name: "Stale-Old-Artifact.dmg", content: "old-stale" },
+            ],
+          },
+        },
+      });
+      assert.notEqual(res.status, 0);
+      assert.equal(res.state.tagSha, "0000000000000000000000000000000000000000");
+      const restored = res.state.releases[9001];
+      assert.equal(restored.name, "Old Title");
+      assert.equal(restored.body, "Old body");
+      assert.deepEqual(
+        restored.assets
+          .map((a) => ({ name: a.name, content: a.content }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+        [
+          { name: "Paseo-GPUI-nightly-macos-arm64.dmg", content: "old-dmg" },
+          { name: "Stale-Old-Artifact.dmg", content: "old-stale" },
+        ],
+      );
+    },
+  );
 
   await t.test(
     "fails loudly when querying existing gpui-nightly release errors with non-404",

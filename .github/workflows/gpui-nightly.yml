@@ -443,7 +443,43 @@ jobs:
           fi
 
           if [[ -n "$existing_id" ]]; then
-            update_release_tag
+            backup_dir="${RUNNER_TEMP}/nightly-assets-backup"
+            rm -rf "$backup_dir"
+            mkdir -p "$backup_dir"
+            old_tag_sha="$(gh api "repos/${repo}/git/refs/tags/${tag}" --jq '.object.sha' 2>/dev/null || true)"
+            existing_assets="$(gh api "repos/${repo}/releases/${existing_id}/assets?per_page=100" --paginate --jq '.[] | "\(.id)\t\(.name)"')"
+            if [[ -n "$existing_assets" ]]; then
+              gh release download "$tag" --repo "$repo" --dir "$backup_dir" --clobber
+            fi
+
+            restore_needed="true"
+            restore_existing_release() {
+              local ec=$?
+              set +e
+              if [[ "$restore_needed" == "true" ]]; then
+                if [[ -n "$old_tag_sha" ]]; then
+                  gh api "repos/${repo}/git/refs/tags/${tag}" \
+                    -X PATCH \
+                    -f sha="${old_tag_sha}" \
+                    -F force=true > /dev/null 2>&1 || true
+                fi
+                if compgen -G "${backup_dir}/*" > /dev/null; then
+                  node scripts/upload-release-assets.mjs "$tag" "$backup_dir" "$repo" > /dev/null 2>&1 || true
+                fi
+                local current_assets
+                current_assets="$(gh api "repos/${repo}/releases/${existing_id}/assets?per_page=100" --paginate --jq '.[] | "\(.id)\t\(.name)"' 2>/dev/null || true)"
+                while IFS=$'\t' read -r asset_id asset_name; do
+                  [[ -n "$asset_id" ]] || continue
+                  if [[ ! -f "${backup_dir}/${asset_name}" ]]; then
+                    gh api "repos/${repo}/releases/assets/${asset_id}" -X DELETE > /dev/null 2>&1 || true
+                  fi
+                done <<< "$current_assets"
+              fi
+              rm -rf "$backup_dir"
+              return "$ec"
+            }
+            trap restore_existing_release EXIT
+
             node scripts/upload-release-assets.mjs "$tag" "${assets_dir}" "$repo"
             release_assets="$(verify_uploaded_assets "$existing_id")"
 
@@ -461,6 +497,8 @@ jobs:
               fi
             done <<< "$release_assets"
 
+            update_release_tag
+
             updated_id="$(gh api "repos/${repo}/releases/${existing_id}" \
               -X PATCH \
               -f name="$release_title" \
@@ -474,6 +512,8 @@ jobs:
               echo "::error::Updated release ID mismatch (${updated_id} != ${existing_id})" >&2
               exit 1
             fi
+            restore_needed="false"
+            rm -rf "$backup_dir"
           else
             staging_tag="gpui-nightly-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             staging_id=""
