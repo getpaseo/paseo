@@ -8,7 +8,7 @@ import {
   resolveWorkspaceDisplayName,
 } from "./workspace-registry.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -1268,3 +1268,295 @@ test("scoped descriptor builds allocate independently of archived history", asyn
     await rm(home, { recursive: true, force: true });
   }
 }, 30000);
+
+describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
+  function makeQueryWorkspaceHarness(input: {
+    projects: PersistedProjectRecord[];
+    workspaces: PersistedWorkspaceRecord[];
+    lastUserMessageTimes?: ReadonlyMap<string, string>;
+    liveBranchByWorkspaceId?: ReadonlyMap<string, string>;
+    onBuildDescriptor?: (workspaceId: string) => void;
+    onListActive?: () => void;
+    onListAgents?: (workspaceIds: string[] | undefined) => void;
+  }) {
+    const directory = new WorkspaceDirectory({
+      getArchivingAt: () => null,
+      logger: createTestLogger(),
+      projectRegistry: { list: async () => input.projects },
+      workspaceRegistry: {
+        listActive: async () => {
+          input.onListActive?.();
+          return input.workspaces.filter((w) => !w.archivedAt);
+        },
+        get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
+      },
+      listAgentPayloads: async (workspaceIds) => {
+        input.onListAgents?.(workspaceIds ? Array.from(workspaceIds) : undefined);
+        return [];
+      },
+      workspaceLastUserMessageTimes: async (workspaceIds) => {
+        const result = new Map<string, string>();
+        const allowed = workspaceIds ? new Set(workspaceIds) : null;
+        for (const [wsId, at] of input.lastUserMessageTimes ?? []) {
+          if (!allowed || allowed.has(wsId)) result.set(wsId, at);
+        }
+        return result;
+      },
+      listProviderSubagentActivity: async () => [],
+      listTerminalActivityContributions: async () => [],
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) =>
+        workspace.title ??
+        input.liveBranchByWorkspaceId?.get(workspace.workspaceId) ??
+        resolveWorkspaceDisplayName(workspace),
+      resolveWorkspaceBranch: (workspace) =>
+        input.liveBranchByWorkspaceId?.get(workspace.workspaceId) ?? workspace.branch ?? null,
+      buildWorkspaceDescriptor: async ({ workspace, projectRecord }) => {
+        input.onBuildDescriptor?.(workspace.workspaceId);
+        return {
+          id: workspace.workspaceId,
+          projectId: workspace.projectId,
+          projectDisplayName:
+            projectRecord?.customName ?? projectRecord?.displayName ?? workspace.projectId,
+          projectCustomName: projectRecord?.customName ?? null,
+          projectRootPath: projectRecord?.rootPath ?? workspace.cwd,
+          workspaceDirectory: workspace.cwd,
+          projectKind: "git",
+          workspaceKind: workspace.kind,
+          background: workspace.background,
+          name:
+            workspace.title ??
+            input.liveBranchByWorkspaceId?.get(workspace.workspaceId) ??
+            resolveWorkspaceDisplayName(workspace),
+          title: workspace.title,
+          branch:
+            input.liveBranchByWorkspaceId?.get(workspace.workspaceId) ?? workspace.branch ?? null,
+          baseBranch: workspace.baseBranch ?? null,
+          labels: workspace.labels,
+          metadata: workspace.metadata,
+          archivingAt: null,
+          status: "done",
+          activityAt: null,
+          createdAt: workspace.createdAt,
+          updatedAt: workspace.updatedAt,
+          diffStat: null,
+          scripts: [],
+          gitRuntime: null,
+          githubRuntime: null,
+        };
+      },
+    });
+    return directory;
+  }
+
+  const prjAlpha: PersistedProjectRecord = {
+    projectId: "prj_alpha",
+    rootPath: "/repo/alpha",
+    kind: "git",
+    displayName: "Alpha Core",
+    customName: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  };
+  const prjBeta: PersistedProjectRecord = {
+    projectId: "prj_beta",
+    rootPath: "/repo/beta",
+    kind: "git",
+    displayName: "Billing Service",
+    customName: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  };
+
+  test("ranks matches by match class then recency and slices before hydrating descriptors", async () => {
+    const builtIds: string[] = [];
+    const agentQueryIds: Array<string[] | undefined> = [];
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_scattered",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/wt-1",
+        kind: "worktree",
+        displayName: "billing",
+        title: "b-i-l-l-i-n-g-notes",
+        // Wait: make sure no field contains "billing" as a substring — only scattered subsequence "b...i...l...l"
+        branch: "chore/blg-x",
+        createdAt: "2026-06-05T10:00:00.000Z",
+        updatedAt: "2026-06-05T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_inside_newer",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/wt-2",
+        kind: "worktree",
+        displayName: "unbilled-usage",
+        branch: "feat/unbilled-usage",
+        createdAt: "2026-06-04T10:00:00.000Z",
+        updatedAt: "2026-06-04T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_word_older",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/wt-3",
+        kind: "worktree",
+        displayName: "bill-fix",
+        branch: "fix/bill-retry",
+        createdAt: "2026-06-01T10:00:00.000Z",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_word_newer_prompt",
+        projectId: prjBeta.projectId,
+        cwd: "/repo/beta/wt-4",
+        kind: "worktree",
+        displayName: "invoices",
+        title: "Invoices",
+        branch: "feat/invoices",
+        createdAt: "2026-06-02T10:00:00.000Z",
+        updatedAt: "2026-06-02T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_unrelated",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/wt-5",
+        kind: "worktree",
+        displayName: "terminal",
+        createdAt: "2026-06-06T10:00:00.000Z",
+        updatedAt: "2026-06-06T10:00:00.000Z",
+      }),
+    ];
+    // Give wks_scattered an actual scattered match on displayName ("b...i...l...l") without word/substring match:
+    workspaces[0] = {
+      ...workspaces[0],
+      displayName: "bxixlxl",
+      title: null,
+      branch: "chore/other",
+    };
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha, prjBeta],
+      workspaces,
+      lastUserMessageTimes: new Map([["wks_word_newer_prompt", "2026-06-05T12:00:00.000Z"]]),
+      onBuildDescriptor: (id) => builtIds.push(id),
+      onListAgents: (ids) => agentQueryIds.push(ids),
+    });
+
+    const page = await directory.queryWorkspaces({ query: "bill", limit: 2 });
+    expect(page.totalCount).toBe(4);
+    expect(page.hasMore).toBe(true);
+    // Word matches first (wks_word_newer_prompt via projectDisplayName "Billing Service" + newer prompt,
+    // then wks_word_older via "bill-fix"), before inside-word ("unbilled-usage") and scattered ("bxixlxl").
+    expect(page.workspaces.map((w) => w.id)).toEqual(["wks_word_newer_prompt", "wks_word_older"]);
+    expect(builtIds).toEqual(["wks_word_newer_prompt", "wks_word_older"]);
+    expect(agentQueryIds).toEqual([["wks_word_newer_prompt", "wks_word_older"]]);
+  });
+
+  test("matches across title, live branch, labels, metadata.issues, and cwd", async () => {
+    const home = homedir();
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_meta",
+        projectId: prjAlpha.projectId,
+        cwd: join(home, "dev", "paseo", "wt-meta"),
+        kind: "worktree",
+        displayName: "wt-meta",
+        title: "Auth Cleanup",
+        labels: ["security", "p0"],
+        metadata: { issues: ["#412", "https://github.com/org/repo/issues/412"] },
+        createdAt: "2026-06-01T10:00:00.000Z",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_live_branch",
+        projectId: prjAlpha.projectId,
+        cwd: join(home, "dev", "paseo-other"),
+        kind: "worktree",
+        displayName: "persisted",
+        title: "Titled Workspace",
+        createdAt: "2026-06-02T10:00:00.000Z",
+        updatedAt: "2026-06-02T10:00:00.000Z",
+      }),
+    ];
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha],
+      workspaces,
+      liveBranchByWorkspaceId: new Map([["wks_live_branch", "feat/live-branch-match"]]),
+    });
+
+    // Metadata issue match
+    expect(
+      (await directory.queryWorkspaces({ query: "#412" })).workspaces.map((w) => w.id),
+    ).toEqual(["wks_meta"]);
+    // Label match
+    expect(
+      (await directory.queryWorkspaces({ query: "security" })).workspaces.map((w) => w.id),
+    ).toEqual(["wks_meta"]);
+    // Live branch match even when title is set
+    expect(
+      (await directory.queryWorkspaces({ query: "live-branch-match" })).workspaces.map((w) => w.id),
+    ).toEqual(["wks_live_branch"]);
+    // Normalized cwd match expanding ~ and avoiding sibling prefix match (paseo vs paseo-other)
+    expect(
+      (await directory.queryWorkspaces({ cwd: "~/dev/paseo" })).workspaces.map((w) => w.id),
+    ).toEqual(["wks_meta"]);
+    // fetch_workspaces_request also honors filter.cwd and populates pageInfo.totalCount
+    const rpc = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-cwd",
+      filter: { cwd: "~/dev/paseo/" },
+      page: { limit: 10 },
+    });
+    expect(rpc.entries.map((e) => e.id)).toEqual(["wks_meta"]);
+    expect(rpc.pageInfo.totalCount).toBe(1);
+    expect(rpc.pageInfo.hasMore).toBe(false);
+  });
+
+  test("getWorkspace hydrates only the requested workspace and returns null when missing or archived", async () => {
+    const builtIds: string[] = [];
+    let listActiveCalls = 0;
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_active",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha",
+        kind: "local_checkout",
+        displayName: "main",
+        background: true,
+        metadata: { issues: ["#99"] },
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_archived",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/old",
+        kind: "worktree",
+        displayName: "old",
+        createdAt: NOW,
+        updatedAt: NOW,
+        archivedAt: NOW,
+      }),
+    ];
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha],
+      workspaces,
+      onBuildDescriptor: (id) => builtIds.push(id),
+      onListActive: () => {
+        listActiveCalls += 1;
+      },
+    });
+
+    const found = await directory.getWorkspace("wks_active");
+    expect(found?.id).toBe("wks_active");
+    expect(found?.metadata).toEqual({ issues: ["#99"] });
+    expect(builtIds).toEqual(["wks_active"]);
+    expect(listActiveCalls).toBe(0);
+
+    expect(await directory.getWorkspace("wks_archived")).toBeNull();
+    expect(await directory.getWorkspace("wks_missing")).toBeNull();
+  });
+});

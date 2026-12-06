@@ -1,6 +1,6 @@
 import { resolveWorkspaceRootAgent } from "../workspace-directory.js";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
@@ -137,4 +137,261 @@ test("scoped status queries retain cross-workspace parent context", async () => 
   expect(
     (await directory.list({ workspaceIds: ["hidden"], includeBackground: true })).map((a) => a.id),
   ).not.toContain("parent");
+});
+
+test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and background", async () => {
+  const queryHome = await mkdtemp(join(tmpdir(), "agent-directory-query-"));
+  try {
+    const userHome = homedir();
+    const repoCwd = join(userHome, "dev", "paseo");
+    const subCwd = join(repoCwd, "packages", "server");
+    const siblingCwd = join(userHome, "dev", "paseo-other");
+    const workspaces: PersistedWorkspaceRecord[] = [
+      {
+        workspaceId: "wks_main",
+        projectId: "prj_1",
+        cwd: repoCwd,
+        kind: "local_checkout",
+        displayName: "main",
+        branch: "main",
+        background: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+        archivedAt: null,
+      },
+      {
+        workspaceId: "wks_sub",
+        projectId: "prj_1",
+        cwd: subCwd,
+        kind: "worktree",
+        displayName: "feat-sub",
+        branch: "feat/sub",
+        background: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+        archivedAt: null,
+      },
+      {
+        workspaceId: "wks_sibling",
+        projectId: "prj_2",
+        cwd: siblingCwd,
+        kind: "local_checkout",
+        displayName: "other",
+        branch: "main",
+        background: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+        archivedAt: null,
+      },
+    ];
+    const queryStorage = new AgentStorage(queryHome, createTestLogger());
+    await queryStorage.upsert({
+      id: "ag-running",
+      provider: "codex",
+      config: { model: "gpt-5.4" },
+      cwd: subCwd,
+      workspaceId: "wks_sub",
+      title: "Relay Lead",
+      labels: { role: "lead" },
+      lastStatus: "running",
+      createdAt: NOW,
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    await queryStorage.upsert({
+      id: "ag-idle",
+      provider: "claude",
+      config: { model: "claude-sonnet-4-6" },
+      cwd: repoCwd,
+      workspaceId: "wks_main",
+      title: "Builder",
+      labels: { role: "worker" },
+      lastStatus: "idle",
+      createdAt: NOW,
+      updatedAt: "2026-03-02T12:00:00.000Z",
+    });
+    await queryStorage.upsert({
+      id: "ag-archived",
+      provider: "codex",
+      cwd: repoCwd,
+      workspaceId: "wks_main",
+      title: "Archived Lead",
+      labels: { role: "lead" },
+      lastStatus: "closed",
+      createdAt: NOW,
+      updatedAt: "2026-03-03T12:00:00.000Z",
+      archivedAt: "2026-03-03T12:00:00.000Z",
+    });
+    await queryStorage.upsert({
+      id: "ag-sibling",
+      provider: "codex",
+      cwd: siblingCwd,
+      workspaceId: "wks_sibling",
+      title: "Sibling",
+      labels: { role: "lead" },
+      lastStatus: "idle",
+      createdAt: NOW,
+      updatedAt: "2026-03-04T12:00:00.000Z",
+    });
+
+    const queryDir = new AgentDirectory({
+      storage: queryStorage,
+      manager: { listAgents: () => [] },
+      workspaces: {
+        get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
+      },
+      resolveProjectPlacement: async (workspaceId) => {
+        const ws = workspaces.find((entry) => entry.workspaceId === workspaceId);
+        if (!ws) return null;
+        return {
+          projectKey: ws.projectId,
+          projectName: ws.projectId === "prj_1" ? "Paseo Repo" : "Other Repo",
+          workspaceName: ws.displayName,
+          checkout: {
+            isGit: true,
+            currentBranch: ws.branch ?? null,
+            repoRoot: ws.cwd,
+            worktreeRoot: ws.cwd,
+            isPaseoWorktree: ws.kind === "worktree",
+            remoteUrl: null,
+          },
+        };
+      },
+      projectLive: () => {
+        throw new Error("No live agents");
+      },
+      projectStored: (record) =>
+        buildStoredAgentPayload(record, ["codex", "claude"], (_provider, own) => own ?? {}),
+      isProviderVisible: () => true,
+      isStoredProviderAvailable: () => true,
+    });
+
+    // cwd expands ~ and matches descendants but not sibling prefix
+    const byCwd = await queryDir.queryAgents({ cwd: "~/dev/paseo" });
+    expect(byCwd.entries.map((e) => e.agent.id)).toEqual(["ag-running", "ag-idle"]);
+    expect(byCwd.totalCount).toBe(2);
+    expect(byCwd.hasMore).toBe(false);
+
+    // workspaceId filter
+    expect(
+      (await queryDir.queryAgents({ workspaceId: "wks_main" })).entries.map((e) => e.agent.id),
+    ).toEqual(["ag-idle"]);
+
+    // statuses + labels + includeArchived
+    expect(
+      (
+        await queryDir.queryAgents({
+          statuses: ["closed"],
+          labels: { role: "lead" },
+          includeArchived: true,
+        })
+      ).entries.map((e) => e.agent.id),
+    ).toEqual(["ag-archived"]);
+
+    // query matches provider/model, branch, projectName, id, title
+    expect(
+      (await queryDir.queryAgents({ query: "codex/gpt-5.4" })).entries.map((e) => e.agent.id),
+    ).toEqual(["ag-running"]);
+    expect(
+      (await queryDir.queryAgents({ query: "feat/sub" })).entries.map((e) => e.agent.id),
+    ).toEqual(["ag-running"]);
+    expect(
+      (await queryDir.queryAgents({ query: "Other Repo" })).entries.map((e) => e.agent.id),
+    ).toEqual(["ag-sibling"]);
+  } finally {
+    await rm(queryHome, { recursive: true, force: true });
+  }
+});
+
+test("queryAgents preserves status+attention sort without query and ranks by match class then recency with query", async () => {
+  const sortHome = await mkdtemp(join(tmpdir(), "agent-directory-sort-"));
+  try {
+    const queryStorage = new AgentStorage(sortHome, createTestLogger());
+    const ws: PersistedWorkspaceRecord = {
+      workspaceId: "wks_sort",
+      projectId: "prj_sort",
+      cwd: home,
+      kind: "local_checkout",
+      displayName: "main",
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+    };
+    await queryStorage.upsert({
+      id: "ag-idle-attention",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_sort",
+      title: "relay attention",
+      lastStatus: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+      createdAt: NOW,
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    await queryStorage.upsert({
+      id: "ag-running-word",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_sort",
+      title: "relay worker",
+      lastStatus: "running",
+      createdAt: NOW,
+      updatedAt: "2026-03-02T12:00:00.000Z",
+    });
+    await queryStorage.upsert({
+      id: "ag-inside-word",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_sort",
+      title: "unrelayed",
+      lastStatus: "idle",
+      createdAt: NOW,
+      updatedAt: "2026-03-04T12:00:00.000Z",
+    });
+    await queryStorage.upsert({
+      id: "ag-scattered",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_sort",
+      title: "rxexlxaxy",
+      lastStatus: "idle",
+      createdAt: NOW,
+      updatedAt: "2026-03-05T12:00:00.000Z",
+    });
+
+    const queryDir = new AgentDirectory({
+      storage: queryStorage,
+      manager: { listAgents: () => [] },
+      workspaces: { get: async (id) => (id === "wks_sort" ? ws : null) },
+      projectLive: () => {
+        throw new Error("No live agents");
+      },
+      projectStored: (record) =>
+        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      isProviderVisible: () => true,
+      isStoredProviderAvailable: () => true,
+    });
+
+    // Without query: requiresAttention first, then running before idle, then recency desc
+    const unfiltered = await queryDir.queryAgents({ limit: 3 });
+    expect(unfiltered.totalCount).toBe(4);
+    expect(unfiltered.hasMore).toBe(true);
+    expect(unfiltered.entries.map((e) => e.agent.id)).toEqual([
+      "ag-idle-attention",
+      "ag-running-word",
+      "ag-scattered",
+    ]);
+
+    // With query: word matches first (ordered by recency desc), then inside-word, then scattered
+    const ranked = await queryDir.queryAgents({ query: "relay", limit: 3 });
+    expect(ranked.totalCount).toBe(4);
+    expect(ranked.hasMore).toBe(true);
+    expect(ranked.entries.map((e) => e.agent.id)).toEqual([
+      "ag-running-word",
+      "ag-idle-attention",
+      "ag-inside-word",
+    ]);
+  } finally {
+    await rm(sortHome, { recursive: true, force: true });
+  }
 });

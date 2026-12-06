@@ -8062,7 +8062,7 @@ test("a workspace leaving a filtered subscription after bootstrap emits a remova
     workspaceDirectory: REPO_CWD,
     projectKind: "git" as const,
     workspaceKind: "local_checkout" as const,
-    name: "repo work",
+    name: "alpha work",
     status: "done" as const,
     activityAt: null,
     diffStat: null,
@@ -8078,7 +8078,7 @@ test("a workspace leaving a filtered subscription after bootstrap emits a remova
   const bootstrap = session.handleMessage({
     type: "fetch_workspaces_request",
     requestId: "req-buffered-filter",
-    filter: { query: "repo" },
+    filter: { query: "alpha" },
     subscribe: { subscriptionId: "sub-buffered-filter" },
   });
   await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
@@ -8118,7 +8118,7 @@ test("queued workspace updates are dropped when a new workspace subscription rep
     workspaceDirectory: REPO_CWD,
     projectKind: "git" as const,
     workspaceKind: "local_checkout" as const,
-    name: "repo work",
+    name: "alpha work",
     status: "done" as const,
     activityAt: null,
     diffStat: null,
@@ -8149,7 +8149,7 @@ test("queued workspace updates are dropped when a new workspace subscription rep
   await session.handleMessage({
     type: "fetch_workspaces_request",
     requestId: "req-old-workspaces",
-    filter: { query: "repo" },
+    filter: { query: "alpha" },
     subscribe: { subscriptionId: "sub-old-workspaces" },
   });
 
@@ -11191,5 +11191,304 @@ test("fetch_workspaces_request pre-filters without building unrelated descriptor
   } finally {
     await session.cleanup();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fetch_workspaces_request ranks, counts totalCount, and slices before hydrating descriptors", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-slice-hydr-"));
+  const dirA = path.join(root, "alpha", "one");
+  const dirB = path.join(root, "alpha", "two");
+  const dirC = path.join(root, "alpha", "three");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  mkdirSync(dirC, { recursive: true });
+  // Make dirB and dirC fail if their paseo.json were ever read during page-1 hydration.
+  writeFileSync(path.join(dirB, "paseo.json"), "{ invalid json");
+  writeFileSync(path.join(dirC, "paseo.json"), "{ invalid json");
+
+  const project = createPersistedProjectRecord({
+    projectId: "prj_slice",
+    rootPath: path.join(root, "alpha"),
+    kind: "git",
+    displayName: "Alpha",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsA = createPersistedWorkspaceRecord({
+    workspaceId: "wks_word_match",
+    projectId: project.projectId,
+    cwd: dirA,
+    kind: "worktree",
+    displayName: "relay",
+    branch: "feat/relay",
+    baseBranch: "origin/main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsB = createPersistedWorkspaceRecord({
+    workspaceId: "wks_inside_match",
+    projectId: project.projectId,
+    cwd: dirB,
+    kind: "worktree",
+    displayName: "unrelayed",
+    branch: "feat/unrelayed",
+    createdAt: "2026-03-05T12:00:00.000Z",
+    updatedAt: "2026-03-05T12:00:00.000Z",
+  });
+  const wsC = createPersistedWorkspaceRecord({
+    workspaceId: "wks_other_word",
+    projectId: project.projectId,
+    cwd: dirC,
+    kind: "worktree",
+    displayName: "relay-old",
+    branch: "feat/relay-old",
+    createdAt: "2026-02-01T12:00:00.000Z",
+    updatedAt: "2026-02-01T12:00:00.000Z",
+  });
+
+  const emitted: SessionOutboundMessage[] = [];
+  const warnings: Array<Record<string, unknown>> = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  const origWarn = session.sessionLogger.warn.bind(session.sessionLogger);
+  session.sessionLogger.warn = ((...args: unknown[]) => {
+    warnings.push({ args });
+    return (origWarn as (...a: unknown[]) => unknown)(...args);
+  }) as typeof session.sessionLogger.warn;
+  session.listAgentPayloads = async () => [];
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    wsB,
+    wsC,
+    wsA,
+  ];
+  session.workspaceRegistry.get = async (id: string) =>
+    [wsA, wsB, wsC].find((w) => w.workspaceId === id) ?? null;
+
+  const builtIds: string[] = [];
+  const origBuild = session.buildWorkspaceDescriptor.bind(session);
+  session.buildWorkspaceDescriptor = async (input: {
+    workspace: PersistedWorkspaceRecord;
+    projectRecord?: PersistedProjectRecord | null;
+    includeGitData: boolean;
+  }) => {
+    builtIds.push(input.workspace.workspaceId);
+    return origBuild(input);
+  };
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-slice",
+      filter: { query: "relay", cwd: path.join(root, "alpha") },
+      page: { limit: 1 },
+    });
+    const res = findByType(emitted, "fetch_workspaces_response");
+    expect(res?.payload.entries.map((e) => e.id)).toEqual(["wks_word_match"]);
+    expect(res?.payload.entries[0]?.branch).toBe("feat/relay");
+    expect(res?.payload.entries[0]?.baseBranch).toBe("origin/main");
+    expect(res?.payload.entries[0]?.updatedAt).toBe("2026-03-01T12:00:00.000Z");
+    expect(res?.payload.pageInfo).toMatchObject({
+      hasMore: true,
+      totalCount: 3,
+    });
+    expect(builtIds).toEqual(["wks_word_match"]);
+    expect(warnings).toEqual([]);
+  } finally {
+    await session.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("fetch_workspace_request returns a single workspace with metadata or null when missing", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  const project = createPersistedProjectRecord({
+    projectId: "prj_single",
+    rootPath: "/tmp/single-ws",
+    kind: "git",
+    displayName: "Single",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const ws = createPersistedWorkspaceRecord({
+    workspaceId: "wks_single",
+    projectId: project.projectId,
+    cwd: "/tmp/single-ws",
+    kind: "worktree",
+    displayName: "main",
+    branch: "feat/single",
+    baseBranch: "origin/main",
+    background: true,
+    metadata: { issues: ["#55"] },
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-02T12:00:00.000Z",
+  });
+  session.listAgentPayloads = async () => [];
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.get = async (id: string) => (id === ws.workspaceId ? ws : null);
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspace_request",
+      requestId: "req-single-found",
+      workspaceId: ws.workspaceId,
+    });
+    const found = findByType(emitted, "fetch_workspace_response");
+    expect(found?.payload.workspace).toMatchObject({
+      id: "wks_single",
+      branch: "feat/single",
+      baseBranch: "origin/main",
+      updatedAt: "2026-03-02T12:00:00.000Z",
+      metadata: { issues: ["#55"] },
+      background: true,
+    });
+    expect(found?.payload.error).toBeNull();
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspace_request",
+      requestId: "req-single-missing",
+      workspaceId: "wks_does_not_exist",
+    });
+    expect(findByType(emitted, "fetch_workspace_response")).toEqual({
+      type: "fetch_workspace_response",
+      payload: {
+        requestId: "req-single-missing",
+        workspace: null,
+        error: null,
+      },
+    });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_workspace_request",
+      requestId: "req-single-empty",
+      workspaceId: "   ",
+    });
+    expect(findByType(emitted, "fetch_workspace_response")).toEqual({
+      type: "fetch_workspace_response",
+      payload: {
+        requestId: "req-single-empty",
+        workspace: null,
+        error: "workspaceId is required",
+      },
+    });
+  } finally {
+    await session.cleanup();
+  }
+});
+
+test("fetch_agents_request supports query, workspaceId, cwd, and accurate totalCount", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  const project = createPersistedProjectRecord({
+    projectId: "prj_agents_q",
+    rootPath: "/tmp/agents-q",
+    kind: "git",
+    displayName: "Agents Project",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsOne = createPersistedWorkspaceRecord({
+    workspaceId: "wks_one",
+    projectId: project.projectId,
+    cwd: "/tmp/agents-q/one",
+    kind: "worktree",
+    displayName: "one",
+    branch: "feat/one",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsTwo = createPersistedWorkspaceRecord({
+    workspaceId: "wks_two",
+    projectId: project.projectId,
+    cwd: "/tmp/agents-q/two",
+    kind: "worktree",
+    displayName: "two",
+    branch: "feat/two",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    wsOne,
+    wsTwo,
+  ];
+  session.workspaceRegistry.get = async (id: string) =>
+    [wsOne, wsTwo].find((w) => w.workspaceId === id) ?? null;
+  session.listAgentPayloads = async () => [
+    {
+      ...makeAgent({
+        id: "ag-1",
+        cwd: "/tmp/agents-q/one/sub",
+        workspaceId: "wks_one",
+        status: "idle",
+        updatedAt: "2026-03-01T12:00:00.000Z",
+      }),
+      title: "Relay Lead",
+    },
+    {
+      ...makeAgent({
+        id: "ag-2",
+        cwd: "/tmp/agents-q/one",
+        workspaceId: "wks_one",
+        status: "running",
+        updatedAt: "2026-03-02T12:00:00.000Z",
+      }),
+      title: "unrelayed helper",
+    },
+    {
+      ...makeAgent({
+        id: "ag-3",
+        cwd: "/tmp/agents-q/two",
+        workspaceId: "wks_two",
+        status: "idle",
+        updatedAt: "2026-03-03T12:00:00.000Z",
+      }),
+      title: "Relay Two",
+    },
+  ];
+
+  try {
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "req-q-limit",
+      filter: { query: "relay", workspaceId: "wks_one", cwd: "/tmp/agents-q/one" },
+      page: { limit: 1 },
+    });
+    const res = findByType(emitted, "fetch_agents_response");
+    expect(res?.payload.entries.map((e) => e.agent.id)).toEqual(["ag-1"]);
+    expect(res?.payload.pageInfo).toMatchObject({
+      hasMore: true,
+      totalCount: 2,
+    });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "req-ws-two",
+      filter: { workspaceId: "wks_two" },
+      sort: [{ key: "updated_at", direction: "desc" }],
+      page: { limit: 10 },
+    });
+    const wsTwoRes = findByType(emitted, "fetch_agents_response");
+    expect(wsTwoRes?.payload.entries.map((e) => e.agent.id)).toEqual(["ag-3"]);
+    expect(wsTwoRes?.payload.pageInfo.totalCount).toBe(1);
+  } finally {
+    await session.cleanup();
   }
 });

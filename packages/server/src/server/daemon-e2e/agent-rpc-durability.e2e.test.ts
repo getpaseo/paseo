@@ -55,6 +55,7 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
       nextCursor: null,
       prevCursor: null,
       hasMore: false,
+      totalCount: 1,
     });
     expect(history.entries.map(toAgentEntrySummary)).toEqual([healthyAgentSummary(fixture)]);
     expect(history.pageInfo).toEqual({

@@ -1,5 +1,11 @@
 import { resolve } from "node:path";
 import type pino from "pino";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import {
+  compareMatchClasses,
+  textFieldsMatchClass,
+  type MatchClass,
+} from "@getpaseo/protocol/search/text-match";
 import type {
   AgentSnapshotPayload,
   SessionInboundMessage,
@@ -13,6 +19,7 @@ import {
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { expandUserPath, isSameOrDescendantPath } from "./path-utils.js";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import { resolveProjectDisplayName } from "./workspace-registry.js";
@@ -64,6 +71,20 @@ type WorkspaceProjectDescriptor = FetchWorkspacesResponsePayload["emptyProjects"
 
 export type WorkspaceUpdatesFilter = FetchWorkspacesRequestFilter;
 
+export interface QueryWorkspacesInput {
+  query?: string;
+  projectId?: string;
+  cwd?: string;
+  includeBackground?: boolean;
+  limit?: number;
+}
+
+export interface QueryWorkspacesResult {
+  workspaces: WorkspaceDescriptorPayload[];
+  totalCount: number;
+  hasMore: boolean;
+}
+
 export type ProviderSubagentWorkspaceActivity = Pick<
   ProviderSubagentDescriptor,
   "parentAgentId" | "status" | "updatedAt"
@@ -93,6 +114,7 @@ export interface WorkspaceDirectoryDeps {
     workspace: PersistedWorkspaceRecord,
     options: { includeGitData: boolean },
   ): string;
+  resolveWorkspaceBranch?(workspace: PersistedWorkspaceRecord): string | null;
   buildWorkspaceDescriptor(input: {
     workspace: PersistedWorkspaceRecord;
     projectRecord?: PersistedProjectRecord | null;
@@ -164,6 +186,17 @@ export function workspaceIdsForProjects(
   return Array.from(workspaceIds);
 }
 
+function normalizeFetchWorkspacesFilter(
+  request: FetchWorkspacesRequestMessage,
+): FetchWorkspacesRequestFilter | undefined {
+  const includeBackground = Boolean(request.includeBackground || request.filter?.includeBackground);
+  if (!request.filter && !includeBackground) return undefined;
+  return {
+    ...request.filter,
+    ...(includeBackground ? { includeBackground: true } : {}),
+  };
+}
+
 function activeWorkspaceRecords(
   workspaces: PersistedWorkspaceRecord[],
   projects: PersistedProjectRecord[],
@@ -176,41 +209,99 @@ function activeWorkspaceRecords(
   );
 }
 
+const MAX_METADATA_SEARCH_VALUES = 64;
+
+function extractMetadataSearchFields(metadata: Record<string, JsonValue> | undefined): string[] {
+  if (!metadata) return [];
+  const fields: string[] = [];
+
+  const collect = (value: JsonValue, depth: number): void => {
+    if (fields.length >= MAX_METADATA_SEARCH_VALUES || value === null) return;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      const text = String(value).trim();
+      if (text.length > 0) fields.push(text);
+      return;
+    }
+    if (depth >= 2) return;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (fields.length >= MAX_METADATA_SEARCH_VALUES) break;
+        collect(item, depth + 1);
+      }
+      return;
+    }
+    for (const child of Object.values(value)) {
+      if (fields.length >= MAX_METADATA_SEARCH_VALUES) break;
+      collect(child, depth + 1);
+    }
+  };
+
+  if (metadata.issues !== undefined) {
+    collect(metadata.issues, 0);
+  }
+  for (const [key, value] of Object.entries(metadata)) {
+    if (key === "issues") continue;
+    if (fields.length >= MAX_METADATA_SEARCH_VALUES) break;
+    collect(value, 0);
+  }
+  return fields;
+}
+
+function parseTimestampMs(value: string | null | undefined): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function resolveWorkspaceRecencyMs(
+  workspace: { createdAt?: string; updatedAt?: string },
+  lastUserMessageAt?: string | null,
+): number {
+  return Math.max(
+    parseTimestampMs(lastUserMessageAt),
+    parseTimestampMs(workspace.updatedAt),
+    parseTimestampMs(workspace.createdAt),
+  );
+}
+
+function matchesWorkspaceCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
+  const trimmed = filterCwd?.trim();
+  if (!trimmed) return true;
+  return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
+}
+
 function matchesWorkspaceFilterFields(input: {
   id: string;
   projectId: string;
+  cwd: string;
   background: boolean;
-  getName: () => string;
+  searchFields: () => string[];
   filter: FetchWorkspacesRequestFilter | undefined;
-}): boolean {
-  const { id, projectId, background, getName, filter } = input;
-  if (background && filter?.includeBackground !== true && filter?.query !== id) {
-    return false;
+}): { matched: boolean; matchClass: MatchClass | null } {
+  const { id, projectId, cwd, background, searchFields, filter } = input;
+  const queryFilter = filter?.query?.trim() ?? "";
+  if (background && filter?.includeBackground !== true && queryFilter !== id) {
+    return { matched: false, matchClass: null };
   }
   if (!filter) {
-    return true;
+    return { matched: true, matchClass: null };
   }
 
   const projectIdFilter = filter.projectId?.trim();
-  if (projectIdFilter && projectIdFilter.length > 0) {
-    if (projectId !== projectIdFilter) {
-      return false;
-    }
+  if (projectIdFilter && projectIdFilter.length > 0 && projectId !== projectIdFilter) {
+    return { matched: false, matchClass: null };
   }
 
-  const queryFilter = filter.query?.trim();
-  if (queryFilter && queryFilter.length > 0) {
-    const query = queryFilter.toLocaleLowerCase();
-    if (
-      !id.toLocaleLowerCase().includes(query) &&
-      !projectId.toLocaleLowerCase().includes(query) &&
-      !getName().toLocaleLowerCase().includes(query)
-    ) {
-      return false;
-    }
+  if (!matchesWorkspaceCwd(filter.cwd, cwd)) {
+    return { matched: false, matchClass: null };
   }
 
-  return true;
+  if (queryFilter.length > 0) {
+    const matchClass = textFieldsMatchClass(queryFilter, searchFields());
+    return { matched: matchClass !== null, matchClass };
+  }
+
+  return { matched: true, matchClass: null };
 }
 
 export class WorkspaceDirectory {
@@ -233,8 +324,13 @@ export class WorkspaceDirectory {
       switch (key) {
         case "status_priority":
           return getWorkspaceStateBucketPriority(workspace.status);
-        case "activity_at":
-          return workspace.activityAt ? Date.parse(workspace.activityAt) : null;
+        case "activity_at": {
+          if (workspace.activityAt) {
+            return Date.parse(workspace.activityAt);
+          }
+          const recency = resolveWorkspaceRecencyMs(workspace, workspace.lastUserMessageAt);
+          return recency > 0 ? recency : null;
+        }
         case "name":
           return workspace.name.toLocaleLowerCase();
         case "project_id":
@@ -280,8 +376,15 @@ export class WorkspaceDirectory {
     persistedProjects: PersistedProjectRecord[];
     includeGitData: boolean;
     requestedIds: Set<string> | undefined;
+    prefetchedLastUserMessageTimes?: ReadonlyMap<string, string>;
   }): Promise<Map<string, WorkspaceDescriptorPayload>> {
-    const { activeRecords, persistedProjects, includeGitData, requestedIds } = options;
+    const {
+      activeRecords,
+      persistedProjects,
+      includeGitData,
+      requestedIds,
+      prefetchedLastUserMessageTimes,
+    } = options;
     const includedWorkspaces = activeRecords.filter(
       (workspace) => !requestedIds || requestedIds.has(workspace.workspaceId),
     );
@@ -292,7 +395,9 @@ export class WorkspaceDirectory {
     const [agents, lastUserMessageTimes, providerSubagentActivity, terminalContributions] =
       await Promise.all([
         this.deps.listAgentPayloads(requestedIds),
-        this.deps.workspaceLastUserMessageTimes(requestedIds),
+        prefetchedLastUserMessageTimes
+          ? Promise.resolve(prefetchedLastUserMessageTimes)
+          : this.deps.workspaceLastUserMessageTimes(requestedIds),
         this.deps.listProviderSubagentActivity(),
         this.deps.listTerminalActivityContributions(),
       ]);
@@ -698,16 +803,28 @@ export class WorkspaceDirectory {
     );
   }
 
-  private matchesRecordFilter(input: {
+  private evaluateRecordFilter(input: {
     workspace: PersistedWorkspaceRecord;
+    project: PersistedProjectRecord | undefined;
     filter: FetchWorkspacesRequestFilter | undefined;
-  }): boolean {
-    const { workspace, filter } = input;
+  }): { matched: boolean; matchClass: MatchClass | null } {
+    const { workspace, project, filter } = input;
     return matchesWorkspaceFilterFields({
       id: workspace.workspaceId,
       projectId: workspace.projectId,
+      cwd: workspace.cwd,
       background: workspace.background === true,
-      getName: () => this.deps.resolveWorkspaceName(workspace, { includeGitData: true }),
+      searchFields: () => [
+        this.deps.resolveWorkspaceName(workspace, { includeGitData: true }),
+        workspace.title ?? "",
+        this.deps.resolveWorkspaceBranch?.(workspace) ?? workspace.branch ?? "",
+        project ? resolveProjectDisplayName(project) : "",
+        workspace.projectId,
+        workspace.cwd,
+        workspace.workspaceId,
+        ...(workspace.labels ?? []),
+        ...extractMetadataSearchFields(workspace.metadata),
+      ],
       filter,
     });
   }
@@ -720,41 +837,143 @@ export class WorkspaceDirectory {
     return matchesWorkspaceFilterFields({
       id: workspace.id,
       projectId: workspace.projectId,
+      cwd: workspace.workspaceDirectory ?? workspace.projectRootPath,
       background: workspace.background === true,
-      getName: () => workspace.name,
+      searchFields: () => [
+        workspace.name,
+        workspace.title ?? "",
+        workspace.gitRuntime?.currentBranch ?? workspace.branch ?? "",
+        workspace.projectDisplayName,
+        workspace.projectId,
+        workspace.workspaceDirectory ?? workspace.projectRootPath,
+        workspace.id,
+        ...(workspace.labels ?? []),
+        ...extractMetadataSearchFields(workspace.metadata),
+      ],
       filter,
-    });
+    }).matched;
   }
 
-  private async listCandidateDescriptors(input: {
-    activeRecords: PersistedWorkspaceRecord[];
+  async getWorkspace(workspaceId: string): Promise<WorkspaceDescriptorPayload | null> {
+    const map = await this.buildDescriptorMap({
+      includeGitData: true,
+      workspaceIds: [workspaceId],
+    });
+    return map.get(workspaceId) ?? null;
+  }
+
+  async queryWorkspaces(input: QueryWorkspacesInput = {}): Promise<QueryWorkspacesResult> {
+    const [persistedWorkspaces, persistedProjects] = await Promise.all([
+      this.deps.workspaceRegistry.listActive(),
+      this.deps.projectRegistry.list(),
+    ]);
+    const page = await this.queryFromLoadedRecords({
+      persistedWorkspaces,
+      persistedProjects,
+      filter: {
+        query: input.query,
+        projectId: input.projectId,
+        cwd: input.cwd,
+        includeBackground: input.includeBackground,
+      },
+      limit: input.limit,
+    });
+    return {
+      workspaces: page.entries,
+      totalCount: page.totalCount,
+      hasMore: page.hasMore,
+    };
+  }
+
+  private async queryFromLoadedRecords(input: {
+    persistedWorkspaces: PersistedWorkspaceRecord[];
     persistedProjects: PersistedProjectRecord[];
     filter: FetchWorkspacesRequestFilter | undefined;
-  }): Promise<WorkspaceDescriptorPayload[]> {
-    const { activeRecords, persistedProjects, filter } = input;
-    const candidateRecords = activeRecords.filter((workspace) =>
-      this.matchesRecordFilter({ workspace, filter }),
+    limit: number | undefined;
+  }): Promise<{
+    entries: WorkspaceDescriptorPayload[];
+    totalCount: number;
+    hasMore: boolean;
+    listedCount: number;
+  }> {
+    const { persistedWorkspaces, persistedProjects, filter, limit } = input;
+    const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
+      (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
-    if (candidateRecords.length === 0) {
-      return [];
+    const activeProjectsById = new Map(
+      persistedProjects
+        .filter((project) => !project.archivedAt)
+        .map((project) => [project.projectId, project] as const),
+    );
+
+    const matched: Array<{ workspace: PersistedWorkspaceRecord; matchClass: MatchClass | null }> =
+      [];
+    for (const workspace of activeRecords) {
+      const evaluation = this.evaluateRecordFilter({
+        workspace,
+        project: activeProjectsById.get(workspace.projectId),
+        filter,
+      });
+      if (evaluation.matched) {
+        matched.push({ workspace, matchClass: evaluation.matchClass });
+      }
     }
-    const isScoped =
-      Boolean(filter?.projectId?.trim()) ||
-      Boolean(filter?.query?.trim()) ||
-      candidateRecords.length < activeRecords.length;
-    const requestedIds = isScoped
-      ? new Set(candidateRecords.map((workspace) => workspace.workspaceId))
-      : undefined;
-    return Array.from(
-      (
-        await this.buildDescriptorsForRecords({
-          activeRecords: candidateRecords,
-          persistedProjects,
-          includeGitData: true,
-          requestedIds,
-        })
-      ).values(),
+
+    const totalCount = matched.length;
+    if (totalCount === 0) {
+      return {
+        entries: [],
+        totalCount: 0,
+        hasMore: false,
+        listedCount: activeRecords.length,
+      };
+    }
+
+    const lastUserMessageTimes = await this.deps.workspaceLastUserMessageTimes(
+      matched.map((entry) => entry.workspace.workspaceId),
     );
+    const hasQuery = Boolean(filter?.query?.trim());
+    const ranked = matched
+      .map((entry) => ({
+        workspace: entry.workspace,
+        matchClass: entry.matchClass,
+        recencyMs: resolveWorkspaceRecencyMs(
+          entry.workspace,
+          lastUserMessageTimes.get(entry.workspace.workspaceId),
+        ),
+      }))
+      .sort((left, right) => {
+        if (hasQuery && left.matchClass && right.matchClass) {
+          const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
+          if (classDelta !== 0) return classDelta;
+        }
+        if (right.recencyMs !== left.recencyMs) {
+          return right.recencyMs - left.recencyMs;
+        }
+        return left.workspace.workspaceId.localeCompare(right.workspace.workspaceId);
+      });
+
+    const sliced = limit !== undefined ? ranked.slice(0, limit) : ranked;
+    const hasMore = sliced.length < totalCount;
+    const slicedRecords = sliced.map((entry) => entry.workspace);
+    const slicedIds = new Set(slicedRecords.map((workspace) => workspace.workspaceId));
+    const descriptorMap = await this.buildDescriptorsForRecords({
+      activeRecords: slicedRecords,
+      persistedProjects,
+      includeGitData: true,
+      requestedIds: slicedIds,
+      prefetchedLastUserMessageTimes: lastUserMessageTimes,
+    });
+    const entries = slicedRecords
+      .map((workspace) => descriptorMap.get(workspace.workspaceId))
+      .filter((descriptor): descriptor is WorkspaceDescriptorPayload => descriptor !== undefined);
+
+    return {
+      entries,
+      totalCount,
+      hasMore,
+      listedCount: activeRecords.length,
+    };
   }
 
   async listFetchEntries(request: FetchWorkspacesRequestMessage): Promise<{
@@ -762,26 +981,144 @@ export class WorkspaceDirectory {
     emptyProjects: WorkspaceProjectDescriptor[];
     pageInfo: FetchWorkspacesResponsePageInfo;
   }> {
-    const filter = request.filter;
+    const filter = normalizeFetchWorkspacesFilter(request);
     const sort = this.pager.normalizeSort(request.sort);
     const [persistedWorkspaces, persistedProjects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    const limit = request.page?.limit ?? 200;
+    const cursorToken = request.page?.cursor;
+    const emptyProjects = this.resolveFetchEmptyProjects({
+      persistedWorkspaces,
+      persistedProjects,
+      filter,
+      cursorToken,
+    });
+
+    if (!request.sort?.length && !cursorToken) {
+      const result = await this.queryFromLoadedRecords({
+        persistedWorkspaces,
+        persistedProjects,
+        filter,
+        limit,
+      });
+      const nextCursor =
+        result.hasMore && result.entries.length > 0
+          ? this.pager.encode(result.entries[result.entries.length - 1], sort)
+          : null;
+      this.logFetchEntries({
+        request,
+        sort,
+        listedCount: result.listedCount,
+        filteredCount: result.totalCount,
+        returnedCount: result.entries.length,
+        hasMore: result.hasMore,
+        nextCursor,
+      });
+      return {
+        entries: result.entries,
+        emptyProjects,
+        pageInfo: {
+          nextCursor,
+          prevCursor: null,
+          hasMore: result.hasMore,
+          totalCount: result.totalCount,
+        },
+      };
+    }
+
+    const sorted = await this.listSortedFetchEntries({
+      persistedWorkspaces,
+      persistedProjects,
+      filter,
+      sort,
+      limit,
+      cursorToken,
+    });
+    this.logFetchEntries({
+      request,
+      sort,
+      listedCount: sorted.listedCount,
+      filteredCount: sorted.totalCount,
+      returnedCount: sorted.entries.length,
+      hasMore: sorted.hasMore,
+      nextCursor: sorted.nextCursor,
+    });
+    return {
+      entries: sorted.entries,
+      emptyProjects,
+      pageInfo: {
+        nextCursor: sorted.nextCursor,
+        prevCursor: cursorToken ?? null,
+        hasMore: sorted.hasMore,
+        totalCount: sorted.totalCount,
+      },
+    };
+  }
+
+  private resolveFetchEmptyProjects(input: {
+    persistedWorkspaces: PersistedWorkspaceRecord[];
+    persistedProjects: PersistedProjectRecord[];
+    filter: FetchWorkspacesRequestFilter | undefined;
+    cursorToken: string | undefined;
+  }): WorkspaceProjectDescriptor[] {
+    if (input.cursorToken) return [];
+    const projectIdFilter = input.filter?.projectId?.trim();
+    return this.emptyProjectsFromRecords(input.persistedWorkspaces, input.persistedProjects, {
+      includeBackground: input.filter?.includeBackground,
+    }).filter((project) => !projectIdFilter || project.projectId === projectIdFilter);
+  }
+
+  private async listSortedFetchEntries(input: {
+    persistedWorkspaces: PersistedWorkspaceRecord[];
+    persistedProjects: PersistedProjectRecord[];
+    filter: FetchWorkspacesRequestFilter | undefined;
+    sort: ReturnType<WorkspaceDirectory["pager"]["normalizeSort"]>;
+    limit: number;
+    cursorToken: string | undefined;
+  }): Promise<{
+    entries: WorkspaceDescriptorPayload[];
+    totalCount: number;
+    listedCount: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    const { persistedWorkspaces, persistedProjects, filter, sort, limit, cursorToken } = input;
     const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
       (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
-    const listedCount = activeRecords.length;
-    let entries = await this.listCandidateDescriptors({
-      activeRecords,
-      persistedProjects,
-      filter,
-    });
-    entries = entries.filter((workspace) => this.matchesFilter({ workspace, filter }));
-    const filteredCount = entries.length;
-    entries.sort((left, right) => this.pager.compare(left, right, sort));
+    const activeProjectsById = new Map(
+      persistedProjects
+        .filter((project) => !project.archivedAt)
+        .map((project) => [project.projectId, project] as const),
+    );
+    const candidateRecords = activeRecords.filter(
+      (workspace) =>
+        this.evaluateRecordFilter({
+          workspace,
+          project: activeProjectsById.get(workspace.projectId),
+          filter,
+        }).matched,
+    );
+    const totalCount = candidateRecords.length;
 
-    const cursorToken = request.page?.cursor;
+    let entries: WorkspaceDescriptorPayload[] = [];
+    if (candidateRecords.length > 0) {
+      const requestedIds = new Set(candidateRecords.map((workspace) => workspace.workspaceId));
+      entries = Array.from(
+        (
+          await this.buildDescriptorsForRecords({
+            activeRecords: candidateRecords,
+            persistedProjects,
+            includeGitData: true,
+            requestedIds,
+          })
+        ).values(),
+      );
+    }
+
+    entries.sort((left, right) => this.pager.compare(left, right, sort));
     if (cursorToken) {
       const cursor = this.pager.decode(cursorToken, sort);
       entries = entries.filter(
@@ -789,47 +1126,44 @@ export class WorkspaceDirectory {
       );
     }
 
-    const limit = request.page?.limit ?? 200;
     const pagedEntries = entries.slice(0, limit);
     const hasMore = entries.length > limit;
     const nextCursor =
       hasMore && pagedEntries.length > 0
         ? this.pager.encode(pagedEntries[pagedEntries.length - 1], sort)
         : null;
+    return {
+      entries: pagedEntries,
+      totalCount,
+      listedCount: activeRecords.length,
+      hasMore,
+      nextCursor,
+    };
+  }
 
-    // Project parents with no active workspaces ride only on the first page so
-    // the sidebar can render them without duplicating them across pagination.
-    const projectIdFilter = filter?.projectId?.trim();
-    const emptyProjects = cursorToken
-      ? []
-      : this.emptyProjectsFromRecords(persistedWorkspaces, persistedProjects, {
-          includeBackground: filter?.includeBackground,
-        }).filter((project) => !projectIdFilter || project.projectId === projectIdFilter);
-
+  private logFetchEntries(input: {
+    request: FetchWorkspacesRequestMessage;
+    sort: ReturnType<WorkspaceDirectory["pager"]["normalizeSort"]>;
+    listedCount: number;
+    filteredCount: number;
+    returnedCount: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  }): void {
     this.deps.logger.debug(
       {
-        requestId: request.requestId,
-        filter: request.filter ?? null,
-        sort,
-        page: request.page ?? null,
-        listedCount,
-        filteredCount,
-        returnedCount: pagedEntries.length,
-        hasMore,
-        nextCursor,
+        requestId: input.request.requestId,
+        filter: input.request.filter ?? null,
+        sort: input.sort,
+        page: input.request.page ?? null,
+        listedCount: input.listedCount,
+        filteredCount: input.filteredCount,
+        returnedCount: input.returnedCount,
+        hasMore: input.hasMore,
+        nextCursor: input.nextCursor,
       },
       "fetch_workspaces_entries_listed",
     );
-
-    return {
-      entries: pagedEntries,
-      emptyProjects,
-      pageInfo: {
-        nextCursor,
-        prevCursor: request.page?.cursor ?? null,
-        hasMore,
-      },
-    };
   }
 }
 
