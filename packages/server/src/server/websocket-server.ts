@@ -21,6 +21,11 @@ import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
+import {
+  DEFAULT_MAX_PRINCIPAL_INFLIGHT_REQUESTS,
+  DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS,
+  InflightBudget,
+} from "./session/inflight-budget.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
@@ -206,6 +211,7 @@ export type SessionAuthMethod =
   | "plugin";
 
 export interface SessionAdmission {
+  sharedInflightBudget?: InflightBudget;
   principalId: string;
   permissions: readonly DaemonPermission[];
   authMethod?: SessionAuthMethod;
@@ -244,6 +250,8 @@ interface WebSocketConnectionIdentity {
 }
 
 interface WebSocketServerConfig {
+  maxInflightRequests?: number;
+  maxPrincipalInflightRequests?: number;
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
   getAllowedOrigins?: () => Set<string>;
@@ -534,6 +542,7 @@ export interface WebSocketLike {
 }
 
 interface SessionConnectionBase {
+  hostLinkInflightBudget?: InflightBudget;
   hubExecutionAgents?: HubExecutionAgents;
   permissionCeiling?: readonly DaemonPermission[];
   session: Session;
@@ -565,7 +574,13 @@ interface PluginSessionConnection extends SessionConnectionBase {
 
 type SessionConnection = ReconnectableSessionConnection | PluginSessionConnection;
 
+interface PrincipalInflightBudget {
+  budget: InflightBudget;
+  sessions: Set<Session>;
+}
+
 interface SocketSessionOptions {
+  sharedInflightBudget?: InflightBudget;
   principalId: string;
   sourceId?: string;
   clientId: string;
@@ -802,6 +817,9 @@ export class VoiceAssistantWebSocketServer {
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
+  private readonly maxInflightRequests?: number;
+  private readonly maxPrincipalInflightRequests?: number;
+  private readonly principalInflightBudgets = new Map<string, PrincipalInflightBudget>();
   private readonly advertiseDaemonStatusRpc: boolean;
   private readonly advertiseRelayConfig: boolean;
   private readonly directorySync = new DirectorySyncService();
@@ -881,6 +899,8 @@ export class VoiceAssistantWebSocketServer {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
+    this.maxInflightRequests = wsConfig.maxInflightRequests;
+    this.maxPrincipalInflightRequests = wsConfig.maxPrincipalInflightRequests;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -1483,7 +1503,7 @@ export class VoiceAssistantWebSocketServer {
         connection.externalDisconnectCleanupTimeout = null;
       }
 
-      cleanupPromises.push(Promise.resolve(connection.session.cleanup()));
+      cleanupPromises.push(this.destroySession(connection));
       for (const ws of connection.sockets) {
         cleanupPromises.push(this.closeSocketForShutdown(ws));
       }
@@ -1880,6 +1900,7 @@ export class VoiceAssistantWebSocketServer {
     let connection: SessionConnection | null = null;
 
     const session = this.createSocketSession({
+      sharedInflightBudget: admission.sharedInflightBudget,
       principalId: admission.principalId,
       clientId,
       appVersion,
@@ -1979,7 +2000,21 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private createSocketSession(options: SocketSessionOptions): Session {
-    return new Session({
+    const { principalId } = options;
+    let principal = this.principalInflightBudgets.get(principalId);
+    if (!principal) {
+      principal = {
+        budget: new InflightBudget(
+          this.maxPrincipalInflightRequests ?? DEFAULT_MAX_PRINCIPAL_INFLIGHT_REQUESTS,
+          () => this.prunePrincipalInflightBudget(principalId),
+        ),
+        sessions: new Set(),
+      };
+    }
+    const session = new Session({
+      principalInflightBudget: principal.budget,
+      maxInflightRequests: this.maxInflightRequests,
+      sharedInflightBudget: options.sharedInflightBudget,
       connectedHosts: this.connectedHosts,
       tunnelManager: this.tunnelManager ?? undefined,
       getSourceLocalEndpoint: (source) => this.socketLocalEndpoints.get(source),
@@ -2099,6 +2134,22 @@ export class VoiceAssistantWebSocketServer {
       getPasswordStatus: options.getPasswordStatus,
       setDaemonPassword: options.setDaemonPassword,
     });
+    principal.sessions.add(session);
+    this.principalInflightBudgets.set(principalId, principal);
+    return session;
+  }
+
+  private prunePrincipalInflightBudget(principalId: string): void {
+    const principal = this.principalInflightBudgets.get(principalId);
+    if (principal?.sessions.size === 0 && principal.budget.idle) {
+      this.principalInflightBudgets.delete(principalId);
+    }
+  }
+
+  private async destroySession({ principalId, session }: SessionConnection): Promise<void> {
+    this.principalInflightBudgets.get(principalId)?.sessions.delete(session);
+    this.prunePrincipalInflightBudget(principalId);
+    await session.cleanup();
   }
 
   private toConnectedClientIdentity(
@@ -2416,9 +2467,13 @@ export class VoiceAssistantWebSocketServer {
     if (message.hostLink) existing.servesHostLink = true;
     existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
-    existing.session.setPermissions(pending.admission!.permissions);
+    const admission = pending.admission!;
+    if (admission.sharedInflightBudget) {
+      existing.session.setSharedInflightBudget(admission.sharedInflightBudget);
+    }
+    existing.session.setPermissions(admission.permissions);
     existing.session.setRouted(message.routed === true);
-    this.assignHostSource(existing, message, pending.admission!.principalId);
+    this.assignHostSource(existing, message, admission.principalId);
     const newAppVersion = message.appVersion ?? null;
     if (newAppVersion && newAppVersion !== existing.appVersion) {
       existing.appVersion = newAppVersion;
@@ -3123,7 +3178,7 @@ export class VoiceAssistantWebSocketServer {
       { clientId: connection.clientId, totalSessions: this.sessions.size },
       logMessage,
     );
-    await connection.session.cleanup();
+    await this.destroySession(connection);
     this.connectedClientsNotifier.notify();
   }
 
@@ -3439,6 +3494,9 @@ export class VoiceAssistantWebSocketServer {
   private hostLink(ws: WebSocketLike, connection: SessionConnection): DaemonLinkEndpoint {
     let link = this.hostLinks.get(ws);
     if (!link) {
+      const sharedInflightBudget = (connection.hostLinkInflightBudget ??= new InflightBudget(
+        4 * (this.maxInflightRequests ?? DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS),
+      ));
       link = new DaemonLinkEndpoint({
         identity: JSON.stringify([connection.principalId, connection.clientId]),
         permissions: () => connection.session.getPermissions(),
@@ -3450,6 +3508,7 @@ export class VoiceAssistantWebSocketServer {
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,
+            sharedInflightBudget,
             authMethod: connection.authMethod,
           });
         },
@@ -3575,6 +3634,7 @@ export class VoiceAssistantWebSocketServer {
     let workspaceGitWorkspaceRecordCount = 0;
     let workspaceGitSubscriptionCount = 0;
     let inflightRequests = 0;
+    let rejectedInflightRequests = 0;
     let peakInflightRequests = 0;
 
     for (const connection of uniqueConnections) {
@@ -3585,6 +3645,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceGitWorkspaceRecordCount += sessionMetrics.workspaceGitWorkspaceRecordCount;
       workspaceGitSubscriptionCount += sessionMetrics.workspaceGitSubscriptionCount;
       inflightRequests += sessionMetrics.inflightRequests;
+      rejectedInflightRequests += sessionMetrics.rejectedInflightRequests;
       peakInflightRequests = Math.max(peakInflightRequests, sessionMetrics.peakInflightRequests);
       connection.session.resetPeakInflight();
     }
@@ -3598,6 +3659,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceGitSubscriptionCount,
       inflightRequests,
       peakInflightRequests,
+      rejectedInflightRequests,
     };
   }
 

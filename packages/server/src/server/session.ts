@@ -40,6 +40,10 @@ import {
 } from "./agent/background-work/index.js";
 import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
+import {
+  DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS,
+  type InflightBudget,
+} from "./session/inflight-budget.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import {
   createAgentQueueBackend,
@@ -442,6 +446,7 @@ export interface SessionRuntimeMetrics {
   workspaceGitWorkspaceRecordCount: number;
   workspaceGitSubscriptionCount: number;
   inflightRequests: number;
+  rejectedInflightRequests: number;
   peakInflightRequests: number;
 }
 
@@ -543,7 +548,73 @@ const nodeSessionFileSystem: SessionFileSystem = {
 // Stub types for features under development (modules not yet available)
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
+type InflightLimit = "session" | "host_link" | "principal";
+
+// Cancellation and teardown can use reserved capacity while ordinary work is saturated.
+const INFLIGHT_CONTROL_TYPES: ReadonlySet<SessionInboundMessage["type"]> = new Set([
+  "abort_request",
+  "cancel_agent_request",
+  "agent.background_work.stop.request",
+  "close_items_request",
+  "subscription.release.request",
+  "diff.unsubscribe.request",
+  "fs.file.unsubscribe.request",
+  "unsubscribe_checkout_diff_request",
+  "unsubscribe_terminal_request",
+  "unsubscribe_terminals_request",
+  "workspace.script.stop.request",
+  "workspace.script.tunnel.close.request",
+  "dictation_stream_cancel",
+]);
+
+type RequestlessInboundType = Exclude<
+  SessionInboundMessage,
+  { requestId: string } | { payload: { requestId: string } }
+>["type"];
+
+const INFLIGHT_REQUESTLESS_DROP_POLICY: Readonly<
+  Record<RequestlessInboundType, "signal" | "drop">
+> = {
+  abort_request: "drop",
+  audio_played: "drop",
+  cancel_agent_request: "drop",
+  // Clearing attention is an idempotent UI-state update.
+  clear_agent_attention: "drop",
+  client_heartbeat: "drop",
+  "diff.unsubscribe.request": "drop",
+  dictation_stream_cancel: "drop",
+  dictation_stream_chunk: "signal",
+  dictation_stream_finish: "signal",
+  dictation_stream_start: "signal",
+  "hosts.link.ack.request": "drop",
+  "hosts.route.close.request": "drop",
+  // Routed frames can contain user input for a connected host.
+  "hosts.route.frame.request": "signal",
+  // Registration can carry changed notification preferences.
+  register_push_token: "signal",
+  set_voice_mode: "drop",
+  subscribe_terminals_request: "drop",
+  terminal_input: "signal",
+  unsubscribe_checkout_diff_request: "drop",
+  unsubscribe_terminal_request: "drop",
+  unsubscribe_terminals_request: "drop",
+  voice_audio_chunk: "signal",
+};
+
+const INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX = "resource_limit:";
+const MAX_INFLIGHT_DICTATION_NOTICES_PER_BURST = 32;
+const INFLIGHT_NOTICE_WINDOW_MS = 1000;
+
+function isRequestlessInboundType(
+  type: SessionInboundMessage["type"],
+): type is RequestlessInboundType {
+  return Object.hasOwn(INFLIGHT_REQUESTLESS_DROP_POLICY, type);
+}
+
 export interface SessionOptions {
+  maxInflightRequests?: number;
+  sharedInflightBudget?: InflightBudget;
+  principalInflightBudget?: InflightBudget;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   sourceId?: string;
@@ -983,7 +1054,16 @@ export class Session {
     | ((workspaceId: string, scriptName: string) => ScriptHealthState | null)
     | null;
   private readonly terminalController: TerminalSessionController;
+  private readonly maxInflightRequests: number;
+  private sharedInflightBudget?: InflightBudget;
+  private readonly principalInflightBudget?: InflightBudget;
   private inflightRequests = 0;
+  private rejectedInflightRequests = 0;
+  private rejectedInflightRequestsInBurst = 0;
+  private readonly signaledInflightRequestlessTypes = new Set<RequestlessInboundType>();
+  private readonly signaledInflightDictationIds = new Set<string>();
+  private inflightNoticeWindowStartedAt: number | null = null;
+  private inflightLimitWarned: InflightLimit | null = null;
   private peakInflightRequests = 0;
   private readonly workspaceSetupObservation: WorkspaceSetupObservation;
   private readonly unsubscribeSetupObservation: () => void;
@@ -1075,6 +1155,9 @@ export class Session {
     this.browserToolsBroker = options.browserToolsBroker;
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
     this.clientId = clientId;
+    this.maxInflightRequests = options.maxInflightRequests ?? DEFAULT_MAX_SESSION_INFLIGHT_REQUESTS;
+    this.sharedInflightBudget = options.sharedInflightBudget;
+    this.principalInflightBudget = options.principalInflightBudget;
     this.authorization = new SessionAuthorization(permissions);
 
     this.appVersion = appVersion ?? null;
@@ -1993,6 +2076,7 @@ export class Session {
       workspaceGitWorkspaceRecordCount: workspaceGitMetrics.workspaceRecordCount,
       workspaceGitSubscriptionCount: workspaceGitMetrics.subscriptionCount,
       inflightRequests: this.inflightRequests,
+      rejectedInflightRequests: this.rejectedInflightRequests,
       peakInflightRequests: this.peakInflightRequests,
     };
   }
@@ -2691,11 +2775,23 @@ export class Session {
   }
 
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
-    this.inflightRequests++;
+    const requestId = sessionRequestId(msg);
+    const isControl = INFLIGHT_CONTROL_TYPES.has(msg.type);
+    const cap = this.maxInflightRequests * (isControl ? 2 : 1);
+    if (this.inflightRequests >= cap) {
+      this.rejectInflightRequest(msg, requestId, "session", cap);
+      return;
+    }
+    const sharedAtCapacity = this.sharedInflightBudget?.atCapacity ?? false;
+    const principalAtCapacity = this.principalInflightBudget?.atCapacity ?? false;
+    const acquiredBudgets = this.acquireSharedInflightBudgets(msg, requestId, isControl);
+    if (!acquiredBudgets) return;
+    const previousInflight = this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
       this.peakInflightRequests = this.inflightRequests;
     }
     try {
+      this.rearmInflightWarning(previousInflight, sharedAtCapacity, principalAtCapacity);
       // Stringifying a binary plugin input costs its size; test logger stubs lack isLevelEnabled.
       if (this.sessionLogger.isLevelEnabled?.("trace"))
         this.sessionLogger.trace(
@@ -2706,7 +2802,6 @@ export class Session {
           "agent.session.inbound",
         );
       if (!this.authorization.allowsInbound(msg)) {
-        const requestId = sessionRequestId(msg);
         if (requestId) {
           this.emit({
             type: "rpc_error",
@@ -2726,14 +2821,14 @@ export class Session {
         const err = error instanceof Error ? error : new Error(String(error));
         this.sessionLogger.error({ err }, "Error handling message");
 
-        const requestId =
+        const failedRequestId =
           "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
-        if (typeof requestId === "string") {
+        if (typeof failedRequestId === "string") {
           try {
             this.emit({
               type: "rpc_error",
               payload: {
-                requestId,
+                requestId: failedRequestId,
                 requestType: msg.type,
                 error: `Request failed: ${err.message}`,
                 code: "handler_error",
@@ -2755,8 +2850,155 @@ export class Session {
         });
       }
     } finally {
-      this.inflightRequests--;
+      this.finishInflightRequest(acquiredBudgets);
     }
+  }
+
+  private acquireSharedInflightBudgets(
+    msg: SessionInboundMessage,
+    requestId: string | null,
+    isControl: boolean,
+  ): InflightBudget[] | null {
+    const acquiredBudgets: InflightBudget[] = [];
+    for (const [limit, budget] of [
+      ["host_link", this.sharedInflightBudget],
+      ["principal", this.principalInflightBudget],
+    ] as const) {
+      if (!budget) continue;
+      if (!budget.tryAcquire(isControl)) {
+        for (const acquired of acquiredBudgets) acquired.release();
+        this.rejectInflightRequest(msg, requestId, limit, budget.cap * (isControl ? 2 : 1));
+        return null;
+      }
+      acquiredBudgets.push(budget);
+    }
+    return acquiredBudgets;
+  }
+
+  private rejectInflightRequest(
+    msg: SessionInboundMessage,
+    requestId: string | null,
+    limit: InflightLimit,
+    cap: number,
+  ): void {
+    const requestType = msg.type;
+    const error = "Too many concurrent requests";
+    this.rejectedInflightRequests++;
+    this.rejectedInflightRequestsInBurst++;
+    if (this.inflightLimitWarned === null) {
+      this.inflightLimitWarned = limit;
+      this.sessionLogger.warn(
+        {
+          clientId: this.clientId,
+          inflight: this.inflightRequests,
+          cap,
+          requestType,
+          limit,
+        },
+        error,
+      );
+    }
+    try {
+      if (requestId === null) {
+        if (
+          !isRequestlessInboundType(requestType) ||
+          INFLIGHT_REQUESTLESS_DROP_POLICY[requestType] === "drop"
+        ) {
+          return;
+        }
+
+        const now = Date.now();
+        if (
+          this.inflightNoticeWindowStartedAt === null ||
+          now - this.inflightNoticeWindowStartedAt > INFLIGHT_NOTICE_WINDOW_MS
+        ) {
+          this.signaledInflightRequestlessTypes.clear();
+          this.signaledInflightDictationIds.clear();
+          this.inflightNoticeWindowStartedAt = now;
+        }
+
+        switch (msg.type) {
+          case "dictation_stream_start":
+          case "dictation_stream_chunk":
+          case "dictation_stream_finish": {
+            const { dictationId } = msg;
+            if (
+              this.signaledInflightDictationIds.has(dictationId) ||
+              this.signaledInflightDictationIds.size >= MAX_INFLIGHT_DICTATION_NOTICES_PER_BURST
+            ) {
+              return;
+            }
+            this.signaledInflightDictationIds.add(dictationId);
+            const notice: SessionOutboundMessage = {
+              type: "dictation_stream_error",
+              payload: { dictationId, error, retryable: true, reasonCode: "resource_limit" },
+            };
+            if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice);
+            return;
+          }
+        }
+
+        if (this.signaledInflightRequestlessTypes.has(requestType)) return;
+        this.signaledInflightRequestlessTypes.add(requestType);
+        const notice: SessionOutboundMessage = {
+          type: "rpc_error",
+          payload: {
+            requestId: `${INFLIGHT_RESOURCE_LIMIT_REQUEST_ID_PREFIX}${requestType}`,
+            requestType,
+            error,
+            code: "resource_limit",
+          },
+        };
+        if (this.authorization.allowsOutbound(notice)) this.delivery.notice(notice);
+        return;
+      }
+
+      this.emit({
+        type: "rpc_error",
+        payload: { requestId, requestType, error, code: "resource_limit" },
+      });
+    } catch (emitError) {
+      this.sessionLogger.error(
+        { err: emitError, requestType },
+        "Failed to emit inflight rejection",
+      );
+    }
+  }
+
+  private finishInflightRequest(acquiredBudgets: readonly InflightBudget[]): void {
+    for (const budget of acquiredBudgets) budget.release();
+    this.inflightRequests--;
+    this.rearmInflightWarning(
+      this.inflightRequests,
+      this.sharedInflightBudget?.atCapacity ?? false,
+      this.principalInflightBudget?.atCapacity ?? false,
+    );
+  }
+
+  private rearmInflightWarning(
+    inflight: number,
+    sharedAtCapacity: boolean,
+    principalAtCapacity: boolean,
+  ): void {
+    if (this.inflightLimitWarned === null) return;
+    if (inflight > Math.floor(this.maxInflightRequests / 2)) return;
+    if (this.inflightLimitWarned === "host_link" && sharedAtCapacity) return;
+    if (this.inflightLimitWarned === "principal" && principalAtCapacity) return;
+
+    const rejectedInflightRequests = this.rejectedInflightRequestsInBurst;
+    this.inflightLimitWarned = null;
+    this.rejectedInflightRequestsInBurst = 0;
+    this.inflightNoticeWindowStartedAt = null;
+    this.signaledInflightRequestlessTypes.clear();
+    this.signaledInflightDictationIds.clear();
+    this.sessionLogger.info(
+      { clientId: this.clientId, rejectedInflightRequests },
+      "Concurrent request burst ended",
+    );
+  }
+
+  public setSharedInflightBudget(budget: InflightBudget): void {
+    this.sharedInflightBudget = budget;
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {

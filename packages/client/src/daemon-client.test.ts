@@ -11790,6 +11790,8 @@ describe("findWorkspace", () => {
 
     const targetId = "wks_older";
     const finding = client.findWorkspace(targetId);
+    expect(client.findWorkspace(targetId)).toBe(finding);
+    expect(mock.sent).toHaveLength(1);
 
     const request = parseSentFrame(mock.sent[0]);
     expect(request).toMatchObject({
