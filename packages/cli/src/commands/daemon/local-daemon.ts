@@ -55,7 +55,9 @@ export async function launchLocalDaemon(options: {
       home: resolvePaseoHome({ PASEO_HOME: options.home }),
       command: process.execPath,
       args: [...(entry.endsWith(".ts") ? ["--import", "tsx"] : []), entry],
-      env: process.env,
+      // The desktop executable also dispatches CLI commands from Electron main.
+      // Its supervisor entrypoint must run in Node mode.
+      env: process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" } : process.env,
       mode: options.foreground ? "deployment" : "managed",
       foreground: options.foreground,
       timeoutMs: options.timeoutMs,
