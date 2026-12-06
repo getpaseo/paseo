@@ -132,7 +132,7 @@ test("constrained callers create Antigravity agents only within their mode ceili
         new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${caller.id}`),
       ),
     );
-    return async (modeId: string) => {
+    return async (modeId: string, extraArgs: Record<string, unknown> = {}) => {
       const result = await mcp.callTool({
         name: "create_agent",
         arguments: {
@@ -140,6 +140,7 @@ test("constrained callers create Antigravity agents only within their mode ceili
           title: `Child in ${modeId}`,
           initialPrompt: "Reply with OK",
           settings: { modeId },
+          ...extraArgs,
         },
       });
       return result.isError ? result.content : result.structuredContent;
@@ -157,11 +158,23 @@ test("constrained callers create Antigravity agents only within their mode ceili
 
   try {
     // Nothing has loaded the Antigravity catalog for this directory when the first caller asks.
+    // A legacy relative child directory resolves against the caller's cwd before cold discovery.
+    const childSubdir = path.join(root, "relative-child-dir");
+    await mkdir(childSubdir, { recursive: true });
+    const alwaysAsk = await createAntigravityChildAs("default");
+    expect(
+      await alwaysAsk("default", {
+        relationship: { kind: "subagent" },
+        workspace: { kind: "current", cwd: "relative-child-dir" },
+      }),
+    ).toEqual(
+      expect.objectContaining({ type: "antigravity", currentModeId: "default", cwd: childSubdir }),
+    );
+
     // agy's plan mode can still edit and run commands once approved, so it ranks with default.
     const readOnly = await createAntigravityChildAs("plan");
     expect(await readOnly("plan")).toEqual(refusal("plan"));
 
-    const alwaysAsk = await createAntigravityChildAs("default");
     const planChild = await alwaysAsk("plan");
     expect(planChild).toEqual(created("plan"));
     const { agentId } = planChild as { agentId: string };
