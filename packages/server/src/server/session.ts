@@ -6575,6 +6575,7 @@ export class Session {
     if (request.type === "fetch_agents_request" && !request.sort?.length) {
       return this.queryFetchAgents({
         filter,
+        order: request.order,
         backgroundVisibility,
         activePlacementsByWorkspaceId,
         limit,
@@ -6607,17 +6608,25 @@ export class Session {
 
   private async queryFetchAgents(input: {
     filter: AgentUpdatesFilter | undefined;
+    order?: "updated_at" | "attention";
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload> | null;
     limit: number;
     cursorToken: string | undefined;
   }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
-    const { filter, backgroundVisibility, activePlacementsByWorkspaceId, limit, cursorToken } =
-      input;
+    const {
+      filter,
+      order,
+      backgroundVisibility,
+      activePlacementsByWorkspaceId,
+      limit,
+      cursorToken,
+    } = input;
     try {
       const result = await this.agentDirectory.queryAgents(
         {
           query: filter?.query,
+          order,
           workspaceId: filter?.workspaceId,
           cwd: filter?.cwd,
           statuses: filter?.statuses,

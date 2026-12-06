@@ -424,3 +424,385 @@ test("remote createWorkspace strips null metadata keys before forwarding", async
   };
   expect(request.metadata).toEqual({ issues: ["#1"] });
 });
+
+test("capable remote host routes listWorkspaces, inspectWorkspace, and listAgents with server-side filters and parity", async () => {
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const remoteAgent = {
+    id: "ag_remote_1",
+    provider: "codex",
+    cwd: "/repo/modern/sub",
+    workspaceId: "wks_remote_1",
+    model: "gpt-5.4",
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-05-16T00:00:00.000Z",
+    updatedAt: "2026-05-16T01:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "running",
+    activeTurn: null,
+    capabilities: {
+      supportsStreaming: false,
+      supportsSessionPersistence: false,
+      supportsSessionListing: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+      supportsNewProviderCapability: false,
+    },
+    currentModeId: null,
+    availableModes: [],
+    controls: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Relay Lead",
+    labels: {
+      role: "lead",
+      "paseo.open-agent-tab.client-1": "true",
+    },
+    archivedAt: null,
+    requiresAttention: true,
+    attentionReason: "permission",
+    attentionTimestamp: "2026-05-16T01:00:00.000Z",
+  };
+  const remoteWorkspace = {
+    ...workspace,
+    id: "wks_remote_1",
+    name: "feat/remote",
+    title: "Remote Feature",
+    branch: "feat/remote",
+    baseBranch: "origin/main",
+    workspaceKind: "worktree",
+    workspaceDirectory: "/repo/modern/sub",
+    updatedAt: "2026-05-16T02:00:00.000Z",
+    metadata: { issues: ["#99"] },
+    labels: ["priority"],
+  };
+  const projectPlacement = {
+    projectKey: "project_older",
+    projectName: "Older",
+    workspaceName: "feat/remote",
+    checkout: {
+      cwd: "/repo/modern/sub",
+      isGit: true,
+      currentBranch: "feat/remote",
+      remoteUrl: null,
+      worktreeRoot: "/repo/modern/sub",
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: "/repo/modern",
+    },
+  };
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "hello") {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "srv_modern",
+              hostname: null,
+              version: null,
+              features: {
+                providerUsageList: true,
+                providersSnapshotCwd: true,
+                ownedSubscriptions: true,
+                backgroundWorkspaces: true,
+                backgroundAgents: true,
+                entityMetadata: true,
+                discoveryQuery: true,
+              },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_workspaces_request") {
+      socket.requests.push(frame.message);
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_workspaces_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: [remoteWorkspace],
+              pageInfo: { nextCursor: null, prevCursor: null, hasMore: true, totalCount: 25 },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_workspace_request") {
+      socket.requests.push(frame.message);
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_workspace_response",
+            payload: {
+              requestId: frame.message.requestId,
+              workspace: frame.message.workspaceId === "wks_remote_1" ? remoteWorkspace : null,
+              error: null,
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_agents_request") {
+      socket.requests.push(frame.message);
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_agents_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: [{ agent: remoteAgent, project: projectPlacement }],
+              pageInfo: { nextCursor: null, prevCursor: null, hasMore: true, totalCount: 42 },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://modern-discovery.test",
+    clientId: "modern-discovery-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const listedWorkspaces = await resolverFor(client, null).use("srv_modern", (host) =>
+    host.listWorkspaces({ query: "remote", cwd: "~/repo", limit: 10 }, {} as never),
+  );
+  expect(socket.requests.find((r) => r.type === "fetch_workspaces_request")).toMatchObject({
+    filter: { query: "remote", cwd: "~/repo" },
+    page: { limit: 10 },
+  });
+  expect(listedWorkspaces.structuredContent).toEqual({
+    workspaces: [
+      {
+        workspaceId: "wks_remote_1",
+        projectId: "project_older",
+        project: "Older",
+        name: "feat/remote",
+        branch: "feat/remote",
+        cwd: "/repo/modern/sub",
+        isolation: "worktree",
+        updatedAt: "2026-05-16T02:00:00.000Z",
+        hasMetadata: true,
+      },
+    ],
+    totalCount: 25,
+    hasMore: true,
+  });
+
+  const inspected = await resolverFor(client, null).use("srv_modern", (host) =>
+    host.inspectWorkspace({ workspaceId: "wks_remote_1" }, {} as never),
+  );
+  expect(socket.requests.find((r) => r.type === "fetch_workspace_request")).toMatchObject({
+    workspaceId: "wks_remote_1",
+  });
+  expect(inspected.structuredContent).toMatchObject({
+    workspaceId: "wks_remote_1",
+    baseBranch: "origin/main",
+    metadata: { issues: ["#99"] },
+    labels: ["priority"],
+  });
+
+  const listedAgents = await resolverFor(client, null).use("srv_modern", (host) =>
+    host.listAgents(
+      { query: "Relay", workspaceId: "wks_remote_1", cwd: "~/repo", limit: 5 },
+      {} as never,
+    ),
+  );
+  expect(socket.requests.find((r) => r.type === "fetch_agents_request")).toMatchObject({
+    order: "attention",
+    filter: {
+      query: "Relay",
+      workspaceId: "wks_remote_1",
+      cwd: "~/repo",
+      includeArchived: false,
+    },
+    page: { limit: 5 },
+  });
+  expect(listedAgents.structuredContent).toEqual({
+    agents: [
+      {
+        agentId: "ag_remote_1",
+        title: "Relay Lead",
+        status: "running",
+        provider: "codex/gpt-5.4",
+        workspaceId: "wks_remote_1",
+        cwd: "/repo/modern/sub",
+        updatedAt: "2026-05-16T01:00:00.000Z",
+        requiresAttention: true,
+        attentionReason: "permission",
+        labels: { role: "lead" },
+      },
+    ],
+    totalCount: 42,
+    hasMore: true,
+  });
+});
+
+test("older remote daemon fallback pages past 200 items and applies local filtering and sorting", async () => {
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const allWorkspaces = Array.from({ length: 220 }, (_, i) => ({
+    ...workspace,
+    id: `wks_${String(i).padStart(3, "0")}`,
+    name: i === 215 ? "target-needle" : `ws-${i}`,
+    workspaceDirectory: i === 215 ? "/repo/needle" : "/repo/other",
+    updatedAt: new Date(Date.UTC(2026, 4, 1, 0, i)).toISOString(),
+  }));
+  const allAgents = Array.from({ length: 220 }, (_, i) => ({
+    id: `ag_${String(i).padStart(3, "0")}`,
+    provider: "claude",
+    cwd: i === 215 ? "/repo/needle" : "/repo/other",
+    workspaceId: i === 215 ? "wks_215" : "wks_000",
+    model: "claude-sonnet-4-6",
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-05-01T00:00:00.000Z",
+    updatedAt: new Date(Date.UTC(2026, 4, 1, 0, i)).toISOString(),
+    lastUserMessageAt: null,
+    status: i === 215 ? "running" : "idle",
+    activeTurn: null,
+    capabilities: {
+      supportsStreaming: false,
+      supportsSessionPersistence: false,
+      supportsSessionListing: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+      supportsNewProviderCapability: false,
+    },
+    currentModeId: null,
+    availableModes: [],
+    controls: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: i === 215 ? "Needle Agent" : `Agent ${i}`,
+    labels: i === 215 ? { "paseo.open-agent-tab.c1": "true", env: "prod" } : {},
+    archivedAt: null,
+    requiresAttention: false,
+    attentionReason: null,
+    attentionTimestamp: null,
+  }));
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "session" && frame.message.type === "fetch_workspaces_request") {
+      socket.requests.push(frame.message);
+      const cursor = frame.message.page?.cursor;
+      const start = cursor ? Number(cursor) : 0;
+      const slice = allWorkspaces.slice(start, start + 200);
+      const nextCursor = start + 200 < allWorkspaces.length ? String(start + 200) : null;
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_workspaces_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: slice,
+              pageInfo: { nextCursor, prevCursor: null, hasMore: nextCursor !== null },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_agents_request") {
+      socket.requests.push(frame.message);
+      const cursor = frame.message.page?.cursor;
+      const start = cursor ? Number(cursor) : 0;
+      const slice = allAgents.slice(start, start + 200).map((agent) => ({
+        agent,
+        project: {
+          projectKey: "project_older",
+          projectName: "Older",
+          workspaceName: "target-needle",
+          checkout: {
+            cwd: agent.cwd,
+            isGit: false,
+            currentBranch: null,
+            remoteUrl: null,
+            worktreeRoot: null,
+            isPaseoOwnedWorktree: false,
+            mainRepoRoot: null,
+          },
+        },
+      }));
+      const nextCursor = start + 200 < allAgents.length ? String(start + 200) : null;
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_agents_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: slice,
+              pageInfo: { nextCursor, prevCursor: null, hasMore: nextCursor !== null },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://older-paged.test",
+    clientId: "older-paged-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const wsResult = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listWorkspaces({ cwd: "/repo/needle", query: "needle", limit: 10 }, {} as never),
+  );
+  expect(wsResult.structuredContent).toMatchObject({
+    totalCount: 1,
+    hasMore: false,
+    workspaces: [expect.objectContaining({ workspaceId: "wks_215" })],
+  });
+
+  const inspected = await resolverFor(client, null).use("srv_older", (host) =>
+    host.inspectWorkspace({ workspaceId: "wks_215" }, {} as never),
+  );
+  expect(inspected.structuredContent).toMatchObject({
+    workspaceId: "wks_215",
+    name: "target-needle",
+  });
+
+  const agResult = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listAgents({ workspaceId: "wks_215", query: "Needle", limit: 10 }, {} as never),
+  );
+  expect(agResult.structuredContent).toEqual({
+    totalCount: 1,
+    hasMore: false,
+    agents: [
+      expect.objectContaining({
+        agentId: "ag_215",
+        workspaceId: "wks_215",
+        provider: "claude/claude-sonnet-4-6",
+        labels: { env: "prod" },
+      }),
+    ],
+  });
+});

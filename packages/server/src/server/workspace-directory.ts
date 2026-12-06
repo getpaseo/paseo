@@ -295,7 +295,9 @@ function activeWorkspaceRecords(
 
 const MAX_METADATA_SEARCH_VALUES = 64;
 
-function extractMetadataSearchFields(metadata: Record<string, JsonValue> | undefined): string[] {
+export function extractMetadataSearchFields(
+  metadata: Record<string, JsonValue> | undefined,
+): string[] {
   if (!metadata) return [];
   const fields: string[] = [];
 
@@ -337,7 +339,7 @@ function parseTimestampMs(value: string | null | undefined): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-function resolveWorkspaceRecencyMs(
+export function resolveWorkspaceRecencyMs(
   workspace: { createdAt?: string; updatedAt?: string },
   lastUserMessageAt?: string | null,
 ): number {
@@ -354,7 +356,7 @@ function matchesWorkspaceCwd(filterCwd: string | undefined, candidateCwd: string
   return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
 }
 
-function matchesWorkspaceFilterFields(input: {
+export function matchesWorkspaceFilterFields(input: {
   id: string;
   projectId: string;
   cwd: string;

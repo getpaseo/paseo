@@ -447,6 +447,23 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
       "ag-idle-attention",
       "ag-inside-word",
     ]);
+
+    // With order: "attention", unqueried results sort by attention, status priority, then recency desc across pages
+    const attentionP1 = await queryDir.queryAgents({ order: "attention", limit: 2 });
+    expect(attentionP1.totalCount).toBe(4);
+    expect(attentionP1.hasMore).toBe(true);
+    expect(attentionP1.entries.map((e) => e.agent.id)).toEqual([
+      "ag-idle-attention",
+      "ag-running-word",
+    ]);
+    const attentionP2 = await queryDir.queryAgents({
+      order: "attention",
+      limit: 2,
+      cursor: attentionP1.nextCursor!,
+    });
+    expect(attentionP2.hasMore).toBe(false);
+    expect(attentionP2.nextCursor).toBeNull();
+    expect(attentionP2.entries.map((e) => e.agent.id)).toEqual(["ag-scattered", "ag-inside-word"]);
   } finally {
     await rm(sortHome, { recursive: true, force: true });
   }

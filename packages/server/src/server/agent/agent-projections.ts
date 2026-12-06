@@ -298,6 +298,7 @@ export function buildStoredAgentPayload(
   const persistence = projectPersistenceHandleForWire(
     buildStoredPersistenceHandle(record, validProviders),
   );
+  const visibleBackgroundWork = visibleStoredBackgroundWork(record, backgroundWork);
 
   return {
     id: record.id,
@@ -315,7 +316,7 @@ export function buildStoredAgentPayload(
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
-    backgroundWork: visibleStoredBackgroundWork(record, backgroundWork),
+    ...(visibleBackgroundWork ? { backgroundWork: visibleBackgroundWork } : {}),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: [],
@@ -389,7 +390,7 @@ export function resolveAgentListActivityTime(agent: AgentActivityComparable): nu
   );
 }
 
-const AGENT_STATUS_SORT_ORDER: Record<string, number> = {
+export const AGENT_STATUS_SORT_ORDER: Record<string, number> = {
   running: 0,
   initializing: 1,
   idle: 2,
