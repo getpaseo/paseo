@@ -123,6 +123,7 @@ export const ru: TranslationResources = {
       copyBrowserHostName: "Скопировать имя хоста браузера",
       profileGroupLabel: "Профиль",
       profileSearchKeywords: "профиль применить профиль профиль агента пресет",
+      groupByDay: "Группировать по дню активности",
       modelGroupLabel: "Модель",
       modelSearchKeywords: "Сменить, изменить, выбрать или установить модель",
       thinkingGroupLabel: "Мышление",
@@ -1351,6 +1352,11 @@ export const ru: TranslationResources = {
       working: "В работе",
       done: "Готово",
     },
+    dayBucket: {
+      today: "Сегодня",
+      yesterday: "Вчера",
+      older: "Ранее",
+    },
     display: {
       showBackground: "Показать фоновые пространства",
       trigger: "Настройки отображения",
@@ -1366,6 +1372,7 @@ export const ru: TranslationResources = {
         label: "Группировка",
         project: "Проект",
         status: "Статус",
+        day: "День активности",
         labels: "Метки",
       },
       titleSource: {
