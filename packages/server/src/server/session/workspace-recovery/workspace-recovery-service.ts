@@ -66,6 +66,12 @@ type RecoveryPlan =
 
 type UnavailableRecoveryState = Extract<WorkspaceRecoveryState, { kind: "unavailable" }>;
 
+interface RestoredCheckout {
+  worktreePath: string;
+  pluginId: string | null;
+  preserveWorktreeProjectDirectory?: true;
+}
+
 export function createWorkspaceRecoveryService(deps: {
   paseoHome: string;
   worktreesRoot?: string;
@@ -79,9 +85,10 @@ export function createWorkspaceRecoveryService(deps: {
   unarchiveWorkspace: (workspace: PersistedWorkspaceRecord) => Promise<void>;
   waitForDeferredPublication?: (workspaceId: string) => Promise<boolean>;
   isCheckoutUntrusted?: (checkoutPath: string) => Promise<boolean>;
-  syncCheckoutWorktreeManager?: (input: {
+  syncCheckoutWorktreeOwnership?: (input: {
     worktreeRoot: string;
     worktreeManagerPluginId: string | null;
+    preserveWorktreeProjectDirectory?: true;
     excludeWorkspaceId: string;
   }) => Promise<void>;
 }): WorkspaceRecoveryService {
@@ -165,24 +172,25 @@ export function createWorkspaceRecoveryService(deps: {
     }
 
     let workspaceToUnarchive = resolved.workspace;
-    let recreated: { worktreePath: string; pluginId: string | null } | null = null;
+    let recreated: RestoredCheckout | null = null;
     if (resolved.kind === "restore") {
       const { workspace, sourceRepoRoot } = resolved;
       recreated = await runWithRepositoryRoot(sourceRepoRoot, () =>
         recreateArchivedWorktree(workspace, sourceRepoRoot),
       );
-      if ((resolved.workspace.worktreeManagerPluginId ?? null) !== recreated.pluginId) {
-        const { worktreeManagerPluginId: _previous, ...withoutManager } = resolved.workspace;
-        workspaceToUnarchive = recreated.pluginId
-          ? { ...withoutManager, worktreeManagerPluginId: recreated.pluginId }
-          : withoutManager;
-      }
+      const { worktreeManagerPluginId: _previous, ...withoutManager } = workspace;
+      workspaceToUnarchive = {
+        ...withoutManager,
+        ...(recreated.pluginId ? { worktreeManagerPluginId: recreated.pluginId } : {}),
+        preserveWorktreeProjectDirectory: recreated.preserveWorktreeProjectDirectory,
+      };
     }
     await deps.unarchiveWorkspace(workspaceToUnarchive);
     if (recreated) {
-      await deps.syncCheckoutWorktreeManager?.({
+      await deps.syncCheckoutWorktreeOwnership?.({
         worktreeRoot: recreated.worktreePath,
         worktreeManagerPluginId: recreated.pluginId,
+        preserveWorktreeProjectDirectory: recreated.preserveWorktreeProjectDirectory,
         excludeWorkspaceId: workspaceId,
       });
     }
@@ -192,7 +200,7 @@ export function createWorkspaceRecoveryService(deps: {
   async function recreateArchivedWorktree(
     workspace: PersistedWorkspaceRecord,
     sourceRepoRoot: string,
-  ): Promise<{ worktreePath: string; pluginId: string | null }> {
+  ): Promise<RestoredCheckout> {
     let source: WorktreeSource;
     const checkout = parseWorkspaceHead(workspace);
     if (checkout.kind === "branch") {
@@ -239,10 +247,9 @@ export function createWorkspaceRecoveryService(deps: {
     const untrusted =
       Boolean(workspace.untrustedSource) ||
       Boolean(await deps.isCheckoutUntrusted?.(previousWorktreePath));
-    let recreatedWorktreePath: string;
-    let restoredByPluginId: string | null = null;
+    let restored: RestoredCheckout;
     try {
-      const restored = await recreateWorktreeCheckout({
+      restored = await recreateWorktreeCheckout({
         workspace,
         sourceRepoRoot,
         source,
@@ -250,12 +257,11 @@ export function createWorkspaceRecoveryService(deps: {
         hasRecordedWorktreePath,
         untrusted,
       });
-      recreatedWorktreePath = restored.worktreePath;
-      restoredByPluginId = restored.pluginId;
     } catch (error) {
       throw toWorktreeRequestError(error);
     }
 
+    const { worktreePath: recreatedWorktreePath, pluginId: restoredByPluginId } = restored;
     try {
       const recreatedWorkspacePath = mapWorkspaceCwdToWorktree({
         sourceWorktreePath: previousWorktreePath,
@@ -293,7 +299,7 @@ export function createWorkspaceRecoveryService(deps: {
     if (workspace.untrustedSource) {
       await setPaseoWorktreeUntrustedSource(recreatedWorktreePath, workspace.untrustedSource);
     }
-    return { worktreePath: recreatedWorktreePath, pluginId: restoredByPluginId };
+    return restored;
   }
 
   async function recreateWorktreeCheckout(options: {
@@ -303,7 +309,7 @@ export function createWorkspaceRecoveryService(deps: {
     previousWorktreePath: string;
     hasRecordedWorktreePath: boolean;
     untrusted: boolean;
-  }): Promise<{ worktreePath: string; pluginId: string | null }> {
+  }): Promise<RestoredCheckout> {
     const {
       workspace,
       sourceRepoRoot,
@@ -351,7 +357,11 @@ export function createWorkspaceRecoveryService(deps: {
       }
     }
 
+    // The fallback changes who manages the checkout, while reusing the plugin-selected path.
+    const preserveWorktreeProjectDirectory =
+      managerPluginId || workspace.preserveWorktreeProjectDirectory ? true : undefined;
     const result = await createWorktree({
+      preserveWorktreeProjectDirectory,
       cwd: sourceRepoRoot,
       worktreeSlug: basename(previousWorktreePath),
       source,
@@ -359,7 +369,7 @@ export function createWorkspaceRecoveryService(deps: {
       worktreesRoot: deps.worktreesRoot,
       ...(hasRecordedWorktreePath ? { worktreePath: previousWorktreePath } : {}),
     });
-    return { worktreePath: result.worktreePath, pluginId: null };
+    return { worktreePath: result.worktreePath, pluginId: null, preserveWorktreeProjectDirectory };
   }
 
   return { inspect, restore };

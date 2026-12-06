@@ -299,6 +299,7 @@ export function createWorkspaceProvisioningService(deps: {
         ...initialWorkspacePlacement({ source: "checkout", cwd: normalizedCwd, checkout }),
         baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
         worktreeManagerPluginId: baseMetadata?.worktreeManagerPluginId ?? null,
+        preserveWorktreeProjectDirectory: baseMetadata?.preserveWorktreeProjectDirectory,
         title: title?.trim() || null,
         metadata: context?.metadata,
         ...(inheritedUntrustedSource ? { untrustedSource: inheritedUntrustedSource } : {}),
