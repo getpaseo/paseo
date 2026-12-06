@@ -1365,12 +1365,14 @@ export const ru: TranslationResources = {
         created: "Дата создания",
         manual: "Вручную",
         lastPrompt: "Последний запрос",
+        statusChange: "Смена статуса",
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },
       grouping: {
         label: "Группировка",
         project: "Проект",
         status: "Статус",
+        none: "Без группировки",
         labels: "Метки",
       },
       titleSource: {

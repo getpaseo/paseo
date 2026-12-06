@@ -1383,12 +1383,14 @@ export const es: TranslationResources = {
         created: "Creación",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        statusChange: "Cambio de estado",
         updateHost: "Actualiza los hosts para ordenar los espacios de trabajo",
       },
       grouping: {
         label: "Agrupación",
         project: "Proyecto",
         status: "Estado",
+        none: "Ninguno",
         labels: "Etiquetas",
       },
       titleSource: {

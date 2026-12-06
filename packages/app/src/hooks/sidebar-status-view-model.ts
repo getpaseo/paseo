@@ -59,7 +59,7 @@ export function buildStatusGroups(
   return groups;
 }
 
-function compareStatusRows(
+export function compareStatusRows(
   a: SidebarWorkspaceEntry,
   b: SidebarWorkspaceEntry,
   projectNamesByViewKey: Map<string, string>,

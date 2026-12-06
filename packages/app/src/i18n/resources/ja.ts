@@ -1360,12 +1360,14 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        statusChange: "ステータス変更",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
       grouping: {
         label: "グループ化",
         project: "プロジェクト",
         status: "ステータス",
+        none: "なし",
         labels: "ラベル",
       },
       titleSource: {
