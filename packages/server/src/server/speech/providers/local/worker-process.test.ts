@@ -16,7 +16,8 @@ const tempDirs: string[] = [];
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+    // Windows may briefly retain directory handles while a child process exits.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -41,6 +42,18 @@ async function feedRecordingAndAwaitSpeechStarted(session: TurnDetectionSession)
   session.close();
 }
 
+async function waitForPidExit(pid: number, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 describe("Local speech worker process (real sherpa-onnx-node)", () => {
   it("loads Silero VAD and detects speech under a non-ASCII modelsDir without mutating parent cwd", async () => {
     const parentCwdBefore = process.cwd();
@@ -51,6 +64,7 @@ describe("Local speech worker process (real sherpa-onnx-node)", () => {
     const modelsDir = path.join(root, "한글사용자", ".paseo", "models", "local-speech");
 
     const stderrChunks: string[] = [];
+    let workerPid: number | null = null;
     const logger = pino(
       { level: "debug" },
       {
@@ -58,6 +72,12 @@ describe("Local speech worker process (real sherpa-onnx-node)", () => {
           const parsed = JSON.parse(line) as Record<string, unknown>;
           if (typeof parsed.stderr === "string") {
             stderrChunks.push(parsed.stderr);
+          }
+          if (
+            parsed.msg === "Local speech worker spawned" &&
+            typeof parsed.workerPid === "number"
+          ) {
+            workerPid = parsed.workerPid;
           }
         },
       },
@@ -86,6 +106,10 @@ describe("Local speech worker process (real sherpa-onnx-node)", () => {
       expect(stderrOutput).not.toMatch(/does not exist|vad is nullptr|Errors in config/i);
     } finally {
       client.shutdown();
+      if (workerPid !== null) {
+        // Wait for the Windows worker process to exit so it releases its cwd handle before cleanup.
+        await waitForPidExit(workerPid);
+      }
       expect(process.cwd()).toBe(parentCwdBefore);
     }
   }, 30_000);
