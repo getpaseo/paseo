@@ -996,38 +996,83 @@ test("failed Codex process retirement retains ownership and Stop can retry it", 
   }
 });
 
-test("a lost interrupt reply does not retire a newer autonomous Codex turn", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "codex-interrupt-new-turn-"));
-  const appServer = createFakeCodexAppServer({ "turn/interrupt": () => new Promise(() => {}) });
-  let exited = false;
-  appServer.child.once("exit", () => {
-    exited = true;
-  });
-  const session = await new ProcessExitCodexClient([appServer]).createSession({
-    provider: "codex",
-    cwd: workdir,
-  });
-  const events: AgentStreamEvent[] = [];
-  session.subscribe((event) => events.push(event));
-  try {
-    await session.startTurn("first turn");
-    appServer.startsTurn({ threadId: "thread-1", turnId: "old-turn" });
-    const interrupt = session.interrupt();
-    await appServer.waitForRequest("turn/interrupt");
-    appServer.completeTurn({ threadId: "thread-1" });
-    appServer.startsTurn({ threadId: "thread-1", turnId: "new-autonomous-turn" });
-    await interrupt;
-    expect(exited).toBe(false);
-    expect(events.filter((event) => event.type === "turn_started")).toHaveLength(2);
-    expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(0);
-    expect(appServer.requests().filter((request) => request.method === "turn/start")).toHaveLength(
-      1,
-    );
-  } finally {
-    await session.close();
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
+test.each(["interrupted", "completed"] as const)(
+  "a lost interrupt reply after %s completion preserves the autonomous successor",
+  async (status) => {
+    const workdir = mkdtempSync(join(tmpdir(), "codex-interrupt-new-turn-"));
+    const termination = Promise.withResolvers<{ terminated: boolean }>();
+    const terminate = vi.fn(() => termination.promise);
+    const appServer = createFakeCodexAppServer({
+      "turn/interrupt": () => new Promise(() => {}),
+      "thread/backgroundTerminals/terminate": terminate,
+    });
+    const exited = vi.fn();
+    appServer.child.once("exit", exited);
+    const session = await new ProcessExitCodexClient([appServer]).createSession({
+      provider: "codex",
+      cwd: workdir,
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    function startShell(turnId: string) {
+      appServer.startsTerminalCommand({
+        threadId: "thread-1",
+        turnId,
+        itemId: `shell-${turnId}`,
+        processId: `process-${turnId}`,
+        command: "sleep 60",
+      });
+    }
+
+    try {
+      await session.startTurn("earlier turn leaves a shell running");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "earlier-turn" });
+      startShell("earlier-turn");
+      appServer.completeTurn({ turnId: "earlier-turn" });
+      await expect.poll(() => events.some((event) => event.type === "turn_completed")).toBe(true);
+
+      await session.startTurn("turn to interrupt");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "old-turn" });
+      startShell("old-turn");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const acknowledged = vi.fn();
+      const interrupt = session.interrupt().then(acknowledged);
+      await appServer.waitForRequest("turn/interrupt");
+      appServer.completeTurn({ turnId: "old-turn", status });
+      appServer.startsTurn({ threadId: "thread-1", turnId: "new-autonomous-turn" });
+      startShell("new-autonomous-turn");
+
+      await vi.advanceTimersByTimeAsync(5_100);
+      if (status === "interrupted") {
+        expect(terminate).toHaveBeenCalledExactlyOnceWith({
+          threadId: "thread-1",
+          processId: "process-old-turn",
+        });
+        expect(acknowledged).not.toHaveBeenCalled();
+      } else {
+        expect(terminate).not.toHaveBeenCalled();
+      }
+      termination.resolve({ terminated: true });
+      await interrupt;
+      expect(exited).not.toHaveBeenCalled();
+      expect(
+        appServer
+          .requests()
+          .some((request) => request.method === "thread/backgroundTerminals/clean"),
+      ).toBe(false);
+      expect(events.filter((event) => event.type === "turn_started")).toHaveLength(3);
+      expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(
+        status === "interrupted" ? 1 : 0,
+      );
+    } finally {
+      termination.resolve({ terminated: true });
+      vi.useRealTimers();
+      await session.close();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("a timed-out autonomous interrupt leaves its successor running", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "codex-autonomous-interrupt-"));

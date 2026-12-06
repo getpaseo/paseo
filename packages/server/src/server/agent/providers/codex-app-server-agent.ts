@@ -3950,7 +3950,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   // `item/started` is the only record of which turn owns a process.
   private terminalProcessIdsByTurnId = new Map<
     string,
-    { processIds: Set<string>; terminatedProcessIds: Set<string>; interruptAccepted: boolean }
+    {
+      processIds: Set<string>;
+      terminatedProcessIds: Set<string>;
+      interruptAccepted: boolean;
+      completedAsInterrupted: boolean;
+    }
   >();
   private interruptedTurnCleanup: Promise<void> | null = null;
   private pendingUnlabeledTerminalInteractions = new Map<
@@ -5967,15 +5972,23 @@ export class CodexAppServerAgentSession implements AgentSession {
       },
       INTERRUPT_TIMEOUT_MS,
     );
-    // Once Codex accepts the interrupt, end the commands this turn started. Registered
-    // before the await, so a turn start racing this interrupt waits for it. An already-idle
-    // turn was not interrupted, and what it left running stays.
-    this.trackInterruptedTurnCleanup(
-      interruptRequest.then(
-        () => this.endInterruptedTurnProcesses(client, threadId, turnId),
-        () => undefined,
-      ),
+    // Register cleanup before the await so a turn racing this interrupt waits for it.
+    // An interrupted completion can confirm cancellation even when the RPC reply is lost.
+    const cleanup = interruptRequest.then(
+      () => this.endInterruptedTurnProcesses(client, threadId, turnId),
+      async (error: unknown) => {
+        if (!(error instanceof CodexAppServerRequestTimeoutError)) return;
+        await this.pendingNotifications;
+        if (
+          this.client === client &&
+          this.currentThreadId === threadId &&
+          this.terminalProcessIdsByTurnId.get(turnId)?.completedAsInterrupted
+        ) {
+          await this.endInterruptedTurnProcesses(client, threadId, turnId);
+        }
+      },
     );
+    this.trackInterruptedTurnCleanup(cleanup);
     try {
       await interruptRequest;
     } catch (error) {
@@ -5984,7 +5997,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         const capturedForegroundEnded =
           foregroundTurnId === null || this.activeForegroundTurnId !== foregroundTurnId;
         const capturedTurnEnded = this.currentTurnId !== turnId && capturedForegroundEnded;
-        if (capturedTurnEnded) return;
+        if (capturedTurnEnded) {
+          await cleanup;
+          return;
+        }
         await this.retireInterruptedClient(client);
         return;
       }
@@ -6144,6 +6160,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       processIds: new Set<string>(),
       terminatedProcessIds: new Set<string>(),
       interruptAccepted: false,
+      completedAsInterrupted: false,
     };
     this.terminalProcessIdsByTurnId.set(turnId, record);
     for (const oldestTurnId of this.terminalProcessIdsByTurnId.keys()) {
@@ -7538,10 +7555,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       submitted.ended = true;
     }
     this.completePendingRootCompactions();
-    // What a turn that was not interrupted leaves running, it left on purpose; no later
-    // interrupt may end it.
-    if (parsed.status !== "interrupted" && this.currentTurnId) {
-      this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
+    const completedTurnId = parsed.turnId ?? this.currentTurnId;
+    if (completedTurnId) {
+      if (parsed.status === "interrupted") {
+        this.getTurnTerminalRecord(completedTurnId).completedAsInterrupted = true;
+      } else {
+        // Normal completion leaves any background commands running.
+        this.terminalProcessIdsByTurnId.delete(completedTurnId);
+      }
     }
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
