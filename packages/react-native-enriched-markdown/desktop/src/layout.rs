@@ -594,8 +594,12 @@ impl<'a> LayoutEngine<'a> {
             ctx.strikethrough = true;
         }
         let mut builder = InlineBuilder::new(self.style());
-        for child in node.children_slice() {
-            builder.walk(child, &ctx);
+        if node.node_type == "LatexMathDisplay" {
+            builder.walk(node, &ctx);
+        } else {
+            for child in node.children_slice() {
+                builder.walk(child, &ctx);
+            }
         }
         let (paragraph, links, plain_text) = builder.finish(text_align_of(&base.text_align));
         let (w, h) = self.measure_para(&paragraph, avail_width);
@@ -687,18 +691,20 @@ impl<'a> LayoutEngine<'a> {
     ) -> (f32, f32) {
         match node.node_type.as_str() {
             "BlankLine" => (0.0, y),
-            "Paragraph" => {
-                if let [only] = node.children_slice() {
-                    if only.node_type == "Image" {
-                        return self.layout_block(
-                            only,
-                            x,
-                            y,
-                            avail_width,
-                            list_depth,
-                            is_first,
-                            keep_bottom_margin,
-                        );
+            "Paragraph" | "LatexMathDisplay" => {
+                if node.node_type == "Paragraph" {
+                    if let [only] = node.children_slice() {
+                        if only.node_type == "Image" {
+                            return self.layout_block(
+                                only,
+                                x,
+                                y,
+                                avail_width,
+                                list_depth,
+                                is_first,
+                                keep_bottom_margin,
+                            );
+                        }
                     }
                 }
                 let p = &self.style().paragraph;
@@ -2027,5 +2033,34 @@ mod tests {
         )));
         assert_eq!(doc.images.len(), 1);
         assert_eq!(doc.images[0].alt_text, "Quarterly Chart");
+    }
+
+    #[test]
+    fn latex_math_display_lays_out_equation_source_as_paragraph() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "LatexMathDisplay", "children": [{ "type": "Text", "content": "E = mc^2" }] },
+                    { "type": "LatexMathDisplay", "content": "a^2 + b^2 = c^2" }
+                ]
+            },
+            "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 21 }
+            }
+        }))
+        .unwrap();
+
+        let doc = layout_document(&snap, Some(320.0));
+        let texts: Vec<&str> = doc
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                LaidOutItem::Paragraph(p) => Some(p.plain_text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["E = mc^2", "a^2 + b^2 = c^2"]);
+        assert!(doc.height > 0.0);
     }
 }

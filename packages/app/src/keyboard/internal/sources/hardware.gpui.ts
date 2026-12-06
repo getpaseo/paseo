@@ -43,6 +43,8 @@ export function subscribeHardwareKeyboard(
   };
 }
 export function setHardwareKeyboardOverlayKeys(_keys: readonly string[]): void {}
+// @react-native-gpui/core@paseo-4 moves Tab focus natively in node_view.rs without a claim API;
+// suppressing Tab focus changes for claimed shortcuts requires a runtime update.
 export function setHardwareKeyboardClaimedShortcuts(_shortcuts: readonly ClaimedShortcut[]): void {}
 
 /** A desktop window always has a keyboard. */
