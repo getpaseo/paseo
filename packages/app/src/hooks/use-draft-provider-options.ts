@@ -11,7 +11,13 @@ import {
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
+import {
+  mergeProviderPreferences,
+  projectPreferenceKey,
+  resolveScopedFormPreferences,
+  useFormPreferences,
+  type FormPreferenceScope,
+} from "./use-form-preferences";
 
 /**
  * Adapter between a draft's options model and the screen: it sends the model's complete options
@@ -19,6 +25,7 @@ import { mergeProviderPreferences, useFormPreferences } from "./use-form-prefere
  */
 export function useDraftProviderOptions(input: {
   serverId: string | null | undefined;
+  projectId?: string | null;
   provider: AgentProvider | null;
   /** The form's provider as it is now, which a render may not have reached yet. */
   getProvider: () => AgentProvider | null;
@@ -31,6 +38,7 @@ export function useDraftProviderOptions(input: {
   const { t } = useTranslation();
   const {
     serverId,
+    projectId,
     provider,
     getProvider,
     cwd,
@@ -39,17 +47,32 @@ export function useDraftProviderOptions(input: {
     thinkingOptionId,
     initialOptions,
   } = input;
+  const preferenceScope = useMemo<FormPreferenceScope | null>(
+    () => (serverId && projectId ? { serverId, projectId } : null),
+    [projectId, serverId],
+  );
+  const preferenceScopeKey = preferenceScope ? projectPreferenceKey(preferenceScope) : null;
   const [model] = useState(() =>
-    openDraftOptions({ provider, seed: initialOptions, currentProvider: getProvider }),
+    openDraftOptions({
+      provider,
+      seed: initialOptions,
+      scopeKey: preferenceScopeKey,
+      currentProvider: getProvider,
+    }),
   );
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const { preferences, updatePreferences } = useFormPreferences();
+  const scopedPreferences = useMemo(
+    () => resolveScopedFormPreferences(preferences, preferenceScope),
+    [preferenceScope, preferences],
+  );
   const normalizedCwd = cwd?.trim() || "";
-  const persisted = preferences.providerPreferences?.[provider ?? ""]?.options;
+  const persisted = scopedPreferences.providerPreferences?.[provider ?? ""]?.options;
 
   useEffect(() => model.observeProvider(provider), [model, provider]);
+  useEffect(() => model.observeScope(preferenceScopeKey), [model, preferenceScopeKey]);
   useEffect(() => model.setRemembered(persisted ?? {}), [model, persisted]);
 
   const ownOptions = ownDraftOptions(state);
@@ -109,13 +132,14 @@ export function useDraftProviderOptions(input: {
         mergeProviderPreferences({
           preferences: stored,
           provider: current,
+          scope: preferenceScope,
           updates: { options: { [key]: value } },
         }),
       ).catch((error) => {
         console.warn("[useDraftProviderOptions] persist option preference failed", error);
       });
     },
-    [getProvider, model, updatePreferences],
+    [getProvider, model, preferenceScope, updatePreferences],
   );
 
   const view = viewDraftOptions(state, { provider, requestKey });

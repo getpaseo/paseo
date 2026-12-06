@@ -44,6 +44,8 @@ export interface DraftOptionsModel {
   subscribe: (listener: () => void) => () => void;
   /** The provider the draft's form now has. A different one than the model's is a manual choice. */
   observeProvider: (provider: string | null) => void;
+  /** Moving to a different project/host drops draft option edits made for the previous target. */
+  observeScope: (scopeKey: string | null) => void;
   applyProfile: (profile: { provider: string; options: ProviderOptions }) => void;
   setRemembered: (remembered: ProviderOptions) => void;
   setOption: (key: string, value: unknown) => void;
@@ -54,6 +56,7 @@ export interface DraftOptionsModel {
 export function openDraftOptions(input: {
   provider: string | null;
   seed?: ProviderOptions;
+  scopeKey?: string | null;
   /**
    * The provider the draft's form has now. An edit belongs to it even before the screen has
    * rendered the change, so `setOption` observes it first.
@@ -68,6 +71,7 @@ export function openDraftOptions(input: {
     resolved: null,
     drawn: new Set(),
   };
+  let activeScopeKey: string | null = input.scopeKey ?? null;
   const listeners = new Set<() => void>();
 
   function publish(update: (current: DraftOptionsState) => DraftOptionsState): void {
@@ -86,6 +90,14 @@ export function openDraftOptions(input: {
     });
   }
 
+  function observeScope(scopeKey: string | null): void {
+    if (!scopeKey || scopeKey === activeScopeKey) return;
+    const previous = activeScopeKey;
+    activeScopeKey = scopeKey;
+    if (!previous) return;
+    publish((current) => ({ ...current, edits: {}, resolved: null, drawn: new Set() }));
+  }
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -95,6 +107,7 @@ export function openDraftOptions(input: {
       };
     },
     observeProvider,
+    observeScope,
     applyProfile: (profile) =>
       publish((current) => ({
         ...current,

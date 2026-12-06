@@ -128,10 +128,17 @@ export function useAgentProfilePicker(
 
   const persistSelection = useCallback(
     (resolved: MaterializedAgentProfile) => {
+      const session = serverId ? useSessionStore.getState().sessions[serverId] : undefined;
+      const agent = target.kind === "agent" ? session?.agents?.get(target.agentId) : undefined;
+      const projectId = agent?.workspaceId
+        ? (session?.workspaces?.get(agent.workspaceId)?.projectId ?? null)
+        : null;
+      const scope = serverId && projectId ? { serverId, projectId } : null;
       void updatePreferences((current) =>
         mergeCreateAgentSelectionPreferences({
           preferences: current,
           provider: resolved.provider,
+          scope,
           modelId: resolved.modelId,
           modeId: resolved.modeId,
           thinkingOptionId: resolved.thinkingOptionId,
@@ -141,7 +148,7 @@ export function useAgentProfilePicker(
         console.warn("[useAgentProfilePicker] persist profile selection failed", error);
       });
     },
-    [updatePreferences],
+    [serverId, target, updatePreferences],
   );
 
   const applyProfile = useCallback(

@@ -7,6 +7,7 @@ import type {
 import {
   mergeProviderPreferences,
   type FormPreferences,
+  type FormPreferenceScope,
   type ProviderPreferences,
 } from "@/hooks/use-form-preferences";
 import { findModelByReference } from "./model-catalog";
@@ -45,6 +46,7 @@ export interface AgentFormReducerState {
   resolution: AgentFormResolutionState;
   inputs?: {
     serverId: string | null;
+    preferenceScopeKey?: string | null;
     initialValues: FormInitialValues | undefined;
     active: boolean;
   };
@@ -72,6 +74,7 @@ export const SELECTABLE_PROVIDER_STATUSES = new Set<ProviderSnapshotEntry["statu
 interface AgentFormInputs {
   type: "INPUTS_CHANGED";
   serverId: string | null;
+  preferenceScopeKey?: string | null;
   isVisible: boolean;
   isCreateFlow: boolean;
   isPreferencesLoading: boolean;
@@ -233,11 +236,13 @@ function resolvePreferredModeId(input: {
 export function mergeSelectedComposerPreferences(args: {
   preferences: FormPreferences;
   provider: AgentProvider;
+  scope?: FormPreferenceScope | null;
   updates: Partial<ProviderPreferences>;
 }): FormPreferences {
   return mergeProviderPreferences({
     preferences: args.preferences,
     provider: args.provider,
+    scope: args.scope,
     updates: args.updates,
   });
 }
@@ -626,15 +631,17 @@ function receiveInputs(
   const active = action.isVisible && action.isCreateFlow;
   const previous = state.inputs;
   const initial = action.initialValues;
+  const preferenceScopeKey = action.preferenceScopeKey ?? null;
   const changed =
     previous?.active !== active ||
     previous.serverId !== action.serverId ||
+    (previous.preferenceScopeKey ?? null) !== preferenceScopeKey ||
     !sameInitialValues(previous.initialValues, initial);
   let next = state;
   if (changed) {
     next = {
       ...resolveAgentForm(state, { type: action.isVisible ? "REQUEST_RESOLUTION" : "RESET" }),
-      inputs: { serverId: action.serverId, initialValues: initial, active },
+      inputs: { serverId: action.serverId, preferenceScopeKey, initialValues: initial, active },
     };
   }
   if (!active || action.isPreferencesLoading || !action.serverId || !action.hasSnapshot)

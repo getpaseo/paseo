@@ -2,8 +2,14 @@ import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_FORM_PREFERENCES,
+  mergeProjectHostPreference,
   mergeProviderPreferences,
+  mergeScopedFormPreferences,
+  projectPreferenceKey,
+  resolveScopedFormPreferences,
   type FormPreferences,
+  type FormPreferenceScope,
+  type ProjectFormPreferences,
   type ProviderPreferences,
 } from "@/create-agent-preferences/preferences";
 import {
@@ -13,9 +19,15 @@ import {
 
 const FORM_PREFERENCES_QUERY_KEY = ["form-preferences"];
 
-export type { FormPreferences, ProviderPreferences };
+export type { FormPreferences, FormPreferenceScope, ProjectFormPreferences, ProviderPreferences };
 
-export { mergeProviderPreferences };
+export {
+  mergeProjectHostPreference,
+  mergeProviderPreferences,
+  mergeScopedFormPreferences,
+  projectPreferenceKey,
+  resolveScopedFormPreferences,
+};
 
 async function loadFormPreferences(): Promise<FormPreferences> {
   return createAgentPreferencesService.load();
