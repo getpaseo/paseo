@@ -845,6 +845,14 @@ export default function contribute(server) {
         usageAgents: {
           hasAgent: () => false,
           usageSession: () => null,
+          resolveLaunch: async () => ({
+            command: "/opt/omp/bin/omp",
+            args: [],
+            env: {
+              OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+              OMP_AUTH_BROKER_TOKEN: "global-secret-token",
+            },
+          }),
           providerEnvironments: () => [
             {
               provider: "omp",
@@ -870,7 +878,12 @@ export default function contribute(server) {
     await service.listUsageReports();
 
     expect(JSON.stringify(seenScopes)).not.toContain("secret-broker-token");
+    expect(JSON.stringify(seenScopes)).not.toContain("global-secret-token");
     expect(JSON.stringify(seenScopes)).not.toContain("OMP_AUTH_BROKER_URL");
+    expect(seenScopes).toContainEqual({
+      sourceId: "custom-omp",
+      scope: { kind: "global" },
+    });
     expect(seenScopes).toContainEqual({
       sourceId: "custom-omp",
       scope: { kind: "session", provider: "omp", env: { OMP_PROFILE: "broker" } },

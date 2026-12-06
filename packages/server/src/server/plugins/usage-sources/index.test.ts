@@ -2630,3 +2630,61 @@ test("fresh cached readings return while discovery refresh is slow", async () =>
   await reading;
   expect(returned).toBe(true);
 });
+
+test("listReports streams fast sources before a slow source finishes discovery", async () => {
+  let finishSlow!: (value: unknown) => void;
+  const slowStarted = new Promise<void>((resolve) => {
+    void resolve;
+  });
+  let markSlowStarted!: () => void;
+  const slowDiscovering = new Promise<void>((resolve) => {
+    markSlowStarted = resolve;
+  });
+  void slowStarted;
+
+  const registry = new UsageSourceRegistry(Date.now, 300_000, { warn: () => {} });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async () => [{ key: "native", label: "native@example.com", input: "/claude" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "5-hour", usedPct: 22 }],
+    }),
+  });
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: () => {
+      markSlowStarted();
+      return new Promise((resolve) => {
+        finishSlow = resolve;
+      });
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const streamed: string[] = [];
+  const listPromise = registry.listReports({
+    onReport: (entry) => streamed.push(entry.id),
+  });
+
+  await slowDiscovering;
+  await expect.poll(() => streamed, { timeout: 1_000 }).toEqual(["claude:native"]);
+
+  finishSlow([
+    {
+      key: "acct",
+      label: "Anthropic · broker@example.com",
+      input: { accountKey: "acct" },
+      report: { status: "available", windows: [{ id: "5h", label: "5 Hour", usedPct: 5 }] },
+    },
+  ]);
+
+  const all = await listPromise;
+  expect(streamed).toEqual(["claude:native", "omp:acct"]);
+  expect(all.map((entry) => entry.id)).toEqual(["claude:native", "omp:acct"]);
+});

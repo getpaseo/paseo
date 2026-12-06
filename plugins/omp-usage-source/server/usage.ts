@@ -2,6 +2,7 @@ import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import {
   balanceToneFromRemaining,
   hashAccountKey,
+  isWrapperLaunch,
   toneFromUsedPct,
   unavailable,
   windowFromUsedPct,
@@ -172,17 +173,32 @@ function unreportedIdentityParts(account: OmpAccountWithoutUsage): AccountIdenti
   };
 }
 
-function extractCliProfile(args: readonly string[]): string | undefined {
+function parseProfileArgs(args: readonly string[]): {
+  profile: string | undefined;
+  otherArgs: string[];
+} {
+  let profile: string | undefined;
+  const otherArgs: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
-    if (arg === "--profile") return nonEmptyString(args[i + 1]);
-    if (arg.startsWith("--profile=")) return nonEmptyString(arg.slice("--profile=".length));
+    if (arg === "--profile") {
+      profile = nonEmptyString(args[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--profile=")) {
+      profile = nonEmptyString(arg.slice("--profile=".length));
+      continue;
+    }
+    otherArgs.push(arg);
   }
-  return undefined;
+  return { profile, otherArgs };
 }
 
-function resolveOmpProfile(launch: ProviderLaunch): string | undefined {
-  const cliProfile = extractCliProfile(launch.args);
+function resolveOmpProfile(
+  launch: ProviderLaunch,
+  cliProfile: string | undefined,
+): string | undefined {
   if (cliProfile !== undefined) return cliProfile;
   if (launch.env.OMP_PROFILE !== undefined) return nonEmptyString(launch.env.OMP_PROFILE);
   return nonEmptyString(launch.env.PI_PROFILE);
@@ -201,16 +217,28 @@ function normalizeBrokerUrl(raw: string): string {
 /**
  * Stable identity for the OMP credential store targeted by a launch, ignoring unrelated env
  * overrides (such as `TZ` or `PATH`) so stored credentials without OAuth identity deduplicate
- * cleanly across custom OMP providers pointing at the same store.
+ * cleanly across custom OMP providers pointing at the same store. When a custom wrapper command
+ * or extra non-profile arguments are configured, include them so wrappers that select different
+ * stores internally never collide.
  */
 function ompStoreIdentity(launch: ProviderLaunch): string {
-  const profile = resolveOmpProfile(launch);
+  const { profile: cliProfile, otherArgs } = parseProfileArgs(launch.args);
+  const profile = resolveOmpProfile(launch, cliProfile);
+  const customCommand =
+    otherArgs.length > 0 ||
+    isWrapperLaunch({
+      launch: { command: launch.command, args: otherArgs },
+      expectedBinary: "omp",
+    })
+      ? { command: launch.command, args: otherArgs }
+      : undefined;
   const brokerUrl = nonEmptyString(launch.env.OMP_AUTH_BROKER_URL);
   if (brokerUrl) {
     return JSON.stringify({
       kind: "broker",
       url: normalizeBrokerUrl(brokerUrl),
       ...(profile ? { profile } : {}),
+      ...(customCommand ? { customCommand } : {}),
     });
   }
   const dirKeys = [
@@ -229,6 +257,7 @@ function ompStoreIdentity(launch: ProviderLaunch): string {
   return JSON.stringify({
     kind: "local",
     ...(profile ? { profile } : {}),
+    ...(customCommand ? { customCommand } : {}),
     dirs,
   });
 }

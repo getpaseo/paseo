@@ -1070,4 +1070,102 @@ describe("OmpUsageSource", () => {
     expect(reports).toHaveLength(2);
     expect(new Set(reports.map((entry) => entry.id)).size).toBe(2);
   });
+
+  test("preserves separate credential-ID-only reports across distinct custom OMP wrapper commands", async () => {
+    const wrapperA = await writeFakeOmp(
+      "fake-omp-wrapper-a.mjs",
+      `
+      process.stdout.write(JSON.stringify({
+        generatedAt: 1750000000000,
+        reports: [{
+          provider: "synthetic",
+          fetchedAt: 1750000000000,
+          limits: [{
+            id: "synthetic:5h",
+            label: "5 Hour",
+            scope: { provider: "synthetic", windowId: "5h", shared: true },
+            window: { id: "5h", label: "5 Hour", durationMs: 18000000, resetsAt: 1750018000000 },
+            amount: { usedFraction: 0.15, unit: "percent" },
+            status: "ok",
+          }],
+          metadata: { credentialId: 7 },
+        }],
+        accountsWithoutUsage: [],
+      }));
+      `,
+    );
+    const wrapperB = await writeFakeOmp(
+      "fake-omp-wrapper-b.mjs",
+      `
+      process.stdout.write(JSON.stringify({
+        generatedAt: 1750000000000,
+        reports: [{
+          provider: "synthetic",
+          fetchedAt: 1750000000000,
+          limits: [{
+            id: "synthetic:5h",
+            label: "5 Hour",
+            scope: { provider: "synthetic", windowId: "5h", shared: true },
+            window: { id: "5h", label: "5 Hour", durationMs: 18000000, resetsAt: 1750018000000 },
+            amount: { usedFraction: 0.85, unit: "percent" },
+            status: "warning",
+          }],
+          metadata: { credentialId: 7 },
+        }],
+        accountsWithoutUsage: [],
+      }));
+      `,
+    );
+
+    const home = join(tempDir, "home");
+    const ompSource = new OmpUsageSource({ baseEnv: { PATH: process.env.PATH ?? "", HOME: home } });
+    const registry = new UsageSourceRegistry(
+      Date.now,
+      300_000,
+      { warn: () => {} },
+      {
+        hasAgent: () => false,
+        usageSession: () => null,
+        providerEnvironments: () => [
+          {
+            provider: "omp",
+            label: "OMP (Store A)",
+            env: { PATH: process.env.PATH ?? "", HOME: home },
+            configuredEnvKeys: [],
+            launch: { command: process.execPath, args: [wrapperA] },
+          },
+          {
+            provider: "omp",
+            label: "OMP (Store B)",
+            env: { PATH: process.env.PATH ?? "", HOME: home },
+            configuredEnvKeys: [],
+            launch: { command: process.execPath, args: [wrapperB] },
+          },
+        ],
+      },
+    );
+    registry.register({
+      id: "omp",
+      label: "Oh My Pi",
+      provider: "omp",
+      providers: ["omp"],
+      discover: (scope) =>
+        ompSource.discover(
+          scope.kind === "global"
+            ? { kind: "global", launch: commandLaunch(join(tempDir, "missing-global-omp")) }
+            : scope,
+        ),
+      fetch: (input) => ompSource.fetch(input),
+    });
+
+    const reports = await registry.listReports();
+    expect(reports).toHaveLength(2);
+    expect(
+      reports
+        .map((entry) =>
+          entry.report.status === "available" ? entry.report.windows[0]?.usedPct : null,
+        )
+        .sort((a, b) => (a ?? 0) - (b ?? 0)),
+    ).toEqual([15, 85]);
+  });
 });

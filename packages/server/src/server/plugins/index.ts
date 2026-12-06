@@ -857,11 +857,12 @@ export class PluginService {
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
             const launch =
-              scope.kind === "global" && source.provider
+              scope.kind === "global" && ownsProviderLaunch && source.provider
                 ? await this.dependencies.usageAgents?.resolveLaunch?.(source.provider)
                 : undefined;
             const scoped =
-              scope.kind === "session" && source.provider !== scope.provider
+              scope.kind === "session" &&
+              (!ownsProviderLaunch || source.provider !== scope.provider)
                 ? {
                     kind: "session" as const,
                     provider: scope.provider,
