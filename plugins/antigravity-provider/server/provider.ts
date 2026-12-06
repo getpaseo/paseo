@@ -217,6 +217,9 @@ export function createAntigravityProvider(): ProviderRegistration {
             input.CronExpression.trim().length > 0;
           return !recurringSchedule;
         },
+        // agy takes a session/prompt sent during a turn into that turn: it answers the pending
+        // prompt with end_turn and carries on under the new one.
+        steerPendingPrompt: true,
       },
       autoAcceptMode: {
         mode: {
