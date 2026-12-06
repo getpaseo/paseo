@@ -107,6 +107,7 @@ const prStates = { OPEN: "open", CLOSED: "closed", MERGED: "merged" } as const;
 const prSchema = z.object({
   state: z.enum(["OPEN", "CLOSED", "MERGED"]),
   headRefOid: z.string(),
+  mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
   reviewDecision: z.string().nullable(),
   statusCheckRollup: rollupSchema.nullable(),
   comments: pageSchema,
@@ -218,7 +219,7 @@ export async function readGitHubChangeRequests(
       selection: pullRequest(
         url,
         `
-        state headRefOid reviewDecision
+        state headRefOid reviewDecision mergeable
         statusCheckRollup { state ${connection("contexts", GITHUB_POLL_CHECK_CONTEXT_FIELDS)} }
         ${conversation()}
         ${connection("reviews", reviewFields)}
@@ -231,6 +232,7 @@ export async function readGitHubChangeRequests(
         const snapshot: ChangeRequestSnapshot = {
           state: prStates[pr.state],
           headSha: pr.headRefOid,
+          hasConflicts: pr.mergeable === "UNKNOWN" ? undefined : pr.mergeable === "CONFLICTING",
           checksState: checkState(pr.statusCheckRollup?.state ?? null),
           checks: [],
           reviewDecision: pr.reviewDecision,

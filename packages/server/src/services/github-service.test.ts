@@ -5291,6 +5291,7 @@ describe("exact GitHub pull request observations", () => {
     const pr = {
       state: "OPEN",
       headRefOid: "abc",
+      mergeable: "CONFLICTING",
       reviewDecision: null,
       statusCheckRollup: null,
       comments: empty,
@@ -5341,6 +5342,7 @@ describe("exact GitHub pull request observations", () => {
       service.changeRequests.observe("https://github.com/owner/repo/pull/2", callbacks);
       await vi.advanceTimersByTimeAsync(25);
       expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({ hasConflicts: true, checks: [] });
       expect(errors).toHaveLength(1);
       expect(runner.calls).toHaveLength(2);
       expect(runner.calls[0]?.args.at(-1)).toContain("pullRequest(number: 1)");
@@ -5401,6 +5403,7 @@ it("batches co-due workspace discovery and exact PR reads with one check rollup"
             state: "SUCCESS",
             contexts: { nodes: [{ ...rollup, targetUrl }, check], pageInfo },
           },
+          mergeable: "MERGEABLE",
           reviewDecision: null,
           comments: { nodes: [], pageInfo },
           reviews: { nodes: [], pageInfo },
@@ -5490,6 +5493,7 @@ it("skips pagination after the last exact observer releases its PR", async () =>
             state: "OPEN",
             headRefOid: "abc",
             statusCheckRollup: null,
+            mergeable: "UNKNOWN",
             reviewDecision: null,
             comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more-comments" } },
             reviews: empty,

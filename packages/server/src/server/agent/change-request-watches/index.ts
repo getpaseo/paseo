@@ -76,6 +76,9 @@ function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
   ) {
     changes.push(`Checks passed on ${next.headSha}.`);
   }
+  if (next.state === "open" && next.hasConflicts && !previous.hasConflicts) {
+    changes.push(`Change request has merge conflicts with its base branch on ${next.headSha}.`);
+  }
   for (const activity of next.activity) {
     if (seen.has(activity.id)) continue;
     changes.push(activity.message ?? `New ${activity.kind}: ${activity.url}`);
@@ -287,6 +290,10 @@ export function createChangeRequestWatches(deps: Dependencies) {
           }
           const { changes, seenActivity } = describeUpdate(group, snapshot);
           const { activity: _activity, ...status } = snapshot;
+          // GitHub can temporarily be unsure while recomputing mergeability for the same head.
+          if (status.headSha === group.snapshot.headSha) {
+            status.hasConflicts ??= group.snapshot.hasConflicts;
+          }
           if (!changes.length) {
             if (JSON.stringify(status) !== JSON.stringify(group.snapshot)) {
               await commit({ ...group, snapshot: status });
@@ -411,6 +418,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
           url,
           state: snapshot.state,
           headSha: snapshot.headSha,
+          hasConflicts: snapshot.hasConflicts,
           checksState: snapshot.checksState,
           checks: snapshot.checks,
           reviewDecision: snapshot.reviewDecision,

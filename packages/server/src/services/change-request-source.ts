@@ -9,6 +9,7 @@ const changeRequestCheckSchema = z.object({
 export const changeRequestStatusSchema = z.object({
   state: z.enum(["open", "closed", "merged"]),
   headSha: z.string(),
+  hasConflicts: z.boolean().optional(),
   checksState: z.enum(["pending", "failed", "passed", "neutral"]),
   checks: z.array(changeRequestCheckSchema),
   reviewDecision: z.string().nullable(),

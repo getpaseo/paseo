@@ -184,6 +184,38 @@ test("lists and stops each agent's subscription through the background work regi
   }
 });
 
+test("notifies once when a watched PR has merge conflicts and no checks", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const h = createHarness(home);
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    const observer = h.observations.get(url)!;
+    const quiet = { ...initial, checksState: "neutral" as const, headSha: "bbb" };
+    const conflicting = { ...quiet, hasConflicts: true };
+    await observer.snapshot(conflicting);
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([
+      { recipientId: "first", prompt: expect.stringContaining("merge conflicts") },
+    ]);
+
+    await observer.snapshot(quiet);
+    await observer.snapshot(conflicting);
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+    await expect(h.watches.subscribe("first", url)).resolves.toMatchObject({ hasConflicts: true });
+
+    await observer.snapshot({ ...quiet, hasConflicts: false });
+    await observer.snapshot(conflicting);
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(2);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test.each([false, true])(
   "shares the next turn with a child report when unsubscribe is %s",
   async (unsubscribe) => {
