@@ -156,7 +156,7 @@ describe("GPUI DiffSurface", () => {
     expect(markup).not.toContain("diff-line-");
   });
 
-  it("lays out removed and added lines side by side in split layout", () => {
+  it("renders split preferences as unified rows", () => {
     const markup = renderSurface({
       displayPreferences: {
         layout: "split",
@@ -166,9 +166,8 @@ describe("GPUI DiffSurface", () => {
       },
     });
 
-    expect(markup).toContain('data-testid="diff-split-row"');
-    expect(markup).toContain("hello");
-    expect(markup).toContain("hi");
+    expect(markup).toContain('data-testid="diff-line-remove"');
+    expect(markup).toContain('data-testid="diff-line-add"');
   });
 
   it("keeps scrollable space below the last line for floating controls", () => {

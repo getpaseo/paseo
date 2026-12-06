@@ -3,16 +3,16 @@ import { useTranslation } from "react-i18next";
 import { ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { lineNumberGutterWidth } from "@/components/code-insets";
-import { buildSplitDiffRows, buildUnifiedDiffLines } from "@/utils/diff-layout";
+import { buildUnifiedDiffLines } from "@/utils/diff-layout";
 import { compactHighlightTokens, formatDiffContentText } from "@/utils/diff-rendering";
 import { DocumentFileHeader } from "./document-file-header";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
 // views and text. The canvas-only features of the mobile surface (inline review threads,
-// drag selection, scroll-to-file) are not part of it.
+// drag selection, scroll-to-file) are not part of it. It always lays lines out unified: the
+// split layout is offered only where `isWeb` holds, so callers never pass it on GPUI.
 
-type Layout = DiffSurfaceProps["displayPreferences"]["layout"];
 type LineType = "add" | "remove" | "context" | "header";
 
 interface CodeStyle {
@@ -27,10 +27,6 @@ interface LineCell {
   lineNumber: number | null;
   tokens?: ParsedDiffFile["hunks"][number]["lines"][number]["tokens"];
 }
-
-type DiffBodyRow =
-  | { kind: "single"; key: string; cell: LineCell }
-  | { kind: "split"; key: string; left: LineCell | null; right: LineCell | null };
 
 const MONOSPACE = "monospace";
 const CODE_PADDING = 8;
@@ -92,7 +88,6 @@ function FileSection({ file, fileIndex, surface, code }: FileSectionProps) {
       {isCollapsed ? null : (
         <FileBody
           file={file}
-          layout={surface.displayPreferences.layout}
           wrapLines={surface.displayPreferences.wrapLines}
           palette={surface.palette}
           code={code}
@@ -104,21 +99,20 @@ function FileSection({ file, fileIndex, surface, code }: FileSectionProps) {
 
 interface FileBodyProps {
   file: ParsedDiffFile;
-  layout: Layout;
   wrapLines: boolean;
   palette: DiffPalette;
   code: CodeStyle;
 }
 
-const FileBody = memo(function FileBody({ file, layout, wrapLines, palette, code }: FileBodyProps) {
+const FileBody = memo(function FileBody({ file, wrapLines, palette, code }: FileBodyProps) {
   const { t } = useTranslation();
   const bodyStyle = useMemo<ViewStyle>(
     () => ({ borderTopWidth: StyleSheet.hairlineWidth, borderColor: palette.border }),
     [palette.border],
   );
   const rows = useMemo(
-    () => (file.status === "binary" || file.status === "too_large" ? [] : bodyRows(file, layout)),
-    [file, layout],
+    () => (file.status === "binary" || file.status === "too_large" ? [] : bodyRows(file)),
+    [file],
   );
   const gutterWidth = useMemo(
     () => lineNumberGutterWidth(maxLineNumber(file), code.fontSize),
@@ -139,28 +133,16 @@ const FileBody = memo(function FileBody({ file, layout, wrapLines, palette, code
     );
   }
 
-  const lines = rows.map((row) =>
-    row.kind === "single" ? (
-      <LineRow
-        key={row.key}
-        cell={row.cell}
-        palette={palette}
-        code={code}
-        gutterWidth={gutterWidth}
-        wrapLines={wrapLines}
-      />
-    ) : (
-      <SplitRow
-        key={row.key}
-        left={row.left}
-        right={row.right}
-        palette={palette}
-        code={code}
-        gutterWidth={gutterWidth}
-        wrapLines={wrapLines}
-      />
-    ),
-  );
+  const lines = rows.map((row) => (
+    <LineRow
+      key={row.key}
+      cell={row.cell}
+      palette={palette}
+      code={code}
+      gutterWidth={gutterWidth}
+      wrapLines={wrapLines}
+    />
+  ));
   if (wrapLines) return <View style={bodyStyle}>{lines}</View>;
   return (
     <ScrollView horizontal style={bodyStyle} contentContainerStyle={styles.unwrappedContent}>
@@ -169,20 +151,8 @@ const FileBody = memo(function FileBody({ file, layout, wrapLines, palette, code
   );
 });
 
-function bodyRows(file: ParsedDiffFile, layout: Layout): DiffBodyRow[] {
-  if (layout === "split") {
-    return buildSplitDiffRows(file).map((row, index) =>
-      row.kind === "header"
-        ? {
-            kind: "single",
-            key: `header-${row.hunkIndex}-${index}`,
-            cell: { type: "header", content: row.content, lineNumber: null },
-          }
-        : { kind: "split", key: `pair-${index}`, left: row.left, right: row.right },
-    );
-  }
+function bodyRows(file: ParsedDiffFile): Array<{ key: string; cell: LineCell }> {
   return buildUnifiedDiffLines(file).map((entry) => ({
-    kind: "single",
     key: entry.key,
     cell: {
       type: entry.line.type,
@@ -211,23 +181,6 @@ function LineRow({ cell, ...rest }: CellProps & { cell: LineCell }) {
   return (
     <View testID={`diff-line-${cell.type}`} style={rowStyle(cell.type, rest.palette)}>
       <LineCellContent cell={cell} {...rest} />
-    </View>
-  );
-}
-
-function SplitRow({
-  left,
-  right,
-  ...rest
-}: CellProps & { left: LineCell | null; right: LineCell | null }) {
-  return (
-    <View testID="diff-split-row" style={styles.splitRow}>
-      <View style={[styles.splitColumn, rowStyle(left?.type, rest.palette)]}>
-        {left ? <LineCellContent cell={left} {...rest} /> : null}
-      </View>
-      <View style={[styles.splitColumn, rowStyle(right?.type, rest.palette)]}>
-        {right ? <LineCellContent cell={right} {...rest} /> : null}
-      </View>
     </View>
   );
 }
@@ -296,10 +249,9 @@ function ColoredText({
   return <Text style={style}>{children}</Text>;
 }
 
-function rowStyle(type: LineType | undefined, palette: DiffPalette): ViewStyle {
+function rowStyle(type: LineType, palette: DiffPalette): ViewStyle {
   if (type === "add") return { backgroundColor: palette.additionBackground };
   if (type === "remove") return { backgroundColor: palette.deletionBackground };
-  if (type === undefined) return { backgroundColor: palette.emptyBackground };
   return {};
 }
 
@@ -314,8 +266,6 @@ const styles = StyleSheet.create({
   status: { paddingHorizontal: 12, paddingVertical: 12 },
   unwrappedContent: { minWidth: "100%" },
   unwrappedRows: { minWidth: "100%", alignSelf: "flex-start" },
-  splitRow: { flexDirection: "row", alignItems: "stretch" },
-  splitColumn: { flex: 1, minWidth: 0 },
   cell: { flexDirection: "row", alignItems: "flex-start" },
   gutter: { textAlign: "right", paddingRight: 4, flexShrink: 0 },
   code: { flex: 1, minWidth: 0 },
