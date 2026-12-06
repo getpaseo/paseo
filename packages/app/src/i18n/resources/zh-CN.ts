@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  hostInputDropped: {
+    terminal: "主机繁忙，部分终端输入已丢弃",
+    voice: "主机繁忙，部分语音输入已丢弃",
+    routed: "主机繁忙，部分路由会话数据已丢弃",
+    push: "主机繁忙，推送通知注册请求已丢弃",
+    generic: "主机繁忙，部分输入已丢弃",
+  },
   pluginCombobox: {
     searching: "搜索中…",
     empty: "无结果",

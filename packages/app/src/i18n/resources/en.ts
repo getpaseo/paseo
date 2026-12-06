@@ -1,6 +1,13 @@
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  hostInputDropped: {
+    terminal: "Host is busy — some terminal input was dropped",
+    voice: "Host is busy — some voice audio was dropped",
+    routed: "Host is busy — some routed session data was dropped",
+    push: "Host is busy — push registration was dropped",
+    generic: "Host is busy — some input was dropped",
+  },
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",

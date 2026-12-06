@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
+  hostInputDropped: {
+    terminal: "O host está ocupado e descartou parte da entrada do terminal",
+    voice: "O host está ocupado e descartou parte do áudio de voz",
+    routed: "O host está ocupado e descartou parte dos dados da sessão roteada",
+    push: "O host está ocupado e descartou o registro de notificações push",
+    generic: "O host está ocupado e descartou parte da entrada",
+  },
   pluginCombobox: {
     searching: "Pesquisando…",
     empty: "Nenhum resultado",

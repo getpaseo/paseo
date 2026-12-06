@@ -108,6 +108,17 @@ function notifyVoiceAbortFailure(
   }
 }
 
+const RESOURCE_LIMIT_TOAST_INTERVAL_MS = 10_000;
+const resourceLimitToastKeys = new Map<
+  string | undefined,
+  `hostInputDropped.${"terminal" | "voice" | "routed" | "push"}`
+>([
+  ["terminal_input", "hostInputDropped.terminal"],
+  ["voice_audio_chunk", "hostInputDropped.voice"],
+  ["hosts.route.frame.request", "hostInputDropped.routed"],
+  ["register_push_token", "hostInputDropped.push"],
+]);
+
 interface SessionProviderSharedProps {
   children: ReactNode;
   serverId: string;
@@ -143,6 +154,21 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     useHostFeature(serverId, "pluginNotifications") ||
     client.getLastServerInfoMessage()?.features?.pluginNotifications === true;
   const toast = useToast();
+
+  const lastResourceLimitToastAt = useRef(new Map<string, number>());
+  useEffect(() => {
+    return client.subscribe((event) => {
+      if (event.type !== "resource_limit_notice") return;
+
+      const key = resourceLimitToastKeys.get(event.requestType) ?? "hostInputDropped.generic";
+      const now = performance.now();
+      const lastShown = lastResourceLimitToastAt.current.get(key) ?? -Infinity;
+      if (now - lastShown < RESOURCE_LIMIT_TOAST_INTERVAL_MS) return;
+
+      lastResourceLimitToastAt.current.set(key, now);
+      toast.show(t(key), { variant: "warning" });
+    });
+  }, [client, t, toast]);
 
   // Zustand store actions
   const setIsPlayingAudio = useSessionStore((state) => state.setIsPlayingAudio);

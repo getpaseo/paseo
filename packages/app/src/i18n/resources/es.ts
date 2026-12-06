@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
+  hostInputDropped: {
+    terminal: "El anfitrión está ocupado y descartó parte de la entrada de la terminal",
+    voice: "El anfitrión está ocupado y descartó parte del audio de voz",
+    routed: "El anfitrión está ocupado y descartó parte de los datos de la sesión enrutada",
+    push: "El anfitrión está ocupado y descartó el registro de notificaciones push",
+    generic: "El anfitrión está ocupado y descartó parte de la entrada",
+  },
   pluginCombobox: {
     searching: "Buscando…",
     empty: "Sin resultados",

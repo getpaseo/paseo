@@ -2,6 +2,13 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
+  hostInputDropped: {
+    terminal: "ホストが処理中のため、ターミナル入力の一部が破棄されました",
+    voice: "ホストが処理中のため、音声入力の一部が破棄されました",
+    routed: "ホストが処理中のため、ルーティングされたセッションデータの一部が破棄されました",
+    push: "ホストが処理中のため、プッシュ通知の登録が破棄されました",
+    generic: "ホストが処理中のため、入力の一部が破棄されました",
+  },
   pluginCombobox: {
     searching: "検索中…",
     empty: "結果がありません",
