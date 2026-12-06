@@ -1,9 +1,21 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
+import { setImmediate } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import type {
+  ProviderConnection,
+  ProviderEvent,
+  ProviderInput,
+} from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAntigravityProvider } from "./provider.js";
+import { z } from "zod";
+import {
+  createAntigravityProvider,
+  normalizeAntigravityListedCwd,
+  wrapListedSessionCwdConnection,
+  type ListedCwdStatResult,
+} from "./provider.js";
 
 const directories: string[] = [];
 
@@ -1640,3 +1652,671 @@ it.each([
     }
   },
 );
+
+interface FakeStatEntries {
+  directories?: ReadonlySet<string>;
+  files?: ReadonlySet<string>;
+  errors?: ReadonlyMap<string, Error>;
+}
+
+const capturedRequestSchema = z.object({
+  method: z.string(),
+  params: z
+    .object({
+      cwd: z.string().optional(),
+    })
+    .optional(),
+});
+
+function makeErrnoError(code: string, target: string): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(`${code}: ${target}`);
+  error.code = code;
+  return error;
+}
+
+function createDeferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function createFakeStat(entries: FakeStatEntries) {
+  const calls: string[] = [];
+  async function statPath(target: string): Promise<ListedCwdStatResult> {
+    calls.push(target);
+    const configuredError = entries.errors?.get(target);
+    if (configuredError) throw configuredError;
+    if (entries.directories?.has(target)) return { isDirectory: () => true };
+    if (entries.files?.has(target)) return { isDirectory: () => false };
+    throw makeErrnoError("ENOENT", target);
+  }
+  return { statPath, calls };
+}
+
+function createFakeConnection() {
+  const listeners = new Set<(event: ProviderEvent) => void>();
+  const sentInputs: ProviderInput[] = [];
+  let unsubscribedCount = 0;
+  let closeCalls = 0;
+  let closeResult: () => Promise<void> = async () => undefined;
+
+  const connection: ProviderConnection = {
+    version: 1,
+    capabilities: ["session.list"],
+    async send(input) {
+      sentInputs.push(input);
+    },
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => {
+        if (listeners.delete(listener)) unsubscribedCount += 1;
+      };
+    },
+    close() {
+      closeCalls += 1;
+      return closeResult();
+    },
+  };
+
+  return {
+    connection,
+    emit(event: ProviderEvent) {
+      for (const listener of Array.from(listeners)) listener(event);
+    },
+    getListenerCount: () => listeners.size,
+    getUnsubscribedCount: () => unsubscribedCount,
+    getCloseCalls: () => closeCalls,
+    getSentInputs: () => sentInputs,
+    setCloseResult(factory: () => Promise<void>) {
+      closeResult = factory;
+    },
+  };
+}
+
+function findSessionsEvent(events: readonly ProviderEvent[]) {
+  return events.find((event) => event.type === "sessions");
+}
+
+function findSessionOpenOutcome(events: readonly ProviderEvent[], requestId: string) {
+  return events.find(
+    (event) =>
+      (event.type === "session.ready" || event.type === "request.failed") &&
+      event.requestId === requestId,
+  );
+}
+
+describe("normalizeAntigravityListedCwd", () => {
+  it("repairs Windows leading-slash drive paths and UNC slash paths without filesystem I/O", async () => {
+    const { statPath, calls } = createFakeStat({});
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/paseo", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\paseo");
+    await expect(
+      normalizeAntigravityListedCwd("/D:\\Gits\\paseo\\", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\paseo");
+    await expect(
+      normalizeAntigravityListedCwd("/D:", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\");
+    await expect(
+      normalizeAntigravityListedCwd("//server/share/repo/", { platform: "win32", statPath }),
+    ).resolves.toBe("\\\\server\\share\\repo");
+    await expect(
+      normalizeAntigravityListedCwd("//server/share/", { platform: "win32", statPath }),
+    ).resolves.toBe("\\\\server\\share\\");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/paseo", { platform: "linux", statPath }),
+    ).resolves.toBe("/D:/Gits/paseo");
+    await expect(
+      normalizeAntigravityListedCwd("//server/share/repo", { platform: "linux", statPath }),
+    ).resolves.toBe("//server/share/repo");
+    expect(calls).toEqual([]);
+  });
+
+  it("converts file:// URIs once without running ambiguous percent-decoding afterward", async () => {
+    const { statPath, calls } = createFakeStat({});
+    await expect(
+      normalizeAntigravityListedCwd("file:///D:/Gits/paseo/", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\paseo");
+    await expect(
+      normalizeAntigravityListedCwd("file:///D%3A/Gits/My%20Repo", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\My Repo");
+    await expect(
+      normalizeAntigravityListedCwd("file:///d%3a/", { platform: "win32", statPath }),
+    ).resolves.toBe("d:\\");
+    await expect(
+      normalizeAntigravityListedCwd("file://server/share/foo%20bar/", {
+        platform: "win32",
+        statPath,
+      }),
+    ).resolves.toBe("\\\\server\\share\\foo bar");
+    await expect(
+      normalizeAntigravityListedCwd("file:///D:/Gits/a%2520b", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\a%20b");
+    await expect(
+      normalizeAntigravityListedCwd("file://bad-url/%ZZ", { platform: "win32", statPath }),
+    ).resolves.toBe("file://bad-url/%ZZ");
+    expect(calls).toEqual([]);
+  });
+
+  it("normalizes percent-encoded Windows drive colons and UTF-8 segments before statting", async () => {
+    const { statPath } = createFakeStat({
+      directories: new Set([
+        "D:\\Gits\\paseo",
+        "d:\\",
+        "D:\\Gits\\My Repo 中文",
+        "/repo/My Repo 中文",
+      ]),
+    });
+    await expect(
+      normalizeAntigravityListedCwd("/D%3A/Gits/paseo", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\paseo");
+    await expect(
+      normalizeAntigravityListedCwd("/d%3a", { platform: "win32", statPath }),
+    ).resolves.toBe("d:\\");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/My%20Repo%20%E4%B8%AD%E6%96%87", {
+        platform: "win32",
+        statPath,
+      }),
+    ).resolves.toBe("D:\\Gits\\My Repo 中文");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/My%20Repo%20%E4%B8%AD%E6%96%87", {
+        platform: "linux",
+        statPath,
+      }),
+    ).resolves.toBe("/repo/My Repo 中文");
+  });
+
+  it("preserves literal percent directories, double-encoded names, and special URL characters", async () => {
+    const { statPath } = createFakeStat({
+      directories: new Set([
+        "D:\\Gits\\foo%20bar",
+        "D:\\Gits\\foo bar",
+        "D:\\Gits\\a%20b",
+        "D:\\Gits\\a b",
+        "D:\\Gits\\c#?+d",
+      ]),
+    });
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/foo%20bar", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\foo%20bar");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/a%2520b", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\a%20b");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/c%23%3F+d", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\c#?+d");
+  });
+
+  it("handles malformed escapes, deleted paths, regular files, permission errors, and unexpected errors", async () => {
+    const { statPath, calls } = createFakeStat({
+      directories: new Set(["/repo/long name", "/repo/invalid name", "/repo/file-or-dir raw"]),
+      files: new Set(["/repo/file-or-dir%20raw", "/repo/only file"]),
+      errors: new Map([
+        ["/repo/secret%20dir", makeErrnoError("EACCES", "/repo/secret%20dir")],
+        ["/repo/perm%20dir", makeErrnoError("EPERM", "/repo/perm%20dir")],
+        ["/repo/decoded denied", makeErrnoError("EACCES", "/repo/decoded denied")],
+        ["/repo/decoded perm", makeErrnoError("EPERM", "/repo/decoded perm")],
+        ["/repo/long%20name", makeErrnoError("ENAMETOOLONG", "/repo/long%20name")],
+        ["/repo/invalid%20name", makeErrnoError("EINVAL", "/repo/invalid%20name")],
+        ["/repo/bad%20io", makeErrnoError("EIO", "/repo/bad%20io")],
+        ["/repo/type%20err", new TypeError("invalid stat target")],
+      ]),
+    });
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/bad%ZZ%20name", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\bad%ZZ%20name");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/%E0%A4%A", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\%E0%A4%A");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/%FF", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\%FF");
+    expect(calls).toEqual([]);
+
+    await expect(
+      normalizeAntigravityListedCwd("/repo/secret%20dir", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/secret%20dir");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/perm%20dir", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/perm%20dir");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/decoded%20denied", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/decoded%20denied");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/decoded%20perm", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/decoded%20perm");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/long%20name", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/long name");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/invalid%20name", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/invalid name");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/file-or-dir%20raw", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/file-or-dir raw");
+    await expect(
+      normalizeAntigravityListedCwd("/D:/Gits/deleted%20repo", { platform: "win32", statPath }),
+    ).resolves.toBe("D:\\Gits\\deleted%20repo");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/only%20file", { platform: "linux", statPath }),
+    ).resolves.toBe("/repo/only%20file");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/bad%20io", { platform: "linux", statPath }),
+    ).rejects.toThrow("EIO");
+    await expect(
+      normalizeAntigravityListedCwd("/repo/type%20err", { platform: "linux", statPath }),
+    ).rejects.toThrow(TypeError);
+  });
+
+  it("preserves a symlink-to-directory path without dereferencing it to its target", async () => {
+    const workspaceRoot = await mkdtemp(path.join(tmpdir(), "paseo-agy-symlink-"));
+    directories.push(workspaceRoot);
+    const targetDir = path.join(workspaceRoot, "Target Project");
+    const linkDir = path.join(workspaceRoot, "Linked Project 中文");
+    await mkdir(targetDir, { recursive: true });
+    await symlink(targetDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+    const strippedLinkUrl = pathToFileURL(linkDir).href.replace(/^file:\/\//, "");
+
+    await expect(normalizeAntigravityListedCwd(strippedLinkUrl)).resolves.toBe(linkDir);
+  });
+});
+
+describe("wrapListedSessionCwdConnection", () => {
+  it("delivers plain and structurally repaired sessions synchronously without stat calls", () => {
+    const fake = createFakeConnection();
+    const { statPath, calls } = createFakeStat({});
+    const wrapped = wrapListedSessionCwdConnection(fake.connection, {
+      platform: "win32",
+      statPath,
+    });
+    const received: ProviderEvent[] = [];
+    wrapped.onEvent((event) => received.push(event));
+
+    fake.emit({
+      type: "sessions",
+      requestId: "r1",
+      sessions: [{ persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "/D:/Gits/paseo" }],
+    });
+
+    expect(received).toEqual([
+      {
+        type: "sessions",
+        requestId: "r1",
+        sessions: [
+          { persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "D:\\Gits\\paseo" },
+        ],
+      },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  it("skips normalization when no listeners are active and does not replay skipped events", () => {
+    const fake = createFakeConnection();
+    const { statPath, calls } = createFakeStat({ directories: new Set(["/repo/My Dir"]) });
+    const wrapped = wrapListedSessionCwdConnection(fake.connection, {
+      platform: "linux",
+      statPath,
+    });
+
+    const unsub = wrapped.onEvent(() => {});
+    unsub();
+
+    fake.emit({
+      type: "sessions",
+      requestId: "list-nobody",
+      sessions: [{ persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "/repo/My%20Dir" }],
+    });
+    expect(calls).toEqual([]);
+
+    const laterEvents: ProviderEvent[] = [];
+    wrapped.onEvent((event) => laterEvents.push(event));
+    expect(laterEvents).toEqual([]);
+
+    fake.emit({
+      type: "catalog",
+      requestId: "cat-1",
+      catalog: { models: [], modes: [] },
+    });
+    expect(laterEvents).toEqual([
+      { type: "catalog", requestId: "cat-1", catalog: { models: [], modes: [] } },
+    ]);
+  });
+
+  it("normalizes once for multiple listeners, preserves order and lifetimes, forwards send, and returns to sync", async () => {
+    const fake = createFakeConnection();
+    const statStarted = createDeferred();
+    const releaseStat = createDeferred();
+    const statCalls: string[] = [];
+    async function statPath(target: string): Promise<ListedCwdStatResult> {
+      statCalls.push(target);
+      if (target === "D:\\Gits\\My%20Repo") {
+        statStarted.resolve();
+        await releaseStat.promise;
+        throw makeErrnoError("ENOENT", target);
+      }
+      if (target === "D:\\Gits\\My Repo") return { isDirectory: () => true };
+      throw makeErrnoError("ENOENT", target);
+    }
+    const wrapped = wrapListedSessionCwdConnection(fake.connection, {
+      platform: "win32",
+      statPath,
+    });
+
+    const firstEvents: ProviderEvent[] = [];
+    const secondEvents: ProviderEvent[] = [];
+    const lateEvents: ProviderEvent[] = [];
+    const resubscribedEvents: ProviderEvent[] = [];
+    function resubHandler(event: ProviderEvent) {
+      resubscribedEvents.push(event);
+    }
+
+    wrapped.onEvent((event) => firstEvents.push(event));
+    wrapped.onEvent((event) => secondEvents.push(event));
+    const unsubResub = wrapped.onEvent(resubHandler);
+    expect(fake.getListenerCount()).toBe(1);
+
+    fake.emit({
+      type: "sessions",
+      requestId: "list-1",
+      sessions: [
+        { persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "/D:/Gits/My%20Repo" },
+      ],
+    });
+    fake.emit({
+      type: "catalog",
+      requestId: "cat-1",
+      catalog: { models: [], modes: [] },
+    });
+
+    await statStarted.promise;
+
+    // send() forwards immediately even while normalization is blocked.
+    await wrapped.send({ type: "catalog", requestId: "cat-send" });
+    expect(fake.getSentInputs()).toEqual([{ type: "catalog", requestId: "cat-send" }]);
+
+    // Unsubscribe and resubscribe with the same callback during in-flight stat; add a late listener.
+    unsubResub();
+    wrapped.onEvent(resubHandler);
+    wrapped.onEvent((event) => lateEvents.push(event));
+    expect(fake.getListenerCount()).toBe(1);
+
+    expect(firstEvents).toEqual([]);
+    releaseStat.resolve();
+
+    await expect.poll(() => firstEvents).toHaveLength(2);
+    expect(firstEvents.map((e) => e.type)).toEqual(["sessions", "catalog"]);
+    expect(firstEvents[0]).toEqual({
+      type: "sessions",
+      requestId: "list-1",
+      sessions: [
+        { persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "D:\\Gits\\My Repo" },
+      ],
+    });
+    expect(secondEvents).toEqual(firstEvents);
+    expect(resubscribedEvents).toEqual([]);
+    expect(lateEvents).toEqual([]);
+    expect(statCalls).toEqual(["D:\\Gits\\My%20Repo", "D:\\Gits\\My Repo"]);
+
+    // Drain the async lane's finally handler before verifying synchronous delivery returns.
+    await setImmediate();
+    fake.emit({
+      type: "sessions",
+      requestId: "list-sync",
+      sessions: [{ persistence: { version: 1, data: { sessionId: "s2" } }, cwd: "/D:/Gits/paseo" }],
+    });
+    const expectedSyncEvent: ProviderEvent = {
+      type: "sessions",
+      requestId: "list-sync",
+      sessions: [
+        { persistence: { version: 1, data: { sessionId: "s2" } }, cwd: "D:\\Gits\\paseo" },
+      ],
+    };
+    expect(firstEvents[2]).toEqual(expectedSyncEvent);
+    expect(resubscribedEvents).toEqual([expectedSyncEvent]);
+    expect(lateEvents).toEqual([expectedSyncEvent]);
+    expect(statCalls).toEqual(["D:\\Gits\\My%20Repo", "D:\\Gits\\My Repo"]);
+  });
+
+  it("closes immediately without waiting for pending stat, suppresses late delivery, and preserves close errors", async () => {
+    const fake = createFakeConnection();
+    const rawStatStarted = createDeferred();
+    const releaseRawStat = createDeferred();
+    const decodedStatCompleted = createDeferred();
+    const statCalls: string[] = [];
+    async function statPath(target: string): Promise<ListedCwdStatResult> {
+      statCalls.push(target);
+      if (target === "/repo/My%20Dir") {
+        rawStatStarted.resolve();
+        await releaseRawStat.promise;
+        throw makeErrnoError("ENOENT", target);
+      }
+      if (target === "/repo/My Dir") {
+        decodedStatCompleted.resolve();
+        return { isDirectory: () => true };
+      }
+      throw makeErrnoError("ENOENT", target);
+    }
+    const wrapped = wrapListedSessionCwdConnection(fake.connection, {
+      platform: "linux",
+      statPath,
+    });
+
+    const received: ProviderEvent[] = [];
+    wrapped.onEvent((event) => received.push(event));
+    fake.emit({
+      type: "sessions",
+      requestId: "list-close",
+      sessions: [{ persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "/repo/My%20Dir" }],
+    });
+
+    await rawStatStarted.promise;
+
+    const transportError = new Error("transport close failed");
+    fake.setCloseResult(() => Promise.reject(transportError));
+
+    const closeA = wrapped.close();
+    const closeB = wrapped.close();
+    await expect(closeA).rejects.toThrow("transport close failed");
+    await expect(closeB).rejects.toThrow("transport close failed");
+    expect(fake.getCloseCalls()).toBe(1);
+    expect(fake.getUnsubscribedCount()).toBe(1);
+
+    releaseRawStat.resolve();
+    await decodedStatCompleted.promise;
+    await setImmediate();
+    expect(statCalls).toEqual(["/repo/My%20Dir", "/repo/My Dir"]);
+    expect(received).toEqual([]);
+  });
+
+  it("emits a single request.failed for a mixed failing batch and isolates async listener throws", async () => {
+    const fake = createFakeConnection();
+    async function statPath(target: string): Promise<ListedCwdStatResult> {
+      if (target === "/repo/boom%20io") throw makeErrnoError("EIO", target);
+      if (target === "/repo/ok name") return { isDirectory: () => true };
+      throw makeErrnoError("ENOENT", target);
+    }
+    const wrapped = wrapListedSessionCwdConnection(fake.connection, {
+      platform: "linux",
+      statPath,
+    });
+
+    const healthyEvents: ProviderEvent[] = [];
+    wrapped.onEvent((event) => {
+      if (event.type === "sessions") throw new Error("listener exploded");
+    });
+    wrapped.onEvent((event) => healthyEvents.push(event));
+
+    fake.emit({
+      type: "sessions",
+      requestId: "list-mixed-err",
+      sessions: [
+        { persistence: { version: 1, data: { sessionId: "s0" } }, cwd: "/repo/ok%20name" },
+        { persistence: { version: 1, data: { sessionId: "s1" } }, cwd: "/repo/boom%20io" },
+      ],
+    });
+    fake.emit({
+      type: "sessions",
+      requestId: "list-ok",
+      sessions: [
+        { persistence: { version: 1, data: { sessionId: "s2" } }, cwd: "/repo/ok%20name" },
+      ],
+    });
+    fake.emit({
+      type: "catalog",
+      requestId: "cat-after",
+      catalog: { models: [], modes: [] },
+    });
+
+    await expect.poll(() => healthyEvents).toHaveLength(3);
+    expect(healthyEvents[0]).toEqual({
+      type: "request.failed",
+      requestId: "list-mixed-err",
+      error: { message: "EIO: /repo/boom%20io" },
+    });
+    expect(healthyEvents[1]).toEqual({
+      type: "sessions",
+      requestId: "list-ok",
+      sessions: [{ persistence: { version: 1, data: { sessionId: "s2" } }, cwd: "/repo/ok name" }],
+    });
+    expect(healthyEvents[2]).toEqual({
+      type: "catalog",
+      requestId: "cat-after",
+      catalog: { models: [], modes: [] },
+    });
+  });
+});
+
+describe("session listing and load with agy file://-stripped cwds", () => {
+  it("normalizes listed cwds, preserves symlink paths, and reopens with the native directory path", async () => {
+    const workspaceRoot = await mkdtemp(path.join(tmpdir(), "paseo-agy-list-"));
+    directories.push(workspaceRoot);
+    const projectDir = path.join(workspaceRoot, "My Project 中文");
+    const symlinkDir = path.join(workspaceRoot, "My Link 中文");
+    await mkdir(projectDir, { recursive: true });
+    await symlink(projectDir, symlinkDir, process.platform === "win32" ? "junction" : "dir");
+    const strippedProjectCwd = pathToFileURL(projectDir).href.replace(/^file:\/\//, "");
+    const strippedSymlinkCwd = pathToFileURL(symlinkDir).href.replace(/^file:\/\//, "");
+
+    const { launch } = await launchAgent(`
+      const { appendFileSync } = require("node:fs");
+      const { createInterface } = require("node:readline");
+      const projectCwd = ${JSON.stringify(strippedProjectCwd)};
+      const symlinkCwd = ${JSON.stringify(strippedSymlinkCwd)};
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const msg = JSON.parse(line);
+        appendFileSync(process.env.CAPTURE, JSON.stringify({ method: msg.method, params: msg.params }) + "\\n");
+        if (msg.method === "initialize") {
+          send({
+            id: msg.id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+            },
+          });
+        }
+        if (msg.method === "session/list") {
+          send({
+            id: msg.id,
+            result: {
+              sessions: [
+                { sessionId: "sess-1", cwd: projectCwd, title: "Listed chat" },
+                { sessionId: "sess-2", cwd: symlinkCwd, title: "Symlink chat" },
+              ],
+            },
+          });
+        }
+        if (msg.method === "session/load") {
+          send({
+            id: msg.id,
+            result: {
+              configOptions: [
+                {
+                  id: "mode",
+                  name: "Mode",
+                  category: "mode",
+                  type: "select",
+                  currentValue: "default",
+                  options: [{ value: "default", name: "Default" }],
+                },
+              ],
+            },
+          });
+        }
+        if (msg.method === "session/set_config_option" || msg.method === "session/close") {
+          send({ id: msg.id, result: {} });
+        }
+      });
+    `);
+
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message", "session.list", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "sessions", requestId: "list-req" });
+      await expect
+        .poll(() => findSessionsEvent(events), { timeout: 3_000 })
+        .toEqual({
+          type: "sessions",
+          requestId: "list-req",
+          sessions: [
+            {
+              persistence: { version: 1, data: { sessionId: "sess-1" } },
+              cwd: projectDir,
+              title: "Listed chat",
+            },
+            {
+              persistence: { version: 1, data: { sessionId: "sess-2" } },
+              cwd: symlinkDir,
+              title: "Symlink chat",
+            },
+          ],
+        });
+
+      const listed = findSessionsEvent(events);
+      if (listed?.type !== "sessions") throw new Error("Expected sessions event");
+      const first = listed.sessions[0]!;
+
+      await connection.send({
+        type: "session.open",
+        requestId: "open-req",
+        sessionId: "paseo-sess-1",
+        persistence: first.persistence,
+        history: "replay",
+        config: {
+          cwd: first.cwd,
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+      });
+      await expect
+        .poll(() => findSessionOpenOutcome(events, "open-req"), { timeout: 3_000 })
+        .toEqual({
+          type: "session.ready",
+          requestId: "open-req",
+          sessionId: "paseo-sess-1",
+        });
+
+      const recorded = (await readFile(launch.env.CAPTURE, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => capturedRequestSchema.parse(JSON.parse(line)));
+      const loadCall = recorded.find((entry) => entry.method === "session/load");
+      expect(loadCall?.params?.cwd).toBe(projectDir);
+    } finally {
+      await connection.close();
+    }
+  });
+});
