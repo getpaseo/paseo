@@ -177,6 +177,15 @@ export function createHostTransportFactory(
         socketTarget = parseHostTarget(tunnel.endpoint) as Extract<HostTarget, { kind: "socket" }>;
       } else socketTarget = target;
       if (scope.closed) return null;
+      const directDaemonPublicKeyB64 = socketTarget.directDaemonPublicKeyB64;
+      const daemonPublicKeyB64 = socketTarget.offer?.daemonPublicKeyB64 ?? directDaemonPublicKeyB64;
+      const minimumMode = directDaemonPublicKeyB64 ? "protected" : securityFloor;
+      let socketUrl = socketTarget.url;
+      if (directDaemonPublicKeyB64) {
+        const secureUrl = new URL(socketUrl);
+        secureUrl.searchParams.set("secure", "1");
+        socketUrl = secureUrl.toString();
+      }
       const socketPath = socketTarget.socketPath?.replace(/^~(?=\/)/, homedir());
       let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
       let factory = createWebSocketTransportFactory((url, socketOptions) => {
@@ -233,15 +242,15 @@ export function createHostTransportFactory(
         });
         return socket as unknown as WebSocketLike;
       });
-      if (socketTarget.offer) {
-        // Load relay E2EE crypto lazily so local TCP/Unix/SSH clients never import @getpaseo/relay.
+      if (daemonPublicKeyB64) {
+        // Load endpoint security only for connections with a pinned daemon key.
         const { createRelayE2eeTransportFactory } =
           await import("../daemon-client-relay-e2ee-transport.js");
         if (scope.closed) return null;
         factory = createRelayE2eeTransportFactory({
           baseFactory: factory,
-          daemonPublicKeyB64: socketTarget.offer.daemonPublicKeyB64,
-          ...(securityFloor ? { minimumMode: securityFloor } : {}),
+          daemonPublicKeyB64,
+          ...(minimumMode ? { minimumMode } : {}),
           onSecurityMode: (mode) => {
             if (mode === "protected") securityFloor = "protected";
           },
@@ -250,7 +259,7 @@ export function createHostTransportFactory(
         });
       }
       return {
-        transport: factory({ ...attemptOptions, url: socketTarget.url }),
+        transport: factory({ ...attemptOptions, url: socketUrl }),
         describeError: (error) => {
           const detail = sshTunnel?.failureDetail() ?? "";
           return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(

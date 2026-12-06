@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { exportPublicKey, generateKeyPair } from "@getpaseo/relay/e2ee";
 import { readLocalCredentialForTarget } from "./local-credential.js";
 import { formatHelloRejectedFrame } from "./websocket-server.js";
 
@@ -277,6 +278,75 @@ describe("daemon bearer auth", () => {
       expect(client.getLastServerInfoMessage()?.serverId).toBe(daemonHandle.daemon.getServerId());
     } finally {
       await client.close();
+      await daemonHandle.close();
+    }
+  });
+
+  test("authenticates a learned direct connection before sending its password", async () => {
+    const daemonHandle = await createTestPaseoDaemon({ auth: { password: CORRECT_PASSWORD_HASH } });
+    const storedKey = JSON.parse(
+      await readFile(join(daemonHandle.paseoHome, "daemon-keypair.json"), "utf8"),
+    ) as { publicKeyB64: string };
+    const upgrades: Array<{
+      headers: Record<string, string> | undefined;
+      protocols: string[] | undefined;
+    }> = [];
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemonHandle.port}/ws?secure=1`,
+      clientId: "learned-direct-test",
+      clientType: "browser",
+      password: "correct-password",
+      e2ee: {
+        enabled: true,
+        daemonPublicKeyB64: storedKey.publicKeyB64,
+        minimumMode: "protected",
+      },
+      webSocketFactory: (url, options) => {
+        upgrades.push({ headers: options?.headers, protocols: options?.protocols });
+        return new WebSocket(url, options?.protocols, { headers: options?.headers });
+      },
+      reconnect: { enabled: false },
+    });
+    try {
+      await client.connect();
+      expect(client.getLastServerInfoMessage()?.serverId).toBe(daemonHandle.daemon.getServerId());
+      expect(upgrades).toEqual([{ headers: undefined, protocols: undefined }]);
+    } finally {
+      await client.close();
+      await daemonHandle.close();
+    }
+  });
+
+  test("accepts the paired key and rejects a different key on the same direct daemon", async () => {
+    const daemonHandle = await createTestPaseoDaemon();
+    const storedKey = JSON.parse(
+      await readFile(join(daemonHandle.paseoHome, "daemon-keypair.json"), "utf8"),
+    ) as { publicKeyB64: string };
+    const createClient = (clientId: string, daemonPublicKeyB64: string) =>
+      new DaemonClient({
+        url: `ws://127.0.0.1:${daemonHandle.port}/ws?secure=1`,
+        clientId,
+        clientType: "browser",
+        e2ee: { enabled: true, daemonPublicKeyB64, minimumMode: "protected" },
+        webSocketFactory: (url, options) =>
+          new WebSocket(url, options?.protocols, { headers: options?.headers }),
+        reconnect: { enabled: false },
+      });
+    const validClient = createClient("right-learned-key", storedKey.publicKeyB64);
+    const wrongClient = createClient(
+      "wrong-learned-key",
+      exportPublicKey(generateKeyPair().publicKey),
+    );
+    try {
+      await validClient.connect();
+      expect(validClient.getLastServerInfoMessage()?.serverId).toBe(
+        daemonHandle.daemon.getServerId(),
+      );
+      await expect(wrongClient.connect()).rejects.toThrow("E2EE handshake failed");
+      expect(wrongClient.getLastServerInfoMessage()).toBeNull();
+    } finally {
+      await validClient.close();
+      await wrongClient.close();
       await daemonHandle.close();
     }
   });
