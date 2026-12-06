@@ -1546,6 +1546,12 @@ if (args[0] === "api") {
     process.exit(0);
   }
 
+  if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/git/refs/tags/")) {
+    delete state.tagSha;
+    save();
+    process.exit(0);
+  }
+
   if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/releases/")) {
     const id = Number(endpoint.split("/").pop());
     delete state.releases[id];
@@ -1561,6 +1567,11 @@ if (args[0] === "api") {
   }
 
   if (method === "PATCH" && endpoint.startsWith("repos/getpaseo/paseo/releases/")) {
+    if (state.failPromote) {
+      save();
+      process.stderr.write("gh: promote failed (HTTP 500)\\n");
+      process.exit(1);
+    }
     const id = Number(endpoint.split("/").pop());
     const rel = state.releases[id];
     if (fields.name !== undefined) rel.name = fields.name;
@@ -1722,6 +1733,16 @@ process.exit(1);
     const res = runPublishScript({
       releases: {},
       omitAsset: "Paseo-GPUI-experimental-macos-arm64.dmg",
+    });
+    assert.notEqual(res.status, 0);
+    assert.deepEqual(res.state.releases, {});
+    assert.equal(res.state.tagSha, undefined);
+  });
+
+  await t.test("cleans up staging draft and newly created tag if promotion fails", () => {
+    const res = runPublishScript({
+      releases: {},
+      failPromote: true,
     });
     assert.notEqual(res.status, 0);
     assert.deepEqual(res.state.releases, {});

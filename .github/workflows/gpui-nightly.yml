@@ -408,11 +408,15 @@ jobs:
           repo="${{ github.repository }}"
           staging_tag="gpui-experimental-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           staging_id=""
+          created_tag=""
           cleanup_staging() {
             local ec=$?
             set +e
             if [[ -n "$staging_id" ]]; then
               gh api "repos/${repo}/releases/${staging_id}" -X DELETE > /dev/null 2>&1 || true
+            fi
+            if [[ -n "$created_tag" ]]; then
+              gh api "repos/${repo}/git/refs/tags/${created_tag}" -X DELETE > /dev/null 2>&1 || true
             fi
             return "$ec"
           }
@@ -444,6 +448,7 @@ jobs:
             -X POST \
             -f ref="refs/tags/${tag}" \
             -f sha="${GITHUB_SHA}"
+          created_tag="$tag"
 
           promoted_draft="$(gh api "repos/${repo}/releases/${staging_id}" \
             -X PATCH \
@@ -461,3 +466,4 @@ jobs:
             exit 1
           fi
           staging_id=""
+          created_tag=""
