@@ -2857,9 +2857,19 @@ async function resolveChangeRequestRemotePlan(
       })
     : undefined;
   const remotePlan: Pick<WorktreeSourcePlan, "pushRemote" | "trackingRemote"> = {};
-  if (source.pushRemoteUrl) {
+  const pushRemoteUrl =
+    source.pushRemoteUrl ||
+    (shouldTrackHead && localBranchName !== source.headRef
+      ? await getWorktreeRemotePushUrl(cwd, remoteName)
+      : undefined);
+  if (pushRemoteUrl) {
+    const track = Boolean(source.pushRemoteUrl);
+    // Git remote configuration is shared by every worktree in the repository.
+    const destination = createHash("sha256")
+      .update(JSON.stringify([pushRemoteUrl, source.headRef, track]))
+      .digest("hex");
     const untrustedSource: PaseoWorktreeUntrustedSource | undefined =
-      source.kind === "checkout-change-request" && source.headRepository
+      track && source.kind === "checkout-change-request" && source.headRepository
         ? {
             kind: "change_request",
             forge: source.forge,
@@ -2868,22 +2878,12 @@ async function resolveChangeRequestRemotePlan(
           }
         : undefined;
     remotePlan.pushRemote = {
-      name: `paseo-pr-${changeRequestNumber}`,
-      url: source.pushRemoteUrl,
+      name: `paseo-pr-${changeRequestNumber}-${destination}`,
+      url: pushRemoteUrl,
       headRef: source.headRef,
-      track: true,
+      track,
       ...(untrustedSource ? { untrustedSource } : {}),
     };
-  } else if (shouldTrackHead && localBranchName !== source.headRef) {
-    const remoteUrl = await getWorktreeRemotePushUrl(cwd, remoteName);
-    if (remoteUrl) {
-      remotePlan.pushRemote = {
-        name: `paseo-pr-${changeRequestNumber}`,
-        url: remoteUrl,
-        headRef: source.headRef,
-        track: false,
-      };
-    }
   }
   if (trackingRemote) {
     remotePlan.trackingRemote = trackingRemote;
@@ -3284,7 +3284,7 @@ async function readRemoteUntrustedSource(
   // COMPAT(unmarkedForkPrRemote): added after v0.20.3, remove after 2027-06-10.
   // Cross-repository fork PR remotes configure a tracking fetch refspec, whereas same-repo
   // synthetic push remotes do not.
-  const prMatch = /^paseo-pr-(\d+)$/.exec(remoteName);
+  const prMatch = /^paseo-pr-(\d+)(?:-[a-f0-9]{64})?$/.exec(remoteName);
   if (!prMatch) return undefined;
   const fetchSpec = await readGitConfigString(cwd, `remote.${remoteName}.fetch`);
   if (!fetchSpec) return undefined;
