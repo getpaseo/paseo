@@ -1799,6 +1799,7 @@ async function prepareWorktreeRemoval(options: {
   const projectDirectoryRemoval =
     removeReason === "archive"
       ? await prepareWorktreeProjectDirectoryArchive({
+          cwd,
           worktreePath: resolvedWorktree,
           worktreesBaseRoot,
           paseoHome,
@@ -1831,13 +1832,24 @@ async function prepareWorktreeRemoval(options: {
 }
 
 async function prepareWorktreeProjectDirectoryArchive(options: {
+  cwd: string | null;
   worktreePath: string;
   worktreesBaseRoot: string;
   paseoHome?: string;
   managerPluginId: string | null | undefined;
   metadataReadable: boolean;
 }): Promise<"remove-checkout" | "prune-project-directory"> {
-  if (options.managerPluginId) {
+  const { cwd, paseoHome, worktreesBaseRoot, worktreePath } = options;
+  // Older placement hooks left no ownership record. Git still identifies the
+  // source repository, so a checkout in another project directory proves a
+  // non-default placement.
+  const sourceProjectDirectory = cwd
+    ? await getPaseoWorktreesRoot(cwd, paseoHome, worktreesBaseRoot)
+    : null;
+  const usesAnotherProjectDirectory =
+    sourceProjectDirectory !== null &&
+    !createRealpathAwarePathMatcher(sourceProjectDirectory)(dirname(worktreePath));
+  if (options.managerPluginId || usesAnotherProjectDirectory) {
     await preserveWorktreeProjectDirectory(options);
     return "remove-checkout";
   }
