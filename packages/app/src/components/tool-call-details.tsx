@@ -153,12 +153,13 @@ function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefine
 }
 
 interface ShellDetailProps {
-  command: string;
-  output: string | null | undefined;
+  detail: Extract<ToolCallDetail, { type: "shell" }>;
   ds: DetailStyles;
 }
 
-function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
+function ShellDetailSection({ detail, ds }: ShellDetailProps) {
+  const { t } = useTranslation();
+  const { command, output, exitCode } = detail;
   const normalizedCommand = command.replace(/\n+$/, "");
   const commandOutput = (output ?? "").replace(/^\n+/, "");
   const hasOutput = commandOutput.length > 0;
@@ -180,9 +181,15 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
           >
             <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
               <Text selectable style={styles.scrollText}>
-                <Text style={styles.shellPrompt}>$ </Text>
+                <Text style={styles.shellMetadata}>$ </Text>
                 {normalizedCommand}
                 {hasOutput ? `\n\n${commandOutput}` : ""}
+                {exitCode != null ? (
+                  <Text style={styles.shellMetadata}>
+                    {"\n\n"}
+                    {t("toolCallDetails.exitCode", { code: exitCode })}
+                  </Text>
+                ) : null}
               </Text>
             </View>
           </ScrollView>
@@ -463,9 +470,7 @@ function buildDetailSections(
 ): ReactNode[] {
   if (!detail) return [];
   if (detail.type === "shell") {
-    return [
-      <ShellDetailSection key="shell" command={detail.command} output={detail.output} ds={ds} />,
-    ];
+    return [<ShellDetailSection key="shell" detail={detail} ds={ds} />];
   }
   if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
   if (detail.type === "edit") {
@@ -728,7 +733,7 @@ const styles = StyleSheet.create((theme) => {
           }
         : null),
     },
-    shellPrompt: {
+    shellMetadata: {
       color: theme.colors.foregroundMuted,
     },
     jsonScroll: {

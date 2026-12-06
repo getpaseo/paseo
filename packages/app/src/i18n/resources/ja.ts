@@ -2185,6 +2185,7 @@ export const ja: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "終了コード: {{code}}",
     error: "エラー",
     empty: "追加の詳細はありません",
     input: "入力",

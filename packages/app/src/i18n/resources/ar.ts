@@ -2162,6 +2162,7 @@ export const ar: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "رمز الخروج: {{code}}",
     error: "خطأ",
     empty: "لا توجد تفاصيل إضافية متاحة",
     input: "مدخل",

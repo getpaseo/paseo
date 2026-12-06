@@ -2212,6 +2212,7 @@ export const es: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "Código de salida: {{code}}",
     error: "Error",
     empty: "No hay detalles adicionales disponibles",
     input: "Aporte",

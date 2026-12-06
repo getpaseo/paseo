@@ -286,7 +286,32 @@ function SearchBadge() {
   );
 }
 
+const completedShellDetail = {
+  type: "shell",
+  command: "printf test; exit 7",
+  output: "test",
+  exitCode: 7,
+} as const;
+
 describe("tool detail interaction", () => {
+  it.each([false, true])(
+    "shows the shell exit code in both detail layouts (fill: %s)",
+    async (fillAvailableHeight) => {
+      act(() =>
+        root.render(
+          <ToolCallDetailsContent
+            detail={completedShellDetail}
+            fillAvailableHeight={fillAvailableHeight}
+          />,
+        ),
+      );
+      await expect.element(page.getByText("Exit code: 7", { exact: true })).toBeVisible();
+      expect(container.textContent).toContain("printf test; exit 7");
+      expect(container.textContent).toContain("\n\ntest");
+      expect(container.textContent).not.toContain("Command exited with code");
+    },
+  );
+
   it("shows the query when an expanded search has no results", async () => {
     act(() => root.render(<SearchBadge />));
     await page.getByRole("button", { name: "Search" }).click();
