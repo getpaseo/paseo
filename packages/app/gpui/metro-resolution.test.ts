@@ -202,6 +202,39 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/ui/press-highlight.native.tsx"),
     web: path.join(APP_DIR, "src/components/ui/press-highlight.tsx"),
   },
+  {
+    label: "window chrome host",
+    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
+    specifier: "../desktop/window-chrome-host",
+    gpui: path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
+    native: path.join(APP_DIR, "src/desktop/window-chrome-host.ts"),
+    web: path.join(APP_DIR, "src/desktop/window-chrome-host.web.ts"),
+  },
+  {
+    label: "titlebar drag surface",
+    origin: path.join(APP_DIR, "src/components/headers/screen-header.tsx"),
+    specifier: "../desktop/titlebar-drag-surface",
+    gpui: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.tsx"),
+    web: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.web.tsx"),
+  },
+  {
+    label: "caption button",
+    origin: path.join(APP_DIR, "src/components/desktop/window-controls.tsx"),
+    specifier: "./caption-button",
+    gpui: path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
+    web: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
+  },
+  {
+    label: "window layout",
+    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
+    specifier: "../window-layout",
+    gpui: path.join(APP_DIR, "src/window-layout/index.gpui.tsx"),
+    ios: path.join(APP_DIR, "src/window-layout/index.ios.tsx"),
+    native: path.join(APP_DIR, "src/window-layout/index.tsx"),
+    web: path.join(APP_DIR, "src/window-layout/index.tsx"),
+  },
 ];
 
 afterEach(() => {
@@ -221,6 +254,31 @@ describe("GPUI Metro platform rule", () => {
         config.resolver.resolveRequest(ctx, item.specifier, "desktop").filePath,
         item.label,
       ).toBe(item.gpui);
+    }
+
+    // GPUI must resolve @/ alias specifiers for window chrome modules to .gpui.*.
+    for (const [alias, expected] of [
+      [
+        "@/desktop/window-chrome-host",
+        path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
+      ],
+      [
+        "@/components/desktop/titlebar-drag-surface",
+        path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.gpui.tsx"),
+      ],
+      [
+        "@/components/desktop/caption-button",
+        path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+      ],
+      ["@/window-layout", path.join(APP_DIR, "src/window-layout/index.gpui.tsx")],
+    ] as const) {
+      const ctx = createResolutionContext(
+        path.join(APP_DIR, "src/app/_layout.tsx"),
+        config.resolver.sourceExts,
+        true,
+        resolver,
+      );
+      expect(config.resolver.resolveRequest(ctx, alias, "desktop").filePath, alias).toBe(expected);
     }
 
     // GPUI must not pick Electron's .electron.* files as "desktop".
@@ -259,7 +317,9 @@ describe("GPUI Metro platform rule", () => {
           item.specifier,
           target.platform,
         ).filePath;
-        expect(filePath, `${target.platform}: ${item.label}`).toBe(item[target.expected]);
+        const expected =
+          target.platform === "ios" && "ios" in item && item.ios ? item.ios : item[target.expected];
+        expect(filePath, `${target.platform}: ${item.label}`).toBe(expected);
         expect(filePath).not.toContain(".gpui.");
       }
     }

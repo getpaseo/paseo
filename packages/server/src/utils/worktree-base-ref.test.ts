@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
@@ -26,9 +27,9 @@ describe("worktree base refs", () => {
     git(repo, "add", "file");
     git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "initial");
   });
-  // On Windows the git/ssh child that timed out can still hold the repo directory for a moment
-  // after it is killed, so removal retries on EBUSY.
-  afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
 
   it("uses local refs without a remote and rejects invalid inputs", async () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/main");

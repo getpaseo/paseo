@@ -1666,9 +1666,12 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flex: 1,
     alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "stretch",
   },
   tabsScrollFitContent: {
-    flex: 1,
+    flexGrow: 0,
+    flexShrink: 1,
   },
   tabsScrollOverflow: {
     flex: 1,
