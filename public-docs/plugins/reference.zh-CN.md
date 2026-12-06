@@ -2691,7 +2691,7 @@ Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否�
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。    |
 | `openPopover(Content)`    | 在宽布局中锚定于按下的胶囊上方打开 `Content`，在紧凑布局中以底部面板打开。 |
 
-`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。旧版应用不会传入这两个 ID，因此在旧版应用中它们都是 `undefined`。发布读取它们的插件之前，请将 `requirements.app` 设置为加入这些字段的版本（参见 [requirements](#requirements)）。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
+`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。旧版应用不会传入这两个 ID，因此在旧版应用中它们都是 `undefined`。发布读取它们的插件之前，请将 `requirements.paseo` 设置为加入这些字段的版本（参见 [requirements](#requirements)）。该版本尚未确定。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
 
 使用 `@getpaseo/plugin/client/ui` 中的 `ComposerPill` 渲染，或在无需显示时返回 `null`（返回 `null` 不会在轨道中留下空隙）。抛出错误的项不会渲染，轨道其余部分继续正常工作。
 
