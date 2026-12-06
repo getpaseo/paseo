@@ -56,18 +56,18 @@ export function isSameOrDescendantFilterPath(filterCwd: string, candidateCwd: st
 }
 
 export function isSameOrDescendantPath(basePath: string, candidatePath: string): boolean {
-  let normalizedBase = basePath.replace(/\\/g, "/").replace(/\/$/, "");
-  let normalizedCandidate = candidatePath.replace(/\\/g, "/").replace(/\/$/, "");
-
   const isWindowsPath =
-    /^[a-zA-Z]:\//.test(normalizedBase) ||
-    /^[a-zA-Z]:\//.test(normalizedCandidate) ||
-    basePath.startsWith("\\\\") ||
-    candidatePath.startsWith("\\\\");
-  if (isWindowsPath) {
-    normalizedBase = normalizedBase.toLowerCase();
-    normalizedCandidate = normalizedCandidate.toLowerCase();
-  }
+    process.platform === "win32" ||
+    isExplicitWindowsPath(basePath) ||
+    isExplicitWindowsPath(candidatePath);
+  const normalize = (value: string): string => {
+    if (isWindowsPath) {
+      return value.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
+    }
+    return value.replace(/\/$/, "");
+  };
+  const normalizedBase = normalize(basePath);
+  const normalizedCandidate = normalize(candidatePath);
 
   return (
     normalizedCandidate === normalizedBase || normalizedCandidate.startsWith(normalizedBase + "/")

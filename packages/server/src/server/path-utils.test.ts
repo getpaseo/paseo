@@ -25,4 +25,8 @@ test("isSameOrDescendantFilterPath matches Windows drive and UNC paths case-inse
   expect(isSameOrDescendantFilterPath("C:\\Dev", "c:\\dev\\repo")).toBe(true);
   expect(isSameOrDescendantFilterPath("C:\\Dev", "D:\\dev\\repo")).toBe(false);
   expect(isSameOrDescendantFilterPath("\\\\Server\\Share", "\\\\server\\share\\sub")).toBe(true);
+  if (process.platform !== "win32") {
+    expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo\\archive")).toBe(false);
+    expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo/archive")).toBe(true);
+  }
 });
