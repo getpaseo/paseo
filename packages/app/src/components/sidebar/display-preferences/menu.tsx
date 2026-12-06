@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import type { PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
+  Blocks,
   Captions,
   Circle,
   CircleCheck,
@@ -59,6 +60,7 @@ import { useWorkspaceLabelProjection } from "@/workspace-labels";
 import { WorkspaceLabelDot } from "@/workspace-labels/swatch";
 import { WorkspaceLabelManagerModal } from "@/workspace-labels/manager-modal";
 import { PluginIconView } from "@/plugins/icons";
+import type { SidebarViewEntry } from "@/plugins/sidebar-view";
 import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-badge-items";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -67,11 +69,17 @@ const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircle = withUnistyles(Circle);
+const ThemedBlocks = withUnistyles(Blocks);
 const ThemedPluginIconView = withUnistyles(PluginIconView);
 
 /** Fits the item's 16pt leading slot with a hair of room, matching the trailing check. */
 const OPTION_ICON_SIZE = 14;
 const MENU_WIDTH = 232;
+
+/** Plugin sidebar views register no icon, so they share the plugin mark. */
+const PLUGIN_SIDEBAR_VIEW_ICON = (
+  <ThemedBlocks size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />
+);
 
 /**
  * Unlabelled's stand-in for a color dot: the same circle at the same size, hollow.
@@ -184,66 +192,69 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
     [],
   );
 
-  const showHostFilter = hosts.length > 1;
+  const isPluginSidebarView = preferences.activeSidebarView !== null;
+  const groupingValue =
+    preferences.activeSidebarView?.title ?? t(GROUPING_LABEL_KEYS[preferences.grouping]);
+
+  const showSort = !isPluginSidebarView && preferences.grouping === "project";
+  const showHostFilter = !isPluginSidebarView && hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
-  const showProjectFilter = allProjects.length > 1;
+  const showProjectFilter = !isPluginSidebarView && allProjects.length > 1;
   // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
   // catalog only counts hosts that are online, so a host dropping off would otherwise take away
   // the only way back to a filter that is still hiding workspaces.
-  const showLabelFilter = labels.length > 0 || hasActiveSidebarLabelFilter(preferences.labelFilter);
+  const showLabelFilter =
+    !isPluginSidebarView &&
+    (labels.length > 0 || hasActiveSidebarLabelFilter(preferences.labelFilter));
 
   const pages = useMemo<MenuPageDefinition[]>(() => {
     const definitions: MenuPageDefinition[] = [
       {
         id: "grouping",
         title: t("sidebar.display.grouping.label"),
-        content: (
-          <OptionList
-            values={GROUPING_MODES}
-            icons={GROUPING_ICONS}
-            labelKeys={GROUPING_LABEL_KEYS}
-            selectedValue={preferences.grouping}
-            onSelect={preferences.setGrouping}
-            testIDPrefix="sidebar-grouping"
-          />
-        ),
-      },
-      {
-        id: "titleSource",
-        title: t("sidebar.display.titleSource.label"),
-        content: (
-          <OptionList
-            values={TITLE_SOURCES}
-            icons={TITLE_SOURCE_ICONS}
-            labelKeys={TITLE_SOURCE_LABEL_KEYS}
-            selectedValue={preferences.titleSource}
-            onSelect={preferences.setTitleSource}
-            testIDPrefix="sidebar-workspace-title-source"
-          />
-        ),
-      },
-      {
-        id: "show",
-        title: t("sidebar.display.show.label"),
-        content: <ShowPage preferences={preferences} />,
-      },
-      {
-        id: "checks",
-        title: t("sidebar.display.show.checks"),
-        content: (
-          <OptionList
-            values={SIDEBAR_CHECKS_DISPLAYS}
-            icons={CHECKS_DISPLAY_ICONS}
-            labelKeys={CHECKS_DISPLAY_LABEL_KEYS}
-            selectedValue={preferences.checksDisplay}
-            onSelect={preferences.setChecksDisplay}
-            testIDPrefix="sidebar-checks-display"
-          />
-        ),
+        content: <GroupingPage preferences={preferences} />,
       },
     ];
 
-    if (preferences.grouping === "project") {
+    if (!isPluginSidebarView) {
+      definitions.push(
+        {
+          id: "titleSource",
+          title: t("sidebar.display.titleSource.label"),
+          content: (
+            <OptionList
+              values={TITLE_SOURCES}
+              icons={TITLE_SOURCE_ICONS}
+              labelKeys={TITLE_SOURCE_LABEL_KEYS}
+              selectedValue={preferences.titleSource}
+              onSelect={preferences.setTitleSource}
+              testIDPrefix="sidebar-workspace-title-source"
+            />
+          ),
+        },
+        {
+          id: "show",
+          title: t("sidebar.display.show.label"),
+          content: <ShowPage preferences={preferences} />,
+        },
+        {
+          id: "checks",
+          title: t("sidebar.display.show.checks"),
+          content: (
+            <OptionList
+              values={SIDEBAR_CHECKS_DISPLAYS}
+              icons={CHECKS_DISPLAY_ICONS}
+              labelKeys={CHECKS_DISPLAY_LABEL_KEYS}
+              selectedValue={preferences.checksDisplay}
+              onSelect={preferences.setChecksDisplay}
+              testIDPrefix="sidebar-checks-display"
+            />
+          ),
+        },
+      );
+    }
+
+    if (showSort) {
       definitions.push({
         id: "sort",
         title: t("sidebar.display.sort.label"),
@@ -286,6 +297,8 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   }, [
     t,
     preferences,
+    isPluginSidebarView,
+    showSort,
     workspaceSortSupported,
     hosts,
     showHostFilter,
@@ -319,14 +332,10 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
         >
-          <MenuSubTrigger
-            id="grouping"
-            value={t(GROUPING_LABEL_KEYS[preferences.grouping])}
-            testID="sidebar-display-grouping"
-          >
+          <MenuSubTrigger id="grouping" value={groupingValue} testID="sidebar-display-grouping">
             {t("sidebar.display.grouping.label")}
           </MenuSubTrigger>
-          {preferences.grouping === "project" ? (
+          {showSort ? (
             <MenuSubTrigger
               id="sort"
               value={
@@ -338,16 +347,20 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
               {t("sidebar.display.sort.label")}
             </MenuSubTrigger>
           ) : null}
-          <MenuSubTrigger
-            id="titleSource"
-            value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
-            testID="sidebar-display-title-source"
-          >
-            {t("sidebar.display.titleSource.label")}
-          </MenuSubTrigger>
-          <MenuSubTrigger id="show" testID="sidebar-display-show">
-            {t("sidebar.display.show.label")}
-          </MenuSubTrigger>
+          {!isPluginSidebarView ? (
+            <>
+              <MenuSubTrigger
+                id="titleSource"
+                value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
+                testID="sidebar-display-title-source"
+              >
+                {t("sidebar.display.titleSource.label")}
+              </MenuSubTrigger>
+              <MenuSubTrigger id="show" testID="sidebar-display-show">
+                {t("sidebar.display.show.label")}
+              </MenuSubTrigger>
+            </>
+          ) : null}
           {showHostFilter ? (
             <>
               <MenuSeparator />
@@ -401,6 +414,66 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
       </MenuRoot>
       <WorkspaceLabelManagerModal visible={managerOpen} onClose={closeManager} />
     </>
+  );
+}
+
+/** Built-in grouping modes plus any plugin-contributed sidebar views. */
+function GroupingPage({ preferences }: { preferences: Preferences }): ReactElement {
+  const { t } = useTranslation();
+  const activePluginViewId = preferences.activeSidebarView?.id ?? null;
+
+  return (
+    <>
+      {GROUPING_MODES.map((mode) => (
+        <OptionItem
+          key={mode}
+          value={mode}
+          icon={GROUPING_ICONS[mode]}
+          label={t(GROUPING_LABEL_KEYS[mode])}
+          selected={activePluginViewId === null && mode === preferences.grouping}
+          disabled={preferences.sidebarViewPending}
+          onSelect={preferences.setGrouping}
+          testID={`sidebar-grouping-${mode}`}
+        />
+      ))}
+      {preferences.pluginSidebarViews.length > 0 ? (
+        <MenuSeparator testID="sidebar-grouping-plugin-views-separator" />
+      ) : null}
+      {preferences.pluginSidebarViews.map((view) => (
+        <PluginSidebarViewOption
+          key={view.id}
+          view={view}
+          selected={view.id === activePluginViewId}
+          disabled={preferences.sidebarViewPending}
+          onSelect={preferences.selectSidebarView}
+        />
+      ))}
+    </>
+  );
+}
+
+function PluginSidebarViewOption({
+  view,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  view: SidebarViewEntry;
+  selected: boolean;
+  disabled?: boolean;
+  onSelect: (viewId: string) => void;
+}): ReactElement {
+  const handleSelect = useCallback(() => onSelect(view.id), [onSelect, view.id]);
+  return (
+    <MenuItem
+      selected={selected}
+      disabled={disabled}
+      leading={PLUGIN_SIDEBAR_VIEW_ICON}
+      onSelect={handleSelect}
+      testID={`sidebar-grouping-plugin-${view.plugin.id}-${view.view.id}`}
+    >
+      {view.title}
+    </MenuItem>
   );
 }
 
@@ -553,6 +626,7 @@ function OptionItem<Value extends string>({
   icon: Icon,
   label,
   selected,
+  disabled,
   closeOnSelect = true,
   onSelect,
   testID,
@@ -561,6 +635,7 @@ function OptionItem<Value extends string>({
   icon: OptionIcon;
   label: string;
   selected: boolean;
+  disabled?: boolean;
   closeOnSelect?: boolean;
   onSelect: (value: Value) => void;
   testID: string;
@@ -573,6 +648,7 @@ function OptionItem<Value extends string>({
   return (
     <MenuItem
       selected={selected}
+      disabled={disabled}
       leading={leading}
       closeOnSelect={closeOnSelect}
       onSelect={handleSelect}

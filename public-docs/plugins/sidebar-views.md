@@ -61,10 +61,12 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Registration adds an option under **Settings > Sidebar > Sidebar view**. The user selects it;
-installing the plugin leaves the current view selected. Header navigation, plugin header items,
-the callout and footer stay visible. A missing or disabled view falls back to Default view.
-A view that throws shows a placeholder with **Use default view**.
+Registration adds an option in the sidebar's **Display preferences > Grouping** menu and under
+**Settings > Sidebar > Sidebar view**. The user selects it; installing the plugin leaves the
+current view selected. Paseo renders a section header with the view's title and the Display
+preferences menu above the view, while header navigation, plugin header items, the callout, and
+the footer stay visible. A missing or disabled view falls back to Default view. A view that throws
+shows a placeholder with **Use default view**.
 
 The view renders once across connected hosts. `active.workspace` and `active.agent` are refs or
 `null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal` or `openProject` with a ref;

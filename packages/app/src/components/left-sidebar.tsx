@@ -1,4 +1,4 @@
-import { SidebarViewSlot } from "@/plugins/sidebar-view";
+import { SidebarViewSlot, type SidebarViewEntry } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import {
   CircleGauge,
@@ -649,7 +649,10 @@ function MobileSidebar({
         <WindowChromeSafeArea placement="below" />
         <SidebarNavScroll closeGestureRef={closeGestureRef}>{navRows}</SidebarNavScroll>
 
-        <SidebarViewSlot dismiss={handleWorkspacePress}>
+        <SidebarViewSlot
+          dismiss={handleWorkspacePress}
+          renderHeader={renderPluginSidebarViewHeader}
+        >
           <SidebarToastRegion active={active}>
             {isInitialLoad && !hasActiveHostFilter ? (
               <SidebarAgentListSkeleton />
@@ -899,7 +902,7 @@ function DesktopSidebar({
             </SidebarNavScroll>
           ) : null}
 
-          <SidebarViewSlot dismiss={closeSidebar}>
+          <SidebarViewSlot dismiss={closeSidebar} renderHeader={renderPluginSidebarViewHeader}>
             <SidebarToastRegion active={active}>
               {isInitialLoad && !hasActiveHostFilter ? (
                 <SidebarAgentListSkeleton />
@@ -955,9 +958,10 @@ function DesktopSidebar({
   );
 }
 
-function WorkspacesSectionHeader() {
+function SidebarContentHeader({ title = "Workspaces" }: { title?: string }) {
+  const { t } = useTranslation();
   return (
-    <SidebarSectionHeader title="Workspaces">
+    <SidebarSectionHeader title={title}>
       <Tooltip delayDuration={300}>
         <TooltipTrigger asChild>
           <View>
@@ -965,16 +969,20 @@ function WorkspacesSectionHeader() {
           </View>
         </TooltipTrigger>
         <TooltipContent side="bottom" align="center" offset={8}>
-          <IconTooltipContent label="Display preferences" />
+          <IconTooltipContent label={t("sidebar.display.trigger")} />
         </TooltipContent>
       </Tooltip>
     </SidebarSectionHeader>
   );
 }
 
-// Stable element so the sidebar list's listHeaderComponent prop keeps identity across
-// renders (WorkspacesSectionHeader takes no props).
-const workspacesSectionHeaderElement = <WorkspacesSectionHeader />;
+// Stable default element so the built-in sidebar list's listHeaderComponent prop keeps identity
+// across renders.
+const workspacesSectionHeaderElement = <SidebarContentHeader />;
+
+function renderPluginSidebarViewHeader(entry: SidebarViewEntry) {
+  return <SidebarContentHeader title={entry.title} />;
+}
 
 // Static styles for Animated.Views — must NOT use Unistyles dynamic theme to
 // avoid the "Unable to find node on an unmounted component" crash when Unistyles

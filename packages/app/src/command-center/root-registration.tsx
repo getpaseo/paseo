@@ -29,7 +29,7 @@ import { useHardwareKeyboardPresent } from "@/keyboard";
 import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
-import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSidebarGrouping } from "@/components/sidebar/use-sidebar-grouping";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
@@ -44,7 +44,7 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import type { CommandCenterContribution, CommandCenterIconProps } from "./contributions";
 import { getCommandCenterIcon } from "./icon";
 import { useCommandCenterActions } from "./provider";
-import { buildGroupingContribution } from "./root-contributions";
+import { buildGroupingContributions } from "./root-contributions";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
@@ -138,10 +138,10 @@ export function CommandCenterRootActions() {
   const sessionsRoute = useMemo<Href>(() => buildSessionsRoute(), []);
   const schedulesRoute = useMemo<Href>(() => buildSchedulesRoute(), []);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
-  // Narrow selector on purpose: a whole-store subscription would re-register every root action
-  // each time host filters are reconciled.
-  const groupMode = useSidebarViewStore((state) => state.groupMode);
-  const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
+  // Narrow grouping hook on purpose: a whole-store subscription would re-register every root
+  // action each time host filters are reconciled.
+  const { groupMode, activeSidebarView, setGrouping } = useSidebarGrouping();
+  const hasActivePluginSidebarView = activeSidebarView !== null;
   const isCompact = useIsCompactFormFactor();
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
@@ -384,15 +384,16 @@ export function CommandCenterRootActions() {
     }
 
     availableActions.push(
-      buildGroupingContribution({
+      ...buildGroupingContributions({
         groupMode,
+        hasActivePluginSidebarView,
         labels: {
           section: t("shell.commandCenter.actions"),
           groupByProject: t("shell.commandCenter.groupByProject"),
           groupByStatus: t("shell.commandCenter.groupByStatus"),
         },
         icons: { project: FolderIcon, status: CircleDashedIcon },
-        setGroupMode,
+        setGroupMode: setGrouping,
       }),
     );
 
@@ -401,6 +402,7 @@ export function CommandCenterRootActions() {
     activeWorkspaceSelection,
     browserHostLabel,
     groupMode,
+    hasActivePluginSidebarView,
     homeRoute,
     keyboardActionDispatcher,
     openAddProject,
@@ -408,7 +410,7 @@ export function CommandCenterRootActions() {
     overrides,
     schedulesRoute,
     sessionsRoute,
-    setGroupMode,
+    setGrouping,
     setShortcutsDialogOpen,
     settingsRoute,
     shortcutPlatform,

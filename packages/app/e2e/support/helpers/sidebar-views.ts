@@ -7,6 +7,7 @@ import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
 import { gotoWorkspace } from "./launcher";
 import { openSidebarNavSettings, leaveSettings } from "./sidebar-nav-settings";
+import { openSidebarDisplayPage } from "./sidebar";
 import { visibleTestId } from "./plugin-sidebar-items";
 import { getServerId } from "./server-id";
 
@@ -75,6 +76,43 @@ function sidebarViews(
     async chooseWorkspaces() {
       await choose("Example workspaces");
       await expectPlugin();
+    },
+    async exerciseGroupingMenu() {
+      await openSidebarDisplayPage(page, "sidebar-display-grouping");
+      await expect(page.getByTestId("sidebar-grouping-plugin-views-separator")).toBeVisible();
+      await page.getByTestId("sidebar-grouping-plugin-sidebar-views-workspaces").click();
+      await expectPlugin();
+      await expect(visibleTestId(page, "sidebar-display-preferences-menu")).toBeVisible();
+
+      await page.getByTestId("sidebar-display-preferences-menu").click();
+      await expect(page.getByTestId("sidebar-display-grouping")).toContainText(
+        "Example workspaces",
+      );
+      await page.getByTestId("sidebar-display-grouping").click();
+      await expect(
+        page.getByTestId("sidebar-grouping-plugin-sidebar-views-workspaces"),
+      ).toHaveAttribute("aria-checked", "true");
+      await expect(page.getByTestId("sidebar-grouping-project")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+      await expect(page.getByTestId("sidebar-grouping-status")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+
+      await page.getByTestId("sidebar-grouping-status").click();
+      await expectDefault();
+      await page.getByTestId("sidebar-display-preferences-menu").click();
+      await expect(page.getByTestId("sidebar-display-grouping")).toContainText("Status");
+      await page.getByTestId("sidebar-display-grouping").click();
+      await page.getByTestId("sidebar-grouping-plugin-sidebar-views-broken").click();
+
+      await expect(page.getByText("Sidebar view failed to load.", { exact: true })).toBeVisible();
+      await expect(visibleTestId(page, "sidebar-display-preferences-menu")).toBeVisible();
+      await openSidebarDisplayPage(page, "sidebar-display-grouping");
+      await page.getByTestId("sidebar-grouping-project").click();
+      await expectDefault();
     },
     async exerciseExamples() {
       await choose("Example agents");

@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useFetchQuery } from "@/data/query";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -29,10 +29,11 @@ export function useSidebarViewSelection(storage: SidebarViewStorage = AsyncStora
       client.setQueryData(queryKey, selection);
     },
   });
-  let state: SidebarViewSelectionState;
-  if (query.isPending) state = { status: "loading" };
-  else if (query.isError) state = { status: "error", error: query.error };
-  else state = { status: "ready", selection: query.data };
+  const state = useMemo<SidebarViewSelectionState>(() => {
+    if (query.isPending) return { status: "loading" };
+    if (query.isError) return { status: "error", error: query.error };
+    return { status: "ready", selection: query.data };
+  }, [query.isPending, query.isError, query.error, query.data]);
   const { refetch } = query;
   const reload = useCallback(() => {
     void refetch();
@@ -41,6 +42,7 @@ export function useSidebarViewSelection(storage: SidebarViewStorage = AsyncStora
     state,
     reload,
     setSelection: save.mutate,
+    setSelectionAsync: save.mutateAsync,
     pending: save.isPending,
     error: save.error,
   };

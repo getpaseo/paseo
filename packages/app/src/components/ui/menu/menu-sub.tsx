@@ -178,6 +178,9 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     color: theme.colors.foregroundMuted,
     flexShrink: 1,
+    // Keep long dynamic values (such as plugin sidebar view titles) from squeezing the row label
+    // inside narrow 232pt popovers.
+    maxWidth: 116,
   },
   indicator: {
     width: 6,

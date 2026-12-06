@@ -165,6 +165,8 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { useInstalledPlugins } from "@/plugins/registry";
+import { sidebarViews } from "@/plugins/sidebar-view";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { bySizing } from "@/components/ui/control-geometry";
 
@@ -2221,6 +2223,11 @@ function ProjectModeList({
 }) {
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
+  const installedPlugins = useInstalledPlugins();
+  const hasPluginSidebarViews = useMemo(
+    () => sidebarViews(installedPlugins).length > 0,
+    [installedPlugins],
+  );
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
@@ -2651,16 +2658,18 @@ function ProjectModeList({
           )}
         </View>
       ) : null}
-      {/* The header carries the display menu, which is the only way back out of a filter, so it
-        stays for as long as a filter is what emptied the list. It is absent only when the
-        sidebar is genuinely empty, where a section heading would sit over nothing.
+      {/* The header carries the display menu, which is the only way back out of a filter or
+        into an installed plugin sidebar view, so it stays whenever a filter emptied the list or
+        plugin sidebar views are available. It is absent only when the sidebar is genuinely empty
+        and no plugin views are installed, where a section heading would sit over nothing.
         Every filter that can empty this branch needs a term here: a project filter pinned to a
         project whose chats are all pinned leaves `unpinnedProjects` empty, and without its term
         the header would go with it, taking the only route back to the filter page. */}
       {unpinnedProjects.length > 0 ||
       hasActiveHostFilter ||
       hasActiveProjectFilter ||
-      sidebarFilterEmpty
+      sidebarFilterEmpty ||
+      hasPluginSidebarViews
         ? listHeaderComponent
         : null}
       {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}

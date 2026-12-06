@@ -7,6 +7,7 @@ test("sidebar views replace the content, preserve chrome, and recover to the def
   test.setTimeout(150_000);
   await withSidebarViews(page, async (views) => {
     await views.expectDefault();
+    await views.exerciseGroupingMenu();
     await views.chooseWorkspaces();
     await views.exerciseExamples();
     await views.exerciseTerminals();

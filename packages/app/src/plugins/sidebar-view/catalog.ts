@@ -1,4 +1,5 @@
 import type { InstalledPlugin } from "../types";
+import type { SidebarViewSelectionState } from "./selection";
 
 export interface SidebarViewEntry {
   id: string;
@@ -22,4 +23,12 @@ export function sidebarViews(plugins: readonly InstalledPlugin[]): SidebarViewEn
     }
   }
   return [...entries.values()];
+}
+
+export function findActiveSidebarView(
+  views: readonly SidebarViewEntry[],
+  state: SidebarViewSelectionState,
+): SidebarViewEntry | null {
+  if (state.status !== "ready" || state.selection === "default") return null;
+  return views.find((view) => view.id === state.selection) ?? null;
 }

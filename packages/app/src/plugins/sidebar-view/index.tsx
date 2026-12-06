@@ -23,13 +23,21 @@ import { resolvePluginPlatform } from "../platform";
 import { useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { sidebarViews, type SidebarViewEntry } from "./catalog";
+import { findActiveSidebarView, sidebarViews, type SidebarViewEntry } from "./catalog";
 import { useSidebarViewSelection } from "./selection";
 
 const source = createPluginClientStateSource();
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; dismiss(): void }) {
+export function SidebarViewSlot({
+  children,
+  dismiss,
+  renderHeader,
+}: {
+  children: ReactNode;
+  dismiss(): void;
+  renderHeader?: (entry: SidebarViewEntry) => ReactNode;
+}) {
   const { t } = useTranslation();
   const installed = useInstalledPlugins();
   const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
@@ -46,19 +54,22 @@ export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; di
     ),
     [restoreDefault, pending, error, t],
   );
-  const entry =
-    state.status === "ready"
-      ? sidebarViews(installed).find((view) => view.id === state.selection)
-      : undefined;
+  const entry = useMemo(
+    () => findActiveSidebarView(sidebarViews(installed), state),
+    [installed, state],
+  );
   const view = entry ? (
-    <View style={styles.content} testID="plugin-sidebar-view">
-      <SurfaceErrorBoundary
-        installation={entry.plugin}
-        Surface={entry.view.Component}
-        renderError={renderError}
-      >
-        <ThemedSidebarView entry={entry} dismiss={dismiss} uniProps={themeMapping} />
-      </SurfaceErrorBoundary>
+    <View style={styles.container}>
+      {renderHeader ? <View style={styles.header}>{renderHeader(entry)}</View> : null}
+      <View style={styles.content} testID="plugin-sidebar-view">
+        <SurfaceErrorBoundary
+          installation={entry.plugin}
+          Surface={entry.view.Component}
+          renderError={renderError}
+        >
+          <ThemedSidebarView entry={entry} dismiss={dismiss} uniProps={themeMapping} />
+        </SurfaceErrorBoundary>
+      </View>
     </View>
   ) : null;
   return (
@@ -165,9 +176,15 @@ function SidebarView({
 const ThemedSidebarView = withUnistyles(SidebarView);
 
 const styles = StyleSheet.create((theme) => ({
-  content: { flex: 1 },
+  container: { flex: 1, minHeight: 0 },
+  // Matches the built-in workspace and status lists' listContent inset so the display
+  // preferences button lands on the same rail when switching between built-in and plugin views.
+  header: { paddingHorizontal: theme.spacing[2], paddingTop: 2 },
+  content: { flex: 1, minHeight: 0 },
   placeholder: { padding: theme.spacing[4], gap: theme.spacing[3] },
   text: { color: theme.colors.foreground },
 }));
 
+export { findActiveSidebarView, sidebarViews, type SidebarViewEntry } from "./catalog";
 export { SidebarViewPicker } from "./picker";
+export { useSidebarViewSelection } from "./selection";
