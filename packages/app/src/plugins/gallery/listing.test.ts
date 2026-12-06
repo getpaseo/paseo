@@ -5,6 +5,7 @@ import {
   featuredListings,
   filterDirectory,
   formatInstallCount,
+  installedPluginIcon,
   listingImages,
   listingText,
 } from "./listing";
@@ -117,5 +118,28 @@ describe("listing presentation", () => {
       ["acme/zeta", "gone/plugin", "acme/alpha"],
     );
     expect(ids(featuredListings(index))).toEqual(["acme/zeta", "acme/alpha"]);
+  });
+
+  it("prefers the listing icon and falls back to a valid local PNG data URL", () => {
+    const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const listed = listing("acme/alpha", { icon: "https://cdn.test/alpha.png" });
+    const listedWithoutIcon = listing("acme/beta");
+
+    expect(installedPluginIcon({ iconDataUrl: dataUrl }, listed)).toBe(
+      "https://cdn.test/alpha.png",
+    );
+    expect(installedPluginIcon({ iconDataUrl: dataUrl }, listedWithoutIcon)).toBe(dataUrl);
+    expect(installedPluginIcon({ iconDataUrl: dataUrl }, undefined)).toBe(dataUrl);
+    expect(installedPluginIcon(undefined, listed)).toBe("https://cdn.test/alpha.png");
+    expect(installedPluginIcon({ iconDataUrl: undefined }, undefined)).toBeUndefined();
+  });
+
+  it.each([
+    "assets/icon.png",
+    "https://example.com/icon.png",
+    "data:image/svg+xml;base64,PHN2Zz4=",
+    "data:image/png;base64,",
+  ])("ignores non-PNG data URLs in plugin.iconDataUrl: %s", (iconDataUrl) => {
+    expect(installedPluginIcon({ iconDataUrl }, undefined)).toBeUndefined();
   });
 });
