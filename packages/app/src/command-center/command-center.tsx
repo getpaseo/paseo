@@ -1091,9 +1091,10 @@ function PlainResultRow({ result, height, onSelect }: Omit<ResultRowProps, "show
   } else if (result.kind === "archived-agent") {
     accessibilityLabel = result.title;
   }
+  const selectedState = presentation?.selected;
   const accessibilityState = useMemo(
-    () => (isNative && choice ? { selected: choice.selected } : undefined),
-    [choice],
+    () => (isNative && selectedState !== undefined ? { selected: selectedState } : undefined),
+    [selectedState],
   );
   const style = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
@@ -1121,7 +1122,7 @@ function PlainResultRow({ result, height, onSelect }: Omit<ResultRowProps, "show
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
-      aria-pressed={isWeb ? choice?.selected : undefined}
+      aria-pressed={isWeb ? selectedState : undefined}
       tabIndex={isWeb ? -1 : undefined}
       testID={testID}
     >
