@@ -3792,6 +3792,7 @@ export const ar: TranslationResources = {
         missingTitle: "هذا المضيف ليس لديه هذا المشروع",
         missingSingleHost: "المضيف المحدد ليس لديه سجل لهذا المشروع.",
         transportTitle: "تعذر تحميل paseo.json",
+        readTimeout: "انتهت مهلة قراءة paseo.json. أعد التحميل للمحاولة مجددًا.",
         transportFallback: "المضيف لم يستجب.",
         failedTitle: "تعذر تحميل paseo.json",
         failedDescription: "أعد التحميل للمحاولة مرة أخرى.",

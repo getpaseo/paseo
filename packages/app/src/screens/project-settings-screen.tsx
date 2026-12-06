@@ -443,7 +443,12 @@ function resolveReadFailureCopy(input: {
     };
   }
   if (input.kind === "transport") {
-    const detail = errorToDetail(input.error);
+    const error = input.error;
+    const timedOut =
+      error instanceof Error && "code" in error && error.code === "project_config_read_timeout";
+    const detail = timedOut
+      ? input.t("settings.project.readFailures.readTimeout")
+      : errorToDetail(error);
     return {
       testID: "read-transport-callout",
       title: input.t("settings.project.readFailures.transportTitle"),

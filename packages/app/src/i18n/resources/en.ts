@@ -3913,6 +3913,7 @@ export const en = {
         missingTitle: "This host doesn't have this project",
         missingSingleHost: "The selected host has no record of this project.",
         transportTitle: "Couldn't load paseo.json",
+        readTimeout: "Timed out reading paseo.json. Reload to try again.",
         transportFallback: "The host didn't respond.",
         failedTitle: "Couldn't load paseo.json",
         failedDescription: "Reload to try again.",

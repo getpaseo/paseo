@@ -3712,6 +3712,7 @@ export const zhCN: TranslationResources = {
         missingTitle: "这个 Host 没有这个 Project",
         missingSingleHost: "所选 Host 没有这个 Project 的记录。",
         transportTitle: "无法加载 paseo.json",
+        readTimeout: "读取 paseo.json 超时。请重新加载后再试。",
         transportFallback: "Host 没有响应。",
         failedTitle: "无法加载 paseo.json",
         failedDescription: "重新加载以重试。",
