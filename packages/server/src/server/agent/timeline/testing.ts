@@ -160,7 +160,7 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
     providerMessageId: string,
-    options?: { providerPromptText?: string },
+    options?: { providerPromptText?: string; replayed?: true },
   ): Promise<AgentTimelineRow | null> {
     return this.defer(() =>
       this.inner.attachProviderMessageId(scope, clientMessageId, providerMessageId, options),

@@ -7307,7 +7307,10 @@ export class AgentManager {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&
-        (await this.reconcileSubmittedPromptEcho(agent, item, event.turnId))
+        (await this.reconcileSubmittedPromptEcho(agent, item, {
+          turnId: event.turnId,
+          replayed: event.replayed,
+        }))
       )
         continue;
 
@@ -7786,7 +7789,7 @@ export class AgentManager {
   private async reconcileSubmittedPromptEcho(
     agent: ActiveManagedAgent,
     item: Extract<AgentTimelineItem, { type: "user_message" }>,
-    turnId?: string,
+    { turnId, replayed }: { turnId?: string; replayed?: true } = {},
     providerMessageId = item.messageId,
   ): Promise<boolean> {
     const { clientMessageId } = item;
@@ -7813,6 +7816,7 @@ export class AgentManager {
     if (existing.item.type !== "user_message") return false;
     if (providerMessageId) {
       await this.timeline.attachProviderMessageId(scope, clientMessageId, providerMessageId, {
+        replayed,
         providerPromptText: item.text,
       });
     }

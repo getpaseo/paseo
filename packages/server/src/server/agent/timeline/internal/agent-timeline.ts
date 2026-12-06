@@ -393,7 +393,7 @@ export class AgentTimeline {
     scope: TimelineScope,
     clientMessageId: string,
     providerMessageId: string,
-    options?: { providerPromptText?: string },
+    options?: { providerPromptText?: string; replayed?: true },
   ): Promise<AgentTimelineRow | null> {
     return this.run(scope, () =>
       this.backendFor(scope).attachProviderMessageId(

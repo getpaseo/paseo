@@ -58,6 +58,24 @@ afterEach(() => {
 });
 
 describe("convertClaudeHistoryEntry", () => {
+  it("recovers separately identified prompts from a merged Claude send", async () => {
+    const entry = {
+      type: "user",
+      uuid: "steer-id",
+      mergedSendUuids: ["replacement-id"],
+      message: {
+        content: [
+          { type: "text", text: "replacement\n" },
+          { type: "text", text: "queued steer" },
+        ],
+      },
+    };
+    expect(await convertClaudeHistoryEntry(entry, () => [])).toEqual([
+      { type: "user_message", messageId: "replacement-id", text: "replacement" },
+      { type: "user_message", messageId: "steer-id", text: "queued steer" },
+    ]);
+  });
+
   test("maps user tool results to timeline items", async () => {
     const toolUseId = "toolu_test";
     const entry = {

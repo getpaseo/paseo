@@ -418,7 +418,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
     providerMessageId: string,
-    options?: { providerPromptText?: string },
+    options?: { providerPromptText?: string; replayed?: true },
   ): AgentTimelineRow | null {
     return this.database.write((sql) => {
       const { id } = requireScope(sql, scope);
@@ -427,6 +427,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       const row = {
         ...parseRow(record),
         providerMessageId,
+        ...(options?.replayed ? { replayed: true as const } : {}),
         ...(options?.providerPromptText !== undefined
           ? { providerPromptText: options.providerPromptText }
           : {}),

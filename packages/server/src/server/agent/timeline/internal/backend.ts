@@ -195,7 +195,7 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
     providerMessageId: string,
-    options?: { providerPromptText?: string },
+    options?: { providerPromptText?: string; replayed?: true },
   ): MaybePromise<AgentTimelineRow | null>;
   /** Records a completed turn's metrics on its footer row. Null when the turn has none. */
   stampTurnMetrics(

@@ -1546,6 +1546,56 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(texts(await timeline.readRows(scope))).toEqual([typed, "Done.", "b", "B"]);
   });
 
+  it("appends history after a replayed steer recorded before its replacement", async () => {
+    const { timeline } = await owned([
+      prompt("original"),
+      {
+        item: {
+          type: "user_message",
+          text: "steer",
+          messageId: "client",
+          clientMessageId: "client",
+        },
+      },
+      prompt("replacement"),
+    ]);
+    await timeline.attachProviderMessageId(scope, "client", "first-steer");
+    await timeline.attachProviderMessageId(scope, "client", "replayed-steer", {
+      replayed: true,
+    });
+
+    const replay = [
+      prompt("original"),
+      prompt("replacement"),
+      promptText("replayed-steer", "steer"),
+    ];
+    expect(
+      await timeline.reconcileProviderHistory(scope, [
+        prompt("original"),
+        prompt("replacement"),
+        prompt("unrelated"),
+        promptText("replayed-steer", "steer"),
+      ]),
+    ).toEqual({ kind: "diverged", reason: "The provider history has different prompts" });
+    expect(
+      await timeline.reconcileProviderHistory(scope, [
+        prompt("original"),
+        prompt("replacement"),
+        promptText("replayed-steer", "edited steer"),
+      ]),
+    ).toEqual({ kind: "diverged", reason: "The provider history has different prompts" });
+    expect(
+      await timeline.reconcileProviderHistory(scope, [...replay, prompt("next"), reply("done")]),
+    ).toMatchObject({ kind: "appended" });
+    expect(texts(await timeline.readRows(scope))).toEqual([
+      "original",
+      "steer",
+      "replacement",
+      "next",
+      "done",
+    ]);
+  });
+
   it("reads a prompt the provider repeats unchanged as one turn", async () => {
     const { timeline } = await owned([prompt("a"), reply("A")]);
 

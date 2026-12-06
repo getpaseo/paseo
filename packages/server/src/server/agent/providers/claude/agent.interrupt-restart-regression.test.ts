@@ -463,7 +463,8 @@ test("a replace sends a queued steer again after the replacing prompt", async ()
         event.type === "timeline" &&
         event.item.type === "user_message" &&
         event.item.clientMessageId === "steer-client" &&
-        event.item.messageId === resentUuid,
+        event.item.messageId === resentUuid &&
+        event.replayed === true,
     ),
   );
 

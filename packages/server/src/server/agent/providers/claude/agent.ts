@@ -5339,7 +5339,12 @@ class ClaudeAgentSession implements AgentSession {
       await this.appendUserMessageEvents(entry.message, events);
       for (const event of events) {
         if (event.type === "timeline" && event.item.type === "user_message") {
-          this.notifySubscribers({ ...event, item: { ...event.item, clientMessageId }, turnId });
+          this.notifySubscribers({
+            ...event,
+            item: { ...event.item, clientMessageId },
+            turnId,
+            replayed: true,
+          });
         }
       }
     }
@@ -7503,6 +7508,48 @@ interface ClaudeHistoryEntry {
   [key: string]: unknown;
 }
 
+function readHistoryPrompts(
+  entry: ClaudeHistoryEntry,
+  messageId: string | null,
+  content: unknown,
+): AgentTimelineItem[] {
+  const merged = readMergedHistoryPrompts(entry, messageId, content);
+  if (merged) return merged;
+  const text = extractUserMessageText(content);
+  if (!text) return [];
+  return [{ type: "user_message", text, ...(messageId ? { messageId } : {}) }];
+}
+
+/** Claude stores a batch of plain-text sends in one transcript record. */
+function readMergedHistoryPrompts(
+  entry: ClaudeHistoryEntry,
+  messageId: string | null,
+  content: unknown,
+): AgentTimelineItem[] | null {
+  const mergedIds = entry.mergedSendUuids;
+  if (
+    !messageId ||
+    !Array.isArray(mergedIds) ||
+    mergedIds.length === 0 ||
+    !Array.isArray(content)
+  ) {
+    return null;
+  }
+  // Claude uses the last send ID as the record UUID and stores earlier IDs in order.
+  const ids = [...mergedIds, messageId];
+  // The transcript has no block-to-send boundaries for richer messages.
+  if (content.length !== ids.length || new Set(ids).size !== ids.length) return null;
+  const prompts: AgentTimelineItem[] = [];
+  for (const [index, id] of ids.entries()) {
+    const block = toObjectRecord(content[index]);
+    if (typeof id !== "string" || !id || block?.type !== "text") return null;
+    const text = extractUserMessageText(block.text);
+    if (!text) return null;
+    prompts.push({ type: "user_message", messageId: id, text });
+  }
+  return prompts;
+}
+
 async function mapAssistantHistoryBlocksWithMessageId(
   entry: ClaudeHistoryEntry,
   content: string | ClaudeContentChunk[],
@@ -7655,18 +7702,7 @@ export async function convertClaudeHistoryEntry(
     }
   }
 
-  const timeline: AgentTimelineItem[] = [];
-
-  if (entry.type === "user") {
-    const text = extractUserMessageText(content);
-    if (text) {
-      timeline.push({
-        type: "user_message",
-        text,
-        ...(userMessageId ? { messageId: userMessageId } : {}),
-      });
-    }
-  }
+  const timeline = entry.type === "user" ? readHistoryPrompts(entry, userMessageId, content) : [];
 
   if (hasToolBlock && normalizedBlocks) {
     const mapped = await mapBlocks(normalizedBlocks);

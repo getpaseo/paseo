@@ -498,6 +498,8 @@ export type AgentStreamEvent =
       item: AgentTimelineItem;
       provider: AgentProvider;
       turnId?: string;
+      /** An echo for a previously submitted prompt sent again in a later turn. */
+      replayed?: true;
       timestamp?: string;
       turnMetrics?: AgentMetric[];
     }

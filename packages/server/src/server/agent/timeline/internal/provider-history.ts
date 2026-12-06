@@ -11,6 +11,10 @@ interface Prompt {
   text: string;
 }
 
+interface OwnedPrompt extends Prompt {
+  replayed?: true;
+}
+
 interface ProviderPrompt extends Prompt {
   start: number;
   clientMessageId?: string;
@@ -18,8 +22,9 @@ interface ProviderPrompt extends Prompt {
 
 /**
  * Sync only whole new turns. The provider's prompts must start with Paseo's acknowledged prompts
- * in order, with matching IDs and text. Live output and replay may represent the same turn
- * differently, so neither decides whether an existing turn matches.
+ * with matching IDs and text. Only explicitly replayed prompts can move within that prefix,
+ * because their timeline position records submission order. Live output and replay can represent
+ * the same turn differently, so only prompts decide whether an existing turn matches.
  */
 export function planProviderHistory(input: {
   rows: readonly ProjectedTimelineRow[];
@@ -53,7 +58,7 @@ export function planProviderHistory(input: {
   ) {
     return { kind: "diverged", reason: "The provider history has two prompts with one id" };
   }
-  if (owned.prompts.some((prompt, index) => !samePrompt(prompt, provider[index]))) {
+  if (!matchesOwnedPrefix(owned.prompts, provider.slice(0, owned.prompts.length))) {
     return { kind: "diverged", reason: "The provider history has different prompts" };
   }
 
@@ -68,9 +73,9 @@ export function planProviderHistory(input: {
 function ownedPrompts(
   rows: readonly ProjectedTimelineRow[],
   prompts: readonly TimelinePrompt[],
-): { prompts: Prompt[]; trailingUndeliveredPrompt: boolean } {
+): { prompts: OwnedPrompt[]; trailingUndeliveredPrompt: boolean } {
   const promptsBySeq = new Map(prompts.map((prompt) => [prompt.seqStart, prompt]));
-  const acknowledged: Prompt[] = [];
+  const acknowledged: OwnedPrompt[] = [];
   let trailingUndeliveredPrompt = false;
   for (const row of rows) {
     if (row.item.type !== "user_message") continue;
@@ -81,10 +86,30 @@ function ownedPrompts(
       acknowledged.push({
         id: prompt.providerMessageId ?? prompt.messageId,
         text: row.providerPromptText ?? row.item.text,
+        replayed: row.replayed,
       });
     }
   }
   return { prompts: acknowledged, trailingUndeliveredPrompt };
+}
+
+function matchesOwnedPrefix(owned: OwnedPrompt[], provider: ProviderPrompt[]): boolean {
+  const replayed = new Map(
+    owned.filter((prompt) => prompt.replayed).map((prompt) => [prompt.id, prompt]),
+  );
+  const ordered = owned.filter((prompt) => !prompt.replayed);
+  let index = 0;
+  for (const prompt of provider) {
+    const replay = replayed.get(prompt.id);
+    if (replay) {
+      if (!samePrompt(replay, prompt)) return false;
+      replayed.delete(prompt.id);
+    } else {
+      const expected = ordered[index++];
+      if (!expected || !samePrompt(expected, prompt)) return false;
+    }
+  }
+  return replayed.size === 0 && index === ordered.length;
 }
 
 function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {

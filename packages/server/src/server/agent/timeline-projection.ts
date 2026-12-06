@@ -30,6 +30,8 @@ export interface TimelineProjectionEntry {
   turnId?: string;
   providerMessageId?: string;
   providerPromptText?: string;
+  /** Paseo sent this prompt again after its original submission. */
+  replayed?: true;
   rejected?: boolean;
   turnMetrics?: AgentMetric[];
   timestamp: string;
@@ -820,7 +822,7 @@ export class TimelineProjection {
   enrichSubmittedUserMessage(
     clientMessageId: string,
     providerMessageId: string,
-    options?: { providerPromptText?: string },
+    options?: { providerPromptText?: string; replayed?: true },
   ): ProjectedTimelineRow | null {
     const index = this.rows.findIndex(
       (row) => row.item.type === "user_message" && row.item.clientMessageId === clientMessageId,
@@ -829,6 +831,7 @@ export class TimelineProjection {
     this.rows[index] = {
       ...this.rows[index],
       providerMessageId,
+      ...(options?.replayed ? { replayed: true as const } : {}),
       ...(options?.providerPromptText !== undefined
         ? { providerPromptText: options.providerPromptText }
         : {}),

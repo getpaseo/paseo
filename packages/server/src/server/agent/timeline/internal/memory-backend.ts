@@ -220,7 +220,7 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
     providerMessageId: string,
-    options?: { providerPromptText?: string },
+    options?: { providerPromptText?: string; replayed?: true },
   ): AgentTimelineRow | null {
     return this.requireState(scope).projection.enrichSubmittedUserMessage(
       clientMessageId,
