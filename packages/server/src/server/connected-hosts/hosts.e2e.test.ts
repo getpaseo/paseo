@@ -10,6 +10,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
   decodeNetworkTunnelFrame,
@@ -2228,6 +2229,86 @@ test(
     expect(await remoteMode("claude/claude-test", { modeId: "default" })).toBe("default");
     // Another provider's modes are unknown here, so the destination applies its own default.
     expect(await remoteMode("codex/gpt-5.4")).toBeNull();
+  },
+);
+
+test(
+  "a constrained caller cannot use its own host's catalog to rank a remote agent's mode",
+  { timeout: 30000 },
+  async () => {
+    const withCarefulMode = (permissionTier?: "safe") => {
+      const clients = createTestAgentClients();
+      const catalog = clients.codex!.fetchCatalog.bind(clients.codex);
+      clients.codex!.fetchCatalog = async (options) => {
+        const listed = await catalog(options);
+        return {
+          ...listed,
+          modes: [...listed.modes, { id: "careful", label: "Careful", permissionTier }],
+        };
+      };
+      return clients;
+    };
+    // Only the caller's host gives "careful" a tier, and nothing has loaded that catalog yet.
+    const a = await daemon({ mcpEnabled: true, agentClients: withCarefulMode("safe") });
+    const b = await daemon({ agentClients: withCarefulMode() });
+    const origin = await api(a);
+    const destination = await api(b);
+    await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+    const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
+    const workspace = await origin.paseo.workspaces.create({
+      source: { kind: "directory", path: a.staticDir },
+    });
+    const remoteWorkspace = await destination.paseo.workspaces.create({
+      source: { kind: "directory", path: b.staticDir },
+    });
+    const parent = await workspace.agents.create({
+      config: { provider: "claude/claude-test", modeId: "default" },
+      title: "Constrained parent",
+    });
+    const mcp = new Client({ name: "constrained-parent", version: "1" });
+    cleanup.push(() => mcp.close());
+    await mcp.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
+      ),
+    );
+    const refusal = {
+      isError: true,
+      content: [
+        expect.objectContaining({
+          text: expect.stringContaining("unclassified mode 'careful' (codex)"),
+        }),
+      ],
+    };
+    const createRemote = (provider: string, modeId: string) =>
+      mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          serverId,
+          workspaceId: remoteWorkspace.id,
+          provider,
+          title: "Remote child",
+          initialPrompt: "Reply with OK",
+          settings: { modeId },
+        },
+      });
+
+    expect(await createRemote("codex/gpt-5.4", "careful")).toMatchObject(refusal);
+
+    const codexChild = await remoteWorkspace.agents.create({
+      config: { provider: "codex/gpt-5.4", modeId: "auto" },
+      title: "Remote codex",
+      labels: parentAddressLabels({
+        agentId: parent.id,
+        serverId: origin.client.getLastServerInfoMessage()!.serverId,
+      }),
+    });
+    expect(
+      await mcp.callTool({
+        name: "send_agent_prompt",
+        arguments: { serverId, agentId: codexChild.id, prompt: "Go", sessionMode: "careful" },
+      }),
+    ).toMatchObject(refusal);
   },
 );
 

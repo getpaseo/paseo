@@ -243,6 +243,7 @@ export function createHostResolver(input: {
               modeId: parsed.settings?.modeId,
               providerOptions: parsed.settings?.features,
               inheritFromSameProvider: true,
+              isRemote: true,
             });
             const caller = input.caller();
             // Same-provider children inherit the caller's mode, as they would on the same host.
@@ -321,6 +322,7 @@ export function createHostResolver(input: {
                 cwd: agent.cwd,
                 modeId: args.sessionMode as string,
                 availableModes: agent.availableModes,
+                isRemote: true,
               });
             }
             const agentId = agent.id;
