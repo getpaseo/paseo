@@ -271,6 +271,7 @@ function buildAgentManagerSpies() {
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
+    getAgentWaitingOn: vi.fn().mockReturnValue(0),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
     resumeAgentFromPersistence: vi.fn(),
@@ -7850,6 +7851,7 @@ describe("agent snapshot MCP serialization", () => {
           requiresAttention: false,
           attentionReason: null,
           attentionTimestamp: null,
+          waitingOn: 0,
           labels: { role: "researcher" },
         },
       ],
@@ -7882,6 +7884,7 @@ describe("agent snapshot MCP serialization", () => {
         spies.agentManager.listAgents.mockReturnValue([agent]);
       }
       spies.agentManager.getAgentBackgroundWorkSummary.mockReturnValue({ count: 1 });
+      spies.agentManager.getAgentWaitingOn.mockReturnValue(3);
 
       const server = await createAgentMcpServer({
         agentManager,
@@ -7896,10 +7899,16 @@ describe("agent snapshot MCP serialization", () => {
 
       expect(status.structuredContent).toEqual({
         status: "idle",
-        snapshot: expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } }),
+        snapshot: expect.objectContaining({
+          status: "idle",
+          backgroundWork: { count: 1 },
+          waitingOn: 3,
+        }),
       });
       expect(list.structuredContent).toEqual({
-        agents: [expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } })],
+        agents: [
+          expect.objectContaining({ status: "idle", backgroundWork: { count: 1 }, waitingOn: 3 }),
+        ],
       });
       expect(spies.agentManager.getAgentBackgroundWorkSummary).toHaveBeenCalledWith(
         "agent-with-shell",

@@ -6,7 +6,12 @@ import {
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
-import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
+import { seedLeadAwaitingWorkers } from "../support/helpers/awaiting-agents";
+import {
+  closeSidebarDisplayPreferences,
+  openSidebarDisplayPage,
+  selectSidebarStatusGrouping,
+} from "../support/helpers/sidebar";
 import { seedParentWithSubagent, seedSubagent } from "../support/helpers/subagents";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
@@ -20,6 +25,16 @@ async function rowHeight(page: Page, workspaceId: string): Promise<number> {
   const box = await workspaceRow(page, workspaceId).boundingBox();
   if (!box) throw new Error("workspace row is not laid out");
   return box.height;
+}
+
+function waitingCount(page: Page, workspaceId: string) {
+  return page.getByTestId(`sidebar-workspace-waiting-count-${getServerId()}:${workspaceId}`);
+}
+
+async function toggleWaitingCount(page: Page): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-show");
+  await page.getByRole("menuitem", { name: "Waiting count", exact: true }).click();
+  await closeSidebarDisplayPreferences(page);
 }
 
 async function seedBackgroundShellAgent(
@@ -111,6 +126,69 @@ test.describe("Waiting on background work", () => {
       timeout: BACKGROUND_COMMAND_MS + 15_000,
     });
     await expect(group("waiting").getByTestId(rowTestId)).toHaveCount(0);
+  });
+
+  test("the row counts the background work, never changes height, and follows the Waiting count toggle", async ({
+    page,
+  }) => {
+    const other = await seedMockAgentWorkspace({
+      repoPrefix: "waiting-status-other-",
+      title: "Other agent",
+      initialPrompt: "Finish this turn.",
+    });
+    seeded.push(other);
+    await other.client.waitForFinish(other.agentId, 20_000);
+    await other.client.clearWorkspaceAttention(other.workspaceId);
+    await openAgentRoute(page, { workspaceId: other.workspaceId, agentId: other.agentId });
+
+    const subject = await seedBackgroundShellAgent("Counted subject", 90_000);
+    seeded.push(subject);
+    const row = workspaceRow(page, subject.workspaceId);
+    const count = waitingCount(page, subject.workspaceId);
+
+    await expect(row.getByTestId("workspace-status-indicator-waiting")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(count).toHaveText("1");
+    await expect(count.getByTestId("status-waiting-ring")).toBeVisible();
+    const withCount = await rowHeight(page, subject.workspaceId);
+
+    await toggleWaitingCount(page);
+    await expect(count).toHaveCount(0);
+    await expect(row.getByTestId("workspace-status-indicator-waiting")).toBeVisible();
+    expect(await rowHeight(page, subject.workspaceId)).toBe(withCount);
+
+    await toggleWaitingCount(page);
+    await expect(count).toHaveText("1");
+  });
+
+  test("a lead waiting on agents in other workspaces shows waiting and a count that drops as each reports", async ({
+    page,
+  }) => {
+    const fleet = await seedLeadAwaitingWorkers(3);
+    try {
+      await openAgentRoute(page, {
+        workspaceId: fleet.lead.workspaceId,
+        agentId: fleet.lead.agentId,
+      });
+      const row = workspaceRow(page, fleet.lead.workspaceId);
+      const count = waitingCount(page, fleet.lead.workspaceId);
+
+      await expect(row.getByTestId("workspace-status-indicator-waiting")).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(count).toHaveText("3");
+
+      await fleet.workers[0]?.finish();
+      await expect(count).toHaveText("2", { timeout: 30_000 });
+      await fleet.workers[1]?.finish();
+      await expect(count).toHaveText("1", { timeout: 30_000 });
+      await fleet.workers[2]?.finish();
+      await expect(count).toHaveCount(0, { timeout: 30_000 });
+      await expect(row.getByTestId("workspace-status-indicator-waiting")).toHaveCount(0);
+    } finally {
+      await fleet.cleanup();
+    }
   });
 
   test("the subagent pill counts a child that only waits on background work as waiting", async ({
