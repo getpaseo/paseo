@@ -256,9 +256,9 @@ export function ContextWindowMeter({
     ? [styles.usagePopover, { width: popoverWidth }]
     : styles.plainPopover;
 
-  // Wide native screens have no hover, so the details open in a tooltip on press. The tooltip
+  // Wide touch screens have no hover, so the details open in a tooltip on press. The tooltip
   // takes no presses, so its usage cards have no Refresh.
-  if (isNative) {
+  if (!finePointer) {
     return (
       <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile>
         <TooltipTrigger asChild triggerRefProp="ref">

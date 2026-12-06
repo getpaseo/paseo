@@ -225,6 +225,7 @@ export function createAntigravityProvider(): ProviderRegistration {
           description: "Approve tool requests without asking.",
           icon: "ShieldOff",
           colorTier: "dangerous",
+          permissionTier: "dangerous",
         },
         nativeMode: "default",
         default: true,

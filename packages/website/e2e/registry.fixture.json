@@ -203,7 +203,10 @@
       "translations": {
         "zh-CN": {
           "name": "传令官",
-          "description": "Paseo 插件：当 Agent 需要你时朗读一句话，并在侧边栏列出所有等待中的事项"
+          "description": "Paseo 插件：当 Agent 需要你时朗读一句话，并在侧边栏列出所有等待中的事项",
+          "media": [
+            "https://raw.githubusercontent.com/gpambrozio/paseo-plugins/main/herald/docs/timeline-card.png"
+          ]
         }
       }
     },

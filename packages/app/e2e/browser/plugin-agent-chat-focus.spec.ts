@@ -261,7 +261,7 @@ async function pickCurrentMode(page: Page, embed: ReturnType<Page["getByTestId"]
   await trigger.click();
   const popup = page.getByTestId("combobox-desktop-container").last();
   await expect(popup).toBeVisible({ timeout: 10_000 });
-  await popup.getByRole("button", { name: label, exact: true }).click();
+  await popup.getByRole("option", { name: label, exact: true }).click();
   await expect(page.getByTestId("combobox-desktop-container")).toHaveCount(0);
 }
 

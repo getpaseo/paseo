@@ -1214,6 +1214,7 @@ export function CommandCenter() {
             <View
               ref={overlayHandle.ref}
               testID="command-center-panel"
+              tabIndex={isWeb ? -1 : undefined}
               style={styles.panel}
               onPointerMove={isWeb ? interaction.pointerMoved : undefined}
             >

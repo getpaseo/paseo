@@ -330,8 +330,6 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
-    outlineWidth: 0,
-    outlineColor: "transparent",
   },
   // Opacity sits on the whole glyph, not per path — the pencil's two strokes
   // overlap and would render unevenly if each faded on its own.

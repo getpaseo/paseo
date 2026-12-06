@@ -1262,7 +1262,9 @@ describe("composer pill item SDK boundary", () => {
         PluginClientContext,
         PluginComposerPillItemContribution,
         PluginComposerPillItemProps,
+        PluginComposerPillPopoverProps,
         PluginPopoverProps,
+        PluginSidebarItemProps,
       } from "@getpaseo/plugin/client";
       import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
       import { Text } from "react-native";
@@ -1273,6 +1275,19 @@ describe("composer pill item SDK boundary", () => {
         return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
       }
 
+      function Scoped({ workspaceId, agentId, close }: PluginComposerPillPopoverProps) {
+        close();
+        return <Text>{\`\${workspaceId}:\${agentId}\`}</Text>;
+      }
+
+      function SidebarEntry({ openPopover }: PluginSidebarItemProps) {
+        // @ts-expect-error a sidebar item has no workspace or agent to hand its popover
+        openPopover(Scoped);
+        openPopover(Details);
+        return null;
+      }
+      void SidebarEntry;
+
       function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
         const props: ComposerPillProps = {
           icon: "Inbox",
@@ -1281,6 +1296,7 @@ describe("composer pill item SDK boundary", () => {
           disabled: false,
           async onPress() {
             openPopover(Details);
+            openPopover(Scoped);
           },
         };
         if (workspaceId === "hidden") return null;

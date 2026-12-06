@@ -280,3 +280,16 @@ export function resolveRetainedSelection(
   const start = Math.min(Math.max(retained.start, 0), end);
   return { start, end };
 }
+
+/**
+ * On non-web desktop runtimes (GPUI), setting `submitBehavior="submit"` sends on plain Return
+ * while Shift+Return inserts a newline. Web handles Return in `onKeyPress` instead.
+ */
+export function resolveComposerSubmitBehavior(
+  shouldSubmitOnEnter: boolean,
+  sendShortcut: SendShortcut,
+  isWebRuntime: boolean,
+): "submit" | undefined {
+  if (!shouldSubmitOnEnter || sendShortcut !== "enter" || isWebRuntime) return undefined;
+  return "submit";
+}

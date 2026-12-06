@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relative as relativePath } from "node:path";
@@ -19,7 +27,7 @@ const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoR
 const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
 
 const gatedCiJobs = new Map([
-  ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk"] }],
+  ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
   ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
   ["typecheck", { name: "typecheck", contract: "quality" }],
   ["website-tests", { name: "website-tests", contract: "website" }],
@@ -284,6 +292,13 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/protocol/**",
       "packages/workflows/**",
     ],
+    nix_hash: [
+      "package-lock.json",
+      "nix/**",
+      "flake.lock",
+      "scripts/fix-lockfile.mjs",
+      "scripts/update-nix.sh",
+    ],
     browser: [
       "packages/server/src/server/agent/provider-snapshot-manager.ts",
       "packages/server/src/server/session/provider/provider-catalog-session.ts",
@@ -431,9 +446,13 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
   assert.match(nixTrigger, /pull_request:\s*\n\s+paths:/);
   for (const expectedPath of [
     "nix/**",
+    "package.json",
+    "package-lock.json",
+    "patches/**",
     "packages/server/**",
     "packages/cli/**",
     "packages/desktop/**",
+    "scripts/postinstall-patches.mjs",
     "scripts/trace-daemon.mjs",
     "scripts/is-main-module.mjs",
     ".github/workflows/nix.yml",
@@ -622,6 +641,7 @@ test("quality preserves commands and routes each domain independently after fail
       "npm run test --workspace=@getpaseo/workflows",
       "npm run typecheck:examples --workspace=@getpaseo/client",
     ],
+    nix_hash: ["./scripts/update-nix.sh --check"],
   };
   const checks = [...quality.matchAll(/        if: \$\{\{ (.+) \}\}\n        run: (.+)/g)];
   assert.deepEqual(
@@ -1264,4 +1284,110 @@ test("npm release offers a main-only canary with trusted publishing", () => {
   const actions = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)];
   assert.ok(actions.length > 0);
   for (const [, action] of actions) assert.match(action, /@[a-f0-9]{40}$/);
+});
+
+test("no Nix workflow can write to the repository or self-heal the hash", () => {
+  assert.equal(
+    existsSync(new URL(".github/workflows/nix-update-hash.yml", repoRoot)),
+    false,
+    ".github/workflows/nix-update-hash.yml must not exist",
+  );
+
+  const nixWorkflows = [];
+  for (const path of filesUnder(".github/workflows", (candidate) => /\.ya?ml$/.test(candidate))) {
+    const source = readFileSync(new URL(path, repoRoot), "utf8");
+    if (!/\bnix build\b/.test(source)) continue;
+    nixWorkflows.push(path);
+
+    const topLevel = source.split(/\njobs:\r?\n/, 1)[0];
+    const permBlock = topLevel.match(/^permissions:\s*\n((?:[ \t]+[^\n]+\n?)*)/m);
+    assert.ok(permBlock, `${path} must declare top-level permissions`);
+    const permLines = permBlock[1]
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    assert.deepEqual(permLines, ["contents: read"], `${path} must have contents: read only`);
+    assert.doesNotMatch(source, /^[ \t]+permissions:/m, `${path} must not override permissions`);
+    assert.doesNotMatch(source, /actions\/create-github-app-token/, path);
+    assert.doesNotMatch(source, /\bgit\s+push\b/, path);
+  }
+  assert.ok(nixWorkflows.length > 0, "expected at least one Nix build workflow");
+
+  const nixWorkflow = readFileSync(nixWorkflowPath, "utf8");
+  assert.doesNotMatch(nixWorkflow, /update-nix\.sh|fix-lockfile\.mjs|actions\/setup-node/);
+});
+
+test("ci.yml verifies nix/npm-deps.hash when Nix inputs change", () => {
+  const ci = readFileSync(ciWorkflowPath, "utf8");
+  const quality = jobBlocks(ci).get("quality").join("\n");
+  assert.match(quality, /uses: cachix\/install-nix-action@[0-9a-f]{40}/);
+  assert.match(quality, /run: \.\/scripts\/update-nix\.sh --check$/m);
+  const nixInstallStep = quality.match(
+    /- name: Install Nix\n\s+if: \$\{\{ (.+) \}\}\n\s+uses: cachix\/install-nix-action/,
+  );
+  assert.ok(nixInstallStep, "quality installs Nix for nix_hash");
+  assert.match(nixInstallStep[1], /needs\.changes\.outputs\.nix_hash != 'false'/);
+});
+
+test("every installable lockfile entry can be fetched by Nix", () => {
+  const lockfile = JSON.parse(readFileSync(new URL("package-lock.json", repoRoot), "utf8"));
+  const incomplete = [];
+  for (const [key, entry] of Object.entries(lockfile.packages ?? {})) {
+    if (!key.includes("node_modules/") || entry.link || entry.inBundle) continue;
+    const hasHttpUrl = typeof entry.resolved === "string" && /^https?:\/\//.test(entry.resolved);
+    const hasIntegrity = typeof entry.integrity === "string" && entry.integrity.length > 0;
+    if (!hasHttpUrl || !hasIntegrity) {
+      incomplete.push(key);
+    }
+  }
+  assert.equal(
+    incomplete.length,
+    0,
+    `package-lock.json entries cannot be fetched by Nix (${incomplete.join(", ")}). Run: node scripts/fix-lockfile.mjs`,
+  );
+});
+
+test("update-nix.sh --check reports the exact expected hash when stale without mutating the lockfile", () => {
+  const scriptSource = readFileSync(new URL("scripts/update-nix.sh", repoRoot), "utf8");
+  const directory = mkdtempSync(join(tmpdir(), "update-nix-check-"));
+  try {
+    mkdirSync(join(directory, "scripts"), { recursive: true });
+    mkdirSync(join(directory, "nix"), { recursive: true });
+    mkdirSync(join(directory, "bin"), { recursive: true });
+
+    writeFileSync(join(directory, "scripts/update-nix.sh"), scriptSource, { mode: 0o755 });
+    writeFileSync(
+      join(directory, "scripts/fix-lockfile.mjs"),
+      'throw new Error("fix-lockfile.mjs must not run in --check mode");\n',
+    );
+    writeFileSync(
+      join(directory, "flake.lock"),
+      JSON.stringify({
+        nodes: { nixpkgs: { locked: { owner: "NixOS", repo: "nixpkgs", rev: "abc" } } },
+      }),
+    );
+    const lockContent = JSON.stringify({ lockfileVersion: 3, packages: {} }) + "\n";
+    writeFileSync(join(directory, "package-lock.json"), lockContent);
+    writeFileSync(join(directory, "bin/nix"), '#!/bin/sh\nprintf "sha256-expectedHash123=\\n"\n', {
+      mode: 0o755,
+    });
+
+    const env = { ...process.env, PATH: `${join(directory, "bin")}:${process.env.PATH}` };
+    const scriptPath = join(directory, "scripts/update-nix.sh");
+
+    writeFileSync(join(directory, "nix/npm-deps.hash"), "sha256-staleHash000=\n");
+    const stale = spawnSync("bash", [scriptPath, "--check"], { encoding: "utf8", env });
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stdout + stale.stderr, /sha256-staleHash000=/);
+    assert.match(stale.stdout + stale.stderr, /sha256-expectedHash123=/);
+    assert.match(stale.stdout + stale.stderr, /\.\/scripts\/update-nix\.sh/);
+    assert.equal(readFileSync(join(directory, "package-lock.json"), "utf8"), lockContent);
+
+    writeFileSync(join(directory, "nix/npm-deps.hash"), "sha256-expectedHash123=\n");
+    const fresh = spawnSync("bash", [scriptPath, "--check"], { encoding: "utf8", env });
+    assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+    assert.equal(readFileSync(join(directory, "package-lock.json"), "utf8"), lockContent);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

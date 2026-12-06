@@ -173,28 +173,33 @@ test("customizes a host badge and preserves its appearance after reload", async 
 });
 
 base(
-  "activates Add host from the sidebar host picker via focus+Enter and Arrow+Enter",
+  "activates Add host from the sidebar host picker via Arrow+Enter and click",
   async ({ page }) => {
     await gotoAppShell(page);
     const trigger = page.getByTestId("sidebar-hosts-trigger");
     await expect(trigger).toBeVisible();
 
-    // Focus + Enter on Add host must open the Add connection dialog rather than selecting the active host.
+    // ArrowDown + Enter on Add host must open the Add connection dialog rather than selecting the active host.
     const addConnectionDialog = page.getByRole("dialog").filter({ hasText: "Add connection" });
     await trigger.click();
-    const addHostButton = page.getByRole("button", { name: "Add host", exact: true });
-    await expect(addHostButton).toBeVisible();
-    await addHostButton.focus();
+    const listbox = page.getByTestId("combobox-desktop-container");
+    const addHostOption = page.getByRole("option", { name: "Add host", exact: true });
+    await expect(addHostOption).toBeVisible();
+    await expect(addHostOption).toHaveAttribute("tabindex", "-1");
+    await page.keyboard.press("ArrowDown");
+    await expect(listbox).toHaveAttribute(
+      "aria-activedescendant",
+      (await addHostOption.getAttribute("id"))!,
+    );
     await page.keyboard.press("Enter");
     await expect(addConnectionDialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(addConnectionDialog).toBeHidden();
 
-    // ArrowDown + Enter must also reach Add host from the host list.
+    // Clicking the Add host option also opens Add connection.
     await trigger.click();
-    await expect(addHostButton).toBeVisible();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("Enter");
+    await expect(addHostOption).toBeVisible();
+    await addHostOption.click();
     await expect(addConnectionDialog).toBeVisible();
   },
 );

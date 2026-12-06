@@ -17,7 +17,7 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
 } from "./plugin-gallery";
-import { openHostSection, selectSettingsHost } from "./settings";
+import { openHostSection, openSettingsSection, selectSettingsHost } from "./settings";
 import { startHostDaemon } from "./versioned-host-daemon";
 
 /**
@@ -220,10 +220,16 @@ function createRelatedFixtures(date: string) {
   });
 }
 
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64",
+);
+
 async function startRegistry(listing: Record<string, unknown>) {
   const date = "2026-10-03T00:00:00.000Z";
   const commit = (listing.artifact as { commit: string }).commit;
   const related = createRelatedFixtures(date);
+  const prRadar = related.find((entry) => entry.id === "acme/pr-radar")!;
   const detailDocument = {
     ...listing,
     readme: `# ${LISTING.name}\n\n${LISTING.overview}\n\n## Capabilities\n\n- Adds a lightweight review checklist panel to every workspace.\n- Works across Desktop, Web, and Mobile without extra setup.`,
@@ -311,7 +317,7 @@ async function startRegistry(listing: Record<string, unknown>) {
       registry: { name: "Local", url: "http://127.0.0.1" },
       categories: [{ slug: "tools", label: "Tools" }],
       plugins: [listing, ...related],
-      featured: [],
+      featured: ["acme/pr-radar"],
       generatedAt: date,
     },
     [`/plugins/${LISTING.id}.json`]: detailDocument,
@@ -337,6 +343,10 @@ async function startRegistry(listing: Record<string, unknown>) {
     }
   };
   const server = createServer((request, response) => {
+    if (request.url === "/media/en.png" || request.url === "/media/zh-CN.png") {
+      response.writeHead(200, { "Content-Type": "image/png" }).end(PNG_1X1);
+      return;
+    }
     const document = request.url ? documents[request.url] : undefined;
     if (!document) {
       response.writeHead(404).end();
@@ -355,8 +365,16 @@ async function startRegistry(listing: Record<string, unknown>) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing registry address");
+  const origin = `http://127.0.0.1:${address.port}`;
+  prRadar.media = [`${origin}/media/en.png`];
+  prRadar.translations = {
+    "zh-CN": { name: "PR 雷达", media: [`${origin}/media/zh-CN.png`] },
+  };
+  (documents["/plugins/acme/pr-radar.json"] as Record<string, unknown>).media = prRadar.media;
+  (documents["/plugins/acme/pr-radar.json"] as Record<string, unknown>).translations =
+    prRadar.translations;
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    url: origin,
     setDetailDelayMs: (ms: number) => {
       detailDelayMs = ms;
     },
@@ -675,4 +693,42 @@ export async function expectStackedFirstFrameOnNarrowDesktop(page: Page) {
     expect(frame.stacked).toBe(true);
   }
   assertOverviewNeverCollapsed(onPage, { minHeight: 80 });
+}
+
+/** Verifies featured card and detail media strip switch screenshots with the app language. */
+export async function verifyLocalizedMediaInDirectory(
+  page: Page,
+  host: { serverId: string; port: number },
+) {
+  await openDirectory(page, host);
+  const enCard = page.getByTestId("plugin-featured-acme/pr-radar").filter({ visible: true });
+  await expect(enCard.locator("img").first()).toHaveAttribute("src", /\/media\/en\.png$/);
+
+  await enCard.click();
+  await expect(pluginPageName(page)).toHaveText("PR Radar");
+  await expect(
+    page.getByRole("button", { name: "Open image", exact: true }).locator("img"),
+  ).toHaveAttribute("src", /\/media\/en\.png$/);
+
+  await page
+    .getByRole("button", { name: "Back to plugins", exact: true })
+    .filter({ visible: true })
+    .click();
+  await openSettingsSection(page, "general");
+  await page.getByRole("button", { name: "System", exact: true }).click();
+  await page.getByRole("menuitem", { name: "简体中文 - Simplified Chinese", exact: true }).click();
+  await expect(page.getByText("语言", { exact: true }).first()).toBeVisible();
+
+  await openHostSection(page, host.serverId, "plugins");
+  await page.getByTestId("plugin-tab-browse").filter({ visible: true }).click();
+
+  const zhCard = page.getByTestId("plugin-featured-acme/pr-radar").filter({ visible: true });
+  await expect(zhCard).toContainText("PR 雷达");
+  await expect(zhCard.locator("img").first()).toHaveAttribute("src", /\/media\/zh-CN\.png$/);
+
+  await zhCard.click();
+  await expect(pluginPageName(page)).toHaveText("PR 雷达");
+  await expect(
+    page.getByRole("button", { name: "打开图片", exact: true }).locator("img"),
+  ).toHaveAttribute("src", /\/media\/zh-CN\.png$/);
 }
