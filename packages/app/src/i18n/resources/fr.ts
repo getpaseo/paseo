@@ -95,6 +95,7 @@ export const fr: TranslationResources = {
       filePlaceholder: "Rechercher des fichiers…",
       modelPlaceholder: "Rechercher des modèles…",
       profilePlaceholder: "Rechercher des profils…",
+      themePlaceholder: "Rechercher des thèmes…",
       workspacePlaceholder: "Rechercher des espaces de travail…",
       actionPlaceholder: "Rechercher des actions…",
       searchingFiles: "Recherche de fichiers…",
@@ -113,6 +114,7 @@ export const fr: TranslationResources = {
       searchFiles: "Rechercher des fichiers",
       switchModel: "Changer de modèle",
       applyProfile: "Appliquer un profil",
+      changeTheme: "Changer de thème",
       open: "Ouvrir {{name}}",
       openInSidePane: "Ouvrir {{name}} dans le panneau latéral",
       openInFocusedPane: "Ouvrir {{name}} dans le panneau actif",
@@ -126,6 +128,7 @@ export const fr: TranslationResources = {
       modelGroupLabel: "Modèle",
       modelSearchKeywords:
         "changer de modèle modifier le modèle définir le modèle sélectionner le modèle model",
+      themeSearchKeywords: "thème changer de thème apparence couleur theme",
       thinkingGroupLabel: "Réflexion",
       thinkingSearchKeywords: "réflexion raisonnement effort thinking",
       modeGroupLabel: "Mode",
