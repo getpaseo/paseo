@@ -29,12 +29,15 @@ function InboxScreen({ theme, params }) {
   );
 }
 
-function InboxPopover({ theme, layout, close, openScreen }) {
+function InboxPopover({ theme, layout, close, openScreen, workspaceId, agentId }) {
   const workspaceName = useWorkspace(${JSON.stringify(workspaceId)}, (w) => w.name);
   return (
     <View style={{ padding: 12, gap: 10 }}>
       <Text style={{ color: theme.colors.foreground, fontSize: 16 }}>Inbox decisions</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Workspace: {workspaceName}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>
+        Pill IDs: {workspaceId} / {agentId}
+      </Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>
         Presentation: {layout.compact ? "compact" : "wide"}
       </Text>
@@ -692,6 +695,9 @@ test("declarative addComposerPillItem + ComposerPill and imperative pill fixes w
       const popoverTitle = page.getByText("Inbox decisions", { exact: true });
       await expect(popoverTitle).toBeInViewport();
       await expect(page.getByText("Presentation: wide", { exact: true })).toBeVisible();
+      await expect(
+        page.getByText(`Pill IDs: ${workspace.workspaceId} / ${agent.id}`, { exact: true }),
+      ).toBeVisible();
       await expectStill(popoverTitle);
 
       const pillBox = (await inboxPill.boundingBox())!;
