@@ -45,7 +45,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ----------------------------------- |
 | `addScreen`                                     | A full page of plugin UI. Open it with `openScreen({ screenId, params })`.                                                   | Reference > Screens and sidebar items        | `hosts`                             |
 | `addSidebarHeaderItem`, `addSidebarFooterItem`  | Sidebar rows, drawn with `SidebarRow`, that open a screen or a popover                                                       | Reference > Sidebar items                    | `hosts`                             |
-| `addSidebarView`                                | A replacement for the sidebar list. The user selects it in Settings > Sidebar.                                               | Sidebar views                                | `sidebar-views`                     |
+| `addSidebarView`                                | A replacement for the sidebar list. The user selects it from the sidebar's Grouping menu or Settings > Sidebar.              | Sidebar views                                | `sidebar-views`                     |
 | `addWorkspaceRowBadgeItem`                      | Badges under each workspace title, drawn with `WorkspaceRowBadge`                                                            | Reference > Workspace row badge items        | `workspace-row-badges`              |
 | `addWorkspacePanel`, `addAgentPanel`            | A tab beside agents, terminals, and files. Add `locations: ["explorer"]` to show it in the Explorer.                         | Reference > Workspace panels                 | `local-plugin`                      |
 | `addFilePanel`                                  | A view or editor for files that match `files: { extensions, filenames }`                                                     | Reference > File panels                      | `pdf-panel`, `markdown-panel`       |
@@ -624,7 +624,7 @@ After each change:
 1. Run `npm run typecheck`.
 2. Install or reload the exact runtime ID.
 3. Run `paseo plugin ls` and make sure that the plugin is `running` with no error.
-4. Find the contribution on the intended host. Open the Command Center with Cmd+K on macOS or Ctrl+K on Windows and Linux. Type `/` in the composer to see slash commands. For a sidebar view, select it in Settings > Sidebar.
+4. Find the contribution on the intended host. Open the Command Center with Cmd+K on macOS or Ctrl+K on Windows and Linux. Type `/` in the composer to see slash commands. For a sidebar view, select it from the sidebar's Display preferences > Grouping menu or in Settings > Sidebar.
 5. For timeline work, run an agent turn that produces the source item and watch it while it streams.
 6. For UI work, check a wide desktop window and a compact window, and switch to a dark theme.
 7. Use the changed action, RPC, or hook, and check its error state.
@@ -634,7 +634,7 @@ If it fails, find the symptom:
 | Symptom                                                  | Check                                                                                                                                                            |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A sidebar item is missing                                | The host, the `running` status, Settings > Sidebar, and whether the component throws. A `SidebarRow` with an unknown Lucide name throws.                         |
-| A sidebar view does not show                             | The user must select it in Settings > Sidebar. Installation does not select it.                                                                                  |
+| A sidebar view does not show                             | The user must select it from the sidebar's Display preferences > Grouping menu or in Settings > Sidebar. Installation does not select it.                        |
 | A client module is not available                         | Client bundles can import only `@getpaseo/plugin`, its `/client` and `/client/ui` entries, `react`, `react-native`, `@tanstack/react-query`, and `zod`.          |
 | An RPC rejects                                           | The input or output failed its Zod schema, or the handler threw. Read `paseo plugin logs <id>`.                                                                  |
 | A hook fails an operation                                | The handler threw, returned invalid data, or ran longer than 30 seconds. Read `paseo plugin logs <id>`.                                                          |

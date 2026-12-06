@@ -845,7 +845,7 @@ export default function contribute(client: PluginClientContext) {
 
 ## 侧边栏视图 {#sidebar-views}
 
-`addSidebarView({ id, title, description?, Component })` 注册可替换侧边栏内容区域的视图，并返回清理函数。用户在设置的侧边栏页面中选择视图；注册不会激活它。视图属性、基于引用的查询与操作、设备状态和主题令牌见[构建侧边栏视图](sidebar-views.md)。
+`addSidebarView({ id, title, description?, Component })` 注册可替换侧边栏内容区域的视图，并返回清理函数。用户在侧边栏的**显示偏好 → 分组**菜单或**设置 → 侧边栏**中选择视图；注册不会激活它。视图属性、基于引用的查询与操作、设备状态和主题令牌见[构建侧边栏视图](sidebar-views.md)。
 
 ## 界面和侧边栏项 {#screens-and-sidebar-items}
 

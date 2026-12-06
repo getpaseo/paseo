@@ -3,6 +3,8 @@ import type { CommandCenterContribution, CommandCenterIcon } from "./contributio
 
 export interface GroupingCommandCenterSource {
   groupMode: SidebarGroupMode;
+  /** True when a plugin sidebar view is currently replacing the built-in Project/Status list. */
+  hasActivePluginSidebarView: boolean;
   labels: {
     section: string;
     groupByProject: string;
@@ -15,14 +17,13 @@ export interface GroupingCommandCenterSource {
   setGroupMode(mode: SidebarGroupMode): void;
 }
 
-// One entry that always names the mode you are not in, so it can never read as a no-op.
-export function buildGroupingContribution(
+function buildModeContribution(
   source: GroupingCommandCenterSource,
+  target: SidebarGroupMode,
+  id: string,
 ): CommandCenterContribution {
-  // Collapse into nextGroupMode() from sidebar-view-store once #2504 lands.
-  const target: SidebarGroupMode = source.groupMode === "project" ? "status" : "project";
   return {
-    id: "sidebar-grouping",
+    id,
     group: "actions",
     groupRank: 0,
     rank: 8,
@@ -36,4 +37,26 @@ export function buildGroupingContribution(
       icon: target === "status" ? source.icons.status : source.icons.project,
     },
   };
+}
+
+// One entry that always names the mode you are not in, so it can never read as a no-op.
+export function buildGroupingContribution(
+  source: GroupingCommandCenterSource,
+): CommandCenterContribution {
+  // Collapse into nextGroupMode() from sidebar-view-store once #2504 lands.
+  const target: SidebarGroupMode = source.groupMode === "project" ? "status" : "project";
+  return buildModeContribution(source, target, "sidebar-grouping");
+}
+
+// When a plugin sidebar view is active, neither built-in grouping is active so both are offered.
+export function buildGroupingContributions(
+  source: GroupingCommandCenterSource,
+): CommandCenterContribution[] {
+  if (!source.hasActivePluginSidebarView) {
+    return [buildGroupingContribution(source)];
+  }
+  return [
+    buildModeContribution(source, "project", "sidebar-grouping-project"),
+    buildModeContribution(source, "status", "sidebar-grouping-status"),
+  ];
 }

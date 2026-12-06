@@ -11,6 +11,8 @@ import {
   type SidebarLabelFilter,
 } from "@/stores/sidebar-view-store";
 import { useInstalledPlugins } from "@/plugins/registry";
+import type { SidebarViewEntry } from "@/plugins/sidebar-view";
+import { useSidebarGrouping } from "@/components/sidebar/use-sidebar-grouping";
 import {
   groupPluginWorkspaceRowBadgeItems,
   isWorkspaceRowBadgeItemVisible,
@@ -29,6 +31,13 @@ export interface SidebarDisplayPreferences {
   workspaceSort: WorkspaceSort;
   setWorkspaceSort: (sort: WorkspaceSort) => void;
   setGrouping: (mode: SidebarGroupMode) => void;
+  /** Sidebar views contributed by installed plugins, deduplicated across hosts. */
+  pluginSidebarViews: readonly SidebarViewEntry[];
+  /** Currently active plugin sidebar view, or `null` when showing the built-in Project/Status list. */
+  activeSidebarView: SidebarViewEntry | null;
+  /** True while a sidebar view preference write is in flight. */
+  sidebarViewPending: boolean;
+  selectSidebarView: (viewId: string) => void;
   titleSource: WorkspaceTitleSource;
   setTitleSource: (source: WorkspaceTitleSource) => void;
   rowItems: SidebarRowItems;
@@ -67,8 +76,14 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
-  const grouping = useSidebarViewStore((state) => state.groupMode);
-  const setGrouping = useSidebarViewStore((state) => state.setGroupMode);
+  const {
+    groupMode: grouping,
+    pluginSidebarViews,
+    activeSidebarView,
+    pending: sidebarViewPending,
+    setGrouping,
+    selectSidebarView,
+  } = useSidebarGrouping();
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
@@ -150,6 +165,10 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       workspaceSort,
       setWorkspaceSort,
       setGrouping,
+      pluginSidebarViews,
+      activeSidebarView,
+      sidebarViewPending,
+      selectSidebarView,
       titleSource: workspaceTitleSource,
       setTitleSource,
       rowItems: sidebarRowItems,
@@ -178,6 +197,10 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       workspaceSort,
       setWorkspaceSort,
       setGrouping,
+      pluginSidebarViews,
+      activeSidebarView,
+      sidebarViewPending,
+      selectSidebarView,
       workspaceTitleSource,
       setTitleSource,
       sidebarRowItems,

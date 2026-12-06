@@ -1109,9 +1109,10 @@ Register async handlers with `server.addHook(name, handler)`. See [Hooks](/docs/
 ## Sidebar views
 
 `addSidebarView({ id, title, description?, Component })` registers an optional replacement for the
-sidebar content region. It returns cleanup. The user selects one view in Settings > Sidebar;
-registration does not activate it. See [Build a sidebar view](sidebar-views.md) for the props,
-ref-based queries and actions, device state and theme tokens.
+sidebar content region. It returns cleanup. The user selects a view from the sidebar's Display
+preferences > Grouping menu or in Settings > Sidebar; registration does not activate it. See
+[Build a sidebar view](sidebar-views.md) for the props, ref-based queries and actions, device state
+and theme tokens.
 
 ## Screens and sidebar items
 
