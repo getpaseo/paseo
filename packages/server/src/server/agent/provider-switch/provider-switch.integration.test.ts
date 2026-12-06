@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager, AgentProviderSwitchStartError } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
@@ -246,7 +247,7 @@ class FakeClient implements AgentClient {
   }
 }
 
-function createHarness() {
+function createHarness(options?: { profiles?: AgentProfile[] }) {
   const dir = mkdtempSync(join(tmpdir(), "paseo-switch-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = mkdtempSync(join(tmpdir(), "paseo-switch-cwd-"));
@@ -259,6 +260,7 @@ function createHarness() {
   const codex = new FakeClient("codex");
   const pi = new FakeClient("pi");
   const definitions = buildProviderRegistry(logger);
+  const profiles = options?.profiles ?? [];
   const manager = new AgentManager({
     logger,
     registry: storage,
@@ -269,6 +271,7 @@ function createHarness() {
       codex: definitions.codex,
       pi: definitions.pi,
     },
+    resolveAgentProfile: (profileId) => profiles.find((entry) => entry.id === profileId),
   });
   onTestFinished(async () => {
     await manager.flush().catch(() => undefined);
@@ -735,6 +738,101 @@ describe("AgentManager provider switching", () => {
     }
     const done = await manager.waitForAgentEvent(created.id);
     expect(done.status).toBe("idle");
+  });
+
+  it("persists active profile across reload and provider switch and adopts only matching prompts", async () => {
+    const profiles: AgentProfile[] = [
+      {
+        id: "team-lead",
+        name: "Team Lead",
+        icon: "compass",
+        color: "blue",
+        provider: "claude",
+        model: "claude-opus-5",
+        systemPrompt: "Coordinate work.",
+      },
+      {
+        id: "developer",
+        name: "Developer",
+        icon: "code",
+        color: "green",
+        provider: "codex",
+        model: "gpt-5.4",
+        systemPrompt: "Implement features.",
+      },
+      {
+        id: "lead-codex",
+        name: "Lead Codex",
+        icon: "sparkles",
+        color: "purple",
+        provider: "codex",
+        model: "gpt-5.4",
+        systemPrompt: "Coordinate work.",
+      },
+    ];
+    const { cwd, manager, storage } = createHarness({ profiles });
+
+    // Unknown profileId launches cleanly with no attribution.
+    const unknownProfileAgent = await manager.createAgent(
+      { provider: "claude", cwd, profileId: "missing" },
+      randomUUID(),
+      { workspaceId: undefined },
+    );
+    expect(unknownProfileAgent.profile).toBeUndefined();
+
+    // Known profileId resolves attribution and persists to storage.
+    const created = await manager.createAgent(
+      { provider: "claude", cwd, profileId: "team-lead", systemPrompt: "Coordinate work." },
+      randomUUID(),
+      { workspaceId: undefined },
+    );
+    expect(created.profile).toEqual({
+      id: "team-lead",
+      name: "Team Lead",
+      icon: "compass",
+      color: "blue",
+    });
+
+    // Reload preserves profile attribution.
+    const reloaded = await manager.reloadAgentSession(created.id);
+    expect(reloaded.profile).toEqual(created.profile);
+
+    // Same-provider adopt ignores differing systemPrompt, adopts matching systemPrompt.
+    await manager.adoptAgentProfile(created.id, "developer");
+    expect(manager.getAgent(created.id)?.profile?.id).toBe("team-lead");
+
+    await manager.adoptAgentProfile(created.id, "lead-codex");
+    expect(manager.getAgent(created.id)?.profile).toEqual({
+      id: "lead-codex",
+      name: "Lead Codex",
+      icon: "sparkles",
+      color: "purple",
+    });
+
+    // Manual provider switch preserves existing profile; profile switch with differing prompt keeps it.
+    const manualSwitched = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      profileId: "developer",
+      prompt: "Continue on Codex",
+      messageId: "msg-prof-sw1",
+    });
+    expect(manualSwitched.agent.profile?.id).toBe("lead-codex");
+
+    // Provider switch with matching-prompt profile adopts it and persists to disk.
+    const adoptedSwitched = await manager.switchAgentProvider(created.id, {
+      toProvider: "claude",
+      profileId: "team-lead",
+      prompt: "Back to Claude",
+      messageId: "msg-prof-sw2",
+    });
+    expect(adoptedSwitched.agent.profile).toEqual({
+      id: "team-lead",
+      name: "Team Lead",
+      icon: "compass",
+      color: "blue",
+    });
+    const stored = await storage.get(created.id);
+    expect(stored?.profile).toEqual(adoptedSwitched.agent.profile);
   });
 });
 

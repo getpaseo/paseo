@@ -751,6 +751,8 @@ export class RewindAppliedError extends Error {
 export interface AgentSessionConfig {
   provider: AgentProvider;
   cwd: string;
+  /** Optional host agent-profile ID this session was launched from; resolved once at creation. */
+  profileId?: string;
   /**
    * Provider-agnostic system/developer instruction string.
    * Mapped by each provider to its native instruction field.

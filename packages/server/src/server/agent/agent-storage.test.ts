@@ -102,6 +102,7 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
     provider: core.provider,
     cwd: core.cwd,
     workspaceId: overrides.workspaceId,
+    profile: overrides.profile,
     session: core.session,
     capabilities: overrides.capabilities ?? buildDefaultCapabilities(),
     config: core.config,
@@ -800,5 +801,43 @@ describe("AgentStorage", () => {
     const afterReload = new AgentStorage(storagePath, createTestLogger());
     const after = await afterReload.listAll();
     expect(after.some((r) => r.id === agentId)).toBe(false);
+  });
+
+  test("persists and reloads top-level profile attribution without breaking legacy records", async () => {
+    const withProfileId = "agent-with-profile";
+    const withoutProfileId = "agent-without-profile";
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: withProfileId,
+        cwd: "/tmp/project-profile",
+        provider: "claude",
+        profile: {
+          id: "dev",
+          name: "Developer",
+          icon: "code",
+          color: "blue",
+        },
+      }),
+    );
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: withoutProfileId,
+        cwd: "/tmp/project-profile",
+        provider: "claude",
+      }),
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const withProfile = await reloaded.get(withProfileId);
+    const withoutProfile = await reloaded.get(withoutProfileId);
+
+    expect(withProfile?.profile).toEqual({
+      id: "dev",
+      name: "Developer",
+      icon: "code",
+      color: "blue",
+    });
+    expect(withoutProfile?.profile).toBeUndefined();
   });
 });

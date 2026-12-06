@@ -54,6 +54,11 @@ export interface AgentConfigOperations {
     thinkingOptionId: string | null,
     options?: AgentConfigMutationOptions,
   ): Promise<AgentProviderNotice | null>;
+  adoptProfile?(
+    agentId: string,
+    profileId: string,
+    options?: AgentConfigMutationOptions,
+  ): Promise<void>;
 }
 
 export interface AgentConfigSessionOptions {
@@ -231,6 +236,10 @@ export class AgentConfigSession {
     const optionsPatch = { ...config.featureValues, ...config.options };
     if (Object.keys(optionsPatch).length > 0) {
       await this.operations.setOptions(agentId, optionsPatch, options);
+    }
+    // Set profile attribution last so a rejected bundle step never claims the new profile.
+    if (config.profileId && this.operations.adoptProfile) {
+      await this.operations.adoptProfile(agentId, config.profileId, options);
     }
 
     return notice;

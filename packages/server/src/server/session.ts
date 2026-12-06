@@ -1334,6 +1334,8 @@ export class Session {
           agentManager.setAgentOptions(agentId, patch, mutationOptions),
         setThinking: (agentId, thinkingOptionId, mutationOptions) =>
           agentManager.setAgentThinkingOption(agentId, thinkingOptionId, mutationOptions),
+        adoptProfile: (agentId, profileId, mutationOptions) =>
+          agentManager.adoptAgentProfile(agentId, profileId, mutationOptions),
       },
       logger: this.sessionLogger,
     });
@@ -10169,6 +10171,7 @@ export class Session {
         modeId: msg.modeId,
         thinkingOptionId: msg.thinkingOptionId,
         providerOptions: msg.providerOptions,
+        ...(msg.profileId ? { profileId: msg.profileId } : {}),
       };
       const request = {
         kind: "provider_switch",
