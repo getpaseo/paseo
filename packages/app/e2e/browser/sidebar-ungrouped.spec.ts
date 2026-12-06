@@ -182,4 +182,51 @@ test.describe("Sidebar group: none", () => {
     expect(grouped.rowLeft).toBe(pinnedEdges.rowLeft);
     expect(grouped.iconLeft).toBeGreaterThan(pinnedEdges.iconLeft);
   });
+
+  test("a row's waiting count sits where it does in Status grouping, at the same row height", async ({
+    page,
+  }) => {
+    const finished = await seedFinishedWorkspace("Finished");
+    seeded.push(finished);
+    await gotoAppShell(page);
+    await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
+      timeout: 30_000,
+    });
+    // Seeded once the app is open so the command outlasts a slow startup.
+    const waiting = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-ungrouped-",
+      title: "Waiting",
+      initialPrompt: "Please start a background shell command for 120000ms.",
+    });
+    seeded.push(waiting);
+
+    const rowId = (workspace: MockAgentWorkspace) =>
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`;
+    const countId = `sidebar-workspace-waiting-count-${getServerId()}:${waiting.workspaceId}`;
+    const readCount = async () => {
+      await expect(page.getByTestId(countId)).toBeVisible({ timeout: 30_000 });
+      const row = await page.getByTestId(rowId(waiting)).boundingBox();
+      const other = await page.getByTestId(rowId(finished)).boundingBox();
+      const count = await page.getByTestId(countId).boundingBox();
+      if (!row || !other || !count) throw new Error("rows are not laid out");
+      return {
+        rowHeight: row.height,
+        otherRowHeight: other.height,
+        rightGap: row.x + row.width - (count.x + count.width),
+        topInRow: count.y - row.y,
+      };
+    };
+
+    await selectSidebarGrouping(page, "status");
+    await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
+    const inStatusGrouping = await readCount();
+    await selectSidebarGrouping(page, "none");
+    await expect(page.getByTestId("sidebar-status-group-rows-all")).toBeVisible({
+      timeout: 30_000,
+    });
+    const inNone = await readCount();
+
+    expect(inNone).toEqual(inStatusGrouping);
+    expect(inNone.rowHeight).toBe(inNone.otherRowHeight);
+  });
 });
