@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   executableExists,
   findExecutable,
+  findInstalledExecutable,
 } from "../../executable-resolution/executable-resolution.js";
 import {
   createExternalProcessEnv,
@@ -64,8 +65,7 @@ export async function defaultProviderExecutableError(
   findAdditionalInstalledExecutable?: () => Promise<string | null>,
 ): Promise<Error> {
   const installedPath =
-    (await findExecutable(command, { probe: false })) ??
-    (await findAdditionalInstalledExecutable?.());
+    (await findInstalledExecutable(command)) ?? (await findAdditionalInstalledExecutable?.());
   return installedPath
     ? new Error(`Command '${command}' was found but could not start`)
     : new DefaultProviderExecutableNotFoundError(notFoundMessage);

@@ -14994,42 +14994,42 @@ test("listImportableSessions skips missing default CLIs without skipping disk-ba
   }
 });
 
-test.skipIf(process.platform === "win32")(
-  "listImportableSessions reports installed default CLIs with missing interpreters",
-  async () => {
-    const directory = mkdtempSync(join(tmpdir(), "broken-provider-launchers-"));
-    const interpreter = join(directory, "missing-interpreter");
-    vi.stubEnv("PATH", directory);
-    vi.stubEnv("XDG_STATE_HOME", directory);
-    vi.stubEnv("PASEO_OPENCODE_SERVER_URL", undefined);
-    const opencode = new OpenCodeRuntimeClient(logger);
-    try {
-      for (const command of ["codex", "copilot", "opencode"]) {
-        writeFileSync(join(directory, command), `#!${interpreter}\n`, { mode: 0o755 });
-      }
-      const manager = new AgentManager({
-        clients: {
-          codex: new CodexAppServerAgentClient(logger),
-          copilot: new CopilotACPAgentClient({ logger }),
-          opencode,
-        },
-        logger,
-      });
-
-      const result = await manager.listImportableSessions();
-      expect(result.sessions).toEqual([]);
-      expect(result.providerErrors.map(({ provider }) => provider).sort()).toEqual([
-        "codex",
-        "copilot",
-        "opencode",
-      ]);
-    } finally {
-      vi.unstubAllEnvs();
-      await opencode.shutdown();
-      rmSync(directory, { recursive: true, force: true });
+test.skipIf(process.platform === "win32").each([
+  { failure: "missing interpreters", mode: 0o755 },
+  { failure: "missing execute permission", mode: 0o644 },
+])("listImportableSessions reports installed default CLIs with $failure", async ({ mode }) => {
+  const directory = mkdtempSync(join(tmpdir(), "broken-provider-launchers-"));
+  const interpreter = join(directory, "missing-interpreter");
+  vi.stubEnv("PATH", directory);
+  vi.stubEnv("XDG_STATE_HOME", directory);
+  vi.stubEnv("PASEO_OPENCODE_SERVER_URL", undefined);
+  const opencode = new OpenCodeRuntimeClient(logger);
+  try {
+    for (const command of ["codex", "copilot", "opencode"]) {
+      writeFileSync(join(directory, command), `#!${interpreter}\n`, { mode });
     }
-  },
-);
+    const manager = new AgentManager({
+      clients: {
+        codex: new CodexAppServerAgentClient(logger),
+        copilot: new CopilotACPAgentClient({ logger }),
+        opencode,
+      },
+      logger,
+    });
+
+    const result = await manager.listImportableSessions();
+    expect(result.sessions).toEqual([]);
+    expect(result.providerErrors.map(({ provider }) => provider).sort()).toEqual([
+      "codex",
+      "copilot",
+      "opencode",
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    await opencode.shutdown();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("listImportableSessions reports missing explicitly configured launchers", async () => {
   const missingDirectory = join(tmpdir(), `missing-provider-launchers-${randomUUID()}`);
