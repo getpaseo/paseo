@@ -7,7 +7,9 @@ import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client"
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   useCallback,
+  useEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
@@ -27,6 +29,7 @@ import {
 } from "@/components/ui/menu";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import {
   iconButtonChromeStyle,
@@ -59,6 +62,8 @@ interface ButtonView {
 }
 
 const ROOT_PATH: readonly string[] = [];
+/** Tracks which mounted ButtonControl instance opened a given store entry key. */
+const openButtonInstanceByKey = new Map<number, symbol>();
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -238,9 +243,21 @@ function buttonPages(
   });
 }
 
+function resolveButtonLabel(
+  button: { label?: string; title: string },
+  composer: boolean,
+  compact: boolean,
+): string | undefined {
+  if (composer) return button.label ?? button.title;
+  return compact ? undefined : button.label;
+}
+
 function ButtonControl({ view }: { view: ButtonView }) {
   const { entry, props } = view;
   const { button } = entry;
+  const [instanceId] = useState(() => Symbol("plugin-button-instance"));
+  const panelActive = useRetainedPanelActive();
+  const isOpen = panelActive && entry.open && openButtonInstanceByKey.get(entry.key) === instanceId;
   const composer = entry.placement === "composer";
   const disabled = button.disabled || entry.pending;
   const expanded = button.behavior.kind !== "action";
@@ -249,13 +266,32 @@ function ButtonControl({ view }: { view: ButtonView }) {
   // the label and the chevron with it.
   const chevron = expanded && (composer || !props.layout.compact);
   const Chevron = composer ? ChevronUp : ChevronDown;
-  let label = button.label;
-  if (composer) label = button.label ?? button.title;
-  else if (props.layout.compact) label = undefined;
+  const label = resolveButtonLabel(button, composer, props.layout.compact);
   const press = useCallback(() => pressButton(view, []), [view]);
+  useEffect(() => {
+    if (!entry.open && openButtonInstanceByKey.get(entry.key) === instanceId) {
+      openButtonInstanceByKey.delete(entry.key);
+    }
+  }, [entry.key, entry.open, instanceId]);
+  useEffect(
+    () => () => {
+      if (openButtonInstanceByKey.get(entry.key) === instanceId) {
+        openButtonInstanceByKey.delete(entry.key);
+        pluginButtonStore.setOpen(entry.key, false);
+      }
+    },
+    [entry.key, instanceId],
+  );
   const setOpen = useCallback(
-    (open: boolean) => pluginButtonStore.setOpen(entry.key, open),
-    [entry.key],
+    (open: boolean) => {
+      if (open) {
+        openButtonInstanceByKey.set(entry.key, instanceId);
+      } else if (openButtonInstanceByKey.get(entry.key) === instanceId) {
+        openButtonInstanceByKey.delete(entry.key);
+      }
+      pluginButtonStore.setOpen(entry.key, open);
+    },
+    [entry.key, instanceId],
   );
   const buttonStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
@@ -263,11 +299,11 @@ function ButtonControl({ view }: { view: ButtonView }) {
         ? [
             composerPillStyles.body,
             styles.button,
-            (hovered || pressed || entry.open) && styles.active,
+            (hovered || pressed || isOpen) && styles.active,
             disabled && styles.disabled,
           ]
-        : headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
-    [composer, disabled, entry.open, props.layout.compact],
+        : headerButtonStyle(props.layout.compact, { hovered, pressed, open: isOpen }, disabled),
+    [composer, disabled, isOpen, props.layout.compact],
   );
   const contents = (
     <>
@@ -324,14 +360,14 @@ function ButtonControl({ view }: { view: ButtonView }) {
     [view, entry.key, button.behavior],
   );
   return (
-    <MenuRoot compactMode="sheet" open={entry.open} onOpenChange={setOpen}>
-      <Tooltip enabledOnMobile={false}>
+    <MenuRoot compactMode="sheet" open={isOpen} onOpenChange={setOpen}>
+      <Tooltip open={isOpen ? false : undefined} enabledOnDesktop={!isOpen} enabledOnMobile={false}>
         <TooltipTrigger asChild>{trigger}</TooltipTrigger>
         <TooltipContent>
           <Text style={styles.tooltipLabel}>{button.title}</Text>
         </TooltipContent>
       </Tooltip>
-      {expanded ? (
+      {expanded && panelActive ? (
         <PluginPopoverSurface
           sheetTitle={button.title}
           side={composer ? "top" : "bottom"}
