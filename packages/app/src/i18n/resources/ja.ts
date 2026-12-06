@@ -1352,6 +1352,13 @@ export const ja: TranslationResources = {
     },
     display: {
       showBackground: "バックグラウンドを表示",
+      collapseAll: "すべてのプロジェクトを折りたたむ",
+      expandAll: "すべてのプロジェクトを展開",
+      visibility: {
+        label: "ワークスペース",
+        all: "すべてのワークスペース",
+        active: "アクティブのみ",
+      },
       trigger: "表示設定",
       heading: "表示",
       sort: {
@@ -1359,6 +1366,7 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        status: "ステータス",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
       grouping: {

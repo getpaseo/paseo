@@ -1357,6 +1357,13 @@ export const ru: TranslationResources = {
     },
     display: {
       showBackground: "Показать фоновые пространства",
+      collapseAll: "Свернуть все проекты",
+      expandAll: "Развернуть все проекты",
+      visibility: {
+        label: "Рабочие пространства",
+        all: "Все пространства",
+        active: "Только активные",
+      },
       trigger: "Настройки отображения",
       heading: "Отображение",
       sort: {
@@ -1364,6 +1371,7 @@ export const ru: TranslationResources = {
         created: "Дата создания",
         manual: "Вручную",
         lastPrompt: "Последний запрос",
+        status: "Статус",
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },
       grouping: {

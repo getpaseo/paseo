@@ -1349,6 +1349,13 @@ export const en = {
     },
     display: {
       showBackground: "Show background",
+      collapseAll: "Collapse all projects",
+      expandAll: "Expand all projects",
+      visibility: {
+        label: "Workspaces",
+        all: "All workspaces",
+        active: "Active only",
+      },
       trigger: "Display preferences",
       heading: "Display",
       sort: {
@@ -1356,6 +1363,7 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
+        status: "Status",
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {

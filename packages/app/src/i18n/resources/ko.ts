@@ -1345,6 +1345,13 @@ export const ko: TranslationResources = {
     },
     display: {
       showBackground: "백그라운드 표시",
+      collapseAll: "모든 프로젝트 접기",
+      expandAll: "모든 프로젝트 펼치기",
+      visibility: {
+        label: "워크스페이스",
+        all: "모든 워크스페이스",
+        active: "활성만",
+      },
       trigger: "표시 설정",
       heading: "표시",
       sort: {
@@ -1352,6 +1359,7 @@ export const ko: TranslationResources = {
         created: "생성일",
         manual: "수동",
         lastPrompt: "마지막 프롬프트",
+        status: "상태",
         updateHost: "작업 공간을 정렬하려면 호스트를 업데이트하세요",
       },
       grouping: {

@@ -20,6 +20,8 @@ import Folder from "lucide-react-native/icons/folder";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
+import Activity from "lucide-react-native/icons/activity";
+import Layers from "lucide-react-native/icons/layers";
 import Server from "lucide-react-native/icons/server";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import Tag from "lucide-react-native/icons/tag";
@@ -37,6 +39,8 @@ import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { areAllProjectsCollapsed } from "@/components/sidebar/sidebar-workspace-activity";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
@@ -47,6 +51,7 @@ import {
   hasActiveSidebarLabelFilter,
   SIDEBAR_UNLABELLED_LABEL_KEY,
   type SidebarGroupMode,
+  type SidebarWorkspaceVisibility,
 } from "@/stores/sidebar-view-store";
 import { workspaceLabelKey, type WorkspaceLabelColor } from "@getpaseo/protocol/workspace-labels";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
@@ -121,13 +126,24 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
+const VISIBILITY_ICONS: Record<SidebarWorkspaceVisibility, OptionIcon> = {
+  all: withUnistyles(Layers),
+  active: withUnistyles(Activity),
+};
+
 const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status"];
+const VISIBILITIES: readonly SidebarWorkspaceVisibility[] = ["all", "active"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
 const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
+};
+
+const VISIBILITY_LABEL_KEYS: Record<SidebarWorkspaceVisibility, string> = {
+  all: "sidebar.display.visibility.all",
+  active: "sidebar.display.visibility.active",
 };
 
 const TITLE_SOURCE_LABEL_KEYS: Record<WorkspaceTitleSource, string> = {
@@ -168,7 +184,24 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
-  const { allProjects, resolvedProjectFilters, workspaceSortSupported } = useSidebarModel();
+  const {
+    allProjects,
+    projects,
+    resolvedProjectFilters,
+    workspaceSortSupported,
+    collapsedProjectKeys,
+  } = useSidebarModel();
+  const setProjectsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.setProjectsCollapsed,
+  );
+  // One row that flips between the two, judged on the projects you can see, so a filter that hides
+  // an expanded project does not leave the row offering to collapse what is already collapsed.
+  const visibleProjectKeys = useMemo(() => projects.map((project) => project.viewKey), [projects]);
+  const allProjectsCollapsed = areAllProjectsCollapsed(visibleProjectKeys, collapsedProjectKeys);
+  const toggleAllProjectsCollapsed = useCallback(
+    () => setProjectsCollapsed(visibleProjectKeys, !allProjectsCollapsed),
+    [setProjectsCollapsed, visibleProjectKeys, allProjectsCollapsed],
+  );
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
@@ -203,6 +236,20 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
             selectedValue={preferences.grouping}
             onSelect={preferences.setGrouping}
             testIDPrefix="sidebar-grouping"
+          />
+        ),
+      },
+      {
+        id: "visibility",
+        title: t("sidebar.display.visibility.label"),
+        content: (
+          <OptionList
+            values={VISIBILITIES}
+            icons={VISIBILITY_ICONS}
+            labelKeys={VISIBILITY_LABEL_KEYS}
+            selectedValue={preferences.workspaceVisibility}
+            onSelect={preferences.setWorkspaceVisibility}
+            testIDPrefix="sidebar-visibility"
           />
         ),
       },
@@ -336,6 +383,16 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
               {t("sidebar.display.sort.label")}
             </MenuSubTrigger>
           ) : null}
+          {/* Hiding done workspaces makes the sidebar look emptier than it is, so the row says
+            so from the root, like the filters below. */}
+          <MenuSubTrigger
+            id="visibility"
+            value={t(VISIBILITY_LABEL_KEYS[preferences.workspaceVisibility])}
+            indicator={preferences.workspaceVisibility === "active"}
+            testID="sidebar-display-visibility"
+          >
+            {t("sidebar.display.visibility.label")}
+          </MenuSubTrigger>
           <MenuSubTrigger
             id="titleSource"
             value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
@@ -395,6 +452,17 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
           >
             {t("sidebar.display.showBackground")}
           </MenuItem>
+          {preferences.grouping === "project" && visibleProjectKeys.length > 0 ? (
+            <MenuItem
+              closeOnSelect={false}
+              onSelect={toggleAllProjectsCollapsed}
+              testID="sidebar-display-collapse-all"
+            >
+              {t(
+                allProjectsCollapsed ? "sidebar.display.expandAll" : "sidebar.display.collapseAll",
+              )}
+            </MenuItem>
+          ) : null}
         </MenuSurface>
       </MenuRoot>
       <WorkspaceLabelManagerModal visible={managerOpen} onClose={closeManager} />
@@ -414,6 +482,7 @@ function SortPage({
   const selectManual = useCallback(() => setWorkspaceSort("manual"), [setWorkspaceSort]);
   const selectCreated = useCallback(() => setWorkspaceSort("created"), [setWorkspaceSort]);
   const selectLastPrompt = useCallback(() => setWorkspaceSort("lastPrompt"), [setWorkspaceSort]);
+  const selectStatus = useCallback(() => setWorkspaceSort("status"), [setWorkspaceSort]);
   return (
     <>
       <MenuItem selected={preferences.workspaceSort === "manual"} onSelect={selectManual}>
@@ -429,6 +498,9 @@ function SortPage({
             onSelect={selectLastPrompt}
           >
             {t("sidebar.display.sort.lastPrompt")}
+          </MenuItem>
+          <MenuItem selected={preferences.workspaceSort === "status"} onSelect={selectStatus}>
+            {t("sidebar.display.sort.status")}
           </MenuItem>
         </>
       ) : (

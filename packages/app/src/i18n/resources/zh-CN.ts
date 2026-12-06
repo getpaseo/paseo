@@ -1330,6 +1330,13 @@ export const zhCN: TranslationResources = {
     },
     display: {
       showBackground: "显示后台工作区",
+      collapseAll: "折叠所有项目",
+      expandAll: "展开所有项目",
+      visibility: {
+        label: "工作区",
+        all: "全部工作区",
+        active: "仅活跃",
+      },
       trigger: "显示偏好",
       heading: "显示",
       sort: {
@@ -1337,6 +1344,7 @@ export const zhCN: TranslationResources = {
         created: "创建时间",
         manual: "手动",
         lastPrompt: "最近提示词",
+        status: "状态",
         updateHost: "请更新主机以排序工作区",
       },
       grouping: {

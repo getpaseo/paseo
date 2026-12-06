@@ -9,6 +9,7 @@ import {
   useSidebarViewStore,
   type SidebarGroupMode,
   type SidebarLabelFilter,
+  type SidebarWorkspaceVisibility,
 } from "@/stores/sidebar-view-store";
 import { useInstalledPlugins } from "@/plugins/registry";
 import {
@@ -28,6 +29,8 @@ export interface SidebarDisplayPreferences {
   grouping: SidebarGroupMode;
   workspaceSort: WorkspaceSort;
   setWorkspaceSort: (sort: WorkspaceSort) => void;
+  workspaceVisibility: SidebarWorkspaceVisibility;
+  setWorkspaceVisibility: (visibility: SidebarWorkspaceVisibility) => void;
   setGrouping: (mode: SidebarGroupMode) => void;
   titleSource: WorkspaceTitleSource;
   setTitleSource: (source: WorkspaceTitleSource) => void;
@@ -67,6 +70,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
+  const workspaceVisibility = useSidebarViewStore((state) => state.workspaceVisibility);
+  const setWorkspaceVisibility = useSidebarViewStore((state) => state.setWorkspaceVisibility);
   const grouping = useSidebarViewStore((state) => state.groupMode);
   const setGrouping = useSidebarViewStore((state) => state.setGroupMode);
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
@@ -149,6 +154,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       grouping,
       workspaceSort,
       setWorkspaceSort,
+      workspaceVisibility,
+      setWorkspaceVisibility,
       setGrouping,
       titleSource: workspaceTitleSource,
       setTitleSource,
@@ -177,6 +184,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       grouping,
       workspaceSort,
       setWorkspaceSort,
+      workspaceVisibility,
+      setWorkspaceVisibility,
       setGrouping,
       workspaceTitleSource,
       setTitleSource,

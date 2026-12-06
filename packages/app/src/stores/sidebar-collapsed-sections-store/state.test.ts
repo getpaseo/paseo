@@ -4,6 +4,7 @@ import {
   mergePersistedCollapsedProjects,
   serializeCollapsedProjects,
   setProjectCollapsed,
+  setProjectsCollapsed,
   togglePinnedCollapsed,
   toggleProjectCollapsed,
   toggleWorkspaceGroupCollapsed,
@@ -27,6 +28,25 @@ describe("sidebar collapsed projects transitions", () => {
     state = toggleWorkspaceGroupCollapsed(state, "running");
 
     expect(Array.from(state.collapsedProjectKeys)).toEqual(["project-b"]);
+    expect(Array.from(state.collapsedWorkspaceGroupKeys)).toEqual(["running"]);
+  });
+
+  it("collapses and expands a set of projects at once, leaving other keys alone", () => {
+    let state: CollapsedProjectsState = {
+      ...emptyState(),
+      collapsedProjectKeys: new Set(["project-a", "hidden-project"]),
+      collapsedWorkspaceGroupKeys: new Set(["running"]),
+    };
+
+    state = setProjectsCollapsed(state, ["project-a", "project-b"], true);
+    expect(Array.from(state.collapsedProjectKeys).sort()).toEqual([
+      "hidden-project",
+      "project-a",
+      "project-b",
+    ]);
+
+    state = setProjectsCollapsed(state, ["project-a", "project-b"], false);
+    expect(Array.from(state.collapsedProjectKeys)).toEqual(["hidden-project"]);
     expect(Array.from(state.collapsedWorkspaceGroupKeys)).toEqual(["running"]);
   });
 

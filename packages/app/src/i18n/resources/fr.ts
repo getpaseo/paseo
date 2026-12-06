@@ -1367,6 +1367,13 @@ export const fr: TranslationResources = {
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
+      collapseAll: "Réduire tous les projets",
+      expandAll: "Développer tous les projets",
+      visibility: {
+        label: "Espaces de travail",
+        all: "Tous les espaces",
+        active: "Actifs uniquement",
+      },
       trigger: "Préférences d’affichage",
       heading: "Affichage",
       sort: {
@@ -1374,6 +1381,7 @@ export const fr: TranslationResources = {
         created: "Création",
         manual: "Manuel",
         lastPrompt: "Dernier prompt",
+        status: "Statut",
         updateHost: "Mettez les hôtes à jour pour trier les espaces de travail",
       },
       grouping: {

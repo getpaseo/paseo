@@ -31,7 +31,11 @@ interface WorkspaceStructureSession {
   workspaces: Iterable<WorkspaceDescriptor>;
 }
 
-export type WorkspaceSort = "manual" | "created" | "lastPrompt";
+/**
+ * `status` orders by status bucket in the sidebar model, which has the live status. The structure
+ * only supplies its tie-break, the Last prompt order.
+ */
+export type WorkspaceSort = "manual" | "created" | "lastPrompt" | "status";
 
 interface WorkspaceSortItem {
   workspaceName: string;
@@ -217,7 +221,7 @@ function workspaceSortTime(
 ): number {
   if (!sort) return 0;
   const time =
-    sort === "lastPrompt"
+    sort === "lastPrompt" || sort === "status"
       ? (workspace.lastUserMessageAt ?? workspace.createdAt)
       : workspace.createdAt;
   return time?.getTime() ?? 0;

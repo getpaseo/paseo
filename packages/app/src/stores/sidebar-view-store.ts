@@ -8,9 +8,12 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 
 export type SidebarGroupMode = "project" | "status";
 
+/** `active` hides every workspace whose status is done, except the one that is open. */
+export type SidebarWorkspaceVisibility = "all" | "active";
+
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -49,6 +52,7 @@ function toggleFilterEntry(list: readonly string[], key: string): string[] {
 interface SidebarViewStoreState {
   groupMode: SidebarGroupMode;
   workspaceSort: WorkspaceSort;
+  workspaceVisibility: SidebarWorkspaceVisibility;
   showBackground: boolean;
   // Empty means "all hosts". A non-empty list pins the sidebar to those hosts.
   hostFilters: string[];
@@ -67,6 +71,7 @@ interface SidebarViewStoreState {
   toggleBackground: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: WorkspaceSort) => void;
+  setWorkspaceVisibility: (visibility: SidebarWorkspaceVisibility) => void;
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   focusHost: (serverId: string) => void;
@@ -81,6 +86,7 @@ interface SidebarViewStoreState {
 interface SidebarViewPersistedState {
   groupMode: SidebarGroupMode;
   workspaceSort: WorkspaceSort;
+  workspaceVisibility: SidebarWorkspaceVisibility;
   showBackground: boolean;
   hostFilters: string[];
   projectFilters: string[];
@@ -92,7 +98,8 @@ const SidebarLabelFilterSchema = z.object({
   labels: z.array(z.string()),
 });
 const SidebarViewPersistedStateSchema = z.strictObject({
-  workspaceSort: z.enum(["manual", "created", "lastPrompt"]).optional(),
+  workspaceSort: z.enum(["manual", "created", "lastPrompt", "status"]).optional(),
+  workspaceVisibility: z.enum(["all", "active"]).optional(),
   showBackground: z.boolean().optional(),
   groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),
@@ -135,6 +142,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       showBackground: false,
       groupMode: "project",
       workspaceSort: "created",
+      workspaceVisibility: "all",
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
@@ -148,6 +156,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       showBackground: false,
       groupMode: legacyGroupMode,
       workspaceSort: "created",
+      workspaceVisibility: "all",
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
@@ -158,6 +167,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
     showBackground: state.showBackground ?? false,
     groupMode: state.groupMode === "status" ? "status" : "project",
     workspaceSort: state.workspaceSort ?? "created",
+    workspaceVisibility: state.workspaceVisibility ?? "all",
     hostFilters: readHostFilters(state),
     projectFilters: state.projectFilters ?? [],
     labelFilter: state.labelFilter
@@ -197,12 +207,14 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       showBackground: false,
       groupMode: "project",
       workspaceSort: "created",
+      workspaceVisibility: "all",
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
+      setWorkspaceVisibility: (workspaceVisibility) => set({ workspaceVisibility }),
       toggleHostFilter: (serverId) =>
         set((state) => ({ hostFilters: toggleFilterEntry(state.hostFilters, serverId) })),
       clearHostFilters: () => set({ hostFilters: [] }),
@@ -254,6 +266,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         showBackground: state.showBackground ?? false,
         groupMode: state.groupMode,
         workspaceSort: state.workspaceSort,
+        workspaceVisibility: state.workspaceVisibility,
         hostFilters: state.hostFilters,
         projectFilters: state.projectFilters,
         labelFilter: state.labelFilter,

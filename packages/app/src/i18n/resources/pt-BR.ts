@@ -1365,6 +1365,13 @@ export const ptBR: TranslationResources = {
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
+      collapseAll: "Recolher todos os projetos",
+      expandAll: "Expandir todos os projetos",
+      visibility: {
+        label: "Espaços de trabalho",
+        all: "Todos os espaços",
+        active: "Somente ativos",
+      },
       trigger: "Preferências de exibição",
       heading: "Exibição",
       sort: {
@@ -1372,6 +1379,7 @@ export const ptBR: TranslationResources = {
         created: "Criação",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        status: "Status",
         updateHost: "Atualize os hosts para ordenar os espaços de trabalho",
       },
       grouping: {

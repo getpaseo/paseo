@@ -1338,6 +1338,13 @@ export const ar: TranslationResources = {
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
+      collapseAll: "طي كل المشاريع",
+      expandAll: "توسيع كل المشاريع",
+      visibility: {
+        label: "مساحات العمل",
+        all: "كل مساحات العمل",
+        active: "النشطة فقط",
+      },
       trigger: "تفضيلات العرض",
       heading: "العرض",
       sort: {
@@ -1345,6 +1352,7 @@ export const ar: TranslationResources = {
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",
+        status: "الحالة",
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },
       grouping: {
