@@ -60,6 +60,7 @@ import {
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { showsSidebarServiceStatus } from "@/constants/presentation";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useProjectIcons } from "@/projects/icons";
 import {
@@ -1099,7 +1100,7 @@ function WorkspaceRowInner({
   const isTouchPlatform = useRevealsWithoutHover();
   // Service status is row metadata, not a hover control: it follows the layout, not the pointer.
   const isCompact = useIsCompactFormFactor();
-  const showsServiceStatus = !(platformIsNative || isCompact);
+  const showsServiceStatus = showsSidebarServiceStatus && !isCompact;
   const interaction = useLongPressDragInteraction({
     drag,
     menuController,
