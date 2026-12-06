@@ -43,6 +43,11 @@ interface KnownReport {
   label?: string;
 }
 
+interface AgentScopeReports {
+  sessionIdentity: string;
+  reports: Map<string, KnownReport>;
+}
+
 interface TargetScope {
   at: number;
   usedAt: number;
@@ -128,7 +133,8 @@ export class UsageSourceRegistry {
   private readonly known = new Map<string, KnownReport>();
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
-  private readonly byAgent = new Map<string, Map<string, KnownReport>>();
+  private readonly byAgent = new Map<string, AgentScopeReports>();
+  private readonly discoveryReportedSources = new Set<string>();
   private readonly byTarget = new Map<string, TargetScope>();
   private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
   private readonly cache = new Map<
@@ -152,6 +158,7 @@ export class UsageSourceRegistry {
     private readonly logger: Pick<Logger, "warn"> = { warn: console.warn },
     private readonly agents: AgentUsageLookup = { hasAgent: () => false, usageSession: () => null },
     private readonly deadlineMs = 20_000,
+    private readonly discoveryDeadlineMs = 5_000,
   ) {}
 
   register(source: UsageSource): void {
@@ -164,9 +171,10 @@ export class UsageSourceRegistry {
   unregister(id: string): void {
     const prefix = `${id}:`;
     this.sources.delete(id);
+    this.discoveryReportedSources.delete(id);
     deletePrefixed(this.defaults, prefix);
     for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
-    for (const reports of this.byAgent.values()) deletePrefixed(reports, prefix);
+    for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
     deletePrefixed(this.known, prefix);
     deletePrefixed(this.cache, prefix);
     deletePrefixed(this.successful, prefix);
@@ -195,7 +203,7 @@ export class UsageSourceRegistry {
     const reports =
       this.listeners.size > 0 || this.byTarget.size > 0
         ? await this.observedReports(agentId)
-        : (this.byAgent.get(agentId) ?? new Map<string, KnownReport>());
+        : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
     for (const [id, report] of reports) {
       if (
         report.source.id === observation.sourceId &&
@@ -206,7 +214,7 @@ export class UsageSourceRegistry {
   }
 
   private async observedReports(agentId: string): Promise<Map<string, KnownReport>> {
-    const listed = this.byAgent.get(agentId);
+    const listed = this.byAgent.get(agentId)?.reports;
     if (listed) return listed;
     const session = this.agents.usageSession(agentId);
     if (!session) {
@@ -321,12 +329,12 @@ export class UsageSourceRegistry {
       this.mergeKnown();
       return [];
     }
-    const previous = this.byAgent.get(agentId);
+    const previous = this.byAgent.get(agentId)?.reports;
     const sources = [...this.sources.values()];
     const perSource = await Promise.all(
       sources.map(async (source) => {
         const discoveredReports = new Map<string, UsageReport>();
-        const reports = await this.discoverSource(source, {
+        const { reports, timedOut, background } = await this.discoverSourceWithDeadline(source, {
           scope: {
             kind: "session",
             provider: session.provider,
@@ -334,17 +342,36 @@ export class UsageSourceRegistry {
             env: session.env,
             launch: session.launch,
           },
+          previous,
           discoveredReports,
         });
+        if (timedOut && background) {
+          void background
+            .then(async (settled) => {
+              if (
+                this.sources.get(source.id) !== source ||
+                !this.sessionMatches(agentId, session)
+              ) {
+                return undefined;
+              }
+              this.writeAgentSourceReports(agentId, session, source.id, settled.reports);
+              this.mergeSourceKnown(source.id);
+              await this.announceSettledSourceReports(
+                settled.reports,
+                options,
+                undefined,
+                settled.discoveredReports,
+              );
+              return undefined;
+            })
+            .catch((err) =>
+              this.logger.warn({ err, sourceId: source.id }, "Background usage discovery failed"),
+            );
+        }
         if (this.sources.get(source.id) !== source || !this.sessionMatches(agentId, session)) {
           return [];
         }
-        let agentReports = this.byAgent.get(agentId);
-        if (!agentReports) {
-          agentReports = new Map();
-          this.byAgent.set(agentId, agentReports);
-        }
-        replacePrefixed(agentReports, `${source.id}:`, reports);
+        this.writeAgentSourceReports(agentId, session, source.id, reports);
         this.mergeSourceKnown(source.id);
         return this.fetchReportEntries(
           [...reports.keys()],
@@ -356,7 +383,7 @@ export class UsageSourceRegistry {
       }),
     );
     if (!this.sessionMatches(agentId, session)) {
-      if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
+      this.clearStaleAgentSession(agentId, session);
       this.mergeKnown();
       return [];
     }
@@ -381,27 +408,23 @@ export class UsageSourceRegistry {
         this.byAgent.delete(agentId);
         continue;
       }
-      activeAgents.push({ agentId, session, previous: this.byAgent.get(agentId) });
+      activeAgents.push({ agentId, session, previous: this.byAgent.get(agentId)?.reports });
     }
 
     // Start discovery in scope order (preserving dispatch ordering across sources) while
     // settling and streaming each source independently so a slow or hung CLI source
     // (e.g. a stalled OMP command) never delays already-discovered reports from other sources.
     const sources = [...this.sources.values()];
-    const scopeTasksBySource = new Map<
-      string,
-      Array<Promise<readonly [string, Map<string, KnownReport>]>>
-    >();
-    const agentTasksBySource = new Map<
-      string,
-      Array<
-        Promise<{
-          agentId: string;
-          session: AgentUsageSession;
-          reports: Map<string, KnownReport>;
-        }>
-      >
-    >();
+    type BoundedScopeTask = Promise<
+      readonly [string, Awaited<ReturnType<UsageSourceRegistry["discoverSourceWithDeadline"]>>]
+    >;
+    type BoundedAgentTask = Promise<{
+      agentId: string;
+      session: AgentUsageSession;
+      outcome: Awaited<ReturnType<UsageSourceRegistry["discoverSourceWithDeadline"]>>;
+    }>;
+    const scopeTasksBySource = new Map<string, BoundedScopeTask[]>();
+    const agentTasksBySource = new Map<string, BoundedAgentTask[]>();
     const discoveredBySource = new Map<string, Map<string, UsageReport>>();
     for (const source of sources) {
       scopeTasksBySource.set(source.id, []);
@@ -413,19 +436,19 @@ export class UsageSourceRegistry {
         if (!this.matchesDiscoveryTarget(source, entry)) continue;
         const discoveredReports = discoveredBySource.get(source.id)!;
         scopeTasksBySource.get(source.id)!.push(
-          this.discoverSource(source, {
+          this.discoverSourceWithDeadline(source, {
             ...entry,
             previous: previousScopes.get(key),
             discoveredReports,
-          }).then((reports) => [key, reports] as const),
+          }).then((outcome) => [key, outcome] as const),
         );
       }
     }
-    for (const { agentId, session } of activeAgents) {
+    for (const { agentId, session, previous } of activeAgents) {
       for (const source of sources) {
         const discoveredReports = discoveredBySource.get(source.id)!;
         agentTasksBySource.get(source.id)!.push(
-          this.discoverSource(source, {
+          this.discoverSourceWithDeadline(source, {
             scope: {
               kind: "session",
               provider: session.provider,
@@ -433,8 +456,9 @@ export class UsageSourceRegistry {
               env: session.env,
               launch: session.launch,
             },
+            previous,
             discoveredReports,
-          }).then((reports) => ({ agentId, session, reports })),
+          }).then((outcome) => ({ agentId, session, outcome })),
         );
       }
     }
@@ -450,28 +474,49 @@ export class UsageSourceRegistry {
 
         const prefix = `${source.id}:`;
         const sourceDefaults = new Map<string, KnownReport>();
-        for (const [key, reports] of scopeResults) {
+        for (const [key, outcome] of scopeResults) {
           let stored = this.defaultsByScope.get(key);
           if (!stored) {
             stored = new Map();
             this.defaultsByScope.set(key, stored);
           }
-          replacePrefixed(stored, prefix, reports);
-          mergeReports({ into: sourceDefaults, reports });
+          replacePrefixed(stored, prefix, outcome.reports);
+          mergeReports({ into: sourceDefaults, reports: outcome.reports });
+          if (outcome.timedOut && outcome.background) {
+            this.attachBackgroundHostScope(source, key, outcome.background, options, checkProvider);
+          }
         }
         for (const [key, stored] of this.defaultsByScope) {
           if (!hostScopes.has(key)) deletePrefixed(stored, prefix);
         }
         replacePrefixed(this.defaults, prefix, sourceDefaults);
 
-        for (const { agentId, session, reports } of agentResults) {
-          if (!this.sessionMatches(agentId, session)) continue;
-          let agentReports = this.byAgent.get(agentId);
-          if (!agentReports) {
-            agentReports = new Map();
-            this.byAgent.set(agentId, agentReports);
+        for (const { agentId, session, outcome } of agentResults) {
+          if (outcome.timedOut && outcome.background) {
+            void outcome.background
+              .then(async (settled) => {
+                if (
+                  this.sources.get(source.id) !== source ||
+                  !this.sessionMatches(agentId, session)
+                ) {
+                  return undefined;
+                }
+                this.writeAgentSourceReports(agentId, session, source.id, settled.reports);
+                const known = this.mergeSourceKnown(source.id);
+                await this.announceSettledSourceReports(
+                  known,
+                  options,
+                  checkProvider,
+                  settled.discoveredReports,
+                );
+                return undefined;
+              })
+              .catch((err) =>
+                this.logger.warn({ err, sourceId: source.id }, "Background usage discovery failed"),
+              );
           }
-          replacePrefixed(agentReports, prefix, reports);
+          if (!this.sessionMatches(agentId, session)) continue;
+          this.writeAgentSourceReports(agentId, session, source.id, outcome.reports);
         }
 
         const sourceKnown = this.mergeSourceKnown(source.id);
@@ -494,13 +539,75 @@ export class UsageSourceRegistry {
       if (scoped) mergeReports({ into: defaults, reports: scoped });
     }
     this.defaults = defaults;
-    for (const { agentId, session, previous } of activeAgents) {
-      if (!this.sessionMatches(agentId, session) && this.byAgent.get(agentId) === previous) {
-        this.byAgent.delete(agentId);
+    for (const { agentId, session } of activeAgents) {
+      if (!this.sessionMatches(agentId, session)) {
+        this.clearStaleAgentSession(agentId, session);
       }
     }
     this.mergeKnown();
     return perSource.flat();
+  }
+
+  private attachBackgroundHostScope(
+    source: UsageSource,
+    scopeKey: string,
+    background: Promise<{
+      reports: Map<string, KnownReport>;
+      discoveredReports: Map<string, UsageReport>;
+    }>,
+    options: ListUsageReportsOptions,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+  ): void {
+    void background
+      .then(async (settled) => {
+        if (this.sources.get(source.id) !== source || !this.defaultsByScope.has(scopeKey))
+          return undefined;
+        const prefix = `${source.id}:`;
+        const stored = this.defaultsByScope.get(scopeKey);
+        if (!stored) return undefined;
+        replacePrefixed(stored, prefix, settled.reports);
+        const sourceDefaults = new Map<string, KnownReport>();
+        for (const scoped of this.defaultsByScope.values()) {
+          mergeReports({
+            into: sourceDefaults,
+            reports: [...scoped].filter(([id]) => id.startsWith(prefix)),
+          });
+        }
+        replacePrefixed(this.defaults, prefix, sourceDefaults);
+        const known = this.mergeSourceKnown(source.id);
+        await this.announceSettledSourceReports(
+          known,
+          options,
+          checkProvider,
+          settled.discoveredReports,
+        );
+        return undefined;
+      })
+      .catch((err) =>
+        this.logger.warn({ err, sourceId: source.id }, "Background usage discovery failed"),
+      );
+  }
+
+  private async announceSettledSourceReports(
+    reports: ReadonlyMap<string, KnownReport>,
+    options: ListUsageReportsOptions,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+    discoveredReports: ReadonlyMap<string, UsageReport>,
+  ): Promise<void> {
+    if (reports.size === 0) return;
+    // When a detached discovery resolves with fresh report data, replace any earlier
+    // discovery-timeout error entry in the cache without issuing a duplicate fetch.
+    const hasFreshDiscoveredReport = [...discoveredReports.values()].some(
+      (report) => report.status === "available",
+    );
+    const entries = await this.fetchReportEntries(
+      [...reports.keys()],
+      reports,
+      { forceRefresh: hasFreshDiscoveredReport || options.forceRefresh },
+      checkProvider,
+      discoveredReports,
+    );
+    for (const entry of entries) this.announce(entry);
   }
 
   /** Resolve launch scopes without adding their accounts to the host usage list. */
@@ -810,10 +917,35 @@ export class UsageSourceRegistry {
     );
   }
 
+  private writeAgentSourceReports(
+    agentId: string,
+    session: AgentUsageSession,
+    sourceId: string,
+    reports: ReadonlyMap<string, KnownReport>,
+  ): void {
+    const identity = agentSessionIdentity(session);
+    let entry = this.byAgent.get(agentId);
+    if (!entry || entry.sessionIdentity !== identity) {
+      entry = { sessionIdentity: identity, reports: new Map() };
+      this.byAgent.set(agentId, entry);
+    }
+    replacePrefixed(entry.reports, `${sourceId}:`, reports);
+  }
+
+  private clearStaleAgentSession(agentId: string, session: AgentUsageSession): void {
+    const entry = this.byAgent.get(agentId);
+    if (entry?.sessionIdentity === agentSessionIdentity(session)) {
+      this.byAgent.delete(agentId);
+    }
+  }
+
   private mergeSourceKnown(sourceId: string): Map<string, KnownReport> {
     const prefix = `${sourceId}:`;
     const merged = new Map<string, KnownReport>();
-    for (const reports of [this.defaults, ...this.byAgent.values()]) {
+    for (const reports of [
+      this.defaults,
+      ...[...this.byAgent.values()].map((agent) => agent.reports),
+    ]) {
       mergeReports({
         into: merged,
         reports: [...reports].filter(
@@ -827,7 +959,10 @@ export class UsageSourceRegistry {
 
   private mergeKnown(): void {
     this.known.clear();
-    for (const reports of [this.defaults, ...this.byAgent.values()]) {
+    for (const reports of [
+      this.defaults,
+      ...[...this.byAgent.values()].map((agent) => agent.reports),
+    ]) {
       mergeReports({
         into: this.known,
         reports: [...reports].filter(
@@ -847,7 +982,7 @@ export class UsageSourceRegistry {
       [
         this.known,
         this.defaults,
-        ...this.byAgent.values(),
+        ...[...this.byAgent.values()].map((agent) => agent.reports),
         ...[...this.byTarget.values()].map((target) => target.reports),
       ].flatMap((reports) => [...reports].map(([id, report]) => resultKey(id, report))),
     );
@@ -869,6 +1004,78 @@ export class UsageSourceRegistry {
       );
     }
     return true;
+  }
+
+  private preserveFailedDiscovery(
+    source: UsageSource,
+    previous: ReadonlyMap<string, KnownReport>,
+    errorMessage: string,
+    sourceReports: Map<string, UsageReport>,
+    discoveredReports?: Map<string, UsageReport>,
+  ): Map<string, KnownReport> {
+    const preserved = new Map<string, KnownReport>();
+    for (const [id, report] of previous) {
+      if (report.source !== source) continue;
+      preserved.set(id, report);
+      // Sources whose discovery already executes the quota command should not immediately
+      // run the same failing/stalled command a second time during the fetch stage.
+      if (this.discoveryReportedSources.has(source.id)) {
+        const failed: UsageReport = { status: "error", error: errorMessage };
+        for (const login of report.logins) {
+          const reportKey = loginReportKey(source.id, login.input);
+          sourceReports.set(reportKey, failed);
+          discoveredReports?.set(reportKey, failed);
+        }
+      }
+    }
+    return preserved;
+  }
+
+  private async discoverSourceWithDeadline(
+    source: UsageSource,
+    options: Pick<DiscoverOptions, "scope" | "harness" | "previous" | "discoveredReports">,
+  ): Promise<{
+    reports: Map<string, KnownReport>;
+    timedOut: boolean;
+    background?: Promise<{
+      reports: Map<string, KnownReport>;
+      discoveredReports: Map<string, UsageReport>;
+    }>;
+  }> {
+    const backgroundDiscovered = new Map<string, UsageReport>();
+    let timedOut = false;
+    const task = this.discoverSource(source, {
+      ...options,
+      discoveredReports: backgroundDiscovered,
+    }).then((reports) => {
+      if (!timedOut && options.discoveredReports) {
+        for (const [key, value] of backgroundDiscovered) options.discoveredReports.set(key, value);
+      }
+      return { reports, discoveredReports: backgroundDiscovered };
+    });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), this.discoveryDeadlineMs);
+    });
+    try {
+      const winner = await Promise.race([task, deadline]);
+      if (winner !== "timeout") {
+        return { reports: winner.reports, timedOut: false };
+      }
+      timedOut = true;
+      this.logger.warn({ sourceId: source.id }, "Usage source discovery timed out");
+      const reports = this.preserveFailedDiscovery(
+        source,
+        options.previous ?? new Map(),
+        "Usage discovery timed out",
+        new Map(),
+        options.discoveredReports,
+      );
+      return { reports, timedOut: true, background: task };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async discoverSource(
@@ -915,6 +1122,7 @@ export class UsageSourceRegistry {
           ...(account.provider ? { provider: account.provider } : {}),
         };
         if (account.report !== undefined) {
+          this.discoveryReportedSources.add(source.id);
           const reportKey = loginReportKey(source.id, account.input);
           sourceReports.set(reportKey, account.report);
           discoveredReports?.set(reportKey, account.report);
@@ -926,10 +1134,17 @@ export class UsageSourceRegistry {
       }
     } catch (error) {
       this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
+      const message = error instanceof Error ? error.message : String(error);
       // A failed store read does not confirm removal. Agent session discovery has no previous
       // mapping because a resumed agent may use a different launch environment.
-      for (const [id, report] of previous) {
-        if (report.source === source) reports.set(id, report);
+      for (const [id, report] of this.preserveFailedDiscovery(
+        source,
+        previous,
+        message,
+        sourceReports,
+        discoveredReports,
+      )) {
+        reports.set(id, report);
       }
     }
     onSource?.(source, reports, sourceReports);
@@ -1267,6 +1482,10 @@ function sameLogin(a: Login, b: Login): boolean {
 
 function loginReportKey(sourceId: string, input: unknown): string {
   return `${sourceId}:${canonicalJson(input)}`;
+}
+
+function agentSessionIdentity(session: AgentUsageSession): string {
+  return `${session.sessionKey}\0${session.provider}\0${session.model ?? ""}`;
 }
 
 function canonicalJson(value: unknown): string {
