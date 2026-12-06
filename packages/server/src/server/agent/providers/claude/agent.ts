@@ -18,6 +18,7 @@ import {
   type CanUseTool,
   type HookCallback,
   type McpServerConfig as ClaudeSdkMcpServerConfig,
+  type OnElicitation,
   type PermissionMode,
   type PermissionResult,
   type PermissionUpdate,
@@ -1004,6 +1005,7 @@ interface PendingPermission {
   resolve: (result: PermissionResult) => void;
   reject: (error: Error) => void;
   cleanup?: () => void;
+  interruptOnCancel?: true;
 }
 
 type ToolUseClassification = "generic" | "command" | "file_change";
@@ -4305,6 +4307,7 @@ class ClaudeAgentSession implements AgentSession {
       allowDangerouslySkipPermissions: true,
       agents: this.defaults?.agents,
       canUseTool: this.handlePermissionRequest,
+      onElicitation: this.handleMcpElicitation,
       pathToClaudeCodeExecutable: claudeBinary,
       // Use Claude Code preset system prompt and load CLAUDE.md files
       // Append provider-agnostic system prompts for agents.
@@ -5940,6 +5943,51 @@ class ClaudeAgentSession implements AgentSession {
     return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
   }
 
+  private handleMcpElicitation: OnElicitation = async (
+    { serverName, message, mode, requestedSchema },
+    { signal },
+  ) => {
+    if (this.closed || signal.aborted) {
+      return { action: "cancel" };
+    }
+
+    // The approval card can confirm an action but cannot collect form fields or complete a URL flow.
+    const properties = requestedSchema?.properties;
+    if (
+      mode === "url" ||
+      (properties != null && Object.keys(properties).length > 0) ||
+      (Array.isArray(requestedSchema?.required) && requestedSchema.required.length > 0)
+    ) {
+      this.logger.warn({ serverName, mode }, "Unsupported Claude MCP elicitation");
+      return { action: "cancel" };
+    }
+
+    const request: AgentPermissionRequest = {
+      id: `permission-${randomUUID()}`,
+      provider: "claude",
+      name: "ClaudeMcpElicitation",
+      kind: "tool",
+      title: `MCP approval: ${serverName}`,
+      description: message,
+    };
+
+    if (this.permissionClearingSteerUuids.size > 0) {
+      return { action: "decline" };
+    }
+
+    const decision = this.waitForPermission(request, signal, true);
+    this.pushEvent({ type: "permission_requested", provider: "claude", request });
+    return decision.then(
+      (result) => {
+        if (result.behavior === "allow") {
+          return { action: "accept", content: {} };
+        }
+        return { action: result.interrupt ? "cancel" : "decline" };
+      },
+      () => ({ action: "cancel" }),
+    );
+  };
+
   private handlePermissionRequest: CanUseTool = async (
     toolName,
     input,
@@ -5999,19 +6047,17 @@ class ClaudeAgentSession implements AgentSession {
       });
     }
 
-    return await new Promise<PermissionResult>((resolve, reject) => {
-      const cleanupFns: Array<() => void> = [];
-      const cleanup = () => {
-        while (cleanupFns.length) {
-          const fn = cleanupFns.pop();
-          try {
-            fn?.();
-          } catch {
-            // ignore cleanup errors
-          }
-        }
-      };
+    return this.waitForPermission(request, options.signal);
+  };
 
+  private waitForPermission(
+    request: AgentPermissionRequest,
+    signal: AbortSignal | undefined,
+    interruptOnCancel?: true,
+  ): Promise<PermissionResult> {
+    const requestId = request.id;
+    return new Promise((resolve, reject) => {
+      const cleanup = () => signal?.removeEventListener("abort", abortHandler);
       const abortHandler = () => {
         this.pendingPermissions.delete(requestId);
         cleanup();
@@ -6019,28 +6065,30 @@ class ClaudeAgentSession implements AgentSession {
           type: "permission_resolved",
           provider: "claude",
           requestId,
-          resolution: { behavior: "deny", message: "Permission request canceled" },
+          resolution: {
+            behavior: "deny",
+            message: "Permission request canceled",
+            ...(interruptOnCancel && { interrupt: true }),
+          },
         });
         reject(new Error("Permission request aborted"));
       };
 
-      if (options?.signal) {
-        if (options.signal.aborted) {
-          abortHandler();
-          return;
-        }
-        options.signal.addEventListener("abort", abortHandler, { once: true });
-        cleanupFns.push(() => options.signal?.removeEventListener("abort", abortHandler));
+      if (signal?.aborted) {
+        abortHandler();
+        return;
       }
 
+      signal?.addEventListener("abort", abortHandler, { once: true });
       this.pendingPermissions.set(requestId, {
         request,
         resolve,
         reject,
         cleanup,
+        interruptOnCancel,
       });
     });
-  };
+  }
 
   private enqueueTimeline(item: AgentTimelineItem) {
     this.pushEvent({ type: "timeline", item, provider: "claude" });
@@ -6177,7 +6225,11 @@ class ClaudeAgentSession implements AgentSession {
         type: "permission_resolved",
         provider: "claude",
         requestId: id,
-        resolution: { behavior: "deny", message: error.message },
+        resolution: {
+          behavior: "deny",
+          message: error.message,
+          ...(pending.interruptOnCancel && { interrupt: true }),
+        },
       });
     }
   }
