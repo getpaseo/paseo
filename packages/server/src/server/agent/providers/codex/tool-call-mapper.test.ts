@@ -869,6 +869,34 @@ describe("codex tool-call mapper", () => {
     });
   });
 
+  it("maps results for a page opened by reference ID without a display query", () => {
+    const mapped = expectMapped(
+      mapCodexToolCallFromThreadItem({
+        type: "webSearch",
+        id: "codex-open-by-reference",
+        status: "completed",
+        query: "",
+        action: { type: "other" },
+        results: [
+          {
+            type: "text_result",
+            ref_id: "turn0view0",
+            title: "Example page",
+            url: "https://example.com/page",
+          },
+        ],
+      }),
+    );
+
+    expect(mapped.detail).toEqual({
+      type: "search",
+      query: "",
+      toolName: "web_search",
+      webResults: [{ title: "Example page", url: "https://example.com/page" }],
+    });
+    expect(mapped.status).toBe("completed");
+  });
+
   it("maps failed tool calls with required error", () => {
     const item = expectMapped(
       mapCodexToolCallFromThreadItem({
