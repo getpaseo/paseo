@@ -3,6 +3,7 @@ import {
   offeredSidebarSorts,
   resolveProjectSort,
   resolveSidebarSort,
+  resolveUngroupedSortForHosts,
   resolveUngroupedSort,
 } from "./sidebar-sort";
 
@@ -29,5 +30,13 @@ describe("sidebar sort", () => {
     expect(resolveSidebarSort("status", "lastPrompt")).toBeNull();
     expect(resolveSidebarSort("none", "manual")).toBe("created");
     expect(resolveSidebarSort("project", "statusChange")).toBe("created");
+  });
+
+  it("gives the flat list no sort when its time sort needs times the hosts do not send", () => {
+    expect(resolveUngroupedSortForHosts("created", false)).toBeUndefined();
+    expect(resolveUngroupedSortForHosts("manual", false)).toBeUndefined();
+    expect(resolveUngroupedSortForHosts("lastPrompt", false)).toBeUndefined();
+    expect(resolveUngroupedSortForHosts("statusChange", false)).toBe("statusChange");
+    expect(resolveUngroupedSortForHosts("created", true)).toBe("created");
   });
 });

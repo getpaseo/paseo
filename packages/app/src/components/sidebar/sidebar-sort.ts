@@ -60,3 +60,16 @@ export function resolveSidebarSort(
 export function sortNeedsHostSortTimes(sort: SidebarSort): boolean {
   return sort === "created" || sort === "lastPrompt";
 }
+
+/**
+ * The sort the flat list orders by, or undefined when it has none to apply: a time sort needs
+ * times the host sends, and a host that predates them has none to order by. Project grouping falls
+ * back to name order the same way, and the menu offers no matching choice either.
+ */
+export function resolveUngroupedSortForHosts(
+  stored: SidebarSort,
+  hostSortTimesSupported: boolean,
+): UngroupedSort | undefined {
+  const sort = resolveUngroupedSort(stored);
+  return sortNeedsHostSortTimes(sort) && !hostSortTimesSupported ? undefined : sort;
+}
