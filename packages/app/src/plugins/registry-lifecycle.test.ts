@@ -1,3 +1,5 @@
+import { Session } from "node:inspector/promises";
+import { getPluginClientApi } from "./client-state/api";
 import { filePanelTitle } from "@/file-panels/choice/presentation";
 import { i18n } from "@/i18n/i18next";
 import { createPluginHosts } from "./hosts";
@@ -38,6 +40,7 @@ function registry(
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
+    isExecutionApproved: null,
     createRuntime: (installation) => {
       setupClients.set(installation.id, installation.paseo);
       return {
@@ -50,18 +53,25 @@ function registry(
           },
           installation.lifetime.signal,
         ),
-        paseo: installation.paseo,
+        paseo: getPluginClientApi(installation).paseo,
         i18n: installation.i18n,
         rpc: async () => {
           throw new Error("Unexpected plugin RPC");
         },
         openScreen: () => {},
         openSurface: () => {},
+        composers: () => [],
         openSettings: () => {},
         playAudio: async () => {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel: () => {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
+        subscribe: () => {
+          throw new Error("Subscriptions are not used here");
+        },
       };
     },
   });
@@ -219,9 +229,36 @@ test("locale snapshots preserve installation state and observations, then releas
   expect(after.paseo).toBe(before.paseo);
   expect(after.surfaces[0].Component).toBe(before.surfaces[0].Component);
   expect(h.open).toEqual(new Set(["notes"]));
+  const translatedSnapshot = h.plugins.getSnapshot();
   h.plugins.installCatalog("host", [translated], { client: h.client, audio });
+  expect(h.plugins.getSnapshot()).toBe(translatedSnapshot);
+  expect(h.plugins.getSnapshot()[0].locale).toBe("zh-CN");
   expect(h.plugins.getSnapshot()[0].i18n).toBe(before.i18n);
   h.plugins.removeHost("host");
   expect(listeners.size).toBe(0);
   await expect.poll(() => h.open.size).toBe(0);
+});
+
+test("reloading a plugin releases the previous installation", async () => {
+  const h = registry();
+  const options = { client: h.client, audio };
+  const entry = catalog("reloaded");
+  h.plugins.installCatalog("host", [entry], options);
+  // The published snapshot is a copy. Its lifetime belongs to the installation itself.
+  const previous = new WeakRef(h.plugins.getSnapshot()[0]!.lifetime);
+
+  h.plugins.installCatalog("host", [entry], { ...options, replacePluginId: entry.id });
+  expect(h.plugins.getSnapshot()[0]?.lifetime).not.toBe(previous.deref());
+
+  const inspector = new Session();
+  inspector.connect();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await inspector.post("HeapProfiler.collectGarbage");
+    expect(previous.deref() === undefined).toBe(true);
+    expect(h.plugins.getSnapshot()).toHaveLength(1);
+  } finally {
+    inspector.disconnect();
+    h.plugins.removeHost("host");
+  }
 });

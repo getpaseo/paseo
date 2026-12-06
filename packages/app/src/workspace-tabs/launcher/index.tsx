@@ -8,13 +8,17 @@ import {
 } from "react";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { Globe, SquarePen, SquareTerminal } from "lucide-react-native";
+import Globe from "lucide-react-native/icons/globe";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import invariant from "tiny-invariant";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { pluginIconComponent } from "@/plugins/icons";
 import { useInstalledPlugins } from "@/plugins/registry";
+import type { InstalledPlugin } from "@/plugins/types";
 import { pluginPanelSupportsLocation } from "@/plugins/workspace-panels/locations";
+import { resolveParameterlessPluginPanelTarget } from "@/plugins/workspace-panels/resolution";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -25,7 +29,6 @@ import {
   type PanelIconProps,
   type PanelPresentation,
 } from "@/panels/panel-registry";
-import { ensurePanelsRegistered } from "@/panels/register-panels";
 import {
   getTerminalProfileIcon,
   resolveTerminalProfiles,
@@ -109,7 +112,6 @@ export function useWorkspaceTabLaunchCatalog(input: {
   const { config } = useDaemonConfig(serverId);
   const plugins = useInstalledPlugins();
   const isCompact = useIsCompactFormFactor();
-  ensurePanelsRegistered();
 
   const launchSelection = useCallback(
     (selection: NewTabSelection) => (destination: WorkspaceTabLaunchDestination) => {
@@ -199,27 +201,12 @@ export function useWorkspaceTabLaunchCatalog(input: {
       return item.hidden || !panelSupportsHost(item.panelKind, host) ? [] : [item];
     });
 
-    const pluginItems: WorkspaceTabLaunchItem[] = [];
-    for (const plugin of plugins) {
-      if (plugin.serverId !== serverId) continue;
-      for (const panel of plugin.workspacePanels) {
-        if (panel.context !== "workspace") continue;
-        const location = host === "explorer" ? "explorer" : "workspace";
-        if (!pluginPanelSupportsLocation(panel, location)) continue;
-        const selection: NewTabSelection = {
-          kind: "target",
-          target: { kind: "plugin", pluginId: plugin.id, panelId: panel.id, context: "workspace" },
-        };
-        pluginItems.push({
-          id: `plugin:${plugin.id}:${panel.id}`,
-          label: plugin.i18n.resolve(panel.title, plugin.locale),
-          Icon: pluginIconComponent(panel.icon),
-          disabled: false,
-          panelKind: "plugin",
-          launch: launchSelection(selection),
-        });
-      }
-    }
+    const pluginItems = buildPluginWorkspaceTabLaunchItems({
+      plugins,
+      serverId,
+      host,
+      launchSelection,
+    });
 
     const profiles = resolveTerminalProfiles(config?.terminalProfiles);
     const groups: WorkspaceTabLaunchGroup[] = [{ id: "tabs", label: null, items: tabItems }];
@@ -266,6 +253,50 @@ export function useWorkspaceTabLaunchCatalog(input: {
     serverId,
     t,
   ]);
+}
+
+/**
+ * Builds launcher items for parameterless workspace panels registered on `serverId`,
+ * skipping panels whose `params` schema rejects `{}` and isolating any throwing panel.
+ */
+export function buildPluginWorkspaceTabLaunchItems(input: {
+  plugins: readonly InstalledPlugin[];
+  serverId: string;
+  host: PaneHost;
+  launchSelection: (
+    selection: NewTabSelection,
+  ) => (destination: WorkspaceTabLaunchDestination) => void;
+}): WorkspaceTabLaunchItem[] {
+  const location = input.host === "explorer" ? "explorer" : "workspace";
+  const pluginItems: WorkspaceTabLaunchItem[] = [];
+  for (const plugin of input.plugins) {
+    if (plugin.serverId !== input.serverId) continue;
+    for (const panel of plugin.workspacePanels) {
+      if (!pluginPanelSupportsLocation(panel, location)) continue;
+      try {
+        const target = resolveParameterlessPluginPanelTarget(plugin.id, panel);
+        if (!target) continue;
+        const selection: NewTabSelection = {
+          kind: "target",
+          target,
+        };
+        pluginItems.push({
+          id: `plugin:${plugin.id}:${panel.id}`,
+          label: plugin.i18n.resolve(panel.title, plugin.locale),
+          Icon: pluginIconComponent(panel.icon),
+          disabled: false,
+          panelKind: "plugin",
+          launch: input.launchSelection(selection),
+        });
+      } catch (error) {
+        console.warn(
+          `[WorkspaceTabLauncher] Skipping plugin panel "${plugin.id}/${panel.id}" launcher item:`,
+          error,
+        );
+      }
+    }
+  }
+  return pluginItems;
 }
 
 export { getBuiltInLaunchOrder } from "./internal/catalog";

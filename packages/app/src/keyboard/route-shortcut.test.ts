@@ -304,6 +304,8 @@ describe("routeKeyboardShortcut — message-input.action", () => {
     ["dictation-confirm", "message-input.dictation-confirm"],
     ["voice-toggle", "message-input.voice-toggle"],
     ["voice-mute-toggle", "message-input.voice-mute-toggle"],
+    ["model-toggle", "message-input.model-toggle"],
+    ["effort-cycle", "message-input.effort-cycle"],
     ["mode-cycle", "message-input.mode-cycle"],
   ] as const)("kind=%s → dispatch %s", (kind, id) => {
     expect(
@@ -376,10 +378,14 @@ describe("routeKeyboardShortcut — callbacks and pickers", () => {
 });
 
 describe("routeKeyboardShortcut — toggle dialogs", () => {
-  it("opens the command center scoped to files from a workspace", () => {
+  it("opens the command center directly into the files sub-list from a workspace", () => {
     expect(
       routeKeyboardShortcut({ action: "command-center.files", payload: null }, makeCtx()),
-    ).toEqual<ShortcutAction>({ kind: "command-center-toggle", nextOpen: true, scope: "files" });
+    ).toEqual<ShortcutAction>({
+      kind: "command-center-toggle",
+      nextOpen: true,
+      sublistId: "files",
+    });
   });
 
   it("leaves the file-search shortcut to the project-picker host outside a workspace", () => {
@@ -426,6 +432,26 @@ describe("routeKeyboardShortcut — toggle dialogs", () => {
         makeCtx({ shortcutsDialogOpen: true }),
       ),
     ).toEqual<ShortcutAction>({ kind: "shortcuts-dialog-toggle", nextOpen: false });
+  });
+});
+
+describe("routeKeyboardShortcut — workspace.switcher.cycle", () => {
+  it("routes forward and backward cycle deltas", () => {
+    expect(
+      routeKeyboardShortcut(
+        { action: "workspace.switcher.cycle", payload: { delta: 1 } },
+        makeCtx(),
+      ),
+    ).toEqual<ShortcutAction>({ kind: "workspace-switcher-cycle", delta: 1 });
+    expect(
+      routeKeyboardShortcut(
+        { action: "workspace.switcher.cycle", payload: { delta: -1 } },
+        makeCtx(),
+      ),
+    ).toEqual<ShortcutAction>({ kind: "workspace-switcher-cycle", delta: -1 });
+    expect(
+      routeKeyboardShortcut({ action: "workspace.switcher.cycle", payload: null }, makeCtx()),
+    ).toEqual<ShortcutAction>({ kind: "none" });
   });
 });
 

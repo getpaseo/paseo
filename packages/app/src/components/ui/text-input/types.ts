@@ -19,6 +19,10 @@ export interface EditingTextInputProps extends Omit<
   "defaultValue" | "onChangeText" | "value"
 > {
   initialValue?: string;
+  /** Changing this key resets the editor buffer to the current `initialValue`. */
+  resetKey?: string | number;
+  /** Default is `foregroundMuted`; `extraMuted` is reserved for the composer's empty placeholder. */
+  placeholderTone?: "muted" | "extraMuted";
   onChangeText?: (text: string) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   onPasteError?: (message: string) => void;

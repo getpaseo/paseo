@@ -17,14 +17,129 @@ const resolvePackageEntry = (packageName: string) => {
     : path.resolve(rootNodeModules, packageName);
 };
 
+const LUCIDE_CATALOG_ID = "\0lucide-catalog";
+const LUCIDE_ICON_ID_PREFIX = "\0lucide-icon:";
+// Draws a span named after the icon file, `arrow-down-0-1` as `ArrowDown01`.
+const LUCIDE_STUB_SOURCE = `import { createElement } from "react";
+function lucideIconStub(file) {
+  const name = file.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join("");
+  return function LucideIconStub({ color, size }) {
+    return createElement("span", { "data-icon": name, color, size });
+  };
+}`;
+
 export default defineConfig({
   plugins: [
     {
-      name: "compile-usage-components",
+      name: "lucide-icon-stubs",
+      enforce: "pre",
+      // The real icons draw through react-native-svg. A test draws a span that names its icon, so
+      // it can assert which icon a surface chose. The catalog exports the real barrel's names over
+      // those spans, so name lookups see every Lucide icon.
+      resolveId(source) {
+        if (source === "lucide-react-native") return LUCIDE_CATALOG_ID;
+        const icon = /^lucide-react-native\/icons\/([\w-]+)$/.exec(source);
+        if (!icon) return;
+        // A misspelled icon file fails here as it does in Metro.
+        const file = path.resolve(
+          resolvePackageEntry("lucide-react-native"),
+          `dist/esm/icons/${icon[1]}.mjs`,
+        );
+        if (!fs.existsSync(file)) throw new Error(`lucide-react-native has no icon "${icon[1]}"`);
+        return `${LUCIDE_ICON_ID_PREFIX}${icon[1]}`;
+      },
+      load(id) {
+        if (id.startsWith(LUCIDE_ICON_ID_PREFIX)) {
+          const file = id.slice(LUCIDE_ICON_ID_PREFIX.length);
+          return `${LUCIDE_STUB_SOURCE}\nexport default lucideIconStub(${JSON.stringify(file)});`;
+        }
+        if (id !== LUCIDE_CATALOG_ID) return;
+        const barrel = fs.readFileSync(
+          path.resolve(
+            resolvePackageEntry("lucide-react-native"),
+            "dist/esm/lucide-react-native.mjs",
+          ),
+          "utf8",
+        );
+        const exports = [
+          ...barrel.matchAll(/^export \{([^}]*)\} from '\.\/icons\/([\w-]+)\.mjs';$/gm),
+        ];
+        return [
+          LUCIDE_STUB_SOURCE,
+          ...exports.map(
+            ([, names, file], index) =>
+              `const icon${index} = lucideIconStub(${JSON.stringify(file)});\nexport { ${[
+                ...names.matchAll(/default as (\w+)/g),
+              ]
+                .map(([, name]) => `icon${index} as ${name}`)
+                .join(", ")} };`,
+          ),
+        ].join("\n");
+      },
+    },
+    {
+      name: "bundle-expo-runtime",
+      // Expo initializes import.meta through a literal require of TypeScript.
+      // Bundle that boundary so Node need not resolve Metro's extensionless require.
+      async transform(_source, id) {
+        if (!id.endsWith("/expo/src/winter/runtime.ts")) return;
+        const result = await build({
+          entryPoints: [id],
+          bundle: true,
+          format: "esm",
+          platform: "neutral",
+          define: { __DEV__: "false" },
+          write: false,
+        });
+        return { code: result.outputFiles[0].text, map: null };
+      },
+    },
+    {
+      name: "markdown-wasm-commonjs-export",
+      transform(source, id) {
+        // The ESM package contains a CommonJS WASM factory. Metro handles the
+        // interop; Vite needs an ESM export instead of the CommonJS trailer.
+        // Vite can request the file with a version query (`md4c.js?v=<hash>`), so match the
+        // path without it.
+        if (!id.split("?")[0].endsWith("/lib/module/web/wasm/md4c.js")) return;
+        const trailer = source.lastIndexOf("\nif (typeof exports === 'object'");
+        if (trailer < 0) throw new Error("Markdown WASM CommonJS trailer was not found");
+        return {
+          code: `${source.slice(0, trailer)}\nexport default createMd4cModule;`,
+          map: null,
+        };
+      },
+    },
+    {
+      name: "reanimated-web-style-helpers",
+      transform(_source, id) {
+        // Reanimated writes animated styles to the DOM through react-native-web helpers it loads
+        // with `require` inside try/catch. Vite serves ESM, so the require throws, the helpers stay
+        // undefined, and the first animated style update after mount crashes the component.
+        if (
+          !id.split("?")[0].endsWith("/lib/module/ReanimatedModule/js-reanimated/webUtils.web.js")
+        ) {
+          return;
+        }
+        return {
+          code: [
+            'export { default as createReactDOMStyle } from "react-native-web/dist/exports/StyleSheet/compiler/createReactDOMStyle";',
+            'export { createTransformValue, createTextShadowValue } from "react-native-web/dist/exports/StyleSheet/preprocess";',
+          ].join("\n"),
+          map: null,
+        };
+      },
+    },
+    {
+      name: "compile-react-components",
       enforce: "pre",
       transform(source, id) {
-        // These labels must react to time and language in the compiled app too.
-        if (!id.includes("/src/usage/") || !id.endsWith(".tsx") || id.includes(".test.")) return;
+        // Exercise compiler-sensitive labels, overlay lifetime and timeline row revisions in the same
+        // form as Expo.
+        const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
+        const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
+        const streamRow = id.endsWith("/src/agent-stream/stream-row.tsx");
+        if ((!usageComponent && !overlayLayer && !streamRow) || id.includes(".test.")) return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,
@@ -66,6 +181,7 @@ export default defineConfig({
           environment: "node",
           include: [
             "src/**/*.{test,spec}.{ts,tsx}",
+            "modules/**/*.{test,spec}.{ts,tsx}",
             "native-release-version.test.ts",
             "app.config.test.ts",
             "vitest-environment.test.ts",
@@ -76,13 +192,32 @@ export default defineConfig({
       },
       {
         extends: true,
+        resolve: {
+          alias: [
+            // The app renders LegendList on native only, from the patched native build. Browser
+            // tests render that build too, instead of the package's separate web build. Unit tests
+            // load it outside Vite, where its react-native import would miss the web alias.
+            {
+              find: /^@legendapp\/list\/react-native$/,
+              replacement: path.resolve(rootNodeModules, "@legendapp/list/react-native.mjs"),
+            },
+          ],
+        },
         test: {
           name: "browser",
           fileParallelism: false,
           include: ["src/**/*.browser.{test,spec}.{ts,tsx}"],
+          setupFiles: [path.resolve(__dirname, "vitest.browser.setup.ts")],
           browser: {
             enabled: true,
-            provider: playwright(),
+            provider: playwright({
+              launchOptions: {
+                args: [
+                  // Exercise real WebGL glyph rendering on GPU-less CI runners.
+                  "--enable-unsafe-swiftshader",
+                ],
+              },
+            }),
             headless: true,
             connectTimeout: 180_000,
             instances: [{ browser: "chromium" }],
@@ -143,19 +278,31 @@ export default defineConfig({
       "expo-router/react-navigation",
       "@testing-library/react",
       "@tanstack/react-query",
+      "@tanstack/react-virtual",
+      "@legendapp/list/react-native",
       "react-i18next",
       "i18next",
       "@marijn/find-cluster-break",
       "tiny-invariant",
+      "react/jsx-dev-runtime",
       "react-native-gesture-handler > hoist-non-react-statics",
       "react-native-gesture-handler > invariant",
+      // Loaded by the reanimated-web-style-helpers plugin, which the dependency scan does not see.
+      "react-native-web/dist/exports/StyleSheet/compiler/createReactDOMStyle",
+      "react-native-web/dist/exports/StyleSheet/preprocess",
+      // Dynamically imported by the excluded react-native-enriched-markdown package;
+      // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
+      "katex",
     ],
     exclude: [
+      "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",
     ],
   },
+  // babel-preset-expo compiles JSX with the automatic runtime, so app modules don't import React.
+  esbuild: { jsx: "automatic" },
   // The globals a React Native bundler defines, which esbuild is no longer there to supply for
   // the package excluded above.
   define: {
@@ -212,12 +359,20 @@ export default defineConfig({
         find: /^react-native\/Libraries\/Renderer\/shims\/ReactFabric$/,
         replacement: path.resolve(__dirname, "test-stubs/react-native-fabric-shim.ts"),
       },
-      // Point to the ESM build so Vite can transform its imports and apply the
+      // The CJS entry requires the real react-native, whose Flow sources do not parse.
+      {
+        find: /^@floating-ui\/react-native$/,
+        replacement: path.resolve(
+          rootNodeModules,
+          "@floating-ui/react-native/dist/floating-ui.react-native.esm.js",
+        ),
+      },
+      // Point to react-native-web's ESM build so Vite can transform its imports and apply the
       // react alias below (the CJS build uses require('react') which bypasses
-      // Vite alias resolution).
+      // Vite alias resolution). The stub re-exports it and adds what web lacks.
       {
         find: "react-native",
-        replacement: path.resolve(rootNodeModules, "react-native-web/dist/index.js"),
+        replacement: path.resolve(__dirname, "test-stubs/react-native.mjs"),
       },
       { find: "react", replacement: resolvePackageEntry("react") },
       {
@@ -255,6 +410,10 @@ export default defineConfig({
         replacement: path.resolve(__dirname, "test-stubs/reanimated-validate-worklets-version.ts"),
       },
       {
+        find: /^expo-clipboard$/,
+        replacement: path.resolve(__dirname, "test-stubs/expo-clipboard.ts"),
+      },
+      {
         find: /^expo-linking$/,
         replacement: path.resolve(__dirname, "test-stubs/expo-linking.ts"),
       },
@@ -263,10 +422,6 @@ export default defineConfig({
       {
         find: /^@react-native-async-storage\/async-storage$/,
         replacement: path.resolve(__dirname, "test-stubs/async-storage.ts"),
-      },
-      {
-        find: /^lucide-react-native$/,
-        replacement: path.resolve(__dirname, "test-stubs/lucide-react-native.ts"),
       },
     ],
   },

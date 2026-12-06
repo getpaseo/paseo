@@ -1,0 +1,95 @@
+import { describe, expect, test } from "vitest";
+
+import { AgentRunState } from "./agent-run-state.js";
+
+function track(promise: Promise<void>): { readonly resolved: boolean } {
+  const state = { resolved: false };
+  void (async () => {
+    await promise;
+    state.resolved = true;
+  })();
+  return state;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+describe("waitForForegroundStart", () => {
+  test("resolves once the starting turn has an id", async () => {
+    const runs = new AgentRunState();
+    const run = runs.createPendingRun("agent");
+    const wait = track(runs.waitForForegroundStart("agent"));
+
+    await flushMicrotasks();
+    expect(wait.resolved).toBe(false);
+
+    runs.settleForegroundStart(run, { status: "started", turnId: "turn-1" });
+    await flushMicrotasks();
+    expect(wait.resolved).toBe(true);
+  });
+
+  test("waits for a failed start's run to be cleared", async () => {
+    const runs = new AgentRunState();
+    const run = runs.createPendingRun("agent");
+    const wait = track(runs.waitForForegroundStart("agent"));
+
+    runs.settleForegroundStart(run, { status: "failed", error: "start failed" });
+    await flushMicrotasks();
+    expect(wait.resolved).toBe(false);
+    expect(runs.hasPendingRun("agent")).toBe(true);
+
+    runs.settleForegroundRun("agent", run.token);
+    await flushMicrotasks();
+    expect(wait.resolved).toBe(true);
+  });
+
+  test("resolves at once when no turn is starting", async () => {
+    const runs = new AgentRunState();
+    await expect(runs.waitForForegroundStart("agent")).resolves.toBeUndefined();
+  });
+});
+
+describe("notificationOnly tracking", () => {
+  test("tracks notification-only runs, clears on markHasRealWork, and bounds remembered turn IDs", () => {
+    const runs = new AgentRunState();
+
+    const first = runs.createPendingRun("agent", { notificationOnly: true });
+    expect(runs.isNotificationOnlyRun("agent")).toBe(true);
+    runs.settleForegroundStart(first, { status: "started", turnId: "turn-notif" });
+    runs.settleTerminalRun("agent", "turn-notif");
+    expect(runs.isNotificationOnlyRun("agent")).toBe(false);
+    expect(runs.wasTurnNotificationOnly("agent", "turn-notif")).toBe(true);
+
+    const steered = runs.createPendingRun("agent", { notificationOnly: true });
+    runs.settleForegroundStart(steered, { status: "started", turnId: "turn-steered" });
+    runs.markHasRealWork("agent");
+    expect(runs.isNotificationOnlyRun("agent")).toBe(false);
+    runs.settleTerminalRun("agent", "turn-steered");
+    expect(runs.wasTurnNotificationOnly("agent", "turn-steered")).toBe(false);
+
+    // Bounded history evicts the oldest turn ID once more than 50 notification-only turns settle.
+    for (let i = 1; i <= 51; i++) {
+      const run = runs.createPendingRun("agent", { notificationOnly: true });
+      const turnId = `extra-${i}`;
+      runs.settleForegroundStart(run, { status: "started", turnId });
+      runs.settleTerminalRun("agent", turnId);
+    }
+    expect(runs.wasTurnNotificationOnly("agent", "turn-notif")).toBe(false);
+    expect(runs.wasTurnNotificationOnly("agent", "extra-1")).toBe(false);
+    expect(runs.wasTurnNotificationOnly("agent", "extra-51")).toBe(true);
+
+    runs.discardAgentHistory("agent");
+    expect(runs.wasTurnNotificationOnly("agent", "extra-51")).toBe(false);
+
+    // Bounded agent map evicts the oldest agent entry once more than 200 agents are retained.
+    for (let i = 1; i <= 201; i++) {
+      const id = `agent-${i}`;
+      const run = runs.createPendingRun(id, { notificationOnly: true });
+      runs.settleForegroundStart(run, { status: "started", turnId: `turn-${i}` });
+      runs.settleTerminalRun(id, `turn-${i}`);
+    }
+    expect(runs.wasTurnNotificationOnly("agent-1", "turn-1")).toBe(false);
+    expect(runs.wasTurnNotificationOnly("agent-201", "turn-201")).toBe(true);
+  });
+});

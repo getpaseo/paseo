@@ -1,7 +1,9 @@
 export type {
   PluginHostProps,
+  PluginHostNavigationActions,
   PluginTab,
   PluginPanelProps,
+  PluginPanelParamsSchema,
   PluginWorkspacePanelParams,
   PluginAgentPanelParams,
   PluginFilePanelParams,
@@ -15,8 +17,15 @@ export type {
   PluginOpenScreenInput,
   PluginScreenLocation,
   PluginSidebarItemProps,
+  PluginSidebarViewProps,
+  PluginSidebarViewContribution,
   PluginSidebarItemContribution,
+  PluginComposerPillItemProps,
+  PluginComposerPillItemContribution,
+  PluginWorkspaceRowBadgeItemProps,
+  PluginWorkspaceRowBadgeItemContribution,
   PluginIcon,
+  PluginProviderIconProps,
   PluginPanelLocation,
   PluginOpenPanelOptions,
   PluginWorkspacePanelProps,
@@ -41,6 +50,11 @@ export type {
   PluginClientSlashCommandContribution,
   SettingsState,
 } from "./contracts.js";
+export type {
+  PluginNotificationOpenEvent,
+  PluginNotificationOpenContext,
+  PluginNotificationOpenHandler,
+} from "./notifications.js";
 export type {
   PluginButton,
   PluginButtonBehavior,
@@ -70,8 +84,37 @@ export {
   useFileUrl,
 } from "./file.js";
 export { usePaseo } from "./paseo-context.js";
-export { useAgent, useWorkspace } from "./client-state.js";
-export { useRpc } from "./rpc-context.js";
+export {
+  useAgent,
+  useWorkspace,
+  useProject,
+  useTerminal,
+  useWorkspaces,
+  useAgents,
+  useProjects,
+  useTerminals,
+} from "./client-state.js";
+export { useComposer, useComposers } from "./composer.js";
+export type {
+  PluginComposer,
+  PluginComposerAttachment,
+  PluginComposerFocusOptions,
+  PluginComposerItemContribution,
+  PluginComposerItemProps,
+  PluginComposerSelector,
+} from "./composer.js";
+export { useNewWorkspace } from "./new-workspace.js";
+export type {
+  PluginNewWorkspace,
+  PluginNewWorkspaceItemContribution,
+  PluginNewWorkspaceItemProps,
+} from "./new-workspace.js";
+export { useRpc, useSubscription, type PluginSubscriptionState } from "./rpc-context.js";
+export type {
+  PluginSubscribeOptions,
+  PluginSubscriptionClosed,
+  PluginSubscriptionHandle,
+} from "../rpc.js";
 import type { SettingsDefinition } from "../settings.js";
 import type { SettingsState } from "./contracts.js";
 import type { ZodType } from "zod";
@@ -89,7 +132,13 @@ export interface PluginHostSummary {
 export declare function useHosts(): readonly PluginHostSummary[];
 /** Borrow an online host's API under this installation's lifetime. */
 export declare function getPaseoClient(serverId: string): import("@getpaseo/client").PaseoApi;
-/** Open an absolute HTTP(S) URL using the client platform’s external opener. */
+/**
+ * Open a URL using Paseo's unified link policy:
+ * - HTTP(S) URLs open in the system browser
+ * - custom app schemes (such as `vscode://` or `mailto:`) go through platform consent
+ * - navigable `paseo://` links route inside Paseo
+ * - blocked or malformed URLs are ignored
+ */
 export declare function openExternalUrl(url: string): Promise<void>;
 
 export { defineTranslations, useTranslation } from "./translations.js";
@@ -97,3 +146,22 @@ export type { PluginI18n } from "./translations.js";
 export type { PluginText, PluginMessage, PluginTranslations } from "../text.js";
 
 export { useTabState } from "./tab.js";
+
+export { PluginWorkspaceUnavailableError, useWorkspaceLayout } from "./workspace-layout.js";
+export type {
+  PluginWorkspaceLayout,
+  PluginWorkspaceLayoutEvent,
+  PluginWorkspaceLayoutState,
+  PluginPane,
+  PluginLayoutTab,
+  PluginTabLocation,
+  PluginPanelTarget,
+  PluginPanelTargetParams,
+  PluginTabPlacement,
+  PluginOpenTabOptions,
+} from "./workspace-layout.js";
+
+export type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
+export type { Query, Group, GroupKey } from "./query.js";
+
+export type { PluginPaseoApi, PluginProjectHandle, PluginTerminalHandle } from "./reference-api.js";

@@ -6,7 +6,7 @@ import type { WorkspaceCommandCenterShortcuts } from "./workspace-contributions"
 
 interface ResolveWorkspaceCommandCenterShortcutsInput {
   overrides: ShortcutOverrides;
-  platform: { isMac: boolean; isDesktop: boolean };
+  platform: { isMac: boolean; usesDesktopBindings: boolean };
 }
 
 export function resolveWorkspaceCommandCenterShortcuts({
@@ -16,6 +16,7 @@ export function resolveWorkspaceCommandCenterShortcuts({
   return {
     newAgent:
       resolveShortcutKeysForAction("workspace-tab-target-agent", overrides, platform) ?? undefined,
+    searchFiles: resolveShortcutKeysForAction("search-files", overrides, platform) ?? undefined,
     newTerminal:
       resolveShortcutKeysForAction("workspace-terminal-new", overrides, platform) ?? undefined,
     splitRight:

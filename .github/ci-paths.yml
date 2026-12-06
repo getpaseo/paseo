@@ -1,6 +1,6 @@
 # Pull-request checks are routed by the behavior they prove. Package consumers
-# do not inherit their dependencies' test suites; main and manual runs execute
-# every contract regardless of these paths.
+# do not inherit their dependencies' test suites, except where noted below; main
+# and manual runs execute every contract regardless of these paths.
 routing:
   - ".github/ci-paths.yml"
 
@@ -50,14 +50,17 @@ desktop:
 app:
   - "packages/app/**"
   - "packages/expo-two-way-audio/**"
+  - "packages/react-native-enriched-markdown/**"
 
 sdk:
   - "packages/plugin/**"
   - "plugin-examples/**"
   - "public-docs/plugins/**"
+  - "skills/paseo-plugin/**"
   - "packages/client/**"
   - "packages/highlight/**"
   - "packages/protocol/**"
+  - "packages/workflows/**"
 
 browser:
   - "packages/server/src/server/agent/provider-snapshot-manager.ts"
@@ -69,7 +72,7 @@ browser:
   - "packages/server/src/server/agent/providers/codex-app-server-agent.ts"
   - "packages/server/src/server/agent/providers/claude/agent.ts"
   - "packages/server/src/server/agent/plugin-provider.ts"
-  - "packages/server/src/server/plugins/{index,plugin-process,plugin-process-protocol,runtime}.ts"
+  - "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts"
   - "packages/server/src/executable-resolution/**"
   - "packages/plugin/src/server/provider.ts"
   - "packages/app/src/!(desktop)/**"
@@ -80,9 +83,25 @@ browser:
   - "packages/app/index.ts"
   - "packages/app/*config.{cjs,js,ts}"
   - "packages/app/package.json"
+  - "packages/react-native-enriched-markdown/**"
 
 relay:
   - "packages/relay/**"
 
+website:
+  - "packages/website/**"
+  - "packages/protocol/**"
+  - "public-docs/**"
+  - "CHANGELOG.md"
+  - "CHANGELOG.zh-CN.md"
+  - "README*.md"
+  - "assets/brand/**"
+  - "packages/app/assets/images/editor-apps/finder.png"
+
+# cli-tests is also a daemon end-to-end suite: it drives a real daemon, built-in
+# plugins and the plugin runtime included, so their changes run it too.
 cli:
   - "packages/cli/**"
+  - "packages/server/**"
+  - "packages/plugin/**"
+  - "plugins/**"

@@ -10,7 +10,7 @@ wait "id=\"add-host-method-direct\"" 10000
 screenshot "${OUT}/10-add-host-methods.png"
 press "id=\"add-host-method-direct\""
 wait stable
-press "id=\"direct-host-advanced-toggle\""
+press "id=\"direct-mode-uri\""
 wait stable
 fill "id=\"direct-host-uri-input\"" "${PAIRING_LINK}"
 wait stable
@@ -32,15 +32,12 @@ wait "id=\"host-confirmation-connect\"" 10000
 screenshot "${OUT}/14-add-host-confirmation-reopens.png"
 press "id=\"host-confirmation-connect\""
 wait stable
-wait "id=\"direct-password-input\"" 20000
+wait "id=\"direct-uri-password-input\"" 20000
 screenshot "${OUT}/15-add-host-password.png"
-fill "id=\"direct-password-input\"" "${PASSWORD}"
+fill "id=\"direct-uri-password-input\"" "${PASSWORD}"
 wait stable
 press "id=\"direct-host-submit\""
 wait stable
-open "${APP_ID}" "paseo://settings"
-wait "label=\"Connections\"" 10000
-press "label=\"Connections\""
-wait stable
-wait "id=\"host-page-connections-card\"" 30000
+open "${APP_ID}" "paseo://settings/hosts"
+wait "id=\"client-hosts-card\"" 15000
 screenshot "${OUT}/16-settings-connected.png"

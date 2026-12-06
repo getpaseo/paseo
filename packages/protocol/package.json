@@ -1,7 +1,13 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "0.13.0",
+  "version": "0.19.2",
   "description": "Paseo shared protocol schemas and wire types",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/protocol"
+  },
   "files": [
     "dist",
     "!dist/**/*.map",
@@ -16,6 +22,10 @@
     "./addresses": {
       "types": "./dist/addresses.d.ts",
       "default": "./dist/addresses.js"
+    },
+    "./network-tunnel": {
+      "types": "./dist/network-tunnel/index.d.ts",
+      "default": "./dist/network-tunnel/index.js"
     }
   },
   "publishConfig": {

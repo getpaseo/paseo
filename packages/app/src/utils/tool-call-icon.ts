@@ -1,16 +1,13 @@
 import type { ComponentType } from "react";
-import {
-  Bot,
-  Brain,
-  Eye,
-  MicVocal,
-  Pencil,
-  Search,
-  Sparkles,
-  SquareTerminal,
-  Wrench,
-} from "lucide-react-native";
-import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import Bot from "lucide-react-native/icons/bot";
+import Brain from "lucide-react-native/icons/brain";
+import Eye from "lucide-react-native/icons/eye";
+import MicVocal from "lucide-react-native/icons/mic-vocal";
+import Pencil from "lucide-react-native/icons/pencil";
+import Search from "lucide-react-native/icons/search";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Wrench from "lucide-react-native/icons/wrench";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { resolveToolCallIconName, type ToolCallIcon } from "./tool-call-icon-name";
@@ -37,7 +34,6 @@ export function componentForToolCallIcon(name: ToolCallIcon): ToolCallIconCompon
 export function resolveToolCallIcon(
   toolName: string,
   detail?: ToolCallDetail,
-  agentMessage?: AgentMessage,
 ): ToolCallIconComponent {
-  return componentForToolCallIcon(resolveToolCallIconName(toolName, detail, agentMessage));
+  return componentForToolCallIcon(resolveToolCallIconName(toolName, detail));
 }

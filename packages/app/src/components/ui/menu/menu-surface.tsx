@@ -5,50 +5,66 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View, useWindowDimensions } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
-import { ChevronLeft } from "lucide-react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  Pressable,
+  Text,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+  type PointerEvent,
+} from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import {
+  BottomSheetScrollView,
+  KEYBOARD_STATUS,
+  useBottomSheetInternal,
+} from "@gorhom/bottom-sheet";
+import Animated, {
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useSharedValue,
+} from "react-native-reanimated";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import {
+  BottomSheetScope,
+  useAttachSheetContentDrag,
+  type SheetScrollMetricsReporter,
+} from "@/components/ui/bottom-sheet-scope";
+import {
+  getBottomSheetVisibleContentHeight,
   IsolatedBottomSheetModal,
   useIsolatedBottomSheetVisibility,
   type ContextBridge,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import {
+  FULL_SHEET_SNAP_POINTS,
+  SheetBackground,
+  SheetHandle,
+} from "@/components/adaptive-modal-sheet";
 import { SPACING, type Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useMenuContext, MenuContextProvider } from "./menu-context";
 import { MenuPage } from "./menu-item";
 import { currentPageId, isSubPageOpen } from "./menu-navigation";
 import { AnchoredSurface, MenuOverlay } from "./menu-overlay";
-import { getMenuSheetBottomPadding } from "./menu-sheet-layout";
+import { isHoverPointer } from "./menu-pointer";
+import {
+  getMenuSheetBottomPadding,
+  resolveSheetCanvasScrollContentHeight,
+  resolveSheetCanvasStaticContentHeight,
+} from "./menu-sheet-layout";
 import type { Alignment, Placement } from "../anchor";
 import type { KeyboardFocusScope } from "@/keyboard/actions";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-
-// `backgroundStyle` and `handleIndicatorStyle` are style-shaped props the Babel plugin does not
-// track, so the sheet is wrapped rather than reading the theme through a hook.
-// See docs/unistyles.md.
-const ThemedBottomSheetModal = withUnistyles(IsolatedBottomSheetModal, (theme) => ({
-  backgroundStyle: {
-    borderTopLeftRadius: theme.borderRadius.xl,
-    borderTopRightRadius: theme.borderRadius.xl,
-    borderWidth: 1,
-    backgroundColor: theme.colors.surface0,
-    borderColor: theme.colors.border,
-  },
-  handleIndicatorStyle: {
-    width: 36,
-    height: 4,
-    backgroundColor: theme.colors.surface2,
-  },
-}));
 
 /** How long the pointer must rest on a submenu row before its flyout opens. */
 const HOVER_OPEN_DELAY_MS = 90;
@@ -65,7 +81,7 @@ const HOVER_CLOSE_GRACE_MS = 260;
  */
 const SUBMENU_OVERLAP = 5;
 
-export interface MenuPageDefinition {
+export interface MenuListPageDefinition {
   id: string;
   title: string;
   content: ReactNode;
@@ -78,6 +94,26 @@ export interface MenuPageDefinition {
    * surface stops closing on hover, since its parent leads back to the same dismissal.
    */
   hoverIntent?: boolean;
+  /** Overrides the surface's `scrollable` mode for this page when provided. */
+  scrollable?: boolean;
+  fill?: false;
+}
+
+/**
+ * A sheet page that takes the sheet's full height and draws everything itself, header included:
+ * no back header, no scroller, no content panning. Only the sheet presentation opens one; a
+ * popover never has a trigger for it.
+ */
+export interface MenuFillPageDefinition {
+  id: string;
+  fill: true;
+  content: ReactNode;
+}
+
+export type MenuPageDefinition = MenuListPageDefinition | MenuFillPageDefinition;
+
+function pageHoverIntent(page: MenuPageDefinition | undefined): boolean {
+  return !page || page.fill === true || page.hoverIntent !== false;
 }
 
 interface MenuSurfaceContextValue {
@@ -126,8 +162,15 @@ export interface MenuSurfaceProps {
  * popover (plus one flyout per open submenu) or a bottom sheet showing one page at a time.
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
-  const { presentation, open, setOpen } = useMenuContext("MenuSurface");
+  const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
   const active = useRetainedPanelActive();
+  // An open page whose definition went away (its row was removed) falls back to its parent, so
+  // neither a render nor a later Back walks a path to a page that no longer exists.
+  const { pages } = props;
+  useEffect(() => {
+    if (path.length === 0) return;
+    prunePages((id) => pages?.some((page) => page.id === id) ?? false);
+  }, [pages, path, prunePages]);
   // A menu belongs to the panel that opened it. When that panel leaves the screen the menu closes
   // for good, rather than waiting hidden to reappear with the panel: a row that opened a sheet
   // and promoted it to a tab, say, would otherwise bring the list back on the next tab switch.
@@ -210,7 +253,7 @@ function MenuPopoverSurface({
   maxHeight,
   fullWidth = false,
   horizontalPadding = 16,
-  scrollable = false,
+  scrollable,
   testID,
   keyboardFocusScope,
 }: MenuSurfaceProps): ReactElement | null {
@@ -234,11 +277,11 @@ function MenuPopoverSurface({
   // `hoverIntent: false` takes a page off the pointer entirely — it is not opened by resting on
   // its trigger, and while it is open nothing on this surface closes on a pointer leaving it.
   const hoverValue = useMemo<MenuSurfaceContextValue>(() => {
-    const locked = openPages.some(({ page }) => page.hoverIntent === false);
+    const locked = openPages.some(({ page }) => !pageHoverIntent(page));
     return {
       ...surfaceValue,
       hoverOpen: (sub) => {
-        if (pages.find((page) => page.id === sub.id)?.hoverIntent === false) return;
+        if (!pageHoverIntent(pages.find((page) => page.id === sub.id))) return;
         surfaceValue.hoverOpen(sub);
       },
       hoverClose: (depth) => {
@@ -266,11 +309,13 @@ function MenuPopoverSurface({
             maxHeight={maxHeight}
             fullWidth={fullWidth}
             horizontalPadding={horizontalPadding}
-            scrollable={scrollable}
+            scrollable={Boolean(scrollable)}
             testID={testID}
             keyboardFocusScope={keyboardFocusScope}
           >
-            <MenuPage depth={0}>{children}</MenuPage>
+            <MenuPage depth={0} raw={scrollable === false}>
+              {children}
+            </MenuPage>
           </AnchoredSurface>
           {openPages.map(({ page, depth }) => (
             <MenuFlyout
@@ -315,9 +360,23 @@ function MenuFlyout({
   const menu = useMenuContext("MenuFlyout");
   const { hoverClose, cancelHoverClose } = useMenuSurface("MenuFlyout");
   const handleClose = useCallback(() => menu.setOpen(false), [menu]);
-  const handleHoverOut = useCallback(() => hoverClose(depth), [hoverClose, depth]);
+  const handleHoverIn = useCallback(
+    (event: PointerEvent) => {
+      if (isHoverPointer(event)) cancelHoverClose();
+    },
+    [cancelHoverClose],
+  );
+  // A tap inside the flyout ends with the finger leaving it, which is not the pointer walking off.
+  const handleHoverOut = useCallback(
+    (event: PointerEvent) => {
+      if (isHoverPointer(event)) hoverClose(depth);
+    },
+    [hoverClose, depth],
+  );
 
   if (!anchorRef) return null;
+
+  const pageScrollable = page.fill === true ? false : (page.scrollable ?? scrollable);
 
   return (
     <AnchoredSurface
@@ -326,18 +385,20 @@ function MenuFlyout({
       anchorRect={null}
       anchorRef={anchorRef}
       side="right"
+      flipHorizontal
       align="start"
       offset={-SUBMENU_OVERLAP}
       minWidth={minWidth}
       maxHeight={maxHeight}
-      scrollable={scrollable}
+      scrollable={Boolean(pageScrollable)}
       backdrop={false}
-      revision={page.id}
-      onPointerEnter={cancelHoverClose}
+      onPointerEnter={handleHoverIn}
       onPointerLeave={handleHoverOut}
       testID={testID}
     >
-      <MenuPage depth={depth + 1}>{page.content}</MenuPage>
+      <MenuPage depth={depth + 1} raw={pageScrollable === false}>
+        {page.content}
+      </MenuPage>
     </AnchoredSurface>
   );
 }
@@ -347,23 +408,13 @@ function MenuSheetSurface({
   pages = [],
   sheetTitle,
   sheetTrailing,
+  scrollable,
   testID,
   keyboardFocusScope,
 }: MenuSurfaceProps): ReactElement | null {
   const { height: windowHeight } = useWindowDimensions();
   const menu = useMenuContext("MenuSurface");
   const { value: surfaceValue } = useSubAnchors();
-  const safeAreaInsets = useSafeAreaInsets();
-
-  const sheetScrollContentStyle = useMemo(
-    () => ({
-      paddingBottom: getMenuSheetBottomPadding({
-        safeAreaBottom: safeAreaInsets.bottom,
-        breathingRoom: SPACING[1],
-      }),
-    }),
-    [safeAreaInsets.bottom],
-  );
   const sheetDataSet = useMemo(
     () => (keyboardFocusScope ? { keyboardScope: keyboardFocusScope } : undefined),
     [keyboardFocusScope],
@@ -374,11 +425,21 @@ function MenuSheetSurface({
     visible: menu.open,
     isEnabled: true,
     onClose: handleClose,
+    // Android Back steps back through the pages before it closes the sheet.
+    onBack: menu.goBack,
   });
 
   const openPageId = currentPageId(menu.path);
   const openPage = openPageId ? pages.find((page) => page.id === openPageId) : null;
   const depth = menu.path.length;
+  const fillPage = openPage?.fill === true ? openPage : null;
+  const listPage = openPage?.fill === true ? null : openPage;
+  const pageScrollable = listPage ? (listPage.scrollable ?? scrollable) : scrollable;
+  const isRawCanvas = !fillPage && pageScrollable === false;
+  const maxDynamicContentSize = windowHeight * 0.8;
+  const headerTitle = listPage ? listPage.title : sheetTitle;
+  const onHeaderBack = listPage ? menu.goBack : null;
+  const headerTrailing = listPage ? undefined : sheetTrailing;
 
   // The sheet's content is teleported out of this subtree, so both menu contexts have to be
   // rebuilt on the other side. Providing them around the modal instead would put them on the
@@ -392,14 +453,58 @@ function MenuSheetSurface({
     [menu, surfaceValue],
   );
 
+  const renderSheetBody = () => {
+    const activeChildren = listPage ? listPage.content : children;
+    const activeDepth = listPage ? depth : 0;
+
+    if (fillPage) {
+      return (
+        <View style={styles.fillPage} testID={testID ? `${testID}-${fillPage.id}` : undefined}>
+          {fillPage.content}
+        </View>
+      );
+    }
+
+    if (isRawCanvas) {
+      return (
+        <MenuSheetCanvasBody
+          headerTitle={headerTitle}
+          onHeaderBack={onHeaderBack}
+          headerTrailing={headerTrailing}
+          depth={activeDepth}
+          maxHeight={maxDynamicContentSize}
+          dataSet={sheetDataSet}
+          testID={testID}
+        >
+          {activeChildren}
+        </MenuSheetCanvasBody>
+      );
+    }
+
+    return (
+      <MenuSheetScrollView dataSet={sheetDataSet} testID={testID}>
+        {headerTitle ? (
+          <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
+        ) : null}
+        <MenuPage depth={activeDepth}>{activeChildren}</MenuPage>
+      </MenuSheetScrollView>
+    );
+  };
+
   return (
-    <ThemedBottomSheetModal
+    <IsolatedBottomSheetModal
       ref={sheetRef}
       contextBridge={contextBridge}
+      backgroundComponent={SheetBackground}
+      handleComponent={SheetHandle}
       // Content-sized rather than fixed snap points: a pushed page is rarely the same height
       // as the page it replaced, and a fixed sheet would either clip it or leave dead space.
-      enableDynamicSizing
-      maxDynamicContentSize={windowHeight * 0.8}
+      // A fill page is the exception: it takes the height every full sheet has, and its own
+      // content scrolls, so dragging it would fight that scroll.
+      enableDynamicSizing={!fillPage}
+      snapPoints={fillPage ? FULL_SHEET_SNAP_POINTS : undefined}
+      enableContentPanningGesture={!fillPage}
+      maxDynamicContentSize={maxDynamicContentSize}
       onChange={handleSheetChange}
       onDismiss={handleSheetDismiss}
       backdropOpacity={0.45}
@@ -412,28 +517,427 @@ function MenuSheetSurface({
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore"
     >
-      <BottomSheetScrollView
-        dataSet={sheetDataSet}
-        contentContainerStyle={sheetScrollContentStyle}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+      {renderSheetBody()}
+    </IsolatedBottomSheetModal>
+  );
+}
+
+/**
+ * Raw bounded canvas inside a dynamic sheet (`scrollable={false}`). Hands scroll and padding
+ * ownership to the content while keeping `BottomSheetScope` (so plugin `<ScrollView>` / `<FlatList>`
+ * use Gorhom's gesture-integrated scrollers), `BottomSafeAreaInset` (clearing Android 3-button nav
+ * and iOS home indicator once), and `MenuSheetHeader` fixed at the top.
+ */
+function MenuSheetCanvasBody({
+  headerTitle,
+  onHeaderBack,
+  headerTrailing,
+  depth,
+  maxHeight,
+  dataSet,
+  testID,
+  children,
+}: {
+  headerTitle?: string;
+  onHeaderBack: (() => void) | null;
+  headerTrailing?: ReactNode;
+  depth: number;
+  maxHeight: number;
+  dataSet: { keyboardScope: KeyboardFocusScope } | undefined;
+  testID?: string;
+  children: ReactNode;
+}): ReactElement {
+  const {
+    animatedDetentsState,
+    animatedKeyboardState,
+    animatedLayoutState,
+    animatedPosition,
+    enableDynamicSizing,
+  } = useBottomSheetInternal();
+  const attachContentDrag = useAttachSheetContentDrag();
+  const safeAreaInsets = useSafeAreaInsets();
+  const [scrollCount, setScrollCount] = useState(0);
+  const [intrinsicScrollMode, setIntrinsicScrollMode] = useState(false);
+  const scrollCountRef = useRef(0);
+  const scrollMeasuring = useSharedValue(false);
+  const hasScrollView = scrollCount > 0;
+  const hasHeader = Boolean(headerTitle);
+  const metricsRef = useRef({
+    frameHeight: null as number | null,
+    bodyHeight: null as number | null,
+    contentEndY: null as number | null,
+    scrollLayoutHeight: null as number | null,
+    scrollContentHeight: null as number | null,
+    headerHeight: hasHeader ? (null as number | null) : 0,
+    staticHeight: null as number | null,
+    intrinsicScrollHeight: false,
+    measuring: false,
+  });
+
+  useEffect(() => {
+    if (!hasHeader) {
+      metricsRef.current.headerHeight = 0;
+    } else {
+      metricsRef.current.headerHeight = null;
+    }
+  }, [hasHeader]);
+
+  const canvasContentHeight = useSharedValue(0);
+
+  const commitContentHeight = useCallback(
+    (height: number) => {
+      if (!enableDynamicSizing || !(height > 0)) return;
+      canvasContentHeight.value = height;
+      animatedLayoutState.modify((state) => {
+        "worklet";
+        state.contentHeight = height;
+        return state;
+      });
+      metricsRef.current.measuring = false;
+      scrollMeasuring.value = false;
+    },
+    [animatedLayoutState, canvasContentHeight, enableDynamicSizing, scrollMeasuring],
+  );
+
+  // MenuSheetCanvasBody owns animatedLayoutState.contentHeight for both static and scrollable
+  // raw-canvas sheets. Guard against Gorhom BottomSheetScrollView's internal onContentSizeChange
+  // setter writing raw row height without header/footer/viewport framing.
+  useAnimatedReaction(
+    () => animatedLayoutState.get().contentHeight,
+    (layoutHeight) => {
+      const owned = canvasContentHeight.value;
+      if (enableDynamicSizing && owned > 0 && layoutHeight !== owned) {
+        animatedLayoutState.modify((state) => {
+          "worklet";
+          state.contentHeight = owned;
+          return state;
+        });
+      }
+    },
+    [animatedLayoutState, canvasContentHeight, enableDynamicSizing],
+  );
+
+  const tryCommitStatic = useCallback(() => {
+    if (
+      scrollCountRef.current > 0 &&
+      (!metricsRef.current.intrinsicScrollHeight || metricsRef.current.measuring)
+    ) {
+      return;
+    }
+    const { headerHeight, staticHeight } = metricsRef.current;
+    if (headerHeight === null || staticHeight === null) return;
+    commitContentHeight(
+      Math.min(
+        maxHeight,
+        resolveSheetCanvasStaticContentHeight({
+          headerHeight,
+          staticHeight,
+          safeAreaBottom: safeAreaInsets.bottom,
+        }),
+      ),
+    );
+  }, [commitContentHeight, maxHeight, safeAreaInsets.bottom]);
+
+  const tryCommitScroll = useCallback(() => {
+    const {
+      frameHeight,
+      bodyHeight,
+      contentEndY,
+      scrollLayoutHeight,
+      scrollContentHeight,
+      intrinsicScrollHeight,
+      measuring,
+    } = metricsRef.current;
+    // Once intrinsic mode settles, handleStaticLayout owns size changes (such as a growing
+    // footer beside a fixed-height scroller) until the next remeasure pass. Re-assert canvas
+    // height on scroller callbacks so Gorhom's content-size setter never takes over the sheet.
+    if (intrinsicScrollHeight && !measuring) {
+      tryCommitStatic();
+      return;
+    }
+    if (
+      frameHeight === null ||
+      bodyHeight === null ||
+      contentEndY === null ||
+      scrollLayoutHeight === null ||
+      scrollContentHeight === null
+    ) {
+      return;
+    }
+    const resolved = resolveSheetCanvasScrollContentHeight({
+      frameHeight,
+      bodyHeight,
+      contentEndY,
+      scrollLayoutHeight,
+      scrollContentHeight,
+      intrinsicScrollHeight,
+      measuring,
+    });
+    if (resolved.intrinsicScrollHeight && !metricsRef.current.intrinsicScrollHeight) {
+      metricsRef.current.staticHeight = null;
+    }
+    metricsRef.current.intrinsicScrollHeight = resolved.intrinsicScrollHeight;
+    setIntrinsicScrollMode(resolved.intrinsicScrollHeight);
+    commitContentHeight(resolved.height);
+  }, [commitContentHeight, tryCommitStatic]);
+
+  const measureEpochRef = useRef(0);
+  const bodyRef = useRef<View | null>(null);
+  const contentEndRef = useRef<View | null>(null);
+
+  const measureContentEnd = useCallback(() => {
+    if (scrollCountRef.current === 0) return;
+    if (metricsRef.current.intrinsicScrollHeight && !metricsRef.current.measuring) return;
+    const body = bodyRef.current;
+    const marker = contentEndRef.current;
+    if (!body || !marker) return;
+    const epoch = measureEpochRef.current;
+    marker.measureLayout(body, (_left, top) => {
+      if (epoch !== measureEpochRef.current || scrollCountRef.current === 0) return;
+      metricsRef.current.contentEndY = top;
+      tryCommitScroll();
+    });
+  }, [tryCommitScroll]);
+
+  const reportScrollMetrics = useMemo<SheetScrollMetricsReporter>(
+    () => ({
+      registerScroll() {
+        scrollCountRef.current += 1;
+        if (scrollCountRef.current === 1) {
+          measureEpochRef.current += 1;
+          metricsRef.current.intrinsicScrollHeight = false;
+          metricsRef.current.staticHeight = null;
+          metricsRef.current.measuring = true;
+          scrollMeasuring.value = true;
+          setIntrinsicScrollMode(false);
+        }
+        setScrollCount(scrollCountRef.current);
+        return () => {
+          scrollCountRef.current = Math.max(0, scrollCountRef.current - 1);
+          if (scrollCountRef.current === 0) {
+            measureEpochRef.current += 1;
+            metricsRef.current.intrinsicScrollHeight = false;
+            metricsRef.current.measuring = false;
+            scrollMeasuring.value = false;
+            setIntrinsicScrollMode(false);
+          }
+          setScrollCount(scrollCountRef.current);
+        };
+      },
+      reportLayoutHeight(height: number) {
+        metricsRef.current.scrollLayoutHeight = height;
+        measureContentEnd();
+        tryCommitScroll();
+      },
+      reportContentHeight(height: number) {
+        metricsRef.current.scrollContentHeight = height;
+        tryCommitScroll();
+      },
+      remeasure() {
+        if (scrollCountRef.current === 0) return;
+        measureEpochRef.current += 1;
+        metricsRef.current.intrinsicScrollHeight = false;
+        metricsRef.current.staticHeight = null;
+        metricsRef.current.measuring = true;
+        setIntrinsicScrollMode(false);
+        if ((metricsRef.current.frameHeight ?? 0) < maxHeight - 1) {
+          metricsRef.current.frameHeight = null;
+          metricsRef.current.bodyHeight = null;
+          metricsRef.current.contentEndY = null;
+          // Retain the previous scrollLayoutHeight until reportLayoutHeight fires so switching to
+          // automatic sizing at the same pixel height never leaves tryCommitScroll blocked.
+          scrollMeasuring.value = true;
+          return;
+        }
+        scrollMeasuring.value = true;
+        measureContentEnd();
+      },
+    }),
+    [maxHeight, measureContentEnd, scrollMeasuring, tryCommitScroll],
+  );
+
+  useEffect(() => {
+    if (!hasScrollView && scrollCountRef.current === 0) {
+      metricsRef.current.intrinsicScrollHeight = false;
+      metricsRef.current.measuring = false;
+      metricsRef.current.scrollLayoutHeight = null;
+      metricsRef.current.scrollContentHeight = null;
+      setIntrinsicScrollMode(false);
+      tryCommitStatic();
+    }
+  }, [hasScrollView, tryCommitStatic]);
+
+  const handleFrameLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.frameHeight = event.nativeEvent.layout.height;
+      if (hasScrollView) tryCommitScroll();
+    },
+    [hasScrollView, tryCommitScroll],
+  );
+
+  const handleBodyLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.bodyHeight = event.nativeEvent.layout.height;
+      if (hasScrollView) {
+        measureContentEnd();
+        tryCommitScroll();
+      }
+    },
+    [hasScrollView, measureContentEnd, tryCommitScroll],
+  );
+
+  const handleContentEndLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.contentEndY = event.nativeEvent.layout.y;
+      if (hasScrollView) tryCommitScroll();
+    },
+    [hasScrollView, tryCommitScroll],
+  );
+
+  const handleHeaderLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.headerHeight = event.nativeEvent.layout.height;
+      tryCommitStatic();
+    },
+    [tryCommitStatic],
+  );
+
+  const handleStaticLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      metricsRef.current.staticHeight = event.nativeEvent.layout.height;
+      tryCommitStatic();
+    },
+    [tryCommitStatic],
+  );
+
+  const scrollFrameAnimatedStyle = useAnimatedStyle(() => {
+    if (!hasScrollView) return { height: undefined };
+    const { containerHeight, handleHeight } = animatedLayoutState.get();
+    const lowestDetentPosition = animatedDetentsState.get().detents?.[0];
+    if (
+      containerHeight <= 0 ||
+      handleHeight < 0 ||
+      lowestDetentPosition === undefined ||
+      scrollMeasuring.value
+    ) {
+      return { height: maxHeight };
+    }
+    const keyboard = animatedKeyboardState.get();
+    return {
+      height: getBottomSheetVisibleContentHeight({
+        containerHeight,
+        handleHeight,
+        contentPosition: animatedPosition.get(),
+        lowestDetentPosition,
+        keyboardHeight: keyboard.heightWithinContainer,
+        isKeyboardVisible: keyboard.status === KEYBOARD_STATUS.SHOWN,
+      }),
+    };
+  }, [
+    animatedDetentsState,
+    animatedKeyboardState,
+    animatedLayoutState,
+    animatedPosition,
+    hasScrollView,
+    maxHeight,
+    scrollMeasuring,
+  ]);
+
+  const frameStyle = useMemo(
+    () => [
+      hasScrollView ? styles.rawSheetScrollFrame : styles.rawSheetFrameAuto,
+      { maxHeight },
+      hasScrollView ? { height: maxHeight } : undefined,
+      scrollFrameAnimatedStyle,
+    ],
+    [hasScrollView, maxHeight, scrollFrameAnimatedStyle],
+  );
+  const useIntrinsicMeasure = !hasScrollView || intrinsicScrollMode;
+  const insetStyle = hasScrollView ? styles.rawSheetFrameFilled : styles.rawSheetFrameAuto;
+  const bodyContainerStyle = hasScrollView ? styles.rawSheetBodyFilled : styles.rawSheetBodyClipped;
+  const staticMeasureStyle = useIntrinsicMeasure
+    ? styles.rawStaticMeasure
+    : styles.rawSheetBodyFilled;
+
+  // Keep the same React element tree mounted across !hasScrollView <-> hasScrollView so lazily
+  // revealing a ScrollView/FlatList inside an open popover never remounts plugin state.
+  const content = (
+    <Animated.View style={frameStyle}>
+      <BottomSafeAreaInset
+        dataSet={dataSet}
+        onLayout={handleFrameLayout}
+        style={insetStyle}
         testID={testID ? `${testID}-content` : undefined}
       >
-        {openPage ? (
-          <>
-            <MenuSheetHeader title={openPage.title} onBack={menu.goBack} />
-            <MenuPage depth={depth}>{openPage.content}</MenuPage>
-          </>
-        ) : (
-          <>
-            {sheetTitle ? (
-              <MenuSheetHeader title={sheetTitle} onBack={null} trailing={sheetTrailing} />
-            ) : null}
-            <MenuPage depth={0}>{children}</MenuPage>
-          </>
-        )}
-      </BottomSheetScrollView>
-    </ThemedBottomSheetModal>
+        {headerTitle ? (
+          <View onLayout={handleHeaderLayout}>
+            <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
+          </View>
+        ) : null}
+        <View ref={bodyRef} onLayout={handleBodyLayout} style={bodyContainerStyle}>
+          <View
+            onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
+            style={staticMeasureStyle}
+          >
+            <MenuPage
+              depth={depth}
+              raw={useIntrinsicMeasure ? true : "fill"}
+              contentEndRef={contentEndRef}
+              onContentEndLayout={handleContentEndLayout}
+            >
+              {children}
+            </MenuPage>
+          </View>
+        </View>
+      </BottomSafeAreaInset>
+    </Animated.View>
+  );
+
+  if (!attachContentDrag) return content;
+
+  return (
+    <BottomSheetScope
+      attachContentDrag={attachContentDrag}
+      reportScrollMetrics={reportScrollMetrics}
+    >
+      {content}
+    </BottomSheetScope>
+  );
+}
+
+/**
+ * Rendered on the far side of the sheet's portal so it clears the screen's bottom inset, not the
+ * one left where the menu was opened: inside a sheet tab, none is.
+ */
+function MenuSheetScrollView({
+  dataSet,
+  testID,
+  children,
+}: {
+  dataSet: { keyboardScope: KeyboardFocusScope } | undefined;
+  testID?: string;
+  children: ReactNode;
+}) {
+  const safeAreaInsets = useSafeAreaInsets();
+  const contentStyle = useMemo(
+    () => ({
+      paddingBottom: getMenuSheetBottomPadding({
+        safeAreaBottom: safeAreaInsets.bottom,
+        breathingRoom: SPACING[1],
+      }),
+    }),
+    [safeAreaInsets.bottom],
+  );
+  return (
+    <BottomSheetScrollView
+      dataSet={dataSet}
+      contentContainerStyle={contentStyle}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      testID={testID ? `${testID}-content` : undefined}
+    >
+      {children}
+    </BottomSheetScrollView>
   );
 }
 
@@ -470,6 +974,34 @@ function MenuSheetHeader({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  fillPage: {
+    flex: 1,
+    minHeight: 0,
+  },
+  rawSheetFrameAuto: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  rawSheetScrollFrame: {
+    minHeight: 0,
+    overflow: "hidden",
+  },
+  rawSheetFrameFilled: {
+    flex: 1,
+    minHeight: 0,
+  },
+  rawSheetBodyFilled: {
+    flex: 1,
+    minHeight: 0,
+  },
+  rawSheetBodyClipped: {
+    flexShrink: 1,
+    minHeight: 0,
+    overflow: "hidden",
+  },
+  rawStaticMeasure: {
+    flexShrink: 0,
+  },
   sheetHeader: {
     flexDirection: "row",
     alignItems: "center",

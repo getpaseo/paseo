@@ -2,15 +2,16 @@ import type { Theme } from "@/styles/theme";
 import { StatusIcon } from "@/components/status-icon";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
-import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { getPanelRegistration, type PanelIconProps } from "@/panels/panel-registry";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { usePanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 
 export interface WorkspaceTabPresentation {
@@ -43,7 +44,6 @@ export function WorkspaceTabPresentationResolver({
   workspaceId,
   children,
 }: WorkspaceTabPresentationResolverProps): ReactElement {
-  ensurePanelsRegistered();
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
 
@@ -74,14 +74,25 @@ function WorkspaceTabPresentationResolverInner({
   });
   const attributes = usePanelInstanceAttributes({ serverId, workspaceId, tabId: tab.tabId });
 
+  const draftKey =
+    tab.target.kind === "draft"
+      ? buildDraftStoreKey({ serverId, agentId: "", draftId: tab.target.draftId })
+      : null;
+  const draftModified = useDraftStore(
+    (state) => draftKey !== null && hasUnsavedDraft(state, draftKey),
+  );
+  const modified = attributes.modified || draftModified;
+  const label = attributes.title ?? descriptor.label;
+  const tooltip = attributes.title ?? descriptor.tooltip;
+
   const presentation = useMemo(
     () => ({
       key: tab.key,
       kind: tab.kind,
-      label: descriptor.label,
+      label,
       subtitle: descriptor.subtitle,
-      tooltip: descriptor.tooltip,
-      modified: attributes.modified,
+      tooltip,
+      modified,
       showCloseButton: registration.showCloseButton,
       titleState: descriptor.titleState,
       icon: descriptor.icon,
@@ -89,14 +100,14 @@ function WorkspaceTabPresentationResolverInner({
     }),
     [
       descriptor.icon,
-      descriptor.label,
-      descriptor.tooltip,
+      label,
+      tooltip,
       descriptor.statusBucket,
       descriptor.subtitle,
       descriptor.titleState,
       tab.key,
       tab.kind,
-      attributes.modified,
+      modified,
       registration.showCloseButton,
     ],
   );
@@ -186,7 +197,7 @@ export function WorkspaceTabOptionRow({
                 <WorkspaceTabIcon
                   presentation={presentation}
                   active={selected || active}
-                  backdrop={optionActive ? "surface1" : "surface0"}
+                  backdrop={optionActive ? "surfaceSelected" : "surface0"}
                 />
               </View>
               <View style={styles.optionContent}>
@@ -243,7 +254,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   optionRowActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   optionLeadingSlot: {
     width: 16,

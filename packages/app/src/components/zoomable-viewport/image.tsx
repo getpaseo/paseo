@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { Image, View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Image } from "expo-image";
+import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ViewportFitOptions, ViewportSize } from "./geometry";
+import { measureImage } from "./image-size";
 import { ZoomableViewport } from "./index";
 import type { ZoomableViewportAction } from "./types";
+
+// Expo Image draws SVG as well as raster images; React Native's Image cannot draw SVG on native.
+const ViewportImage = withUnistyles(Image);
 
 interface ZoomableImageProps {
   uri: string;
@@ -34,42 +39,33 @@ export function ZoomableImage({
   testID = "zoomable-image",
   wheelActivation = "always",
 }: ZoomableImageProps) {
-  const [loadedSize, setLoadedSize] = useState<ViewportSize | null>(null);
-  const resolvedSize = contentSize ?? loadedSize;
+  const [loaded, setLoaded] = useState<{ uri: string; size: ViewportSize } | null>(null);
+  const resolvedSize = contentSize ?? (loaded?.uri === uri ? loaded.size : null);
   const source = useMemo(() => ({ uri }), [uri]);
+  const [paintedUri, setPaintedUri] = useState<string | null>(null);
+  const handleLoad = useCallback(() => setPaintedUri(uri), [uri]);
 
   useEffect(() => {
     if (contentSize) return;
     let active = true;
-    setLoadedSize(null);
-    Image.getSize(
-      uri,
-      (width, height) => {
-        if (active && width > 0 && height > 0) setLoadedSize({ width, height });
-      },
-      () => {
+    void (async () => {
+      try {
+        const size = await measureImage(uri);
+        if (active) setLoaded({ uri, size });
+      } catch {
         if (active) onError?.();
-      },
-    );
+      }
+    })();
     return () => {
       active = false;
     };
   }, [contentSize, onError, uri]);
 
+  // Paint nothing until the image can be fitted: an unfitted image fills the whole area for the
+  // frames before the size arrives, then jumps to its fitted box. Then keep the viewport, toolbar
+  // included, hidden until the image itself has loaded, so they appear together.
   if (!resolvedSize) {
-    return (
-      <View style={[styles.root, style]} testID={testID}>
-        <Image
-          accessibilityLabel={accessibilityLabel}
-          accessibilityRole="image"
-          onError={onError}
-          resizeMode="contain"
-          source={source}
-          style={styles.image}
-          testID={`${testID}-image`}
-        />
-      </View>
-    );
+    return <View style={[styles.root, style]} testID={testID} />;
   }
 
   return (
@@ -81,13 +77,18 @@ export function ZoomableImage({
       maxScale={maxScale}
       minScale={minScale}
       onPressOutsideContent={onPressOutsideContent}
-      style={style}
+      style={[style, paintedUri !== uri && styles.loading]}
       testID={testID}
       wheelActivation={wheelActivation}
     >
-      <Image
+      <ViewportImage
+        // No transition, so the image appears together with its toolbar.
+        transition={null}
+        // The viewport already fits the image's aspect ratio. On Android, fill selects
+        // Expo Image's bitmap size cap while preserving detail below that cap for zoom.
+        contentFit={Platform.OS === "android" ? "fill" : "contain"}
         onError={onError}
-        resizeMode="contain"
+        onLoad={handleLoad}
         source={source}
         style={styles.image}
         testID={`${testID}-image`}
@@ -99,4 +100,5 @@ export function ZoomableImage({
 const styles = StyleSheet.create(() => ({
   root: { flex: 1, minHeight: 0 },
   image: { width: "100%", height: "100%" },
+  loading: { opacity: 0 },
 }));

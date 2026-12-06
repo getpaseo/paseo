@@ -6,6 +6,7 @@ import { expect, test, type Page } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { decodeWsTextFrame } from "../support/helpers/ws-frames";
 import {
   delegateFleetThroughMcp,
   expectManagedSubagentArchived,
@@ -38,8 +39,12 @@ async function openParentInRightPane(page: Page, parentId: string, workspaceId: 
   await expect(left).toBeVisible();
   await expect(right).toBeVisible();
   await expect(right).not.toHaveAttribute("data-testid", "workspace-pane-main");
+  // A later split can replace the parent pane's rail with compact chrome.
+  // Keep the pane identity instead of finding it again through that rail.
+  const rightPaneId = await right.getAttribute("data-testid");
+  expect(rightPaneId).not.toBeNull();
   await left.locator('[data-testid^="workspace-tab-draft_"]').click();
-  return { left, right };
+  return { left, right: page.getByTestId(rightPaneId!) };
 }
 
 test.beforeEach(async ({ page }) => {
@@ -125,6 +130,29 @@ test("opening an already-tabbed subagent reveals its left tab without a duplicat
   }
 });
 
+test("a subagent's parent pill returns to its parent", async ({ page }) => {
+  const workspace = await seedWorkspace({ repoPrefix: "subagent-parent-pill-" });
+  try {
+    const pair = await seedParentWithSubagent(workspace, {
+      parentTitle: "Refactor auth flow",
+      childTitle: "Write session tests",
+    });
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await openAgentRoute(page, { workspaceId: pair.workspaceId, agentId: pair.child.id });
+
+    const pill = page.getByTestId("composer-parent-agent-pill");
+    await expect(pill).toHaveAccessibleName("Back to Refactor auth flow");
+    await pill.click();
+
+    await expect(page.getByTestId(`workspace-tab-agent_${pair.parent.id}`)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  } finally {
+    await workspace.cleanup();
+  }
+});
+
 test("a preferred chat file link still opens beside its right-pane agent", async ({ page }) => {
   const target = "linked.ts:3";
   const workspace = await seedMockAgentWorkspace({
@@ -172,9 +200,10 @@ test("MCP delegates to self and B and opens both qualified children in ordinary 
       socket.on("close", () => activeDaemonSockets.delete(socket));
     }
     socket.on("framesent", ({ payload }) => {
-      if (typeof payload !== "string" || !payload.startsWith("{")) return;
-      if (String(payload).includes('"hosts.route.open.request"')) routeOpens++;
-      const outer = JSON.parse(String(payload));
+      const text = decodeWsTextFrame(payload);
+      if (text === null || !text.startsWith("{")) return;
+      if (text.includes('"hosts.route.open.request"')) routeOpens++;
+      const outer = JSON.parse(text);
       const request = outer.type === "session" ? outer.message : null;
       if (
         request?.type &&
