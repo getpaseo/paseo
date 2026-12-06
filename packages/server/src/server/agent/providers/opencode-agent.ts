@@ -1409,6 +1409,8 @@ function createSdkOpenCodeClient(options: { baseUrl: string; directory: string }
 }
 
 export class OpenCodeAgentClient implements AgentClient {
+  // Audited: a history resume replays the stored conversation and releases what it started.
+  readonly readsHistoryWithoutSideEffects = true;
   readonly provider = "opencode" as const;
   readonly capabilities: AgentCapabilityFlags;
   readonly resolveCreateConfig = resolveOpenCodeCreateConfig;
@@ -1526,13 +1528,15 @@ export class OpenCodeAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
-    _options?: AgentResumeSessionOptions,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     const cwd = overrides?.cwd ?? metadata.cwd;
     if (!cwd) {
       throw new Error("OpenCode resume requires the original working directory");
     }
+    // A history resume reads the session; it must not change or interrupt it.
+    const historyOnly = options?.purpose === "history";
 
     const config: AgentSessionConfig = {
       ...metadata,
@@ -1555,9 +1559,13 @@ export class OpenCodeAgentClient implements AgentClient {
     const { client } = connection;
 
     try {
-      await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId);
+      if (!historyOnly) {
+        await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId);
+      }
       await this.populateModelContextWindowCache(client, openCodeConfig.cwd);
-      const unbindBridge = this.bindBridgeSession(handle.sessionId, launchContext);
+      const unbindBridge = historyOnly
+        ? undefined
+        : this.bindBridgeSession(handle.sessionId, launchContext);
 
       return new OpenCodeAgentSession(
         openCodeConfig,
@@ -1575,6 +1583,7 @@ export class OpenCodeAgentClient implements AgentClient {
         unbindBridge,
         connectServer,
         openCodeOpenOptionsPatch({ given: config, opened: openCodeConfig }),
+        historyOnly,
       );
     } catch (error) {
       await connection.release();
@@ -3514,6 +3523,8 @@ class OpenCodeAgentSession implements AgentSession {
     releaseBridge?: () => void,
     connectServer?: () => Promise<OpenCodeServerConnection>,
     openOptionsPatch: Record<string, unknown> = {},
+    /** Opened only to replay history: it owns no turn, so closing it leaves the session alone. */
+    private readonly historyOnly = false,
   ) {
     this.config = config;
     this.openOptionsPatch = openOptionsPatch;
@@ -5182,12 +5193,15 @@ class OpenCodeAgentSession implements AgentSession {
       this.unsubscribeEvents = null;
       await this.ingress.catch(() => undefined);
       this.subscribers.clear();
-      await abortOpenCodeSession({
-        client: this.client,
-        sessionId: this.sessionId,
-        directory: this.config.cwd,
-        logger: this.logger,
-      });
+      // Aborting would stop a turn the session runs elsewhere, such as in the OpenCode TUI.
+      if (!this.historyOnly) {
+        await abortOpenCodeSession({
+          client: this.client,
+          sessionId: this.sessionId,
+          directory: this.config.cwd,
+          logger: this.logger,
+        });
+      }
       await this.deleteProviderSessionIfEphemeral();
       this.turnState = { status: "idle" };
     } finally {

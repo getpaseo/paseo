@@ -1019,6 +1019,20 @@ export type AgentTimelineSearchPayload = Extract<
   { type: "agent.timeline.search.response" }
 >["payload"];
 
+export interface AgentMessagesSearchOptions {
+  query: string;
+  limit?: number;
+  includeBackground?: boolean;
+  requestId?: string;
+}
+
+export type AgentMessagesSearchPayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.messages.search.response" }
+>["payload"];
+
+export type AgentMessageSearchResult = AgentMessagesSearchPayload["results"][number];
+
 export type AgentTimelinePromptIndexPayload = Extract<
   SessionOutboundMessage,
   { type: "agent.timeline.list_prompts.response" }
@@ -4464,6 +4478,29 @@ export class DaemonClientCore {
       requestId,
       message: { type: "agent.timeline.search.request", requestId, agentId, query, cursor },
       responseType: "agent.timeline.search.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /** The newest stored messages across the host's agents that contain `query`. */
+  async searchAgentMessages({
+    query,
+    limit,
+    includeBackground,
+    requestId: requestedId,
+  }: AgentMessagesSearchOptions): Promise<AgentMessagesSearchPayload> {
+    const requestId = this.createRequestId(requestedId);
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "agent.messages.search.request",
+        requestId,
+        query,
+        ...(limit === undefined ? {} : { limit }),
+        ...(includeBackground === undefined ? {} : { includeBackground }),
+      },
+      responseType: "agent.messages.search.response",
     });
     if (payload.error) throw new Error(payload.error);
     return payload;

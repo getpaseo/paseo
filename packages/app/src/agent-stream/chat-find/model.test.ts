@@ -447,3 +447,107 @@ it("counts one match per message from a host that reports no counts", async () =
     model.close();
   }
 });
+
+function userMessage(seq: number): StreamItem {
+  return {
+    id: `prompt-${seq}`,
+    kind: "user_message",
+    text: "target",
+    timestamp: new Date(0),
+    timelineCursor: { epoch: "epoch", seq, anchorSeq: seq },
+  };
+}
+
+it("opens on a query and lands on the message a search elsewhere named", async () => {
+  const revealed: string[] = [];
+  const model = new ChatFindModel({
+    async search() {
+      return response([
+        { seq: 1, role: "assistant", count: 2 },
+        { seq: 2, role: "user" },
+        { seq: 3, role: "assistant" },
+      ]);
+    },
+    async load() {
+      throw new Error("Already loaded");
+    },
+    async reveal(id) {
+      revealed.push(id);
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [message(1), userMessage(2), message(3)], null);
+    model.openAt("target", { seq: 2, role: "user" });
+    await expect.poll(() => model.getSnapshot().phase).toBe("ready");
+    expect(model.getSnapshot()).toMatchObject({
+      open: true,
+      query: "target",
+      selectedItemId: "prompt-2",
+      // Two occurrences in the first message come before it.
+      occurrence: 2,
+      count: 4,
+    });
+    expect(revealed).toEqual(["prompt-2"]);
+    // A later query typed into the open widget lands on its first match again.
+    model.setQuery("target");
+    await expect.poll(() => revealed).toEqual(["prompt-2", "row-1"]);
+  } finally {
+    model.close();
+  }
+});
+
+it("searches at once on a jump, without the keystroke debounce", () => {
+  const searches: string[] = [];
+  const model = new ChatFindModel({
+    search(query) {
+      searches.push(query);
+      return new Promise(() => undefined);
+    },
+    async load() {},
+    async reveal() {
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [message(1)], null);
+    model.openAt("target", { seq: 1, role: "assistant" });
+    expect(searches).toEqual(["target"]);
+    model.setQuery("typed");
+    // Typing still waits for the next keystroke.
+    expect(searches).toEqual(["target"]);
+  } finally {
+    model.close();
+  }
+});
+
+it("lands on the nearest later match when the named message is no longer a match", async () => {
+  const model = new ChatFindModel({
+    async search() {
+      return response([
+        { seq: 1, role: "assistant" },
+        { seq: 5, role: "assistant" },
+      ]);
+    },
+    async load() {
+      throw new Error("Already loaded");
+    },
+    async reveal() {
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  try {
+    model.updateHistory("epoch", [message(1), message(5)], null);
+    model.openAt("target", { seq: 3, role: "assistant" });
+    await expect.poll(() => model.getSnapshot().selectedItemId).toBe("row-5");
+    model.close();
+    model.updateHistory("epoch", [message(1), message(5)], null);
+    model.openAt("target", { seq: 9, role: "user" });
+    await expect.poll(() => model.getSnapshot().selectedItemId).toBe("row-5");
+  } finally {
+    model.close();
+  }
+});

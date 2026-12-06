@@ -22,6 +22,12 @@ interface Target {
  */
 export type ChatFindFailure = "connection" | "historyChanged" | "reveal";
 
+/** A displayed message, by the position chat find's host search reports. */
+export interface MessageLanding {
+  seq: number;
+  role: "user" | "assistant";
+}
+
 class ChatFindFailureError extends Error {
   constructor(
     readonly failure: ChatFindFailure,
@@ -86,6 +92,8 @@ export class ChatFindModel {
   private inMessage = { occurrence: 0, count: 0 };
   private abort = new AbortController();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Where the next result set lands first; null lands on the first match. */
+  private landing: MessageLanding | null = null;
   constructor(private operations: ChatFindOperations) {}
   readonly getSnapshot = () => this.state;
   readonly subscribe = (listener: () => void) => {
@@ -113,8 +121,20 @@ export class ChatFindModel {
     this.cancel();
     this.publish({ open: false, phase: "idle", selectedItemId: null, count: 0, failure: null });
   };
-  readonly setQuery = (query: string) => {
+  /**
+   * Opens on `query` and lands on the match in the message at `landing`, as a search result
+   * outside this chat names it. A position the new result set no longer holds lands on the
+   * nearest later match, or the last one.
+   */
+  readonly openAt = (query: string, landing: MessageLanding) => {
+    this.publish({ open: true });
+    // A jump is not typing: it searches at once instead of waiting out the keystroke debounce.
+    this.begin(query, landing, 0);
+  };
+  readonly setQuery = (query: string) => this.begin(query, null, 120);
+  private begin(query: string, landing: MessageLanding | null, debounceMs: number) {
     this.cancel();
+    this.landing = landing;
     this.locations = [];
     this.resultEpoch = null;
     this.searchedRewindSeq = undefined;
@@ -131,10 +151,14 @@ export class ChatFindModel {
     });
     if (!query.trim()) return;
     const signal = this.abort.signal;
+    if (debounceMs === 0) {
+      void this.search(signal);
+      return;
+    }
     this.timer = setTimeout(() => {
       void this.search(signal);
-    }, 120);
-  };
+    }, debounceMs);
+  }
   readonly retry = () => this.setQuery(this.state.query);
   private fail(error: unknown, signal: AbortSignal) {
     if (signal.aborted) return;
@@ -169,10 +193,21 @@ export class ChatFindModel {
         );
         cursor = result.nextCursor ?? undefined;
       } while (cursor !== undefined);
-      await this.navigate(0, 1, signal);
+      await this.navigate(this.takeLandingIndex(), 1, signal);
     } catch (error) {
       this.fail(error, signal);
     }
+  }
+  private takeLandingIndex(): number {
+    const landing = this.landing;
+    this.landing = null;
+    if (!landing) return 0;
+    const exact = this.locations.findIndex(
+      (location) => location.seq === landing.seq && location.role === landing.role,
+    );
+    if (exact >= 0) return exact;
+    const later = this.locations.findIndex((location) => location.seq >= landing.seq);
+    return later >= 0 ? later : this.locations.length - 1;
   }
   /** `rewindSeq` is the sequence number of the latest rewind applied to this history. */
   updateHistory(epoch: string | null, items: StreamItem[], rewindSeq: number | null) {

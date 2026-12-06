@@ -8,6 +8,8 @@ interface ViewportInput {
   highlightName: string;
 }
 
+const LANDED_MATCH_CLEARANCE_PX = 24;
+
 function rowOf(range: Range): HTMLElement | null {
   return range.startContainer.parentElement?.closest<HTMLElement>("[data-history-row-id]") ?? null;
 }
@@ -90,7 +92,11 @@ export function createFindViewport({
               const widget = getRoot()?.querySelector<HTMLElement>(
                 '[data-chat-find-widget="true"]',
               );
-              const clearance = widget ? widget.getBoundingClientRect().height + 8 : 0;
+              // Without the widget (a jump from a message result), leave room for the bubble
+              // or block the match sits in, so the landed message reads from its top edge.
+              const clearance = widget
+                ? widget.getBoundingClientRect().height + 8
+                : LANDED_MATCH_CLEARANCE_PX;
               return selected.getBoundingClientRect().top - clearance;
             },
           });

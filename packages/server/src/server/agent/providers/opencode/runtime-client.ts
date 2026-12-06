@@ -60,6 +60,8 @@ export type OpenCodeRuntimeClientOptions = NonNullable<
 
 // Selection belongs to the configured client, which provider reload replaces.
 export class OpenCodeRuntimeClient implements AgentClient {
+  // Audited: a history resume replays the stored conversation and releases what it started.
+  readonly readsHistoryWithoutSideEffects = true;
   readonly provider = "opencode";
   readonly capabilities;
   readonly resolveCreateConfig;

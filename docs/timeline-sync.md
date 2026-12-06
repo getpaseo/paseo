@@ -152,6 +152,40 @@ the projection keeps only its latest payload, so its state at the checkpoint can
 Plugin cards are not copied. A position from another epoch, or one that is gone, is refused;
 forking the current context remains available.
 
+### Message search
+
+The Command Center's Messages tab addresses messages the same way. `agent.messages.search.request`
+returns the newest matching messages across every agent the host lists, archived ones included, each
+with its `epoch` and displayed `seqEnd`. Every hit comes from chat find's matcher (`chat-search/`)
+over user and assistant rows only (`messageRows`; tool output is most of a history's bytes), so a
+hit is always a message chat find lands on. Agents are read newest first, and the search stops at
+the first agent whose newest message is older than the oldest hit it holds. A newer request from the
+same connection aborts the running one.
+
+`TimelineMessageIndex` narrows which agents the matcher reads. It is an FTS5 trigram index over the
+text a reader sees, derived from the timeline tables and never on the write path: a search answers
+from what it holds and starts a background catch-up keyed on each scope's `next_seq`, epoch and
+retirement count, which pauses while a search runs. An agent the index is behind on is always a
+candidate, with no bound on its newest message, so the index only ever makes a search faster. Its
+tables are created on first use, not by a migration, because SQLite builds without FTS5 exist; there
+every search reads every history. A query word under three characters cannot narrow a trigram index.
+
+Agents from before the timeline store keep their history only in their provider. A search queues
+each one on `StoredHistoryBackfill`, newest first, two at a time. `AgentManager.importStoredHistory`
+opens the provider session with the `history` purpose, imports what it replays as registration
+does, and closes it, inside the agent's lifecycle lane: it registers no agent, leaves no runtime,
+and does not write the agent record, so History keeps its order. It only runs through a client that
+sets `readsHistoryWithoutSideEffects`; a plugin provider's chat imports when it opens. Until an agent
+lands, the response counts it in `indexing` and the app searches again; one whose history cannot be
+read in the background counts in `unavailable`. The search never answers "no matches" for history
+it has not read.
+
+Selecting a hit opens the agent and lands its chat through `ChatFindModel.openAt`, the same search,
+window load, and reveal chat find uses, with no find widget shown (`chat-find/landing.ts`). A
+history that changed since the search lands on the nearest later match. On native, the viewport's
+`scrollToMessage` waits until the list has placed its rows and the end pin has let go: a pinned end
+pulls the offset straight back.
+
 ## Resume behavior
 
 Opening, reconnecting, and returning from app background establish whether the chat is current.

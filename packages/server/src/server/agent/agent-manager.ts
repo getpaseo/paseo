@@ -77,6 +77,7 @@ import {
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { toStoredAgentRecord } from "./agent-projections.js";
+import { StoredHistoryBackfill } from "./stored-history-backfill.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -114,9 +115,12 @@ import type {
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
+  TimelineMessageIndex,
+  UnknownTimelineError,
   type TimelineAppendResult,
   type TimelineCommit,
   type TimelineHead,
+  type TimelineMessages,
   type TimelinePrompts,
   type TimelineEntry,
   type TimelineIngestResult,
@@ -169,7 +173,12 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildConfigOverrides,
+  buildSessionConfig,
+  extractAttention,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
@@ -570,6 +579,8 @@ export interface AgentManagerOptions {
   onAgentAttention?: AgentAttentionCallback;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
+  /** Narrows message search over a stored timeline. Absent for in-memory timelines. */
+  messageIndex?: TimelineMessageIndex;
   terminalManager?: TerminalManager | null;
   mcpBaseUrl?: string;
   mcpAuthToken?: string;
@@ -1262,6 +1273,10 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
+  /** Imports the histories of agents that predate the timeline store, on demand. */
+  readonly storedHistoryBackfill: StoredHistoryBackfill;
+  /** The stored timeline's message index, or null when the timeline is not stored. */
+  readonly messageIndex: TimelineMessageIndex | null;
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
     AgentSession,
@@ -1309,6 +1324,7 @@ export class AgentManager {
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.timeline = options.timeline ?? new AgentTimeline();
+    this.messageIndex = options.messageIndex ?? null;
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
@@ -1321,6 +1337,10 @@ export class AgentManager {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
+    this.storedHistoryBackfill = new StoredHistoryBackfill({
+      importStoredHistory: (agentId) => this.importStoredHistory(agentId),
+      logger: this.logger,
+    });
     this.rescueTimeouts = {
       reloadSessionCloseMs:
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
@@ -1408,6 +1428,8 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    this.storedHistoryBackfill.stop();
+    this.messageIndex?.stop();
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -2006,6 +2028,21 @@ export class AgentManager {
     return await this.timeline.readPrompts({ agentId: id });
   }
 
+  /**
+   * The agent's stored user and assistant messages and timeline head, without tool output. Null
+   * when the agent has no stored history. Never loads the agent or reads its provider.
+   */
+  async getStoredTimelineMessages(id: string): Promise<TimelineMessages | null> {
+    if (!(await this.timeline.describe({ agentId: id }))) return null;
+    try {
+      return await this.timeline.readMessages({ agentId: id });
+    } catch (error) {
+      // Deleted between the check and the read.
+      if (error instanceof UnknownTimelineError) return null;
+      throw error;
+    }
+  }
+
   /** The timeline head of a loaded agent, or null when this agent is not loaded. Never loads. */
   async getLoadedTimelineHead(id: string): Promise<TimelineHead | null> {
     if (!this.getAgent(id)) return null;
@@ -2325,48 +2362,20 @@ export class AgentManager {
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
     const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
-    const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
-
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
-    const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
-      mergedConfig,
-      resolvedAgentId,
-      { purpose, env: launchEnv },
-    );
-    const client = this.requireClient(handle.provider);
-    const available = await client.isAvailable();
-    if (!available) {
-      throw new Error(
-        `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
-      );
-    }
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    const launchContext = await this.buildLaunchContext(
-      resolvedAgentId,
-      client,
-      storedConfig.cwd,
-      paseoToolPolicy,
-      launchEnv,
-      {
-        reason: "resume",
+    const { session, client, storedConfig, providerLaunchConfig, launchContext, paseoToolPolicy } =
+      await this.openPersistedSession({
+        handle,
+        mergedConfig,
+        agentId: resolvedAgentId,
+        record,
         purpose,
         workspaceId,
-        title: record?.title ?? mergedConfig.title ?? null,
-        background: options?.background,
-        ...agentEntityData(record ?? options),
-        approveProjectResources: options?.approveProjectResources === true,
-        internal: (record ?? options)?.internal,
-      },
-    );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+        options,
+      });
+    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const session = await client.resumeSession(
-      handle,
-      providerLaunchConfig,
-      launchContext,
-      currentResumeOptions,
-    );
     if (purpose === "history") this.historySessions.add(session);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
@@ -2392,6 +2401,118 @@ export class AgentManager {
       importMissingHistory: true,
     });
     return await this.settleStoredRewind(registered);
+  }
+
+  /**
+   * Opens a stored agent's provider session for `purpose` with the config and launch context a
+   * resume uses. The caller owns the session, and the plugin open it made, from here on.
+   */
+  private async openPersistedSession(input: {
+    handle: AgentPersistenceHandle;
+    mergedConfig: AgentSessionConfig;
+    agentId: string;
+    record: StoredAgentRecord | null;
+    purpose: AgentResumePurpose;
+    workspaceId: string | null | undefined;
+    options?: ResumeAgentOptions;
+  }) {
+    const { handle, mergedConfig, agentId, record, purpose, options } = input;
+    const launchEnv = record?.launchEnv;
+    const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
+      mergedConfig,
+      agentId,
+      { purpose, env: launchEnv },
+    );
+    const client = this.requireClient(handle.provider);
+    const available = await client.isAvailable();
+    if (!available) {
+      throw new Error(
+        `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
+      );
+    }
+    const launchContext = await this.buildLaunchContext(
+      agentId,
+      client,
+      storedConfig.cwd,
+      paseoToolPolicy,
+      launchEnv,
+      {
+        reason: "resume",
+        purpose,
+        workspaceId: input.workspaceId,
+        title: record?.title ?? mergedConfig.title ?? null,
+        background: options?.background,
+        ...agentEntityData(record ?? options),
+        approveProjectResources: options?.approveProjectResources === true,
+        internal: (record ?? options)?.internal,
+      },
+    );
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const session = await client.resumeSession(handle, providerLaunchConfig, launchContext, {
+      purpose,
+    } satisfies AgentResumeSessionOptions);
+    return { session, client, storedConfig, providerLaunchConfig, launchContext, paseoToolPolicy };
+  }
+
+  /**
+   * Stores the history of a durable agent whose chat predates the timeline store: its messages
+   * lived only in the provider's session, so Paseo could not read or search them without opening
+   * the chat. Opens the provider session for history, the read-only path an archived chat opens
+   * with, imports what it replays as registration does, and closes it again.
+   *
+   * Runs in the agent's lifecycle lane, so it never races an open, and registers nothing: no
+   * runtime stays behind, no client sees the agent load, and the agent record is not written.
+   * Returns `present` when the agent is loaded or already has stored history, and `none` when it
+   * never had a provider session to read.
+   */
+  importStoredHistory(agentId: string): Promise<"imported" | "present" | "none"> {
+    return this.runLifecycleMutation(agentId, async () => {
+      this.assertAcceptingAgentRegistrations();
+      if (this.agents.has(agentId) || (await this.timeline.describe({ agentId }))) {
+        return "present";
+      }
+      const record = await this.requireRegistry().get(agentId);
+      if (!record || record.internal) throw new Error(`Unknown agent '${agentId}'`);
+      const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+      if (!handle) {
+        if (record.persistence) {
+          throw new Error(`Provider '${record.persistence.provider}' is not available`);
+        }
+        return "none";
+      }
+      if (!this.requireClient(handle.provider).readsHistoryWithoutSideEffects) {
+        throw new Error(`Provider '${handle.provider}' replays history only when the chat opens`);
+      }
+      const { session } = await this.openPersistedSession({
+        handle,
+        mergedConfig: {
+          ...((handle.metadata ?? {}) as Partial<AgentSessionConfig>),
+          ...buildConfigOverrides(record),
+          provider: handle.provider,
+        } as AgentSessionConfig,
+        agentId,
+        record,
+        purpose: "history",
+        workspaceId: record.workspaceId,
+      });
+      try {
+        const history = await this.readProviderHistory(session.streamHistory());
+        const result = await this.timeline.importHistory({ agentId }, history.entries, {
+          timestamp: record.updatedAt,
+          inMemory: false,
+        });
+        if (result.kind === "imported" && history.subagents.length > 0) {
+          await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: false });
+        }
+      } finally {
+        // A history open runs the plugins' open hooks, which may wrap or configure the launch,
+        // and records no session with them, so there is nothing to release there.
+        await session.close().catch((error: unknown) => {
+          this.logger.warn({ err: error, agentId }, "Failed to close a history import session");
+        });
+      }
+      return "imported";
+    });
   }
 
   importProviderSession(input: {

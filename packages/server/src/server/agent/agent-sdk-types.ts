@@ -1018,6 +1018,12 @@ export interface AgentClient {
   >;
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
+  /**
+   * A `history` resume reads the stored conversation, changes nothing in the provider, and holds
+   * no runtime once closed. Paseo imports a chat's history in the background only through a
+   * client that says so; any other chat's history is imported when the user opens it.
+   */
+  readonly readsHistoryWithoutSideEffects?: boolean;
   /** How ProviderSnapshotManager schedules and caches catalog discovery for this client. */
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   /** Sessions honor `AgentLaunchContext.wrap`. The provider registry sets it from the provider contract. */

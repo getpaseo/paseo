@@ -15,9 +15,15 @@ export interface ChatFindProps {
   viewportRef: RefObject<StreamViewportHandle | null>;
   revealLoadedMessage(messageId: string): boolean;
   visibleMessageIds: MountedMessageIds;
+  /** A message another surface asked to land on could not be shown. Native reports it here. */
+  onJumpError?: () => void;
   children: ReactNode;
 }
 export interface ChatFindExpansionProps {
   messageId: string;
   children(renderFullContent: boolean): ReactNode;
+}
+export interface ChatFindRowHighlightProps {
+  messageId: string;
+  children: ReactNode;
 }

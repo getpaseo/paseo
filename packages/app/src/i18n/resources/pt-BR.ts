@@ -98,6 +98,16 @@ export const ptBR: TranslationResources = {
       themePlaceholder: "Pesquisar temas...",
       workspacePlaceholder: "Pesquisar espaços de trabalho...",
       actionPlaceholder: "Pesquisar ações...",
+      messagePlaceholder: "Pesquisar mensagens...",
+      searchingMessages: "Pesquisando mensagens...",
+      messagesHint: "Pesquise o que você e seus agentes escreveram em todas as sessões",
+      newestMessageMatches: "As {{limit}} correspondências mais recentes",
+      messageSearchUnsupported: "Atualize o Paseo em {{hosts}} para pesquisar as mensagens de lá",
+      messageSearchHostFailed: "Não foi possível pesquisar mensagens em {{hosts}}",
+      messageSearchIndexing:
+        "Indexando {{sessions}} sessões antigas… os resultados se atualizam conforme terminam.",
+      messageSearchUnavailable:
+        "{{sessions}} sessões não foram pesquisadas: o provedor delas não consegue reproduzi-las em segundo plano.",
       searchingFiles: "Pesquisando arquivos...",
       noMatches: "Nenhuma correspondência",
       actions: "Ações",
@@ -108,6 +118,7 @@ export const ptBR: TranslationResources = {
       tabs: {
         all: "Tudo",
         workspaces: "Espaços de trabalho",
+        messages: "Mensagens",
         actions: "Ações",
       },
       newAgent: "Novo agente",
@@ -290,6 +301,7 @@ export const ptBR: TranslationResources = {
     empty: "Comece a conversar com este agente...",
     scrollToBottom: "Rolar para o fim",
     historyLoadFailed: "Não foi possível carregar o histórico do agente",
+    messageJumpFailed: "Não foi possível abrir essa mensagem",
     messageCapped: "Esta mensagem foi truncada ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Plano rejeitado",

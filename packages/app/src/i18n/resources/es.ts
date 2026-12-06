@@ -98,6 +98,16 @@ export const es: TranslationResources = {
       themePlaceholder: "Buscar temas...",
       workspacePlaceholder: "Buscar espacios de trabajo...",
       actionPlaceholder: "Buscar acciones...",
+      messagePlaceholder: "Buscar mensajes...",
+      searchingMessages: "Buscando mensajes...",
+      messagesHint: "Busca lo que tú y tus agentes escribieron en todas las sesiones",
+      newestMessageMatches: "Las {{limit}} coincidencias más recientes",
+      messageSearchUnsupported: "Actualiza Paseo en {{hosts}} para buscar sus mensajes",
+      messageSearchHostFailed: "No se pudieron buscar mensajes en {{hosts}}",
+      messageSearchIndexing:
+        "Indexando {{sessions}} sesiones anteriores… los resultados se actualizan al terminar.",
+      messageSearchUnavailable:
+        "{{sessions}} sesiones no se buscaron: su proveedor no puede reproducirlas en segundo plano.",
       searchingFiles: "Buscando archivos...",
       noMatches: "No hay coincidencias",
       actions: "Comportamiento",
@@ -108,6 +118,7 @@ export const es: TranslationResources = {
       tabs: {
         all: "Todo",
         workspaces: "Espacios de trabajo",
+        messages: "Mensajes",
         actions: "Acciones",
       },
       newAgent: "Nuevo agente",
@@ -291,6 +302,7 @@ export const es: TranslationResources = {
     empty: "Comience a chatear con este agente...",
     scrollToBottom: "Desplazarse hacia abajo",
     historyLoadFailed: "No se pudo cargar el historial del agente",
+    messageJumpFailed: "No se pudo abrir ese mensaje",
     messageCapped: "Este mensaje fue truncado ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Plan rechazado",

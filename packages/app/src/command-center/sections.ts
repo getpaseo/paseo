@@ -4,6 +4,7 @@ import {
   LEADING_SECTION_BAND,
   PINNED_SECTION_BAND,
   type CommandCenterFileResult,
+  type CommandCenterMessageResult,
   type CommandCenterResultSection,
   type CommandCenterWorkspaceResult,
 } from "./results";
@@ -20,6 +21,8 @@ export interface CommandCenterSectionTitles {
   recentWorkspaces: string;
   workspaces: string;
   files: string;
+  /** Labels the message results when the host returned only the newest of more. */
+  limitedMessages?: string;
 }
 
 export interface CommandCenterSectionsInput {
@@ -46,6 +49,10 @@ export interface CommandCenterSectionsInput {
   currentWorkspaceId: string | null;
   contributions: readonly CommandCenterContribution[];
   files: readonly CommandCenterFileResult[];
+  /** Messages the hosts found for the query, newest first. Empty without a query. */
+  messages?: readonly CommandCenterMessageResult[];
+  /** The hosts returned only the newest of more matching messages. */
+  messagesLimited?: boolean;
   titles: CommandCenterSectionTitles;
 }
 
@@ -100,6 +107,17 @@ function filesSection(
   };
 }
 
+function messagesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
+  // Hosts order messages newest first; the client has no score to rank them by.
+  return {
+    id: "messages",
+    band: PINNED_SECTION_BAND,
+    rank: 5,
+    title: input.messagesLimited ? input.titles.limitedMessages : undefined,
+    results: input.query.trim() ? (input.messages ?? []) : [],
+  };
+}
+
 /**
  * The sections the current Command Center view shows. When a sub-list is active it owns the
  * whole list; otherwise All mixes top-level results and leads with recent workspaces until
@@ -125,6 +143,8 @@ export function buildCommandCenterSections(
     }
     case "workspaces":
       return [workspacesSection(input)];
+    case "messages":
+      return [messagesSection(input)];
     case "actions":
       return buildContributionSections(input.contributions, input.query, {
         includeQueryOnly: true,

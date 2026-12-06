@@ -266,6 +266,20 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  messageRows(scope: TimelineScope): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      // Tool output is most of a history's bytes, so its rows are never read here.
+      return sql
+        .all<RowRecord>(
+          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+            "AND item_type IN ('user_message', 'assistant_message') ORDER BY seq_start",
+          id,
+        )
+        .map((record) => withText(sql, id, parseRow(record)));
+    });
+  }
+
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): TimelineHead {
     return this.database.write((sql) => {
       const record = requireScope(sql, scope);
@@ -881,7 +895,7 @@ function insertText(
   );
 }
 
-function parseRow(record: Pick<RowRecord, "row">): ProjectedTimelineRow {
+export function parseRow(record: Pick<RowRecord, "row">): ProjectedTimelineRow {
   return JSON.parse(record.row) as ProjectedTimelineRow;
 }
 

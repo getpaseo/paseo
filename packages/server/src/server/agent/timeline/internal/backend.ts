@@ -160,6 +160,11 @@ export interface AgentTimelineBackend {
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
   promptRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active user and assistant message rows in display order, assistant text joined, read without
+   * the rest of the history.
+   */
+  messageRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
   setProviderSwitch(
     scope: TimelineScope,

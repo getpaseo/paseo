@@ -16,6 +16,11 @@ import {
 import type { WorkspaceBaseBranchSetRequest } from "@getpaseo/protocol/messages";
 
 import { searchTimeline } from "./agent/chat-search/index.js";
+import {
+  MessageSearchAbortedError,
+  searchAgentMessages,
+  type MessageSearchCandidate,
+} from "./agent/chat-search/message-search.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -374,6 +379,8 @@ const LEGACY_PROVIDER_IDS = new Set(["claude", "codex", "opencode"]);
 const FULL_AGENT_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const MIN_VERSION_ALL_PROVIDERS = "0.1.45";
 const MIN_VERSION_EXPLICIT_WORKSPACE_RECOVERY = "0.1.105";
+/** The most messages one search returns, newest first. */
+const AGENT_MESSAGE_SEARCH_LIMIT = 50;
 function errorToFriendlyMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -915,6 +922,8 @@ export class Session {
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
   private readonly rewindInitiators = new Map<string, object | undefined>();
+  /** The running message search per connection; a newer request from it supersedes it. */
+  private readonly messageSearches = new Map<object | undefined, AbortController>();
 
   private agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
@@ -3447,6 +3456,8 @@ export class Session {
         return this.handleAgentTimelineAppendRequest(msg);
       case "agent.timeline.search.request":
         return this.handleAgentTimelineSearchRequest(msg, source);
+      case "agent.messages.search.request":
+        return this.handleAgentMessagesSearchRequest(msg, source);
       case "agent.timeline.list_prompts.request":
         return this.handleAgentTimelineListPromptsRequest(msg, source);
       case "agent.provider_subagents.list.request":
@@ -9472,6 +9483,139 @@ export class Session {
     }
   }
 
+  private async handleAgentMessagesSearchRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.messages.search.request" }>,
+    source?: object,
+  ): Promise<void> {
+    this.messageSearches.get(source)?.abort();
+    const controller = new AbortController();
+    this.messageSearches.set(source, controller);
+    try {
+      const agents = await this.listAgentPayloads({
+        includeArchived: true,
+        includeBackground: this.resolveBackgroundVisibility(msg.includeBackground),
+        includeUnavailablePersisted: true,
+      });
+      const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+      // A closed connection stops its search as a newer request from it does.
+      const signal = AbortSignal.any([controller.signal, this.delivery.requestSignal]);
+      if (signal.aborted) throw new MessageSearchAbortedError();
+      const query = msg.query.trim();
+      const index = this.agentManager.messageIndex;
+      // A session from before the timeline store keeps its history only in its provider. The
+      // backfill brings each into the store, newest first; until it lands, the response counts it.
+      const backfill = this.agentManager.storedHistoryBackfill;
+      const stored = index?.storedAgentIds() ?? null;
+      const withoutHistory: string[] = [];
+      for (const agent of [...agents].sort(
+        (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+      )) {
+        if (this.agentManager.getAgent(agent.id)) continue;
+        const hasHistory = stored
+          ? stored.has(agent.id)
+          : await this.agentManager.hasStoredHistory(agent.id);
+        if (!hasHistory) withoutHistory.push(agent.id);
+      }
+      if (query) backfill.request(withoutHistory);
+      const answer = query && index ? index.prepare(query) : null;
+      if (signal.aborted) throw new MessageSearchAbortedError();
+      const candidates: MessageSearchCandidate[] = agents
+        .filter((agent) => !answer?.candidates || answer.candidates.has(agent.id))
+        .map((agent) => ({
+          agentId: agent.id,
+          // No stored message of the agent may be newer: the stop rule needs an upper bound. An
+          // agent the index is behind on has none known, so it is read before the rule applies.
+          lastActivityAt: answer?.unindexed.has(agent.id)
+            ? Number.POSITIVE_INFINITY
+            : Math.max(
+                Date.parse(agent.updatedAt) || 0,
+                Date.parse(agent.lastUserMessageAt ?? "") || 0,
+                answer?.latestMessageAt.get(agent.id) ?? 0,
+              ),
+        }));
+      const search = () =>
+        searchAgentMessages({
+          query: msg.query,
+          candidates,
+          limit: Math.min(msg.limit ?? AGENT_MESSAGE_SEARCH_LIMIT, AGENT_MESSAGE_SEARCH_LIMIT),
+          signal,
+          readHistory: async (agentId) => {
+            const history = await this.agentManager.getStoredTimelineMessages(agentId);
+            if (!history) return null;
+            return {
+              epoch: this.wireEpoch(history.head.epoch, history.head.retirementCount, source),
+              rows: history.rows,
+            };
+          },
+        });
+      // Background indexing pauses while a search reads histories.
+      const result = index ? await index.searching(search) : await search();
+      const projectNames = new Map<string, Promise<string | null>>();
+      const projectNameFor = (workspaceId: string): Promise<string | null> => {
+        let name = projectNames.get(workspaceId);
+        if (!name) {
+          name = this.resolveWorkspaceProjectName(workspaceId);
+          projectNames.set(workspaceId, name);
+        }
+        return name;
+      };
+      const results = await Promise.all(
+        result.hits.map(async (hit) => {
+          const agent = agentsById.get(hit.agentId)!;
+          return {
+            ...hit,
+            agentTitle: agent.title,
+            provider: agent.provider,
+            workspaceId: agent.workspaceId ?? null,
+            projectName: agent.workspaceId ? await projectNameFor(agent.workspaceId) : null,
+            archived: Boolean(agent.archivedAt),
+          };
+        }),
+      );
+      this.emitForSource(
+        {
+          type: "agent.messages.search.response",
+          payload: {
+            requestId: msg.requestId,
+            results,
+            limited: result.limited,
+            indexing: withoutHistory.filter((agentId) => backfill.isPending(agentId)).length,
+            unavailable: withoutHistory.filter((agentId) => backfill.failure(agentId) !== null)
+              .length,
+            error: null,
+          },
+        },
+        source,
+      );
+    } catch (error) {
+      if (!(error instanceof MessageSearchAbortedError)) {
+        this.sessionLogger.warn({ err: error }, "Failed to search agent messages");
+      }
+      this.emitForSource(
+        {
+          type: "agent.messages.search.response",
+          payload: {
+            requestId: msg.requestId,
+            results: [],
+            limited: false,
+            indexing: 0,
+            unavailable: 0,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        },
+        source,
+      );
+    } finally {
+      if (this.messageSearches.get(source) === controller) this.messageSearches.delete(source);
+    }
+  }
+
+  private async resolveWorkspaceProjectName(workspaceId: string): Promise<string | null> {
+    const workspace = await this.workspaceRegistry.get(workspaceId);
+    const project = workspace ? await this.projectRegistry.get(workspace.projectId) : null;
+    return project ? resolveProjectDisplayName(project) : null;
+  }
+
   private async handleAgentTimelineListPromptsRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.timeline.list_prompts.request" }>,
     source?: object,
@@ -10673,6 +10817,8 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
+    for (const search of this.messageSearches.values()) search.abort();
+    this.messageSearches.clear();
     this.unsubscribeSetupObservation();
     await this.delivery.close();
 

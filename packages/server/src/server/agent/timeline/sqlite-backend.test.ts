@@ -203,6 +203,7 @@ function expectSameHistory(
   expect(sqlite.readRows(target)).toEqual(memory.readRows(target));
   expect(sqlite.retiredRows(target)).toEqual(memory.retiredRows(target));
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));
+  expect(sqlite.messageRows(target)).toEqual(memory.messageRows(target));
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
   expect(sqlite.lastAssistantMessage(target)).toEqual(memory.lastAssistantMessage(target));
   const maxSeq = memory.head(target)!.seq;

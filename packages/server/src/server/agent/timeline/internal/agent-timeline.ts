@@ -44,6 +44,11 @@ export interface TimelinePrompts {
   rows: ProjectedTimelineRow[];
 }
 
+export interface TimelineMessages {
+  head: TimelineHead;
+  rows: ProjectedTimelineRow[];
+}
+
 export interface TimelineCommit {
   row: AgentTimelineRow;
   epoch: string;
@@ -439,6 +444,14 @@ export class AgentTimeline {
     return this.run(scope, async () => ({
       head: await this.requireHead(scope),
       rows: await this.backendFor(scope).promptRows(scope),
+    }));
+  }
+
+  /** The active user and assistant messages and the head they belong to, without tool output. */
+  readMessages(scope: TimelineScope): Promise<TimelineMessages> {
+    return this.run(scope, async () => ({
+      head: await this.requireHead(scope),
+      rows: await this.backendFor(scope).messageRows(scope),
     }));
   }
 

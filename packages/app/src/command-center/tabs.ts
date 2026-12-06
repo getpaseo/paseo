@@ -1,9 +1,10 @@
 /**
  * The command center's root tabs, in the order Tab walks them. All shows every kind of top-level
- * result; Workspaces and Actions focus on one kind. Scoped lists like Search files and Switch
- * model open as sub-lists rather than tabs.
+ * result; Workspaces and Actions focus on one kind. Messages searches what was written in every
+ * session on the hosts, which All leaves out: it asks each host to read its stored chats.
+ * Scoped lists like Search files and Switch model open as sub-lists rather than tabs.
  */
-const COMMAND_CENTER_TABS = ["all", "workspaces", "actions"] as const;
+const COMMAND_CENTER_TABS = ["all", "workspaces", "messages", "actions"] as const;
 
 export type CommandCenterTab = (typeof COMMAND_CENTER_TABS)[number];
 

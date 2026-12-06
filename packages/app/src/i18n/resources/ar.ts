@@ -97,6 +97,15 @@ export const ar: TranslationResources = {
       themePlaceholder: "البحث في السمات...",
       workspacePlaceholder: "البحث في مساحات العمل...",
       actionPlaceholder: "البحث في الإجراءات...",
+      messagePlaceholder: "ابحث في الرسائل...",
+      searchingMessages: "جارٍ البحث في الرسائل...",
+      messagesHint: "ابحث فيما كتبته أنت ووكلاؤك في كل الجلسات",
+      newestMessageMatches: "أحدث {{limit}} نتيجة مطابقة",
+      messageSearchUnsupported: "حدّث Paseo على {{hosts}} للبحث في رسائله",
+      messageSearchHostFailed: "تعذر البحث في الرسائل على {{hosts}}",
+      messageSearchIndexing: "جارٍ فهرسة {{sessions}} جلسة أقدم… تتحدث النتائج عند اكتمالها.",
+      messageSearchUnavailable:
+        "لم يُبحث في {{sessions}} جلسة: لا يستطيع المزوّد الخاص بها إعادة تشغيلها في الخلفية.",
       searchingFiles: "جارٍ البحث في الملفات...",
       noMatches: "لا توجد مباريات",
       actions: "الإجراءات",
@@ -107,6 +116,7 @@ export const ar: TranslationResources = {
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",
+        messages: "الرسائل",
         actions: "الإجراءات",
       },
       newAgent: "وكيل جديد",
@@ -289,6 +299,7 @@ export const ar: TranslationResources = {
     empty: "ابدأ الدردشة مع هذا الوكيل...",
     scrollToBottom: "قم بالتمرير إلى الأسفل",
     historyLoadFailed: "تعذر تحميل سجل الوكيل",
+    messageJumpFailed: "تعذر فتح هذه الرسالة",
     messageCapped: "تم اقتطاع هذه الرسالة ({{bytes}} بايت).",
     permission: {
       rejectedPlan: "خطة مرفوضة",

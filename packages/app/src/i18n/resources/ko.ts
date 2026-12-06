@@ -97,6 +97,16 @@ export const ko: TranslationResources = {
       themePlaceholder: "테마 검색...",
       workspacePlaceholder: "워크스페이스 검색...",
       actionPlaceholder: "작업 검색...",
+      messagePlaceholder: "메시지 검색...",
+      searchingMessages: "메시지 검색 중...",
+      messagesHint: "모든 세션에서 나와 에이전트가 작성한 내용을 검색합니다",
+      newestMessageMatches: "최근 일치 항목 {{limit}}개",
+      messageSearchUnsupported: "{{hosts}}의 메시지를 검색하려면 Paseo를 업데이트하세요",
+      messageSearchHostFailed: "{{hosts}}에서 메시지를 검색할 수 없습니다",
+      messageSearchIndexing:
+        "이전 세션 {{sessions}}개를 색인하는 중… 완료되는 대로 결과가 업데이트됩니다.",
+      messageSearchUnavailable:
+        "세션 {{sessions}}개는 검색되지 않았습니다. 해당 공급자가 백그라운드에서 다시 불러올 수 없습니다.",
       searchingFiles: "파일 검색 중...",
       noMatches: "일치 항목 없음",
       actions: "작업",
@@ -107,6 +117,7 @@ export const ko: TranslationResources = {
       tabs: {
         all: "전체",
         workspaces: "워크스페이스",
+        messages: "메시지",
         actions: "작업",
       },
       newAgent: "새 에이전트",
@@ -289,6 +300,7 @@ export const ko: TranslationResources = {
     empty: "이 에이전트와 대화를 시작하세요...",
     scrollToBottom: "맨 아래로 스크롤",
     historyLoadFailed: "에이전트 기록을 로드할 수 없습니다.",
+    messageJumpFailed: "해당 메시지를 열 수 없습니다.",
     messageCapped: "이 메시지는 길이 제한으로 잘렸습니다({{bytes}}바이트).",
     permission: {
       rejectedPlan: "거부된 계획",

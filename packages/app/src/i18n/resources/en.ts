@@ -95,6 +95,15 @@ export const en = {
       themePlaceholder: "Search themes...",
       workspacePlaceholder: "Search workspaces...",
       actionPlaceholder: "Search actions...",
+      messagePlaceholder: "Search messages...",
+      searchingMessages: "Searching messages...",
+      messagesHint: "Search what you and your agents wrote in every session",
+      newestMessageMatches: "Newest {{limit}} matches",
+      messageSearchUnsupported: "Update Paseo on {{hosts}} to search messages there",
+      messageSearchHostFailed: "Couldn't search messages on {{hosts}}",
+      messageSearchIndexing: "Indexing {{sessions}} older sessions… results update as they finish.",
+      messageSearchUnavailable:
+        "{{sessions}} sessions weren't searched: their provider can't replay them in the background.",
       searchingFiles: "Searching files...",
       noMatches: "No matches",
       actions: "Actions",
@@ -105,6 +114,7 @@ export const en = {
       tabs: {
         all: "All",
         workspaces: "Workspaces",
+        messages: "Messages",
         actions: "Actions",
       },
       newAgent: "New agent",
@@ -287,6 +297,7 @@ export const en = {
     empty: "Start chatting with this agent...",
     scrollToBottom: "Scroll to bottom",
     historyLoadFailed: "Couldn't load agent history",
+    messageJumpFailed: "Couldn't open that message",
     messageCapped: "This message was capped ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Rejected plan",

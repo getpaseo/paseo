@@ -2255,6 +2255,16 @@ export const AgentTimelineSearchRequestMessageSchema = z.object({
   cursor: z.number().int().nonnegative().optional(),
 });
 
+// Searches the stored messages of every agent the host lists, archived ones included.
+export const AgentMessagesSearchRequestMessageSchema = z.object({
+  type: z.literal("agent.messages.search.request"),
+  requestId: z.string(),
+  query: z.string(),
+  // The host returns at most this many messages, newest first.
+  limit: z.number().int().positive().optional(),
+  includeBackground: z.boolean().optional(),
+});
+
 export const AgentTimelineListPromptsRequestMessageSchema = z.object({
   type: z.literal("agent.timeline.list_prompts.request"),
   agentId: z.string(),
@@ -3961,6 +3971,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateRequestMessageSchema,
   FetchAgentTimelineRequestMessageSchema,
   AgentTimelineSearchRequestMessageSchema,
+  AgentMessagesSearchRequestMessageSchema,
   AgentTimelineListPromptsRequestMessageSchema,
   ProviderSubagentListRequestMessageSchema,
   AgentBackgroundWorkListRequestMessageSchema,
@@ -4411,6 +4422,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: z.boolean().optional(),
+        // COMPAT(agentMessageSearch): added in v0.20.0, remove gate after 2027-06-06.
+        agentMessageSearch: z.boolean().optional(),
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
         checkoutRefresh: z.boolean().optional(),
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
@@ -5579,6 +5592,44 @@ export const AgentTimelineSearchResponseMessageSchema = z.object({
       }),
     ),
     nextCursor: z.number().int().nonnegative().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+const AgentMessageSearchRangeSchema = z.object({
+  start: z.number().int().nonnegative(),
+  length: z.number().int().positive(),
+});
+
+const AgentMessageSearchResultSchema = z.object({
+  agentId: z.string(),
+  agentTitle: z.string().nullable(),
+  provider: z.string(),
+  workspaceId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  archived: z.boolean(),
+  // The timeline position of the displayed message, as chat find and Fork address it.
+  epoch: z.string(),
+  seq: z.number().int().nonnegative(),
+  role: z.enum(["user", "assistant"]),
+  timestamp: z.string(),
+  // The text around the first match, and every occurrence in it as UTF-16 offsets.
+  preview: z.string(),
+  matches: z.array(AgentMessageSearchRangeSchema),
+});
+
+export const AgentMessagesSearchResponseMessageSchema = z.object({
+  type: z.literal("agent.messages.search.response"),
+  payload: z.object({
+    requestId: z.string(),
+    results: z.array(AgentMessageSearchResultSchema),
+    // Older matches may exist beyond the newest `limit`.
+    limited: z.boolean(),
+    // Sessions whose provider history the host is still importing; their messages appear as
+    // they land, so the client searches again until this reaches zero.
+    indexing: z.number().int().nonnegative(),
+    // Sessions whose history cannot be read: their provider is unavailable on the host.
+    unavailable: z.number().int().nonnegative(),
     error: z.string().nullable(),
   }),
 });
@@ -8344,6 +8395,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineReplacementMessageSchema,
   AgentTimelineRewindMessageSchema,
   AgentTimelineSearchResponseMessageSchema,
+  AgentMessagesSearchResponseMessageSchema,
   AgentTimelineListPromptsResponseMessageSchema,
   ProviderSubagentListResponseMessageSchema,
   ProviderSubagentTimelineResponseMessageSchema,

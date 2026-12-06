@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import pino from "pino";
 import { describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -71,7 +72,12 @@ describe("GenericACPAgentClient archived history", () => {
 
   test("releases the provider process once an archived session's history is replayed", async () => {
     await withFakeACPAgent(async ({ command, removedCwd, pidPath }) => {
-      const client = new GenericACPAgentClient({ logger: createTestLogger(), command });
+      const warnings: string[] = [];
+      const logger = pino(
+        { level: "warn" },
+        { write: (line: string) => warnings.push(JSON.parse(line).msg as string) },
+      );
+      const client = new GenericACPAgentClient({ logger, command });
 
       const session = await client.resumeSession(
         { provider: "acp", sessionId: "archived-session", metadata: { cwd: removedCwd } },
@@ -86,6 +92,8 @@ describe("GenericACPAgentClient archived history", () => {
           "user_message:What is in the README?",
           "assistant_message:It describes the project.",
         ]);
+        // The release ends the process on purpose; it is not reported as a crash.
+        expect(warnings).toEqual([]);
       } finally {
         await session.close();
       }
