@@ -166,7 +166,7 @@ test("constrained callers create Antigravity agents only within their mode ceili
       ["default", "accept-edits", "auto", "plan", "full-access"].map((id, index) =>
         expect.objectContaining({
           id,
-          colorTier: ["safe", "moderate", "moderate", "safe", "dangerous"][index],
+          colorTier: ["safe", "moderate", "dangerous", "safe", "dangerous"][index],
         }),
       ),
     );
@@ -176,7 +176,7 @@ test("constrained callers create Antigravity agents only within their mode ceili
 
     const autoAccept = await createAntigravityChildAs("acceptEdits");
     expect(await autoAccept("accept-edits")).toEqual(created("accept-edits"));
-    expect(await autoAccept("auto")).toEqual(created("auto"));
+    expect(await autoAccept("auto")).toEqual(refusal("auto"));
     expect(await autoAccept("full-access")).toEqual([
       expect.objectContaining({
         type: "text",

@@ -42,11 +42,12 @@ const builtInCommands = new Set([
 // ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
 // As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
 // default does and runs them once approved, so it is "safe" rather than the read-only "planning".
+// auto is "dangerous" because it writes files outside the workspace without asking.
 const modeColorTiers = new Map([
   ["default", "safe"],
   ["plan", "safe"],
   ["accept-edits", "moderate"],
-  ["auto", "moderate"],
+  ["auto", "dangerous"],
 ]);
 
 function classifyModes(modes: readonly ProviderMode[]): ProviderMode[] {
@@ -263,7 +264,7 @@ export function createAntigravityProvider(): ProviderRegistration {
     // change this prefix whenever `modeColorTiers` changes.
     async getCatalogCacheKey(options) {
       const key = await provider.getCatalogCacheKey?.(options);
-      return key && `mode-tiers:1:${key}`;
+      return key && `mode-tiers:2:${key}`;
     },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
