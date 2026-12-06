@@ -51,6 +51,7 @@ export function createMuseProvider(
     command: ["muse"],
     // Each session starts its own `muse serve`, so it can run behind that session's wrap.
     launchWrap: true,
+    systemPrompt: true,
     docsUrl: "https://paseo.sh/docs/supported-providers/muse-code",
     installation: {
       installUrl: "https://paseo.sh/docs/muse-code",

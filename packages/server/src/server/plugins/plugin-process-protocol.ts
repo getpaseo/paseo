@@ -35,6 +35,7 @@ export interface PluginProviderMetadata {
   installation?: PluginProviderInstallationMetadata;
   command?: readonly [string, ...string[]];
   launchWrap?: boolean;
+  systemPrompt?: boolean;
   id: string;
   label: string;
   description?: string;
@@ -303,6 +304,7 @@ const providerMetadataSchema = z
       .optional(),
     command: z.tuple([z.string().min(1)], z.string()).optional(),
     launchWrap: z.boolean().optional(),
+    systemPrompt: z.boolean().optional(),
   })
   .strict();
 const usageSourceMetadataSchema = z

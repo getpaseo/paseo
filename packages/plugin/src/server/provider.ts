@@ -67,6 +67,11 @@ export interface ProviderRegistration {
    * provider snapshot before the first connection.
    */
   launchWrap?: boolean;
+  /**
+   * Sessions apply `config.systemPrompt`, which carries the agent's saved prompt, the host's
+   * instructions and plugin `appendSystemPrompt`. Paseo publishes it on the provider snapshot.
+   */
+  systemPrompt?: boolean;
   status?(request: ProviderStatusRequest): Promise<ProviderStatus>;
   id: string;
   label: string;
