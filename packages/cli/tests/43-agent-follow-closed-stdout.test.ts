@@ -44,33 +44,117 @@ try {
     console.log(`✓ ${label} exits when its stdout reader is gone\n`);
   }
 
-  let markFollowing!: () => void;
-  const following = new Promise<void>((resolve) => {
-    markFollowing = resolve;
-  });
-  const result = runPaseoCli(
-    daemon,
-    ["logs", agent.id, "--follow", "--json", "--tail", "0", "--host", host],
-    {
+  function startFollowerAndWaitForReady(
+    args: string[],
+    stream: "stdout" | "stderr",
+    marker: string,
+  ) {
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      markReady = resolve;
+    });
+    const result = runPaseoCli(daemon, [...args, "--host", host], {
       timeout: 30_000,
-      onStderr(output) {
-        if (output.includes("Following logs")) markFollowing();
-      },
-    },
+      ...(stream === "stdout"
+        ? {
+            onStdout(output) {
+              if (output.includes(marker)) markReady();
+            },
+          }
+        : {
+            onStderr(output) {
+              if (output.includes(marker)) markReady();
+            },
+          }),
+    });
+    const waitForReady = Promise.race([
+      ready,
+      result.then(({ stdout, stderr }) => {
+        throw new Error(
+          `Command (${args.join(" ")}) exited before readiness (${marker}): stdout=${stdout} stderr=${stderr}`,
+        );
+      }),
+    ]);
+    return { waitForReady, result };
+  }
+
+  const jsonFollow = startFollowerAndWaitForReady(
+    ["logs", agent.id, "--follow", "--json", "--tail", "0"],
+    "stderr",
+    "Following logs",
   );
-  await Promise.race([
-    following,
-    result.then(({ stderr }) => {
-      throw new Error(`Follower exited before subscribing: ${stderr}`);
-    }),
-  ]);
+  const textFollow = startFollowerAndWaitForReady(
+    ["logs", agent.id, "--follow", "--tail", "0"],
+    "stdout",
+    "Following logs",
+  );
+  const attachFollow = startFollowerAndWaitForReady(
+    ["attach", agent.id],
+    "stdout",
+    "Attached to agent",
+  );
+
+  await Promise.all([jsonFollow.waitForReady, textFollow.waitForReady, attachFollow.waitForReady]);
   await daemon.stop();
   daemonStopped = true;
-  const { exitCode, stdout, stderr } = await result;
-  assert.strictEqual(exitCode, 1);
-  assert.strictEqual(stdout, "", "no diagnostic should enter the NDJSON stream");
-  assert.match(stderr, /DAEMON_CONNECTION_LOST/);
-  console.log("✓ the follower reports a lost daemon connection and exits");
+
+  const [jsonResult, textResult, attachResult] = await Promise.all([
+    jsonFollow.result,
+    textFollow.result,
+    attachFollow.result,
+  ]);
+
+  assert.strictEqual(jsonResult.exitCode, 1);
+  assert.strictEqual(jsonResult.stdout, "", "no diagnostic should enter the NDJSON stream");
+  assert.ok(!jsonResult.stderr.includes("Warning:"), "JSON stderr should not contain warnings");
+  const jsonStart = jsonResult.stderr.indexOf("{");
+  assert.notStrictEqual(jsonStart, -1, `Expected JSON error in stderr: ${jsonResult.stderr}`);
+  const parsedJsonError = JSON.parse(jsonResult.stderr.slice(jsonStart)) as {
+    error: Record<string, unknown>;
+  };
+  assert.strictEqual(parsedJsonError.error.code, "DAEMON_CONNECTION_LOST");
+  assert.strictEqual(typeof parsedJsonError.error.message, "string");
+  assert.strictEqual(typeof parsedJsonError.error.details, "string");
+  assert.ok(
+    !("name" in parsedJsonError.error),
+    "DaemonConnectionError.name must not leak into JSON stderr",
+  );
+  console.log("✓ JSON logs --follow reports clean DAEMON_CONNECTION_LOST and exits 1");
+
+  assert.strictEqual(textResult.exitCode, 1);
+  assert.match(textResult.stderr, /Lost connection to the daemon/);
+  assert.ok(
+    !textResult.stderr.includes("Warning:"),
+    "text logs stderr should not contain warnings",
+  );
+  assert.ok(
+    !textResult.stderr.includes("DaemonConnectionError"),
+    "text logs stderr should not leak DaemonConnectionError",
+  );
+  assert.doesNotMatch(
+    textResult.stderr,
+    /^\s+at\s+/m,
+    "text logs stderr should not leak stack traces",
+  );
+  console.log("✓ text logs --follow reports clean disconnect message and exits 1");
+
+  assert.strictEqual(attachResult.exitCode, 1);
+  assert.match(attachResult.stderr, /Lost connection to the daemon/);
+  assert.ok(!attachResult.stderr.includes("Warning:"), "attach stderr should not contain warnings");
+  assert.ok(
+    !attachResult.stderr.includes("DaemonConnectionError"),
+    "attach stderr should not leak DaemonConnectionError",
+  );
+  assert.doesNotMatch(
+    attachResult.stderr,
+    /^\s+at\s+/m,
+    "attach stderr should not leak stack traces",
+  );
+  assert.ok(
+    !attachResult.stdout.includes("Detaching from agent"),
+    "attach should not print Detaching from agent on disconnect",
+  );
+  console.log("✓ attach reports clean disconnect message and exits 1");
 } finally {
   if (!daemonStopped) await daemon.stop();
 }

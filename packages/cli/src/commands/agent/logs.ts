@@ -1,9 +1,13 @@
 import { Command } from "commander";
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import { connectToDaemon } from "../../utils/client.js";
-import { waitForStop } from "../../utils/wait-for-stop.js";
+import {
+  awaitSubscriptionReadyOrStop,
+  createStopWatcher,
+  rethrowCommandOrDisconnectError,
+} from "../../utils/wait-for-stop.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
 import {
+  fetchLiveTimelineHistory,
   fetchProjectedTimelineItems,
   LIVE_HISTORY_FETCH_TIMEOUT_MS,
 } from "../../utils/timeline.js";
@@ -42,11 +46,17 @@ interface FetchAgentTimelineItemsOptions {
   sinceTimestampMs?: number;
 }
 
-interface FollowModeInput {
-  client: DaemonClient;
+export type FollowLogsClient = Pick<
+  DaemonClient,
+  "subscribeConnectionStatus" | "fetchAgentTimeline" | "subscribeAgentTimeline" | "close"
+>;
+
+export interface FollowModeInput {
+  client: FollowLogsClient;
   agentId: string;
   options: AgentLogsOptions;
   sinceTimestampMs: number | undefined;
+  signal?: AbortSignal;
 }
 
 export async function fetchAgentTimelineItems(
@@ -387,15 +397,16 @@ export async function runLogsCommand(
       process.exit(1);
     }
     const resolvedId = fetchResult.agent.id;
+    const tailCount = parseTailCount(options.tail);
+    if (options.tail !== undefined && tailCount === undefined) {
+      console.error(`Error: Invalid --tail value: ${options.tail}`);
+      console.error("Usage: --tail <n> (where n is >= 0)");
+      await client.close().catch(() => {});
+      process.exit(1);
+    }
 
     // For follow mode, we stream events continuously
     if (options.follow) {
-      if (options.tail !== undefined && parseTailCount(options.tail) === undefined) {
-        console.error(`Error: Invalid --tail value: ${options.tail}`);
-        console.error("Usage: --tail <n> (where n is >= 0)");
-        await client.close().catch(() => {});
-        process.exit(1);
-      }
       await runFollowMode({
         client,
         agentId: resolvedId,
@@ -403,14 +414,6 @@ export async function runLogsCommand(
         sinceTimestampMs,
       });
       return;
-    }
-
-    const tailCount = parseTailCount(options.tail);
-    if (options.tail !== undefined && tailCount === undefined) {
-      console.error(`Error: Invalid --tail value: ${options.tail}`);
-      console.error("Usage: --tail <n> (where n is >= 0)");
-      await client.close().catch(() => {});
-      process.exit(1);
     }
 
     // Filtered output must inspect every page: timestamps can be non-monotonic,
@@ -448,7 +451,7 @@ export async function runLogsCommand(
     console.log(transcript);
   } catch (err) {
     await client.close().catch(() => {});
-    if (err && typeof err === "object" && "code" in err) throw err;
+    rethrowCommandOrDisconnectError(err);
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Error: Failed to get logs: ${message}`);
     process.exit(1);
@@ -458,51 +461,42 @@ export async function runLogsCommand(
 /**
  * Follow mode: stream logs in real-time until interrupted
  */
-async function runFollowMode({
+export async function runFollowMode({
   client,
   agentId,
   options,
   sinceTimestampMs,
+  signal,
 }: FollowModeInput): Promise<void> {
   // Observe shutdown before history writes can encounter a closed reader.
   // Keep an early stop resolved while subscription setup is in flight.
-  const stopController = new AbortController();
-  const stopped = waitForStop(stopController.signal).then(() => {
-    const reason: unknown = stopController.signal.reason;
-    if (reason instanceof DaemonConnectionError) throw reason;
-    return null;
-  });
-  const stopWatchingConnection = client.subscribeConnectionStatus((state) => {
-    if (state.status === "disconnected" && !state.nextRetryAt) {
-      stopController.abort(
-        new DaemonConnectionError(
-          "The daemon connection was lost. Run the logs command again to resume following.",
-          "DAEMON_CONNECTION_LOST",
-        ),
-      );
-    }
-  });
+  const stopWatcher = createStopWatcher({ signal, client });
+  const { stopped } = stopWatcher;
   let unsubscribe: (() => void) | undefined;
   const json = usesJsonOutput(options);
   const writer = json
     ? createFollowJsonWriter(options.filter)
     : createFollowTranscriptWriter(undefined, options.filter);
   try {
+    if (stopWatcher.isSettled()) {
+      await stopped;
+      return;
+    }
+
     const DEFAULT_FOLLOW_TAIL = 10;
     const tailCount = parseTailCount(options.tail) ?? DEFAULT_FOLLOW_TAIL;
 
     // First, get existing timeline.
-    const history = await Promise.race([
-      fetchAgentTimelineItems(client, agentId, {
+    const history = await fetchLiveTimelineHistory(
+      {
+        client,
+        agentId,
         timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
         sinceTimestampMs,
-      }).catch((error: unknown) => {
-        console.warn("Warning: failed to fetch existing timeline", error);
-        return [];
-      }),
+      },
       stopped,
-    ]);
-    if (!history) return;
+    );
+    if (history === null) return;
     let existingItems = history;
     // Apply filter to existing items
     if (options.filter) {
@@ -569,16 +563,15 @@ async function runFollowMode({
     });
 
     unsubscribe = subscription;
-    const ready = await Promise.race([subscription.ready.then(() => true), stopped]);
+    const ready = await awaitSubscriptionReadyOrStop(subscription.ready, stopped);
     if (!ready) return;
     notice(`\n--- Following logs (${tailLabel}; Ctrl+C to stop) ---\n`);
 
     await stopped;
   } finally {
-    stopWatchingConnection();
-    stopController.abort();
+    stopWatcher.dispose();
     writer.end();
     unsubscribe?.();
-    await client.close();
+    await client.close().catch(() => {});
   }
 }
