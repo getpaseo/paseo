@@ -224,9 +224,7 @@ export function CompactModelSheet({
     open();
   }, [close, isOpen, open]);
 
-  const composedModelLabel = activeProfile
-    ? `${activeProfile.name} · ${shortModelLabel(rootBrowser.triggerLabel)}`
-    : shortModelLabel(rootBrowser.triggerLabel);
+  const shortModel = shortModelLabel(rootBrowser.triggerLabel);
   const composedFullLabel = activeProfile
     ? `${activeProfile.name} · ${rootBrowser.selectedModelLabel}`
     : rootBrowser.selectedModelLabel;
@@ -238,7 +236,7 @@ export function CompactModelSheet({
         activeProfile={activeProfile}
         selectedProvider={selectedProvider}
         serverId={serverId}
-        modelLabel={composedModelLabel}
+        modelLabel={shortModel}
         fullLabel={activeProfile ? composedFullLabel : null}
         thinkingLabel={thinkingLabel}
         glyphs={glyphs}
@@ -500,8 +498,9 @@ function ModelSheetTrigger({
 
   const glyphRole = iconOnly ? "icon" : "label";
   const glyph = glyphs[glyphRole];
+  const measuredModelLabel = activeProfile ? `${activeProfile.name} · ${modelLabel}` : modelLabel;
   const triggerLabels = useModelTriggerLabels({
-    modelLabel,
+    modelLabel: measuredModelLabel,
     thinkingLabel: iconOnly ? null : thinkingLabel,
     glyphSize: glyph.size,
   });
@@ -561,11 +560,32 @@ function ModelSheetTrigger({
               triggerLabels.labels === "measuring" && styles.triggerLabelsMeasuring,
             ]}
           >
-            <TailEllipsisText
-              text={modelLabel}
-              style={styles.triggerText}
-              testID="combined-model-selector-model-label"
-            />
+            {activeProfile ? (
+              <View style={styles.triggerProfileModelRow}>
+                <Text
+                  style={[styles.triggerText, styles.triggerProfileName]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                  testID="combined-model-selector-profile-label"
+                >
+                  {activeProfile.name}
+                </Text>
+                <Text style={styles.triggerSeparator} numberOfLines={1}>
+                  {"·"}
+                </Text>
+                <TailEllipsisText
+                  text={modelLabel}
+                  style={[styles.triggerText, styles.triggerModelPart]}
+                  testID="combined-model-selector-model-label"
+                />
+              </View>
+            ) : (
+              <TailEllipsisText
+                text={modelLabel}
+                style={styles.triggerText}
+                testID="combined-model-selector-model-label"
+              />
+            )}
             {thinkingLabel && triggerLabels.labels !== "model" ? (
               <Text
                 style={styles.triggerThinking}
@@ -595,7 +615,7 @@ function ModelSheetTrigger({
           ) : null}
           <View style={styles.triggerLabels}>
             <Text style={[styles.triggerText, styles.triggerMeasuredText]} numberOfLines={1}>
-              {modelLabel}
+              {measuredModelLabel}
             </Text>
             <Text style={styles.triggerThinking} numberOfLines={1}>
               {thinkingLabel}
@@ -659,6 +679,27 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+  },
+  triggerProfileModelRow: {
+    minWidth: 0,
+    flexShrink: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  triggerProfileName: {
+    maxWidth: "48%",
+    flexShrink: 1,
+  },
+  triggerSeparator: {
+    flexShrink: 0,
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+  },
+  triggerModelPart: {
+    minWidth: 0,
+    flexShrink: 1,
   },
   triggerLabels: {
     minWidth: 0,

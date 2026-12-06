@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import type { AgentProfileRef } from "@getpaseo/protocol/messages";
+import { useDaemonConfigData } from "@/hooks/use-daemon-config";
 import {
   resolveActiveAgentProfile,
   type ResolvedAgentProfile,
 } from "./resolve-active-agent-profile";
-import { useAgentProfiles } from "./use-agent-profiles";
 
 export { resolveActiveAgentProfile, type ResolvedAgentProfile };
 
@@ -14,7 +14,9 @@ export function useActiveAgentProfile(input: {
   profileId?: string | null;
 }): ResolvedAgentProfile | null {
   const { serverId, stored, profileId } = input;
-  const { profiles } = useAgentProfiles(serverId);
+  const hasTarget = Boolean(profileId?.trim() || stored?.id?.trim());
+  const config = useDaemonConfigData(serverId, hasTarget);
+  const profiles = config?.agentProfiles ?? null;
   return useMemo(
     () => resolveActiveAgentProfile({ profiles, stored, profileId }),
     [profileId, profiles, stored],

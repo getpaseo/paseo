@@ -528,9 +528,27 @@ function ModelSelectorTrigger({
           )}
         </View>
       ) : null}
-      <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-        {composedTriggerLabel}
-      </Text>
+      {activeProfile ? (
+        <View style={styles.triggerProfileModelRow}>
+          <Text
+            style={[styles.triggerText, styles.triggerProfileName]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {activeProfile.name}
+          </Text>
+          <Text style={styles.triggerSeparator} numberOfLines={1}>
+            {"·"}
+          </Text>
+          <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
+            {labels.triggerLabel}
+          </Text>
+        </View>
+      ) : (
+        <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
+          {composedTriggerLabel}
+        </Text>
+      )}
     </ComboboxTrigger>
   );
 }
@@ -575,6 +593,23 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+  },
+  triggerProfileModelRow: {
+    minWidth: 0,
+    flexShrink: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  triggerProfileName: {
+    maxWidth: "48%",
+    flexShrink: 1,
+  },
+  triggerSeparator: {
+    flexShrink: 0,
+    color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
   },
