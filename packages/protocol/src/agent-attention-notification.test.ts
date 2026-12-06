@@ -65,6 +65,8 @@ describe("buildAgentAttentionNotificationPayload", () => {
   it.each([
     ["Updated _snake_case_name_ today.", "Updated snake_case_name today."],
     ["_Use agent_manager.ts here._", "Use agent_manager.ts here."],
+    ["Updated _test__agent_manager.py_.", "Updated test__agent_manager.py."],
+    ["[_README_](docs/README.md)を確認しました。", "READMEを確認しました。"],
   ])("removes outer emphasis from %s", (assistantMessage, expected) => {
     const payload = buildAgentAttentionNotificationPayload({
       reason: "finished",
