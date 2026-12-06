@@ -1,7 +1,11 @@
 import { stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execCommand } from "@getpaseo/plugin/server";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type {
+  ProviderConnection,
+  ProviderEvent,
   ProviderInstallationLaunch,
   ProviderLaunch,
   ProviderRegistration,
@@ -190,6 +194,307 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
+// COMPAT(antigravityListedSessionCwd): added in v0.19.3, remove once Antigravity CLI stops
+// returning file://-stripped `/<drive>:/` and percent-encoded paths in ACP session/list
+// (https://github.com/google-antigravity/antigravity-cli/issues/1861, re-check after 2027-06-01).
+const PERCENT_ENCODED_BYTE = /%[0-9A-Fa-f]{2}/;
+const WINDOWS_LEADING_SLASH_DRIVE = /^\/([A-Za-z]:)(?:([\\/])(.*))?$/;
+const WINDOWS_UNC_SLASH_PATH = /^\/\/[^/\\]+[/\\][^/\\]+/;
+const UNAVAILABLE_PATH_CODES = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL"]);
+const UNKNOWN_PATH_CODES = new Set(["EACCES", "EPERM"]);
+
+export interface ListedCwdStatResult {
+  isDirectory(): boolean;
+}
+
+export interface NormalizeListedCwdOptions {
+  platform?: NodeJS.Platform;
+  statPath?: (target: string) => Promise<ListedCwdStatResult>;
+}
+
+type ListedCwdResolution =
+  | { kind: "resolved"; cwd: string }
+  | { kind: "ambiguous"; raw: string; decoded: string };
+
+type DirectoryProbe = "directory" | "unavailable" | "unknown";
+
+function stripWindowsTrailingSeparators(normalized: string): string {
+  const root = path.win32.parse(normalized).root;
+  let trimmed = normalized;
+  while (trimmed.length > root.length && /[\\/]$/.test(trimmed)) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
+
+function repairWindowsListedCwd(value: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return value;
+  const driveMatch = WINDOWS_LEADING_SLASH_DRIVE.exec(value);
+  if (driveMatch) {
+    const drive = driveMatch[1]!;
+    const separator = driveMatch[2];
+    if (!separator) return `${drive}\\`;
+    const rest = driveMatch[3] ?? "";
+    return stripWindowsTrailingSeparators(path.win32.normalize(`${drive}\\${rest}`));
+  }
+  if (WINDOWS_UNC_SLASH_PATH.test(value)) {
+    return stripWindowsTrailingSeparators(path.win32.normalize(value));
+  }
+  return value;
+}
+
+function resolveListedCwdSync(cwd: string, platform: NodeJS.Platform): ListedCwdResolution {
+  if (cwd.startsWith("file://")) {
+    try {
+      let normalized = fileURLToPath(cwd, { windows: platform === "win32" });
+      if (platform === "win32") normalized = stripWindowsTrailingSeparators(normalized);
+      return { kind: "resolved", cwd: normalized };
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof URIError) {
+        return { kind: "resolved", cwd };
+      }
+      throw error;
+    }
+  }
+
+  const raw = repairWindowsListedCwd(cwd, platform);
+  if (!PERCENT_ENCODED_BYTE.test(cwd)) {
+    return { kind: "resolved", cwd: raw };
+  }
+
+  let percentDecoded: string;
+  try {
+    percentDecoded = decodeURIComponent(cwd);
+  } catch (error) {
+    if (error instanceof URIError) return { kind: "resolved", cwd: raw };
+    throw error;
+  }
+
+  const decoded = repairWindowsListedCwd(percentDecoded, platform);
+  if (decoded === raw) return { kind: "resolved", cwd: raw };
+  return { kind: "ambiguous", raw, decoded };
+}
+
+function readFilesystemErrnoCode(error: unknown): string | null {
+  if (!(error instanceof Error) || error instanceof TypeError) return null;
+  if (!("code" in error) || typeof error.code !== "string") return null;
+  return error.code;
+}
+
+async function probeDirectory(
+  target: string,
+  statPath: (target: string) => Promise<ListedCwdStatResult>,
+): Promise<DirectoryProbe> {
+  try {
+    const info = await statPath(target);
+    return info.isDirectory() ? "directory" : "unavailable";
+  } catch (error) {
+    const code = readFilesystemErrnoCode(error);
+    if (code && UNAVAILABLE_PATH_CODES.has(code)) return "unavailable";
+    if (code && UNKNOWN_PATH_CODES.has(code)) return "unknown";
+    throw error;
+  }
+}
+
+export async function normalizeAntigravityListedCwd(
+  cwd: string,
+  options: NormalizeListedCwdOptions = {},
+): Promise<string> {
+  const platform = options.platform ?? process.platform;
+  const resolved = resolveListedCwdSync(cwd, platform);
+  if (resolved.kind === "resolved") return resolved.cwd;
+  const statPath = options.statPath ?? stat;
+  const rawProbe = await probeDirectory(resolved.raw, statPath);
+  if (rawProbe !== "unavailable") return resolved.raw;
+  const decodedProbe = await probeDirectory(resolved.decoded, statPath);
+  return decodedProbe === "directory" ? resolved.decoded : resolved.raw;
+}
+
+interface ListenerEntry {
+  active: boolean;
+  listener: (event: ProviderEvent) => void;
+}
+
+type SessionsEvent = Extract<ProviderEvent, { type: "sessions" }>;
+
+function formatErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function resolveSessionsEventSync(
+  event: SessionsEvent,
+  platform: NodeJS.Platform,
+): SessionsEvent | null {
+  let changed = false;
+  const sessions = [];
+  for (const session of event.sessions) {
+    const resolved = resolveListedCwdSync(session.cwd, platform);
+    if (resolved.kind === "ambiguous") return null;
+    if (resolved.cwd !== session.cwd) {
+      changed = true;
+      sessions.push({ ...session, cwd: resolved.cwd });
+    } else {
+      sessions.push(session);
+    }
+  }
+  if (!changed) return event;
+  return { ...event, sessions };
+}
+
+async function normalizeSessionsEvent(
+  event: SessionsEvent,
+  options: NormalizeListedCwdOptions,
+): Promise<ProviderEvent> {
+  try {
+    let changed = false;
+    const sessions = await Promise.all(
+      event.sessions.map(async (session) => {
+        const cwd = await normalizeAntigravityListedCwd(session.cwd, options);
+        if (cwd === session.cwd) return session;
+        changed = true;
+        return { ...session, cwd };
+      }),
+    );
+    if (!changed) return event;
+    return { ...event, sessions };
+  } catch (error) {
+    return {
+      type: "request.failed",
+      requestId: event.requestId,
+      error: { message: formatErrorMessage(error) },
+    };
+  }
+}
+
+function invokeAsyncListener(listener: (event: ProviderEvent) => void, event: ProviderEvent): void {
+  try {
+    listener(event);
+  } catch {
+    // Isolate async listener throws so they neither stall queued events nor turn into request.failed.
+  }
+}
+
+interface DeliverEventParams {
+  recipients: readonly ListenerEntry[];
+  event: ProviderEvent;
+  isClosed: () => boolean;
+}
+
+interface TryDeliverSyncParams {
+  recipients: readonly ListenerEntry[];
+  event: ProviderEvent;
+  platform: NodeJS.Platform;
+  isClosed: () => boolean;
+}
+
+interface QueuedDeliveryParams {
+  previous: Promise<void>;
+  recipients: readonly ListenerEntry[];
+  event: ProviderEvent;
+}
+
+function deliverEventSync({ recipients, event, isClosed }: DeliverEventParams): void {
+  for (const entry of recipients) {
+    if (isClosed() || !entry.active) continue;
+    entry.listener(event);
+  }
+}
+
+function deliverEventAsync({ recipients, event, isClosed }: DeliverEventParams): void {
+  for (const entry of recipients) {
+    if (isClosed() || !entry.active) continue;
+    invokeAsyncListener(entry.listener, event);
+  }
+}
+
+function resolveEventSync(event: ProviderEvent, platform: NodeJS.Platform): ProviderEvent | null {
+  if (event.type !== "sessions") return event;
+  return resolveSessionsEventSync(event, platform);
+}
+
+function tryDeliverSync({ recipients, event, platform, isClosed }: TryDeliverSyncParams): boolean {
+  const syncEvent = resolveEventSync(event, platform);
+  if (syncEvent === null) return false;
+  deliverEventSync({ recipients, event: syncEvent, isClosed });
+  return true;
+}
+
+async function resolveQueuedEvent(
+  event: ProviderEvent,
+  options: NormalizeListedCwdOptions,
+): Promise<ProviderEvent> {
+  if (event.type !== "sessions") return event;
+  return await normalizeSessionsEvent(event, options);
+}
+
+export function wrapListedSessionCwdConnection(
+  connection: ProviderConnection,
+  options: NormalizeListedCwdOptions = {},
+): ProviderConnection {
+  const platform = options.platform ?? process.platform;
+  const listeners = new Set<ListenerEntry>();
+  let closed = false;
+  let closePromise: Promise<void> | null = null;
+  let pending: Promise<void> | null = null;
+  function isClosed(): boolean {
+    return closed;
+  }
+
+  function clearPending(promise: Promise<void>): void {
+    if (pending === promise) pending = null;
+  }
+
+  async function runQueuedDelivery({
+    previous,
+    recipients,
+    event,
+  }: QueuedDeliveryParams): Promise<void> {
+    await previous;
+    if (closed) return;
+    const delivered = await resolveQueuedEvent(event, options);
+    if (closed) return;
+    deliverEventAsync({ recipients, event: delivered, isClosed });
+  }
+
+  function handleUpstreamEvent(event: ProviderEvent): void {
+    if (closed || listeners.size === 0) return;
+    const recipients = [...listeners];
+    if (pending === null && tryDeliverSync({ recipients, event, platform, isClosed })) return;
+    const previous = pending ?? Promise.resolve();
+    const next = runQueuedDelivery({ previous, recipients, event }).finally(() =>
+      clearPending(next),
+    );
+    pending = next;
+  }
+
+  const upstreamUnsubscribe = connection.onEvent(handleUpstreamEvent);
+
+  return {
+    version: connection.version,
+    capabilities: connection.capabilities,
+    send: (input) => connection.send(input),
+    onEvent(listener) {
+      if (closed) return () => {};
+      const entry: ListenerEntry = { active: true, listener };
+      listeners.add(entry);
+      return () => {
+        entry.active = false;
+        listeners.delete(entry);
+      };
+    },
+    close() {
+      if (closePromise) return closePromise;
+      closed = true;
+      upstreamUnsubscribe();
+      for (const entry of listeners) entry.active = false;
+      listeners.clear();
+      closePromise = connection.close();
+      return closePromise;
+    },
+  };
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -234,6 +539,9 @@ export function createAntigravityProvider(): ProviderRegistration {
   });
   return {
     ...provider,
+    async connect(request) {
+      return wrapListedSessionCwdConnection(await provider.connect(request));
+    },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
     installation: {
