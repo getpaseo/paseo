@@ -67,8 +67,9 @@ export function fitContentSize(
   );
   const fitScale = Math.min(availableWidth / content.width, availableHeight / content.height);
   return {
-    width: content.width * fitScale,
-    height: content.height * fitScale,
+    // A fitted edge can round past the available size after scaling.
+    width: Math.min(availableWidth, content.width * fitScale),
+    height: Math.min(availableHeight, content.height * fitScale),
   };
 }
 

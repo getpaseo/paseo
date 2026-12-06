@@ -41,7 +41,6 @@ async function wheelZoomIn() {
 }
 
 const CONTENT_SIZE = { width: 1600, height: 1000 };
-const FIT = { padding: 100 };
 const VIEWPORT_STYLE = { flex: 1 };
 const FILL_STYLE = { width: "100%", height: "100%", background: "#3a7" };
 
@@ -49,16 +48,19 @@ describe("ZoomableViewport cursor", () => {
   let host: HTMLDivElement;
   let root: Root;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     host = document.createElement("div");
     host.style.cssText = "position:fixed;left:0;top:0;width:800px;height:600px;display:flex;";
     document.body.appendChild(host);
     root = createRoot(host);
+  });
+
+  async function renderViewport(contentSize = CONTENT_SIZE, fit?: { padding: number }) {
     await act(async () => {
       root.render(
         <ZoomableViewport
-          contentSize={CONTENT_SIZE}
-          fit={FIT}
+          contentSize={contentSize}
+          fit={fit}
           style={VIEWPORT_STYLE}
           testID="viewport"
           wheelActivation="always"
@@ -68,7 +70,7 @@ describe("ZoomableViewport cursor", () => {
       );
     });
     await settle();
-  });
+  }
 
   afterEach(() => {
     act(() => root.unmount());
@@ -76,6 +78,8 @@ describe("ZoomableViewport cursor", () => {
   });
 
   it("shows grab only once the zoomed image overflows the viewport", async () => {
+    await renderViewport(CONTENT_SIZE, { padding: 100 });
+
     // Fitted to 600x375 inside 800x600.
     expect(cursor()).toBe("default");
 
@@ -83,6 +87,14 @@ describe("ZoomableViewport cursor", () => {
     expect(cursor()).toBe("default");
 
     await wheelZoomIn(); // ~156%: 938x586, overflows width.
+    expect(cursor()).toBe("grab");
+  });
+
+  it("keeps the cursor at default when an unpadded image fits at 100%", async () => {
+    await renderViewport({ width: 1060, height: 600 });
+    expect(cursor()).toBe("default");
+
+    await wheelZoomIn();
     expect(cursor()).toBe("grab");
   });
 });
