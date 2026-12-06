@@ -31,6 +31,8 @@ export interface PaseoToolResult {
 export interface PaseoToolConfig {
   title?: string;
   description?: string;
+  /** Asks providers that defer MCP tools (Claude Code's tool search) to load this one upfront. */
+  alwaysLoad?: boolean;
   inputSchema?: z.ZodRawShape | z.ZodType;
   outputSchema?: z.ZodRawShape;
 }
