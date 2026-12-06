@@ -25,19 +25,39 @@ const defaultNavigateToHostWorkspaceRouteDeps: NavigateToHostWorkspaceRouteDeps 
 let rootNavigationRef: NavigationContainerRefWithCurrent<ReactNavigation.RootParamList> | null =
   null;
 let pendingIntent: { route: string; deps: NavigateToHostWorkspaceRouteDeps } | null = null;
+const focusListeners = new Set<() => void>();
 
 export function registerWorkspaceRouteNavigationRef(
   ref: NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>,
 ): () => void {
   rootNavigationRef = ref;
-  const unsubscribe = ref.addListener("ready", flushPendingIntent);
+  const unsubscribeReady = ref.addListener("ready", () => {
+    flushPendingIntent();
+    notifyFocusListeners();
+  });
+  const unsubscribeState = ref.addListener("state", notifyFocusListeners);
   flushPendingIntent();
+  notifyFocusListeners();
   return () => {
-    unsubscribe();
+    unsubscribeReady();
+    unsubscribeState();
     if (rootNavigationRef === ref) {
       rootNavigationRef = null;
+      notifyFocusListeners();
     }
   };
+}
+
+/** Calls `listener` when what `getFocusedWorkspaceSelection` returns may have changed. */
+export function subscribeFocusedWorkspaceSelection(listener: () => void): () => void {
+  focusListeners.add(listener);
+  return () => {
+    focusListeners.delete(listener);
+  };
+}
+
+function notifyFocusListeners(): void {
+  for (const listener of focusListeners) listener();
 }
 
 /**

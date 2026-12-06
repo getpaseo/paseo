@@ -3,7 +3,11 @@
  * revealing belong to the layout store and `workspace-tabs`, so what a plugin does behaves as the
  * same action in the UI.
  */
-import type { PluginWorkspaceLayout, PluginWorkspaceLayoutState } from "@getpaseo/plugin/client";
+import type {
+  PluginWorkspaceLayout,
+  PluginWorkspaceLayoutState,
+  PluginWorkspaceOpenedEvent,
+} from "@getpaseo/plugin/client";
 import type { PluginWorkspaceLayoutSource } from "@getpaseo/plugin/client/host";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { InstalledPlugin } from "../types";
@@ -17,6 +21,7 @@ import {
   showExplorer,
   toggleExplorer,
 } from "./internal/commands";
+import { watchOpenedWorkspaces } from "./internal/opened";
 import { resolvePanel } from "./internal/panels";
 import { readState, subscribeStateSources, UNAVAILABLE_STATE } from "./internal/state";
 import { findWorkspace, requireWorkspace } from "./internal/workspace";
@@ -43,6 +48,31 @@ export function pluginWorkspaceLayoutSource(plugin: InstalledPlugin): PluginWork
     sources.set(lifetime, source);
   }
   return source;
+}
+
+/**
+ * Runs `handler` for `client.on("workspace.opened")`: once for each workspace of the plugin's host
+ * that is opened on this client, until the cleanup runs or the plugin stops. A handler that throws
+ * or rejects is logged, so the plugin's other handlers still run.
+ */
+export function onWorkspaceOpened(
+  plugin: InstalledPlugin,
+  handler: (event: PluginWorkspaceOpenedEvent) => void | Promise<void>,
+): () => void {
+  const report = (error: unknown) => {
+    console.warn(
+      `[Plugins] workspace.opened handler failed for ${plugin.serverId}/${plugin.id}`,
+      error,
+    );
+  };
+  return watchOpenedWorkspaces(plugin.serverId, plugin.lifetime.signal, (workspaceId) => {
+    try {
+      const layout = pluginWorkspaceLayoutSource(plugin).layout(workspaceId);
+      void Promise.resolve(handler({ workspaceId, layout })).catch(report);
+    } catch (error) {
+      report(error);
+    }
+  });
 }
 
 // No method reads `this`: plugins pass them around as plain functions.

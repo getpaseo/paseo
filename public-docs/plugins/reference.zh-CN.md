@@ -2053,6 +2053,36 @@ async onSelect({ paseo, workspace, workspaceLayout }) {
 对于新终端和没有父级的新 Agent，Paseo 会自行添加标签页。这可能发生在你的 `open` 运行之前，而 `open` 会让已打开的标签页留在原处。
 要把这样的标签页放到指定位置，请调用 `move`。用 `parent` 创建的子 Agent 不会自动获得标签页。
 
+### 在工作区打开时编排 {#arrange-a-workspace-when-it-opens}
+
+当插件所在主机的一个工作区显示在此客户端上、且其布局可以编排时，`client.on("workspace.opened", handler)`
+会调用 `handler({ workspaceId, layout })`。`layout` 就是 `client.workspaceLayout(workspaceId)` 返回的句柄。
+`on` 返回用于移除该处理函数的清理函数。需要高于 0.19.2 的 Paseo 应用。请将
+[`requirements.app`](#requirements) 设置为 `>0.19.2`。
+
+```ts
+export default function contribute(client: PluginClientContext) {
+  client.addWorkspacePanel({
+    id: "notes",
+    title: "Notes",
+    icon: "NotebookPen",
+    locations: ["explorer"],
+    Component: NotesPanel,
+  });
+  return client.on("workspace.opened", ({ layout }) => {
+    layout.open({ panelId: "notes" }, { placement: { type: "explorer" }, intent: "background" });
+  });
+}
+```
+
+- 插件运行期间，处理函数对每个工作区只运行一次。切换到另一个工作区再切回来，不会再次调用它。
+- 在某个工作区显示时添加的处理函数，会在 `on` 返回之后收到该工作区。插件启动时入口函数添加的处理函数也是如此，
+  因此处理函数可以打开你自己的面板。
+- 处理函数只针对插件所在主机上、用户在此客户端打开的工作区运行。在另一台设备上创建的工作区，要等用户在这里打开后才会调用它。
+- 插件重新加载后会再次运行，应用重新加载后也一样。此时处理函数会再次收到当前显示的工作区。请让处理函数保持幂等：
+  `open` 会复用同一面板和 `identity` 键的已打开标签页。
+- 处理函数抛出错误或被拒绝时，Paseo 会记录该错误，并仍然调用其他处理函数。插件停止时，Paseo 会移除剩余的处理函数。
+
 ## 文件面板 {#file-panels}
 
 注册一个组件，把文件渲染为文件标签页的主体。组件会收到所选主机上该文件的句柄，远程主机也一样。由组件读取文件、显示自己的加载状态，并在用户编辑时写回文件。面板报告有未保存更改时，标签页会显示一个圆点。

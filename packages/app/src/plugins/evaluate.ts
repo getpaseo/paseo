@@ -16,6 +16,7 @@ import * as Zod from "zod";
 import { type PluginCleanup } from "@getpaseo/plugin";
 import {
   type PluginClientContext,
+  type PluginClientEvents,
   type PluginAgentPanelContribution,
   type PluginPanelParamsSchema,
   type PluginWorkspacePanelContribution as WorkspacePanelInput,
@@ -118,6 +119,11 @@ function requireScreenTitle(screenId: string, title: unknown): PluginScreenTitle
   throw new Error(`Screen ${screenId} needs a title: a non-empty string or a function of params`);
 }
 
+// Every name `client.on` takes. `satisfies` keeps it in step with `PluginClientEvents`.
+const CLIENT_EVENTS = {
+  "workspace.opened": true,
+} as const satisfies Record<keyof PluginClientEvents, true>;
+
 export type PluginClientRuntime = Pick<
   PluginClientContext,
   | "i18n"
@@ -130,6 +136,7 @@ export type PluginClientRuntime = Pick<
   | "composers"
   | "openPanel"
   | "workspaceLayout"
+  | "on"
   | "subscribe"
   | "addComposerPill"
   | "addHeaderButton"
@@ -232,6 +239,18 @@ export function runPluginClientBundle(
       },
       remove,
     };
+  }
+  /** Runs `release` when the author calls the returned cleanup or the plugin stops, once. */
+  function track(release: () => void): PluginCleanup {
+    let active = true;
+    const remove = () => {
+      if (!active) return;
+      active = false;
+      release();
+      removals.delete(remove);
+    };
+    removals.add(remove);
+    return remove;
   }
   /** An action this plugin has added, by bare id; anything else is an author error. */
   function requireAction(value: unknown): string {
@@ -780,6 +799,16 @@ export function runPluginClientBundle(
         throw new Error("onNotificationOpen takes a callback function");
       }
       return register(collector.notificationOpenHandlers, handler, () => {});
+    },
+    on(name, handler) {
+      if (typeof name !== "string" || !Object.hasOwn(CLIENT_EVENTS, name)) {
+        throw new Error(`Unknown client event: ${String(name)}`);
+      }
+      if (typeof handler !== "function") {
+        throw new Error(`on("${name}") takes a callback function`);
+      }
+      if (stopped) throw new Error("Plugin has stopped");
+      return track(runtime.on(name, handler));
     },
     addComposerPill(contribution) {
       if (stopped) throw new Error("Plugin has stopped");
