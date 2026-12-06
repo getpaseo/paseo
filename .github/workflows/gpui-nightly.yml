@@ -480,15 +480,15 @@ jobs:
                 while IFS=$'\t' read -r orig_id orig_name; do
                   [[ -n "$orig_id" ]] || continue
                   if awk -F'\t' -v id="$orig_id" -v name="$orig_name" '$1 == id && $2 == name { found = 1; exit } END { exit !found }' <<< "$current_assets"; then
-                    continue
-                  fi
-                  if [[ -f "${backup_dir}/${orig_name}" ]]; then
-                    if ! gh release upload "$tag" "${backup_dir}/${orig_name}" --clobber --repo "$repo" > /dev/null; then
-                      echo "::error::Failed to restore release asset ${orig_name}" >&2
-                      restore_failed="true"
-                    fi
+                    rm -f "${backup_dir}/${orig_name}"
                   fi
                 done <<< "$existing_assets"
+                if compgen -G "${backup_dir}/*" > /dev/null; then
+                  if ! node scripts/upload-release-assets.mjs "$tag" "$backup_dir" "$repo" > /dev/null; then
+                    echo "::error::Failed to restore replaced release assets" >&2
+                    restore_failed="true"
+                  fi
+                fi
                 while IFS=$'\t' read -r asset_id asset_name; do
                   [[ -n "$asset_id" ]] || continue
                   if ! awk -F'\t' -v target="$asset_name" '$2 == target { found = 1; exit } END { exit !found }' <<< "$existing_assets"; then
