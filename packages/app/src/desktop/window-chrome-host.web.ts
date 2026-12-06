@@ -1,7 +1,7 @@
-import { getIsElectronRuntime } from "@/constants/layout";
 import { getDesktopWindow } from "@/desktop/electron/window";
 import {
   getDesktopWindowChromeMode,
+  isElectronRuntime,
   type DesktopWindowBridge,
   type DesktopWindowChromeMode,
 } from "@/desktop/host";
@@ -24,7 +24,7 @@ export interface ElectronWindowChromeDeps {
 }
 
 const DEFAULT_ELECTRON_DEPS: ElectronWindowChromeDeps = {
-  isElectronRuntime: getIsElectronRuntime,
+  isElectronRuntime,
   getChromeMode: getDesktopWindowChromeMode,
   getWindow: getDesktopWindow,
 };
@@ -38,22 +38,30 @@ export function createElectronWindowChromeHost(
   const listeners = new Set<() => void>();
   const readCurrentMode = () => (deps.isElectronRuntime() ? deps.getChromeMode() : null);
 
-  let snapshot: DesktopWindowChromeSnapshot = {
-    mode: readCurrentMode(),
-    isFullscreen: false,
-    isMaximized: false,
-  };
+  let snapshot: DesktopWindowChromeSnapshot | null = null;
   let connectionGeneration = 0;
   let connecting = false;
   let disposeResize: (() => void) | undefined;
   let retryCount = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
+  function ensureSnapshot(): DesktopWindowChromeSnapshot {
+    if (snapshot === null) {
+      snapshot = {
+        mode: readCurrentMode(),
+        isFullscreen: false,
+        isMaximized: false,
+      };
+    }
+    return snapshot;
+  }
+
   function setSnapshot(next: DesktopWindowChromeSnapshot): void {
+    const current = ensureSnapshot();
     if (
-      snapshot.mode === next.mode &&
-      snapshot.isFullscreen === next.isFullscreen &&
-      snapshot.isMaximized === next.isMaximized
+      current.mode === next.mode &&
+      current.isFullscreen === next.isFullscreen &&
+      current.isMaximized === next.isMaximized
     ) {
       return;
     }
@@ -154,10 +162,11 @@ export function createElectronWindowChromeHost(
           return;
         }
         disposeResize = nextDispose;
+        const current = ensureSnapshot();
         setSnapshot({
           mode: readCurrentMode(),
-          isFullscreen: snapshot.isFullscreen,
-          isMaximized: snapshot.isMaximized,
+          isFullscreen: current.isFullscreen,
+          isMaximized: current.isMaximized,
         });
         await syncWindowState();
       } catch (error) {
@@ -177,9 +186,10 @@ export function createElectronWindowChromeHost(
 
   return {
     getSnapshot() {
+      const current = ensureSnapshot();
       if (!disposeResize) {
         const mode = readCurrentMode();
-        if (mode !== snapshot.mode) {
+        if (mode !== current.mode) {
           snapshot = {
             mode,
             isFullscreen: false,
@@ -187,7 +197,7 @@ export function createElectronWindowChromeHost(
           };
         }
       }
-      return snapshot;
+      return ensureSnapshot();
     },
     subscribe(listener) {
       listeners.add(listener);
