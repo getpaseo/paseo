@@ -57,6 +57,8 @@ const mockState = vi.hoisted(() => {
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
     codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
+    codexNativeRenameCalls: [] as Array<{ handle: unknown; title: string }>,
+    codexSessionSetTitleCalls: [] as string[],
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
@@ -71,6 +73,8 @@ const mockState = vi.hoisted(() => {
       this.runtimeModels.clear();
       this.cursorListFeaturesConfigs = [];
       this.codexNativeArchiveCalls = [];
+      this.codexNativeRenameCalls = [];
+      this.codexSessionSetTitleCalls = [];
     },
   };
 });
@@ -154,8 +158,28 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
       mockState.constructorArgs.codex.push({ runtimeSettings });
     }
 
-    async createSession(): Promise<never> {
-      throw new Error("not implemented");
+    async createSession() {
+      return {
+        provider: this.provider,
+        id: "thread-1",
+        capabilities: this.capabilities,
+        run: async () => ({ sessionId: "thread-1", finalText: "", timeline: [] }),
+        startTurn: async () => ({ turnId: "turn-1" }),
+        subscribe: () => () => undefined,
+        async *streamHistory() {},
+        getRuntimeInfo: async () => ({ provider: this.provider, sessionId: "thread-1" }),
+        getAvailableModes: async () => [],
+        getCurrentMode: async () => null,
+        setMode: async () => undefined,
+        getPendingPermissions: () => [],
+        respondToPermission: async () => undefined,
+        describePersistence: () => ({ provider: this.provider, sessionId: "thread-1" }),
+        interrupt: async () => undefined,
+        close: async () => undefined,
+        setTitle: async (title: string) => {
+          mockState.codexSessionSetTitleCalls.push(title);
+        },
+      };
     }
 
     async resumeSession(): Promise<never> {
@@ -175,6 +199,10 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
 
     async unarchiveNativeSession(handle: unknown): Promise<void> {
       mockState.codexNativeArchiveCalls.push({ state: "restore", handle });
+    }
+
+    async renameNativeSession(handle: unknown, title: string): Promise<void> {
+      mockState.codexNativeRenameCalls.push({ handle, title });
     }
 
     async isAvailable(): Promise<boolean> {
@@ -642,6 +670,23 @@ test("new provider extending codex archives and unarchives its native sessions",
   expect(mockState.codexNativeArchiveCalls).toEqual([
     { state: "archive", handle: { ...handle, provider: "codex" } },
     { state: "restore", handle: { ...handle, provider: "codex" } },
+  ]);
+});
+
+test("new provider extending codex forwards session.setTitle and client.renameNativeSession", async () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { "my-codex": { extends: "codex", label: "My Codex" } },
+  });
+  const client = registry["my-codex"].createClient(logger);
+  const handle = { provider: "my-codex", sessionId: "thread-1", nativeHandle: "thread-1" };
+
+  const session = await client.createSession({ provider: "my-codex", cwd: "/workspace" });
+  await session.setTitle?.("Custom live title");
+  await client.renameNativeSession?.(handle, "Custom offline title");
+
+  expect(mockState.codexSessionSetTitleCalls).toEqual(["Custom live title"]);
+  expect(mockState.codexNativeRenameCalls).toEqual([
+    { handle: { ...handle, provider: "codex" }, title: "Custom offline title" },
   ]);
 });
 

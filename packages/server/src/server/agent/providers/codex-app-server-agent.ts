@@ -187,8 +187,35 @@ function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolea
   return message.includes(`no archived rollout found for thread id ${threadId}`);
 }
 
+const CODEX_JSON_RPC_METHOD_NOT_FOUND = -32601;
+
+function isCodexMethodNotFoundError(error: unknown): boolean {
+  return error instanceof CodexAppServerRpcError && error.code === CODEX_JSON_RPC_METHOD_NOT_FOUND;
+}
+
+function normalizeCodexThreadName(title: string | null | undefined): string | null {
+  if (typeof title !== "string") return null;
+  const trimmed = title.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveCodexNativeTitleSyncEnabled(input: {
+  ephemeral: boolean;
+  internal?: boolean;
+  disableNativeTitleSync?: boolean;
+}): boolean {
+  return !input.ephemeral && !input.internal && input.disableNativeTitleSync !== true;
+}
+
+interface CodexNativeTitleThreadState {
+  pendingTitle: string | null;
+  syncedTitle: string | null;
+  lane: Promise<void>;
+}
+
 const TURN_START_TIMEOUT_MS = 90 * 1000;
 const INTERRUPT_TIMEOUT_MS = 2_000;
+const CODEX_THREAD_NAME_SET_TIMEOUT_MS = 10_000;
 // `turn/interrupt` ends a turn but leaves the shell commands it started running.
 // Each terminate is bounded by the first constant. A turn start waits for the
 // interrupted turn's commands to end, at most the interrupt's own bound plus one
@@ -3961,6 +3988,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   private readonly usageSessionKey = randomUUID();
   private readonly harnessEnvironment: Record<string, string>;
   private readImportedSettings: boolean;
+  private syncNativeTitleEnabled = false;
+  private threadNameSetSupported = true;
+  private latestNativeTitle: string | null = null;
+  private unsavedPendingNativeTitle: string | null = null;
+  private readonly nativeTitleByThreadId = new Map<string, CodexNativeTitleThreadState>();
 
   usageSession() {
     if (this.closed) return null;
@@ -3984,9 +4016,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly autoReviewEnabled: boolean = false,
     private readonly agentId?: string,
     private readonly initialResumePurpose: "interactive" | "history" = "interactive",
-    importOptions?: { readImportedSettings: boolean },
+    sessionOptions?: {
+      readImportedSettings?: boolean;
+      initialNativeTitle?: string | null;
+      currentNativeTitle?: string | null;
+      disableNativeTitleSync?: boolean;
+    },
   ) {
-    this.readImportedSettings = importOptions?.readImportedSettings ?? false;
+    this.readImportedSettings = sessionOptions?.readImportedSettings ?? false;
     this.logger = logger.child({
       module: "agent",
       provider: CODEX_PROVIDER,
@@ -4018,6 +4055,36 @@ export class CodexAppServerAgentSession implements AgentSession {
       // Resuming can start a goal before the caller receives the session.
       if (this.initialResumePurpose === "interactive") this.startupEvents = [];
     }
+    this.initializeNativeTitleState(config, sessionOptions);
+  }
+
+  private initializeNativeTitleState(
+    config: AgentSessionConfig,
+    sessionOptions?: {
+      initialNativeTitle?: string | null;
+      currentNativeTitle?: string | null;
+      disableNativeTitleSync?: boolean;
+    },
+  ): void {
+    this.syncNativeTitleEnabled = resolveCodexNativeTitleSyncEnabled({
+      ephemeral: this.ephemeral,
+      internal: config.internal,
+      disableNativeTitleSync: sessionOptions?.disableNativeTitleSync,
+    });
+    if (!this.syncNativeTitleEnabled) return;
+    if (this.resumeHandle?.sessionId) {
+      // Passive resume must never overwrite Codex's native thread name; retain the current
+      // Paseo title only so a later rewind fork can apply it to the newly forked thread.
+      this.latestNativeTitle =
+        normalizeCodexThreadName(sessionOptions?.currentNativeTitle) ??
+        normalizeCodexThreadName(config.title);
+      return;
+    }
+    const initialTitle =
+      normalizeCodexThreadName(sessionOptions?.initialNativeTitle) ??
+      normalizeCodexThreadName(config.title);
+    this.latestNativeTitle = initialTitle;
+    this.unsavedPendingNativeTitle = initialTitle;
   }
 
   get id(): string | null {
@@ -4080,6 +4147,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       throw this.createClosedError();
     }
     this.client = client;
+    this.threadNameSetSupported = true;
     // Resume can emit autonomous commands before connection setup finishes. Their
     // ownership must live for the whole connection, including startup notifications.
     this.background.start({ client, thread: null });
@@ -5725,6 +5793,11 @@ export class CodexAppServerAgentSession implements AgentSession {
           this.cachedRuntimeInfo = null;
           this.stagedHistory = await this.readThreadHistory(client);
           this.reconcileAsyncQuestionsAfterRewind(this.stagedHistory.timeline);
+          const titleForFork = this.unsavedPendingNativeTitle ?? this.latestNativeTitle;
+          if (titleForFork) {
+            this.unsavedPendingNativeTitle = null;
+            await this.enqueueNativeTitleSync(threadId, titleForFork);
+          }
         },
       });
     } catch (error) {
@@ -5979,6 +6052,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.unsavedPendingNativeTitle = null;
+    for (const state of this.nativeTitleByThreadId.values()) {
+      state.pendingTitle = null;
+    }
     this.startupAbort.abort(this.createClosedError());
     this.background.stop();
     this.clearPendingPermissions();
@@ -7185,6 +7262,86 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
 
+  async setTitle(title: string): Promise<void> {
+    if (!this.syncNativeTitleEnabled || !this.threadNameSetSupported || this.closed) return;
+    const normalizedTitle = normalizeCodexThreadName(title);
+    if (!normalizedTitle) return;
+    this.latestNativeTitle = normalizedTitle;
+    const savedThreadId = this.savedThreadId;
+    if (!savedThreadId) {
+      this.unsavedPendingNativeTitle = normalizedTitle;
+      return;
+    }
+    this.unsavedPendingNativeTitle = null;
+    await this.enqueueNativeTitleSync(savedThreadId, normalizedTitle);
+  }
+
+  private getNativeTitleThreadState(threadId: string): CodexNativeTitleThreadState {
+    let state = this.nativeTitleByThreadId.get(threadId);
+    if (!state) {
+      state = {
+        pendingTitle: null,
+        syncedTitle: null,
+        lane: Promise.resolve(),
+      };
+      this.nativeTitleByThreadId.set(threadId, state);
+    }
+    return state;
+  }
+
+  private enqueueNativeTitleSync(threadId: string, title: string): Promise<void> {
+    if (!this.syncNativeTitleEnabled || !this.threadNameSetSupported || this.closed) {
+      return Promise.resolve();
+    }
+    const state = this.getNativeTitleThreadState(threadId);
+    if (state.pendingTitle === null && state.syncedTitle === title) {
+      return state.lane;
+    }
+    state.pendingTitle = title;
+    state.lane = state.lane.then(() => this.drainNativeTitleSync(threadId, state));
+    return state.lane;
+  }
+
+  private async drainNativeTitleSync(
+    threadId: string,
+    state: CodexNativeTitleThreadState,
+  ): Promise<void> {
+    while (state.pendingTitle !== null) {
+      if (this.closed || !this.client || this.client.isDisposed() || !this.threadNameSetSupported) {
+        state.pendingTitle = null;
+        return;
+      }
+      const nextTitle = state.pendingTitle;
+      state.pendingTitle = null;
+      if (state.syncedTitle === nextTitle) continue;
+      const client = this.client;
+      try {
+        await client.request(
+          "thread/name/set",
+          { threadId, name: nextTitle },
+          CODEX_THREAD_NAME_SET_TIMEOUT_MS,
+        );
+        state.syncedTitle = nextTitle;
+      } catch (error) {
+        if (isCodexMethodNotFoundError(error)) {
+          this.threadNameSetSupported = false;
+          this.unsavedPendingNativeTitle = null;
+          for (const entry of this.nativeTitleByThreadId.values()) {
+            entry.pendingTitle = null;
+          }
+          this.logger.debug(
+            { threadId },
+            "Codex app-server does not support thread/name/set; skipping native title sync for this session",
+          );
+          return;
+        }
+        if (!this.closed) {
+          this.logger.warn({ err: error, threadId }, "Failed to sync Codex thread title");
+        }
+      }
+    }
+  }
+
   // Codex has written the rollout by the time it announces a thread's turn, including a
   // goal's or a compaction's. From here on the thread can be reported and resumed.
   private markCurrentThreadSaved(threadId: string | null): void {
@@ -7194,6 +7351,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.savedThreadId = current;
     this.cachedRuntimeInfo = null;
     this.emitEvent({ type: "thread_started", provider: CODEX_PROVIDER, sessionId: current });
+    const pendingTitle = this.unsavedPendingNativeTitle;
+    if (pendingTitle) {
+      this.unsavedPendingNativeTitle = null;
+      void this.enqueueNativeTitleSync(current, pendingTitle);
+    }
   }
 
   private handleTurnCompletedNotification(
@@ -8619,6 +8781,12 @@ export class CodexAppServerAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       wrap: launchContext?.wrap,
     });
+    const disableNativeTitleSync =
+      options?.persistSession === false || sessionConfig.internal === true;
+    const initialNativeTitle = disableNativeTitleSync
+      ? null
+      : (normalizeCodexThreadName(launchContext?.title) ??
+        normalizeCodexThreadName(sessionConfig.title));
     const session = new CodexAppServerAgentSession(
       sessionConfig,
       null,
@@ -8634,6 +8802,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       autoReviewEnabled,
       launchContext?.agentId,
       "interactive",
+      { initialNativeTitle, disableNativeTitleSync },
     );
     await session.connect();
     return session;
@@ -8677,6 +8846,10 @@ export class CodexAppServerAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       wrap: launchContext?.wrap,
     });
+    const disableNativeTitleSync = merged.internal === true;
+    const currentNativeTitle = disableNativeTitleSync
+      ? null
+      : (normalizeCodexThreadName(launchContext?.title) ?? normalizeCodexThreadName(merged.title));
     const session = new CodexAppServerAgentSession(
       merged,
       handle,
@@ -8692,7 +8865,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       autoReviewEnabled,
       launchContext?.agentId,
       options?.purpose ?? "interactive",
-      { readImportedSettings },
+      { readImportedSettings, currentNativeTitle, disableNativeTitleSync },
     );
     await session.connect();
     return session;
@@ -8870,6 +9043,33 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.updateNativeThreadArchiveState(handle, "restore");
+  }
+
+  async renameNativeSession(handle: AgentPersistenceHandle, title: string): Promise<void> {
+    const threadId = handle.nativeHandle ?? handle.sessionId;
+    const normalizedTitle = normalizeCodexThreadName(title);
+    if (!threadId || !normalizedTitle) return;
+
+    const client = await this.startAppServer();
+
+    try {
+      await client.request(
+        "thread/name/set",
+        { threadId, name: normalizedTitle },
+        CODEX_THREAD_NAME_SET_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (isCodexMethodNotFoundError(error)) {
+        this.logger.debug(
+          { threadId },
+          "Codex app-server does not support thread/name/set; skipping native rename",
+        );
+        return;
+      }
+      throw error;
+    } finally {
+      await client.dispose();
+    }
   }
 
   private async updateNativeThreadArchiveState(

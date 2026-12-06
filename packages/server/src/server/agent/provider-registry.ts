@@ -511,6 +511,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     listCommands: inner.listCommands?.bind(inner),
     setModel: inner.setModel?.bind(inner),
     setThinkingOption: inner.setThinkingOption?.bind(inner),
+    setTitle: inner.setTitle?.bind(inner),
     applyOptions: inner.applyOptions?.bind(inner),
     revertConversation: inner.revertConversation?.bind(inner),
     revertFiles: inner.revertFiles?.bind(inner),
@@ -552,6 +553,7 @@ function wrapClientProvider(
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
+  const renameNativeSession = inner.renameNativeSession?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
   // Converted where it is used, so a malformed configured default fails the call that reads it
   // rather than the registry that holds every provider.
@@ -671,6 +673,10 @@ function wrapClientProvider(
       : undefined,
     unarchiveNativeSession: unarchiveNativeSession
       ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
+      : undefined,
+    renameNativeSession: renameNativeSession
+      ? async (handle, title) =>
+          await renameNativeSession({ ...handle, provider: inner.provider }, title)
       : undefined,
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     installation: inner.installation,

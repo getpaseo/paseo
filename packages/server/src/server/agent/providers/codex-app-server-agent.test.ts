@@ -9984,3 +9984,426 @@ describe("legacy empty additions", () => {
     expect(item.detail.unifiedDiff).toContain("diff --git a/second.txt b/second.txt");
   });
 });
+
+describe("Codex native thread title synchronization", () => {
+  test("flushes the initial launchContext title via thread/name/set once the root thread is saved", async () => {
+    const nameSetRequests: Array<unknown> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        nameSetRequests.push(params);
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "  Fix sidebar title sync  ",
+    });
+
+    await session.startTurn("Fix sidebar title sync");
+    expect(nameSetRequests).toEqual([]);
+
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await expect(appServer.waitForRequest("thread/name/set")).resolves.toEqual({
+      threadId: "thread-1",
+      name: "Fix sidebar title sync",
+    });
+    expect(nameSetRequests).toEqual([{ threadId: "thread-1", name: "Fix sidebar title sync" }]);
+
+    appServer.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("handles both arrival orders: title set before save and title set after save", async () => {
+    // Arrival order 1: explicit setTitle arrives before the root thread is marked saved.
+    const beforeSaveRequests: Array<unknown> = [];
+    const beforeSaveServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        beforeSaveRequests.push(params);
+        return {};
+      },
+    });
+    const beforeSaveProvider = createProviderWithFakeAppServer(beforeSaveServer);
+    const beforeSaveSession = await beforeSaveProvider.createSession(
+      createConfig({ cwd: "/workspace/project", title: "Initial draft title" }),
+    );
+    await beforeSaveSession.setTitle?.("Edited before turn");
+    await beforeSaveSession.startTurn("hello");
+    expect(beforeSaveRequests).toEqual([]);
+
+    beforeSaveServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await expect(beforeSaveServer.waitForRequest("thread/name/set")).resolves.toEqual({
+      threadId: "thread-1",
+      name: "Edited before turn",
+    });
+    expect(beforeSaveRequests).toEqual([{ threadId: "thread-1", name: "Edited before turn" }]);
+    beforeSaveServer.assertNoErrors();
+    await beforeSaveSession.close();
+
+    // Arrival order 2: root thread is marked saved with no title, then setTitle arrives later.
+    const afterSaveRequests: Array<unknown> = [];
+    const afterSaveServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        afterSaveRequests.push(params);
+        return {};
+      },
+    });
+    const afterSaveProvider = createProviderWithFakeAppServer(afterSaveServer);
+    const afterSaveSession = await afterSaveProvider.createSession(
+      createConfig({ cwd: "/workspace/project" }),
+    );
+    await afterSaveSession.startTurn("hello");
+    afterSaveServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(afterSaveRequests).toEqual([]);
+
+    await afterSaveSession.setTitle?.("Renamed after save");
+    expect(afterSaveRequests).toEqual([{ threadId: "thread-1", name: "Renamed after save" }]);
+    afterSaveServer.assertNoErrors();
+    await afterSaveSession.close();
+  });
+
+  test("serializes writes on the same thread so a slow initial write cannot overwrite a newer rename", async () => {
+    const started: Array<{ threadId?: unknown; name?: unknown }> = [];
+    const finished: Array<string> = [];
+    let releaseFirstWrite!: () => void;
+    const firstWriteBlocked = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let firstWriteStarted!: () => void;
+    const firstWriteEntered = new Promise<void>((resolve) => {
+      firstWriteStarted = resolve;
+    });
+
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": async (params) => {
+        const record = params as { threadId?: unknown; name?: unknown };
+        started.push(record);
+        if (started.length === 1) {
+          firstWriteStarted();
+          await firstWriteBlocked;
+        }
+        finished.push(String(record.name));
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "Initial title",
+    });
+
+    await session.startTurn("hello");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await firstWriteEntered;
+
+    // Queue two rapid edits while the initial write is still in flight.
+    const middlePromise = session.setTitle?.("Intermediate title");
+    const finalPromise = session.setTitle?.("Final manual title");
+
+    // Second request must not be dispatched before the slow initial write finishes.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(started).toEqual([{ threadId: "thread-1", name: "Initial title" }]);
+
+    releaseFirstWrite();
+    await Promise.all([middlePromise, finalPromise]);
+
+    expect(started).toEqual([
+      { threadId: "thread-1", name: "Initial title" },
+      { threadId: "thread-1", name: "Final manual title" },
+    ]);
+    expect(finished).toEqual(["Initial title", "Final manual title"]);
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("lets the first turn proceed on transient thread/name/set failure and still attempts later renames", async () => {
+    const attempts: Array<unknown> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        attempts.push(params);
+        if (attempts.length === 1) {
+          return Promise.reject(new Error("temporary sqlite lock"));
+        }
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "Initial title",
+    });
+
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await session.startTurn("hello");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await appServer.waitForRequest("thread/name/set");
+    appServer.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(events.some((event) => event.type === "turn_completed")).toBe(true);
+    expect(events.some((event) => event.type === "turn_failed")).toBe(false);
+
+    // Transient failure must not disable future explicit renames.
+    await session.setTitle?.("Recovered title");
+    expect(attempts).toEqual([
+      { threadId: "thread-1", name: "Initial title" },
+      { threadId: "thread-1", name: "Recovered title" },
+    ]);
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("stops sending thread/name/set for the session when an older server returns JSON-RPC -32601", async () => {
+    const attempts: Array<unknown> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        attempts.push(params);
+        return {
+          __jsonRpcError: {
+            code: -32601,
+            message: "Method not found: thread/name/set",
+          },
+        };
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "Initial title",
+    });
+
+    await session.startTurn("hello");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await appServer.waitForRequest("thread/name/set");
+    // Wait for the -32601 rejection to settle on the session lane.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    await session.setTitle?.("Should be skipped");
+    expect(attempts).toEqual([{ threadId: "thread-1", name: "Initial title" }]);
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("preserves native titles on passive resume and syncs only on explicit rename or rewind fork", async () => {
+    const nameSetRequests: Array<unknown> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({ thread: { id: "thread-existing", turns: [] } }),
+      "thread/read": () => ({
+        thread: {
+          id: "thread-existing",
+          turns: [],
+        },
+      }),
+      "thread/name/set": (params) => {
+        nameSetRequests.push(params);
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.resumeSession(
+      { provider: "codex", sessionId: "thread-existing" },
+      createConfig({ cwd: "/workspace/project", title: "Paseo stored title" }),
+      { title: "Paseo stored title" },
+    );
+
+    // Passive resume must not send thread/name/set.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nameSetRequests).toEqual([]);
+
+    // Start a turn on the resumed thread: still no unsolicited overwrite.
+    await session.startTurn("follow-up");
+    appServer.startsTurn({ threadId: "thread-existing", turnId: "turn-1" });
+    emitCodexUserMessage(appServer, {
+      id: "codex-follow-up",
+      text: "follow-up",
+      threadId: "thread-existing",
+      turnId: "turn-1",
+    });
+    appServer.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nameSetRequests).toEqual([]);
+
+    // Rewinding forks a new thread, which inherits the current Paseo title.
+    await session.revertConversation?.({ messageId: "codex-follow-up" });
+    expect(nameSetRequests).toEqual([{ threadId: "forked-thread", name: "Paseo stored title" }]);
+
+    // Explicit rename updates the active (forked) thread.
+    await session.setTitle?.("Renamed after fork");
+    expect(nameSetRequests).toEqual([
+      { threadId: "forked-thread", name: "Paseo stored title" },
+      { threadId: "forked-thread", name: "Renamed after fork" },
+    ]);
+
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("applies current title to a rewind fork while keeping an in-flight write bound to the old thread id", async () => {
+    const nameSetRequests: Array<{ threadId?: unknown; name?: unknown }> = [];
+    let releaseOldWrite!: () => void;
+    const oldWriteBlocked = new Promise<void>((resolve) => {
+      releaseOldWrite = resolve;
+    });
+    let oldWriteEntered!: () => void;
+    const oldWriteStarted = new Promise<void>((resolve) => {
+      oldWriteEntered = resolve;
+    });
+
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": async (params) => {
+        const record = params as { threadId?: unknown; name?: unknown };
+        nameSetRequests.push(record);
+        if (record.threadId === "thread-1") {
+          oldWriteEntered();
+          await oldWriteBlocked;
+        }
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "Session Alpha",
+    });
+
+    await session.startTurn("first prompt");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await oldWriteStarted;
+    emitCodexUserMessage(appServer, { id: "codex-first", text: "first prompt" });
+    appServer.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Rewind while thread-1's write is still in flight; forked-thread must be named independently.
+    await session.revertConversation?.({ messageId: "codex-first" });
+
+    expect(nameSetRequests).toEqual([
+      { threadId: "thread-1", name: "Session Alpha" },
+      { threadId: "forked-thread", name: "Session Alpha" },
+    ]);
+
+    releaseOldWrite();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Subsequent rename targets only the forked thread.
+    await session.setTitle?.("Session Alpha Rewound");
+    expect(nameSetRequests).toEqual([
+      { threadId: "thread-1", name: "Session Alpha" },
+      { threadId: "forked-thread", name: "Session Alpha" },
+      { threadId: "forked-thread", name: "Session Alpha Rewound" },
+    ]);
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("excludes internal and ephemeral sessions from native thread naming", async () => {
+    const internalRequests: Array<unknown> = [];
+    const internalServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        internalRequests.push(params);
+        return {};
+      },
+    });
+    const internalProvider = createProviderWithFakeAppServer(internalServer);
+    const internalSession = await internalProvider.createSession(
+      createConfig({ cwd: "/workspace/project", internal: true, title: "Internal helper" }),
+      { title: "Internal helper" },
+    );
+    await internalSession.startTurn("generate title");
+    internalServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await internalSession.setTitle?.("Still internal");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(internalRequests).toEqual([]);
+    internalServer.assertNoErrors();
+    await internalSession.close();
+
+    const ephemeralRequests: Array<unknown> = [];
+    const ephemeralServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        ephemeralRequests.push(params);
+        return {};
+      },
+    });
+    const ephemeralProvider = createProviderWithFakeAppServer(ephemeralServer);
+    const ephemeralSession = await ephemeralProvider.createSession(
+      createConfig({ cwd: "/workspace/project", title: "Ephemeral helper" }),
+      { title: "Ephemeral helper" },
+      { persistSession: false },
+    );
+    await ephemeralSession.startTurn("ephemeral prompt");
+    ephemeralServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await ephemeralSession.setTitle?.("Still ephemeral");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ephemeralRequests).toEqual([]);
+    ephemeralServer.assertNoErrors();
+    await ephemeralSession.close();
+  });
+
+  test("renames an unloaded persisted Codex thread via renameNativeSession without resuming or starting a turn", async () => {
+    const threadRequests: Array<{ method: string; params: unknown }> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        threadRequests.push({ method: "thread/name/set", params });
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+
+    await provider.renameNativeSession(
+      {
+        provider: "codex",
+        sessionId: "persisted-thread-id",
+        nativeHandle: "native-thread-id",
+      },
+      "  Renamed Offline Tab  ",
+    );
+
+    expect(threadRequests).toEqual([
+      {
+        method: "thread/name/set",
+        params: { threadId: "native-thread-id", name: "Renamed Offline Tab" },
+      },
+    ]);
+    expect(
+      appServer
+        .requests()
+        .some((req) => req.method === "thread/resume" || req.method === "turn/start"),
+    ).toBe(false);
+    appServer.assertNoErrors();
+  });
+
+  test("renameNativeSession falls back to sessionId and ignores JSON-RPC -32601 on older servers", async () => {
+    const threadRequests: Array<{ method: string; params: unknown }> = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": (params) => {
+        threadRequests.push({ method: "thread/name/set", params });
+        return {
+          __jsonRpcError: {
+            code: -32601,
+            message: "Method not found: thread/name/set",
+          },
+        };
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+
+    await expect(
+      provider.renameNativeSession(
+        {
+          provider: "codex",
+          sessionId: "persisted-thread-id",
+        },
+        "Offline Rename",
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(threadRequests).toEqual([
+      {
+        method: "thread/name/set",
+        params: { threadId: "persisted-thread-id", name: "Offline Rename" },
+      },
+    ]);
+    appServer.assertNoErrors();
+  });
+});

@@ -4100,6 +4100,7 @@ export class AgentManager {
     this.touchUpdatedAt(agent);
     await this.persistSnapshot(agent, { title: normalizedTitle });
     this.emitState(agent, { persist: false });
+    await this.syncLiveOrStoredNativeTitle(agent, normalizedTitle);
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -4442,7 +4443,13 @@ export class AgentManager {
     }
 
     const record = await this.writeStoredMetadata(agentId, updates);
-    if (!record.internal) this.dispatchStoredAgentState(record);
+    if (!record.internal) {
+      this.dispatchStoredAgentState(record);
+      const normalizedTitle = updates.title?.trim();
+      if (normalizedTitle) {
+        await this.syncNativeTitle(record.provider, record.persistence, normalizedTitle);
+      }
+    }
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
@@ -8322,6 +8329,7 @@ export class AgentManager {
     const context: AgentLaunchContext = {
       agentId,
       wrap,
+      ...(opening?.title ? { title: opening.title } : {}),
       ...pluginPromptContext(appendSystemPrompt),
       mcpServers,
       mcpServerOwners,
@@ -8479,6 +8487,43 @@ export class AgentManager {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
         "Failed to archive native session (best-effort)",
+      );
+    }
+  }
+
+  private async syncLiveOrStoredNativeTitle(agent: LiveManagedAgent, title: string): Promise<void> {
+    if (agent.internal) return;
+    if (agent.session && !this.historySessions.has(agent.session)) {
+      if (!agent.session.setTitle) return;
+      try {
+        await agent.session.setTitle(title);
+      } catch (error) {
+        this.logger.warn(
+          { error, agentId: agent.id, provider: agent.provider },
+          "Failed to sync live session title (best-effort)",
+        );
+      }
+      return;
+    }
+    const persistence = agent.persistence ?? (await this.registry?.get(agent.id))?.persistence;
+    await this.syncNativeTitle(agent.provider, persistence, title);
+  }
+
+  private async syncNativeTitle(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+    title: string,
+  ): Promise<void> {
+    if (!persistence) return;
+    const client = this.clients.get(provider);
+    const rename = client?.renameNativeSession;
+    if (!rename) return;
+    try {
+      await rename.call(client, persistence, title);
+    } catch (error) {
+      this.logger.warn(
+        { error, provider, sessionId: persistence.sessionId },
+        "Failed to rename native session (best-effort)",
       );
     }
   }

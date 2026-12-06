@@ -6968,6 +6968,127 @@ test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
 });
 
+test("setTitle forwards title to live session best-effort and skips internal agents", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-live-title-sync-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+
+  const liveSetTitles: Array<{ agentId?: string; title: string }> = [];
+  const createLaunchTitles: Array<string | null | undefined> = [];
+  let failSetTitle = false;
+
+  class TitleSyncTestClient extends TestAgentClient {
+    override async createSession(
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      createLaunchTitles.push(launchContext?.title);
+      const agentId = launchContext?.agentId;
+      return new (class extends TestAgentSession {
+        async setTitle(title: string): Promise<void> {
+          liveSetTitles.push({ agentId, title });
+          if (failSetTitle) {
+            throw new Error("transient native rename error");
+          }
+        }
+      })(config);
+    }
+  }
+
+  let nextId = 0;
+  const manager = new AgentManager({
+    clients: { codex: new TitleSyncTestClient() },
+    registry: storage,
+    logger,
+    idFactory: () => `00000000-0000-4000-8000-00000000013${nextId++}`,
+  });
+
+  const userAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+    initialTitle: "Initial prompt title",
+  });
+  expect(createLaunchTitles).toEqual(["Initial prompt title"]);
+
+  await manager.setTitle(userAgent.id, "  Updated live title  ");
+  expect(liveSetTitles).toEqual([{ agentId: userAgent.id, title: "Updated live title" }]);
+
+  failSetTitle = true;
+  await expect(manager.setTitle(userAgent.id, "Best effort title")).resolves.toBeUndefined();
+  expect((await storage.get(userAgent.id))?.title).toBe("Best effort title");
+  expect((await storage.get(userAgent.id))?.config?.title).toBeUndefined();
+
+  failSetTitle = false;
+  const internalAgent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, internal: true },
+    undefined,
+    { workspaceId: undefined },
+  );
+  await manager.setTitle(internalAgent.id, "Internal title");
+  expect(liveSetTitles.filter((entry) => entry.agentId === internalAgent.id)).toEqual([]);
+});
+
+test("updateAgentMetadata renames an unloaded agent natively via client.renameNativeSession best-effort", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-unloaded-title-sync-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+
+  const renamedCalls: Array<{ handle: AgentPersistenceHandle; title: string }> = [];
+  let failRename = false;
+
+  class NativeRenameRecordingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override describePersistence(): AgentPersistenceHandle {
+          return {
+            provider: "codex",
+            sessionId: "codex-thread-offline",
+            nativeHandle: "codex-thread-offline",
+          };
+        }
+      })(config);
+    }
+
+    async renameNativeSession(handle: AgentPersistenceHandle, title: string): Promise<void> {
+      renamedCalls.push({ handle, title });
+      if (failRename) {
+        throw new Error("offline rename failed");
+      }
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new NativeRenameRecordingClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000139",
+  });
+
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+    initialTitle: "Original tab title",
+  });
+  await manager.closeAgent(snapshot.id);
+  expect(manager.getAgent(snapshot.id)).toBeNull();
+
+  await manager.updateAgentMetadata(snapshot.id, { title: "  Renamed while unloaded  " });
+  expect(renamedCalls).toEqual([
+    {
+      handle: expect.objectContaining({
+        provider: "codex",
+        sessionId: "codex-thread-offline",
+        nativeHandle: "codex-thread-offline",
+      }),
+      title: "Renamed while unloaded",
+    },
+  ]);
+
+  failRename = true;
+  await expect(
+    manager.updateAgentMetadata(snapshot.id, { title: "Second offline rename" }),
+  ).resolves.toBeUndefined();
+  expect((await storage.get(snapshot.id))?.title).toBe("Second offline rename");
+});
+
 test("persists live mode, model, and thinking changes without an external snapshot subscriber", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-live-persist-"));
   const storagePath = join(workdir, "agents");

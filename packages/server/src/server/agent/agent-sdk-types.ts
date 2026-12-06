@@ -784,6 +784,8 @@ export interface AgentLaunchContext {
   paseoTools?: PaseoToolCatalog;
   /** True while Paseo voice mode is active for this session launch (never persisted). */
   voiceToolsEnabled?: boolean;
+  /** Runtime-only current agent title for providers that synchronize native session names (never persisted). */
+  title?: string | null;
 }
 
 export interface AgentCreateSessionOptions {
@@ -899,6 +901,8 @@ export interface AgentSession {
    * Returning void means the requested selection was accepted. No status read is required. */
   setModel?(modelId: string | null): Promise<void | { model: string | null }>;
   setThinkingOption?(thinkingOptionId: string | null): Promise<void | AgentProviderNotice>;
+  /** Synchronize the agent's current title to the provider's native session (best-effort). */
+  setTitle?(title: string): Promise<void>;
   /**
    * Apply an options patch. `options` holds only the keys the patch touches, resolved against
    * the `config.json` defaults; `null` means nothing is set for the key, so return it to the
@@ -1113,6 +1117,11 @@ export interface AgentClient {
    * Called before Paseo clears its archived flag so provider resume can succeed.
    */
   unarchiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * Rename a durable native session in the provider when no live AgentSession is loaded
+   * (best-effort). Called when Paseo renames a stored/unloaded agent.
+   */
+  renameNativeSession?(handle: AgentPersistenceHandle, title: string): Promise<void>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon
