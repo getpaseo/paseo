@@ -3,7 +3,11 @@ import React, { useCallback, useMemo } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { Copy, Ellipsis, Globe, Import as ImportIcon, Settings } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
+import Globe from "lucide-react-native/icons/globe";
+import ImportIcon from "lucide-react-native/icons/import";
+import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {

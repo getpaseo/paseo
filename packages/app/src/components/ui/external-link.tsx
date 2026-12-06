@@ -1,6 +1,6 @@
 import { useCallback, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { ArrowUpRight } from "lucide-react-native";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";

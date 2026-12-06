@@ -670,6 +670,7 @@ class AcpRuntime {
   private closePromise: Promise<void> | null = null;
   private activeInterrupt: Promise<InterruptResult> | null = null;
   private activeRetirement: Promise<InterruptResult> | null = null;
+  private pendingRetirement: { turnId: string; error?: ProviderError } | null = null;
   private retirementFinalized = false;
   private processFailed = false;
   private processFailureMessage: string | null = null;
@@ -1084,6 +1085,30 @@ class AcpRuntime {
   async interrupt(): Promise<InterruptResult> {
     if (this.activeRetirement) return this.activeRetirement;
     if (this.activeInterrupt) return this.activeInterrupt;
+    if (this.pendingRetirement) {
+      const pending = this.pendingRetirement;
+      const killGraceMs =
+        this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
+      const retry = this.closeAndRetire(
+        pending.turnId,
+        {
+          force: true,
+          timeoutMs: killGraceMs,
+          killGraceMs,
+        },
+        pending.error,
+      ).catch((error) => {
+        if (this.activeRetirement === retry) this.activeRetirement = null;
+        throw error;
+      });
+      this.activeRetirement = retry;
+      return retry;
+    }
+    if (this.closing || this.processFailed) {
+      if (this.retirementFinalized || !this.activePrompt) {
+        return { retired: true };
+      }
+    }
     const active = this.activePrompt;
     const deferredTurnId = active?.deferred ? active.turnId : null;
     if (active && deferredTurnId) {
@@ -1134,11 +1159,53 @@ class AcpRuntime {
   private finalizeRetiredTurn(turnId: string, emitRetired: boolean, error?: ProviderError): void {
     if (this.retirementFinalized) return;
     this.retirementFinalized = true;
+    this.pendingRetirement = null;
     if (this.activePrompt?.turnId === turnId) this.activePrompt = null;
     this.finishPromptTurn(turnId, "canceled", undefined, {
       suppressTrailingToolEcho: true,
     });
     if (emitRetired) this.options.onRetired?.(error);
+  }
+
+  private whenCloseSettles(): Promise<void> | null {
+    const child = this.child;
+    if (child) {
+      if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          child.off("exit", done);
+          child.off("close", done);
+          resolve();
+        };
+        child.once("exit", done);
+        child.once("close", done);
+      });
+    }
+    return this.whenConnectorClosed();
+  }
+
+  private async closeAndRetire(
+    turnId: string,
+    options: { force: boolean; timeoutMs: number; killGraceMs?: number },
+    error?: ProviderError,
+  ): Promise<InterruptResult> {
+    const attempt = { turnId, error };
+    this.pendingRetirement = attempt;
+    try {
+      await this.close(options);
+    } catch (closeError) {
+      void this.whenCloseSettles()?.then(
+        () => {
+          // A retry owns retirement once it starts. Its request must complete before session closure.
+          if (this.pendingRetirement === attempt) this.finalizeRetiredTurn(turnId, true, error);
+          return undefined;
+        },
+        () => undefined,
+      );
+      throw closeError;
+    }
+    this.finalizeRetiredTurn(turnId, false, error);
+    return { retired: true, ...(error ? { error } : {}) };
   }
 
   private async retireUnresponsivePrompt(
@@ -1154,17 +1221,11 @@ class AcpRuntime {
       : {
           message: `Stopped unresponsive ${this.options.options.id} process after cancel timed out. This provider does not support session resume; start a new agent or reload to continue.`,
         };
-    try {
-      await this.close({ force: forceClose, timeoutMs: killGraceMs, killGraceMs });
-    } catch (closeError) {
-      void this.whenConnectorClosed()?.then(
-        () => this.finalizeRetiredTurn(active.turnId, true, error),
-        () => undefined,
-      );
-      throw closeError;
-    }
-    this.finalizeRetiredTurn(active.turnId, false, error);
-    return { retired: true, ...(error ? { error } : {}) };
+    return this.closeAndRetire(
+      active.turnId,
+      { force: forceClose, timeoutMs: killGraceMs, killGraceMs },
+      error,
+    );
   }
 
   private async retireDeferredTurn(
@@ -1195,17 +1256,7 @@ class AcpRuntime {
     // already returned. Close the process first while the turn still appears running,
     // then emit the canceled turn synchronously before request.completed and session.closed
     // so queued work and config changes immediately observe the retired session.
-    try {
-      await this.close({ force: cancelTimedOut, timeoutMs: 1_000 });
-    } catch (error) {
-      void this.whenConnectorClosed()?.then(
-        () => this.finalizeRetiredTurn(deferredTurnId, true),
-        () => undefined,
-      );
-      throw error;
-    }
-    this.finalizeRetiredTurn(deferredTurnId, false);
-    return { retired: true };
+    return this.closeAndRetire(deferredTurnId, { force: cancelTimedOut, timeoutMs: 1_000 });
   }
 
   /** Selects the most recent sessions from a bounded scan of the provider's pages. */
@@ -1410,13 +1461,30 @@ class AcpRuntime {
     await this.closeConnector(options);
     const child = this.child;
     if (!child || this.processFailed) return;
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    if (child.exitCode !== null || child.signalCode !== null) {
+      destroyChildStreams(child);
+      return;
+    }
+    // Wait for process exit rather than stream "close" alone: on Windows, a grandchild that
+    // inherited stdio handles can keep the pipes open long after the ACP child exits.
+    const exited = new Promise<void>((resolve) => {
+      const done = () => {
+        child.off("exit", done);
+        child.off("close", done);
+        resolve();
+      };
+      child.once("exit", done);
+      child.once("close", done);
+    });
     const killGraceMs = options?.killGraceMs ?? 1_000;
     await terminateProcess(child, "SIGTERM");
-    if (await settlesWithin(closed, killGraceMs)) return;
+    if (await settlesWithin(exited, killGraceMs)) {
+      destroyChildStreams(child);
+      return;
+    }
     await terminateProcess(child);
-    if (!(await settlesWithin(closed, 1_000))) {
+    destroyChildStreams(child);
+    if (!(await settlesWithin(exited, 1_000))) {
       throw new Error(`ACP provider ${this.options.options.id} did not terminate after SIGKILL`);
     }
   }
@@ -3011,6 +3079,16 @@ function withTimeout<Value>(
       },
     );
   });
+}
+
+function destroyChildStreams(child: ChildProcessWithoutNullStreams): void {
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    try {
+      if (!stream.destroyed) stream.destroy();
+    } catch {
+      // Ignore stream teardown errors after the child has been killed.
+    }
+  }
 }
 
 async function settlesWithin(promise: Promise<void>, timeoutMs: number): Promise<boolean> {

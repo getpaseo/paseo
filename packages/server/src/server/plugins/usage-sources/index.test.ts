@@ -2630,3 +2630,247 @@ test("fresh cached readings return while discovery refresh is slow", async () =>
   await reading;
   expect(returned).toBe(true);
 });
+
+test("listReports streams fast sources before a slow source finishes discovery", async () => {
+  let finishSlow!: (value: unknown) => void;
+  const slowStarted = new Promise<void>((resolve) => {
+    void resolve;
+  });
+  let markSlowStarted!: () => void;
+  const slowDiscovering = new Promise<void>((resolve) => {
+    markSlowStarted = resolve;
+  });
+  void slowStarted;
+
+  const registry = new UsageSourceRegistry(Date.now, 300_000, { warn: () => {} });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async () => [{ key: "native", label: "native@example.com", input: "/claude" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "5-hour", usedPct: 22 }],
+    }),
+  });
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: () => {
+      markSlowStarted();
+      return new Promise((resolve) => {
+        finishSlow = resolve;
+      });
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const streamed: string[] = [];
+  const listPromise = registry.listReports({
+    onReport: (entry) => streamed.push(entry.id),
+  });
+
+  await slowDiscovering;
+  await expect.poll(() => streamed, { timeout: 1_000 }).toEqual(["claude:native"]);
+
+  finishSlow([
+    {
+      key: "acct",
+      label: "Anthropic · broker@example.com",
+      input: { accountKey: "acct" },
+      report: { status: "available", windows: [{ id: "5h", label: "5 Hour", usedPct: 5 }] },
+    },
+  ]);
+
+  const all = await listPromise;
+  expect(streamed).toEqual(["claude:native", "omp:acct"]);
+  expect(all.map((entry) => entry.id)).toEqual(["claude:native", "omp:acct"]);
+});
+
+test("failed discovery on a discovery-reported source preserves lastSuccessful without retrying fetch in the same list", async () => {
+  let now = 1_000;
+  let ompFetches = 0;
+  let failDiscovery = false;
+
+  const registry = new UsageSourceRegistry(() => now, 300_000, { warn: () => {} });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async () => [{ key: "native", input: "/claude" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "5-hour", usedPct: 12 }],
+    }),
+  });
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async () => {
+      if (failDiscovery) throw new Error("Oh My Pi usage command timed out.");
+      return [
+        {
+          key: "acct",
+          label: "Anthropic · alice@example.com",
+          input: { accountKey: "acct" },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: 20 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => {
+      ompFetches += 1;
+      return { status: "available", windows: [] };
+    },
+  });
+
+  // Initial warm list discovers both reports cleanly without calling omp.fetch.
+  const initial = await registry.listReports();
+  expect(initial.map((entry) => [entry.id, entry.report.status])).toEqual([
+    ["claude:native", "available"],
+    ["omp:acct", "available"],
+  ]);
+  expect(ompFetches).toBe(0);
+
+  // Expire cache and fail OMP discovery: listReports preserves OMP with lastSuccessful and
+  // reports the discovery error directly without retrying omp.fetch in the same request.
+  now += 400_000;
+  failDiscovery = true;
+  const duringFailure = await registry.listReports();
+  expect(ompFetches).toBe(0);
+  expect(duringFailure.find((entry) => entry.id === "claude:native")?.report.status).toBe(
+    "available",
+  );
+  const ompDuringFailure = duringFailure.find((entry) => entry.id === "omp:acct");
+  expect(ompDuringFailure?.report).toEqual({
+    status: "error",
+    error: "Oh My Pi usage command timed out.",
+  });
+  expect(ompDuringFailure?.lastSuccessful?.report).toMatchObject({
+    status: "available",
+    windows: [expect.objectContaining({ id: "5h", usedPct: 20 })],
+  });
+});
+
+test("failed discovery after an agent model switch does not reuse the previous model account", async () => {
+  let model = "anthropic/claude-opus-4-6";
+  let failDiscovery = false;
+
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1" ? { provider: "omp", model, env: {}, sessionKey: "session-1" } : null,
+    },
+  );
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      if (scope.kind !== "session") return [];
+      if (failDiscovery) throw new Error("Broker unavailable");
+      const key = scope.model === "openai-codex/gpt-5.4" ? "codex" : "claude";
+      return [
+        {
+          key,
+          input: { key },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: 10 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  expect((await registry.listReports({ agentId: "agent-1" })).map((entry) => entry.id)).toEqual([
+    "omp:claude",
+  ]);
+
+  // Switch model to Codex and fail broker discovery: must NOT return the old Anthropic account.
+  model = "openai-codex/gpt-5.4";
+  failDiscovery = true;
+  expect(await registry.listReports({ agentId: "agent-1", forceRefresh: true })).toEqual([]);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("overlapping agent usage lookups across a model switch do not erase the newer session reports", async () => {
+  let model = "anthropic/claude-opus-4-6";
+  let releaseOldRequest!: (value: unknown) => void;
+  let holdOldDiscovery = false;
+  let fetches = 0;
+
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1" ? { provider: "omp", model, env: {}, sessionKey: "session-1" } : null,
+    },
+  );
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      if (scope.kind !== "session") return [];
+      if (holdOldDiscovery && scope.model === "anthropic/claude-opus-4-6") {
+        return new Promise((resolve) => {
+          releaseOldRequest = resolve;
+        });
+      }
+      const key = scope.model === "openai-codex/gpt-5.4" ? "codex" : "claude";
+      return [
+        {
+          key,
+          input: { key },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: key === "codex" ? 45 : 10 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => {
+      fetches += 1;
+      return {
+        status: "available",
+        windows: [{ id: "5h", label: "5 Hour", usedPct: 45 }],
+      };
+    },
+  });
+
+  // Seed initial byAgent entry on model 1.
+  const first = await registry.listReports({ agentId: "agent-1" });
+  expect(first.map((entry) => entry.id)).toEqual(["omp:claude"]);
+
+  // Start request A on model 1 (held), switch to model 2, complete request B, then settle A.
+  holdOldDiscovery = true;
+  const staleRequestA = registry.listReports({ agentId: "agent-1" });
+  model = "openai-codex/gpt-5.4";
+  const newerRequestB = await registry.listReports({ agentId: "agent-1" });
+  expect(newerRequestB.map((entry) => entry.id)).toEqual(["omp:codex"]);
+
+  releaseOldRequest([{ key: "claude", input: { key: "claude" } }]);
+  expect(await staleRequestA).toEqual([]);
+
+  // Targeted lookup for model 2's report must still find the cached report without being erased by A.
+  const targeted = await registry.listReports({ reportIds: ["omp:codex"] });
+  expect(targeted.map((entry) => entry.id)).toEqual(["omp:codex"]);
+  expect(fetches).toBe(0);
+});

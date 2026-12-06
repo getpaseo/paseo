@@ -10,6 +10,7 @@ import { i18n } from "@/i18n/i18next";
 import { getFilePanelChoice } from "@/file-panels/choice/registry";
 import { filePanelRegistration } from "@/panels/file-panel";
 import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { registerPanel } from "@/panels/panel-registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
@@ -90,6 +91,18 @@ const MOUNT_TAB: WorkspaceTabDescriptor = {
     kind: "plugin",
     pluginId: PLUGIN_ID,
     panelId: "mount-effect",
+    context: "workspace",
+  },
+};
+
+const STABLE_SETTERS_TAB: WorkspaceTabDescriptor = {
+  key: "plugin-stable-1",
+  tabId: "plugin-stable-1",
+  kind: "plugin",
+  target: {
+    kind: "plugin",
+    pluginId: PLUGIN_ID,
+    panelId: "stable-setters",
     context: "workspace",
   },
 };
@@ -294,6 +307,33 @@ function buildBundle(versionLabel: string): string {
             return React.createElement(RN.Text, null, "mount-${versionLabel}");
           },
         });
+        client.addWorkspacePanel({
+          id: "stable-setters",
+          title: "Stable Setters",
+          icon: "PanelsTopLeft",
+          Component: function(props) {
+            var setTitle = props.tab.setTitle;
+            var setState = props.tab.setState;
+            var runs = React.useRef(0);
+            React.useEffect(function() {
+              runs.current += 1;
+              setTitle("Effect ran " + runs.current);
+            }, [setTitle, setState]);
+            return React.createElement(
+              RN.View,
+              null,
+              React.createElement(RN.Text, null, "count:" + String(props.tab.state) + " effects:" + runs.current),
+              React.createElement(
+                RN.Pressable,
+                {
+                  accessibilityRole: "button",
+                  onPress: function() { setState((typeof props.tab.state === "number" ? props.tab.state : 0) + 1); },
+                },
+                React.createElement(RN.Text, null, "Increment tab state")
+              )
+            );
+          },
+        });
         return function() {};
       }
     };
@@ -388,11 +428,13 @@ describe("PluginTab.setTitle browser integration", () => {
         <PortalProvider>
           <PresentationProbe tab={WORKSPACE_TAB} />
           {mountPanel ? (
-            <PaneProvider value={paneContext}>
-              <PaneFocusProvider value={FOCUS_VALUE}>
-                <PluginPanel />
-              </PaneFocusProvider>
-            </PaneProvider>
+            <CoreRegistriesProvider>
+              <PaneProvider value={paneContext}>
+                <PaneFocusProvider value={FOCUS_VALUE}>
+                  <PluginPanel />
+                </PaneFocusProvider>
+              </PaneProvider>
+            </CoreRegistriesProvider>
           ) : null}
         </PortalProvider>,
       );
@@ -448,11 +490,13 @@ describe("PluginTab.setTitle browser integration", () => {
     root.render(
       <PortalProvider>
         <PresentationProbe tab={AGENT_TAB} />
-        <PaneProvider value={paneContext}>
-          <PaneFocusProvider value={FOCUS_VALUE}>
-            <PluginPanel />
-          </PaneFocusProvider>
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       </PortalProvider>,
     );
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Inspector");
@@ -482,13 +526,15 @@ describe("PluginTab.setTitle browser integration", () => {
           <PortalProvider>
             <PresentationProbe tab={FILE_TAB} />
             {mountPanel ? (
-              <PaneProvider value={paneContext}>
-                <PaneFocusProvider value={FOCUS_VALUE}>
-                  <RetainedPanelActivity active>
-                    <FilePanel />
-                  </RetainedPanelActivity>
-                </PaneFocusProvider>
-              </PaneProvider>
+              <CoreRegistriesProvider>
+                <PaneProvider value={paneContext}>
+                  <PaneFocusProvider value={FOCUS_VALUE}>
+                    <RetainedPanelActivity active>
+                      <FilePanel />
+                    </RetainedPanelActivity>
+                  </PaneFocusProvider>
+                </PaneProvider>
+              </CoreRegistriesProvider>
             ) : null}
           </PortalProvider>
         </QueryClientProvider>,
@@ -552,11 +598,13 @@ describe("PluginTab.setTitle browser integration", () => {
     root.render(
       <PortalProvider>
         <PresentationProbe tab={MOUNT_TAB} />
-        <PaneProvider value={paneContext}>
-          <PaneFocusProvider value={FOCUS_VALUE}>
-            <PluginPanel />
-          </PaneFocusProvider>
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       </PortalProvider>,
     );
 
@@ -575,5 +623,46 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect.element(page.getByText("mount-v3")).toBeVisible();
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Mounted v3");
     await expect.element(page.getByTestId("probe-modified")).toHaveTextContent("false");
+  });
+
+  it("keeps tab setters stable across state writes so a destructured setTitle effect runs once", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+
+    // The host hands the panel a new write function on every state change, as a host that does not
+    // stabilize its writer would.
+    function StatefulHost() {
+      const [state, setState] = React.useState<number | undefined>(undefined);
+      const paneContext = React.useMemo<PaneContextValue>(
+        () => ({
+          ...makePaneContext(STABLE_SETTERS_TAB),
+          state,
+          setCurrentTabState: (next) => setState(next as number),
+        }),
+        [state],
+      );
+      return (
+        <PortalProvider>
+          <PresentationProbe tab={STABLE_SETTERS_TAB} />
+          <CoreRegistriesProvider>
+            <PaneProvider value={paneContext}>
+              <PaneFocusProvider value={FOCUS_VALUE}>
+                <PluginPanel />
+              </PaneFocusProvider>
+            </PaneProvider>
+          </CoreRegistriesProvider>
+        </PortalProvider>
+      );
+    }
+
+    root.render(<StatefulHost />);
+    await expect.element(page.getByText("count:undefined effects:1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Effect ran 1");
+
+    await page.getByRole("button", { name: "Increment tab state", exact: true }).click();
+    await page.getByRole("button", { name: "Increment tab state", exact: true }).click();
+
+    // tab.state reaches the panel, and the effect that depends on setTitle did not run again.
+    await expect.element(page.getByText("count:2 effects:1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Effect ran 1");
   });
 });

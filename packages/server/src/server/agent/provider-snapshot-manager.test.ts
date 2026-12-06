@@ -4378,6 +4378,19 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
         extends: "codex",
         label: "Codex (No Env)",
       },
+      "omp-command-only": {
+        extends: "omp",
+        label: "OMP (Custom Command)",
+        command: ["/opt/omp/bin/omp", "--profile", "team"],
+      },
+      "omp-broker": {
+        extends: "omp",
+        label: "OMP (Broker)",
+        env: {
+          OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+          OMP_AUTH_BROKER_TOKEN: "broker-token",
+        },
+      },
     },
   });
   try {
@@ -4407,6 +4420,18 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
         label: "Codex (Wrapper)",
         configuredEnvKeys: ["CODEX_HOME"],
         launch: { command: "/opt/homebrew/bin/teamcodex", args: ["run", "--"] },
+      },
+      {
+        provider: "omp",
+        label: "OMP (Custom Command)",
+        configuredEnvKeys: [],
+        launch: { command: "/opt/omp/bin/omp", args: ["--profile", "team"] },
+      },
+      {
+        provider: "omp",
+        label: "OMP (Broker)",
+        configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN"],
+        launch: { command: "omp", args: [] },
       },
     ]);
     expect(envs[0]!.env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-work");

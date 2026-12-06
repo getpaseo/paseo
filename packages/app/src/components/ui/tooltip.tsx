@@ -14,6 +14,7 @@ import {
   type ReactElement,
 } from "react";
 import { createPortal } from "react-dom";
+import { Portal } from "@gorhom/portal";
 import {
   Dimensions,
   Platform,
@@ -27,6 +28,10 @@ import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import {
+  measureFloatingPanelPortalHost,
+  useFloatingPanelPortalHostName,
+} from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
@@ -69,7 +74,7 @@ function useTooltipContext(componentName: string): TooltipContextValue {
 // Tooltips should open on hover or keyboard focus, not when focus is restored
 // programmatically (e.g. when a Modal closes and returns focus to its opener).
 // Track the last input modality on web so TooltipTrigger can ignore focus
-// events that weren't keyboard-driven. Native has no equivalent scenario.
+// events that weren't keyboard-driven.
 let lastInputWasKeyboard = false;
 if (isWeb && typeof window !== "undefined") {
   const markKeyboard = () => {
@@ -84,8 +89,10 @@ if (isWeb && typeof window !== "undefined") {
   window.addEventListener("touchstart", markPointer, true);
 }
 
-function shouldOpenOnFocus(): boolean {
-  return !isWeb || lastInputWasKeyboard;
+// Off the web the runtime does not say what moved focus. A mouse-driven window (GPUI)
+// focuses a button on every click, so focus opens a tooltip only where a press does.
+function shouldOpenOnFocus(openOnPress: boolean): boolean {
+  return isWeb ? lastInputWasKeyboard : openOnPress;
 }
 
 function isCallable(fn: unknown): fn is (...args: unknown[]) => void {
@@ -369,7 +376,7 @@ export function TooltipTrigger({
     (e: unknown) => {
       if (isCallable(onFocus)) onFocus(e);
       if (!ctx.enabled || disabled) return;
-      if (!shouldOpenOnFocus()) return;
+      if (!shouldOpenOnFocus(ctx.openOnPress)) return;
       clearOpenTimer();
       ctx.setOpen(true);
     },
@@ -481,7 +488,14 @@ export function TooltipContent({
   maxWidth?: number;
 }>): ReactElement | null {
   const ctx = useTooltipContext("TooltipContent");
+  const portalHostName = useFloatingPanelPortalHostName();
+  // A hover tooltip off the web sits in the floating panel portal, which does not steal the
+  // pointer the way a Modal's backdrop would. A press-opened tooltip keeps the Modal, whose
+  // backdrop dismisses it.
+  const rendersInPortal = !isWeb && !ctx.openOnPress;
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
+  // Window position of the layer the tooltip is placed in.
+  const [layerOrigin, setLayerOrigin] = useState({ x: 0, y: 0 });
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
 
@@ -495,15 +509,20 @@ export function TooltipContent({
 
     let cancelled = false;
 
-    void measureElement(ctx.triggerRef.current).then((rect) => {
-      if (!cancelled) setTriggerRect(rect);
+    void Promise.all([
+      measureElement(ctx.triggerRef.current),
+      rendersInPortal ? measureFloatingPanelPortalHost(portalHostName) : null,
+    ]).then(([rect, layer]) => {
+      if (cancelled) return undefined;
+      setLayerOrigin(layer ? { x: layer.x, y: layer.y } : { x: 0, y: 0 });
+      setTriggerRect(rect);
       return undefined;
     });
 
     return () => {
       cancelled = true;
     };
-  }, [ctx.enabled, ctx.open, ctx.triggerRef]);
+  }, [ctx.enabled, ctx.open, ctx.triggerRef, portalHostName, rendersInPortal]);
 
   useEffect(() => {
     if (!triggerRect || !contentSize) return;
@@ -519,11 +538,15 @@ export function TooltipContent({
     });
     setPosition(
       holdSurfaceEdge(
-        { x: result.x, y: result.y, actualPlacement: result.actualSide },
+        {
+          x: result.x - layerOrigin.x,
+          y: result.y - layerOrigin.y,
+          actualPlacement: result.actualSide,
+        },
         contentSize.height,
       ),
     );
-  }, [triggerRect, contentSize, side, align, offset]);
+  }, [triggerRect, contentSize, side, align, offset, layerOrigin]);
 
   const handleLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -561,6 +584,22 @@ export function TooltipContent({
 
   if (!ctx.open || !ctx.enabled) return null;
 
+  const surface = (
+    <FloatingSurface
+      pointerEvents="none"
+      entering={FadeIn.duration(80)}
+      exiting={FadeOut.duration(80)}
+      collapsable={false}
+      role="tooltip"
+      testID={testID}
+      onLayout={handleLayout}
+      style={contentStyle}
+      frameStyle={frameStyle}
+    >
+      {children}
+    </FloatingSurface>
+  );
+
   // On web, avoid React Native's <Modal/> implementation (it uses <dialog> and can
   // steal focus / disrupt hover). Rendering via Portal + position:fixed keeps the
   // exact same positioning math as DropdownMenu, without hover feedback loops.
@@ -568,22 +607,22 @@ export function TooltipContent({
     return createPortal(
       <View pointerEvents="none" style={styles.portalOverlay}>
         <View pointerEvents="box-none" style={frame.holder}>
-          <FloatingSurface
-            pointerEvents="none"
-            entering={FadeIn.duration(80)}
-            exiting={FadeOut.duration(80)}
-            collapsable={false}
-            role="tooltip"
-            testID={testID}
-            onLayout={handleLayout}
-            style={contentStyle}
-            frameStyle={frameStyle}
-          >
-            {children}
-          </FloatingSurface>
+          {surface}
         </View>
       </View>,
       getOverlayRoot(),
+    );
+  }
+
+  if (rendersInPortal) {
+    return (
+      <Portal hostName={portalHostName}>
+        <View pointerEvents="none" style={styles.portalOverlay}>
+          <View pointerEvents="box-none" style={frame.holder}>
+            {surface}
+          </View>
+        </View>
+      </Portal>
     );
   }
 
@@ -597,19 +636,7 @@ export function TooltipContent({
     >
       <Pressable testID="tooltip-dismiss" style={styles.overlay} onPress={handleDismiss}>
         <View pointerEvents="box-none" style={frame.holder}>
-          <FloatingSurface
-            pointerEvents="none"
-            entering={FadeIn.duration(80)}
-            exiting={FadeOut.duration(80)}
-            collapsable={false}
-            role="tooltip"
-            testID={testID}
-            onLayout={handleLayout}
-            style={contentStyle}
-            frameStyle={frameStyle}
-          >
-            {children}
-          </FloatingSurface>
+          {surface}
         </View>
       </Pressable>
     </Modal>

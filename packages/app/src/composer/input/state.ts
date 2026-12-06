@@ -2,7 +2,6 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
-import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
 
@@ -97,6 +96,19 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
     forceSend: ctx.isAgentRunning || undefined,
   });
 }
+
+/** What the composer's keyboard actions ask the message input to do. */
+export type MessageInputKeyboardActionKind =
+  | "focus"
+  | "send"
+  | "dictation-toggle"
+  | "dictation-cancel"
+  | "dictation-confirm"
+  | "voice-toggle"
+  | "voice-mute-toggle"
+  | "mode-cycle"
+  | "model-toggle"
+  | "effort-cycle";
 
 interface MessageInputKeyboardActions {
   focusInput: () => void;
@@ -267,4 +279,17 @@ export function resolveRetainedSelection(
   const end = Math.min(Math.max(retained.end, 0), textLength);
   const start = Math.min(Math.max(retained.start, 0), end);
   return { start, end };
+}
+
+/**
+ * On non-web desktop runtimes (GPUI), setting `submitBehavior="submit"` sends on plain Return
+ * while Shift+Return inserts a newline. Web handles Return in `onKeyPress` instead.
+ */
+export function resolveComposerSubmitBehavior(
+  shouldSubmitOnEnter: boolean,
+  sendShortcut: SendShortcut,
+  isWebRuntime: boolean,
+): "submit" | undefined {
+  if (!shouldSubmitOnEnter || sendShortcut !== "enter" || isWebRuntime) return undefined;
+  return "submit";
 }

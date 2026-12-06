@@ -1,14 +1,12 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  ChevronUp,
-  CircleGauge,
-  CircleHelp,
-  FolderPlus,
-  Plus,
-  Server,
-  Settings,
-} from "lucide-react-native";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
+import CircleGauge from "lucide-react-native/icons/circle-gauge";
+import CircleHelp from "lucide-react-native/icons/circle-question-mark";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import Plus from "lucide-react-native/icons/plus";
+import Server from "lucide-react-native/icons/server";
+import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
@@ -22,7 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useHosts } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { orderHostsLocalFirst } from "@/types/host-connection";
@@ -73,8 +71,8 @@ export function SidebarFooterOverflowMenu({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const openUsage = useOpenSidebarUsage();
-  const newAgentKeys = useShortcutKeys("new-agent");
-  const settingsKeys = useShortcutKeys("toggle-settings");
+  const newAgentKeys = useShortcutKeys("paseo/project.open");
+  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
   const helpLabel = t("sidebar.help.trigger");
   const addProjectTrailing = useMemo(
     () => (newAgentKeys ? <Shortcut chord={newAgentKeys} /> : null),

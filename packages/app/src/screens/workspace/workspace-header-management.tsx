@@ -1,5 +1,7 @@
 import { useCallback, useMemo } from "react";
-import { Circle, CircleCheck, Tag } from "lucide-react-native";
+import Circle from "lucide-react-native/icons/circle";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import Tag from "lucide-react-native/icons/tag";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
