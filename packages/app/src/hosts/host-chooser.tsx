@@ -4,6 +4,7 @@ import { Modal } from "@/components/ui/modal";
 import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { SearchField } from "@/components/ui/search-field";
+import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { create } from "zustand";
 import { StyleSheet } from "react-native-unistyles";
@@ -165,6 +166,7 @@ export function HostChooserModal() {
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const resultsScrollRef = useRef<ScrollView>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const modalLayer = useGlobalOverlayLayer("modal", request != null);
@@ -258,10 +260,15 @@ export function HostChooserModal() {
     onKeyDown: handleOverlayKeyDown,
   });
 
-  if (!request) return null;
-
   const listboxId = `${rowIdPrefix}-listbox`;
   const activeRowId = options.length > 0 ? `${rowIdPrefix}-row-${activeOptionIndex}` : undefined;
+  useEffect(() => {
+    if (!request) return;
+    scrollActiveOptionIntoView(resultsScrollRef, activeRowId);
+  }, [activeRowId, request]);
+
+  if (!request) return null;
+
   const optionRows = options.map((host, index) => (
     <HostChooserRow
       key={host.serverId}
@@ -306,6 +313,7 @@ export function HostChooserModal() {
               </View>
             </View>
             <ScrollView
+              ref={resultsScrollRef}
               style={styles.results}
               contentContainerStyle={styles.resultsContent}
               keyboardShouldPersistTaps="always"

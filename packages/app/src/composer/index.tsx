@@ -2257,7 +2257,9 @@ function ComposerContentImpl({
     enabled: resolveGithubSearchEnabled(isGithubPickerOpen, isConnected, cwd),
   });
 
-  const githubSearchItemsRaw = githubSearchResultsQuery.data?.items;
+  const githubSearchItemsRaw = githubSearchResultsQuery.isPlaceholderData
+    ? undefined
+    : githubSearchResultsQuery.data?.items;
   const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
 
   const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
@@ -2671,6 +2673,10 @@ function ComposerContentImpl({
                 <ComposerGithubPicker
                   items={githubSearchItems}
                   searchQuery={githubSearchQuery}
+                  searchPending={
+                    githubSearchResultsQuery.isPlaceholderData ||
+                    githubSearchResultsQuery.isFetching
+                  }
                   emptyText={githubEmptyText}
                   selectedAttachments={selectedAttachments}
                   open={isGithubPickerOpen}

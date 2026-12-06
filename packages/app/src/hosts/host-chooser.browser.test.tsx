@@ -40,6 +40,21 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+function findScrollableAncestor(element: HTMLElement | null): HTMLElement | null {
+  let current = element?.parentElement ?? null;
+  while (current) {
+    const style = getComputedStyle(current);
+    if (
+      (style.overflowY === "auto" || style.overflowY === "scroll") &&
+      current.scrollHeight > current.clientHeight
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
 const chosenHosts: string[] = [];
 
 function recordChosenHost(serverId: string): void {
@@ -79,10 +94,13 @@ describe("HostChooserModal combobox ARIA and focus modality", () => {
       JSON.stringify([
         makeHostProfile("srv_host_1", "MacBook Pro", 6791),
         makeHostProfile("srv_host_2", "Linux Devbox", 6792),
+        ...Array.from({ length: 18 }, (_, index) =>
+          makeHostProfile(`srv_host_${index + 3}`, `Remote Box ${index + 3}`, 6793 + index),
+        ),
       ]),
     );
     await getHostRuntimeStore().boot();
-    expect(getHostRuntimeStore().getHosts()).toHaveLength(2);
+    expect(getHostRuntimeStore().getHosts()).toHaveLength(20);
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -152,6 +170,29 @@ describe("HostChooserModal combobox ARIA and focus modality", () => {
     expect(searchInput?.getAttribute("aria-activedescendant")).toBe(row2?.id);
     expect(row1?.getAttribute("aria-selected")).toBe("false");
     expect(row2?.getAttribute("aria-selected")).toBe("true");
+
+    // Moving past the bottom of the overflowing host list scrolls the active row into view.
+    const scrollContainer = findScrollableAncestor(listbox);
+    expect(scrollContainer).not.toBeNull();
+    expect(scrollContainer!.scrollHeight).toBeGreaterThan(scrollContainer!.clientHeight);
+    for (let step = 1; step < 15; step += 1) {
+      await userEvent.keyboard("{ArrowDown}");
+    }
+    await nextFrame();
+    const row16 = document.querySelector<HTMLElement>(
+      '[data-testid="host-chooser-row-srv_host_16"]',
+    )!;
+    const containerRect = scrollContainer!.getBoundingClientRect();
+    const row16Rect = row16.getBoundingClientRect();
+    expect(scrollContainer!.scrollTop).toBeGreaterThan(0);
+    expect(row16Rect.bottom).toBeLessThanOrEqual(containerRect.bottom + 1);
+    expect(row16Rect.top).toBeGreaterThanOrEqual(containerRect.top - 1);
+
+    // Arrow up wraps cleanly back to row 2 if we move back to row 1 (index 1 = srv_host_2) before Enter.
+    for (let step = 15; step > 1; step -= 1) {
+      await userEvent.keyboard("{ArrowUp}");
+    }
+    await nextFrame();
 
     // Pressing Tab wraps cleanly on the search input without focusing any option row.
     await userEvent.tab();

@@ -56,6 +56,7 @@ function GithubPickerOption({
 export interface ComposerGithubPickerProps {
   items: readonly ForgeSearchItem[];
   searchQuery: string;
+  searchPending?: boolean;
   emptyText: string;
   selectedAttachments: readonly ComposerAttachment[];
   open: boolean;
@@ -69,6 +70,7 @@ export interface ComposerGithubPickerProps {
 export function ComposerGithubPicker({
   items,
   searchQuery,
+  searchPending = false,
   emptyText,
   selectedAttachments,
   open,
@@ -147,6 +149,8 @@ export function ComposerGithubPicker({
       onSelect={handleSelectOption}
       keepOpenOnSelect
       searchable
+      remoteSearch
+      remoteSearchPending={searchPending}
       searchPlaceholder={t("composer.github.searchPlaceholder", {
         context: changeRequestContext,
       })}

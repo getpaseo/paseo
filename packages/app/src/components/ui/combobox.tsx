@@ -72,6 +72,7 @@ import {
 import { FloatingSurface } from "@/components/ui/floating";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { density, densityIconBox } from "@/styles/density";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -1388,6 +1389,10 @@ function DesktopComboboxOptionsBody(props: {
     };
   }, [props.activeOptionId, props.hasHeaderSearch, props.header, props.listboxId]);
 
+  useEffect(() => {
+    scrollActiveOptionIntoView(props.desktopOptionsScrollRef, props.activeOptionId);
+  }, [props.activeOptionId, props.desktopOptionsScrollRef]);
+
   return (
     <>
       {resolvedHeader ? <InlineHeaderView header={resolvedHeader} /> : props.stickyHeader}
@@ -1418,6 +1423,7 @@ function DesktopComboboxOptionsBody(props: {
         </ScrollView>
       ) : (
         <ScrollView
+          ref={props.desktopOptionsScrollRef}
           contentContainerStyle={styles.desktopScrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}

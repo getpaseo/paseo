@@ -101,6 +101,59 @@ function HeaderSearchComboboxSurface() {
   );
 }
 
+const LONG_PICKER_OPTIONS = Array.from({ length: 24 }, (_, index) => ({
+  id: `branch-${index}`,
+  label: `feature/branch-${index}`,
+}));
+
+function LongOptionsComboboxSurface() {
+  const anchorRef = useRef<View | null>(null);
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState("branch-0");
+  const handleToggle = useCallback(() => setOpen((prev) => !prev), []);
+  const renderOption = useCallback(
+    ({
+      option,
+      selected: isSelected,
+      active,
+      onPress,
+    }: {
+      option: { id: string; label: string };
+      selected: boolean;
+      active: boolean;
+      onPress: () => void;
+    }) => (
+      <ComboboxItem
+        label={option.label}
+        selected={isSelected}
+        active={active}
+        onPress={onPress}
+        testID={`long-opt-${option.id}`}
+      />
+    ),
+    [],
+  );
+
+  return (
+    <View ref={anchorRef}>
+      <Button testID="long-picker-trigger" onPress={handleToggle}>
+        Branch
+      </Button>
+      <Combobox
+        options={LONG_PICKER_OPTIONS}
+        value={selected}
+        onSelect={setSelected}
+        open={open}
+        onOpenChange={setOpen}
+        anchorRef={anchorRef}
+        searchable
+        searchPlaceholder="Search branches"
+        renderOption={renderOption}
+      />
+    </View>
+  );
+}
+
 function SearchableHostPickerSurface() {
   const anchorRef = useRef<View | null>(null);
   const [open, setOpen] = useState(false);
@@ -178,6 +231,21 @@ function FocusSurface() {
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function findScrollableAncestor(element: HTMLElement | null): HTMLElement | null {
+  let current = element?.parentElement ?? null;
+  while (current) {
+    const style = getComputedStyle(current);
+    if (
+      (style.overflowY === "auto" || style.overflowY === "scroll") &&
+      current.scrollHeight > current.clientHeight
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
 }
 
 describe("web focus modality", () => {
@@ -430,5 +498,49 @@ describe("web focus modality", () => {
     expect(searchInput?.getAttribute("aria-activedescendant")).toBe(optFull?.id);
     expect(getComputedStyle(optDefault!).outlineStyle).toBe("none");
     expect(getComputedStyle(optFull!).outlineStyle).toBe("none");
+  });
+
+  it("scrolls overflowing Combobox options into view during virtual ArrowDown/ArrowUp navigation", async () => {
+    const { getByTestId } = render(
+      <CoreRegistriesProvider>
+        <LongOptionsComboboxSurface />
+      </CoreRegistriesProvider>,
+    );
+
+    await userEvent.click(getByTestId("long-picker-trigger"));
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    await nextFrame();
+
+    const listbox = document.querySelector<HTMLElement>(
+      '[data-testid="combobox-desktop-container"] [role="listbox"]',
+    )!;
+    const scrollContainer = findScrollableAncestor(listbox);
+    expect(scrollContainer).not.toBeNull();
+    expect(scrollContainer!.scrollHeight).toBeGreaterThan(scrollContainer!.clientHeight);
+    expect(scrollContainer!.scrollTop).toBe(0);
+
+    for (let step = 0; step < 18; step += 1) {
+      await userEvent.keyboard("{ArrowDown}");
+    }
+    await nextFrame();
+
+    const row18 = document.querySelector<HTMLElement>('[data-testid="long-opt-branch-18"]')!;
+    const containerRectAfterDown = scrollContainer!.getBoundingClientRect();
+    const row18Rect = row18.getBoundingClientRect();
+    expect(scrollContainer!.scrollTop).toBeGreaterThan(0);
+    expect(row18Rect.bottom).toBeLessThanOrEqual(containerRectAfterDown.bottom + 1);
+    expect(row18Rect.top).toBeGreaterThanOrEqual(containerRectAfterDown.top - 1);
+
+    // Arrow past the end wraps to index 0 and scrolls back to the top.
+    for (let step = 18; step < 24; step += 1) {
+      await userEvent.keyboard("{ArrowDown}");
+    }
+    await nextFrame();
+
+    const row0 = document.querySelector<HTMLElement>('[data-testid="long-opt-branch-0"]')!;
+    const containerRectAfterWrap = scrollContainer!.getBoundingClientRect();
+    const row0Rect = row0.getBoundingClientRect();
+    expect(row0Rect.top).toBeGreaterThanOrEqual(containerRectAfterWrap.top - 1);
+    expect(row0Rect.bottom).toBeLessThanOrEqual(containerRectAfterWrap.bottom + 1);
   });
 });
