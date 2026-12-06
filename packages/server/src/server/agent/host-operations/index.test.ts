@@ -962,3 +962,131 @@ test("older remote host without backgroundWorkspaces succeeds on query searches 
     ),
   ).rejects.toThrow(/background workspaces/i);
 });
+
+test("older remote Windows daemon matches directory paths case-insensitively in compat cwd filter", async () => {
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const winWorkspace = {
+    ...workspace,
+    id: "wks_win_1",
+    projectId: "proj_win",
+    projectRootPath: "c:\\dev\\repo",
+    workspaceDirectory: "c:\\dev\\repo",
+    name: "win-repo",
+  };
+  const winAgent = {
+    id: "ag_win_1",
+    provider: "claude",
+    cwd: "c:\\dev\\repo",
+    workspaceId: "wks_win_1",
+    model: "claude-sonnet-4-6",
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-05-01T00:00:00.000Z",
+    updatedAt: "2026-05-01T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    activeTurn: null,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: false,
+      supportsSessionListing: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+      supportsNewProviderCapability: false,
+    },
+    currentModeId: "default",
+    availableModes: [],
+    controls: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Windows Agent",
+    archivedAt: null,
+    requiresAttention: false,
+    attentionReason: null,
+    attentionTimestamp: null,
+    background: false,
+  };
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "session" && frame.message.type === "fetch_workspaces_request") {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_workspaces_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: [winWorkspace],
+              pageInfo: emptyPage,
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_agents_request") {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_agents_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: [
+                {
+                  agent: winAgent,
+                  project: {
+                    projectKey: "proj_win",
+                    projectName: "WinRepo",
+                    workspaceName: "win-repo",
+                    checkout: {
+                      cwd: winAgent.cwd,
+                      isGit: false,
+                      currentBranch: null,
+                      remoteUrl: null,
+                      worktreeRoot: null,
+                      isPaseoOwnedWorktree: false,
+                      mainRepoRoot: null,
+                    },
+                  },
+                },
+              ],
+              pageInfo: emptyPage,
+            },
+          },
+        }),
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://older-win.test",
+    clientId: "older-win-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const wsResult = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listWorkspaces({ cwd: "C:\\Dev" }, {} as never),
+  );
+  expect(wsResult.structuredContent).toEqual({
+    totalCount: 1,
+    hasMore: false,
+    workspaces: [expect.objectContaining({ workspaceId: "wks_win_1" })],
+  });
+
+  const agResult = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listAgents({ cwd: "C:\\Dev" }, {} as never),
+  );
+  expect(agResult.structuredContent).toEqual({
+    totalCount: 1,
+    hasMore: false,
+    agents: [expect.objectContaining({ agentId: "ag_win_1" })],
+  });
+});
