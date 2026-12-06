@@ -4735,7 +4735,8 @@ const x = 1;
     // A fork whose local main tracks upstream/main. Origin holds main as it was when the fork
     // was made, and upstream has moved on. The checkout sits on a feature branch off old main.
     function setupForkOnFeatureBranch(): void {
-      const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
+      const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
+      const cloneDir = cloneUpstream();
       execFileSync("git", ["remote", "add", "origin", join(tempDir, "fork.git")], {
         cwd: repoDir,
       });
