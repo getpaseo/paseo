@@ -1,15 +1,13 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { View } from "react-native";
-import {
-  Copy,
-  ExternalLink,
-  Eye,
-  Play,
-  Radio,
-  RotateCw,
-  Square,
-  SquareTerminal,
-} from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Eye from "lucide-react-native/icons/eye";
+import Play from "lucide-react-native/icons/play";
+import Radio from "lucide-react-native/icons/radio";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Square from "lucide-react-native/icons/square";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {

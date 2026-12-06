@@ -47,6 +47,7 @@ export interface NormalizedImportAgentRequest {
   providerHandleId: string;
   cwd?: string;
   workspaceId?: string;
+  newWorkspace?: boolean;
   labels?: Record<string, string>;
   requestId: string;
 }
@@ -106,11 +107,15 @@ export function normalizeImportAgentRequest(
   if (!provider || !providerHandleId) {
     return { error: "Import requires providerId and providerHandleId" };
   }
+  if (msg.workspaceId && msg.newWorkspace) {
+    return { error: "Import targets either workspaceId or a new workspace, not both" };
+  }
   return {
     provider: provider as AgentProvider,
     providerHandleId,
     cwd: msg.cwd,
     workspaceId: msg.workspaceId,
+    newWorkspace: msg.newWorkspace,
     labels: msg.labels,
     requestId: msg.requestId,
   };
@@ -192,7 +197,11 @@ export async function importProviderSession(
   const key = await resolveProviderSessionImportMutationKey(input);
   return serializeProviderSessionImport(input.agentManager, key, async () => {
     const placement = await input.workspaceProvisioning.runInImportWorkspace(
-      { cwd, requestedWorkspaceId: input.request.workspaceId },
+      {
+        cwd,
+        requestedWorkspaceId: input.request.workspaceId,
+        newWorkspace: input.request.newWorkspace,
+      },
       (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
     );
     return { ...placement.value, createdWorkspace: placement.createdWorkspace };

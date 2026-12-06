@@ -10,7 +10,7 @@ Two contracts follow from it.
 
 A schema change must not break parsing in either direction. An old app still parses messages from a new daemon. A new daemon still parses messages from an old app.
 
-`hello` carries an optional credential. The daemon accepts a client protocol version from its minimum through newer client versions, selects the lower of client and daemon maximum, and reports it as optional `server_info.protocolVersion`. A `hello.rejected` frame precedes an auth close only when the client sent `hello.auth` or advertised `hello_rejection`; older clients receive the existing WebSocket close code and reason. This avoids sending them a new top-level message their validator does not recognize.
+`hello` carries an optional credential. The daemon accepts a client protocol version from its minimum through newer client versions, selects the lower of client and daemon maximum, and reports it as optional `server_info.protocolVersion`. A `hello.rejected` frame precedes a refusal close only when the client sent `hello.auth` or advertised `hello_rejection` or `evolvable_hello_rejection`; older clients receive only the WebSocket close code and reason so their validator does not reject an unknown top-level envelope. Clients advertising `evolvable_hello_rejection` accept open `reason`, optional `accepts`, and optional `message` fields and halt reconnects on any refusal. Reserve `hello.rejected` for refusals that require user or client-version action; transient restarts and temporary unavailability close the socket without `hello.rejected` so clients reconnect automatically. For `hello_rejection`-only clients, the daemon downgrades unknown reasons to `password_required` (when `accepts` includes `"password"`) or `incompatible_protocol`, restricts `accepts` to `["password"]` or `[]`, and omits `message`.
 
 - New fields are `.optional()` with a sensible default.
 - Never flip optional to required, remove a field, or narrow a type. `string` to `enum` and nullable to non-null are both narrowing.
@@ -69,19 +69,50 @@ Explicit caller restore modes and history counts pass through unchanged. JSON sn
 wire declarations remain accepted, but JSON snapshot frames have no rendering runtime.
 Terminals require `terminal-restore-modes`; older hosts show an update message without attaching.
 
-## Binary chunking
+## Frame transport (chunking and compression)
 
-`binary_chunking_v1` in hello and optional `server_info.features.binaryChunkingV1`
-negotiate connection-scoped framing. Application serializers and routed envelopes use
-the same boundary. Small messages and handshakes keep their existing representation.
-Older peers retain existing frame limits.
+`binary_chunking_v1` in `hello` and optional `server_info.features.binaryChunkingV1`
+negotiate connection-scoped framing. Optional `frame_codecs` in `hello` and optional
+`server_info.features.frameCodecs` negotiate a stateless per-frame codec (such as
+`"deflate-raw"`). Both peers pick the first server-advertised codec ID present in the
+client's local codec list, so selection is deterministic regardless of client list order.
+Application serializers and routed envelopes use the same boundary. Handshakes (`hello`
+and `server_info`), frames below 1024 bytes, and incompressible frames keep their
+existing uncompressed representation. The daemon sends `server_info` before it applies the
+negotiated codec, because the client selects its codec from it. A routed envelope whose
+enclosed frame is already compressed is forwarded as it is.
+
+A client omits `frame_codecs` when its transport reports `local` (loopback TCP, Unix
+socket, named pipe), unless the caller lists codecs explicitly in `capabilities`. Hosts
+routed through that client still use its installed codecs, so a routed host behind a
+loopback origin compresses end to end while the origin socket carries the frames as they are. Older peers that omit `frame_codecs` or
+`features.frameCodecs` exchange uncompressed frames and retain existing frame limits.
 
 The reserved binary opcode `0x31` is followed by version `1`, original kind
-(`0` text, `1` binary), and START/END flag bits `0`/`1`. Remaining bytes are an
-unchanged slice. There is no total length or chunk count; a future receiver can
-consume slices incrementally. Today the receiver buffers up to the existing
-100 MiB logical limit and decodes UTF-8 only after END. Transfers cannot interleave.
+(`0` text, `1` binary), and flag bits: START (`0x01`), END (`0x02`), and ENCODED (`0x04`).
+When ENCODED is set, compression happens once per logical frame before chunking; the
+payload is encoded bytes (stateless per frame, with no cross-frame dictionary state).
+Single-frame encoded messages (`START | END | ENCODED`, `0x07`) work even when outbound
+chunking is unavailable or `binary_chunking_v1` is absent. Unencoded chunking and
+multi-chunk sequences require `binary_chunking_v1`. ENCODED frames received without a
+negotiated codec, or chunks whose ENCODED flag changes mid-sequence, fail closed.
+There is no total length or chunk count; a future receiver can consume slices
+incrementally. Today the receiver buffers up to the existing 100 MiB logical limit,
+enforces the same limit as a hard decompression cap to block decompression bombs, and
+decodes UTF-8 only after END and decode complete. Transfers cannot interleave.
 Disconnect clears partial state and negotiation.
+
+Codecs are host-supplied (`DaemonClientConfig.frameCodecs`), not sniffed in client core:
+Node entry points supply `node:zlib` (sync up to 256 KiB: encode when the raw frame is at
+most that, decode when its input and output stay within it; libuv async past it, so high-ratio inbound
+frames never stall the event loop),
+web/Electron supplies `CompressionStream("deflate-raw")`, and native iOS/Android
+supplies the `paseo-compression` Expo module. Async codecs preserve strict FIFO order on
+both send and receive; a protocol error during async decode closes the socket via
+`onProtocolError` without delivering queued frames. `close()` drops frames still decoding,
+so a client that disposes a connection never sees its stale frames. When a peer disconnects,
+the daemon awaits `flushInbound()` before `close()`, so a request the peer sent just before
+dropping applies as it would uncompressed.
 
 The lower transport supplies its plaintext frame budget, including encryption
 overhead. The sender waits for drain between chunks while ordinary messages keep
@@ -94,7 +125,8 @@ WebSocket does not report its queued bytes, so the client cannot wait for native
 drain. Android's installed OkHttp transport closes when a send would put more
 than 16 MiB in its queue. The native transport disables outbound chunking, including
 on routed channels, and retains its existing single-frame admission errors.
-Inbound chunking remains enabled; daemon-to-native responses use the daemon's paced writes.
+Inbound chunking and single-frame compression remain enabled; daemon-to-native responses
+use the daemon's paced writes.
 
 ## Owned observations
 

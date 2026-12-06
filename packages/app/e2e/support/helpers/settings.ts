@@ -36,7 +36,11 @@ export async function bindCommandCenterToEnter(page: Page) {
 export async function activateSidebarHostSettingsWithKeyboard(page: Page) {
   const host = sidebarHostRowButton(page);
   await expect(host).toBeVisible();
-  await expect(host).toBeFocused();
+  const popup = page.getByTestId("combobox-desktop-container");
+  await expect(popup).toBeFocused();
+  const hostId = await host.getAttribute("id");
+  expect(hostId).toBeTruthy();
+  await expect(popup).toHaveAttribute("aria-activedescendant", hostId!);
   await page.keyboard.press("Enter");
 }
 
@@ -252,10 +256,12 @@ export async function addDirectHostFromSettings(
 
 export async function expectAddHostFieldDrawnAsInput(page: Page, testId: string): Promise<void> {
   const field = page.getByTestId(testId);
+  const frame = page.getByTestId(`${testId}-container`);
   await expect(field).toBeVisible();
-  await expect(field).toHaveCSS("border-top-width", "1px");
-  await expect(field).not.toHaveCSS("padding-left", "0px");
-  await expect(field).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(frame).toBeVisible();
+  await expect(frame).toHaveCSS("border-top-width", "1px");
+  await expect(frame).not.toHaveCSS("padding-left", "0px");
+  await expect(frame).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 }
 
 function directConnectionModeSegment(page: Page, mode: "Form" | "URI") {
@@ -453,6 +459,46 @@ export async function fillDirectHostAddress(page: Page, host: string, port: stri
 
 export async function pasteIntoDirectHost(page: Page, text: string): Promise<void> {
   await page.getByRole("textbox", { name: "Host", exact: true }).fill(text);
+}
+
+export async function pasteClipboardIntoDirectField(
+  page: Page,
+  field: "Host" | "Port",
+  text: string,
+  options?: { replace?: boolean },
+): Promise<void> {
+  const input = page.getByRole("textbox", { name: field, exact: true });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+  await input.click();
+  if (options?.replace ?? true) {
+    await page.keyboard.press("ControlOrMeta+a");
+  }
+  await page.keyboard.press("ControlOrMeta+v");
+}
+
+export async function typeDirectHostCharacters(page: Page, text: string): Promise<void> {
+  const input = page.getByRole("textbox", { name: "Host", exact: true });
+  await input.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await input.pressSequentially(text);
+}
+
+export async function pasteIntoMiddleOfDirectHost(
+  page: Page,
+  initialHost: string,
+  offset: number,
+  pastedText: string,
+): Promise<void> {
+  await typeDirectHostCharacters(page, initialHost);
+  await page.keyboard.press("Home");
+  for (let index = 0; index < offset; index += 1) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), pastedText);
+  await page.keyboard.press("ControlOrMeta+v");
 }
 
 export async function toggleDirectHostSsl(page: Page): Promise<void> {
@@ -712,27 +758,47 @@ export async function expectLocalHostEntryFirst(page: Page, _serverId: string): 
   await expect(picker.getByText(TEST_HOST_LABEL, { exact: true })).toBeVisible();
 }
 
-export async function expectHostRejectedWithReAddGuidance(
+export async function expectNoHostRefusalSheet(page: Page): Promise<void> {
+  await expect(page.getByTestId("host-refusal-sheet")).toHaveCount(0);
+}
+
+export async function expectHostRefusalSheet(
   page: Page,
-  reason: string,
+  expected: { title: string; hostLabel: string },
 ): Promise<void> {
+  const sheet = page.getByTestId("host-refusal-sheet");
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId("host-refusal-sheet-title")).toHaveText(expected.title);
+  await expect(sheet.getByTestId("host-refusal-sheet-host")).toHaveText(expected.hostLabel);
+}
+
+export async function dismissHostRefusalSheet(page: Page): Promise<void> {
+  await page.getByTestId("host-refusal-sheet-dismiss").click();
+  await expectNoHostRefusalSheet(page);
+}
+
+export async function expectHostPasswordRefusalInline(page: Page, reason: string): Promise<void> {
   const error = page.getByTestId("host-connection-error");
   await expect(error).toContainText(reason);
-  await expect(error).toContainText(
-    "Remove this host and add it again with the password this daemon asks for.",
-  );
+  await expect(error.getByRole("button", { name: "Enter password", exact: true })).toBeVisible();
 }
 
-export async function expectNoHostPasswordControls(page: Page): Promise<void> {
-  await expect(page.getByText("Password", { exact: true })).toHaveCount(0);
-  await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /password/i })).toHaveCount(0);
+export async function reopenHostPasswordRefusalSheet(page: Page): Promise<void> {
+  await page
+    .getByTestId("host-connection-error")
+    .getByRole("button", { name: "Enter password", exact: true })
+    .click();
+  await expect(page.getByTestId("host-refusal-sheet")).toBeVisible();
 }
 
-export async function removeHostFromHostPage(page: Page, serverId: string): Promise<void> {
-  await page.getByTestId("host-page-remove-host-button").click();
-  await page.getByTestId("remove-host-confirm").click();
-  await expect(page).not.toHaveURL(new RegExp(`/settings/(hosts|device-hosts)/${serverId}`));
+export async function submitHostRefusalPassword(page: Page, password: string): Promise<void> {
+  await page.getByTestId("host-password-input").fill(password);
+  await page.getByTestId("host-refusal-sheet-submit").click();
+}
+
+export async function expectHostRefusalPasswordError(page: Page, message: string): Promise<void> {
+  await expect(page.getByTestId("host-refusal-sheet")).toBeVisible();
+  await expect(page.getByTestId("host-password-field")).toContainText(message);
 }
 
 export async function expectHostOnlineWithoutError(page: Page): Promise<void> {

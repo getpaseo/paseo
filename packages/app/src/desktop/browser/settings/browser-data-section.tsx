@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
-import { MoreVertical, Pencil, RotateCcw, Trash2, UserRound } from "lucide-react-native";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Pencil from "lucide-react-native/icons/pencil";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import Trash2 from "lucide-react-native/icons/trash";
+import UserRound from "lucide-react-native/icons/user-round";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";

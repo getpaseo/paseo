@@ -2,11 +2,8 @@ import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import {
-  BROWSER_PROFILE_COLORS,
-  isNamedBrowserProfileSlug,
-  type BrowserProfileColor,
-} from "./browser-profile.js";
+import { isNamedBrowserProfileSlug } from "./browser-partition.js";
+import { BROWSER_PROFILE_COLORS, type BrowserProfileColor } from "./browser-profile.js";
 
 const colorSchema = z.enum(BROWSER_PROFILE_COLORS);
 const nameSchema = z.string().trim().min(1).max(80);
