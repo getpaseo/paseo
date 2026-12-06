@@ -243,6 +243,29 @@ describe("wrapSessionProvider", () => {
     expect(session.recordedCalls).toEqual([]);
   });
 
+  test("re-reads provider child history as the wrapped provider", async () => {
+    const child: Extract<AgentStreamEvent, { type: "provider_subagent" }> = {
+      type: "provider_subagent",
+      provider: "claude",
+      event: { type: "upsert", id: "child-1", status: "failed" },
+    };
+    class HistorySession extends FakeSession {
+      async readProviderSubagentHistory() {
+        return [child];
+      }
+    }
+
+    expect(
+      await wrapSessionProvider(
+        "custom-claude",
+        new HistorySession(),
+      ).readProviderSubagentHistory?.(),
+    ).toEqual([{ ...child, provider: "custom-claude" }]);
+    expect(
+      wrapSessionProvider("custom-claude", new FakeSession()).readProviderSubagentHistory,
+    ).toBeUndefined();
+  });
+
   test("leaves steering unavailable when the provider has no implementation", () => {
     const session: AgentSession = new FakeSession();
     session.steerActiveTurn = undefined;

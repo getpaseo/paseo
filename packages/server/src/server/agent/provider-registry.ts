@@ -378,6 +378,14 @@ function mapStreamEvent(provider: AgentProvider, event: AgentStreamEvent): Agent
   };
 }
 
+/** Copies: the inner session's events are its own replay state. */
+function mapSubagentEvent(
+  provider: AgentProvider,
+  event: Extract<AgentStreamEvent, { type: "provider_subagent" }>,
+): Extract<AgentStreamEvent, { type: "provider_subagent" }> {
+  return { ...event, provider };
+}
+
 function mapModel(
   provider: AgentProvider,
   model: AgentModelDefinition | ProviderProfileModel,
@@ -495,6 +503,10 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
       for await (const event of inner.streamHistory()) {
         yield mapStreamEvent(provider, event);
       }
+    },
+    get readProviderSubagentHistory() {
+      const read = inner.readProviderSubagentHistory?.bind(inner);
+      return read && (async () => (await read()).map((event) => mapSubagentEvent(provider, event)));
     },
     getRuntimeInfo: async () => mapRuntimeInfo(provider, await inner.getRuntimeInfo()),
     getAvailableModes: () => inner.getAvailableModes(),

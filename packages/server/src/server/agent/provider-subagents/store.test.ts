@@ -14,6 +14,18 @@ function spawningCall(callId: string): AgentTimelineItem {
   };
 }
 
+async function childItems(subagents: ProviderSubagentStore, subagentId: string) {
+  return (await subagents.fetchTimeline("parent-a", subagentId)).rows.map((row) => row.item);
+}
+
+async function childStatuses(subagents: ProviderSubagentStore) {
+  return (await subagents.list("parent-a")).map((child) => [child.id, child.status]);
+}
+
+function ownsChildOne(subagentId: string): boolean {
+  return subagentId === "child-1";
+}
+
 describe("ProviderSubagentStore", () => {
   test("keeps provider children and their timelines scoped to the parent agent", async () => {
     const subagents = new ProviderSubagentStore(new AgentTimeline());
@@ -152,6 +164,172 @@ describe("ProviderSubagentStore", () => {
     expect(
       (await subagents.fetchTimeline("parent-a", "rewound")).rows.map((row) => row.item),
     ).toEqual([{ type: "assistant_message", text: "Working on B." }]);
+  });
+
+  describe("provider history for children the parent already holds", () => {
+    const notOwned = () => false;
+    const running = (id: string, timestamp: string) => ({
+      provider: "claude" as const,
+      event: {
+        type: "upsert" as const,
+        id,
+        title: "Explore",
+        status: "running" as const,
+        timestamp,
+      },
+    });
+    const ended = (id: string, status: "completed" | "failed" | "canceled", timestamp: string) => ({
+      provider: "claude" as const,
+      event: { type: "upsert" as const, id, status, timestamp },
+    });
+    const line = (id: string, text: string) => ({
+      provider: "claude" as const,
+      event: {
+        type: "timeline" as const,
+        id,
+        item: { type: "assistant_message" as const, text },
+      },
+    });
+
+    async function holdRunningChild(subagents: ProviderSubagentStore): Promise<void> {
+      await subagents.applyHistory(
+        "parent-a",
+        [running("child-1", "2026-12-03T15:04:26.000Z"), line("child-1", "Looking.")],
+        { ownedLive: notOwned },
+      );
+    }
+
+    test("settles a running child that the provider history shows ended, leaving its rows", async () => {
+      const subagents = new ProviderSubagentStore(new AgentTimeline());
+      await holdRunningChild(subagents);
+
+      const updates = await subagents.applyHistory(
+        "parent-a",
+        [
+          running("child-1", "2026-12-03T15:04:26.000Z"),
+          line("child-1", "Looking."),
+          ended("child-1", "failed", "2026-12-03T15:11:04.509Z"),
+        ],
+        { ownedLive: notOwned },
+      );
+
+      expect(updates).toEqual([
+        {
+          type: "upsert",
+          subagent: expect.objectContaining({
+            id: "child-1",
+            title: "Explore",
+            status: "failed",
+            createdAt: "2026-12-03T15:04:26.000Z",
+            updatedAt: "2026-12-03T15:11:04.509Z",
+          }),
+        },
+      ]);
+      expect((await subagents.get("parent-a", "child-1"))?.status).toBe("failed");
+      expect(await childItems(subagents, "child-1")).toEqual([
+        { type: "assistant_message", text: "Looking." },
+      ]);
+    });
+
+    test("keeps a running child when the provider history has no ending for it", async () => {
+      const subagents = new ProviderSubagentStore(new AgentTimeline());
+      await holdRunningChild(subagents);
+
+      expect(
+        await subagents.applyHistory(
+          "parent-a",
+          [running("child-1", "2026-12-03T15:20:00.000Z"), line("child-1", "More.")],
+          { ownedLive: notOwned },
+        ),
+      ).toEqual([]);
+      expect(await subagents.get("parent-a", "child-1")).toMatchObject({
+        status: "running",
+        updatedAt: "2026-12-03T15:04:26.000Z",
+      });
+      expect((await subagents.fetchTimeline("parent-a", "child-1")).rows).toHaveLength(1);
+    });
+
+    test("keeps a running child the live runtime owns", async () => {
+      const subagents = new ProviderSubagentStore(new AgentTimeline());
+      await holdRunningChild(subagents);
+
+      expect(
+        await subagents.applyHistory(
+          "parent-a",
+          [ended("child-1", "failed", "2026-12-03T15:11:04.509Z")],
+          { ownedLive: ownsChildOne },
+        ),
+      ).toEqual([]);
+      expect((await subagents.get("parent-a", "child-1"))?.status).toBe("running");
+    });
+
+    test("keeps the status of a child that already ended", async () => {
+      const subagents = new ProviderSubagentStore(new AgentTimeline());
+      await holdRunningChild(subagents);
+      await subagents.apply("parent-a", "claude", {
+        type: "upsert",
+        id: "child-1",
+        status: "completed",
+        timestamp: "2026-12-03T15:10:00.000Z",
+      });
+
+      expect(
+        await subagents.applyHistory(
+          "parent-a",
+          [ended("child-1", "failed", "2026-12-03T15:11:04.509Z")],
+          { ownedLive: notOwned },
+        ),
+      ).toEqual([]);
+      expect(
+        await subagents.applyHistory("parent-a", [running("child-1", "2026-12-03T15:20:00.000Z")], {
+          ownedLive: notOwned,
+        }),
+      ).toEqual([]);
+      expect(await subagents.get("parent-a", "child-1")).toMatchObject({
+        status: "completed",
+        updatedAt: "2026-12-03T15:10:00.000Z",
+      });
+    });
+
+    test("keeps a running child whose last reported status in the history is running", async () => {
+      const subagents = new ProviderSubagentStore(new AgentTimeline());
+      await holdRunningChild(subagents);
+
+      expect(
+        await subagents.applyHistory(
+          "parent-a",
+          [
+            ended("child-1", "completed", "2026-12-03T15:05:00.000Z"),
+            running("child-1", "2026-12-03T15:06:00.000Z"),
+          ],
+          { ownedLive: notOwned },
+        ),
+      ).toEqual([]);
+      expect((await subagents.get("parent-a", "child-1"))?.status).toBe("running");
+    });
+
+    test("imports a child the parent does not hold as the history describes it", async () => {
+      const subagents = new ProviderSubagentStore(new AgentTimeline());
+      await holdRunningChild(subagents);
+
+      await subagents.applyHistory(
+        "parent-a",
+        [
+          running("child-2", "2026-12-03T15:30:00.000Z"),
+          line("child-2", "Second."),
+          ended("child-2", "completed", "2026-12-03T15:31:00.000Z"),
+          running("child-3", "2026-12-03T15:32:00.000Z"),
+        ],
+        { ownedLive: notOwned },
+      );
+
+      expect(await childStatuses(subagents)).toEqual([
+        ["child-1", "running"],
+        ["child-2", "completed"],
+        ["child-3", "running"],
+      ]);
+      expect((await subagents.fetchTimeline("parent-a", "child-2")).rows).toHaveLength(1);
+    });
   });
 
   test("pages provider history on projected item boundaries", async () => {

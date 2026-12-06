@@ -292,17 +292,27 @@ export class AgentTimeline {
 
   /**
    * Stores the descriptor `update` derives from the child's current one, creating the child when
-   * absent. A retired child is left as it is and resolves null.
+   * absent. `update` runs in the scope's serial queue, so a decision it makes from `previous`
+   * holds when the descriptor is written. Returning null writes nothing and resolves null, as a
+   * retired child, which is left as it is, does.
+   *
+   * The child writes take `publish`, which runs in the same queue right after the write, so the
+   * writes of one agent's children are published in the order they are stored. A publish that
+   * runs after the write resolves can follow a later write of the same child and report a stale
+   * state last.
    */
   recordChild(
     scope: TimelineScope,
-    update: (previous: ProviderSubagentDescriptor | null) => ProviderSubagentDescriptor,
+    update: (previous: ProviderSubagentDescriptor | null) => ProviderSubagentDescriptor | null,
+    options?: { publish?: (descriptor: ProviderSubagentDescriptor) => void },
   ): Promise<ProviderSubagentDescriptor | null> {
     return this.run(scope, async () => {
       const child = await this.backendFor(scope).child(scope);
       if (child?.retired) return null;
       const descriptor = update(child?.descriptor ?? null);
+      if (!descriptor) return null;
       await this.backendFor(scope).setChild(scope, descriptor);
+      options?.publish?.(descriptor);
       return descriptor;
     });
   }
@@ -311,22 +321,26 @@ export class AgentTimeline {
   recordChildEntries(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
+    options?: { publish?: (commits: TimelineCommit[]) => void },
   ): Promise<TimelineCommit[] | null> {
     return this.run(scope, async () => {
       const child = await this.backendFor(scope).child(scope);
       if (child?.retired) return null;
       if (!child) this.track(scope, await this.backendFor(scope).create(scope, {}));
-      return entries.length === 0 ? [] : await this.commit(scope, entries);
+      const commits = entries.length === 0 ? [] : await this.commit(scope, entries);
+      options?.publish?.(commits);
+      return commits;
     });
   }
 
   /** Deletes a child's history. A retired child stays stored and resolves false. */
-  removeChild(scope: TimelineScope): Promise<boolean> {
+  removeChild(scope: TimelineScope, options?: { publish?: () => void }): Promise<boolean> {
     return this.run(scope, async () => {
       const child = await this.backendFor(scope).child(scope);
       if (child?.retired) return false;
       await this.backendFor(scope).delete(scope);
       this.sizes.delete(sizeKey(scope));
+      options?.publish?.();
       return true;
     });
   }
