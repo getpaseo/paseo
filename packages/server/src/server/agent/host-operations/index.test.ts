@@ -818,3 +818,92 @@ test("older remote daemon fallback pages past 200 items and applies local filter
     ),
   ).rejects.toThrow(/absolute path|discoveryQuery/i);
 });
+
+test("older remote daemon fallback finds background workspace on exact ID query without leaking other background rows", async () => {
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const allWorkspaces = [
+    ...Array.from({ length: 205 }, (_, i) => ({
+      ...workspace,
+      id: `wks_vis_${i}`,
+      name: `visible-${i}`,
+      background: false,
+      updatedAt: new Date(Date.UTC(2026, 4, 1, 0, i)).toISOString(),
+    })),
+    {
+      ...workspace,
+      id: "wks_bg_target",
+      name: "secret-bg-needle",
+      background: true,
+      updatedAt: "2026-05-02T00:00:00.000Z",
+    },
+    {
+      ...workspace,
+      id: "wks_bg_other",
+      name: "other-bg-row",
+      background: true,
+      updatedAt: "2026-05-02T00:01:00.000Z",
+    },
+  ];
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "session" && frame.message.type === "fetch_workspaces_request") {
+      socket.requests.push(frame.message);
+      const includeBackground =
+        frame.message.includeBackground === true ||
+        frame.message.filter?.includeBackground === true;
+      const visible = includeBackground
+        ? allWorkspaces
+        : allWorkspaces.filter((entry) => entry.background !== true);
+      const start = frame.message.page?.cursor ? Number(frame.message.page.cursor) : 0;
+      const slice = visible.slice(start, start + 200);
+      const nextCursor = start + 200 < visible.length ? String(start + 200) : null;
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_workspaces_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: slice,
+              pageInfo: { nextCursor, prevCursor: null, hasMore: nextCursor !== null },
+            },
+          },
+        }),
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://older-bg-id.test",
+    clientId: "older-bg-id-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const exactMatch = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listWorkspaces({ query: "wks_bg_target" }, {} as never),
+  );
+  expect(exactMatch.structuredContent).toEqual({
+    totalCount: 1,
+    hasMore: false,
+    workspaces: [
+      expect.objectContaining({
+        workspaceId: "wks_bg_target",
+        background: true,
+      }),
+    ],
+  });
+
+  const nonExactMatch = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listWorkspaces({ query: "secret-bg-needle" }, {} as never),
+  );
+  expect(nonExactMatch.structuredContent).toEqual({
+    totalCount: 0,
+    hasMore: false,
+    workspaces: [],
+  });
+});

@@ -38,6 +38,7 @@ import {
   isToolAllowedInScope,
   type BuiltInToolName,
 } from "./tool-metadata.js";
+import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
@@ -130,6 +131,7 @@ import {
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
   WorkspaceDirectory,
+  type WorkspaceBucketHistoryEntry,
 } from "../../workspace-directory.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
@@ -187,6 +189,7 @@ export interface PaseoToolHostDependencies {
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   agentDirectory?: AgentDirectory;
   workspaceDirectory?: WorkspaceDirectory;
+  workspaceStatusHistory?: Map<string, WorkspaceBucketHistoryEntry>;
   getArchivingAt?: (workspaceId: string) => string | null;
   createDirectoryWorkspace?: (
     cwd: string,
@@ -1802,6 +1805,7 @@ function createToolCatalog(
         getArchivingAt: options.getArchivingAt,
         logger: childLogger,
         agentDirectory: cachedAgentDirectory,
+        workspaceStatusHistory: options.workspaceStatusHistory,
       });
       cachedAgentDirectory ??= created.agentDirectory;
       cachedWorkspaceDirectory ??= created.workspaceDirectory;
@@ -4063,6 +4067,7 @@ export function createAgentMcpDirectories(input: {
   getArchivingAt?: (workspaceId: string) => string | null;
   logger: Logger;
   agentDirectory?: AgentDirectory;
+  workspaceStatusHistory?: Map<string, WorkspaceBucketHistoryEntry>;
 }): {
   agentDirectory: AgentDirectory;
   workspaceDirectory: WorkspaceDirectory;
@@ -4117,6 +4122,7 @@ export function createAgentMcpDirectories(input: {
 
   const workspaceDirectory = new WorkspaceDirectory({
     logger: input.logger,
+    bucketHistory: input.workspaceStatusHistory,
     projectRegistry: input.projectRegistry ?? { list: async () => [] },
     workspaceRegistry: input.workspaceRegistry,
     getArchivingAt: input.getArchivingAt ?? (() => null),
@@ -4180,4 +4186,116 @@ export function createAgentMcpDirectories(input: {
   });
 
   return { agentDirectory, workspaceDirectory };
+}
+
+function liveAgentStatusBucketSignature(agent: ManagedAgent, agentManager: AgentManager): string {
+  const bucket = deriveAgentStateBucket({
+    status: agent.lifecycle,
+    pendingPermissionCount: agent.pendingPermissions.size,
+    requiresAttention: agent.attention.requiresAttention,
+    attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
+    backgroundWork: agentManager.getAgentBackgroundWorkSummary(agent.id),
+  });
+  return `${agent.workspaceId ?? ""}|${bucket}|${agent.background ? "bg" : ""}`;
+}
+
+function captureLiveAgentOverrides(
+  agentManager: AgentManager,
+  targetWorkspaceIds: ReadonlySet<string>,
+): Map<string, ReturnType<typeof toAgentPayload>> {
+  const overrides = new Map<string, ReturnType<typeof toAgentPayload>>();
+  for (const agent of agentManager.listAgents()) {
+    if (!agent.workspaceId || !targetWorkspaceIds.has(agent.workspaceId)) {
+      continue;
+    }
+    const payload = toAgentPayload(agent);
+    const backgroundWork = agentManager.getAgentBackgroundWorkSummary(agent.id);
+    overrides.set(agent.id, backgroundWork ? { ...payload, backgroundWork } : payload);
+  }
+  return overrides;
+}
+
+/**
+ * Keep the daemon-wide workspace status history updated whenever agents or terminals
+ * change status, even when no WebSocket client or MCP caller is polling between runs.
+ */
+export function connectWorkspaceStatusObserver(input: {
+  agentManager: AgentManager;
+  terminalManager?: TerminalManager | null;
+  workspaceDirectory: WorkspaceDirectory;
+  logger: Logger;
+}): () => void {
+  const agentSignatures = new Map<string, { workspaceId?: string; key: string }>();
+
+  const refreshWorkspaces = (
+    workspaceIds: Array<string | undefined>,
+    captureLiveAgents: boolean,
+  ) => {
+    const filteredIds = Array.from(
+      new Set(
+        workspaceIds.filter((workspaceId): workspaceId is string =>
+          Boolean(workspaceId && workspaceId.trim()),
+        ),
+      ),
+    );
+    if (filteredIds.length === 0) return;
+    const liveAgentOverrides = captureLiveAgents
+      ? captureLiveAgentOverrides(input.agentManager, new Set(filteredIds))
+      : undefined;
+    void input.workspaceDirectory
+      .refreshStatusHistory(filteredIds, { liveAgentOverrides })
+      .catch((error) => {
+        input.logger.warn(
+          { err: error, workspaceIds: filteredIds },
+          "Failed to refresh workspace status history",
+        );
+      });
+  };
+
+  const unsubscribeAgents = input.agentManager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") {
+        const key = liveAgentStatusBucketSignature(event.agent, input.agentManager);
+        const previous = agentSignatures.get(event.agent.id);
+        if (previous?.key === key) {
+          return;
+        }
+        agentSignatures.set(event.agent.id, { workspaceId: event.agent.workspaceId, key });
+        refreshWorkspaces([previous?.workspaceId, event.agent.workspaceId], true);
+        return;
+      }
+      if (event.type === "agent_removed") {
+        const previous = agentSignatures.get(event.agentId);
+        agentSignatures.delete(event.agentId);
+        if (!event.internal) {
+          refreshWorkspaces([previous?.workspaceId, event.workspaceId], true);
+        }
+        return;
+      }
+      if (event.type === "background_work") {
+        const agent = input.agentManager.getAgent(event.agentId);
+        refreshWorkspaces([agent?.workspaceId], true);
+        return;
+      }
+      if (event.type === "provider_subagent" && event.event.type !== "timeline") {
+        const parentAgentId =
+          event.event.type === "upsert"
+            ? event.event.subagent.parentAgentId
+            : event.event.parentAgentId;
+        const parent = input.agentManager.getAgent(parentAgentId);
+        refreshWorkspaces([parent?.workspaceId], true);
+      }
+    },
+    { replayState: true },
+  );
+
+  const unsubscribeTerminals =
+    input.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
+      refreshWorkspaces([event.workspaceId], false);
+    }) ?? (() => {});
+
+  return () => {
+    unsubscribeAgents();
+    unsubscribeTerminals();
+  };
 }

@@ -56,7 +56,7 @@ const FETCH_WORKSPACES_SORT_KEYS = [
  * workspace enters its initial `done` bucket at creation time, even before any
  * agent or terminal contributes activity.
  */
-interface WorkspaceBucketHistoryEntry {
+export interface WorkspaceBucketHistoryEntry {
   bucket: WorkspaceStateBucket;
   enteredAt: string;
 }
@@ -103,6 +103,7 @@ export type ProviderSubagentWorkspaceActivity = Pick<
 
 export interface WorkspaceDirectoryDeps {
   logger: pino.Logger;
+  bucketHistory?: Map<string, WorkspaceBucketHistoryEntry>;
   projectRegistry: {
     list(): Promise<PersistedProjectRecord[]>;
   };
@@ -406,7 +407,8 @@ export class WorkspaceDirectory {
    * `buildDescriptorMap` calls inside the daemon process; reset on cold start.
    * Server-private; never crosses the wire.
    */
-  private readonly bucketHistoryByWorkspaceId = new Map<string, WorkspaceBucketHistoryEntry>();
+  private readonly bucketHistoryByWorkspaceId: Map<string, WorkspaceBucketHistoryEntry>;
+  private statusRefreshChain: Promise<void> = Promise.resolve();
 
   private readonly pager = new SortablePager<
     WorkspaceDescriptorPayload,
@@ -466,7 +468,65 @@ export class WorkspaceDirectory {
     },
   });
 
-  constructor(private readonly deps: WorkspaceDirectoryDeps) {}
+  constructor(private readonly deps: WorkspaceDirectoryDeps) {
+    this.bucketHistoryByWorkspaceId = deps.bucketHistory ?? new Map();
+  }
+
+  refreshStatusHistory(
+    workspaceIds: Iterable<string>,
+    options?: {
+      liveAgentOverrides?: ReadonlyMap<string, AgentSnapshotPayload>;
+      nowIso?: string;
+    },
+  ): Promise<void> {
+    const uniqueIds = Array.from(
+      new Set(Array.from(workspaceIds, (id) => id.trim()).filter((id) => id.length > 0)),
+    );
+    if (uniqueIds.length === 0) {
+      return this.statusRefreshChain;
+    }
+    const nowIso = options?.nowIso ?? new Date().toISOString();
+    const task = this.statusRefreshChain.then(() =>
+      this.applyStatusHistoryRefresh(uniqueIds, options?.liveAgentOverrides, nowIso),
+    );
+    this.statusRefreshChain = task.catch(() => undefined);
+    return task;
+  }
+
+  private async applyStatusHistoryRefresh(
+    workspaceIds: string[],
+    liveAgentOverrides: ReadonlyMap<string, AgentSnapshotPayload> | undefined,
+    nowIso: string,
+  ): Promise<void> {
+    const loaded = await Promise.all(workspaceIds.map((id) => this.deps.workspaceRegistry.get(id)));
+    const activeRecords: PersistedWorkspaceRecord[] = [];
+    for (let index = 0; index < workspaceIds.length; index += 1) {
+      const record = loaded[index];
+      if (!record || record.archivedAt) {
+        this.bucketHistoryByWorkspaceId.delete(workspaceIds[index]);
+      } else {
+        activeRecords.push(record);
+      }
+    }
+    if (activeRecords.length === 0) {
+      return;
+    }
+
+    const activeWorkspaceIds = new Set(activeRecords.map((workspace) => workspace.workspaceId));
+    const { statusHolders, activityEntriesByWorkspaceId, contributingAgentsByWorkspaceId } =
+      await this.computeStatusAggregation({
+        records: activeRecords,
+        activeWorkspaceIds,
+        liveAgentOverrides,
+      });
+    this.updateBucketHistoryFromAggregation({
+      activeRecords,
+      statusHolders,
+      activityEntriesByWorkspaceId,
+      contributingAgentsByWorkspaceId,
+      nowIso,
+    });
+  }
 
   async buildDescriptorMap(options: {
     includeGitData: boolean;
@@ -517,15 +577,17 @@ export class WorkspaceDirectory {
       return new Map();
     }
 
-    const [agents, lastUserMessageTimes, providerSubagentActivity, terminalContributions] =
-      await Promise.all([
-        this.deps.listAgentPayloads(requestedIds),
-        prefetchedLastUserMessageTimes
-          ? Promise.resolve(prefetchedLastUserMessageTimes)
-          : this.deps.workspaceLastUserMessageTimes(requestedIds),
-        this.deps.listProviderSubagentActivity(),
-        this.deps.listTerminalActivityContributions(),
-      ]);
+    const activeWorkspaceIds = new Set(activeRecords.map((workspace) => workspace.workspaceId));
+    await this.statusRefreshChain;
+    const [aggregation, lastUserMessageTimes] = await Promise.all([
+      this.computeStatusAggregation({
+        records: includedWorkspaces,
+        activeWorkspaceIds,
+      }),
+      prefetchedLastUserMessageTimes
+        ? Promise.resolve(prefetchedLastUserMessageTimes)
+        : this.deps.workspaceLastUserMessageTimes(requestedIds ?? activeWorkspaceIds),
+    ]);
 
     const activeProjects = new Map(
       persistedProjects
@@ -533,10 +595,6 @@ export class WorkspaceDirectory {
         .map((project) => [project.projectId, project] as const),
     );
     const descriptorsByWorkspaceId = new Map<string, WorkspaceDescriptorPayload>();
-    const activeWorkspaceIds = new Set(activeRecords.map((workspace) => workspace.workspaceId));
-    const activeRecordsByWorkspaceId = new Map(
-      activeRecords.map((workspace) => [workspace.workspaceId, workspace] as const),
-    );
     const workspaceDescriptors = await Promise.all(
       includedWorkspaces.map((workspace) =>
         this.deps.buildWorkspaceDescriptor({
@@ -556,59 +614,114 @@ export class WorkspaceDirectory {
       });
     }
 
+    const enteredAtByWorkspaceId = this.updateBucketHistoryFromAggregation({
+      activeRecords: includedWorkspaces,
+      statusHolders: aggregation.statusHolders,
+      activityEntriesByWorkspaceId: aggregation.activityEntriesByWorkspaceId,
+      contributingAgentsByWorkspaceId: aggregation.contributingAgentsByWorkspaceId,
+      nowIso: new Date().toISOString(),
+    });
+    for (const [workspaceId, descriptor] of descriptorsByWorkspaceId) {
+      descriptor.status = aggregation.statusHolders.get(workspaceId)?.status ?? "done";
+      descriptor.statusEnteredAt = enteredAtByWorkspaceId.get(workspaceId) ?? null;
+    }
+
+    return descriptorsByWorkspaceId;
+  }
+
+  private async computeStatusAggregation(input: {
+    records: PersistedWorkspaceRecord[];
+    activeWorkspaceIds: ReadonlySet<string>;
+    liveAgentOverrides?: ReadonlyMap<string, AgentSnapshotPayload>;
+  }): Promise<{
+    statusHolders: Map<string, { status: WorkspaceStateBucket }>;
+    activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
+    contributingAgentsByWorkspaceId: Map<string, AgentSnapshotPayload[]>;
+  }> {
+    const requestedIds = new Set(input.records.map((workspace) => workspace.workspaceId));
+    const [fetchedAgents, providerSubagentActivity, terminalContributions] = await Promise.all([
+      this.deps.listAgentPayloads(requestedIds),
+      this.deps.listProviderSubagentActivity(),
+      this.deps.listTerminalActivityContributions(),
+    ]);
+    const mergedAgents = input.liveAgentOverrides
+      ? fetchedAgents.map((agent) => input.liveAgentOverrides!.get(agent.id) ?? agent)
+      : fetchedAgents;
+    const seenAgentIds = new Set(mergedAgents.map((agent) => agent.id));
+    if (input.liveAgentOverrides) {
+      for (const override of input.liveAgentOverrides.values()) {
+        if (
+          !seenAgentIds.has(override.id) &&
+          override.workspaceId &&
+          requestedIds.has(override.workspaceId)
+        ) {
+          mergedAgents.push(override);
+        }
+      }
+    }
+
     // Background agents report to their creator; they never move the workspace's status.
-    const activeAgents = agents.filter(
+    const activeAgents = mergedAgents.filter(
       (agent) =>
         !agent.archivedAt &&
         !agent.background &&
         this.deps.isProviderVisibleToClient(agent.provider),
     );
+    const statusHolders = new Map<string, { status: WorkspaceStateBucket }>(
+      input.records.map((workspace) => [workspace.workspaceId, { status: "done" }]),
+    );
     this.applyAgentBucketContributions({
       activeAgents,
-      descriptorsByWorkspaceId,
+      descriptorsByWorkspaceId: statusHolders,
     });
-
-    // Terminal activity contributions: working terminal → running bucket.
     const activityEntriesByWorkspaceId = this.applyTerminalContributions(
       terminalContributions,
-      descriptorsByWorkspaceId,
+      statusHolders,
     );
     this.applyProviderSubagentContributions({
       activeAgents,
       providerSubagentActivity,
-      descriptorsByWorkspaceId,
+      descriptorsByWorkspaceId: statusHolders,
       activityEntriesByWorkspaceId,
     });
+    return {
+      statusHolders,
+      activityEntriesByWorkspaceId,
+      contributingAgentsByWorkspaceId: groupAgentsByWorkspaceId(
+        activeAgents,
+        input.activeWorkspaceIds,
+      ),
+    };
+  }
 
-    const contributingAgentsByWorkspaceId = groupAgentsByWorkspaceId(
-      activeAgents,
-      activeWorkspaceIds,
-    );
-
-    // Resolve the workspace-level `statusEnteredAt` (see aggregate semantics
-    // on `resolveStatusEnteredAt`).
-    const nowIso = new Date().toISOString();
-    for (const [workspaceId, descriptor] of descriptorsByWorkspaceId) {
-      const contributingAgents = contributingAgentsByWorkspaceId.get(workspaceId) ?? [];
-      const activityEntries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
+  private updateBucketHistoryFromAggregation(input: {
+    activeRecords: PersistedWorkspaceRecord[];
+    statusHolders: ReadonlyMap<string, { status: WorkspaceStateBucket }>;
+    activityEntriesByWorkspaceId: ReadonlyMap<string, WorkspaceBucketTimestampEntry[]>;
+    contributingAgentsByWorkspaceId: ReadonlyMap<string, AgentSnapshotPayload[]>;
+    nowIso: string;
+  }): Map<string, string | null> {
+    const enteredAtByWorkspaceId = new Map<string, string | null>();
+    for (const workspace of input.activeRecords) {
+      const workspaceId = workspace.workspaceId;
+      const winningBucket = input.statusHolders.get(workspaceId)?.status ?? "done";
       const result = this.resolveStatusEnteredAt({
         workspaceId,
-        winningBucket: descriptor.status,
-        contributingAgents,
-        activityEntries,
+        winningBucket,
+        contributingAgents: input.contributingAgentsByWorkspaceId.get(workspaceId) ?? [],
+        activityEntries: input.activityEntriesByWorkspaceId.get(workspaceId) ?? [],
         previous: this.bucketHistoryByWorkspaceId.get(workspaceId) ?? null,
-        workspaceCreatedAt: activeRecordsByWorkspaceId.get(workspaceId)?.createdAt ?? null,
-        nowIso,
+        workspaceCreatedAt: workspace.createdAt ?? null,
+        nowIso: input.nowIso,
       });
-      descriptor.statusEnteredAt = result.statusEnteredAt;
+      enteredAtByWorkspaceId.set(workspaceId, result.statusEnteredAt);
       if (result.recordUpdate) {
         this.bucketHistoryByWorkspaceId.set(workspaceId, result.recordUpdate);
       } else if (result.recordDelete) {
         this.bucketHistoryByWorkspaceId.delete(workspaceId);
       }
     }
-
-    return descriptorsByWorkspaceId;
+    return enteredAtByWorkspaceId;
   }
 
   private applyProviderSubagentContributions(params: {
@@ -1264,34 +1377,9 @@ export class WorkspaceDirectory {
   private async resolveCandidateStatusBuckets(
     candidateRecords: PersistedWorkspaceRecord[],
   ): Promise<Map<string, WorkspaceStateBucket>> {
-    const requestedIds = new Set(candidateRecords.map((workspace) => workspace.workspaceId));
-    const [agents, providerSubagentActivity, terminalContributions] = await Promise.all([
-      this.deps.listAgentPayloads(requestedIds),
-      this.deps.listProviderSubagentActivity(),
-      this.deps.listTerminalActivityContributions(),
-    ]);
-    const activeAgents = agents.filter(
-      (agent) =>
-        !agent.archivedAt &&
-        !agent.background &&
-        this.deps.isProviderVisibleToClient(agent.provider),
-    );
-    const statusHolders = new Map<string, { status: WorkspaceStateBucket }>(
-      candidateRecords.map((workspace) => [workspace.workspaceId, { status: "done" }]),
-    );
-    this.applyAgentBucketContributions({
-      activeAgents,
-      descriptorsByWorkspaceId: statusHolders,
-    });
-    const activityEntriesByWorkspaceId = this.applyTerminalContributions(
-      terminalContributions,
-      statusHolders,
-    );
-    this.applyProviderSubagentContributions({
-      activeAgents,
-      providerSubagentActivity,
-      descriptorsByWorkspaceId: statusHolders,
-      activityEntriesByWorkspaceId,
+    const { statusHolders } = await this.computeStatusAggregation({
+      records: candidateRecords,
+      activeWorkspaceIds: new Set(candidateRecords.map((workspace) => workspace.workspaceId)),
     });
     return new Map(
       Array.from(statusHolders, ([workspaceId, entry]) => [workspaceId, entry.status]),
