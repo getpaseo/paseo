@@ -22,6 +22,8 @@ on:
       - "packages/desktop/**"
       - "plugins/**"
       - "skills/**"
+      - "patches/**"
+      - "scripts/postinstall-patches.mjs"
       - "scripts/trace-daemon.mjs"
       - "scripts/is-main-module.mjs"
       - "scripts/build-daemon-web-ui.mjs"
