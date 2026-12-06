@@ -144,12 +144,12 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
     const wsFound = await rawPeer.request({
       type: "fetch_workspace_request",
       requestId: "req-ws-found",
-      workspaceId: "wks_relay_word",
+      workspaceId: "wks_zeta91_word",
     });
     expect(wsFound.type).toBe("fetch_workspace_response");
     expect(wsFound.payload.error).toBeNull();
     expect(wsFound.payload.workspace).toMatchObject({
-      id: "wks_relay_word",
+      id: "wks_zeta91_word",
       baseBranch: "origin/main",
       metadata: { issues: ["#77"] },
       updatedAt: expect.any(String),
@@ -167,16 +167,16 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
 
     // 2. Filtered workspace discovery across two pages (word match before newer inside-word match).
     const wsPage1 = await client.fetchWorkspaces({
-      filter: { query: "relay", cwd: fixture.repoRoot },
+      filter: { query: "zeta91", cwd: fixture.repoRoot },
       page: { limit: 1 },
     });
-    expect(wsPage1.entries.map((e) => e.id)).toEqual(["wks_relay_word"]);
+    expect(wsPage1.entries.map((e) => e.id)).toEqual(["wks_zeta91_word"]);
     expect(wsPage1.pageInfo).toMatchObject({ hasMore: true, totalCount: 2 });
     const wsPage2 = await client.fetchWorkspaces({
-      filter: { query: "relay", cwd: fixture.repoRoot },
+      filter: { query: "zeta91", cwd: fixture.repoRoot },
       page: { limit: 1, cursor: wsPage1.pageInfo.nextCursor! },
     });
-    expect(wsPage2.entries.map((e) => e.id)).toEqual(["wks_unrelayed_inside"]);
+    expect(wsPage2.entries.map((e) => e.id)).toEqual(["wks_unzeta91d_inside"]);
     expect(wsPage2.pageInfo).toMatchObject({ hasMore: false, totalCount: 2 });
 
     // 3. Unsorted agent pagination without query keeps consistent updated_at order across mixed statuses.
@@ -195,13 +195,13 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
 
     // 4. Filtered agent query pagination preserves match-class order across two pages.
     const agQueryP1 = await client.fetchAgents({
-      filter: { query: "relay", workspaceId: "wks_alpha", cwd: fixture.wsAlphaDir },
+      filter: { query: "zeta91", workspaceId: "wks_alpha", cwd: fixture.wsAlphaDir },
       page: { limit: 1 },
     });
     expect(agQueryP1.entries.map((e) => e.agent.id)).toEqual(["ag_word_older"]);
     expect(agQueryP1.pageInfo).toMatchObject({ hasMore: true, totalCount: 2 });
     const agQueryP2 = await client.fetchAgents({
-      filter: { query: "relay", workspaceId: "wks_alpha", cwd: fixture.wsAlphaDir },
+      filter: { query: "zeta91", workspaceId: "wks_alpha", cwd: fixture.wsAlphaDir },
       page: { limit: 1, cursor: agQueryP1.pageInfo.nextCursor! },
     });
     expect(agQueryP2.entries.map((e) => e.agent.id)).toEqual(["ag_inside_newer"]);
@@ -427,12 +427,12 @@ function seedDiscoveryFixture(): {
   cleanupPaths: string[];
 } {
   const repoRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-"));
-  const wsRelayDir = path.join(repoRoot, "relay");
-  const wsUnrelayedDir = path.join(repoRoot, "unrelayed");
+  const wsWordDir = path.join(repoRoot, "w1");
+  const wsInsideDir = path.join(repoRoot, "w2");
   const wsAlphaDir = path.join(repoRoot, "alpha");
   const wsOtherDir = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-other-"));
-  mkdirSync(wsRelayDir, { recursive: true });
-  mkdirSync(wsUnrelayedDir, { recursive: true });
+  mkdirSync(wsWordDir, { recursive: true });
+  mkdirSync(wsInsideDir, { recursive: true });
   mkdirSync(wsAlphaDir, { recursive: true });
 
   const paseoHomeRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-home-"));
@@ -467,13 +467,13 @@ function seedDiscoveryFixture(): {
 
   writeJson(path.join(projectsDir, "workspaces.json"), [
     {
-      workspaceId: "wks_relay_word",
+      workspaceId: "wks_zeta91_word",
       projectId: "prj_disc",
-      cwd: wsRelayDir,
+      cwd: wsWordDir,
       kind: "directory",
-      displayName: "Relay",
-      title: "Relay",
-      branch: "feat/relay",
+      displayName: "Zeta91",
+      title: "Zeta91",
+      branch: "feat/zeta91",
       baseBranch: "origin/main",
       metadata: { issues: ["#77"] },
       createdAt: "2026-06-01T10:00:00.000Z",
@@ -481,13 +481,13 @@ function seedDiscoveryFixture(): {
       archivedAt: null,
     },
     {
-      workspaceId: "wks_unrelayed_inside",
+      workspaceId: "wks_unzeta91d_inside",
       projectId: "prj_disc",
-      cwd: wsUnrelayedDir,
+      cwd: wsInsideDir,
       kind: "directory",
-      displayName: "Unrelayed",
-      title: "Unrelayed",
-      branch: "feat/unrelayed",
+      displayName: "Unzeta91d",
+      title: "Unzeta91d",
+      branch: "feat/unzeta91d",
       baseBranch: "origin/main",
       createdAt: "2026-06-05T10:00:00.000Z",
       updatedAt: "2026-06-05T10:00:00.000Z",
@@ -509,8 +509,8 @@ function seedDiscoveryFixture(): {
       projectId: "prj_other",
       cwd: wsOtherDir,
       kind: "directory",
-      displayName: "Relay Outside",
-      title: "Relay Outside",
+      displayName: "Zeta91 Outside",
+      title: "Zeta91 Outside",
       createdAt: "2026-06-06T10:00:00.000Z",
       updatedAt: "2026-06-06T10:00:00.000Z",
       archivedAt: null,
@@ -531,7 +531,7 @@ function seedDiscoveryFixture(): {
     id: "ag_word_older",
     cwd: wsAlphaDir,
     workspaceId: "wks_alpha",
-    title: "Relay Lead",
+    title: "Zeta91 Lead",
     lastStatus: "running",
     updatedAt: "2026-06-01T10:00:00.000Z",
     lastActivityAt: "2026-06-01T10:00:00.000Z",
@@ -541,7 +541,7 @@ function seedDiscoveryFixture(): {
     id: "ag_inside_newer",
     cwd: wsAlphaDir,
     workspaceId: "wks_alpha",
-    title: "Unrelayed Helper",
+    title: "Unzeta91d Helper",
     lastStatus: "idle",
     updatedAt: "2026-06-05T10:00:00.000Z",
     lastActivityAt: "2026-06-05T10:00:00.000Z",
@@ -551,7 +551,7 @@ function seedDiscoveryFixture(): {
     id: "ag_other_ws",
     cwd: wsOtherDir,
     workspaceId: "wks_outside",
-    title: "Relay Outside",
+    title: "Zeta91 Outside",
     lastStatus: "idle",
     updatedAt: "2026-06-06T10:00:00.000Z",
     lastActivityAt: "2026-06-06T10:00:00.000Z",
