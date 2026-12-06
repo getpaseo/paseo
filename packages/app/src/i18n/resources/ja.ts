@@ -499,6 +499,8 @@ export const ja: TranslationResources = {
       workspace: "このワークスペース",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "すべて",
     },
     status: {
