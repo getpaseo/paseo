@@ -277,6 +277,14 @@ export const ja: TranslationResources = {
     sheet: {
       title: "エージェント設定",
     },
+    team: {
+      title: "チーム",
+      none: "なし",
+      selectWithValue: "チームを選択（{{value}}）",
+      roleModel: "{{role}} のモデル",
+      teamDefaultModel: "チームのデフォルト",
+      tabLabel: "チーム {{name}}",
+    },
     hints: {
       thinking: "思考モード",
       model: "モデルを変更",

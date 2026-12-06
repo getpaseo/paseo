@@ -276,6 +276,14 @@ export const ptBR: TranslationResources = {
     sheet: {
       title: "Configurações do agente",
     },
+    team: {
+      title: "Equipe",
+      none: "Nenhuma",
+      selectWithValue: "Selecionar equipe ({{value}})",
+      roleModel: "Modelo de {{role}}",
+      teamDefaultModel: "Padrão da equipe",
+      tabLabel: "Equipe {{name}}",
+    },
     hints: {
       thinking: "Modo de raciocínio",
       model: "Alterar modelo",

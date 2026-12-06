@@ -80,6 +80,7 @@ import type {
   FileWriteResult,
   FetchAgentTimelineResponseMessage,
   AgentForkContextResponseMessage,
+  AgentTeamsListResponse,
   GitSetupOptions,
   CheckoutStatusResponse,
   CheckoutCommit,
@@ -788,6 +789,10 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   labels?: Record<string, string>;
   /** Plugin-owned data stored on the agent. Needs a host with `entityMetadata`. */
   metadata?: CreateAgentRequestMessage["metadata"];
+  /** A team from the host's daemon.teams. Requires server_info.features.agentTeams. */
+  team?: string;
+  /** Role name -> model for this chat's roster. Requires `team`. */
+  teamModelOverrides?: Record<string, string>;
 }
 
 export interface CreateWorkspaceRequestOptions {
@@ -821,6 +826,7 @@ export interface CreatePaseoWorktreeInput extends Pick<
   | "githubPrNumber"
 > {}
 
+type AgentTeamsListPayload = AgentTeamsListResponse["payload"];
 type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
 type SubscribeCheckoutDiffPayload = Extract<
   SessionOutboundMessage,
@@ -3904,6 +3910,24 @@ export class DaemonClientCore {
   // Background on a request that creates its workspace predates background agents: older hosts
   // apply it to the new workspace. Placing a background agent in an existing workspace, or
   // under a caller, needs a host that knows background agents.
+  private requireAgentTeams(): void {
+    if (this.lastServerInfoMessage?.features?.agentTeams !== true) {
+      throw new Error("Update the host to use teams.");
+    }
+  }
+
+  supportsAgentTeams(): boolean {
+    return this.lastServerInfoMessage?.features?.agentTeams === true;
+  }
+
+  async listAgentTeams(options?: { requestId?: string }): Promise<AgentTeamsListPayload> {
+    this.requireAgentTeams();
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.teams.list.response">({
+      requestId: options?.requestId,
+      message: { type: "agent.teams.list.request" },
+    });
+  }
+
   private requireBackgroundCreation(options: CreateAgentRequestOptions): void {
     if (options.workspaceId === undefined && options.callerAgentId === undefined) {
       this.requireBackgroundWorkspaces();
@@ -3921,6 +3945,7 @@ export class DaemonClientCore {
     if (options.background !== undefined) this.requireBackgroundCreation(options);
     if (options.metadata !== undefined) this.requireEntityMetadata();
     const config = resolveAgentConfig(options);
+    if (options.team !== undefined) this.requireAgentTeams();
     const result = await this.creations.createAgent({
       ...options,
       config: this.carriesLegacyOptions(config)
@@ -3987,6 +4012,7 @@ export class DaemonClientCore {
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
         : {}),
+      ...(options.team !== undefined ? { team: options.team } : {}),
     });
 
     const status = await this.sendRequest({
@@ -9173,6 +9199,8 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     requestId: _requestId,
     labels: _labels,
     metadata: _metadata,
+    team: _team,
+    teamModelOverrides: _teamModelOverrides,
     ...overrides
   } = options;
 

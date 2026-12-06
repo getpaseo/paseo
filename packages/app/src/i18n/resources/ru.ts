@@ -277,6 +277,14 @@ export const ru: TranslationResources = {
     sheet: {
       title: "Настройки агента",
     },
+    team: {
+      title: "Команда",
+      none: "Нет",
+      selectWithValue: "Выбрать команду ({{value}})",
+      roleModel: "Модель {{role}}",
+      teamDefaultModel: "Как в команде",
+      tabLabel: "Команда {{name}}",
+    },
     hints: {
       thinking: "Режим рассуждений",
       model: "Изменить модель",

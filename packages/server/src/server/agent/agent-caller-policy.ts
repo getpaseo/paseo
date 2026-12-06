@@ -1,5 +1,5 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { AGENT_TEAM_ROLE_LABEL, getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
@@ -79,7 +79,10 @@ export interface AgentCallerPolicy {
 }
 
 export function isReservedAgentLabel(label: string): boolean {
-  return label.trim().toLowerCase().startsWith(RESERVED_AGENT_LABEL_PREFIX);
+  const normalized = label.trim().toLowerCase();
+  // The team roster tells a team chat to record each helper's role, so agents may set this one.
+  if (normalized === AGENT_TEAM_ROLE_LABEL) return false;
+  return normalized.startsWith(RESERVED_AGENT_LABEL_PREFIX);
 }
 
 export async function resolveAgentLineage(input: {

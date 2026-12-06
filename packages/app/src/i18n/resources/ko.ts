@@ -275,6 +275,14 @@ export const ko: TranslationResources = {
     sheet: {
       title: "에이전트 설정",
     },
+    team: {
+      title: "팀",
+      none: "없음",
+      selectWithValue: "팀 선택 ({{value}})",
+      roleModel: "{{role}} 모델",
+      teamDefaultModel: "팀 기본값",
+      tabLabel: "팀 {{name}}",
+    },
     hints: {
       thinking: "사고 모드",
       model: "모델 변경",
