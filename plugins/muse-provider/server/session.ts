@@ -20,7 +20,6 @@ import { modes, efforts, presentCatalog } from "./catalog.js";
 import {
   pendingSchema,
   itemNotificationSchema,
-  approvalResolvedSchema,
   usageSchema,
   ackSchema,
   gapSchema,
@@ -42,6 +41,12 @@ import {
 import type { SessionMcpServerConfig, TurnStartParams } from "./msp.js";
 
 import { Children } from "./children.js";
+import {
+  describeDecision,
+  readApprovalHistory,
+  resolutionSchema,
+  type HistoricalDecision,
+} from "./approval-history.js";
 import { Recovery } from "./recovery.js";
 import { Questions } from "./questions.js";
 import { Commands } from "./commands.js";
@@ -80,6 +85,7 @@ export class Session {
   private providerId: string | undefined;
   private config: ProviderSessionConfig;
   private catalog: ProviderCatalog = { models: [], modes };
+  private readonly publishedDecisions = new Set<string>();
   private readonly approvals = new Map<string, WireApproval>();
   private readonly messages = new Map<string, string>();
   private readonly turns = new Map<string, "active" | "completed">();
@@ -195,11 +201,7 @@ export class Session {
       capabilities: this.options.capabilities,
       persistence: this.persistence(),
     });
-    if (input.history === "replay" && response.history?.mode === "inline") {
-      if (!response.history.items)
-        throw new MuseError("invalidHistory", "Muse inline history has no items");
-      for (const item of response.history.items) await this.fold(item);
-    }
+    if (input.history === "replay") await this.restoreHistory(response, Boolean(input.persistence));
     await this.restorePending(response.pendingRequests);
     // Inline history precedes suffix events; replayed turn terminals do not own a fresh run.
     this.opening = false;
@@ -220,6 +222,74 @@ export class Session {
   private live(): Live {
     if (!this.liveState) throw new MuseError("sessionNotOpen", "Muse session is not open");
     return this.liveState;
+  }
+
+  private async restoreHistory(
+    response: z.infer<typeof sessionSchema>,
+    resumed: boolean,
+  ): Promise<void> {
+    const history = response.history;
+    if (history?.mode === "inline" && !history.items)
+      throw new MuseError("invalidHistory", "Muse inline history has no items");
+    if (resumed) {
+      await this.replayHistory(
+        response.session.sessionId,
+        response.viewCursor,
+        history?.mode === "inline" ? history.items : undefined,
+      );
+    } else {
+      for (const item of history?.items ?? []) await this.fold(item);
+    }
+  }
+
+  private publishDecision(decision: HistoricalDecision | undefined, timestamp?: string): void {
+    if (!decision || this.publishedDecisions.has(decision.approvalId)) return;
+    this.publishedDecisions.add(decision.approvalId);
+    this.options.emit({
+      type: "timeline.item",
+      sessionId: this.options.id,
+      item: decision.item,
+      timestamp,
+    });
+  }
+
+  private async replayHistory(
+    nativeId: string,
+    head: string,
+    inline?: WireItem[] | null,
+  ): Promise<void> {
+    let history;
+    try {
+      history = await readApprovalHistory(this.host, nativeId, head, !inline);
+    } catch (error) {
+      if (!inline) throw error;
+      for (const item of inline) await this.fold(item);
+      this.options.emit({
+        type: "timeline.item",
+        sessionId: this.options.id,
+        item: {
+          id: "muse-approval-history-unavailable",
+          type: "notification",
+          level: "warning",
+          message: "Muse could not load the approval history.",
+        },
+      });
+      return;
+    }
+    const byItem = new Map<string, HistoricalDecision[]>();
+    for (const decision of history.decisions.values()) {
+      if (!decision.itemId) continue;
+      const matches = byItem.get(decision.itemId);
+      if (matches) matches.push(decision);
+      else byItem.set(decision.itemId, [decision]);
+    }
+    for (const item of inline ?? history.items.values()) {
+      await this.fold(item);
+      for (const decision of byItem.get(item.itemId) ?? [])
+        this.publishDecision(decision, item.recordedAt);
+    }
+    // Old or compacted journals can retain a decision without its tool item.
+    for (const decision of history.decisions.values()) this.publishDecision(decision);
   }
 
   private async restorePending(
@@ -461,7 +531,8 @@ export class Session {
         await this.permission(approvalSchema.parse(notification.params));
         break;
       case "approval/resolved": {
-        const params = approvalResolvedSchema.parse(notification.params);
+        const params = resolutionSchema.parse(notification.params);
+        this.publishDecision(describeDecision(params, this.approvals.get(params.approvalId)));
         this.approvals.delete(params.approvalId);
         this.options.emit({
           type: "session.permission_resolved",

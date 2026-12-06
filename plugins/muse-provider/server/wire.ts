@@ -286,5 +286,3 @@ export const pendingSchema = z.object({
   approvals: z.array(approvalSchema),
   userInputs: z.array(questionSchema).default([]),
 });
-
-export const approvalResolvedSchema = z.object({ approvalId: z.string() });

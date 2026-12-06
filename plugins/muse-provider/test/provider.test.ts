@@ -157,6 +157,43 @@ async function harness(
   };
 }
 
+test("reopening pages recorded decisions once without sending historical approval requests", async () => {
+  const requested = {
+    method: "approval/requested",
+    params: { approvalId: "a", toolName: "shell", subject: { command: "echo hello" } },
+  };
+  const allowed = {
+    method: "approval/resolved",
+    params: { approvalId: "a", decision: "approvedForSession", resolvedBy: "user" },
+  };
+  const denied = {
+    method: "approval/resolved",
+    params: { approvalId: "b", decision: "denied", resolvedBy: "policy" },
+  };
+  const h = await harness("resume-without-cursor", {
+    MUSE_TEST_VIEW_PAGES: JSON.stringify({
+      first: { events: [requested], nextCursor: "next" },
+      next: { events: [allowed, allowed, denied], nextCursor: null },
+    }),
+  });
+  expect(await h.open({ version: 1, data: { sessionId: "saved-session" } })).toMatchObject({
+    type: "session.ready",
+  });
+  const history = h.events.flatMap((e) =>
+    e.type === "timeline.item" && e.item.type === "notification" ? [e.item.message] : [],
+  );
+  expect(history).toEqual([
+    "Approved for session by user \u00b7 shell \u00b7 echo hello",
+    "Denied by policy",
+  ]);
+  expect(
+    h.events.some(
+      (e) => e.type === "session.permission" || e.type === "session.permission_resolved",
+    ),
+  ).toBe(false);
+  expect((await h.recorded()).some((f) => f.method === "approval/decide")).toBe(false);
+});
+
 test("registration exposes Muse with a daemon-resolved command", () => {
   expect(registration()).toMatchObject({
     id: "muse",

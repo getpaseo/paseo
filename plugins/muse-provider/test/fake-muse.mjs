@@ -132,7 +132,7 @@ function controlResponse(frame) {
   return false;
 }
 function parityResponse(frame) {
-  if (workflowResponse(frame)) return true;
+  if (viewFixtureResponse(frame)) return true;
   if (frame.method === "view/page") {
     let result;
     if (process.env.MUSE_TEST_GAP || process.env.MUSE_TEST_SILENT) {
@@ -238,8 +238,13 @@ function skillResponse(frame) {
   return false;
 }
 
-function workflowResponse(frame) {
-  if (frame.method === "view/page" && process.env.MUSE_TEST_WORKFLOW) {
+function viewFixtureResponse(frame) {
+  if (frame.method !== "view/page") return false;
+  if (process.env.MUSE_TEST_VIEW_PAGES) {
+    respond(frame, JSON.parse(process.env.MUSE_TEST_VIEW_PAGES)[frame.params.cursor ?? "first"]);
+    return true;
+  }
+  if (process.env.MUSE_TEST_WORKFLOW) {
     const result = responseFor(readFixture("phase3-default-workflow"), "view/page");
     result.events = result.events.filter(
       (event) => event.params.item?.kind === "workflow" || event.params.item?.tool === "workflow",
