@@ -627,6 +627,78 @@ interface AcpToolCallState extends AcpToolCallPresentation {
   included: boolean;
 }
 
+function watchStartupProcessFailure(
+  child: ChildProcessWithoutNullStreams,
+  providerId: string,
+): { spawnFailure: Promise<never>; detach: () => void } {
+  const startupStderr: string[] = [];
+  let startupStderrChars = 0;
+  let capturingStartupStderr = true;
+  child.stderr.on("data", (chunk: Buffer | string) => {
+    if (!capturingStartupStderr || startupStderrChars >= 8192) return;
+    const text = chunk.toString();
+    const remaining = 8192 - startupStderrChars;
+    startupStderr.push(text.slice(0, remaining));
+    startupStderrChars += Math.min(text.length, remaining);
+  });
+  let detach: () => void = () => {};
+  const spawnFailure = new Promise<never>((_resolve, reject) => {
+    const onError = (error: Error) => {
+      const stderr = startupStderr.join("").trim();
+      reject(stderr ? new Error(`${String(error)}\n${stderr}`) : error);
+    };
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      const stderr = startupStderr.join("").trim();
+      const status = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+      reject(
+        new Error(
+          `ACP provider ${providerId} exited before initialization completed (${status})${
+            stderr ? `\n${stderr}` : ""
+          }`,
+        ),
+      );
+    };
+    child.once("error", onError);
+    child.once("close", onClose);
+    detach = () => {
+      capturingStartupStderr = false;
+      startupStderr.length = 0;
+      child.off("error", onError);
+      child.off("close", onClose);
+    };
+  });
+  // Prevent an unhandled rejection if initialize settles before a later error/close event.
+  spawnFailure.catch(() => undefined);
+  return { spawnFailure, detach };
+}
+
+async function resolveStartupError(
+  error: unknown,
+  spawnFailure: Promise<never> | null,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (
+    !spawnFailure ||
+    signal?.aborted ||
+    !(error instanceof Error) ||
+    error.message !== "ACP connection closed"
+  ) {
+    return error;
+  }
+  try {
+    await withTimeout(spawnFailure, 250, "__startup_close_wait_timeout__");
+    return error;
+  } catch (processExitError) {
+    if (
+      processExitError instanceof Error &&
+      processExitError.message === "__startup_close_wait_timeout__"
+    ) {
+      return error;
+    }
+    return processExitError;
+  }
+}
+
 class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
@@ -702,6 +774,7 @@ class AcpRuntime {
     let whenConnectorClosed: () => Promise<void> | null = () => null;
     let onPartialWireRead: (() => void) | null = null;
     let onStreamLimit: ((error: ProviderStreamLimitError) => void) | null = null;
+    let detachStartupListeners: () => void = () => {};
     if (options.options.command) {
       // COMPAT(pluginProviderLaunch): added in v0.10.0, remove after 2027-03-29 once plugin host floor >= v0.10.0.
       // Standalone callers and older hosts do not send a daemon-resolved launch.
@@ -716,8 +789,9 @@ class AcpRuntime {
         env: { ...launch.env, ...options.env },
         stdio: "pipe",
       });
-      spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
-      child.stderr.on("data", () => undefined);
+      const watched = watchStartupProcessFailure(child, options.options.id);
+      spawnFailure = watched.spawnFailure;
+      detachStartupListeners = watched.detach;
       const output = Writable.toWeb(child.stdin) as unknown as NodeWritableStream;
       const rawInput = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
       const input = observePartialWireReads(rawInput, () => onPartialWireRead?.());
@@ -754,10 +828,12 @@ class AcpRuntime {
       runtime.agentCapabilities = initialized.agentCapabilities ?? {};
       return runtime;
     } catch (error) {
+      const startupError = await resolveStartupError(error, spawnFailure, options.signal);
       await runtime.close();
       options.signal?.throwIfAborted();
-      throw error;
+      throw startupError;
     } finally {
+      detachStartupListeners();
       options.signal?.removeEventListener("abort", closeOnAbort);
     }
   }
@@ -1239,7 +1315,11 @@ class AcpRuntime {
       cursor = page.nextCursor ?? undefined;
       if (!cursor || sessions.length === SESSION_SCAN_LIMIT) break;
     }
-    return sessions.sort((a, b) => sessionUpdatedAt(b) - sessionUpdatedAt(a)).slice(0, wanted);
+    const sorted = sessions.sort((a, b) => sessionUpdatedAt(b) - sessionUpdatedAt(a));
+    // Some ACP agents (such as agy) ignore the `cwd` filter on `session/list` and return sessions
+    // across every workspace. Keep up to SESSION_SCAN_LIMIT rows when a `cwd` filter was requested
+    // so the daemon's realpath-aware workspace filter can match older sessions in that workspace.
+    return cwd ? sorted : sorted.slice(0, wanted);
   }
 
   async drainNotifications(): Promise<void> {

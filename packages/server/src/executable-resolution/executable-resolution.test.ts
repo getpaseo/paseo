@@ -250,6 +250,25 @@ describe("findExecutable", () => {
           probe: false,
         }),
       ).resolves.toBe(wingetExe);
+
+      // Mixed-case Windows env keys (Path / LocalAppData) and nested WinGet bin/ directories.
+      const nestedBinDir = path.join(
+        wingetRoot,
+        "Microsoft",
+        "WinGet",
+        "Packages",
+        "Vendor.NestedCli",
+        "bin",
+      );
+      mkdirSync(nestedBinDir, { recursive: true });
+      const nestedCmd = path.join(nestedBinDir, "nested-cli.cmd");
+      writeFileSync(nestedCmd, "@echo off\r\n", "utf8");
+      await expect(
+        findExecutable("nested-cli", {
+          env: { Path: emptyPathDir, LocalAppData: wingetRoot },
+          probe: false,
+        }),
+      ).resolves.toBe(nestedCmd);
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
     }
@@ -263,13 +282,19 @@ describe("executableExists", () => {
     expect(executableExists("/usr/local/bin/codex", exists)).toBe("/usr/local/bin/codex");
   });
 
-  test("on Windows, falls back to .exe, then .cmd for extensionless paths", () => {
+  test("on Windows, falls back to .exe, .cmd, .bat, and .com for extensionless paths", () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", writable: true });
     try {
-      const exists = (candidate: string) => candidate === "C:\\tools\\codex.cmd";
-
-      expect(executableExists("C:\\tools\\codex", exists)).toBe("C:\\tools\\codex.cmd");
+      expect(
+        executableExists("C:\\tools\\codex", (candidate) => candidate === "C:\\tools\\codex.cmd"),
+      ).toBe("C:\\tools\\codex.cmd");
+      expect(
+        executableExists("C:\\tools\\codex", (candidate) => candidate === "C:\\tools\\codex.bat"),
+      ).toBe("C:\\tools\\codex.bat");
+      expect(
+        executableExists("C:\\tools\\codex", (candidate) => candidate === "C:\\tools\\codex.com"),
+      ).toBe("C:\\tools\\codex.com");
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
     }

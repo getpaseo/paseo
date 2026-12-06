@@ -22,7 +22,12 @@ export function isWindowsCommandScript(
 export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string | undefined {
   if (name.includes("/") || name.includes("\\") || extname(name)) return undefined;
   const extensions = (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
+  for (const rawDirectory of (readEnv(env, "PATH") ?? "").split(";")) {
+    const directory =
+      rawDirectory.length >= 2 && rawDirectory.startsWith('"') && rawDirectory.endsWith('"')
+        ? rawDirectory.slice(1, -1)
+        : rawDirectory;
+    if (!directory) continue;
     for (const extension of extensions) {
       const candidate = join(directory, name + extension);
       if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;

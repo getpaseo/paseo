@@ -85,6 +85,9 @@ describe("findWindowsCommand", () => {
     await writeFile(path.join(tools, "agent.CMD"), "");
     const env = { Path: `${empty};${tools}`, PathExt: ".EXE;.CMD" };
     expect(findWindowsCommand("agent", env)).toBe(path.join(tools, "agent.CMD"));
+    expect(findWindowsCommand("agent", { Path: `"${tools}"`, PathExt: ".EXE;.CMD" })).toBe(
+      path.join(tools, "agent.CMD"),
+    );
     expect(findWindowsCommand("echo", env)).toBeUndefined();
     expect(findWindowsCommand("agent.cmd", env)).toBeUndefined();
     expect(findWindowsCommand(path.join(tools, "agent"), env)).toBeUndefined();

@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import type { ProviderCatalogRefreshMode } from "@getpaseo/plugin/server/provider";
 import { resolveDaemonVersion } from "../../daemon-version.js";
@@ -148,6 +149,31 @@ import {
 import { withTimeout } from "../../../utils/promise-timeout.js";
 
 const ACP_AUTO_ACCEPT_FEATURE_ID = "auto_accept";
+
+const WINDOWS_LEADING_SLASH_DRIVE_RE = /^\/[A-Za-z]:[\\/]/;
+
+export function normalizeACPListedCwd(
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (cwd.startsWith("file://")) {
+    try {
+      if (platform === "win32" && process.platform !== "win32") {
+        const decoded = decodeURIComponent(new URL(cwd).pathname);
+        return path.win32.normalize(
+          WINDOWS_LEADING_SLASH_DRIVE_RE.test(decoded) ? decoded.slice(1) : decoded,
+        );
+      }
+      return fileURLToPath(cwd);
+    } catch {
+      return cwd;
+    }
+  }
+  if (platform === "win32" && WINDOWS_LEADING_SLASH_DRIVE_RE.test(cwd)) {
+    return path.win32.normalize(cwd.slice(1));
+  }
+  return cwd;
+}
 
 function assertChildWithPipes(
   child: ChildProcess,
@@ -1456,13 +1482,22 @@ export class ACPAgentClient implements AgentClient {
     historyDeadline: number,
     signal: AbortSignal,
   ): Promise<ImportableProviderSession | null> {
+    const normalizedCwd = normalizeACPListedCwd(session.cwd);
+    const normalizedSession =
+      normalizedCwd === session.cwd ? session : { ...session, cwd: normalizedCwd };
     const loadedPreviews = canLoadHistory
-      ? await this.loadImportPromptPreviews(probe, history, session, historyDeadline, signal)
+      ? await this.loadImportPromptPreviews(
+          probe,
+          history,
+          normalizedSession,
+          historyDeadline,
+          signal,
+        )
       : null;
     if (loadedPreviews?.hasConversation === false) return null;
     return {
       providerHandleId: session.sessionId,
-      cwd: session.cwd,
+      cwd: normalizedCwd,
       title: session.title ?? null,
       firstPromptPreview: loadedPreviews?.firstPromptPreview ?? null,
       lastPromptPreview: loadedPreviews?.lastPromptPreview ?? null,
@@ -1836,6 +1871,9 @@ export class ACPAgentClient implements AgentClient {
       async createTerminal() {
         throw new Error("ACP model probe does not support terminal execution");
       },
+      async extNotification(): Promise<void> {
+        // Ignore vendor extension notifications (e.g. `_x.ai/*`) during listing/catalog probes.
+      },
     };
   }
 
@@ -1986,17 +2024,24 @@ export class ACPAgentClient implements AgentClient {
   }
 
   protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
+    const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     const prefix = await resolveProviderLaunch({
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: this.defaultCommand[0],
     });
-    const availability = await checkProviderLaunchAvailable(prefix);
+    const availability = await checkProviderLaunchAvailable({
+      ...prefix,
+      env,
+    });
     if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+      throw new Error(`${this.provider} command '${prefix.command}' not found`);
     }
     return {
-      command: prefix.command,
-      args: [...prefix.args, ...this.defaultCommand.slice(1)],
+      command: availability.resolvedPath ?? prefix.command,
+      args:
+        prefix.source === "override"
+          ? prefix.args
+          : [...prefix.args, ...this.defaultCommand.slice(1)],
     };
   }
 
@@ -3506,17 +3551,27 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
+    const env = createProviderEnv({
+      runtimeSettings: this.runtimeSettings,
+      overlays: [this.launchEnv],
+    });
     const prefix = await resolveProviderLaunch({
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: this.defaultCommand[0],
     });
-    const availability = await checkProviderLaunchAvailable(prefix);
+    const availability = await checkProviderLaunchAvailable({
+      ...prefix,
+      env,
+    });
     if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+      throw new Error(`${this.provider} command '${prefix.command}' not found`);
     }
 
-    const command = prefix.command;
-    const args = [...prefix.args, ...this.defaultCommand.slice(1)];
+    const command = availability.resolvedPath ?? prefix.command;
+    const args =
+      prefix.source === "override"
+        ? prefix.args
+        : [...prefix.args, ...this.defaultCommand.slice(1)];
     const child = spawnProcess(command, args, {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),
