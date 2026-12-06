@@ -464,17 +464,16 @@ jobs:
               -f sha="${GITHUB_SHA}"
           fi
 
-          gh api "repos/${{ github.repository }}/releases/${staging_id}" \
+          promoted_draft="$(gh api "repos/${{ github.repository }}/releases/${staging_id}" \
             -X PATCH \
             -f tag_name="$tag" \
             -f target_commitish="${GITHUB_SHA}" \
             -F draft=false \
             -F prerelease=true \
-            -f make_latest="false"
+            -f make_latest="false" \
+            --jq '.draft')"
 
-          # Verify the promoted release is live on gpui-nightly before retiring the previous one.
-          is_draft="$(gh release view "$tag" --repo "${{ github.repository }}" --json isDraft --jq '.isDraft')"
-          if [[ "$is_draft" != "false" ]]; then
+          if [[ "$promoted_draft" != "false" ]]; then
             echo "::error::Promoted release is still a draft"
             exit 1
           fi
