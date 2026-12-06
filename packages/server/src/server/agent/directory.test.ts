@@ -265,14 +265,16 @@ test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and b
       isStoredProviderAvailable: () => true,
     });
 
-    // cwd expands ~/ and ~\ and matches descendants but not sibling prefix (sorted by updated_at desc)
+    // cwd expands ~/ (and ~\ on Windows) and matches descendants but not sibling prefix (sorted by updated_at desc)
     const byCwd = await queryDir.queryAgents({ cwd: "~/dev/paseo" });
     expect(byCwd.entries.map((e) => e.agent.id)).toEqual(["ag-idle", "ag-running"]);
     expect(byCwd.totalCount).toBe(2);
     expect(byCwd.hasMore).toBe(false);
-    expect(
-      (await queryDir.queryAgents({ cwd: "~\\dev\\paseo" })).entries.map((e) => e.agent.id),
-    ).toEqual(["ag-idle", "ag-running"]);
+    if (process.platform === "win32") {
+      expect(
+        (await queryDir.queryAgents({ cwd: "~\\dev\\paseo" })).entries.map((e) => e.agent.id),
+      ).toEqual(["ag-idle", "ag-running"]);
+    }
 
     // workspaceId filter
     expect(
