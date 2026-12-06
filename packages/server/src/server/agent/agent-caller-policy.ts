@@ -50,6 +50,8 @@ export type CeilingTarget =
       inheritedProviderOptions?: ProviderOptions;
       providerOptions?: ProviderOptions;
       availableModes?: readonly AgentMode[];
+      /** The target runs on another host, so this host's catalog must not be loaded to rank it. */
+      isRemote?: boolean;
       /** When true, omitting modeId on the same provider inherits caller's mode. */
       inheritFromSameProvider?: boolean;
       /** When true, resolves the target config under `unattended: true` before checking ceiling. */
@@ -395,6 +397,7 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
     // classifyMode reads only catalogs already loaded for this cwd, and plugin providers define no
     // static modes, so load the catalog before refusing a mode as unclassified.
     if (
+      !target.isRemote &&
       targetPrivilege.rank === null &&
       !checkModeCeiling(callerPrivilege, targetPrivilege).allowed
     ) {
