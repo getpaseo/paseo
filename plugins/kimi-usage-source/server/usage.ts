@@ -8,6 +8,7 @@ import {
   toneFromUsedPct,
   unavailable,
   type UsageAccount,
+  type UsageBalance,
   type UsageScope,
   windowFromUsedPct,
   type UsageReport,
@@ -60,8 +61,20 @@ const KimiUsageLimitSchema = z
 
 const KimiUsageResponseSchema = z.object({
   usage: z.unknown().nullish(),
+  usages: z.unknown().nullish(),
   limits: z.unknown().nullish(),
 });
+
+const KimiUsagesSchema = z.record(z.string(), z.unknown());
+const KimiUsageEntrySchema = z.object({
+  used_ratio: ApiNumberSchema.nullish(),
+  reset_time: ApiOptionalStringSchema,
+});
+const MONTHLY_WINDOWS = [
+  { id: "limit_month_total", label: "Monthly total" },
+  { id: "limit_month_code", label: "Monthly code" },
+] as const;
+const FIVE_HOUR_LABEL = "5-hour limit";
 
 type KimiUsageFields = z.infer<typeof KimiUsageFieldsSchema>;
 type KimiUsageLimit = z.infer<typeof KimiUsageLimitSchema>;
@@ -138,12 +151,14 @@ function hasUsageData(fields: KimiUsageFields | null): fields is KimiUsageFields
 function limitFields(limit: KimiUsageLimit): {
   fields: KimiUsageFields | null;
   metadata: KimiUsageFields | null;
+  detail: KimiUsageFields | null;
 } {
   const metadata = parseUsageFields(limit);
   const detail = parseUsageFields(limit.detail);
   return {
     fields: hasUsageData(detail) ? detail : metadata,
     metadata,
+    detail,
   };
 }
 
@@ -156,7 +171,7 @@ function limitIdentity(input: {
   fields: KimiUsageFields;
   window: KimiUsageFields | null;
   index: number;
-}): { id: string; label: string } {
+}): { id: string; label: string; isFiveHour?: boolean } {
   const label = explicitUsageLabel(input.metadata, input.fields);
   const duration = durationFrom(
     input.window?.duration ?? input.metadata?.duration ?? input.fields.duration,
@@ -168,6 +183,7 @@ function limitIdentity(input: {
     return {
       id: `coding_limit_${idPart(duration)}_${idPart(timeUnit)}`,
       label: label ?? generatedLabel ?? `Limit ${input.index + 1}`,
+      isFiveHour: generatedLabel === FIVE_HOUR_LABEL,
     };
   }
 
@@ -196,7 +212,7 @@ function windowFromFields(input: {
   });
 }
 
-function uniqueWindowId(baseId: string, seenIds: Set<string>): string {
+function uniqueUsageId(baseId: string, seenIds: Set<string>): string {
   let id = baseId;
   let suffix = 2;
   while (seenIds.has(id)) {
@@ -207,16 +223,44 @@ function uniqueWindowId(baseId: string, seenIds: Set<string>): string {
   return id;
 }
 
-function kimiUsageWindowsFromPayload(payload: unknown): UsageWindow[] {
+function requestBalance(
+  id: string,
+  label: string,
+  detail: KimiUsageFields | null,
+): UsageBalance | null {
+  if (!detail) return null;
+  const limit = ApiNumberSchema.safeParse(detail.limit).data;
+  if (limit === undefined || limit <= 0) return null;
+
+  const used = ApiNumberSchema.safeParse(detail.used).data;
+  const remaining = ApiNumberSchema.safeParse(detail.remaining).data;
+  return {
+    id: `requests_${id}`,
+    label,
+    used: used ?? (remaining === undefined ? null : Math.max(0, limit - remaining)),
+    remaining: remaining ?? (used === undefined ? null : Math.max(0, limit - used)),
+    limit,
+    unit: "requests",
+    resetsAt: resetTimeFromFields(detail),
+    tone: toneFromUsedPct(usedPctFromFields(detail)),
+  };
+}
+
+function kimiUsageFromPayload(payload: unknown): {
+  windows: UsageWindow[];
+  balances: UsageBalance[];
+} {
   const response = KimiUsageResponseSchema.parse(payload);
   const windows: UsageWindow[] = [];
-  const seenWindowIds = new Set<string>();
+  const balances: UsageBalance[] = [];
+  const seenIds = new Set<string>();
   const usage = parseUsageFields(response.usage);
+  const usages = KimiUsagesSchema.safeParse(response.usages).data;
 
   if (hasUsageData(usage)) {
     windows.push(
       windowFromFields({
-        id: uniqueWindowId("coding_usage", seenWindowIds),
+        id: uniqueUsageId("coding_usage", seenIds),
         // Top-level usage reports no period unless it supplies duration metadata.
         label:
           explicitUsageLabel(usage) ??
@@ -235,23 +279,47 @@ function kimiUsageWindowsFromPayload(payload: unknown): UsageWindow[] {
     }
 
     const limit = parsedLimit.data;
-    const { fields, metadata } = limitFields(limit);
+    const { fields, metadata, detail } = limitFields(limit);
     if (!hasUsageData(fields)) {
       continue;
     }
 
     const window = windowMetadata(limit);
     const identity = limitIdentity({ metadata, fields, window, index });
+    const id = uniqueUsageId(identity.id, seenIds);
+    const balance = requestBalance(id, identity.label, detail);
+    if (balance) {
+      balances.push(balance);
+      // In the plural response the rolling quota is already shown as a request balance.
+      if (usages?.limit_5h != null && (identity.isFiveHour || identity.label === FIVE_HOUR_LABEL)) {
+        continue;
+      }
+    }
     windows.push(
       windowFromFields({
-        id: uniqueWindowId(identity.id, seenWindowIds),
+        id,
         label: identity.label,
         fields,
       }),
     );
   }
 
-  return windows;
+  for (const { id, label } of MONTHLY_WINDOWS) {
+    const entry = KimiUsageEntrySchema.safeParse(usages?.[id]).data;
+    if (entry?.used_ratio == null) continue;
+    const usedPct = Math.max(0, Math.min(100, entry.used_ratio * 100));
+    windows.push(
+      windowFromUsedPct({
+        id,
+        label,
+        utilizationPct: usedPct,
+        resetsAt: entry.reset_time,
+        tone: toneFromUsedPct(usedPct),
+      }),
+    );
+  }
+
+  return { windows, balances };
 }
 
 const KimiAuthSchema = z
@@ -297,13 +365,13 @@ export async function fetchUsage(
     return unavailable({ kind: "rejected", status: res.status });
   if (!res.ok) throw new Error(`Kimi usage API returned ${res.status}`);
 
-  const windows = kimiUsageWindowsFromPayload(await res.json());
+  const { windows, balances } = kimiUsageFromPayload(await res.json());
 
   return {
     status: "available",
     planLabel: undefined,
     windows,
-    balances: [],
+    balances,
     details: [],
   };
 }
