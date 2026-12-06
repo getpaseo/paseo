@@ -16,6 +16,8 @@ import type {
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
 import { AgentStorage } from "../agent-storage.js";
+import { createAgentCommand } from "../create-agent/create.js";
+import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import {
   formatAgentMessage,
   parseAgentMessage,
@@ -1387,19 +1389,56 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
     );
     await finishSubscriptions.start();
 
-    async function createAgent(title: string) {
+    async function createAgent(title: string, workspaceId?: string) {
       lastCreatedSession = null;
       const created = await manager.createAgent(
         { provider: "codex", cwd: home, title },
         undefined,
         {
-          workspaceId: undefined,
+          workspaceId,
         },
       );
       const session = lastCreatedSession!;
       session.onTurnStart = (turn) => options.onTurnStart?.(created.id, turn, session) ?? null;
       sessions.set(created.id, session);
       return { id: created.id, session };
+    }
+
+    /** A caller starts a worker the way the MCP create_agent tool does. */
+    async function startWorker(callerAgentId: string, title: string, notifyOnFinish: boolean) {
+      lastCreatedSession = null;
+      const { snapshot } = await createAgentCommand(
+        {
+          finishSubscriptions,
+          agentManager: manager,
+          agentStorage: storage,
+          logger,
+          providerSnapshotManager: {
+            async resolveCreateConfig() {
+              return {};
+            },
+          },
+        },
+        {
+          kind: "mcp",
+          provider: "codex",
+          cwd: home,
+          title,
+          initialPrompt: "Work",
+          notifyOnFinish,
+          callerAgentId,
+        },
+      );
+      const session = lastCreatedSession!;
+      sessions.set(snapshot.id, session);
+      return { id: snapshot.id, session };
+    }
+
+    function stateBucket(agentId: string) {
+      return deriveAgentStateBucket({
+        status: manager.getAgent(agentId)!.lifecycle,
+        waitingOn: manager.getAgentWaitingOn(agentId),
+      });
     }
 
     function sendHumanPrompt(
@@ -1479,6 +1518,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       finishSubscriptions,
       sessions,
       createAgent,
+      startWorker,
+      stateBucket,
       sendHumanPrompt,
       sendAgentPrompt,
       tickTimers,
@@ -1521,6 +1562,39 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       await daemon.tickTimers();
       await until(() => daemon.notificationsReceived(lead.session) === 1);
       await until(() => daemon.manager.getAgentWaitingOn(lead.id) === 2);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("a lead waits only on the workers it asked to hear from", async () => {
+    const home = await mkdtemp(join(tmpdir(), "finish-waiting-on-notify-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { canSteer: false, manualTimers: true });
+    try {
+      const notified = await daemon.createAgent("Lead that asks to hear back", "ws-lead-1");
+      const silent = await daemon.createAgent("Lead that does not", "ws-lead-2");
+      for (const lead of [notified, silent]) {
+        await daemon.sendHumanPrompt(lead.id, "Delegate", "queue");
+      }
+      await until(() => notified.session.turns.length === 1 && silent.session.turns.length === 1);
+
+      const worker = await daemon.startWorker(notified.id, "Worker it awaits", true);
+      const unawaited = await daemon.startWorker(silent.id, "Worker it does not await", false);
+      await until(() => worker.session.turns.length === 1 && unawaited.session.turns.length === 1);
+
+      notified.session.completeTurn("Delegated");
+      silent.session.completeTurn("Delegated");
+      await until(
+        () =>
+          daemon.manager.getAgent(notified.id)?.lifecycle === "idle" &&
+          daemon.manager.getAgent(silent.id)?.lifecycle === "idle",
+      );
+
+      expect(daemon.manager.getAgentWaitingOn(notified.id)).toBe(1);
+      expect(daemon.stateBucket(notified.id)).toBe("waiting");
+      expect(daemon.manager.getAgentWaitingOn(silent.id)).toBe(0);
+      expect(daemon.stateBucket(silent.id)).not.toBe("waiting");
     } finally {
       await daemon.close();
     }
