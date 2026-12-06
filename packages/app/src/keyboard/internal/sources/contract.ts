@@ -1,4 +1,5 @@
-import type { KeyboardFocusScope } from "../../actions";
+import type { ActiveScopes } from "@/actions";
+import type { KeyboardFocusScope } from "../key-event";
 import type { KeyboardInputEvent } from "../overlays";
 export interface KeyboardSourceInput {
   event: KeyboardInputEvent;
@@ -11,6 +12,9 @@ export interface KeyboardSourceHandlers {
   blur(): void;
   commandCenterOpen(): boolean;
   subscribeCommandCenter(listener: () => void): () => void;
+  /** The named action scopes no overlay hides, which a binding's `when` can require. */
+  activeScopes(): ActiveScopes;
+  subscribeScopes(listener: () => void): () => void;
 }
 export function nativeKeyboardInput(
   event: KeyboardInputEvent,
@@ -19,10 +23,10 @@ export function nativeKeyboardInput(
   return { event, focusScope, captureFocusRestore() {} };
 }
 
-import type { ChordState, ParsedShortcutBinding } from "../../keyboard-shortcuts";
+import type { EffectiveKeybinding, RegistryChordState } from "../keybinding-registry";
 export interface KeyboardPolicyInput {
-  bindings: readonly ParsedShortcutBinding[];
-  chordState?: ChordState;
+  bindings: readonly EffectiveKeybinding[];
+  chordState?: RegistryChordState;
   isMac: boolean;
   usesDesktopBindings: boolean;
   enabled: boolean;

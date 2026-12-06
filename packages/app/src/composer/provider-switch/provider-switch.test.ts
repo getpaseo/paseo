@@ -27,6 +27,7 @@ import {
   clearStagedProviderSwitch,
   getFailedStartupSettings,
   getStagedProviderSwitch,
+  settleCommittedProviderSwitch,
   useStagedProviderSwitchStore,
 } from "./index";
 
@@ -401,798 +402,115 @@ describe("app provider switching integration", () => {
     expect(collapsed.tail.some((item) => item.kind === "provider_switch")).toBe(true);
   });
 
-  it("blocks M2 drain while M1's staged provider switch is in-flight, then sends M2 normally to P2", async () => {
-    const serverId = "srv_multi_queue_switch";
-    let resolveSwitch!: (value: { agent: AgentSnapshotPayload }) => void;
-    const switchPromise = new Promise<{ agent: AgentSnapshotPayload }>((resolve) => {
-      resolveSwitch = resolve;
-    });
-    const switchedCalls: string[] = [];
-    const sentCalls: string[] = [];
-    const fakeClient = {
-      switchAgentProvider: vi.fn(async (_agentId: string, opts: { text: string }) => {
-        switchedCalls.push(opts.text);
-        return await switchPromise;
-      }),
-      sendAgentMessage: vi.fn(async (_agentId: string, text: string) => {
-        sentCalls.push(text);
-      }),
-      uploadFile: vi.fn(),
-    } as unknown as DaemonClient;
+  const sentDraft = {
+    provider: "codex",
+    model: "gpt-5.3",
+    thinkingOptionId: "low",
+    modeId: "auto",
+    providerOptions: { plan_mode: false },
+  };
 
-    const runtime = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient,
-        connectToDaemon: async () => ({ client: fakeClient, serverId, hostname: null }),
-        getClientId: async () => "cid_multi_queue_switch",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(serverId, fakeClient, 1);
-    useSessionStore.setState((state) => ({
-      sessions: {
-        ...state.sessions,
-        [serverId]: {
-          ...state.sessions[serverId]!,
-          serverInfo: {
-            serverId,
-            hostname: "localhost",
-            version: "0.18.0",
-            features: { providerSwitching: true },
-          },
-        },
-      },
-    }));
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("claude"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          [
-            { id: "m1", text: "First queued switch prompt", attachments: [] },
-            { id: "m2", text: "Second queued follow-up", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.4",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: {},
-    });
-
-    // M1 begins switching
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(switchedCalls).toEqual(["First queued switch prompt"]);
-    });
-
-    // Concurrent drain trigger while M1's switch is still running MUST NOT drain M2!
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("codex"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "running",
-            turn: {
-              phase: "open",
-              turnId: "t1",
-              startedAt: new Date(TS),
-              cancellationRequestId: null,
-            },
-          },
-        ],
-      ]),
-    );
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    expect(sentCalls).toEqual([]);
-    expect(switchedCalls).toHaveLength(1);
-    expect(useSessionStore.getState().sessions[serverId]?.queuedMessages.get("agent-1")).toEqual([
-      { id: "m2", text: "Second queued follow-up", attachments: [] },
-    ]);
-
-    // M1 switch completes while P2 is still running -> staged switch clears, M2 stays queued until idle.
-    resolveSwitch({ agent: { ...agentSnapshot("codex"), status: "running" } });
-    await vi.waitFor(() => {
-      expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
-    });
-    expect(sentCalls).toEqual([]);
-
-    // Once P2 goes idle and triggers drain, M2 drains as a plain sendAgentMessage to Codex.
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("codex"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "idle",
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(sentCalls).toEqual(["Second queued follow-up"]);
-    });
-    expect(switchedCalls).toHaveLength(1);
-    sessionStore.clearSession(serverId);
-  });
-
-  it("re-drains M2 automatically if a fast switch turn finishes before the switch RPC replies", async () => {
-    const serverId = "srv-fast-queue-switch";
-    const switchedCalls: string[] = [];
-    const sentCalls: string[] = [];
-    let resolveSwitch!: (value: { agent?: AgentSnapshotPayload }) => void;
-
-    const fakeClient = {
-      switchAgentProvider: vi.fn(
-        (_agentId: string, opts: { text: string }) =>
-          new Promise<{ agent?: AgentSnapshotPayload }>((resolve) => {
-            switchedCalls.push(opts.text);
-            resolveSwitch = resolve;
-          }),
-      ),
-      sendAgentMessage: vi.fn(async (_agentId: string, text: string) => {
-        sentCalls.push(text);
-        return { messageId: "m2-ack" };
-      }),
-      uploadFile: vi.fn(),
-    } as unknown as DaemonClient;
-
-    const runtime = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient,
-        connectToDaemon: async () => ({ client: fakeClient, serverId, hostname: null }),
-        getClientId: async () => "cid_fast_queue_switch",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(serverId, fakeClient, 1);
-    useSessionStore.setState((state) => ({
-      sessions: {
-        ...state.sessions,
-        [serverId]: {
-          ...state.sessions[serverId]!,
-          serverInfo: {
-            serverId,
-            hostname: "localhost",
-            version: "0.18.0",
-            features: { providerSwitching: true },
-          },
-        },
-      },
-    }));
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("claude"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "idle",
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          [
-            { id: "m1", text: "Fast switch prompt", attachments: [] },
-            { id: "m2", text: "Follow-up after fast switch", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.4",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: {},
-    });
-
-    // M1 begins switching
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(switchedCalls).toEqual(["Fast switch prompt"]);
-    });
-
-    // Fast provider completes M1's turn BEFORE switch RPC replies: status is idle and turn-end
-    // calls drainQueuedAgentMessage while the lock is held.
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    expect(sentCalls).toEqual([]);
-
-    // Switch RPC replies with idle agent -> finally MUST automatically drain M2 without another trigger!
-    resolveSwitch({ agent: { ...agentSnapshot("codex"), status: "idle" } });
-    await vi.waitFor(() => {
-      expect(sentCalls).toEqual(["Follow-up after fast switch"]);
-    });
-    expect(switchedCalls).toHaveLength(1);
-    sessionStore.clearSession(serverId);
-  });
-
-  it("preserves a newer staged provider choice made while an earlier queued switch reply is pending", async () => {
-    const serverId = "srv-newer-choice-queue";
-    const switchedCalls: Array<{ provider: string; text: string }> = [];
-    const sentCalls: string[] = [];
-    let resolveFirstSwitch!: (value: { agent?: AgentSnapshotPayload }) => void;
-
-    const fakeClient = {
-      switchAgentProvider: vi.fn((_agentId: string, opts: { provider: string; text: string }) => {
-        switchedCalls.push({ provider: opts.provider, text: opts.text });
-        if (switchedCalls.length === 1) {
-          return new Promise<{ agent?: AgentSnapshotPayload }>((resolve) => {
-            resolveFirstSwitch = resolve;
-          });
-        }
-        return Promise.resolve({
-          agent: { ...agentSnapshot(opts.provider), status: "running" },
-        });
-      }),
-      sendAgentMessage: vi.fn(async (_agentId: string, text: string) => {
-        sentCalls.push(text);
-        return { messageId: "unexpected-plain-send" };
-      }),
-      uploadFile: vi.fn(),
-    } as unknown as DaemonClient;
-
-    const runtime = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient,
-        connectToDaemon: async () => ({ client: fakeClient, serverId, hostname: null }),
-        getClientId: async () => "cid_newer_choice_queue",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(serverId, fakeClient, 1);
-    useSessionStore.setState((state) => ({
-      sessions: {
-        ...state.sessions,
-        [serverId]: {
-          ...state.sessions[serverId]!,
-          serverInfo: {
-            serverId,
-            hostname: "localhost",
-            version: "0.18.0",
-            features: { providerSwitching: true },
-          },
-        },
-      },
-    }));
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("claude"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "idle",
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          [
-            { id: "m1", text: "First switch to Codex", attachments: [] },
-            { id: "m2", text: "Second switch to Copilot", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.4",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: {},
-    });
-
-    // M1 begins switching to Codex.
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(switchedCalls).toEqual([{ provider: "codex", text: "First switch to Codex" }]);
-    });
-
-    // While Codex switch reply is still pending, user selects Copilot for the next prompt.
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "copilot",
-      model: "gpt-5",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: {},
-    });
-
-    // Codex switch reply arrives -> MUST NOT clear the newer Copilot draft!
-    resolveFirstSwitch({ agent: { ...agentSnapshot("codex"), status: "running" } });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(getStagedProviderSwitch(serverId, "agent-1")?.provider).toBe("copilot");
-
-    // Once Codex goes idle and queue resumes, M2 MUST switch to Copilot (not send plainly to Codex).
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("codex"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "idle",
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(switchedCalls).toEqual([
-        { provider: "codex", text: "First switch to Codex" },
-        { provider: "copilot", text: "Second switch to Copilot" },
-      ]);
-    });
-    expect(sentCalls).toEqual([]);
-    expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
-    sessionStore.clearSession(serverId);
-  });
-
-  it("forwards target provider setting edits made during switch startup to the live agent and surfaces failed automatic drain errors", async () => {
-    const serverId = "srv-edited-and-failed-queue";
-    let resolveSwitch!: (value: { agent?: AgentSnapshotPayload }) => void;
-    const setAgentModel = vi.fn().mockResolvedValue(undefined);
-    const setAgentMode = vi.fn().mockResolvedValue(null);
-    const setAgentThinkingOption = vi.fn().mockResolvedValue(undefined);
-    const setAgentOptions = vi.fn().mockResolvedValue(undefined);
-    let failNextSwitch = false;
-
-    const fakeClient = {
-      switchAgentProvider: vi.fn((_agentId: string, _opts: { provider: string; text: string }) => {
-        if (failNextSwitch) {
-          return Promise.reject(new Error("Codex CLI is not available"));
-        }
-        return new Promise<{ agent?: AgentSnapshotPayload }>((resolve) => {
-          resolveSwitch = resolve;
-        });
-      }),
-      sendAgentMessage: vi.fn(),
-      setAgentModel,
-      setAgentMode,
-      setAgentThinkingOption,
-      setAgentOptions,
-      uploadFile: vi.fn(),
-    } as unknown as DaemonClient;
-
-    const runtime = new HostRuntimeStore({
-      deps: {
-        createClient: () => fakeClient,
-        connectToDaemon: async () => ({ client: fakeClient, serverId, hostname: null }),
-        getClientId: async () => "cid_edited_and_failed_queue",
-      },
-    });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(serverId, fakeClient, 1);
-    useSessionStore.setState((state) => ({
-      sessions: {
-        ...state.sessions,
-        [serverId]: {
-          ...state.sessions[serverId]!,
-          serverInfo: {
-            serverId,
-            hostname: "localhost",
-            version: "0.18.0",
-            features: { providerSwitching: true },
-          },
-        },
-      },
-    }));
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("claude"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "idle",
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([["agent-1", [{ id: "m1", text: "Switch with startup edit", attachments: [] }]]]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.3",
-      thinkingOptionId: "low",
-      modeId: "auto",
-      providerOptions: { fast_mode: false },
-    });
-
-    // 1. Pre-commit automatic drain failure restores queue item and exposes error in session store.
-    failNextSwitch = true;
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(useSessionStore.getState().sessions[serverId]?.queuedSendErrors.get("agent-1")).toBe(
-        "Codex CLI is not available",
-      );
-    });
-    expect(useSessionStore.getState().sessions[serverId]?.queuedMessages.get("agent-1")).toEqual([
-      { id: "m1", text: "Switch with startup edit", attachments: [] },
-    ]);
-
-    // 2. Retry succeeds: while switch reply is pending, user edits Codex model/thinking/mode/options.
-    failNextSwitch = false;
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(fakeClient.switchAgentProvider).toHaveBeenCalledTimes(2);
-    });
-    expect(useSessionStore.getState().sessions[serverId]?.queuedSendErrors.get("agent-1")).toBe(
-      undefined,
-    );
+  it("forwards target provider setting edits made during switch startup to the live agent", async () => {
+    const serverId = "srv-startup-edits";
+    const applied: unknown[] = [];
+    const record =
+      (setting: string) => async (_agentId: string, value: unknown, opts?: unknown) => {
+        applied.push({ setting, value, opts });
+      };
+    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", sentDraft);
     useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
       ...current,
       model: "gpt-5.4",
       modeId: "full-auto",
       thinkingOptionId: "high",
-      providerOptions: { fast_mode: true },
+      providerOptions: { plan_mode: true },
     }));
 
-    resolveSwitch({ agent: { ...agentSnapshot("codex"), status: "running" } });
-    await vi.waitFor(() => {
-      expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
-      expect(setAgentModel).toHaveBeenCalledWith("agent-1", "gpt-5.4", {
-        expectedProvider: "codex",
-      });
-      expect(setAgentMode).toHaveBeenCalledWith("agent-1", "full-auto", {
-        expectedProvider: "codex",
-      });
-      expect(setAgentThinkingOption).toHaveBeenCalledWith("agent-1", "high", {
-        expectedProvider: "codex",
-      });
-      expect(setAgentOptions).toHaveBeenCalledWith(
-        "agent-1",
-        { fast_mode: true },
-        { expectedProvider: "codex" },
-      );
+    const settled = await settleCommittedProviderSwitch({
+      serverId,
+      agentId: "agent-1",
+      sentDraft,
+      committedProvider: "codex",
+      client: {
+        setAgentModel: record("model"),
+        setAgentMode: record("mode"),
+        setAgentThinkingOption: record("thinking"),
+        setAgentOptions: record("options"),
+      },
     });
 
-    sessionStore.clearSession(serverId);
+    const opts = { expectedProvider: "codex" };
+    expect(settled).toEqual({ applied: true });
+    expect(applied).toEqual([
+      { setting: "model", value: "gpt-5.4", opts },
+      { setting: "mode", value: "full-auto", opts },
+      { setting: "thinking", value: "high", opts },
+      { setting: "options", value: { plan_mode: true }, opts },
+    ]);
+    expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
   });
 
-  it("holds queued follow-up M2 until edited startup settings (including plan_mode) finish applying, and retains the draft if an edit rejects", async () => {
-    const serverId = "srv-startup-edit-ordering";
-    const callOrder: string[] = [];
-    let resolveSwitch!: (value: { agent?: AgentSnapshotPayload }) => void;
-    let resolveApplyConfig!: () => void;
-    let rejectApplyConfig: ((err: Error) => void) | null = null;
-
-    const fakeClient = {
-      switchAgentProvider: vi.fn((_agentId: string, _opts: { provider: string; text: string }) => {
-        callOrder.push("switch:codex");
-        return new Promise<{ agent?: AgentSnapshotPayload }>((resolve) => {
-          resolveSwitch = resolve;
-        });
-      }),
-      applyAgentConfig: vi.fn((_agentId: string, config: unknown, opts?: unknown) => {
-        callOrder.push(`applyConfig:${JSON.stringify({ config, opts })}`);
-        return new Promise<null>((resolve, reject) => {
-          resolveApplyConfig = () => resolve(null);
-          rejectApplyConfig = reject;
-        });
-      }),
-      sendAgentMessage: vi.fn(async (_agentId: string, text: string) => {
-        callOrder.push(`send:${text}`);
-        return { messageId: "m2-ack" };
-      }),
-      uploadFile: vi.fn(),
+  it("keeps rejected startup settings until the user retries or dismisses them", async () => {
+    const serverId = "srv-rejected-startup-edits";
+    const configs: unknown[] = [];
+    let rejection: Error | null = new Error("Plan mode rejected by provider");
+    const client = {
+      applyAgentConfig: async (_agentId: string, config: unknown, opts?: unknown) => {
+        configs.push({ config, opts });
+        if (rejection) throw rejection;
+        return null;
+      },
     } as unknown as DaemonClient;
-
     const runtime = new HostRuntimeStore({
       deps: {
-        createClient: () => fakeClient,
-        connectToDaemon: async () => ({ client: fakeClient, serverId, hostname: null }),
-        getClientId: async () => "cid_startup_edit_ordering",
+        createClient: () => client,
+        connectToDaemon: async () => ({ client, serverId, hostname: null }),
+        getClientId: async () => "cid_rejected_startup_edits",
       },
     });
-    const sessionStore = useSessionStore.getState();
-    sessionStore.initializeSession(serverId, fakeClient, 1);
-    useSessionStore.setState((state) => ({
-      sessions: {
-        ...state.sessions,
-        [serverId]: {
-          ...state.sessions[serverId]!,
-          serverInfo: {
-            serverId,
-            hostname: "localhost",
-            version: "0.18.0",
-            features: { providerSwitching: true },
-          },
-        },
-      },
-    }));
-    sessionStore.setAgents(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          {
-            ...agentSnapshot("claude"),
-            serverId,
-            parentAgentId: null,
-            createdAt: new Date(TS),
-            updatedAt: new Date(TS),
-            lastUserMessageAt: null,
-            lastActivityAt: new Date(TS),
-            attentionTimestamp: null,
-            archivedAt: null,
-            status: "idle",
-            turn: { phase: "idle", cancellationRequestId: null },
-          },
-        ],
-      ]),
-    );
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          [
-            { id: "m1", text: "First prompt", attachments: [] },
-            { id: "m2", text: "Follow-up in Plan mode", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.3",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: { plan_mode: false },
-    });
+    useSessionStore.getState().initializeSession(serverId, client, 1);
+    const rejectEdit = async () => {
+      useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", sentDraft);
+      useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
+        ...current,
+        providerOptions: { plan_mode: true },
+      }));
+      return await settleCommittedProviderSwitch({
+        serverId,
+        agentId: "agent-1",
+        sentDraft,
+        committedProvider: "codex",
+        client,
+      });
+    };
 
-    // M1 starts switching; while Codex opens, user changes model AND enables plan_mode.
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(callOrder).toEqual(["switch:codex"]);
+    expect(await rejectEdit()).toEqual({
+      applied: false,
+      errorMessage: "Plan mode rejected by provider",
     });
-    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-      ...current,
-      model: "gpt-5.4",
-      providerOptions: { plan_mode: true },
-    }));
-
-    // Fast turn finishes idle and triggers queue drain BEFORE switch + settings edits complete.
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    resolveSwitch({ agent: { ...agentSnapshot("codex"), status: "idle" } });
-
-    await vi.waitFor(() => {
-      expect(callOrder).toHaveLength(2);
-    });
-    // M2 MUST NOT have sent yet while applyAgentConfig (model + plan_mode: true) is still pending!
-    expect(callOrder.some((entry) => entry.startsWith("send:"))).toBe(false);
-
-    // Once applyAgentConfig completes, M2 drains strictly AFTER plan_mode: true took effect!
-    resolveApplyConfig();
-    await vi.waitFor(() => {
-      expect(callOrder).toHaveLength(3);
-    });
-    expect(callOrder[1]).toContain('"plan_mode":true');
-    expect(callOrder[1]).toContain('"modelId":"gpt-5.4"');
-    expect(callOrder[1]).toContain('"expectedProvider":"codex"');
-    expect(callOrder[2]).toBe("send:Follow-up in Plan mode");
-    expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
-
-    // Case 2: If daemon rejects the edited settings, draft is RETAINED, error is surfaced, and M2 is HELD.
-    callOrder.length = 0;
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          [
-            { id: "m3", text: "Switch with rejected edit", attachments: [] },
-            { id: "m4", text: "Must stay queued", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.3",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: { plan_mode: false },
-    });
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(callOrder).toEqual(["switch:codex"]);
-    });
-    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-      ...current,
-      providerOptions: { plan_mode: true },
-    }));
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    resolveSwitch({ agent: { ...agentSnapshot("codex"), status: "idle" } });
-    await vi.waitFor(() => {
-      expect(callOrder).toHaveLength(2);
-    });
-
-    rejectApplyConfig!(new Error("Plan mode rejected by provider"));
-    await vi.waitFor(() => {
-      expect(useSessionStore.getState().sessions[serverId]?.queuedSendErrors.get("agent-1")).toBe(
-        "Plan mode rejected by provider",
-      );
-    });
-    expect(getFailedStartupSettings(serverId, "agent-1")?.bundle).toEqual({
-      options: { plan_mode: true },
-    });
-
-    // Ordinary draft actions (like the model picker calling clearStagedProviderSwitch on a live
-    // Codex model change) and later drain callbacks MUST leave failedStartupSettings and the queue
-    // hold intact until the user explicitly chooses Retry or Dismiss!
+    // The model picker clears the staged draft on a live change. The failure stays.
     clearStagedProviderSwitch(serverId, "agent-1");
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(useSessionStore.getState().sessions[serverId]?.queuedSendErrors.get("agent-1")).toBe(
-      "Plan mode rejected by provider",
-    );
     expect(getFailedStartupSettings(serverId, "agent-1")?.bundle).toEqual({
       options: { plan_mode: true },
     });
-    expect(callOrder.some((entry) => entry.startsWith("send:"))).toBe(false);
-    expect(useSessionStore.getState().sessions[serverId]?.queuedMessages.get("agent-1")).toEqual([
-      { id: "m4", text: "Must stay queued", attachments: [] },
-    ]);
 
-    // Retrying via the single recovery action re-applies the exact failed bundle (plan_mode: true)
-    // and automatically resumes the idle queue strictly AFTER the retry succeeds!
-    const retryPromise = runtime.recoverFailedStartupSettings(serverId, "agent-1", "retry");
-    await vi.waitFor(() => {
-      expect(callOrder).toHaveLength(3);
-    });
-    expect(callOrder[2]).toContain('"plan_mode":true');
-    // Still waiting for applyAgentConfig response -> M4 MUST NOT send yet!
-    expect(callOrder.some((entry) => entry.startsWith("send:"))).toBe(false);
-    resolveApplyConfig();
-    expect(await retryPromise).toBe(true);
-    await vi.waitFor(() => {
-      expect(callOrder).toContain("send:Must stay queued");
-    });
+    rejection = null;
+    expect(await runtime.recoverFailedStartupSettings(serverId, "agent-1", "retry")).toBe(true);
+    expect(configs).toEqual(
+      Array(2).fill({
+        config: { options: { plan_mode: true } },
+        opts: { expectedProvider: "codex" },
+      }),
+    );
     expect(getFailedStartupSettings(serverId, "agent-1")).toBeNull();
-    expect(useSessionStore.getState().sessions[serverId]?.queuedSendErrors.get("agent-1")).toBe(
-      undefined,
-    );
 
-    // Case 3: Explicit discard clears the failed settings and resumes an idle queue immediately.
-    callOrder.length = 0;
-    sessionStore.setQueuedMessages(
-      serverId,
-      new Map([
-        [
-          "agent-1",
-          [
-            { id: "m5", text: "Switch with discarded edit", attachments: [] },
-            { id: "m6", text: "Send after explicit discard", attachments: [] },
-          ],
-        ],
-      ]),
-    );
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", {
-      provider: "codex",
-      model: "gpt-5.3",
-      thinkingOptionId: null,
-      modeId: null,
-      providerOptions: { plan_mode: false },
-    });
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    await vi.waitFor(() => {
-      expect(callOrder).toEqual(["switch:codex"]);
-    });
-    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-      ...current,
-      providerOptions: { plan_mode: true },
-    }));
-    runtime.drainQueuedAgentMessage(serverId, "agent-1");
-    resolveSwitch({ agent: { ...agentSnapshot("codex"), status: "idle" } });
-    await vi.waitFor(() => {
-      expect(callOrder).toHaveLength(2);
-    });
-    rejectApplyConfig!(new Error("Disconnected"));
-    await vi.waitFor(() => {
-      expect(getFailedStartupSettings(serverId, "agent-1")?.errorMessage).toBe("Disconnected");
-    });
-    expect(callOrder.some((entry) => entry.startsWith("send:"))).toBe(false);
-
+    rejection = new Error("Disconnected");
+    await rejectEdit();
     expect(await runtime.recoverFailedStartupSettings(serverId, "agent-1", "discard")).toBe(true);
-    await vi.waitFor(() => {
-      expect(callOrder).toContain("send:Send after explicit discard");
-    });
     expect(getFailedStartupSettings(serverId, "agent-1")).toBeNull();
+    expect(configs).toHaveLength(3);
 
-    sessionStore.clearSession(serverId);
+    useSessionStore.getState().clearSession(serverId);
   });
 
   it("places optimistic switch marker above submitted message, upgrades in place on commit, and handles failure and cache cleanly", async () => {

@@ -1,3 +1,4 @@
+import { getIndicatorSteps } from "@/components/indicator-motion/steps";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 
 // The running indicator is a status dot with a rotating ring around it, and the whole set of
@@ -30,6 +31,12 @@ export const STATUS_RING_HEAD_OPACITY = 0.9;
 // depend on when a ring mounted, so a row that appears mid-flight lands in step with the rings
 // already turning.
 export const STATUS_RING_PERIOD_MS = 900;
+
+// The quarter takes thirty positions a second, not one per display refresh: 27 per turn, on the
+// indicators' step grid. A window is redrawn every time the ring moves, so a ring that moves with
+// the display holds the whole window at the display's rate for as long as an agent runs. Each
+// position is one the smooth turn passes through, 1.2 px further along a 12 px ring.
+export const STATUS_RING_STEPS = getIndicatorSteps(STATUS_RING_PERIOD_MS);
 
 /**
  * Re-anchors a corner status dot's offset for the ring that replaces it.

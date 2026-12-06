@@ -278,7 +278,7 @@ Do not import `theme` from `@/styles/theme` for live UI colors. That export is a
 Wrap the icon (or other leaf component) with `withUnistyles` instead, so only that node re-renders when the theme changes:
 
 ```tsx
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);

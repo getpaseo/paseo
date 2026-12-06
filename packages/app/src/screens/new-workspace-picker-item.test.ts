@@ -322,10 +322,10 @@ const mainRow: BranchPickerDetail = {
 
 describe("buildPickerOptionData", () => {
   it("marks origin and keeps an ahead local main explicit", () => {
-    const baseItem = defaultBasePickerItem({
-      currentBranch: "main",
-      upstreamRef: "refs/remotes/origin/main",
-    });
+    const baseItem = defaultBasePickerItem(
+      { currentBranch: "main", upstreamRef: "refs/remotes/origin/main" },
+      "fresh",
+    );
     const data = buildPickerOptionData({ branchDetails: [mainRow], prItems: [], baseItem });
 
     expect(data.options.map((option) => option.label)).toEqual(["main", "main (local)"]);
@@ -333,10 +333,10 @@ describe("buildPickerOptionData", () => {
   });
 
   it("adds and disambiguates a fork upstream absent from branch suggestions", () => {
-    const baseItem = defaultBasePickerItem({
-      currentBranch: "main",
-      upstreamRef: "refs/remotes/upstream/main",
-    });
+    const baseItem = defaultBasePickerItem(
+      { currentBranch: "main", upstreamRef: "refs/remotes/upstream/main" },
+      "fresh",
+    );
     const data = buildPickerOptionData({
       branchDetails: [{ ...mainRow, localAhead: 0, localBehind: 0 }],
       prItems: [],
@@ -348,7 +348,7 @@ describe("buildPickerOptionData", () => {
   });
 
   it("marks a visible row on an old daemon when local and origin are in sync", () => {
-    const baseItem = defaultBasePickerItem({ currentBranch: "main" });
+    const baseItem = defaultBasePickerItem({ currentBranch: "main" }, "fresh");
     const data = buildPickerOptionData({
       branchDetails: [{ ...mainRow, localAhead: 0, localBehind: 0 }],
       prItems: [],
@@ -380,33 +380,76 @@ describe("buildPickerOptionData", () => {
 });
 
 describe("defaultBasePickerItem", () => {
-  it("uses origin when the current branch tracks origin", () => {
+  it("starts a fresh workspace from the repository default while the checkout is on a feature branch", () => {
     expect(
-      defaultBasePickerItem({
-        currentBranch: "main",
-        upstreamRef: "refs/remotes/origin/main",
-      }),
+      defaultBasePickerItem(
+        {
+          currentBranch: "feature/unrelated",
+          upstreamRef: "refs/remotes/origin/feature/unrelated",
+          defaultBaseRef: "refs/remotes/origin/main",
+        },
+        "fresh",
+      ),
     ).toMatchObject({ refName: "refs/remotes/origin/main", name: "main" });
   });
 
-  it("uses the exact non-origin upstream", () => {
+  it("starts a fresh workspace from the repository default on a detached HEAD", () => {
     expect(
-      defaultBasePickerItem({
-        currentBranch: "main",
-        upstreamRef: "refs/remotes/upstream/main",
-      }),
+      defaultBasePickerItem(
+        { currentBranch: null, defaultBaseRef: "refs/remotes/upstream/main" },
+        "fresh",
+      ),
     ).toMatchObject({ refName: "refs/remotes/upstream/main", name: "main" });
   });
 
-  it("keeps old-daemon behavior local", () => {
-    expect(defaultBasePickerItem({ currentBranch: "main" })).toMatchObject({
-      refName: "refs/heads/main",
-      name: "main",
-    });
+  it("starts a fork from the source agent's local branch", () => {
+    expect(
+      defaultBasePickerItem(
+        {
+          currentBranch: "feature/agent",
+          upstreamRef: "refs/remotes/origin/feature/agent",
+          defaultBaseRef: "refs/remotes/origin/main",
+        },
+        "fork",
+      ),
+    ).toMatchObject({ refName: "refs/heads/feature/agent", name: "feature/agent" });
+    expect(
+      defaultBasePickerItem(
+        { currentBranch: null, defaultBaseRef: "refs/remotes/origin/main" },
+        "fork",
+      ),
+    ).toBeNull();
   });
 
-  it("has no default for detached HEAD", () => {
-    expect(defaultBasePickerItem({ currentBranch: null })).toBeNull();
+  describe("on a daemon that predates the repository default", () => {
+    it("uses origin when the current branch tracks origin", () => {
+      expect(
+        defaultBasePickerItem(
+          { currentBranch: "main", upstreamRef: "refs/remotes/origin/main" },
+          "fresh",
+        ),
+      ).toMatchObject({ refName: "refs/remotes/origin/main", name: "main" });
+    });
+
+    it("uses the exact non-origin upstream", () => {
+      expect(
+        defaultBasePickerItem(
+          { currentBranch: "main", upstreamRef: "refs/remotes/upstream/main" },
+          "fresh",
+        ),
+      ).toMatchObject({ refName: "refs/remotes/upstream/main", name: "main" });
+    });
+
+    it("keeps old-daemon behavior local", () => {
+      expect(defaultBasePickerItem({ currentBranch: "main" }, "fresh")).toMatchObject({
+        refName: "refs/heads/main",
+        name: "main",
+      });
+    });
+
+    it("has no default for detached HEAD", () => {
+      expect(defaultBasePickerItem({ currentBranch: null }, "fresh")).toBeNull();
+    });
   });
 });
 
