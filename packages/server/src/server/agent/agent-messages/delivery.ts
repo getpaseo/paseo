@@ -182,10 +182,12 @@ interface Dependencies {
   ) => Promise<void>;
   /** Includes admitted starts and provider turns, including compaction. */
   isRunning?: (recipientId: string) => boolean;
+  /** A running recipient that can accept a queued prompt without interrupting its turn. */
+  canSteerDeferredTurn?: (recipientId: string) => boolean;
   /** The recipient's provider can take a message into a running turn. */
   canSteer?: (recipientId: string) => boolean;
   hasPendingPermission?: (recipientId: string) => boolean;
-  /** Notify when recipient state changes; admission still checks whether it is idle. */
+  /** Notify when recipient state changes; dispatch still checks current turn readiness. */
   subscribe?: (listener: (recipientId: string) => void) => () => void;
   /** Notify before a recipient's turn is stopped with no prompt replacing it. */
   onStop?: (listener: (recipientId: string) => void) => () => void;
@@ -474,6 +476,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const canSteer = (recipientId: string): boolean =>
     dependencies.canSteer ? dependencies.canSteer(recipientId) : true;
   const isHeld = (recipientId: string): boolean => inboxes.get(recipientId)?.phase === "held";
+
+  /** The mode group that leaves next. Later groups stay queued for the turn ends that follow. */
+  const headGroup = (messages: Admitted[]): Admitted[] =>
+    modeGroups(messages.filter(isQueued))[0] ?? [];
+
+  /** Guarded steers keep the current provider and mode; switches and mode changes wait for idle. */
+  const canSteerDeferred = (recipientId: string, group: Admitted[]): boolean =>
+    group.length > 0 &&
+    !group.some((message) => message.sessionMode || message.providerSwitch) &&
+    Boolean(dependencies.canSteerDeferredTurn?.(recipientId));
 
   function report(error: unknown, recipientId: string, messageIds: readonly string[] = []): void {
     dependencies.onError(error, { recipientId, messageIds });
@@ -898,8 +910,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /**
-   * Move the queue forward: a steer or an interrupt takes it now, a closed window once the turn
-   * has ended.
+   * Move the queue forward: a steer or an interrupt takes it now. A closed window releases
+   * when the recipient is idle or can accept a guarded steer into a passive deferred turn.
    * `ahead` is what was admitted before this step got in line; it leaves later messages alone.
    */
   async function advance(
@@ -920,11 +932,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!waiting()) return;
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running()) await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running);
-    // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && !isRunning(recipientId))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
-        idleOnly: true,
-      });
+    const group = headGroup(ahead);
+    if (waiting() && (!isRunning(recipientId) || canSteerDeferred(recipientId, group))) {
+      await deliver(recipientId, group, stopped, { idleOnly: true });
+    }
   }
 
   /**
@@ -963,7 +974,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         canInterruptOrDirectSteer(message) || (isUrgent(message) && canSteer(recipientId)),
     );
     const hasOfferable = Boolean(dependencies.tryRunOutOfBand) && inbox.messages.some(isOfferable);
-    if (running && !hasOfferable && !hasSteerableUrgent) return;
+    if (
+      running &&
+      !hasOfferable &&
+      !hasSteerableUrgent &&
+      !canSteerDeferred(recipientId, headGroup(inbox.messages))
+    )
+      return;
     nudge(recipientId, inbox);
   }
 
