@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { darkTheme } from "@/styles/theme";
-import { resolveThemeCatalog } from "./theme-options";
+import { resolveThemeCatalog } from "./theme-catalog";
 import type { PluginThemeOption } from "@/plugins/themes";
 
 const PLUGIN_THEME: PluginThemeOption = {
