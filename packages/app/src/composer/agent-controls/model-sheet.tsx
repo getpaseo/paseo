@@ -570,14 +570,18 @@ function ModelSheetTrigger({
                 >
                   {activeProfile.name}
                 </Text>
-                <Text style={styles.triggerSeparator} numberOfLines={1}>
-                  {"·"}
-                </Text>
-                <TailEllipsisText
-                  text={modelLabel}
-                  style={[styles.triggerText, styles.triggerModelPart]}
-                  testID="combined-model-selector-model-label"
-                />
+                {modelLabel ? (
+                  <>
+                    <Text style={styles.triggerSeparator} numberOfLines={1}>
+                      {"·"}
+                    </Text>
+                    <TailEllipsisText
+                      text={modelLabel}
+                      style={[styles.triggerText, styles.triggerModelPart]}
+                      testID="combined-model-selector-model-label"
+                    />
+                  </>
+                ) : null}
               </View>
             ) : (
               <TailEllipsisText
@@ -688,8 +692,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   triggerProfileName: {
-    maxWidth: "48%",
-    flexShrink: 1,
+    minWidth: 0,
+    flexShrink: 2,
   },
   triggerSeparator: {
     flexShrink: 0,

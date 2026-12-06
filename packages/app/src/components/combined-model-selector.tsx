@@ -537,12 +537,16 @@ function ModelSelectorTrigger({
           >
             {activeProfile.name}
           </Text>
-          <Text style={styles.triggerSeparator} numberOfLines={1}>
-            {"·"}
-          </Text>
-          <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-            {labels.triggerLabel}
-          </Text>
+          {labels.triggerLabel ? (
+            <>
+              <Text style={styles.triggerSeparator} numberOfLines={1}>
+                {"·"}
+              </Text>
+              <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
+                {labels.triggerLabel}
+              </Text>
+            </>
+          ) : null}
         </View>
       ) : (
         <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
@@ -604,8 +608,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   triggerProfileName: {
-    maxWidth: "48%",
-    flexShrink: 1,
+    minWidth: 0,
+    flexShrink: 2,
   },
   triggerSeparator: {
     flexShrink: 0,
