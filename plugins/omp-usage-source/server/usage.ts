@@ -78,12 +78,21 @@ function resolveLaunch(scope: UsageScope, baseEnv: NodeJS.ProcessEnv): ProviderL
     if (scope.launch) return scope.launch;
     return { command: "omp", args: [], env: normalizeEnv(baseEnv) };
   }
+  if (scope.launch) {
+    return {
+      command: scope.launch.command,
+      args: scope.launch.args,
+      env: {
+        ...scope.env,
+        ...scope.launch.env,
+      },
+    };
+  }
   return {
-    command: scope.launch?.command ?? "omp",
-    args: scope.launch?.args ?? [],
+    command: "omp",
+    args: [],
     env: {
       ...normalizeEnv(baseEnv),
-      ...scope.launch?.env,
       ...scope.env,
     },
   };
@@ -564,6 +573,7 @@ export class OmpUsageSource {
         harness: "OMP",
         provider: "omp",
         input: { launch: locator, accountKey: entry.key },
+        report: entry.report,
       });
     }
     return accounts;

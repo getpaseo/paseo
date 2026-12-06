@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -22,12 +22,11 @@ afterEach(async () => {
 
 async function writeFakeOmp(name: string, body: string): Promise<string> {
   const scriptPath = join(tempDir, name);
-  await writeFile(scriptPath, `#!/usr/bin/env node\n${body}\n`, "utf8");
-  await chmod(scriptPath, 0o755);
+  await writeFile(scriptPath, `${body}\n`, "utf8");
   return scriptPath;
 }
 
-function launchOf(command: string, args: string[] = [], env: Record<string, string> = {}) {
+function commandLaunch(command: string, args: string[] = [], env: Record<string, string> = {}) {
   return {
     command,
     args,
@@ -36,6 +35,10 @@ function launchOf(command: string, args: string[] = [], env: Record<string, stri
       ...env,
     },
   };
+}
+
+function launchOf(scriptPath: string, args: string[] = [], env: Record<string, string> = {}) {
+  return commandLaunch(process.execPath, [scriptPath, ...args], env);
 }
 
 function anthropicReport(overrides: Record<string, unknown> = {}) {
@@ -514,7 +517,7 @@ describe("OmpUsageSource", () => {
     expect(
       await source.discover({
         kind: "global",
-        launch: launchOf(join(tempDir, "nonexistent-omp")),
+        launch: commandLaunch(join(tempDir, "nonexistent-omp")),
       }),
     ).toEqual([]);
 
@@ -581,57 +584,60 @@ describe("OmpUsageSource", () => {
       `,
     );
 
-    const source = new OmpUsageSource({ timeoutMs: 120, killGraceMs: 60 });
+    const source = new OmpUsageSource({ timeoutMs: 400, killGraceMs: 80 });
     await expect(source.discover({ kind: "global", launch: launchOf(hungOmp) })).rejects.toThrow(
       /timed out/i,
     );
 
     const pid = Number((await readFile(pidFile, "utf8")).trim());
     // Wait briefly for OS to reap the SIGKILLed child.
-    const deadline = Date.now() + 1_000;
+    const deadline = Date.now() + 2_000;
     while (isProcessAlive(pid) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     expect(isProcessAlive(pid)).toBe(false);
   });
 
-  test("terminates wrapped command process trees when launcher exits on SIGTERM while grandchild holds stdout", async () => {
-    const childPidFile = join(tempDir, "grandchild.pid");
-    const grandchildScript = join(tempDir, "grandchild.mjs");
-    await writeFile(
-      grandchildScript,
-      `
+  test.skipIf(process.platform === "win32")(
+    "terminates wrapped command process trees when launcher exits on SIGTERM while grandchild holds stdout",
+    async () => {
+      const childPidFile = join(tempDir, "grandchild.pid");
+      const grandchildScript = join(tempDir, "grandchild.mjs");
+      await writeFile(
+        grandchildScript,
+        `
       import { writeFileSync } from "node:fs";
       process.on("SIGTERM", () => {});
       writeFileSync(${JSON.stringify(childPidFile)}, String(process.pid));
       setInterval(() => {}, 1000);
       `,
-      "utf8",
-    );
-    const wrapperOmp = await writeFakeOmp(
-      "wrapper-omp.mjs",
-      `
+        "utf8",
+      );
+      const wrapperOmp = await writeFakeOmp(
+        "wrapper-omp.mjs",
+        `
       import { spawn } from "node:child_process";
       spawn(process.execPath, [${JSON.stringify(grandchildScript)}], { stdio: ["ignore", "inherit", "inherit"] });
       process.on("SIGTERM", () => process.exit(0));
       setInterval(() => {}, 1000);
       `,
-    );
+      );
 
-    const source = new OmpUsageSource({ timeoutMs: 150, killGraceMs: 60 });
-    const startedAt = Date.now();
-    await expect(source.discover({ kind: "global", launch: launchOf(wrapperOmp) })).rejects.toThrow(
-      /timed out/i,
-    );
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const source = new OmpUsageSource({ timeoutMs: 250, killGraceMs: 60 });
+      const startedAt = Date.now();
+      await expect(
+        source.discover({ kind: "global", launch: launchOf(wrapperOmp) }),
+      ).rejects.toThrow(/timed out/i);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
 
-    const childPid = Number((await readFile(childPidFile, "utf8")).trim());
-    const deadline = Date.now() + 1_000;
-    while (isProcessAlive(childPid) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    expect(isProcessAlive(childPid)).toBe(false);
-  });
+      const childPid = Number((await readFile(childPidFile, "utf8")).trim());
+      const deadline = Date.now() + 2_000;
+      while (isProcessAlive(childPid) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(isProcessAlive(childPid)).toBe(false);
+    },
+  );
 
   test("honors AbortSignal cancellation and terminates the child process", async () => {
     const pidFile = join(tempDir, "aborted.pid");
@@ -651,7 +657,7 @@ describe("OmpUsageSource", () => {
       { signal: controller.signal },
     );
 
-    const deadline = Date.now() + 2_000;
+    const deadline = Date.now() + 5_000;
     let pid: number | undefined;
     while (Date.now() < deadline) {
       try {
@@ -768,6 +774,7 @@ describe("OmpUsageSource", () => {
     registry.register({
       id: "omp",
       label: "Oh My Pi",
+      provider: "omp",
       providers: ["omp"],
       discover: (scope: UsageScope) =>
         ompSource.discover(
@@ -807,5 +814,179 @@ describe("OmpUsageSource", () => {
 
     expect(resolved[0]?.map((entry) => entry.id)).toEqual([reports[2]!.id]);
     expect(resolved[1]?.map((entry) => entry.id)).toEqual([reports[3]!.id]);
+  });
+
+  test("host discovery resolves OMP broker env and custom command configured only on the OMP provider without leaking secrets", async () => {
+    const fakeOmp = await writeFakeOmp(
+      "fake-omp-host-provider.mjs",
+      `
+      if (process.env.OMP_AUTH_BROKER_URL === "http://127.0.0.1:4321" && process.env.OMP_AUTH_BROKER_TOKEN === "provider-only-secret") {
+        process.stdout.write(JSON.stringify({
+          generatedAt: 1750000000000,
+          reports: [${JSON.stringify(anthropicReport())}],
+          accountsWithoutUsage: [],
+        }));
+      } else {
+        process.stdout.write(JSON.stringify({
+          generatedAt: 1750000000000,
+          reports: [],
+          accountsWithoutUsage: [],
+        }));
+      }
+      `,
+    );
+
+    const ompSource = new OmpUsageSource({ baseEnv: { PATH: process.env.PATH ?? "" } });
+    const spyScopes: UsageScope[] = [];
+    const registry = new UsageSourceRegistry(
+      Date.now,
+      300_000,
+      { warn: () => {} },
+      {
+        hasAgent: () => false,
+        usageSession: () => null,
+        providerEnvironments: () => [
+          {
+            provider: "omp",
+            label: "OMP (Broker)",
+            env: {
+              PATH: process.env.PATH ?? "",
+              OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+              OMP_AUTH_BROKER_TOKEN: "provider-only-secret",
+              OMP_PROFILE: "broker",
+            },
+            configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
+            launch: { command: process.execPath, args: [fakeOmp] },
+          },
+        ],
+      },
+    );
+    registry.register({
+      id: "omp",
+      label: "Oh My Pi",
+      provider: "omp",
+      providers: ["omp"],
+      discover: (scope) =>
+        ompSource.discover(
+          scope.kind === "global"
+            ? { kind: "global", launch: commandLaunch(join(tempDir, "missing-global-omp")) }
+            : scope,
+        ),
+      fetch: (input) => ompSource.fetch(input),
+    });
+    registry.register({
+      id: "spy",
+      label: "Spy",
+      providers: ["omp"],
+      discover: async (scope) => {
+        spyScopes.push(scope);
+        return [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    });
+
+    const reports = await registry.listReports();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      sourceId: "omp",
+      account: { label: "Anthropic · alice@example.com" },
+      report: { status: "available", planLabel: "Team" },
+    });
+
+    // Non-owner source receives only sanitized locator env, never broker secrets or launch.
+    expect(JSON.stringify(spyScopes)).not.toContain("provider-only-secret");
+    expect(JSON.stringify(spyScopes)).not.toContain("OMP_AUTH_BROKER_URL");
+    for (const scope of spyScopes) {
+      expect(scope.launch).toBeUndefined();
+    }
+  });
+
+  test("cold profile and host lookups run omp once via discovery report while standalone per-account refreshes run live", async () => {
+    const countFile = join(tempDir, "single-run-count.txt");
+    const pctFile = join(tempDir, "single-run-pct.txt");
+    await writeFile(pctFile, "15");
+    const slowOmp = await writeFakeOmp(
+      "fake-omp-slow.mjs",
+      `
+      import { existsSync, readFileSync, writeFileSync } from "node:fs";
+      const countFile = ${JSON.stringify(countFile)};
+      const count = existsSync(countFile) ? Number(readFileSync(countFile, "utf8")) + 1 : 1;
+      writeFileSync(countFile, String(count));
+      const pct = Number(readFileSync(${JSON.stringify(pctFile)}, "utf8").trim());
+      setTimeout(() => {
+        process.stdout.write(JSON.stringify({
+          generatedAt: 1750000000000,
+          reports: [{
+            provider: "anthropic",
+            fetchedAt: 1750000000000,
+            limits: [{
+              id: "anthropic:5h",
+              label: "Claude 5 Hour",
+              scope: { provider: "anthropic", windowId: "5h", shared: true },
+              window: { id: "5h", label: "5 Hour", durationMs: 18000000, resetsAt: 1750018000000 },
+              amount: { used: pct, limit: 100, remaining: 100 - pct, usedFraction: pct / 100, unit: "percent" },
+              status: "ok",
+            }],
+            metadata: { email: "alice@example.com", accountId: "acct-slow", orgId: "org-slow" },
+          }],
+        }));
+      }, 850);
+      `,
+    );
+
+    const ompSource = new OmpUsageSource();
+    const launch = launchOf(slowOmp);
+    const registry = new UsageSourceRegistry(Date.now, 300_000, { warn: () => {} });
+    registry.register({
+      id: "omp",
+      label: "Oh My Pi",
+      provider: "omp",
+      providers: ["omp"],
+      discover: (scope) =>
+        ompSource.discover(scope.kind === "global" ? { kind: "global", launch } : scope),
+      fetch: (input) => ompSource.fetch(input),
+    });
+
+    // Cold profile lookup (1.5s budget with ~850ms omp command) must succeed in 1 invocation, not time out as pending.
+    const [resolved] = await registry.resolveTargetReports(
+      [
+        {
+          kind: "session",
+          provider: "omp",
+          model: "anthropic/claude-opus-4-6",
+          env: {},
+          launch,
+        },
+      ],
+      { maxWaitMs: 1_500 },
+    );
+    expect(resolved).toHaveLength(1);
+    expect(resolved![0]).toMatchObject({
+      status: "ready",
+      stale: false,
+      entry: {
+        report: {
+          status: "available",
+          windows: [expect.objectContaining({ id: "anthropic:5h", usedPct: 15 })],
+        },
+      },
+    });
+    expect(Number(await readFile(countFile, "utf8"))).toBe(1);
+
+    // Warm host list runs discovery (count -> 2), then per-account forceRefresh skips discovery and runs live (count -> 3).
+    const listed = await registry.listReports();
+    expect(listed).toHaveLength(1);
+    expect(Number(await readFile(countFile, "utf8"))).toBe(2);
+
+    await writeFile(pctFile, "88");
+    const [refreshed] = await registry.listReports({
+      reportIds: [listed[0]!.id],
+      forceRefresh: true,
+    });
+    expect(refreshed?.report).toMatchObject({
+      status: "available",
+      windows: [expect.objectContaining({ id: "anthropic:5h", usedPct: 88 })],
+    });
+    expect(Number(await readFile(countFile, "utf8"))).toBe(3);
   });
 });

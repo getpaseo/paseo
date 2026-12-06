@@ -830,7 +830,9 @@ export class PluginService {
     try {
       for (const source of metadata) {
         const isBuiltinProviderSource =
-          source.provider !== undefined && BUILTIN_PROVIDER_ID_SET.has(source.provider);
+          source.provider !== undefined &&
+          this.builtinPluginIds.has(pluginId) &&
+          BUILTIN_PROVIDER_ID_SET.has(source.provider);
         if (
           source.provider &&
           !isBuiltinProviderSource &&
@@ -847,6 +849,7 @@ export class PluginService {
           label: source.label,
           icon: source.icon,
           refresh: source.refresh,
+          provider: source.provider,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
             const launch =
