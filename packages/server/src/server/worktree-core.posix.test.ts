@@ -2205,6 +2205,13 @@ exit 1
           "refs/pull/42/head",
           pullRequestHeads[name],
         ]);
+        git(
+          repoDir,
+          `--git-dir=${bareDir}`,
+          "update-ref",
+          "refs/heads/feature/base-pr",
+          pullRequestHeads[name],
+        );
       }
       const remotes = [
         { name: "origin", url: "https://github.com/someone/paseo.git", dir: "fork.git" },
@@ -2256,6 +2263,7 @@ exit 1
 
       expect(result.worktree.branchName).toBe("feature/base-pr");
       expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(pullRequestHeads.base);
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("upstream/feature/base-pr");
     });
 
     test("branches off a fork pull request's head without checking it out", async () => {
