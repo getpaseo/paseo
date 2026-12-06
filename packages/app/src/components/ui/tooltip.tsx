@@ -14,6 +14,7 @@ import {
   type ReactElement,
 } from "react";
 import { createPortal } from "react-dom";
+import { Portal } from "@gorhom/portal";
 import {
   Dimensions,
   Platform,
@@ -25,10 +26,15 @@ import {
 } from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { isNative, isWeb } from "@/constants/platform";
+import {
+  measureFloatingPanelPortalHost,
+  useFloatingPanelPortalHostName,
+} from "@/components/ui/floating-panel-portal";
+import { isWeb } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import { holdSurfaceEdge, surfaceFrameStyles, type SurfacePosition } from "./anchor";
 
@@ -50,6 +56,8 @@ interface TooltipContextValue {
   triggerRef: React.RefObject<TooltipTriggerElement | null>;
   enabled: boolean;
   openOnPress: boolean;
+  /** A mouse-like pointer drives the UI, so entering and leaving the trigger opens and closes it. */
+  opensOnHover: boolean;
   delayDuration: number;
 }
 
@@ -66,7 +74,7 @@ function useTooltipContext(componentName: string): TooltipContextValue {
 // Tooltips should open on hover or keyboard focus, not when focus is restored
 // programmatically (e.g. when a Modal closes and returns focus to its opener).
 // Track the last input modality on web so TooltipTrigger can ignore focus
-// events that weren't keyboard-driven. Native has no equivalent scenario.
+// events that weren't keyboard-driven.
 let lastInputWasKeyboard = false;
 if (isWeb && typeof window !== "undefined") {
   const markKeyboard = () => {
@@ -81,8 +89,10 @@ if (isWeb && typeof window !== "undefined") {
   window.addEventListener("touchstart", markPointer, true);
 }
 
-function shouldOpenOnFocus(): boolean {
-  return !isWeb || lastInputWasKeyboard;
+// Off the web the runtime does not say what moved focus. A mouse-driven window (GPUI)
+// focuses a button on every click, so focus opens a tooltip only where a press does.
+function shouldOpenOnFocus(openOnPress: boolean): boolean {
+  return isWeb ? lastInputWasKeyboard : openOnPress;
 }
 
 function isCallable(fn: unknown): fn is (...args: unknown[]) => void {
@@ -257,9 +267,12 @@ export function Tooltip({
     onOpenChange,
   });
 
-  const isCompact = useIsCompactFormFactor();
   const active = useRetainedPanelActive();
-  const opensOnPress = isNative || isCompact;
+  // Where nothing hovers, a press opens the tooltip instead.
+  const opensOnPress = useRevealsWithoutHover();
+  // A touch fires compatibility mouse events around its tap, which would close the tooltip the tap
+  // just opened.
+  const { finePointer: opensOnHover } = usePointerCapabilities();
   const enabled = active && (opensOnPress ? enabledOnMobile : enabledOnDesktop);
 
   // Remove the portal in the inactive commit, before the retained chat freezes.
@@ -275,9 +288,10 @@ export function Tooltip({
       triggerRef,
       enabled,
       openOnPress: opensOnPress,
+      opensOnHover,
       delayDuration,
     }),
-    [isOpen, setIsOpen, enabled, opensOnPress, delayDuration],
+    [isOpen, setIsOpen, enabled, opensOnPress, opensOnHover, delayDuration],
   );
 
   return <TooltipContext.Provider value={value}>{children}</TooltipContext.Provider>;
@@ -345,24 +359,24 @@ export function TooltipTrigger({
   const handleHoverIn = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverIn)) onHoverIn(e);
-      scheduleOpen();
+      if (ctx.opensOnHover) scheduleOpen();
     },
-    [onHoverIn, scheduleOpen],
+    [ctx.opensOnHover, onHoverIn, scheduleOpen],
   );
 
   const handleHoverOut = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverOut)) onHoverOut(e);
-      close();
+      if (ctx.opensOnHover) close();
     },
-    [onHoverOut, close],
+    [ctx.opensOnHover, onHoverOut, close],
   );
 
   const handleFocus = useCallback(
     (e: unknown) => {
       if (isCallable(onFocus)) onFocus(e);
       if (!ctx.enabled || disabled) return;
-      if (!shouldOpenOnFocus()) return;
+      if (!shouldOpenOnFocus(ctx.openOnPress)) return;
       clearOpenTimer();
       ctx.setOpen(true);
     },
@@ -474,7 +488,14 @@ export function TooltipContent({
   maxWidth?: number;
 }>): ReactElement | null {
   const ctx = useTooltipContext("TooltipContent");
+  const portalHostName = useFloatingPanelPortalHostName();
+  // A hover tooltip off the web sits in the floating panel portal, which does not steal the
+  // pointer the way a Modal's backdrop would. A press-opened tooltip keeps the Modal, whose
+  // backdrop dismisses it.
+  const rendersInPortal = !isWeb && !ctx.openOnPress;
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
+  // Window position of the layer the tooltip is placed in.
+  const [layerOrigin, setLayerOrigin] = useState({ x: 0, y: 0 });
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
 
@@ -488,15 +509,20 @@ export function TooltipContent({
 
     let cancelled = false;
 
-    void measureElement(ctx.triggerRef.current).then((rect) => {
-      if (!cancelled) setTriggerRect(rect);
+    void Promise.all([
+      measureElement(ctx.triggerRef.current),
+      rendersInPortal ? measureFloatingPanelPortalHost(portalHostName) : null,
+    ]).then(([rect, layer]) => {
+      if (cancelled) return undefined;
+      setLayerOrigin(layer ? { x: layer.x, y: layer.y } : { x: 0, y: 0 });
+      setTriggerRect(rect);
       return undefined;
     });
 
     return () => {
       cancelled = true;
     };
-  }, [ctx.enabled, ctx.open, ctx.triggerRef]);
+  }, [ctx.enabled, ctx.open, ctx.triggerRef, portalHostName, rendersInPortal]);
 
   useEffect(() => {
     if (!triggerRect || !contentSize) return;
@@ -512,11 +538,15 @@ export function TooltipContent({
     });
     setPosition(
       holdSurfaceEdge(
-        { x: result.x, y: result.y, actualPlacement: result.actualSide },
+        {
+          x: result.x - layerOrigin.x,
+          y: result.y - layerOrigin.y,
+          actualPlacement: result.actualSide,
+        },
         contentSize.height,
       ),
     );
-  }, [triggerRect, contentSize, side, align, offset]);
+  }, [triggerRect, contentSize, side, align, offset, layerOrigin]);
 
   const handleLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -532,7 +562,43 @@ export function TooltipContent({
 
   const handleDismiss = useCallback(() => ctx.setOpen(false), [ctx]);
 
+  // A tooltip opened by a tap has no pointer leaving to close it, and the web measures its anchor
+  // once. It closes on a tap elsewhere, and when the page scrolls it would sit over other content.
+  const closesOnTouchDismiss = isWeb && ctx.openOnPress && ctx.open;
+  useEffect(() => {
+    if (!closesOnTouchDismiss) return;
+    const dismissOutsideTrigger = (event: Event) => {
+      const trigger = ctx.triggerRef.current;
+      if (trigger instanceof HTMLElement && event.target instanceof Node) {
+        if (trigger.contains(event.target)) return;
+      }
+      handleDismiss();
+    };
+    window.addEventListener("scroll", handleDismiss, { capture: true, passive: true });
+    window.addEventListener("pointerdown", dismissOutsideTrigger, { capture: true });
+    return () => {
+      window.removeEventListener("scroll", handleDismiss, { capture: true });
+      window.removeEventListener("pointerdown", dismissOutsideTrigger, { capture: true });
+    };
+  }, [closesOnTouchDismiss, ctx.triggerRef, handleDismiss]);
+
   if (!ctx.open || !ctx.enabled) return null;
+
+  const surface = (
+    <FloatingSurface
+      pointerEvents="none"
+      entering={FadeIn.duration(80)}
+      exiting={FadeOut.duration(80)}
+      collapsable={false}
+      role="tooltip"
+      testID={testID}
+      onLayout={handleLayout}
+      style={contentStyle}
+      frameStyle={frameStyle}
+    >
+      {children}
+    </FloatingSurface>
+  );
 
   // On web, avoid React Native's <Modal/> implementation (it uses <dialog> and can
   // steal focus / disrupt hover). Rendering via Portal + position:fixed keeps the
@@ -541,22 +607,22 @@ export function TooltipContent({
     return createPortal(
       <View pointerEvents="none" style={styles.portalOverlay}>
         <View pointerEvents="box-none" style={frame.holder}>
-          <FloatingSurface
-            pointerEvents="none"
-            entering={FadeIn.duration(80)}
-            exiting={FadeOut.duration(80)}
-            collapsable={false}
-            role="tooltip"
-            testID={testID}
-            onLayout={handleLayout}
-            style={contentStyle}
-            frameStyle={frameStyle}
-          >
-            {children}
-          </FloatingSurface>
+          {surface}
         </View>
       </View>,
       getOverlayRoot(),
+    );
+  }
+
+  if (rendersInPortal) {
+    return (
+      <Portal hostName={portalHostName}>
+        <View pointerEvents="none" style={styles.portalOverlay}>
+          <View pointerEvents="box-none" style={frame.holder}>
+            {surface}
+          </View>
+        </View>
+      </Portal>
     );
   }
 
@@ -570,19 +636,7 @@ export function TooltipContent({
     >
       <Pressable testID="tooltip-dismiss" style={styles.overlay} onPress={handleDismiss}>
         <View pointerEvents="box-none" style={frame.holder}>
-          <FloatingSurface
-            pointerEvents="none"
-            entering={FadeIn.duration(80)}
-            exiting={FadeOut.duration(80)}
-            collapsable={false}
-            role="tooltip"
-            testID={testID}
-            onLayout={handleLayout}
-            style={contentStyle}
-            frameStyle={frameStyle}
-          >
-            {children}
-          </FloatingSurface>
+          {surface}
         </View>
       </Pressable>
     </Modal>

@@ -390,4 +390,37 @@ describe("test-daemon-connection connectToDaemon", () => {
       message: "Transport error",
     });
   });
+
+  it("uses resolved app client identity instead of hardcoding mobile on probe-adopted connections", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const { resolveDesktopClientIdentity } = await import("@/devices/client-info-parsers");
+    const config = await buildClientConfig(
+      {
+        id: "relay:test",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        daemonPublicKeyB64: "pubkey",
+      },
+      "srv_probe_test",
+      {},
+      {
+        ...probe.deps,
+        resolveClientIdentity: () =>
+          resolveDesktopClientIdentity({
+            platform: "darwin",
+            deviceName: "Mo-MacBook-Pro",
+            osVersion: "15.3.1",
+            browserHostLabel: "Mo-MacBook-Pro · Window 1 (A1B2C3)",
+          }),
+      },
+    );
+    expect(config.clientType).toBe("browser");
+    expect(config.clientInfo).toMatchObject({
+      appKind: "desktop",
+      platform: "macos",
+      name: "Mo-MacBook-Pro",
+      osName: "macOS",
+      osVersion: "15.3.1",
+    });
+  });
 });

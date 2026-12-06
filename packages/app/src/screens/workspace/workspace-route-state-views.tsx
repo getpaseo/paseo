@@ -1,5 +1,7 @@
 import { Text, View } from "react-native";
-import { ArrowLeftToLine, RotateCw, Settings } from "lucide-react-native";
+import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";

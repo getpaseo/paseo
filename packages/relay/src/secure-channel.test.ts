@@ -12,7 +12,13 @@ import {
   type TransportMessage,
 } from "./encrypted-channel.js";
 import { exportPublicKey, generateKeyPair } from "./crypto.js";
-import { MAX_CHUNK_DATA_BYTES } from "./protected-records.js";
+import { createNoiseInitiator } from "./noise/index.js";
+import {
+  decodeProtectedRecord,
+  encodeProtectedRecord,
+  MAX_CHUNK_DATA_BYTES,
+  protectedRecordByteLength,
+} from "./protected-records.js";
 
 interface Frame {
   data: string | ArrayBuffer;
@@ -159,16 +165,209 @@ describe("secure channel: protected mode", () => {
     expect(new Uint8Array(pair.clientReceived[1] as ArrayBuffer)).toEqual(new Uint8Array(bytes(7)));
   });
 
-  it("keeps text as base64 text frames and binary as binary frames when negotiated", async () => {
+  it("sends both text and binary records as binary frames without base64 overhead when negotiated", async () => {
     const pair = await openProtectedPair();
     pair.link.recordedToDaemon.length = 0;
-    await pair.client.send("text");
-    await pair.client.send(bytes(3));
+    pair.link.recordedToClient.length = 0;
+
+    const jsonText = JSON.stringify({
+      type: "session",
+      message: { text: "héllo ".repeat(200) },
+    });
+    const textBytes = new TextEncoder().encode(jsonText).byteLength;
+    const expectedTextWireBytes = protectedRecordByteLength(textBytes);
+    const legacyBase64WireBytes = 4 * Math.ceil(expectedTextWireBytes / 3);
+    const binaryPayload = bytes(3);
+    const expectedBinaryWireBytes = protectedRecordByteLength(binaryPayload.byteLength);
+
+    await pair.client.send(jsonText);
+    await pair.client.send(binaryPayload);
+    await pair.daemon.send(jsonText);
+    await pair.daemon.send(binaryPayload);
     await settle();
-    expect(pair.link.recordedToDaemon.map((frame) => frame.isBinary)).toEqual([false, true]);
-    expect(pair.link.recordedToDaemon[0].data).not.toContain("text");
-    expect(pair.client.outboundWireByteLength(bytes(3))).toBe(3 + 2 + 6 + 16);
-    expect(pair.client.outboundWireByteLength("text")).toBe(4 * Math.ceil((4 + 24) / 3));
+
+    expect(pair.link.recordedToDaemon.map((frame) => frame.isBinary)).toEqual([true, true]);
+    expect(pair.link.recordedToClient.map((frame) => frame.isBinary)).toEqual([true, true]);
+
+    const clientTextWire = pair.link.recordedToDaemon[0].data as ArrayBuffer;
+    const daemonTextWire = pair.link.recordedToClient[0].data as ArrayBuffer;
+    expect(clientTextWire).toBeInstanceOf(ArrayBuffer);
+    expect(daemonTextWire).toBeInstanceOf(ArrayBuffer);
+    expect(clientTextWire.byteLength).toBe(expectedTextWireBytes);
+    expect(daemonTextWire.byteLength).toBe(expectedTextWireBytes);
+    expect(clientTextWire.byteLength).toBeLessThan(legacyBase64WireBytes * 0.76);
+    expect(Buffer.from(clientTextWire).toString("utf8")).not.toContain("héllo");
+
+    expect(pair.client.outboundWireByteLength(jsonText)).toBe(expectedTextWireBytes);
+    expect(pair.daemon.outboundWireByteLength(jsonText)).toBe(expectedTextWireBytes);
+    expect(pair.client.outboundWireByteLength(binaryPayload)).toBe(expectedBinaryWireBytes);
+    expect(pair.daemon.outboundWireByteLength(binaryPayload)).toBe(expectedBinaryWireBytes);
+
+    expect(pair.daemonReceived[0]).toBe(jsonText);
+    expect(new Uint8Array(pair.daemonReceived[1] as ArrayBuffer)).toEqual(
+      new Uint8Array(binaryPayload),
+    );
+    expect(pair.clientReceived[0]).toBe(jsonText);
+    expect(new Uint8Array(pair.clientReceived[1] as ArrayBuffer)).toEqual(
+      new Uint8Array(binaryPayload),
+    );
+  });
+
+  it("interoperates with older peers sending base64 text frames in both directions", async () => {
+    const toBase64TextFrame = (frame: Frame): Frame => {
+      if (!frame.isBinary) return frame;
+      return {
+        data: Buffer.from(frame.data as ArrayBuffer).toString("base64"),
+        isBinary: false,
+      };
+    };
+
+    // Old client (base64 text frames for text, binary for binary) <-> New daemon (binary for both).
+    const oldClientPair = await openProtectedPair();
+    oldClientPair.link.recordedToDaemon.length = 0;
+    oldClientPair.link.recordedToClient.length = 0;
+    let clientSentCount = 0;
+    oldClientPair.link.setToDaemon((frame) => {
+      clientSentCount += 1;
+      // Convert text frames (#1 and #3) to v0.13-v0.19 base64 text wire format; keep binary (#2) binary.
+      return clientSentCount === 2 ? frame : toBase64TextFrame(frame);
+    });
+
+    const largeText = "a".repeat(MAX_CHUNK_DATA_BYTES + 123);
+    await oldClientPair.client.send("from old client");
+    await oldClientPair.client.send(bytes(9));
+    await oldClientPair.client.send(largeText);
+    await oldClientPair.daemon.send("from new daemon");
+    await oldClientPair.daemon.send(bytes(11));
+    await settle(100);
+
+    expect(oldClientPair.link.recordedToClient.map((f) => f.isBinary)).toEqual([true, true]);
+    expect(oldClientPair.daemonReceived[0]).toBe("from old client");
+    expect(new Uint8Array(oldClientPair.daemonReceived[1] as ArrayBuffer)).toEqual(
+      new Uint8Array(bytes(9)),
+    );
+    expect(oldClientPair.daemonReceived[2]).toBe(largeText);
+    expect(oldClientPair.clientReceived[0]).toBe("from new daemon");
+    expect(new Uint8Array(oldClientPair.clientReceived[1] as ArrayBuffer)).toEqual(
+      new Uint8Array(bytes(11)),
+    );
+
+    // New client (binary for both) <-> Old daemon (base64 text frames for text, binary for binary).
+    const oldDaemonPair = await openProtectedPair();
+    oldDaemonPair.link.recordedToDaemon.length = 0;
+    oldDaemonPair.link.recordedToClient.length = 0;
+    let daemonSentCount = 0;
+    oldDaemonPair.link.setToClient((frame) => {
+      daemonSentCount += 1;
+      return daemonSentCount === 2 ? frame : toBase64TextFrame(frame);
+    });
+
+    await oldDaemonPair.client.send("from new client");
+    await oldDaemonPair.client.send(bytes(6));
+    await oldDaemonPair.daemon.send("from old daemon");
+    await oldDaemonPair.daemon.send(bytes(8));
+    await oldDaemonPair.daemon.send(largeText);
+    await settle(100);
+
+    expect(oldDaemonPair.link.recordedToDaemon.map((f) => f.isBinary)).toEqual([true, true]);
+    expect(oldDaemonPair.daemonReceived[0]).toBe("from new client");
+    expect(new Uint8Array(oldDaemonPair.daemonReceived[1] as ArrayBuffer)).toEqual(
+      new Uint8Array(bytes(6)),
+    );
+    expect(oldDaemonPair.clientReceived[0]).toBe("from old daemon");
+    expect(new Uint8Array(oldDaemonPair.clientReceived[1] as ArrayBuffer)).toEqual(
+      new Uint8Array(bytes(8)),
+    );
+    expect(oldDaemonPair.clientReceived[2]).toBe(largeText);
+  });
+
+  it("falls back to base64 text frames when a peer negotiates binaryCiphertext=false", async () => {
+    const link = createLink();
+    const daemonKeyPair = generateKeyPair();
+    const daemonReceived: Array<string | ArrayBuffer> = [];
+    const daemonPromise = openDaemonSecureChannel(link.daemon, {
+      daemonKeyPair,
+      events: { onmessage: (data) => daemonReceived.push(data) },
+    });
+
+    const prologue = new TextEncoder().encode("paseo-relay-e2ee/1");
+    const initiator = createNoiseInitiator({
+      remoteStatic: daemonKeyPair.publicKey,
+      prologue,
+    });
+    const msg1 = initiator.writeMessage(new Uint8Array([0x01, 0x00]));
+    const legacyKeyPair = generateKeyPair();
+    const hello = JSON.stringify({
+      type: "e2ee_hello",
+      key: exportPublicKey(legacyKeyPair.publicKey),
+      protected: { v: 1, message: Buffer.from(msg1).toString("base64") },
+    });
+
+    const readyPromise = new Promise<string>((resolve) => {
+      Object.assign(link.client, {
+        onmessage: (message: TransportMessage) => {
+          if (!message.isBinary && typeof message.data === "string") {
+            resolve(message.data);
+          }
+        },
+      });
+    });
+    link.client.send(hello);
+    const readyText = await readyPromise;
+    const daemon = await daemonPromise;
+
+    const ready = JSON.parse(readyText) as { protected: { v: number; message: string } };
+    const selectedPayload = initiator.readMessage(
+      new Uint8Array(Buffer.from(ready.protected.message, "base64")),
+    );
+    expect(selectedPayload).toEqual(new Uint8Array([0x01, 0x00]));
+    const { send: clientSend, receive: clientReceive } = initiator.split();
+
+    const daemonWireFrames: Frame[] = [];
+    Object.assign(link.client, {
+      onmessage: (message: TransportMessage) => {
+        daemonWireFrames.push({ data: message.data, isBinary: message.isBinary });
+      },
+    });
+
+    const textPayload = "base64 fallback text";
+    const binaryPayload = bytes(5);
+    await daemon.send(textPayload);
+    await daemon.send(binaryPayload);
+    await settle();
+
+    expect(daemonWireFrames.map((f) => f.isBinary)).toEqual([false, false]);
+    expect(daemon.outboundWireByteLength(textPayload)).toBe(
+      4 *
+        Math.ceil(protectedRecordByteLength(new TextEncoder().encode(textPayload).byteLength) / 3),
+    );
+    expect(daemon.outboundWireByteLength(binaryPayload)).toBe(
+      4 * Math.ceil(protectedRecordByteLength(binaryPayload.byteLength) / 3),
+    );
+
+    const decodedText = decodeProtectedRecord(
+      new Uint8Array(Buffer.from(daemonWireFrames[0].data as string, "base64")),
+      clientReceive,
+    );
+    expect(decodedText.kind).toBe("text");
+    expect(new TextDecoder().decode(decodedText.data)).toBe(textPayload);
+
+    const decodedBinary = decodeProtectedRecord(
+      new Uint8Array(Buffer.from(daemonWireFrames[1].data as string, "base64")),
+      clientReceive,
+    );
+    expect(decodedBinary.kind).toBe("binary");
+    expect(decodedBinary.data).toEqual(new Uint8Array(binaryPayload));
+
+    // Daemon still accepts base64-encoded records from the client.
+    const clientRecord = encodeProtectedRecord(
+      "text",
+      new TextEncoder().encode("client fallback"),
+      clientSend,
+    );
+    link.client.send(Buffer.from(clientRecord).toString("base64"));
+    await settle();
+    expect(daemonReceived).toEqual(["client fallback"]);
   });
 
   it("carries frames larger than one Noise message", async () => {

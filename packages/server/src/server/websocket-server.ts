@@ -1,7 +1,9 @@
 import {
-  ChunkedTransport,
-  ChunkedTransportProtocolError,
-} from "@getpaseo/protocol/chunked-transport";
+  FrameTransport,
+  FrameTransportProtocolError,
+  type FrameCodec,
+} from "@getpaseo/protocol/frame-transport";
+import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
@@ -48,7 +50,11 @@ import { getCachedHostMachineKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
+import type {
+  AgentAttentionEvent,
+  AgentManager,
+  AgentMetricsSnapshot,
+} from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
@@ -108,7 +114,6 @@ function resolveAgentMessageQueueStore(
   return store ?? createMemoryAgentMessageQueueStore();
 }
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
-import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { attachMutableProviderConfigOwner } from "./agent/mutable-provider-config-owner.js";
 import type {
@@ -207,6 +212,12 @@ export interface SessionAdmission {
   hubExecutionAgents?: HubExecutionAgents;
 }
 
+interface SocketDetachDetails {
+  code?: number;
+  reason?: unknown;
+  error?: Error;
+}
+
 interface PendingConnection {
   connectionLogger: pino.Logger;
   helloTimeout: ReturnType<typeof setTimeout> | null;
@@ -284,6 +295,8 @@ function createFallbackWorkspaceGitSnapshot(cwd: string): WorkspaceGitRuntimeSna
       isPaseoOwnedWorktree: false,
       isDirty: null,
       baseRef: null,
+      defaultBaseRef: null,
+      baseRefBranch: null,
       aheadBehind: null,
       upstreamRef: null,
       aheadOfOrigin: null,
@@ -335,7 +348,6 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
       return deriveProjectSlug(cwd, snapshot.git.isGit ? snapshot.git.remoteUrl : null);
     },
     resolveRepoRoot: async (cwd: string) => cwd,
-    resolveDefaultBranch: async () => "main",
     resolveRepoRemoteUrl: async () => null,
     refresh: async () => {},
     requestWorkingTreeWatch: async () => ({
@@ -1577,17 +1589,26 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     hello: WSHelloMessage,
   ): void {
-    // The peer learns our support from this ordinary response before receiving chunks.
+    // server_info goes out before chunking or a codec applies, as a plain text frame. The client
+    // learns our support from it, so it cannot decode an encoded server_info, and the relay E2EE
+    // downgrade check reads it as text. frame-compression.e2e.test.ts guards this.
     this.sendToClient(ws, this.createServerInfoMessage(connection));
-    this.chunkedSocket(ws).enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
+    const transport = this.frameSocket(ws);
+    transport.enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
+    // COMPAT(frameCodecs): added in v0.20.0; older clients omit frame_codecs and stay uncompressed.
+    const clientCodecs = hello.capabilities?.[CLIENT_CAPS.frameCodecs];
+    transport.codec = Array.isArray(clientCodecs)
+      ? this.frameCodecs.find((codec) => clientCodecs.includes(codec.id))
+      : undefined;
   }
 
-  private readonly chunkedSockets = new WeakMap<WebSocketLike, ChunkedTransport>();
+  private readonly frameCodecs: readonly FrameCodec[] = [createNodeDeflateRawCodec()];
+  private readonly frameSockets = new WeakMap<WebSocketLike, FrameTransport>();
 
-  private chunkedSocket(ws: WebSocketLike): ChunkedTransport {
-    let transport = this.chunkedSockets.get(ws);
+  private frameSocket(ws: WebSocketLike): FrameTransport {
+    let transport = this.frameSockets.get(ws);
     if (!transport) {
-      transport = new ChunkedTransport({
+      transport = new FrameTransport({
         frameBytes: ws.maxFrameBytes ?? 32 * 1024 * 1024,
         supportsConcurrentWrites: ws.supportsConcurrentWrites,
         onFailure: (err) =>
@@ -1596,6 +1617,9 @@ export class VoiceAssistantWebSocketServer {
             logMessage: "Closing physical WebSocket after outbound framing failure",
             logFields: { err },
           }),
+        onProtocolError: () => {
+          ws.close(1002, "Invalid frame transport");
+        },
         send: (frame, waitForDrain) => {
           const params = {
             socket: ws,
@@ -1612,13 +1636,13 @@ export class VoiceAssistantWebSocketServer {
         deliver: (frame) =>
           this.handleRawMessage(ws, typeof frame === "string" ? frame : Buffer.from(frame)),
       });
-      this.chunkedSockets.set(ws, transport);
+      this.frameSockets.set(ws, transport);
     }
     return transport;
   }
 
   private socketBufferedAmount(ws: WebSocketLike): number | null {
-    const queued = this.chunkedSockets.get(ws)?.queuedByteLength ?? 0;
+    const queued = this.frameSockets.get(ws)?.queuedByteLength ?? 0;
     if (typeof ws.bufferedAmount === "number") return ws.bufferedAmount + queued;
     return queued > 0 ? queued : null;
   }
@@ -1629,7 +1653,7 @@ export class VoiceAssistantWebSocketServer {
     bytes: number,
     waitForDrain = false,
   ): Promise<void> {
-    const transport = this.chunkedSocket(ws);
+    const transport = this.frameSocket(ws);
     const admittedBytes = transport.isWriting
       ? bytes
       : Math.min(bytes, ws.maxFrameBytes ?? 32 * 1024 * 1024);
@@ -2087,6 +2111,7 @@ export class VoiceAssistantWebSocketServer {
       transport: identity.transport,
       peer: identity.peer,
       ...(identity.userAgent ? { userAgent: identity.userAgent } : {}),
+      ...(identity.remoteAddress ? { remoteAddress: identity.remoteAddress } : {}),
       ...(localEndpoint ? { localEndpoint } : {}),
     };
   }
@@ -2116,7 +2141,9 @@ export class VoiceAssistantWebSocketServer {
       const viaSessionId = connection.sockets.size > 0 ? liveViaSessionId : connection.viaSessionId;
       records.push({
         sessionId: connection.session.getSessionId(),
+        clientId: connection.clientId,
         principalId: connection.principalId,
+        authMethod: connection.authMethod,
         clientType: connection.clientType,
         clientInfo: connection.clientInfo,
         appVersion: connection.appVersion,
@@ -2472,6 +2499,9 @@ export class VoiceAssistantWebSocketServer {
         entityMetadata: true,
         diffSubscription: true,
         binaryChunkingV1: true,
+        ...(this.frameCodecs.length > 0
+          ? { frameCodecs: this.frameCodecs.map((codec) => codec.id) }
+          : {}),
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
@@ -2911,19 +2941,18 @@ export class VoiceAssistantWebSocketServer {
       if (this.handedOffTunnelSockets.has(ws)) return;
       const data = args[0] as Buffer | ArrayBuffer | Buffer[] | string;
       try {
-        this.chunkedSocket(ws).receive(typeof data === "string" ? data : bufferFromWsData(data));
+        this.frameSocket(ws).receive(typeof data === "string" ? data : bufferFromWsData(data));
       } catch (error) {
-        if (!(error instanceof ChunkedTransportProtocolError)) throw error;
-        ws.close(1002, "Invalid chunked transport");
+        if (!(error instanceof FrameTransportProtocolError)) throw error;
+        ws.close(1002, "Invalid frame transport");
       }
     });
 
     ws.on("close", async (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
-      this.chunkedSockets.get(ws)?.close();
       const code = args[0];
       const reason = args[1];
-      await this.detachSocket(ws, {
+      await this.releaseSocket(ws, {
         code: typeof code === "number" ? code : undefined,
         reason,
       });
@@ -2937,8 +2966,20 @@ export class VoiceAssistantWebSocketServer {
       const pending = this.pendingConnections.get(ws);
       const log = active?.connectionLogger ?? pending?.connectionLogger ?? this.logger;
       log.error({ err }, "Client error");
-      await this.detachSocket(ws, { error: err });
+      await this.releaseSocket(ws, { error: err });
     });
+  }
+
+  /**
+   * Socket teardown after error or close. Frames the peer sent before the socket failed still
+   * apply, as they do uncompressed, so the session stays attached until they are delivered.
+   * Responses to them stop at the closed socket.
+   */
+  private async releaseSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
+    const transport = this.frameSockets.get(ws);
+    await transport?.flushInbound();
+    transport?.close();
+    await this.detachSocket(ws, details);
   }
 
   public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
@@ -2949,14 +2990,7 @@ export class VoiceAssistantWebSocketServer {
     return this.voiceCallerContexts.get(callerAgentId) ?? null;
   }
 
-  private async detachSocket(
-    ws: WebSocketLike,
-    details: {
-      code?: number;
-      reason?: unknown;
-      error?: Error;
-    },
-  ): Promise<void> {
+  private async detachSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
     this.hostLinks.get(ws)?.close();
     this.hostLinks.delete(ws);
 
@@ -3270,9 +3304,9 @@ export class VoiceAssistantWebSocketServer {
 
     // Mark handed off synchronously before attaching TunnelSession so subsequent
     // binary frames (including pipelined frames on EncryptedRelaySocket) bypass
-    // WebSocketServer and ChunkedTransport completely.
+    // WebSocketServer and FrameTransport completely.
     this.handedOffTunnelSockets.add(ws);
-    this.chunkedSockets.delete(ws);
+    this.frameSockets.delete(ws);
     this.networkTunnel.attachTunnelSocket(ws, {
       principalId: redeemed.principalId,
       sessionId: redeemed.sessionId,
@@ -3416,6 +3450,7 @@ export class VoiceAssistantWebSocketServer {
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,
+            authMethod: connection.authMethod,
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),
@@ -3637,12 +3672,7 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  private async broadcastAgentAttention(params: {
-    agentId: string;
-    provider: AgentProvider;
-    reason: "finished" | "error" | "permission";
-    attentionTimestamp: Date | null;
-  }): Promise<void> {
+  private async broadcastAgentAttention(params: AgentAttentionEvent): Promise<void> {
     const agent = this.agentManager.getAgent(params.agentId);
     if (!agent?.workspaceId) {
       return;
@@ -3670,7 +3700,10 @@ export class VoiceAssistantWebSocketServer {
     );
     const allStates = notificationEntries.map((e) => e.state);
     const nowMs = Date.now();
-    const assistantMessage = await this.agentManager.getLastAssistantMessage(params.agentId);
+    const assistantMessage =
+      params.reason === "finished" && params.finishedTurnId !== undefined
+        ? await this.agentManager.getLastAssistantMessage(params.agentId, params.finishedTurnId)
+        : null;
     const notification = buildAgentAttentionNotificationPayload({
       reason: params.reason,
       serverId: this.serverId,

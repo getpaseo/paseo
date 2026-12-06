@@ -5,6 +5,7 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import { openWorkspaceSidebarKebab } from "../support/helpers/sidebar";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 interface SessionEnvelope {
   type?: string;
@@ -25,11 +26,8 @@ async function installWorkspaceLabelMutationFailure(page: import("@playwright/te
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      const raw = typeof message === "string" ? message : message.toString("utf8");
-      let envelope: SessionEnvelope | null = null;
-      try {
-        envelope = JSON.parse(raw) as SessionEnvelope;
-      } catch {
+      const envelope = parseWsJsonFrame<SessionEnvelope>(message);
+      if (!envelope) {
         server.send(message);
         return;
       }

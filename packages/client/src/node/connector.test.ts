@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { Agent, createServer } from "node:http";
+import { Socket } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocketServer, WebSocket } from "ws";
 import { createHostTransportFactory, HostTransportBudget } from "./index.js";
@@ -32,6 +33,14 @@ test("connector retains per-attempt headers and WebSocket subprotocols", async (
   const [socket, request] = (await connected) as [WebSocket, import("node:http").IncomingMessage];
   expect(request.headers.authorization).toBe("Bearer example");
   expect(socket.protocol).toBe("paseo-test");
+});
+test("connector reports a loopback daemon connection as local", async () => {
+  const server = await endpoint();
+  const connected = once(server.wss, "connection");
+  const transport = createHostTransportFactory(server.url)({ url: server.url });
+  cleanup.push(async () => transport.close());
+  await connected;
+  expect(transport.local).toBe(true);
 });
 test("a slow consumer cannot exceed the shared byte budget and close releases reserved bytes", async () => {
   const server = await endpoint();
@@ -328,4 +337,32 @@ test("a routed spec whose origin is unreachable reports an error and closes", as
   await new Promise<void>((resolve) => transport.onClose(() => resolve()));
   expect(errors).toHaveLength(1);
   expect(() => transport.send("x")).toThrow("Host transport is unavailable");
+});
+
+test("a connect that fails synchronously from a timer reports an error and closes instead of crashing", async () => {
+  // macOS fails connect() at once for a host it already knows is down (EHOSTDOWN, EHOSTUNREACH).
+  // Node then emits the socket error from the nextTick queue, ahead of promise callbacks.
+  class HostDownAgent extends Agent {
+    override createConnection(): Socket {
+      const socket = new Socket();
+      process.nextTick(() =>
+        socket.destroy(Object.assign(new Error("connect EHOSTDOWN"), { code: "EHOSTDOWN" })),
+      );
+      return socket;
+    }
+  }
+  const factory = createHostTransportFactory("127.0.0.1:9", undefined, {
+    webSocketAgent: () => new HostDownAgent(),
+  });
+  const errors: unknown[] = [];
+  const closed = new Promise<void>((resolve) => {
+    // A reconnect starts its attempt from a timer callback, not from a promise callback.
+    setTimeout(() => {
+      const transport = factory({ url: "ws://127.0.0.1:9/ws" });
+      transport.onError((error) => errors.push(error));
+      transport.onClose(() => resolve());
+    }, 0);
+  });
+  await closed;
+  expect(errors).toHaveLength(1);
 });
