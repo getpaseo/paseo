@@ -703,6 +703,19 @@ export async function drillIntoProvider(page: Page, providerId: string): Promise
   await pickerViewport(page).getByTestId(`model-provider-${providerId}`).click();
 }
 
+export async function expectProfileRowSelected(
+  page: Page,
+  name: string,
+  selected = true,
+): Promise<void> {
+  await openPickerProfiles(page);
+  await expect(profilePickerRow(page, name)).toHaveAttribute(
+    "aria-selected",
+    selected ? "true" : "false",
+    { timeout: 30_000 },
+  );
+}
+
 export async function expectModelRowSelected(
   page: Page,
   input: { provider: string; modelId: string },
@@ -894,13 +907,25 @@ export async function expectComposerModel(page: Page, modelLabel: string): Promi
   ).toBeVisible({ timeout: 30_000 });
 }
 
+export async function expectComposerProfileAndModel(
+  page: Page,
+  input: { profileName: string; modelLabel: string },
+): Promise<void> {
+  await expect(
+    page.getByRole("button", {
+      name: `Select model (${input.profileName} · ${input.modelLabel})`,
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+}
+
 export async function expectComposerMode(page: Page, modeLabel: string): Promise<void> {
   await expect(
     page.getByRole("button", { name: `Select agent mode (${modeLabel})`, exact: true }).first(),
   ).toBeVisible({ timeout: 30_000 });
 }
 
-/** The composer never shows the profile's name — a profile is not a selection. */
+/** Asserts that the visible composer does not attribute the active draft/session to `profileName`. */
 export async function expectComposerDoesNotName(page: Page, profileName: string): Promise<void> {
   await expect(
     page.locator('[data-testid="message-input-root"]:visible').getByText(profileName),

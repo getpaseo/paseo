@@ -7,11 +7,13 @@ import {
   expectAgentProfilesEmptyPrompt,
   expectHostAgentProfiles,
   expectComposerMode,
+  expectComposerProfileAndModel,
   expectCreateProfileFromModelRow,
   expectComposerModel,
   expectModelRowProfileActionBesideRow,
   expectModelRowSelected,
   expectProfileReachableByScrolling,
+  expectProfileRowSelected,
   expectProfileSearchResult,
   expectPickerProfile,
   expectProfilesEditLink,
@@ -26,13 +28,19 @@ import {
 } from "../support/helpers/agent-profiles";
 import {
   chooseCommandCenterAgentControl,
+  expectCommandCenterAgentControlSelected,
   expectWorkspaceAgentConfiguration,
   openCommandCenterForAgent,
+  submitDraftAgent,
+  waitForDraftComposer,
 } from "../support/helpers/command-center-agent-controls";
+import { closeCommandCenter, openCommandCenter } from "../support/helpers/command-center";
 import { openSettingsWithShortcut } from "../support/helpers/app";
+import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { seedWorkspace } from "../support/helpers/seed-client";
 
 const PROFILE = {
   id: "agent_profile_e2e_ui_work",
@@ -86,7 +94,7 @@ test.describe("Agent profiles in the model picker", () => {
     }
   });
 
-  test("applying a pinned profile materializes it into the composer and is then forgotten", async ({
+  test("applying a pinned profile materializes it into the composer and marks it active", async ({
     page,
   }) => {
     const seed = await seedAgentProfiles([PROFILE]);
@@ -116,33 +124,154 @@ test.describe("Agent profiles in the model picker", () => {
           name: PROFILE.name,
           summary: PROFILE_SUMMARY,
         });
+        await expectProfileRowSelected(page, PROFILE.name, false);
         await expectProfilesEditLink(page);
       });
 
-      await test.step("applying it writes its model and mode into the composer", async () => {
+      await test.step("applying it writes its model, mode, and active profile attribution into the composer", async () => {
         await applyProfileFromPicker(page, PROFILE.name);
-        await expectComposerModel(page, "One minute stream");
+        await expectComposerProfileAndModel(page, {
+          profileName: PROFILE.name,
+          modelLabel: "One minute stream",
+        });
         await expectComposerMode(page, "Approval test");
         await expectWorkspaceAgentConfiguration(workspace, {
           id: workspace.agentId,
           provider: "mock",
           model: "one-minute-stream",
           modeId: "approval-test",
+          profile: {
+            id: PROFILE.id,
+            name: PROFILE.name,
+            icon: PROFILE.icon,
+          },
         });
       });
 
-      await test.step("the composer names the model, never the profile", async () => {
-        await expectComposerDoesNotName(page, PROFILE.name);
-      });
-
-      await test.step("reopening returns to the provider models with the new model checked", async () => {
+      await test.step("reopening returns to the provider models with both the model and profile checked", async () => {
         await openModelPicker(page);
         await expectModelRowSelected(page, { provider: "mock", modelId: "one-minute-stream" });
         await expectPickerProfile(page, {
           name: PROFILE.name,
           summary: PROFILE_SUMMARY,
         });
+        await expectProfileRowSelected(page, PROFILE.name, true);
         await closeModelPicker(page);
+      });
+    } finally {
+      await workspace.cleanup();
+      await seed.restore();
+    }
+  });
+
+  test("profiles differing only by system prompt stay distinguishable from draft through live session", async ({
+    page,
+  }) => {
+    const teamLead = {
+      id: "agent_profile_e2e_team_lead",
+      name: "Team Lead",
+      icon: "🧭",
+      provider: "mock",
+      model: "one-minute-stream",
+      modeId: "approval-test",
+      systemPrompt: "Coordinate work across the team.",
+    };
+    const developer = {
+      id: "agent_profile_e2e_developer",
+      name: "Developer",
+      icon: "🛠️",
+      provider: "mock",
+      model: "one-minute-stream",
+      modeId: "approval-test",
+      systemPrompt: "Implement features and tests.",
+    };
+    const seed = await seedAgentProfiles([teamLead, developer]);
+    const workspace = await seedWorkspace({ repoPrefix: "agent-profiles-active-feedback-" });
+
+    try {
+      await test.step("selecting a profile in a draft shows it in the composer and clears on manual model change", async () => {
+        await gotoWorkspace(page, workspace.workspaceId);
+        await clickNewChat(page);
+        await waitForDraftComposer(page);
+
+        await openModelPicker(page);
+        await applyProfileFromPicker(page, teamLead.name);
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: "One minute stream",
+        });
+
+        await openModelPicker(page);
+        await expectProfileRowSelected(page, teamLead.name, true);
+        await expectProfileRowSelected(page, developer.name, false);
+        await selectModelRow(page, { provider: "mock", modelId: "ten-second-stream" });
+        await expectComposerModel(page, "Ten second stream");
+        await expectComposerDoesNotName(page, teamLead.name);
+
+        await openModelPicker(page);
+        await applyProfileFromPicker(page, teamLead.name);
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: "One minute stream",
+        });
+      });
+
+      await test.step("launching the draft persists active profile attribution on the running agent", async () => {
+        await submitDraftAgent(page, "Coordinate the release plan");
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: "One minute stream",
+        });
+        await expectWorkspaceAgentConfiguration(workspace, {
+          provider: "mock",
+          model: "one-minute-stream",
+          modeId: "approval-test",
+          profile: {
+            id: teamLead.id,
+            name: teamLead.name,
+            icon: teamLead.icon,
+          },
+        });
+      });
+
+      await test.step("applying a profile with a different system prompt keeps the running profile and shows a toast", async () => {
+        await openModelPicker(page);
+        await expectProfileRowSelected(page, teamLead.name, true);
+        await expectProfileRowSelected(page, developer.name, false);
+        await applyProfileFromPicker(page, developer.name);
+
+        await expect(
+          page.getByText("Applied Developer settings. System prompts only apply to new agents.", {
+            exact: true,
+          }),
+        ).toBeVisible({ timeout: 15_000 });
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: "One minute stream",
+        });
+      });
+
+      await test.step("manual model overrides keep profile attribution, live renames update it, and deletion falls back to the snapshot", async () => {
+        await openModelPicker(page);
+        await selectModelRow(page, { provider: "mock", modelId: "ten-second-stream" });
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: "Ten second stream",
+        });
+
+        await workspace.client.patchDaemonConfig({
+          agentProfiles: [{ ...teamLead, name: "Lead Architect" }, developer],
+        });
+        await expectComposerProfileAndModel(page, {
+          profileName: "Lead Architect",
+          modelLabel: "Ten second stream",
+        });
+
+        await workspace.client.patchDaemonConfig({ agentProfiles: [developer] });
+        await expectComposerProfileAndModel(page, {
+          profileName: teamLead.name,
+          modelLabel: "Ten second stream",
+        });
       });
     } finally {
       await workspace.cleanup();
@@ -248,7 +377,7 @@ test.describe("Agent profiles in the model picker", () => {
         await closeModelPicker(page);
       });
 
-      await test.step("choosing it from the command center applies it", async () => {
+      await test.step("choosing it from the command center applies it and marks it active", async () => {
         await openCommandCenterForAgent(page, workspace);
         await chooseCommandCenterAgentControl({
           page,
@@ -256,14 +385,30 @@ test.describe("Agent profiles in the model picker", () => {
           query: "ui work",
           choice: PROFILE.name,
         });
-        await expectComposerModel(page, "One minute stream");
+        await expectComposerProfileAndModel(page, {
+          profileName: PROFILE.name,
+          modelLabel: "One minute stream",
+        });
         await expectComposerMode(page, "Approval test");
         await expectWorkspaceAgentConfiguration(workspace, {
           id: workspace.agentId,
           provider: "mock",
           model: "one-minute-stream",
           modeId: "approval-test",
+          profile: {
+            id: PROFILE.id,
+            name: PROFILE.name,
+            icon: PROFILE.icon,
+          },
         });
+        await openCommandCenter(page);
+        await expectCommandCenterAgentControlSelected({
+          page,
+          sublist: "Apply profile",
+          query: "ui work",
+          choice: PROFILE.name,
+        });
+        await closeCommandCenter(page);
       });
     } finally {
       await workspace.cleanup();
