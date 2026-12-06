@@ -85,6 +85,7 @@ export async function* streamOmpHistory(input: {
   provider: AgentProvider;
   bridgedTools?: ReadonlyMap<string, OmpBridgedToolIdentity>;
   visitedSessionFiles?: Set<string>;
+  blobDirectory?: string;
 }): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
   const replay: OmpHistoryReplay = { lastReply: null };
   if (!input.sessionFile) {
@@ -130,6 +131,7 @@ export async function* streamOmpHistory(input: {
     userEntries,
     OMP_HISTORY_MAPPER_HOOKS,
     input.bridgedTools,
+    input.blobDirectory,
   );
   const turns = ompReplayedTurns();
   const turnCompleted = (metrics: AgentMetric[]): AgentStreamEvent[] =>
@@ -143,7 +145,7 @@ export async function* streamOmpHistory(input: {
         ? [{ type: "timeline", provider: input.provider, item: replayEntry.item }]
         : [
             ...turnCompleted(turns.observe(replayEntry.message)),
-            ...mapper.mapMessages([replayEntry.message]),
+            ...(await mapper.mapMessages([replayEntry.message])),
           ];
     for (const event of events) {
       yield timestamp && event.type === "timeline" ? { ...event, timestamp } : event;
@@ -152,7 +154,12 @@ export async function* streamOmpHistory(input: {
   yield* turnCompleted(turns.end());
   replay.lastReply = turns.lastReply;
   for (const transcript of readSubagentTranscripts(messages, input.sessionFile)) {
-    yield* replaySubagentTranscript(transcript, input.provider, visitedSessionFiles);
+    yield* replaySubagentTranscript(
+      transcript,
+      input.provider,
+      visitedSessionFiles,
+      input.blobDirectory,
+    );
   }
   return replay;
 }
@@ -161,6 +168,7 @@ async function* replaySubagentTranscript(
   transcript: OmpSubagentTranscript,
   provider: AgentProvider,
   visitedSessionFiles: Set<string>,
+  blobDirectory?: string,
 ): AsyncGenerator<AgentStreamEvent> {
   const childEntries = await readActiveOmpEntryChain(transcript.sessionFile).catch(
     (error: unknown) => {
@@ -175,6 +183,7 @@ async function* replaySubagentTranscript(
     sessionFile: transcript.sessionFile,
     provider,
     visitedSessionFiles,
+    blobDirectory,
   })) {
     if (event.type === "timeline") {
       yield {

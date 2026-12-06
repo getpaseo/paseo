@@ -1,5 +1,6 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 import {
   chooseProjectWithKeyboard,
   connectNewWorkspaceDaemonClient,
@@ -156,6 +157,23 @@ test.describe("New workspace entry points", () => {
       await openGlobalNewWorkspaceComposer(page);
 
       await openNewWorkspaceProjectPickerWithShortcut(page);
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+
+  test("the Command Center's New workspace row opens the project picker on the New Workspace screen", async ({
+    page,
+  }) => {
+    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-command-center-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+
+      await runCommandCenterItem(page, "New workspace");
+      await expect(page.getByPlaceholder("Search projects")).toBeVisible();
     } finally {
       await seeded.cleanup();
     }

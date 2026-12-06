@@ -866,10 +866,8 @@ export function resolveWorkspaceRootAgent(
       return null;
     }
     const parent = activeAgentsById.get(parentAgentId);
-    if (!parent) {
-      return null;
-    }
-    if (parent.workspaceId !== current.workspaceId) {
+    // A parent this daemon does not have, such as one on another host, leaves `current` as the root.
+    if (!parent || parent.workspaceId !== current.workspaceId) {
       return current;
     }
     seen.add(parentAgentId);

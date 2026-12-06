@@ -634,6 +634,104 @@ describe("createLoggedNdJsonStream", () => {
     await writer.close();
     reader.releaseLock();
   });
+
+  test("ignores non-object JSON stdout lines instead of ending the chat", async () => {
+    const input = new TransformStream<Uint8Array, Uint8Array>();
+    const output = new TransformStream<Uint8Array, Uint8Array>();
+    const logger = {
+      warn: vi.fn(),
+    };
+
+    const stream = createLoggedNdJsonStream(output.writable, input.readable, {
+      logger: asInternals<ReturnType<typeof createTestLogger>>(logger),
+      provider: "antigravity",
+    });
+    const reader = stream.readable.getReader();
+    const writer = input.writable.getWriter();
+
+    await writer.write(
+      new TextEncoder().encode(
+        'null\n42\n"debug"\n{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n',
+      ),
+    );
+
+    const parsed = await reader.read();
+
+    expect(parsed.value).toEqual({ jsonrpc: "2.0", id: 1, result: { ok: true } });
+    expect(logger.warn).toHaveBeenCalledTimes(3);
+
+    await writer.close();
+    reader.releaseLock();
+  });
+
+  test("rejects an oversized non-response line at 64 MiB without parsing it", async () => {
+    const input = new TransformStream<Uint8Array, Uint8Array>();
+    const output = new TransformStream<Uint8Array, Uint8Array>();
+    const logger = {
+      warn: vi.fn(),
+    };
+
+    const stream = createLoggedNdJsonStream(output.writable, input.readable, {
+      logger: asInternals<ReturnType<typeof createTestLogger>>(logger),
+      provider: "antigravity",
+    });
+    const reader = stream.readable.getReader();
+    const writer = input.writable.getWriter();
+
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    const writeOversized = (async () => {
+      await writer.write(Buffer.from('{"jsonrpc":"2.0","method":"session/update","params":"'));
+      for (let index = 0; index < 1025; index += 1) {
+        await writer.write(chunk);
+      }
+    })();
+
+    await expect(reader.read()).rejects.toThrow(
+      /Start a new thread or reduce the provider response size/,
+    );
+    await writeOversized.catch(() => undefined);
+    reader.releaseLock();
+  });
+
+  test("turns an oversized JSON-RPC response into a per-request error and keeps the stream open", async () => {
+    const input = new TransformStream<Uint8Array, Uint8Array>();
+    const output = new TransformStream<Uint8Array, Uint8Array>();
+    const logger = {
+      warn: vi.fn(),
+    };
+
+    const stream = createLoggedNdJsonStream(output.writable, input.readable, {
+      logger: asInternals<ReturnType<typeof createTestLogger>>(logger),
+      provider: "antigravity",
+    });
+    const reader = stream.readable.getReader();
+    const writer = input.writable.getWriter();
+
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    const writeStream = (async () => {
+      await writer.write(Buffer.from('{"jsonrpc":"2.0","id":7,"result":"'));
+      for (let index = 0; index < 1025; index += 1) {
+        await writer.write(chunk);
+      }
+      await writer.write(Buffer.from('"}\n{"jsonrpc":"2.0","id":8,"result":{"ok":true}}\n'));
+      await writer.close();
+    })();
+
+    const first = await reader.read();
+    expect(first.value).toEqual({
+      jsonrpc: "2.0",
+      id: 7,
+      error: {
+        code: -32603,
+        message: expect.stringMatching(/Start a new thread or reduce the provider response size/),
+      },
+    });
+    const second = await reader.read();
+    expect(second.value).toEqual({ jsonrpc: "2.0", id: 8, result: { ok: true } });
+
+    await writeStream;
+    reader.releaseLock();
+  });
 });
 
 describe("ACPAgentSession terminal tools", () => {
@@ -1084,6 +1182,152 @@ describe("ACP selection validity helpers", () => {
       hasAvailableModels: true,
     });
     expect(result.configOption?.id).toBe("model");
+  });
+});
+
+describe("ACP search tool details", () => {
+  function completedSearchDetail(
+    start: Record<string, unknown>,
+    end: Record<string, unknown>,
+  ): unknown {
+    const internals = asInternals<ACPSessionInternals>(createSession());
+    internals.translateSessionUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "ws-1",
+      kind: "search",
+      status: "in_progress",
+      title: "Web search:",
+      ...start,
+    } as SessionUpdate);
+    const events = internals.translateSessionUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "ws-1",
+      status: "completed",
+      ...end,
+    } as SessionUpdate);
+    const last = events.at(-1);
+    if (last?.type !== "timeline" || last.item.type !== "tool_call") {
+      throw new Error("Expected a tool call timeline item");
+    }
+    return last.item.detail;
+  }
+
+  test("reads a Grok web search query and its sources", () => {
+    const detail = completedSearchDetail(
+      { rawInput: { variant: "WebSearch", backend: true } },
+      {
+        title: "Web search:",
+        rawOutput: {
+          action: {
+            type: "search",
+            query: "react native onLayout nativeEvent",
+            sources: [
+              { type: "url", url: "https://reactnative.dev/docs/layoutevent" },
+              { type: "url", url: "https://stackoverflow.com/questions/56738500" },
+              { type: "url", url: "https://reactnative.dev/docs/layoutevent" },
+            ],
+          },
+          id: "ws-1",
+          status: "completed",
+        },
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "react native onLayout nativeEvent",
+      toolName: "web_search",
+      webResults: [
+        {
+          title: "https://reactnative.dev/docs/layoutevent",
+          url: "https://reactnative.dev/docs/layoutevent",
+        },
+        {
+          title: "https://stackoverflow.com/questions/56738500",
+          url: "https://stackoverflow.com/questions/56738500",
+        },
+      ],
+    });
+  });
+
+  test("shows the page a Grok open_page action opened", () => {
+    const detail = completedSearchDetail(
+      { rawInput: { variant: "WebSearch", backend: true } },
+      {
+        rawOutput: {
+          action: { type: "open_page", url: "https://reactnative.dev/docs/view" },
+          id: "ws-1",
+          status: "completed",
+        },
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "https://reactnative.dev/docs/view",
+      toolName: "web_search",
+      webResults: [
+        { title: "https://reactnative.dev/docs/view", url: "https://reactnative.dev/docs/view" },
+      ],
+    });
+  });
+
+  test("lists web resource_link content blocks as results", () => {
+    const detail = completedSearchDetail(
+      { title: "Search the web", rawInput: { query: "acp spec" } },
+      {
+        content: [
+          {
+            type: "content",
+            content: {
+              type: "resource_link",
+              uri: "https://agentclientprotocol.com/",
+              name: "ACP",
+            },
+          },
+          {
+            type: "content",
+            content: {
+              type: "resource_link",
+              uri: "https://github.com/agentclientprotocol",
+              name: "repo",
+              title: "ACP on GitHub",
+            },
+          },
+        ],
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "acp spec",
+      toolName: "web_search",
+      content: "https://agentclientprotocol.com/\nACP on GitHub",
+      webResults: [
+        { title: "ACP", url: "https://agentclientprotocol.com/" },
+        { title: "ACP on GitHub", url: "https://github.com/agentclientprotocol" },
+      ],
+    });
+  });
+
+  test("keeps a file search as a plain search", () => {
+    const detail = completedSearchDetail(
+      { title: "Find a.ts", rawInput: { pattern: "*.ts" } },
+      {
+        content: [
+          {
+            type: "content",
+            content: { type: "resource_link", uri: "file:///repo/a.ts", name: "a.ts" },
+          },
+          { type: "content", content: { type: "text", text: "a.ts:1" } },
+        ],
+        locations: [{ path: "/repo/a.ts" }],
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "*.ts",
+      toolName: "search",
+      content: "file:///repo/a.ts\na.ts:1",
+      filePaths: ["/repo/a.ts"],
+    });
   });
 });
 
@@ -6165,7 +6409,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       expect(pids).toEqual([firstPid]);
     } finally {
       await session.close();
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -6259,7 +6503,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         ).toBe(true);
       } finally {
         await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
-        await rm(dir, { recursive: true, force: true });
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     },
   );
@@ -6307,9 +6551,152 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
       );
     } finally {
       await session.close();
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
+
+  test("fails only the affected session when history replay emits an oversized notification line", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-oversized-replay-"));
+    const agentScript = path.join(dir, "agent.mjs");
+    const pidFile = path.join(dir, "agent.pid");
+    await writeFile(
+      agentScript,
+      `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: msg.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    }) + "\\n");
+  } else if (msg.method === "session/load") {
+    const chunk = Buffer.alloc(64 * 1024, "x").toString("utf8");
+    process.stdout.write('{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"');
+    for (let i = 0; i < 1025; i += 1) process.stdout.write(chunk);
+    process.stdout.write('"}}}}\\n');
+  }
+});
+`,
+    );
+    const session = new ACPAgentSession(
+      { provider: "oversized-acp", cwd: dir },
+      {
+        provider: "oversized-acp",
+        logger: createTestLogger(),
+        defaultCommand: [process.execPath, agentScript],
+        defaultModes: [],
+        capabilities: { supportsStreaming: true, supportsSessionPersistence: true },
+        handle: { provider: "oversized-acp", sessionId: "s1" },
+        resumePurpose: "history",
+      },
+    );
+    try {
+      await expect(session.initializeResumedSession()).rejects.toThrow(
+        /Start a new thread or reduce the provider response size/,
+      );
+      const pid = Number(await readFile(pidFile, "utf8"));
+      await vi.waitFor(() => expect(isProcessAlive(pid)).toBe(false), { timeout: 3_000 });
+    } finally {
+      await session.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 15_000);
+
+  test("fails only the prompt turn when an ACP response exceeds 64 MiB and keeps the session open", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-oversized-response-"));
+    const agentScript = path.join(dir, "agent.mjs");
+    await writeFile(
+      agentScript,
+      `
+import { createInterface } from "node:readline";
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { protocolVersion: msg.params.protocolVersion, agentCapabilities: {} },
+    }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { sessionId: "s1" },
+    }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    const promptText = msg.params?.prompt?.[0]?.text ?? "";
+    if (promptText === "oversized-response") {
+      const chunk = Buffer.alloc(64 * 1024, "x").toString("utf8");
+      process.stdout.write('{"jsonrpc":"2.0","id":' + JSON.stringify(msg.id) + ',"result":{"stopReason":"end_turn","extra":"');
+      for (let i = 0; i < 1025; i += 1) process.stdout.write(chunk);
+      process.stdout.write('"}}\\n');
+    } else {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "s1",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "still alive" } },
+        },
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { stopReason: "end_turn" },
+      }) + "\\n");
+    }
+  }
+});
+`,
+    );
+    const session = new ACPAgentSession(
+      { provider: "oversized-acp", cwd: dir },
+      {
+        provider: "oversized-acp",
+        logger: createTestLogger(),
+        defaultCommand: [process.execPath, agentScript],
+        defaultModes: [],
+        capabilities: { supportsStreaming: true },
+      },
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      await session.initializeNewSession();
+      const first = await session.startTurn("oversized-response");
+      await vi.waitFor(
+        () =>
+          expect(terminalEvents(events)).toContainEqual(
+            expect.objectContaining({
+              type: "turn_failed",
+              turnId: first.turnId,
+              error: expect.stringMatching(
+                /Start a new thread or reduce the provider response size/,
+              ),
+            }),
+          ),
+        { timeout: 10_000 },
+      );
+
+      const second = await session.startTurn("normal");
+      await vi.waitFor(
+        () =>
+          expect(terminalEvents(events)).toContainEqual(
+            expect.objectContaining({ type: "turn_completed", turnId: second.turnId }),
+          ),
+        { timeout: 5_000 },
+      );
+    } finally {
+      await session.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }, 15_000);
 
   test("waits a full 10s default grace window before escalating a slow cancel", async () => {
     vi.useFakeTimers();
