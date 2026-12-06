@@ -1502,13 +1502,15 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(
       (await directory.queryWorkspaces({ query: "live-branch-match" })).workspaces.map((w) => w.id),
     ).toEqual(["wks_live_branch"]);
-    // Normalized cwd match expanding ~ and ~/ or ~\ while avoiding sibling prefix match (paseo vs paseo-other)
+    // Normalized cwd match expanding ~/ (and ~\ on Windows) while avoiding sibling prefix match (paseo vs paseo-other)
     expect(
       (await directory.queryWorkspaces({ cwd: "~/dev/paseo" })).workspaces.map((w) => w.id),
     ).toEqual(["wks_meta"]);
-    expect(
-      (await directory.queryWorkspaces({ cwd: "~\\dev\\paseo" })).workspaces.map((w) => w.id),
-    ).toEqual(["wks_meta"]);
+    if (process.platform === "win32") {
+      expect(
+        (await directory.queryWorkspaces({ cwd: "~\\dev\\paseo" })).workspaces.map((w) => w.id),
+      ).toEqual(["wks_meta"]);
+    }
     // fetch_workspaces_request also honors filter.cwd and populates pageInfo.totalCount
     const rpc = await directory.listFetchEntries({
       type: "fetch_workspaces_request",
