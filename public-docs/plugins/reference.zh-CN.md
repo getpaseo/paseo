@@ -971,6 +971,31 @@ client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
 
 抛出错误的项不会渲染任何内容；侧边栏的其余部分继续正常工作。
 
+#### 显示和隐藏侧边栏行 {#show-and-hide-sidebar-rows}
+
+`client.sidebarItems` 读取和设置本设备上 **设置 → 侧边栏** 中各行的开关，包括 Paseo 自己的行和每个插件的行。Paseo 0.18.3 之前的应用中它为 undefined；依赖它的控件应隐藏。
+
+| 成员                       | 含义                                                                                                   |
+| -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `get()`                    | `{ header, footer }`，各为按显示顺序排列的 `{ key, visible }` 列表。在行或其可见性变化前返回同一对象。 |
+| `subscribe(listener)`      | `get()` 变化后调用 `listener`；返回取消订阅函数。                                                      |
+| `setVisible(key, visible)` | 切换一行的开关。两个列表中都没有该 key 时拒绝。                                                        |
+
+Paseo 自己的行的 key 为 `new-workspace`、`history`、`search`、`schedules` 和 `usage`。插件行的 key 为 `plugin:<pluginId>:<id>`。只在用户操作时更改行，例如按钮或命令；不要自行更改。
+
+```tsx
+import { useSyncExternalStore } from "react";
+
+const rows = client.sidebarItems;
+function NewWorkspaceSwitch() {
+  const state = useSyncExternalStore(rows.subscribe, rows.get);
+  const row = state.header.find((item) => item.key === "new-workspace");
+  return (
+    <Switch value={row?.visible} onValueChange={(on) => rows.setVisible("new-workspace", on)} />
+  );
+}
+```
+
 #### 一个项中的多行 {#several-rows-in-one-item}
 
 项的 `Component` 可以返回 fragment、数组或 `null`，因此一个项可以渲染一个在运行时变化的列表。设置中只列出该项一次，它作为一个整体移动和隐藏。下面这个项为每个机器人显示一行，并以机器人 ID 作为参数打开该机器人的界面：

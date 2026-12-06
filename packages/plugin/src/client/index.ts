@@ -200,6 +200,12 @@ export type {
   PluginOpenTabOptions,
 } from "./workspace-layout.js";
 
+export type {
+  PluginSidebarItem,
+  PluginSidebarItems,
+  PluginSidebarItemsState,
+} from "./sidebar-items.js";
+
 export type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
 export type { Query, Group, GroupKey } from "./query.js";
 
