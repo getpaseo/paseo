@@ -1,7 +1,7 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { SearchField } from "@/components/ui/search-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -93,10 +93,12 @@ export function useHostChooser() {
 }
 
 function HostChooserRow({
+  rowId,
   host,
   active,
   onChooseHost,
 }: {
+  rowId: string;
   host: HostProfile;
   active: boolean;
   onChooseHost: (serverId: string) => void;
@@ -120,7 +122,10 @@ function HostChooserRow({
   return (
     <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
       <Pressable
+        nativeID={rowId}
+        tabIndex={isWeb ? -1 : undefined}
         accessibilityRole="button"
+        aria-selected={active}
         onPress={handlePress}
         style={rowStyle}
         testID={`host-chooser-row-${host.serverId}`}
@@ -158,6 +163,7 @@ export function HostChooserModal() {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const modalLayer = useGlobalOverlayLayer("modal", request != null);
+  const rowIdPrefix = useId();
 
   const requestHosts = useMemo(() => {
     if (!request) return [];
@@ -249,12 +255,19 @@ export function HostChooserModal() {
 
   if (!request) return null;
 
+  const activeRowId = options.length > 0 ? `${rowIdPrefix}-row-${activeOptionIndex}` : undefined;
+
   const modal = (
     <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
       <OverlayLayerProvider layer={modalLayer}>
         <View style={styles.overlay}>
           <Pressable style={styles.backdrop} onPress={close} />
-          <View ref={overlayHandle.ref} style={styles.panel}>
+          <View
+            ref={overlayHandle.ref}
+            tabIndex={isWeb ? -1 : undefined}
+            aria-activedescendant={activeRowId}
+            style={styles.panel}
+          >
             <View style={styles.header}>
               <Text style={styles.title}>{request.title}</Text>
               <View style={styles.searchRow}>
@@ -281,6 +294,7 @@ export function HostChooserModal() {
               {options.map((host, index) => (
                 <HostChooserRow
                   key={host.serverId}
+                  rowId={`${rowIdPrefix}-row-${index}`}
                   host={host}
                   active={index === activeOptionIndex}
                   onChooseHost={chooseHost}

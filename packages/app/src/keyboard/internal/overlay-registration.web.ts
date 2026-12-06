@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
+import { markWebKeyboardFocusNav, suppressWebFocusRing } from "@/styles/web-focus-modality";
 import { overlays, type OverlayEntry, type KeyboardInputEvent } from "./overlays";
 import type { OverlayRegistration } from "./overlay-contract";
 type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
@@ -108,6 +109,7 @@ function handleWebOverlayFocus(event: FocusEvent): void {
     const currentScope = currentTop?.getScope();
     if (!currentTop?.manageFocus || !currentScope || currentScope.contains(document.activeElement))
       return;
+    suppressWebFocusRing();
     focusFirstElement(currentScope);
   });
 }
@@ -138,6 +140,7 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
     if (shouldWrapBackward || shouldWrapForward) {
       event.preventDefault();
       event.stopPropagation();
+      markWebKeyboardFocusNav();
       (shouldWrapBackward ? last : first)?.focus();
       if (!first) scope.focus();
       return true;
@@ -185,6 +188,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       scope &&
       !scope.contains(document.activeElement)
     ) {
+      suppressWebFocusRing();
       focusFirstElement(scope);
     }
   });
@@ -220,6 +224,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
         shouldRestoreFocusAfterRemoval(removedScope, entry.openerElement, activeAtRemove) &&
         canRestoreFocusTo(target)
       ) {
+        suppressWebFocusRing();
         target.focus();
       }
     };

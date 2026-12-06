@@ -1,3 +1,8 @@
+import {
+  isWebFocusModalityInstalled,
+  isWebKeyboardFocusNavActive,
+} from "@/styles/web-focus-modality";
+
 const ACTIVATES_ON_ENTER =
   'button, a[href], [role="button"], [role="link"], [role="tab"], [role="combobox"], [role="menuitem"]';
 
@@ -19,5 +24,8 @@ export function focusedModelBrowserControlOwnsEnter(): boolean {
  * active, so the press does not scroll the list to that row before the button is released.
  */
 export function focusCameFromKeyboard(target: unknown): boolean {
-  return target instanceof Element && target.matches(":focus-visible");
+  if (!(target instanceof Element)) return false;
+  return isWebFocusModalityInstalled()
+    ? isWebKeyboardFocusNavActive() && target.matches(":focus")
+    : target.matches(":focus-visible");
 }

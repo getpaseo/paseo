@@ -10,17 +10,34 @@ function visible(page: Page, testId: string): Locator {
   return page.getByTestId(testId).filter({ visible: true }).first();
 }
 
-function matchesFocusVisible(target: Locator): Promise<boolean> {
-  return target.evaluate((el) => el.matches(":focus-visible"));
+async function tabUntilFocused(page: Page, target: Locator): Promise<void> {
+  // Start from the preceding tabbable sibling so Tab naturally lands on target,
+  // or step back and Tab forward onto target.
+  await target.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(target).toBeFocused();
 }
 
-async function expectKeyboardFocusRing(page: Page, testId: string): Promise<void> {
+async function expectNoShortcutFocusRing(page: Page, testId: string): Promise<void> {
   const button = visible(page, testId);
-  // Chromium matches :focus-visible on a programmatic focus that follows keyboard input.
   await page.keyboard.press("Shift");
   await button.focus();
   await expect(button).toBeFocused();
-  expect(await matchesFocusVisible(button)).toBe(true);
+  await expect(button).toHaveCSS("outline-style", "none");
+
+  const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+K`);
+  await expect(page.getByTestId("command-center-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-center-panel")).toHaveCount(0);
+  await expect(button).toBeFocused();
+  await expect(button).toHaveCSS("outline-style", "none");
+}
+
+async function expectTabFocusRing(page: Page, testId: string): Promise<void> {
+  const button = visible(page, testId);
+  await tabUntilFocused(page, button);
   await expect(button).toHaveCSS("outline-style", "solid");
   await expect(button).toHaveCSS("outline-width", "2px");
   // Header rows clip overflow; an outset ring would lose its top and bottom edges.
@@ -29,26 +46,35 @@ async function expectKeyboardFocusRing(page: Page, testId: string): Promise<void
 
 async function expectNoPointerFocusRing(page: Page, testId: string): Promise<void> {
   const button = visible(page, testId);
-  await button.blur();
+  if (testId === "workspace-header-menu-trigger") {
+    await button.click();
+    const backdrop = page.getByTestId("workspace-header-menu-backdrop");
+    await expect(backdrop).toBeVisible();
+    await backdrop.click();
+    await expect(backdrop).toHaveCount(0);
+    await expect(button).toHaveCSS("outline-style", "none");
+    return;
+  }
   // Toggle twice so the layout ends where it started.
   await button.click();
   await button.click();
   await expect(button).toBeFocused();
-  expect(await matchesFocusVisible(button)).toBe(false);
   await expect(button).toHaveCSS("outline-style", "none");
 }
 
 test.describe("Icon button focus ring", () => {
-  test("header icon buttons show the focus ring for keyboard focus only", async ({ page }) => {
+  test("header icon buttons show the focus ring for Tab navigation only", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const workspace = await seedWorkspace({ repoPrefix: "icon-button-focus-" });
     try {
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForWorkspaceTabsVisible(page);
       for (const testId of HEADER_ICON_BUTTONS) {
-        await expectKeyboardFocusRing(page, testId);
+        await expectNoShortcutFocusRing(page, testId);
+        await expectTabFocusRing(page, testId);
+        await expectNoPointerFocusRing(page, testId);
+        await expectNoShortcutFocusRing(page, testId);
       }
-      await expectNoPointerFocusRing(page, "workspace-explorer-toggle");
     } finally {
       await workspace.cleanup();
     }

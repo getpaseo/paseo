@@ -677,4 +677,74 @@ describe("an overlay registration covers the app while it holds focus", () => {
       teardown();
     }
   });
+
+  it("suppresses keyboard-nav focus modality on programmatic overlay open and restore, while preserving Tab wrapping", async () => {
+    const { installWebFocusModality, isWebKeyboardFocusNavActive } =
+      await import("@/styles/web-focus-modality");
+    const uninstall = installWebFocusModality();
+    const container = document.createElement("div");
+    const opener = document.createElement("button");
+    opener.textContent = "Open";
+    document.body.append(opener, container);
+    const root = createRegistriesRoot(container);
+
+    function TwoButtonOverlay({ active }: { active: boolean }) {
+      const overlay = useOverlayRegistration({
+        keys: ["Escape"],
+        active,
+        layer: 20,
+        onKeyDown: () => false,
+      });
+      return active ? (
+        <div
+          data-testid="modal-scope"
+          ref={overlay.ref as RefCallback<HTMLDivElement>}
+          tabIndex={-1}
+        >
+          <button data-testid="modal-first" type="button">
+            First
+          </button>
+          <button data-testid="modal-last" type="button">
+            Last
+          </button>
+        </div>
+      ) : null;
+    }
+
+    try {
+      opener.focus();
+      // Simulate user previously navigating via Tab so keyboard-nav was active before opening.
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+      );
+      expect(isWebKeyboardFocusNavActive()).toBe(true);
+
+      flushSync(() => root.render(<TwoButtonOverlay active />));
+      await nextFrame();
+
+      const first = document.querySelector<HTMLButtonElement>('[data-testid="modal-first"]')!;
+      const last = document.querySelector<HTMLButtonElement>('[data-testid="modal-last"]')!;
+      expect(document.activeElement).toBe(first);
+      expect(isWebKeyboardFocusNavActive()).toBe(false);
+
+      // Tab-wrapping inside the focus trap re-activates keyboard-nav modality.
+      last.focus();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+      );
+      expect(document.activeElement).toBe(first);
+      expect(isWebKeyboardFocusNavActive()).toBe(true);
+
+      // Programmatic focus restoration on close clears keyboard-nav modality so opener gets no stray ring.
+      flushSync(() => root.render(<TwoButtonOverlay active={false} />));
+      await nextFrame();
+      expect(document.activeElement).toBe(opener);
+      expect(isWebKeyboardFocusNavActive()).toBe(false);
+    } finally {
+      root.unmount();
+      container.remove();
+      opener.remove();
+      uninstall();
+    }
+  });
 });

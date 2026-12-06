@@ -3,8 +3,11 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -205,6 +208,7 @@ export interface SearchInputProps {
   autoFocus?: boolean;
   useBottomSheetInput?: boolean;
   resetKey?: string | number;
+  ariaActiveDescendant?: string;
 }
 
 export function SearchInput({
@@ -214,6 +218,7 @@ export function SearchInput({
   autoFocus = false,
   useBottomSheetInput: _useBottomSheetInput = false,
   resetKey,
+  ariaActiveDescendant,
 }: SearchInputProps): ReactElement {
   const inputRef = useRef<EditingTextInputHandle>(null);
 
@@ -234,6 +239,7 @@ export function SearchInput({
         style={styles.searchInput}
         placeholder={placeholder}
         resetKey={resetKey}
+        aria-activedescendant={ariaActiveDescendant}
         onChangeText={onChangeText}
         autoCapitalize="none"
         autoCorrect={false}
@@ -242,6 +248,14 @@ export function SearchInput({
     </View>
   );
 }
+
+interface ComboboxOptionRowContextValue {
+  rowId: string;
+  tabIndex: -1 | 0;
+  selected: boolean;
+}
+
+const ComboboxOptionRowContext = createContext<ComboboxOptionRowContextValue | null>(null);
 
 export interface ComboboxItemProps {
   label: string;
@@ -282,6 +296,7 @@ export function ComboboxItem({
   onPress,
   testID,
 }: ComboboxItemProps): ReactElement {
+  const optionRow = useContext(ComboboxOptionRowContext);
   let leadingContent: ReactElement | null = null;
   if (leadingSlot) {
     leadingContent = <View style={styles.comboboxItemLeadingSlot}>{leadingSlot}</View>;
@@ -375,6 +390,9 @@ export function ComboboxItem({
   if (!trailingAction) {
     return (
       <Pressable
+        nativeID={optionRow?.rowId}
+        tabIndex={optionRow?.tabIndex}
+        aria-selected={selected ?? optionRow?.selected}
         testID={testID}
         disabled={disabled}
         onPress={onPress}
@@ -390,6 +408,9 @@ export function ComboboxItem({
   return (
     <View style={splitRowStyle} onPointerEnter={handleHoverIn} onPointerLeave={handleHoverOut}>
       <Pressable
+        nativeID={optionRow?.rowId}
+        tabIndex={optionRow?.tabIndex}
+        aria-selected={selected ?? optionRow?.selected}
         testID={testID}
         disabled={disabled}
         onPress={onPress}
@@ -423,28 +444,50 @@ interface OptionRowProps {
   active: boolean;
   onSelect: (id: string) => void;
   renderOption: RenderOptionFn | undefined;
+  optionIdPrefix?: string;
+  rowTabIndex?: -1 | 0;
 }
 
-function OptionRow({ index, option, selected, active, onSelect, renderOption }: OptionRowProps) {
+function OptionRow({
+  index,
+  option,
+  selected,
+  active,
+  onSelect,
+  renderOption,
+  optionIdPrefix,
+  rowTabIndex,
+}: OptionRowProps) {
   const handlePress = useCallback(() => onSelect(option.id), [onSelect, option.id]);
   const optionDataset = useMemo(() => ({ comboboxOptionIndex: String(index) }), [index]);
-  if (renderOption) {
-    return (
-      <View dataSet={optionDataset}>
-        {renderOption({ option, selected, active, onPress: handlePress })}
-      </View>
-    );
-  }
+  const rowContext = useMemo<ComboboxOptionRowContextValue | null>(
+    () =>
+      optionIdPrefix !== undefined && rowTabIndex !== undefined
+        ? { rowId: `${optionIdPrefix}-option-${index}`, tabIndex: rowTabIndex, selected }
+        : null,
+    [index, optionIdPrefix, rowTabIndex, selected],
+  );
+  const item = renderOption ? (
+    renderOption({ option, selected, active, onPress: handlePress })
+  ) : (
+    <ComboboxItem
+      label={option.label}
+      description={option.description}
+      kind={option.kind}
+      selected={selected}
+      active={active}
+      onPress={handlePress}
+    />
+  );
   return (
     <View dataSet={optionDataset}>
-      <ComboboxItem
-        label={option.label}
-        description={option.description}
-        kind={option.kind}
-        selected={selected}
-        active={active}
-        onPress={handlePress}
-      />
+      {rowContext ? (
+        <ComboboxOptionRowContext.Provider value={rowContext}>
+          {item}
+        </ComboboxOptionRowContext.Provider>
+      ) : (
+        item
+      )}
     </View>
   );
 }
@@ -456,6 +499,8 @@ interface OptionsListProps {
   emptyText: string;
   onSelect: (id: string) => void;
   renderOption: RenderOptionFn | undefined;
+  optionIdPrefix?: string;
+  rowTabIndex?: -1 | 0;
 }
 
 function OptionsList({
@@ -465,6 +510,8 @@ function OptionsList({
   emptyText,
   onSelect,
   renderOption,
+  optionIdPrefix,
+  rowTabIndex,
 }: OptionsListProps): ReactElement {
   if (options.length === 0) {
     return <ComboboxEmpty>{emptyText}</ComboboxEmpty>;
@@ -480,6 +527,8 @@ function OptionsList({
           active={index === activeIndex}
           onSelect={onSelect}
           renderOption={renderOption}
+          optionIdPrefix={optionIdPrefix}
+          rowTabIndex={rowTabIndex}
         />
       ))}
     </>
@@ -1263,6 +1312,8 @@ function DesktopComboboxOptionsBody(props: {
   emptyText: string;
   handleSelect: (id: string) => void;
   renderOption: RenderOptionFn | undefined;
+  optionIdPrefix: string;
+  activeOptionId: string | undefined;
 }): ReactElement {
   const list = (
     <OptionsList
@@ -1272,6 +1323,8 @@ function DesktopComboboxOptionsBody(props: {
       emptyText={props.emptyText}
       onSelect={props.handleSelect}
       renderOption={props.renderOption}
+      optionIdPrefix={props.optionIdPrefix}
+      rowTabIndex={IS_WEB ? -1 : undefined}
     />
   );
 
@@ -1285,6 +1338,7 @@ function DesktopComboboxOptionsBody(props: {
           onSubmitEditing={props.handleSubmitSearch}
           autoFocus
           useBottomSheetInput={false}
+          ariaActiveDescendant={props.activeOptionId}
         />
       )}
       {props.toolbar ? <View style={styles.toolbar}>{props.toolbar}</View> : null}
@@ -1315,6 +1369,15 @@ function DesktopComboboxOptionsBody(props: {
 
 function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
   const active = useRetainedPanelActive();
+  const optionIdPrefix = useId();
+  const activeOptionId =
+    !props.hasChildren &&
+    props.activeIndex >= 0 &&
+    props.activeIndex < props.orderedVisibleOptions.length
+      ? `${optionIdPrefix}-option-${props.activeIndex}`
+      : undefined;
+  const containerActiveDescendant =
+    !props.hasChildren && (props.header || !props.searchable) ? activeOptionId : undefined;
   const setOverlayScope = props.setOverlayScope;
   // Floating UI allocates a fresh `refs` object per render; keep the callback ref stable so
   // React does not detach and re-register the overlay focus scope on every state update.
@@ -1353,6 +1416,7 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
           collapsable={false}
           role="dialog"
           aria-modal
+          aria-activedescendant={containerActiveDescendant}
           tabIndex={-1}
           onLayout={props.handleDesktopContentLayout}
         >
@@ -1386,6 +1450,8 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
               emptyText={props.emptyText}
               handleSelect={props.handleSelect}
               renderOption={props.renderOption}
+              optionIdPrefix={optionIdPrefix}
+              activeOptionId={activeOptionId}
             />
           )}
           {props.footer ? (
