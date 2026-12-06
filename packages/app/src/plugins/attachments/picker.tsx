@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ReactElement, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -15,6 +16,7 @@ import { PluginIconView } from "../icons";
 import { useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { createPluginResourceAttachment, togglePluginResourceAttachment } from "./model";
+import { attachmentSearchEmptyText, attachmentSourceMenuLabel } from "./presentation";
 
 const SEARCH_STALE_TIME_MS = 30_000;
 const EMPTY_ATTACHMENT_ITEMS: PluginAttachmentItem[] = [];
@@ -47,12 +49,6 @@ interface PluginAttachmentPickerBinding {
   menuItems: AttachmentMenuItem[];
   newAgentShortcutItems: AttachmentMenuItem[];
   picker: ReactElement | null;
-}
-
-function searchEmptyText(error: unknown, isFetching: boolean): string {
-  if (error instanceof Error) return error.message;
-  if (error) return String(error);
-  return isFetching ? "Searching..." : "No results";
 }
 
 function installedAttachmentSources(
@@ -89,6 +85,7 @@ function attachmentOptions(items: PluginAttachmentItem[]): ComboboxOption[] {
 export function usePluginAttachmentPicker(
   input: PluginAttachmentPickerInput,
 ): PluginAttachmentPickerBinding {
+  const { t } = useTranslation();
   const plugins = useInstalledPlugins();
   const hosts = useHosts();
   const sources = useMemo(
@@ -177,12 +174,12 @@ export function usePluginAttachmentPicker(
         const title = plugin.i18n.resolve(source.title, plugin.locale);
         return {
           id: `plugin:${key}`,
-          label: remote ? `Attach ${title} from ${hostLabel}` : `Attach ${title}`,
+          label: remote ? `Attach ${title} from ${hostLabel}` : attachmentSourceMenuLabel(t, title),
           icon: <ThemedSourceIcon icon={source.icon} uniProps={iconColorMapping} />,
           onSelect: () => setActiveKey(key),
         };
       }),
-    [sources],
+    [sources, t],
   );
   const newAgentShortcutItems = useMemo(() => {
     const shortcutIds = new Set(
@@ -257,7 +254,7 @@ export function usePluginAttachmentPicker(
         onSearchQueryChange={setQuery}
         desktopPlacement="top-start"
         anchorRef={input.anchorRef}
-        emptyText={searchEmptyText(search.error, search.isFetching)}
+        emptyText={attachmentSearchEmptyText(t, search)}
       />
     ),
   };

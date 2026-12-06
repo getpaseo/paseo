@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createHoverSafeZoneTracker, type RectLike } from "@/hooks/hover-safe-zone-tracker";
+import {
+  computeHoverBridgeRect,
+  createHoverSafeZoneTracker,
+  type RectLike,
+} from "@/hooks/hover-safe-zone-tracker";
 
 const TRIGGER: RectLike = { left: 0, right: 100, top: 20, bottom: 60 };
 const CONTENT: RectLike = { left: 120, right: 240, top: 20, bottom: 120 };
@@ -120,5 +124,26 @@ describe("hover safe-zone tracker", () => {
     handle.pointerMoved(250, 20);
     expect(handle.enters).toBe(0);
     expect(handle.leaves).toBe(1);
+  });
+
+  it("computes the connecting bridge rectangle for vertical and horizontal placements", () => {
+    expect(
+      computeHoverBridgeRect(
+        { left: 100, right: 130, top: 60, bottom: 90 },
+        { left: 0, right: 300, top: 0, bottom: 52 },
+      ),
+    ).toEqual({ left: 0, right: 300, top: 52, bottom: 60 });
+    expect(computeHoverBridgeRect(TRIGGER, CONTENT)).toEqual({
+      left: 100,
+      right: 120,
+      top: 20,
+      bottom: 120,
+    });
+    expect(
+      computeHoverBridgeRect(
+        { left: 0, right: 200, top: 0, bottom: 50 },
+        { left: 100, right: 300, top: 40, bottom: 100 },
+      ),
+    ).toBeNull();
   });
 });

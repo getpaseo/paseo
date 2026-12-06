@@ -14,6 +14,7 @@ import {
   installCommand,
   pluginAuthorCount,
   pluginListing,
+  pluginLocalizedMedia,
   pluginOverview,
   pluginOwner,
   pluginRevisions,
@@ -75,7 +76,7 @@ export const Route = createFileRoute("/{-$locale}/plugins/$owner_/$slug")({
       description: listing.description,
       path,
       locale,
-      image: firstMediaImage(loaderData.plugin),
+      image: firstMediaImage(loaderData.plugin, locale),
     });
   },
   component: PluginPage,
@@ -194,7 +195,7 @@ function PluginPage() {
         <PluginActionsMenu plugin={plugin} />
       </div>
 
-      <MediaGallery name={listing.name} media={plugin.media} />
+      <MediaGallery name={listing.name} media={pluginLocalizedMedia(plugin, locale)} />
 
       <div className="mt-10 border-t border-white/10 pt-8">
         <div className="mb-5 lg:hidden">
