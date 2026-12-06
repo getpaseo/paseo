@@ -149,7 +149,7 @@ function useModelTriggerLabels(input: {
       fullWidth: fullWidth?.key === measuredKey ? fullWidth.width : undefined,
     },
   });
-  return { labels, measuredKey, onFrameLayout, onFullLayout };
+  return { labels, availableWidth, measuredKey, onFrameLayout, onFullLayout };
 }
 
 export function CompactModelSheet({
@@ -504,6 +504,17 @@ function ModelSheetTrigger({
     thinkingLabel: iconOnly ? null : thinkingLabel,
     glyphSize: glyph.size,
   });
+  const profileMaxWidth =
+    triggerLabels.availableWidth !== undefined
+      ? Math.max(
+          48,
+          Math.min(120, Math.floor((triggerLabels.availableWidth - glyph.size - 24) * 0.55)),
+        )
+      : 112;
+  const profileNameStyle = useMemo(
+    () => [styles.triggerText, styles.triggerProfileName, { maxWidth: profileMaxWidth }],
+    [profileMaxWidth],
+  );
   const providerIconColor =
     glyph.tone === "foreground" ? styles.providerIconForeground.color : styles.providerIcon.color;
   const triggerStyle = useCallback(
@@ -563,7 +574,7 @@ function ModelSheetTrigger({
             {activeProfile ? (
               <View style={styles.triggerProfileModelRow}>
                 <Text
-                  style={[styles.triggerText, styles.triggerProfileName]}
+                  style={profileNameStyle}
                   numberOfLines={1}
                   ellipsizeMode="tail"
                   testID="combined-model-selector-profile-label"
@@ -575,11 +586,14 @@ function ModelSheetTrigger({
                     <Text style={styles.triggerSeparator} numberOfLines={1}>
                       {"·"}
                     </Text>
-                    <TailEllipsisText
-                      text={modelLabel}
+                    <Text
                       style={[styles.triggerText, styles.triggerModelPart]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
                       testID="combined-model-selector-model-label"
-                    />
+                    >
+                      {modelLabel}
+                    </Text>
                   </>
                 ) : null}
               </View>
@@ -692,8 +706,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   triggerProfileName: {
-    minWidth: 0,
-    flexShrink: 2,
+    flexShrink: 0,
   },
   triggerSeparator: {
     flexShrink: 0,
