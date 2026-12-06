@@ -2236,14 +2236,14 @@ test(
   "a constrained caller cannot use its own host's catalog to rank a remote agent's mode",
   { timeout: 30000 },
   async () => {
-    const withCarefulMode = (colorTier?: "safe") => {
+    const withCarefulMode = (permissionTier?: "safe") => {
       const clients = createTestAgentClients();
       const catalog = clients.codex!.fetchCatalog.bind(clients.codex);
       clients.codex!.fetchCatalog = async (options) => {
         const listed = await catalog(options);
         return {
           ...listed,
-          modes: [...listed.modes, { id: "careful", label: "Careful", colorTier }],
+          modes: [...listed.modes, { id: "careful", label: "Careful", permissionTier }],
         };
       };
       return clients;

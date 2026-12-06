@@ -86,12 +86,15 @@ const configOptions = () => [
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
-  if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+  if (method === "initialize")
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
   else if (method === "session/new") {
     mode = "default";
     send({ id, result: { sessionId: "native", configOptions: configOptions() } });
     send({ method: "session/update", params: { sessionId: "native", update: {
       sessionUpdate: "available_commands_update", availableCommands: [] } } });
+  } else if (method === "session/load") {
+    send({ id, result: { configOptions: configOptions() } });
   } else if (method === "session/set_config_option") {
     if (params.configId === "mode") mode = params.value;
     send({ id, result: { configOptions: configOptions() } });
@@ -162,14 +165,30 @@ test("constrained callers create Antigravity agents only within their mode ceili
     const planChild = await alwaysAsk("plan");
     expect(planChild).toEqual(created("plan"));
     const { agentId } = planChild as { agentId: string };
-    expect((await ctx.client.fetchAgent(agentId))?.agent.availableModes).toEqual(
-      ["default", "accept-edits", "auto", "plan", "full-access"].map((id, index) =>
-        expect.objectContaining({
-          id,
-          colorTier: ["safe", "moderate", "dangerous", "safe", "dangerous"][index],
-        }),
-      ),
-    );
+    const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
+    expect(availableModes).toEqual([
+      expect.objectContaining({ id: "default", permissionTier: "safe", icon: "Shield" }),
+      expect.objectContaining({
+        id: "accept-edits",
+        permissionTier: "moderate",
+        icon: "ShieldPlus",
+      }),
+      expect.objectContaining({
+        id: "auto",
+        permissionTier: "dangerous",
+        isUnattended: false,
+        icon: "ShieldAlert",
+      }),
+      expect.objectContaining({ id: "plan", permissionTier: "safe", icon: "ShieldEllipsis" }),
+      expect.objectContaining({
+        id: "full-access",
+        permissionTier: "dangerous",
+        colorTier: "dangerous",
+        isUnattended: true,
+        icon: "ShieldOff",
+      }),
+    ]);
+    expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
     expect(await alwaysAsk("default")).toEqual(created("default"));
     expect(await alwaysAsk("accept-edits")).toEqual(refusal("accept-edits"));
     expect(await alwaysAsk("auto")).toEqual(refusal("auto"));
@@ -186,6 +205,117 @@ test("constrained callers create Antigravity agents only within their mode ceili
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await ctx.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("constrained callers can change the mode of a stored Antigravity descendant after daemon restart", async () => {
+  const artifacts = path.join(process.cwd(), ".artifacts");
+  await mkdir(artifacts, { recursive: true });
+  const root = await mkdtemp(path.join(artifacts, "antigravity-restart-mode-ceiling-"));
+  const agy = path.join(root, "agy.cjs");
+  await writeFile(agy, FAKE_AGY);
+  const startDaemon = () =>
+    createDaemonTestContext({
+      paseoHomeRoot: root,
+      cleanup: false,
+      mcpEnabled: true,
+      builtinPlugins: new BuiltinPluginLoader(undefined, ["antigravity-provider"]),
+      providerOverrides: { antigravity: { command: [process.execPath, agy, "acp"] } },
+    });
+
+  let ctx1: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let ctx2: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  const clients: Client[] = [];
+
+  try {
+    ctx1 = await startDaemon();
+    const caller = await ctx1.client.createAgent({
+      provider: "claude",
+      cwd: root,
+      modeId: "default",
+      title: "Constrained parent",
+    });
+    await ctx1.client.setAgentMode(caller.id, "acceptEdits");
+    const mcp1 = new Client({ name: "restart-create", version: "1" });
+    clients.push(mcp1);
+    await mcp1.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${ctx1.daemon.port}/mcp/agents?callerAgentId=${caller.id}`),
+      ),
+    );
+    const created = await mcp1.callTool({
+      name: "create_agent",
+      arguments: {
+        provider: "antigravity/gemini",
+        title: "Persisted Antigravity child",
+        initialPrompt: "Reply with OK",
+        settings: { modeId: "default" },
+      },
+    });
+    expect(created.isError).not.toBe(true);
+    const childId = (created.structuredContent as { agentId: string }).agentId;
+    expect((await ctx1.client.waitForFinish(childId, 5000)).status).toBe("idle");
+    await mcp1.close();
+    await ctx1.cleanup();
+    ctx1 = undefined;
+
+    // Restart daemon against the same home: child exists only in storage and catalog is cold in memory.
+    ctx2 = await startDaemon();
+    const mcp2 = new Client({ name: "restart-mode-change", version: "1" });
+    clients.push(mcp2);
+    await mcp2.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${ctx2.daemon.port}/mcp/agents?callerAgentId=${caller.id}`),
+      ),
+    );
+
+    const resumedWithMode = await mcp2.callTool({
+      name: "send_agent_prompt",
+      arguments: { agentId: childId, prompt: "Reply with OK", sessionMode: "accept-edits" },
+    });
+    expect(resumedWithMode.isError, JSON.stringify(resumedWithMode)).not.toBe(true);
+    expect((await ctx2.client.waitForFinish(childId, 5000)).status).toBe("idle");
+    expect((await ctx2.client.fetchAgent(childId))?.agent.currentModeId).toBe("accept-edits");
+
+    const escalated = await mcp2.callTool({
+      name: "set_agent_mode",
+      arguments: { agentId: childId, modeId: "auto" },
+    });
+    expect(escalated.isError).toBe(true);
+    expect(escalated.content).toEqual([
+      expect.objectContaining({
+        type: "text",
+        text: expect.stringContaining("cannot set more permissive mode 'auto' (antigravity)"),
+      }),
+    ]);
+
+    const unattended = await mcp2.callTool({
+      name: "send_agent_prompt",
+      arguments: { agentId: childId, prompt: "Go", sessionMode: "full-access" },
+    });
+    expect(unattended.isError).toBe(true);
+    expect(unattended.content).toEqual([
+      expect.objectContaining({
+        type: "text",
+        text: expect.stringContaining("cannot set unattended mode"),
+      }),
+    ]);
+
+    const downgraded = await mcp2.callTool({
+      name: "set_agent_mode",
+      arguments: { agentId: childId, modeId: "plan" },
+    });
+    expect(downgraded.isError, JSON.stringify(downgraded)).not.toBe(true);
+    expect(downgraded.structuredContent).toMatchObject({
+      success: true,
+      newMode: "plan",
+    });
+    expect((await ctx2.client.fetchAgent(childId))?.agent.currentModeId).toBe("plan");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await ctx1?.cleanup();
+    await ctx2?.cleanup();
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
