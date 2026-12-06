@@ -567,6 +567,100 @@ describe("workspace registries", () => {
     });
   });
 
+  test("atomically applies only changed keys for active pinned workspaces", async () => {
+    const filePath = path.join(tmpDir, "projects", "workspaces.json");
+    let writes = 0;
+    const registry = new FileBackedWorkspaceRegistry(filePath, logger, {
+      writeRecords: async (target, records) => {
+        writes++;
+        await writeJsonFileAtomic(target, records);
+      },
+    });
+    const pinnedAt = "2026-03-01T00:00:00.000Z";
+    const keys = { a: `${pinnedAt}A`, b: `${pinnedAt}B` };
+    for (const workspaceId of ["a", "b", "archived", "unpinned", "unchanged"]) {
+      await registry.upsert({
+        ...createPersistedWorkspaceRecord({
+          workspaceId,
+          projectId: "p",
+          cwd: "/tmp/repo",
+          kind: "directory",
+          displayName: workspaceId,
+          createdAt: pinnedAt,
+          updatedAt: pinnedAt,
+          pinnedAt: workspaceId === "unpinned" ? null : pinnedAt,
+        }),
+        pinnedSortKey: workspaceId === "archived" ? keys.a : undefined,
+      });
+    }
+    await registry.archive("archived", pinnedAt);
+    const updates: WorkspaceMutation[] = [];
+    registry.subscribeToMutations((event) => {
+      updates.push(event);
+    });
+    const patch = { ...keys, missing: "M", archived: "A", unpinned: "U" };
+    writes = 0;
+    await registry.setPinnedSortKeys(patch);
+    await registry.setPinnedSortKeys(patch);
+    expect(writes).toBe(1);
+    expect(
+      updates.map(({ workspaceId, workspace }) => [workspaceId, workspace?.pinnedSortKey]),
+    ).toEqual([
+      ["a", keys.a],
+      ["b", keys.b],
+    ]);
+
+    const reopened = new FileBackedWorkspaceRegistry(filePath, logger);
+    expect(
+      Object.fromEntries(
+        (await reopened.listAll()).map((workspace) => [
+          workspace.workspaceId,
+          workspace.pinnedSortKey,
+        ]),
+      ),
+    ).toEqual({ ...keys, archived: undefined, unpinned: undefined, unchanged: undefined });
+  });
+
+  test("publishes no sort keys when the registry cannot persist a reorder", async () => {
+    const filePath = path.join(tmpDir, "projects", "workspaces.json");
+    const pinnedAt = "2026-03-01T00:00:00.000Z";
+    for (const workspaceId of ["a", "b"]) {
+      await workspaceRegistry.upsert(
+        createPersistedWorkspaceRecord({
+          workspaceId,
+          projectId: "p",
+          cwd: "/tmp/repo",
+          kind: "directory",
+          displayName: workspaceId,
+          createdAt: pinnedAt,
+          updatedAt: pinnedAt,
+          pinnedAt,
+        }),
+      );
+    }
+    const failing = new FileBackedWorkspaceRegistry(filePath, logger, {
+      writeRecords: async () => {
+        throw new Error("write unavailable");
+      },
+    });
+    const updates: WorkspaceMutation[] = [];
+    failing.subscribeToMutations((event) => {
+      updates.push(event);
+    });
+
+    await expect(
+      failing.setPinnedSortKeys({ b: `${pinnedAt}P`, a: `${pinnedAt}G` }),
+    ).rejects.toThrow("write unavailable");
+    expect(updates).toEqual([]);
+    expect((await failing.listActive()).map((workspace) => workspace.pinnedSortKey)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(
+      (await new FileBackedWorkspaceRegistry(filePath, logger).get("b"))?.pinnedSortKey,
+    ).toBeUndefined();
+  });
+
   test("composes concurrent workspace field updates without losing either change", async () => {
     await workspaceRegistry.initialize();
     await workspaceRegistry.upsert(

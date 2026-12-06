@@ -551,6 +551,11 @@ Array of workspace records. A workspace is a specific working directory within a
 
 > **Opaque-ID invariant:** `workspaceId` is opaque identity, never a filesystem path. Filesystem and git operations take `cwd`/`workspaceDirectory` only — never the id. A compatibility-only first-materialization bootstrap still groups pre-registry agent records by path and Git remote so existing installs retain their legacy records. That grouping never runs against a live registry, and its keys are not runtime project or workspace identity.
 
+Each pinned workspace can store a `pinnedSortKey`. Clients compare those keys across hosts,
+using `pinnedAt` for a new pin or a pin with no saved key. A drag normally changes one workspace
+on its owning host, and each host persists its changes in one registry write. Older hosts still
+use the device's pin order. A filtered drag keeps the slots occupied by hidden pins.
+
 ### Workspace label catalog
 
 **Path:** `$PASEO_HOME/projects/workspace-labels.json`
