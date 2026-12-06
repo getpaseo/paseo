@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GitHubAuthenticationError,
@@ -930,6 +931,69 @@ describe("ForgeService", () => {
 
     subscription?.unsubscribe();
     service.dispose?.();
+  });
+
+  it("backs off unchanged pending workspace polls and resets when the PR changes", async () => {
+    vi.setSystemTime(0);
+    const build = { __typename: "StatusContext", context: "build", state: "PENDING" };
+    const tests = { __typename: "StatusContext", context: "tests", state: "PENDING" };
+    const passedTests = { ...tests, state: "SUCCESS" };
+    const newHead = { headRefOid: "2222222222222222222222222222222222222222" };
+    const runner = createRunner(
+      [
+        { statusCheckRollup: [build, tests] },
+        { title: "Renamed PR", statusCheckRollup: [tests, build] },
+        { statusCheckRollup: [build, tests] },
+        { statusCheckRollup: [build, tests] },
+        { statusCheckRollup: [build, tests] },
+        { ...newHead, statusCheckRollup: [build, tests] },
+        { ...newHead, statusCheckRollup: [build, tests] },
+        { ...newHead, statusCheckRollup: [build, passedTests] },
+        { ...newHead, statusCheckRollup: [build, passedTests] },
+        { ...newHead, statusCheckRollup: [build, passedTests], reviewDecision: "APPROVED" },
+        { ...newHead, statusCheckRollup: [{ ...build, state: "SUCCESS" }, passedTests] },
+        { ...newHead, statusCheckRollup: [{ ...build, state: "SUCCESS" }, passedTests] },
+        { ...newHead, statusCheckRollup: [{ ...build, state: "SUCCESS" }, passedTests] },
+      ].flatMap((snapshot) => [
+        currentPullRequestJson(snapshot),
+        currentPullRequestGithubFactsJson(),
+      ]),
+    );
+    const service = createGitHubService({
+      ttlMs: 10_000,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
+    });
+    const target = { cwd: "/repo", headRef: "feature/fork" };
+    const subscription = service.retainCurrentPullRequestStatusPoll?.(target);
+    const expectPollAfter = async (intervalMs: number, previousPolls: number) => {
+      await vi.advanceTimersByTimeAsync(intervalMs - 1);
+      expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(previousPolls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(previousPolls + 1);
+    };
+
+    try {
+      await service.getCurrentPullRequestStatus(target);
+      await service.getCurrentPullRequestStatus(target); // Cached: not a second observation.
+      await expectPollAfter(20_000, 1);
+      await expectPollAfter(40_000, 2); // Order and title changes are not status changes.
+      await expectPollAfter(80_000, 3);
+      await expectPollAfter(120_000, 4);
+      await expectPollAfter(120_000, 5); // Capped even after another unchanged read.
+      await expectPollAfter(20_000, 6); // New head, identical pending checks.
+      await expectPollAfter(40_000, 7);
+      await expectPollAfter(20_000, 8); // One check settles; aggregate is still pending.
+      await expectPollAfter(40_000, 9);
+      await expectPollAfter(20_000, 10); // Same pending checks, but review was approved.
+      await expectPollAfter(20_000, 11); // Verify once at the fast interval after settling.
+      await expectPollAfter(120_000, 12);
+    } finally {
+      subscription?.unsubscribe();
+      service.dispose?.();
+    }
   });
 
   it("retained fork PR status polls keep the head repository owner", async () => {
@@ -5280,6 +5344,260 @@ describe("ForgeService", () => {
 });
 
 describe("exact GitHub pull request observations", () => {
+  it("logs gh diagnostics directly on an exact watch error without repeating the query", async () => {
+    vi.useFakeTimers();
+    const stderr = "gh: Bad credentials (HTTP 401)\n";
+    const runner = createScriptedRunner([
+      {
+        error: Object.assign(new Error("Command failed (HTTP 403)"), {
+          code: 4,
+          stderr: Buffer.from(stderr),
+        }),
+      },
+      {
+        error: Object.assign(new Error("Command failed"), {
+          code: 2,
+          stderr: "gh: Server Error (HTTP 500)\n",
+          stdout: JSON.stringify({ data: { request0: null } }),
+        }),
+      },
+    ]);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const logs: string[] = [];
+    const logger = pino({}, { write: (line) => logs.push(line) });
+    const errors: unknown[] = [];
+    const url = "https://github.com/owner/repo/pull/1";
+    try {
+      service.changeRequests.observe(url, {
+        async snapshot() {},
+        error(err) {
+          logger.warn({ err, url }, "Change request observation became stale");
+          errors.push(err);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(errors).toEqual([
+        expect.objectContaining({ cause: expect.any(GitHubAuthenticationError) }),
+      ]);
+      expect(JSON.parse(logs[0]!).err).toMatchObject({ exitCode: 4, stderr, httpStatus: 401 });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(errors[1]).toMatchObject({ cause: expect.any(GitHubCommandError) });
+      expect(JSON.parse(logs[1]!).err).toMatchObject({
+        exitCode: 2,
+        stderr: "gh: Server Error (HTTP 500)\n",
+        httpStatus: 500,
+      });
+      expect(logs.join("")).not.toContain("query PaseoWatchedChangeRequests");
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  });
+
+  function watchResponse(numbers: Record<string, number>, paginate = false, remaining = 4_900) {
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const page = (cursor: string) =>
+      paginate ? { ...empty, pageInfo: { hasNextPage: true, endCursor: cursor } } : empty;
+    return batchPollStatusJson({
+      rateLimit: { limit: 5_000, remaining, resetAt: new Date(Date.now() + 100_000).toISOString() },
+      ...Object.fromEntries(
+        Object.entries(numbers).map(([alias, number]) => [
+          alias,
+          {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: `sha-${number}`,
+              statusCheckRollup: null,
+              reviewDecision: null,
+              comments: page("more-comments"),
+              reviews: page("more-reviews"),
+              reviewThreads: empty,
+            },
+          },
+        ]),
+      ),
+    });
+  }
+
+  async function runExactWatchWave(
+    count: number,
+    respond: (aliases: Record<string, number>, query: string, attempt: number) => string,
+  ) {
+    vi.useFakeTimers();
+    const batches: number[][] = [];
+    const endpoints: string[] = [];
+    const snapshots: number[] = [];
+    const errors = new Map<number, unknown>();
+    const service = createGitHubService({
+      resolveGhPath: async () => "gh",
+      runner: async (args) => {
+        const endpoint = args[1]!;
+        endpoints.push(endpoint);
+        if (endpoint === "rate_limit") {
+          const reset = Math.floor(Date.now() / 1_000) + 100;
+          return {
+            stdout: JSON.stringify({ resources: { graphql: { reset, remaining: 0 } } }),
+            stderr: "",
+          };
+        }
+        expect(endpoint).toBe("graphql");
+        const query = args.at(-1)!;
+        const aliases = Object.fromEntries(
+          [
+            ...query.matchAll(
+              /\b(request\d+): repository\([^\n]*\) \{\s*pullRequest\(number: (\d+)\)/g,
+            ),
+          ].map(([, alias, number]) => [alias!, Number(number)]),
+        );
+        batches.push(Object.values(aliases));
+        return { stdout: respond(aliases, query, batches.length), stderr: "" };
+      },
+    });
+    try {
+      for (let number = 1; number <= count; number++) {
+        service.changeRequests.observe(`https://github.com/owner/repo/pull/${number}`, {
+          async snapshot() {
+            snapshots.push(number);
+          },
+          error(error) {
+            errors.set(number, error);
+          },
+        });
+      }
+      await vi.advanceTimersByTimeAsync(25);
+      return { batches, endpoints, snapshots, errors };
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  }
+
+  it("isolates one bad alias in a full batch within ten additional gh calls", async () => {
+    const { batches, snapshots, errors } = await runExactWatchWave(25, (aliases) => {
+      if (Object.values(aliases).includes(25)) {
+        throw Object.assign(new Error("graphql command failed"), {
+          code: 7,
+          stderr: "gh: Server Error (HTTP 500)",
+        });
+      }
+      return watchResponse(aliases);
+    });
+
+    expect(snapshots).toEqual(Array.from({ length: 24 }, (_, index) => index + 1));
+    expect([...errors.keys()]).toEqual([25]);
+    expect(errors.get(25)).toMatchObject({ exitCode: 7, httpStatus: 500 });
+    expect(batches).toHaveLength(11);
+  });
+
+  it("shares the retry cap between failed pagination batches in a read wave", async () => {
+    const { batches, snapshots, errors } = await runExactWatchWave(25, (aliases, query) => {
+      if (query.includes('before: "more-comments"') || query.includes('after: "more-reviews"')) {
+        throw Object.assign(new Error("pagination command failed"), {
+          code: 5,
+          stderr: "gh: Server Error (HTTP 500)",
+        });
+      }
+      return watchResponse(aliases, true);
+    });
+
+    // One initial read, two scheduled page batches, and ten retries total.
+    expect(batches).toHaveLength(13);
+    expect(batches.at(-1)).toContain(25);
+    expect(snapshots).toEqual([]);
+    expect(errors.size).toBe(25);
+  });
+
+  it.each([
+    { stderr: "gh: Forbidden (HTTP 403)", status: 403 },
+    { stderr: "gh: Too many requests (HTTP 429)", status: 429 },
+    { stderr: "gh: Unauthorized (HTTP 401)", status: 401 },
+  ])("does not fan out or salvage partial stdout on HTTP $status", async ({ stderr, status }) => {
+    const { endpoints, snapshots, errors } = await runExactWatchWave(3, (aliases) => {
+      throw Object.assign(new Error("graphql command failed"), {
+        code: 1,
+        stderr,
+        stdout: watchResponse(aliases),
+      });
+    });
+
+    expect(endpoints).toEqual(["graphql"]);
+    expect(snapshots).toEqual([]);
+    expect([...errors.values()]).toEqual(
+      Array.from({ length: 3 }, () => expect.objectContaining({ httpStatus: status, stderr })),
+    );
+  });
+
+  it.each([
+    { stderr: "gh: Forbidden (HTTP 403)", status: 403, reset: false },
+    { stderr: "gh: Too many requests (HTTP 429)", status: 429, reset: false },
+    { stderr: "gh: Unauthorized (HTTP 401)", status: 401, reset: false },
+    { stderr: "gh: run gh auth login", status: null, reset: false },
+    { stderr: "gh: GraphQL rate limit exceeded", status: null, reset: true },
+  ])("drops queued retries after a split encounters $stderr", async ({ stderr, status, reset }) => {
+    const { batches, endpoints, snapshots, errors } = await runExactWatchWave(
+      6,
+      (aliases, _query, attempt) => {
+        if (attempt === 3) return watchResponse(aliases);
+        throw Object.assign(new Error("graphql command failed"), {
+          code: attempt === 4 ? 4 : 1,
+          stderr: attempt === 4 ? stderr : "gh: Server Error (HTTP 500)",
+        });
+      },
+    );
+
+    expect(batches).toEqual([[1, 2, 3, 4, 5, 6], [1, 2, 3], [1], [2, 3]]);
+    expect(endpoints.filter((endpoint) => endpoint === "rate_limit")).toHaveLength(reset ? 1 : 0);
+    expect(snapshots).toEqual([1]);
+    expect([...errors.keys()]).toEqual([2, 3, 4, 5, 6]);
+    for (const error of errors.values()) {
+      expect(error).toMatchObject({ httpStatus: status, stderr, exitCode: 4 });
+    }
+  });
+
+  it("does not make a queued gh retry after a split hits the host's reserve", async () => {
+    const { batches, snapshots, errors } = await runExactWatchWave(
+      4,
+      (aliases, _query, attempt) => {
+        if (attempt > 1) return watchResponse(aliases, false, 1);
+        throw Object.assign(new Error("graphql command failed"), {
+          code: 1,
+          stderr: "gh: Server Error (HTTP 500)",
+        });
+      },
+    );
+
+    expect(batches).toEqual([
+      [1, 2, 3, 4],
+      [1, 2],
+    ]);
+    expect(snapshots).toEqual([1, 2]);
+    expect([...errors.keys()]).toEqual([3, 4]);
+    for (const error of errors.values()) {
+      expect(error).toMatchObject({ cause: { name: "GitHubGraphqlPollPausedError" } });
+    }
+  });
+
+  it("keeps healthy partial aliases and attaches gh diagnostics to the failed watch", async () => {
+    const { batches, snapshots, errors } = await runExactWatchWave(2, () => {
+      const { data } = JSON.parse(watchResponse({ request0: 1 }));
+      throw Object.assign(new Error("graphql command failed"), {
+        code: 6,
+        stderr: "gh: Could not resolve pull request",
+        stdout: JSON.stringify({ data, errors: [{ path: ["request1", "pullRequest"] }] }),
+      });
+    });
+
+    expect(batches).toEqual([[1, 2]]);
+    expect(snapshots).toEqual([1]);
+    expect([...errors.keys()]).toEqual([2]);
+    expect(errors.get(2)).toMatchObject({
+      cause: expect.any(GitHubCommandError),
+      exitCode: 6,
+      stderr: "gh: Could not resolve pull request",
+      httpStatus: null,
+    });
+  });
+
   it("shares alias batches and rejects an incomplete snapshot without discarding a healthy PR", async () => {
     vi.useFakeTimers();
     const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };

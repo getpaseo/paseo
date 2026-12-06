@@ -124,6 +124,9 @@ const FAILED_CHECK_JOB_LIMIT = 5;
 export const GITHUB_POLL_FAST_INTERVAL_MS = 20_000;
 export const GITHUB_POLL_SLOW_INTERVAL_MS = 120_000;
 export const GITHUB_POLL_ERROR_BACKOFF_CAP_MS = 300_000;
+const GITHUB_POLL_PENDING_BACKOFF_MAX_STEPS = Math.ceil(
+  Math.log2(GITHUB_POLL_SLOW_INTERVAL_MS / GITHUB_POLL_FAST_INTERVAL_MS),
+);
 // The PR status poller batches every due target into aliased GraphQL queries
 // instead of one `gh pr view` + facts query per workspace. Cost scales with the
 // GraphQL point budget (5,000/hour), so the batch size and the shared poll time
@@ -854,6 +857,7 @@ interface GitHubPollQuery {
 interface GitHubPollResponse {
   aliases: Record<string, unknown>;
   stdout: string;
+  commandError?: GitHubCommandError;
   rateLimit: z.infer<typeof GitHubGraphqlRateLimitSchema> | null;
   paused: boolean;
 }
@@ -925,39 +929,14 @@ function extractGraphqlBatchAliases(body: unknown): Record<string, unknown> | nu
   return data as Record<string, unknown>;
 }
 
-function parseGraphqlBatchAliases(stdout: string): Record<string, unknown> {
+function parseGraphqlBatchAliases(stdout: string): Record<string, unknown> | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout || "{}");
   } catch {
-    return {};
-  }
-  return extractGraphqlBatchAliases(parsed) ?? {};
-}
-
-// gh exits non-zero when any aliased sub-query errors but still prints the
-// response body, so the healthy aliases in a batch are recoverable.
-function extractGraphqlBatchAliasesFromError(error: unknown): Record<string, unknown> | null {
-  if (!(error instanceof GitHubCommandError) || !error.stdout) {
     return null;
   }
-  try {
-    return extractGraphqlBatchAliases(JSON.parse(error.stdout));
-  } catch {
-    return null;
-  }
-}
-
-function parseGraphqlBatchRateLimit(
-  stdout: string,
-): z.infer<typeof GitHubGraphqlRateLimitSchema> | null {
-  try {
-    const aliases = extractGraphqlBatchAliases(JSON.parse(stdout));
-    const parsed = GitHubGraphqlRateLimitSchema.safeParse(aliases?.rateLimit);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return extractGraphqlBatchAliases(parsed);
 }
 
 interface CacheEntry {
@@ -1037,7 +1016,7 @@ export class GitHubCliMissingError extends ForgeCliMissingError {
 }
 
 export class GitHubAuthenticationError extends ForgeAuthenticationError {
-  constructor(params: { stderr: string }) {
+  constructor(params: { stderr: string; exitCode?: number | null; httpStatus?: number | null }) {
     super("GitHub CLI authentication failed", params);
     this.name = "GitHubAuthenticationError";
   }
@@ -1045,7 +1024,16 @@ export class GitHubAuthenticationError extends ForgeAuthenticationError {
 
 export class GitHubCommandError extends ForgeCommandError {
   constructor(params: ForgeCommandFailureParams) {
-    super({ brand: "GitHub", binary: "gh" }, params);
+    super(
+      {
+        brand: "GitHub",
+        binary: "gh",
+        // The GraphQL document can span many lines and does not belong in the cause message.
+        commandDescription:
+          params.args[0] === "api" && params.args[1] === "graphql" ? "api graphql" : undefined,
+      },
+      params,
+    );
     this.name = "GitHubCommandError";
   }
 }
@@ -1111,6 +1099,8 @@ interface GitHubPollTarget extends CurrentPullRequestLookup {
    */
   pollCycleStartedAt: number | null;
   latestStatus: CurrentPullRequestStatus | null;
+  unchangedPendingCount: number;
+  verifyStableStatus: boolean;
   consecutiveErrors: number;
   callbacks: Set<(status: CurrentPullRequestStatus | null) => void>;
   errorCallbacks: Set<(error: unknown) => void>;
@@ -1226,6 +1216,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     method: string;
     args: unknown;
     readOptions?: ForgeReadOptions;
+    skipCache?: boolean;
+    onCacheWrite?: () => void;
     load: () => Promise<T>;
   }): Promise<T> {
     if (params.readOptions?.force && !params.readOptions.reason) {
@@ -1239,7 +1231,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
     const cachedEntry = cache.get(key);
     const now = deps.now();
-    if (!params.readOptions?.force && cachedEntry && cachedEntry.expiresAt > now) {
+    if (
+      !params.readOptions?.force &&
+      !params.skipCache &&
+      cachedEntry &&
+      cachedEntry.expiresAt > now
+    ) {
       return cachedEntry.value as T;
     }
 
@@ -1257,6 +1254,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             cwd: params.cwd,
             expiresAt: deps.now() + ttlMs,
           });
+          params.onCacheWrite?.();
         }
         return value;
       })
@@ -1428,6 +1426,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     update: CurrentPullRequestLookup & {
       status: CurrentPullRequestStatus | null;
       notify: boolean;
+      fresh: boolean;
     },
   ): void {
     const target = pollTargets.get(getPollTargetKey(update));
@@ -1435,21 +1434,41 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       return;
     }
 
-    target.latestStatus = update.status;
-    target.consecutiveErrors = 0;
+    if (update.fresh) {
+      const previous = target.latestStatus;
+      const status = update.status;
+      const wasPending = isGitHubStatusPending(previous);
+      const pending = isGitHubStatusPending(status);
+      const headChanged =
+        previous !== null && status !== null && previous.headSha !== status.headSha;
+      target.verifyStableStatus = !pending && (wasPending || headChanged);
+      target.unchangedPendingCount =
+        previous && status && wasPending && pending && samePendingPollStatus(previous, status)
+          ? Math.min(target.unchangedPendingCount + 1, GITHUB_POLL_PENDING_BACKOFF_MAX_STEPS)
+          : 0;
+      target.latestStatus = status;
+      target.consecutiveErrors = 0;
+    }
     if (update.notify) {
       for (const callback of target.callbacks) {
         callback(update.status);
       }
     }
-    scheduleGitHubPoll(target);
+    if (update.fresh || (update.notify && target.nextDueAt === null)) {
+      scheduleGitHubPoll(target);
+    }
   }
 
   function scheduleGitHubPoll(target: GitHubPollTarget): void {
-    scheduleGitHubPollAfter(
-      target,
-      computeGithubNextInterval(target.latestStatus, target.consecutiveErrors),
-    );
+    const { consecutiveErrors, latestStatus, unchangedPendingCount, verifyStableStatus } = target;
+    const interval = computeGithubNextInterval(latestStatus, consecutiveErrors);
+    let delay = interval;
+    if (consecutiveErrors === 0) {
+      delay = verifyStableStatus
+        ? GITHUB_POLL_FAST_INTERVAL_MS
+        : Math.min(interval * 2 ** unchangedPendingCount, GITHUB_POLL_SLOW_INTERVAL_MS);
+    }
+    scheduleGitHubPollAfter(target, delay);
   }
 
   function scheduleImmediateGitHubPoll(target: GitHubPollTarget): void {
@@ -1722,20 +1741,37 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
-          if (!response.rateLimit)
-            throw new Error("GitHub returned no rate limit for the polling request.");
-          const data = { ...response.aliases };
+          const { commandError } = response;
+          if (commandError && isGitHubWatchAbortError(commandError)) throw commandError;
+          if (!response.rateLimit) {
+            throw (
+              commandError ?? new Error("GitHub returned no rate limit for the polling request.")
+            );
+          }
+          if (commandError && !selections.some(({ alias }) => response.aliases[alias])) {
+            throw commandError;
+          }
           const errors = z
             .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
             .optional()
-            .parse(JSON.parse(response.stdout).errors);
-          for (const error of errors ?? []) {
-            const alias = error.path?.[0];
-            if (typeof alias !== "string")
-              throw new Error("GitHub could not complete the polling request.");
-            delete data[alias];
+            .safeParse(JSON.parse(response.stdout).errors);
+          if (!errors.success) throw commandError ?? errors.error;
+          if (!errors.data?.length) {
+            return { aliases: response.aliases, commandError };
           }
-          return data;
+          const aliases = { ...response.aliases };
+          for (const error of errors.data) {
+            const alias = error.path?.[0];
+            if (typeof alias !== "string") {
+              throw commandError ?? new Error("GitHub could not complete the polling request.");
+            }
+            delete aliases[alias];
+          }
+          return { aliases, commandError };
+        },
+        shouldAbort(error) {
+          if (error instanceof GitHubAuthenticationError) authenticatedWatchHosts.delete(host);
+          return isGitHubWatchAbortError(error);
         },
         batchSize: GITHUB_POLL_BATCH_MAX,
         onChecks: (url, headSha, contexts) => checks.get(url)!({ headSha, contexts }),
@@ -1865,22 +1901,27 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return queueHostPoll(host, async () => {
       let stdout: string;
       let aliases: Record<string, unknown>;
+      let commandError: GitHubCommandError | undefined;
       try {
         stdout = await query();
-        aliases = parseGraphqlBatchAliases(stdout);
+        aliases = parseGraphqlBatchAliases(stdout) ?? {};
       } catch (error) {
         if (isGitHubRateLimitError(error)) {
           await pauseGitHubPollAfterLimitError(host, readReset);
           throw error;
         }
-        const partial = extractGraphqlBatchAliasesFromError(error);
+        if (!(error instanceof GitHubCommandError) || !error.stdout) throw error;
+        // gh can exit non-zero and still print the healthy aliases to stdout.
+        stdout = error.stdout;
+        const partial = parseGraphqlBatchAliases(stdout);
         if (!partial) throw error;
-        stdout = error instanceof GitHubCommandError ? (error.stdout ?? "") : "";
+        commandError = error;
         aliases = partial;
       }
-      const rateLimit = parseGraphqlBatchRateLimit(stdout);
+      const parsed = GitHubGraphqlRateLimitSchema.safeParse(aliases.rateLimit);
+      const rateLimit = parsed.success ? parsed.data : null;
       const paused = rateLimit ? pauseGitHubPollsAtReserve(host, rateLimit) : false;
-      return { stdout, aliases, rateLimit, paused };
+      return { stdout, aliases, rateLimit, paused, commandError };
     });
   }
 
@@ -2248,6 +2289,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         ...entry.target,
         status: existing.value as CurrentPullRequestStatus | null,
         notify: true,
+        fresh: false,
       });
       return;
     }
@@ -2258,6 +2300,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       ...entry.target,
       status,
       notify: true,
+      fresh: true,
     });
   }
 
@@ -2442,6 +2485,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     getCurrentPullRequestStatus(input) {
+      let fresh = false;
       return cached({
         cwd: input.cwd,
         method: "getCurrentPullRequestStatus",
@@ -2452,6 +2496,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           currentBranch: input.currentBranch,
         },
         readOptions: input,
+        // Polls need a fresh snapshot even when their cadence is shorter than the TTL.
+        skipCache: input.reason === "self-heal-github",
+        onCacheWrite: () => {
+          fresh = true;
+        },
         load: async () => {
           const status = await loadCurrentPullRequestView({
             cwd: input.cwd,
@@ -2473,6 +2522,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           currentBranch: input.currentBranch,
           status,
           notify: input.reason === "self-heal-github",
+          fresh,
         });
         return status;
       });
@@ -2905,6 +2955,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           nextDueAt: null,
           pollCycleStartedAt: null,
           latestStatus: null,
+          unchangedPendingCount: 0,
+          verifyStableStatus: false,
           consecutiveErrors: 0,
           callbacks: new Set(),
           errorCallbacks: new Set(),
@@ -3133,6 +3185,67 @@ function isGitHubStatusPending(status: CurrentPullRequestStatus | null): boolean
   return status.checks.some((check) => check.status === "pending");
 }
 
+function samePendingPollStatus(
+  previous: CurrentPullRequestStatus,
+  current: CurrentPullRequestStatus,
+): boolean {
+  if (
+    previous.url !== current.url ||
+    previous.headSha !== current.headSha ||
+    previous.headRefName !== current.headRefName ||
+    previous.baseRefName !== current.baseRefName ||
+    previous.state !== current.state ||
+    previous.isMerged !== current.isMerged ||
+    previous.isDraft !== current.isDraft ||
+    previous.mergeable !== current.mergeable ||
+    previous.reviewDecision !== current.reviewDecision ||
+    previous.checksStatus !== current.checksStatus ||
+    previous.checks.length !== current.checks.length ||
+    !samePollMergeFacts(getGithubStatusFacts(previous), getGithubStatusFacts(current))
+  ) {
+    return false;
+  }
+
+  // GitHub may reorder the rollup and update durations, links and run IDs.
+  // The parser deduplicates checks by name; only their normalized statuses matter here.
+  if (
+    current.checks.every(
+      (check, index) =>
+        previous.checks[index]?.name === check.name &&
+        previous.checks[index]?.status === check.status,
+    )
+  ) {
+    return true;
+  }
+  const previousChecks = new Map(previous.checks.map((check) => [check.name, check.status]));
+  return current.checks.every((check) => previousChecks.get(check.name) === check.status);
+}
+
+function samePollMergeFacts(
+  previous: GitHubPullRequestStatusFacts | null,
+  current: GitHubPullRequestStatusFacts | null,
+): boolean {
+  if (!previous || !current) {
+    return previous === current;
+  }
+  return (
+    previous.mergeStateStatus === current.mergeStateStatus &&
+    (previous.autoMergeRequest === null) === (current.autoMergeRequest === null) &&
+    previous.autoMergeRequest?.mergeMethod === current.autoMergeRequest?.mergeMethod &&
+    previous.viewerCanEnableAutoMerge === current.viewerCanEnableAutoMerge &&
+    previous.viewerCanDisableAutoMerge === current.viewerCanDisableAutoMerge &&
+    previous.viewerCanMergeAsAdmin === current.viewerCanMergeAsAdmin &&
+    previous.viewerCanUpdateBranch === current.viewerCanUpdateBranch &&
+    previous.isMergeQueueEnabled === current.isMergeQueueEnabled &&
+    previous.isInMergeQueue === current.isInMergeQueue &&
+    previous.repository.autoMergeAllowed === current.repository.autoMergeAllowed &&
+    previous.repository.mergeCommitAllowed === current.repository.mergeCommitAllowed &&
+    previous.repository.squashMergeAllowed === current.repository.squashMergeAllowed &&
+    previous.repository.rebaseMergeAllowed === current.repository.rebaseMergeAllowed &&
+    previous.repository.viewerDefaultMergeMethod === current.repository.viewerDefaultMergeMethod
+  );
+}
+
 async function resolveGhPath(): Promise<string | null> {
   return findExecutable("gh");
 }
@@ -3192,7 +3305,7 @@ const githubCliRunner = createForgeCliRunner({
       candidate instanceof GitHubAuthenticationError || candidate instanceof GitHubCliMissingError,
     isCommandError: (candidate): candidate is GitHubCommandError =>
       candidate instanceof GitHubCommandError,
-    createAuthError: (stderr) => new GitHubAuthenticationError({ stderr }),
+    createAuthError: (stderr, metadata) => new GitHubAuthenticationError({ stderr, ...metadata }),
     createMissingError: () => new GitHubCliMissingError(),
     createCommandError: (params) => new GitHubCommandError(params),
   },
@@ -3310,6 +3423,16 @@ function isGitHubRateLimitError(error: unknown): boolean {
     /(?:rate limit|rate_limit).*(?:exceed|exhaust)|(?:exceed|exhaust).*rate limit/i.test(
       error.stderr,
     )
+  );
+}
+
+function isGitHubWatchAbortError(error: Error): boolean {
+  return (
+    error instanceof GitHubGraphqlPollPausedError ||
+    error instanceof GitHubAuthenticationError ||
+    isGitHubRateLimitError(error) ||
+    (error instanceof GitHubCommandError &&
+      (error.httpStatus === 401 || error.httpStatus === 403 || error.httpStatus === 429))
   );
 }
 

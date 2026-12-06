@@ -1,9 +1,12 @@
 import { z } from "zod";
 import type { ChangeRequestSnapshot } from "./change-request-source.js";
+import { ForgeAuthenticationError, ForgeCommandError } from "./forge-cli-command.js";
 
 const PAGE_SIZE = 100;
 // GitHub charges GraphQL points for requested nested connections, even on quiet PRs.
 const REVIEW_THREAD_PAGE_SIZE = 20;
+// Two child reads per level of a 25-alias batch can isolate one bad alias.
+const MAX_SPLIT_ATTEMPTS = 10;
 export const GITHUB_POLL_CHECK_CONTEXT_FIELDS = `
   __typename
   ... on CheckRun {
@@ -148,10 +151,15 @@ interface PageRead {
 interface ChangeRequestPageSelection {
   url: string;
   graphql: string;
+  alias: string;
 }
 
 interface ReadOptions {
-  read(selections: ChangeRequestPageSelection[]): Promise<Record<string, unknown>>;
+  read(selections: ChangeRequestPageSelection[]): Promise<{
+    aliases: Record<string, unknown>;
+    commandError?: Error;
+  }>;
+  shouldAbort(error: Error): boolean;
   batchSize: number;
   firstBatchSize: number;
   onChecks(url: string, headSha: string, contexts: unknown[]): void;
@@ -167,13 +175,36 @@ const reviewFields = "id url submittedAt";
 const inlineFields = "id url publishedAt";
 const threadFields = `id ${connection("comments", inlineFields, undefined, 10)}`;
 
+function watchReadError(url: string, cause: unknown): Error {
+  const error = new Error(`Could not read ${url}.`, { cause });
+  // Pino includes cause messages/stacks, but not the cause's structured fields.
+  if (cause instanceof ForgeCommandError || cause instanceof ForgeAuthenticationError) {
+    return Object.assign(error, {
+      exitCode: cause.exitCode,
+      stderr: cause instanceof ForgeCommandError ? (cause.rawStderr ?? cause.stderr) : cause.stderr,
+      httpStatus: cause.httpStatus,
+    });
+  }
+  return error;
+}
+
 export async function readGitHubChangeRequests(
   urls: string[],
-  { read, batchSize, firstBatchSize, onChecks, knownActivity, isObserved }: ReadOptions,
+  {
+    read,
+    shouldAbort,
+    batchSize,
+    firstBatchSize,
+    onChecks,
+    knownActivity,
+    isObserved,
+  }: ReadOptions,
 ): Promise<Map<string, ChangeRequestSnapshot | Error>> {
   const snapshots = new Map<string, ChangeRequestSnapshot>();
   const failed = new Map<string, Error>();
   const pending: PageRead[] = [];
+  let splitAttempts = 0;
+  let abortError: Error | undefined;
 
   function schedulePages(
     url: string,
@@ -322,37 +353,60 @@ export async function readGitHubChangeRequests(
     });
   }
 
-  let pageSize = firstBatchSize;
-  while (pending.length) {
-    const batch = pending
-      .splice(0, pageSize)
-      .filter(({ url }) => !failed.has(url) && isObserved(url));
-    pageSize = batchSize;
-    if (!batch.length) continue;
+  function failBatch(batch: PageRead[], cause: Error): void {
+    for (const { url } of batch) {
+      if (!failed.has(url) && isObserved(url)) failed.set(url, watchReadError(url, cause));
+    }
+  }
+
+  async function readBatch(pages: PageRead[], retryAfter?: Error): Promise<void> {
+    const batch = pages.filter(({ url }) => !failed.has(url) && isObserved(url));
+    if (!batch.length) return;
+    if (abortError) {
+      failBatch(batch, abortError);
+      return;
+    }
+    if (retryAfter) {
+      if (splitAttempts >= MAX_SPLIT_ATTEMPTS) {
+        failBatch(batch, retryAfter);
+        return;
+      }
+      splitAttempts++;
+    }
     try {
-      const selections = batch.map(({ url, selection }, index) => ({
-        url,
-        graphql: `request${index}: ${selection}`,
-      }));
-      const data = await read(selections);
+      const selections = batch.map(({ url, selection }, index) => {
+        const alias = `request${index}`;
+        return { url, alias, graphql: `${alias}: ${selection}` };
+      });
+      const { aliases, commandError } = await read(selections);
       for (const [index, page] of batch.entries()) {
         if (failed.has(page.url) || !isObserved(page.url)) continue;
         try {
-          page.accept(data[`request${index}`]);
+          page.accept(aliases[selections[index]!.alias]);
         } catch (cause) {
-          failed.set(page.url, new Error(`Could not read ${page.url}.`, { cause }));
+          failed.set(page.url, watchReadError(page.url, commandError ?? cause));
         }
       }
     } catch (cause) {
-      for (const { url } of batch) {
-        failed.set(
-          url,
-          new Error(`Could not read ${url}. ${cause instanceof Error ? cause.message : ""}`, {
-            cause,
-          }),
-        );
+      const error =
+        cause instanceof Error
+          ? cause
+          : new Error("GitHub could not complete the poll.", { cause });
+      if (shouldAbort(error)) abortError = error;
+      if (abortError || batch.length < 2 || splitAttempts >= MAX_SPLIT_ATTEMPTS) {
+        failBatch(batch, error);
+        return;
       }
+      const midpoint = Math.floor(batch.length / 2);
+      await readBatch(batch.slice(0, midpoint), error);
+      await readBatch(batch.slice(midpoint), error);
     }
+  }
+
+  let pageSize = firstBatchSize;
+  while (pending.length) {
+    await readBatch(pending.splice(0, pageSize));
+    pageSize = batchSize;
   }
 
   return new Map(

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createCachedCliPathResolver,
   createForgeCliRunner,
+  ForgeCommandError,
+  normalizeCliCommandError,
   probeHostViaCliAuthStatus,
 } from "./forge-cli-command.js";
 import { isPlatform } from "../test-utils/platform.js";
@@ -509,5 +511,31 @@ describe("createCachedCliPathResolver", () => {
     resolveCliPath.invalidate("/first/bin/forge-cli");
     await expect(resolveCliPath()).resolves.toBe("/second/bin/forge-cli");
     expect(calls).toBe(2);
+  });
+});
+
+it("preserves a numeric exit and distinguishes real stderr from a fallback command message", () => {
+  const args = ["api", "graphql"];
+  const message = "gh: gateway timeout (HTTP 504)";
+  const error = normalizeCliCommandError({
+    error: Object.assign(new Error(message), { code: 9, stderr: Buffer.alloc(0) }),
+    args,
+    cwd: process.cwd(),
+    commandName: "gh",
+    isAlreadyClassified: () => false,
+    isCommandError: (candidate): candidate is ForgeCommandError =>
+      candidate instanceof ForgeCommandError,
+    isAuthFailureText: () => false,
+    createAuthError: () => new Error("unexpected auth failure"),
+    createMissingError: () => new Error("unexpected missing executable"),
+    createCommandError: (params) =>
+      new ForgeCommandError({ brand: "GitHub", binary: "gh" }, params),
+  });
+
+  expect(error).toMatchObject({
+    exitCode: 9,
+    stderr: message,
+    rawStderr: "",
+    httpStatus: 504,
   });
 });

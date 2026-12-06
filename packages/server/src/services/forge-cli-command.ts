@@ -21,6 +21,13 @@ interface CommandFailureLike {
 
 interface CliCommandErrorShape extends Error {
   stderr: string;
+  exitCode?: number | null;
+  httpStatus?: number | null;
+}
+
+interface CliFailureMetadata {
+  exitCode: number | null;
+  httpStatus: number | null;
 }
 
 interface NormalizeCliCommandErrorOptions {
@@ -32,14 +39,9 @@ interface NormalizeCliCommandErrorOptions {
   isAlreadyClassified: (error: unknown) => boolean;
   isCommandError: (error: unknown) => error is CliCommandErrorShape;
   isAuthFailureText: (text: string) => boolean;
-  createAuthError: (stderr: string) => Error;
+  createAuthError: (stderr: string, metadata: CliFailureMetadata) => Error;
   createMissingError: () => Error;
-  createCommandError: (params: {
-    args: string[];
-    cwd: string;
-    exitCode: number | null;
-    stderr: string;
-  }) => Error;
+  createCommandError: (params: ForgeCommandFailureParams) => Error;
 }
 
 interface ParseCliJsonOutputOptions<T> {
@@ -76,7 +78,7 @@ export type ForgeCliRunner = (
 export interface ForgeCliRunnerErrorClasses {
   isAlreadyClassified: (error: unknown) => boolean;
   isCommandError: (error: unknown) => error is CliCommandErrorShape;
-  createAuthError: (stderr: string) => Error;
+  createAuthError: (stderr: string, metadata: CliFailureMetadata) => Error;
   createMissingError: () => Error;
   createCommandError: (params: ForgeCommandFailureParams) => Error;
 }
@@ -214,10 +216,14 @@ export class ForgeCliMissingError extends Error {
 export class ForgeAuthenticationError extends Error {
   readonly kind = "auth-failure";
   readonly stderr: string;
+  readonly exitCode: number | null;
+  readonly httpStatus: number | null;
 
-  constructor(message: string, params: { stderr: string }) {
+  constructor(message: string, params: { stderr: string } & Partial<CliFailureMetadata>) {
     super(message);
     this.stderr = params.stderr;
+    this.exitCode = params.exitCode ?? null;
+    this.httpStatus = params.httpStatus ?? parseCliHttpStatus(params.stderr);
   }
 }
 
@@ -226,6 +232,9 @@ export interface ForgeCommandFailureParams {
   cwd: string;
   exitCode: number | null;
   stderr: string;
+  /** Set when `stderr` contains a fallback message rather than actual CLI output. */
+  rawStderr?: string;
+  httpStatus?: number | null;
   /**
    * Whatever the failing command printed to stdout. GraphQL batch callers use
    * this to salvage partial `data` when one aliased sub-query errors but the
@@ -240,14 +249,24 @@ export class ForgeCommandError extends Error {
   readonly cwd: string;
   readonly exitCode: number | null;
   readonly stderr: string;
+  readonly rawStderr?: string;
+  readonly httpStatus: number | null;
   readonly stdout?: string;
 
-  constructor(label: { brand: string; binary: string }, params: ForgeCommandFailureParams) {
-    super(`${label.brand} CLI command failed: ${label.binary} ${params.args.join(" ")}`);
+  constructor(
+    label: { brand: string; binary: string; commandDescription?: string },
+    params: ForgeCommandFailureParams,
+  ) {
+    super(
+      `${label.brand} CLI command failed: ${label.binary} ${label.commandDescription ?? params.args.join(" ")}`,
+    );
     this.args = [...params.args];
     this.cwd = params.cwd;
     this.exitCode = params.exitCode;
     this.stderr = params.stderr;
+    if (params.rawStderr !== undefined) this.rawStderr = params.rawStderr;
+    this.httpStatus =
+      params.httpStatus === undefined ? parseCliHttpStatus(params.stderr) : params.httpStatus;
     if (params.stdout !== undefined) {
       this.stdout = params.stdout;
     }
@@ -348,13 +367,21 @@ export function bufferOrStringToString(value: unknown): string {
   return "";
 }
 
+function parseCliHttpStatus(text: string): number | null {
+  const status = /\bHTTP[ \t]+([1-5]\d{2})\b/i.exec(text)?.[1];
+  return status ? Number(status) : null;
+}
+
 export function normalizeCliCommandError(options: NormalizeCliCommandErrorOptions): Error {
   if (options.isAlreadyClassified(options.error)) {
     return options.error as Error;
   }
   if (options.isCommandError(options.error)) {
     if (options.isAuthFailureText(options.error.stderr)) {
-      return options.createAuthError(options.error.stderr);
+      return options.createAuthError(options.error.stderr, {
+        exitCode: options.error.exitCode ?? null,
+        httpStatus: options.error.httpStatus ?? parseCliHttpStatus(options.error.stderr),
+      });
     }
     return options.error as Error;
   }
@@ -365,25 +392,22 @@ export function normalizeCliCommandError(options: NormalizeCliCommandErrorOption
   const stderr = bufferOrStringToString(failure.stderr);
   const stdout = bufferOrStringToString(failure.stdout);
   const message = failure.message ?? "";
+  const exitCode = typeof failure.code === "number" ? failure.code : null;
+  const httpStatus = parseCliHttpStatus(stderr) ?? parseCliHttpStatus(message);
   if (options.isAuthFailureText(stderr) || options.isAuthFailureText(message)) {
-    return options.createAuthError(stderr);
+    return options.createAuthError(stderr, { exitCode, httpStatus });
   }
+  let fallback = message;
   if (failure.killed === true && options.timeoutMs !== undefined) {
-    return options.createCommandError({
-      args: options.args,
-      cwd: options.cwd,
-      exitCode: null,
-      stderr:
-        stderr ||
-        `${options.commandName} was terminated before completing (timed out after ${options.timeoutMs}ms or exceeded the output limit)`,
-      ...(stdout ? { stdout } : {}),
-    });
+    fallback = `${options.commandName} was terminated before completing (timed out after ${options.timeoutMs}ms or exceeded the output limit)`;
   }
   return options.createCommandError({
     args: options.args,
     cwd: options.cwd,
-    exitCode: typeof failure.code === "number" ? failure.code : null,
-    stderr: stderr || message,
+    exitCode,
+    httpStatus,
+    stderr: stderr || fallback,
+    ...(!stderr && fallback ? { rawStderr: stderr } : {}),
     ...(stdout ? { stdout } : {}),
   });
 }
