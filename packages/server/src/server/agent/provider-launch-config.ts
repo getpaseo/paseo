@@ -58,6 +58,19 @@ export class DefaultProviderExecutableNotFoundError extends Error {
   }
 }
 
+export async function defaultProviderExecutableError(
+  command: string,
+  notFoundMessage: string,
+  findAdditionalInstalledExecutable?: () => Promise<string | null>,
+): Promise<Error> {
+  const installedPath =
+    (await findExecutable(command, { probe: false })) ??
+    (await findAdditionalInstalledExecutable?.());
+  return installedPath
+    ? new Error(`Command '${command}' was found but could not start`)
+    : new DefaultProviderExecutableNotFoundError(notFoundMessage);
+}
+
 export interface ProviderLaunchDefault {
   command: string;
   resolvePath?: () => Promise<string | null>;

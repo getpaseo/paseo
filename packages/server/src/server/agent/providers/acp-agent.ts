@@ -126,7 +126,7 @@ import {
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import {
-  DefaultProviderExecutableNotFoundError,
+  defaultProviderExecutableError,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
@@ -1997,7 +1997,7 @@ export class ACPAgentClient implements AgentClient {
       if (prefix.source === "override") {
         throw new Error(message);
       }
-      throw new DefaultProviderExecutableNotFoundError(message);
+      throw await defaultProviderExecutableError(prefix.command, message);
     }
     return {
       command: prefix.command,
