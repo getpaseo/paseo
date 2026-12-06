@@ -22,7 +22,14 @@ import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-p
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
-import { computePosition, type Alignment, type Placement, type Rect } from "./anchor";
+import {
+  computePosition,
+  measureElement,
+  type Alignment,
+  type Placement,
+  type Rect,
+  type Size,
+} from "./anchor";
 
 const CLOSE_GRACE_MS = 100;
 
@@ -38,6 +45,8 @@ interface HoverCardContextValue {
   contentRef: RefObject<View | null>;
   openNow: () => void;
   scheduleClose: () => void;
+  /** Keeps the card open while the pointer is on it, where no DOM safe zone tracks the pointer. */
+  contentPointerHandlers: { onPointerEnter: () => void; onPointerLeave: () => void } | null;
 }
 
 const HoverCardContext = createContext<HoverCardContextValue | null>(null);
@@ -64,10 +73,13 @@ export function HoverCard({
 }): ReactNode {
   const { finePointer } = usePointerCapabilities();
   if (!finePointer) return children;
-  return <WebHoverCard disabled={disabled}>{children}</WebHoverCard>;
+  return <PointerHoverCard disabled={disabled}>{children}</PointerHoverCard>;
 }
 
-function WebHoverCard({
+// The focus tracking, keyboard opening, scroll detaching and safe zone below read the DOM, so they
+// run on the web only. The GPUI desktop client opens and closes the card from pointer events and
+// closes it with Escape.
+function PointerHoverCard({
   disabled,
   children,
 }: {
@@ -136,16 +148,17 @@ function WebHoverCard({
 
   const keyPressed = useCallback(
     (event: KeyboardInputEvent): boolean => {
-      if (!isWeb) return false;
-      const trigger = triggerRef.current as unknown as HTMLElement | null;
-      if (!trigger) return false;
       if (event.key === "Escape" && open) {
         event.preventDefault();
-        if (focusInside()) trigger.focus();
+        if (focusInside()) (triggerRef.current as unknown as HTMLElement | null)?.focus();
         clearGraceTimer();
         setOpen(false);
         return true;
-      } else if (
+      }
+      if (!isWeb) return false;
+      const trigger = triggerRef.current as unknown as HTMLElement | null;
+      if (!trigger) return false;
+      if (
         focusInside() &&
         document.activeElement === trigger &&
         ["ArrowDown", "Enter", " "].includes(event.key)
@@ -257,9 +270,23 @@ function WebHoverCard({
 
   useEffect(() => clearGraceTimer, [clearGraceTimer]);
 
+  const contentPointerHandlers = useMemo(
+    () => (isWeb ? null : { onPointerEnter: clearGraceTimer, onPointerLeave: scheduleClose }),
+    [clearGraceTimer, scheduleClose],
+  );
+
   const value = useMemo<HoverCardContextValue>(
-    () => ({ open, layer, setTriggerRef, triggerRef, contentRef, openNow, scheduleClose }),
-    [open, layer, setTriggerRef, openNow, scheduleClose],
+    () => ({
+      open,
+      layer,
+      setTriggerRef,
+      triggerRef,
+      contentRef,
+      openNow,
+      scheduleClose,
+      contentPointerHandlers,
+    }),
+    [open, layer, setTriggerRef, openNow, scheduleClose, contentPointerHandlers],
   );
 
   return (
@@ -324,6 +351,7 @@ export function HoverCardContent(props: HoverCardContentProps): ReactElement | n
         layer={ctx.layer}
         triggerRef={ctx.triggerRef}
         contentRef={ctx.contentRef}
+        pointerHandlers={ctx.contentPointerHandlers}
       />
     </Portal>
   );
@@ -340,15 +368,46 @@ function isSamePosition(current: CardPosition | null, next: CardPosition): boole
     : "bottom" in next && current.bottom === next.bottom;
 }
 
-function readDomRect(view: View | null): Rect | null {
-  const element = view as unknown as HTMLElement | null;
-  if (!element) return null;
-  const { x, y, width, height } = element.getBoundingClientRect();
+interface CardLayout {
+  trigger: Rect;
+  overlay: Rect;
+  content: Size;
+}
+
+function readDomRect(view: View): Rect {
+  const { x, y, width, height } = (view as unknown as HTMLElement).getBoundingClientRect();
   return { x, y, width, height };
 }
 
-// Rendered inside the portal so the card is placed in the commit that mounts it: the first
-// painted frame already sits beside the trigger. Web-only, like the rest of the open card.
+// The web reads the DOM synchronously, so the card is placed in the commit that mounts it.
+// Elsewhere the runtime measures asynchronously and the card waits off-screen until it lands.
+function measureCardLayout(
+  trigger: View,
+  overlay: View,
+  content: View,
+  measured: (layout: CardLayout) => void,
+): void {
+  if (isWeb) {
+    const element = content as unknown as HTMLElement;
+    measured({
+      trigger: readDomRect(trigger),
+      overlay: readDomRect(overlay),
+      content: { width: element.offsetWidth, height: element.offsetHeight },
+    });
+    return;
+  }
+  void Promise.all([
+    measureElement(trigger),
+    measureElement(overlay),
+    measureElement(content),
+  ]).then(([triggerRect, overlayRect, contentRect]) => {
+    measured({ trigger: triggerRect, overlay: overlayRect, content: contentRect });
+    return undefined;
+  });
+}
+
+// Rendered inside the portal so the card is placed in the commit that mounts it: on the web the
+// first painted frame already sits beside the trigger.
 function HoverCardSurface({
   layer,
   triggerRef,
@@ -360,36 +419,43 @@ function HoverCardSurface({
   role,
   accessibilityLabel,
   testID,
+  pointerHandlers,
   children,
 }: HoverCardContentProps & {
   layer: number;
   triggerRef: RefObject<View | null>;
   contentRef: RefObject<View | null>;
+  pointerHandlers: HoverCardContextValue["contentPointerHandlers"];
 }): ReactElement {
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
 
   const place = useCallback(() => {
-    const triggerRect = readDomRect(triggerRef.current);
-    const overlayRect = readDomRect(overlayRef.current);
-    const content = contentRef.current as unknown as HTMLElement | null;
-    if (!triggerRect || !overlayRect || !content) return;
-    const { width, height } = Dimensions.get("window");
-    const { x, y, actualPlacement } = computePosition({
-      triggerRect,
-      contentSize: { width: content.offsetWidth, height: content.offsetHeight },
-      displayArea: { x: 0, y: 0, width, height },
-      placement,
-      flipHorizontal: true,
-      alignment,
-      offset,
+    const trigger = triggerRef.current;
+    const overlay = overlayRef.current;
+    const content = contentRef.current;
+    if (!trigger || !overlay || !content) return;
+    measureCardLayout(trigger, overlay, content, (layout) => {
+      const { width, height } = Dimensions.get("window");
+      const { x, y, actualPlacement } = computePosition({
+        triggerRect: layout.trigger,
+        contentSize: layout.content,
+        displayArea: { x: 0, y: 0, width, height },
+        placement,
+        flipHorizontal: true,
+        alignment,
+        offset,
+      });
+      const left = x - layout.overlay.x;
+      const next: CardPosition =
+        actualPlacement === "top"
+          ? {
+              left,
+              bottom: layout.overlay.height - (y + layout.content.height - layout.overlay.y),
+            }
+          : { left, top: y - layout.overlay.y };
+      setPosition((current) => (isSamePosition(current, next) ? current : next));
     });
-    const left = x - overlayRect.x;
-    const next: CardPosition =
-      actualPlacement === "top"
-        ? { left, bottom: overlayRect.height - (y + content.offsetHeight - overlayRect.y) }
-        : { left, top: y - overlayRect.y };
-    setPosition((current) => (isSamePosition(current, next) ? current : next));
   }, [alignment, contentRef, offset, placement, triggerRef]);
 
   useLayoutEffect(place, [place]);
@@ -417,6 +483,7 @@ function HoverCardSurface({
         testID={testID}
         style={surfaceStyle}
         frameStyle={frameStyle}
+        {...pointerHandlers}
       >
         {children}
       </FloatingSurface>
