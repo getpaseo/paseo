@@ -93,6 +93,8 @@ const PersistedWorkspaceRecordSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
+  // Written atomically with archivedAt after a record-only archive settles.
+  recordArchiveRequestId: z.string().optional(),
   // COMPAT(autoArchivedChangeRequestUrl): added in v0.2.6, remove optional parsing after 2027-01-31.
   // Records the merged change request whose automatic archive was consumed.
   autoArchivedChangeRequestUrl: z
@@ -130,6 +132,7 @@ export interface WorkspaceMutationContext {
 }
 
 export interface WorkspaceArchiveContext {
+  recordArchiveRequestId?: string;
   autoArchivedChangeRequestUrl?: string;
   head?: string;
 }
@@ -807,6 +810,7 @@ export class FileBackedWorkspaceRegistry
           updatedAt: archivedAt,
           archivedAt,
           head: context?.head,
+          recordArchiveRequestId: context?.recordArchiveRequestId,
           ...(context?.autoArchivedChangeRequestUrl
             ? { autoArchivedChangeRequestUrl: context.autoArchivedChangeRequestUrl }
             : {}),
