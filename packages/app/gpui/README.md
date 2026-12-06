@@ -28,14 +28,13 @@ prerequisite check is still needed. The first native build downloads dependencie
 and builds Rust/C++; allow several minutes and several GB of disk.
 
 `dev:gpui` bundles the app, autolinks native modules, builds, and opens the window.
-Restart after editing. It uses an offline production bundle compiled to Hermes
-bytecode, as the iOS and Android release builds ship; Fast Refresh is not wired
+Restart after editing. It uses an offline production JavaScript bundle (`paseo.bundle`)
+executed by V8 14.6 (`@react-native-gpui/v8`); Fast Refresh is not wired
 into this launcher. `build:gpui` builds without opening a window.
-`gpui:bundle -- --dev false` only writes the bundle to `.artifacts/gpui/`: the
-JS source (`paseo.bundle`) and its source map, the bytecode the app loads
-(`paseo.hbc`), and assets. A `--dev true` bundle stays JS source and writes no
-bytecode. Bundle validation checks that the real routes are present and
-that no `react-native-webview` modules were included.
+`gpui:bundle -- --dev false` writes the bundle to `.artifacts/gpui/`: the
+JS source (`paseo.bundle`), its source map, and assets. Bundle validation checks
+that the real routes are present and that no `react-native-webview` modules
+were included.
 
 ## Build a macOS test DMG
 
@@ -59,7 +58,7 @@ Node's default 2 GiB heap for this app.
 Keep `MACOSX_DEPLOYMENT_TARGET` aligned with `desktop/desktop.json` when building
 from source; it controls both Rust and CMake's macOS API availability.
 
-The DMG requires macOS 15 or later, matching the bundled Hermes/JSI libraries.
+The DMG requires macOS 15 or later, matching the bundled V8/JSI libraries.
 It contains `Paseo GPUI.app` with ad-hoc signing and the library-validation
 exception required for loading ad-hoc dylibs under hardened runtime. It is not
 notarized or signed with Developer ID. Copy it out of the mounted DMG before testing. Its daemon
@@ -137,14 +136,14 @@ controlled CPU, memory, startup, or frame-time results against these alternative
 
 ## What belongs in the change
 
-| Area                                                                   | Why it is here                                                                                                                                                                                                                                                                  |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/app/gpui/package.json` and `package-lock.json`               | Pinned tarballs from a [getpaseo/react-native-gpui](https://github.com/getpaseo/react-native-gpui/releases) release (`paseo-*`) for `@react-native-gpui/{cli,codegen,core,hermes}` and the seven `@react-native-gpui/*` modules.                                                |
-| `packages/app/gpui/desktop/Cargo.lock`                                 | Pins Rust crates for the desktop shell (`../node_modules/@react-native-gpui/core/ReactGpui/...` path dependencies).                                                                                                                                                             |
-| `desktop/`, `index.js`, `routes.js`, Metro/Babel config, root launcher | Register the full app, select the native runtime, compile native services, and bundle the actual route graph. The explicit route context prevents an apparently successful build with no app routes.                                                                            |
-| `adapters/`                                                            | Desktop implementations of npm packages used by the app, plus explicit unavailable-capability implementations for mobile packages. Limited ports, not complete replacements for Expo/Unistyles. App-module overrides live next to the shared files as `.gpui.ts` / `.gpui.tsx`. |
-| Shared app edits                                                       | One capability gate for alpha-mask shimmer. GPUI shows the logo and labels without that effect. Existing web/iOS/Android paths keep their behavior.                                                                                                                             |
-| Native tests and this guide                                            | Make the working slice reproducible and give contributors bounded follow-up work.                                                                                                                                                                                               |
+| Area                                                                   | Why it is here                                                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/app/gpui/package.json` and `package-lock.json`               | Pinned tarballs from a [getpaseo/react-native-gpui](https://github.com/getpaseo/react-native-gpui/releases) release (`paseo-*`) for `@react-native-gpui/{cli,codegen,core,hermes,v8}` and the seven `@react-native-gpui/*` modules (Hermes stays installed for `@react-native-gpui/worklets` headers while V8 14.6 is the active JS engine). |
+| `packages/app/gpui/desktop/Cargo.lock`                                 | Pins Rust crates for the desktop shell (`../node_modules/@react-native-gpui/core/ReactGpui/...` path dependencies).                                                                                                                                                                                                                          |
+| `desktop/`, `index.js`, `routes.js`, Metro/Babel config, root launcher | Register the full app, select the native runtime, compile native services, and bundle the actual route graph. The explicit route context prevents an apparently successful build with no app routes.                                                                                                                                         |
+| `adapters/`                                                            | Desktop implementations of npm packages used by the app, plus explicit unavailable-capability implementations for mobile packages. Limited ports, not complete replacements for Expo/Unistyles. App-module overrides live next to the shared files as `.gpui.ts` / `.gpui.tsx`.                                                              |
+| Shared app edits                                                       | One capability gate for alpha-mask shimmer. GPUI shows the logo and labels without that effect. Existing web/iOS/Android paths keep their behavior.                                                                                                                                                                                          |
+| Native tests and this guide                                            | Make the working slice reproducible and give contributors bounded follow-up work.                                                                                                                                                                                                                                                            |
 
 ### Testing changes against a local fork checkout
 
@@ -155,10 +154,9 @@ npm run gpui:install -- --local /path/to/react-native-gpui
 ```
 
 You can also pass the path via `PASEO_GPUI_LOCAL=/path/to/react-native-gpui npm run gpui:install`.
-This installs locked dependencies and the seven `@react-native-gpui/*` modules from the release, then packs `@react-native-gpui/{cli,codegen,core,hermes}` from the local checkout into `packages/app/gpui/node_modules/@react-native-gpui/` without modifying `package.json` or `package-lock.json`. Re-run the same command after editing the fork, then rebuild (`npm run build:gpui` or `npm run dev:gpui`). Run `npm run gpui:install` without `--local` to restore the release packages.
+This installs locked dependencies and the seven `@react-native-gpui/*` modules from the release, then packs `@react-native-gpui/{cli,codegen,core,hermes,v8}` from the local checkout into `packages/app/gpui/node_modules/@react-native-gpui/` without modifying `package.json` or `package-lock.json`. Re-run the same command after editing the fork, then rebuild (`npm run build:gpui` or `npm run dev:gpui`). Run `npm run gpui:install` without `--local` to restore the release packages.
 
-GPUI remains a pinned Cargo git dependency. Upstream tooling downloads Hermes
-and builds the C++ runtime when needed; release packaging has not been verified across all platforms.
+GPUI remains a pinned Cargo git dependency. Prebuilt V8 binaries (`libv8.so` / `libv8.dylib` and headers) are fetched and SHA-256 verified by `@react-native-gpui/v8/scripts/fetch-binaries.mjs`, and the C++ runtime is built or fetched when needed.
 
 ## Working slice and limits
 
@@ -245,7 +243,7 @@ machine in use:
 ```sh
 EXPO_PUBLIC_LOCAL_DAEMON=localhost:6768 npm run build:gpui -- --features test-driver,visual-capture
 RN_GPUI_TEST_DRIVER=1 RN_GPUI_TEST_DRIVER_TOKEN=local-test \
-RN_GPUI_DEV_MODE=0 RN_GPUI_BUNDLE="$PWD/.artifacts/gpui/paseo.hbc" \
+RN_GPUI_DEV_MODE=0 RN_GPUI_BUNDLE="$PWD/.artifacts/gpui/paseo.bundle" \
 RN_GPUI_ASSETS_DIR="$PWD/.artifacts/gpui/assets/assets" \
 xvfb-run -a -s '-screen 0 2560x1600x24' \
 packages/app/gpui/desktop/target/debug/react-native-gpui-paseo-gpui

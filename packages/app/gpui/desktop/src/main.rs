@@ -16,6 +16,7 @@ fn main() {
         env!("RN_GPUI_APP_NAME"),
         env!("RN_GPUI_APP_ID"),
     )
+    .js_engine("v8")
     .window_title("Paseo GPUI")
     .window_size(1024.0, 768.0)
     .dev_menu(true)
