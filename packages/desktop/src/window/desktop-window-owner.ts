@@ -20,15 +20,17 @@ interface DesktopWindowOwnerPort<TNavigationTarget> {
   }): Promise<OwnedDesktopWindow<TNavigationTarget>>;
   windows(): OwnedDesktopWindow<TNavigationTarget>[];
   focusedWindow(): OwnedDesktopWindow<TNavigationTarget> | null;
-  navigationRoute(target: TNavigationTarget): string;
+  navigationRoute(target: TNavigationTarget): string | null;
   deliverNavigation(webContentsId: number, target: TNavigationTarget): TNavigationTarget | null;
 }
 
+interface PrimaryWindowOptions {
+  initialRoute?: string | null;
+  pendingProjectPath?: string | null;
+}
+
 export interface DesktopWindowOwner<TNavigationTarget> {
-  openPrimary(input?: {
-    initialRoute?: string | null;
-    pendingProjectPath?: string | null;
-  }): Promise<void>;
+  openPrimary(input?: PrimaryWindowOptions): Promise<OwnedDesktopWindow<TNavigationTarget>>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
   openOrFocusNavigation(
     target: TNavigationTarget,
@@ -42,14 +44,15 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   port: DesktopWindowOwnerPort<TNavigationTarget>,
 ): DesktopWindowOwner<TNavigationTarget> {
   const pendingProjects = new PendingOpenProjectStore();
-  let navigationWindowCreation: Promise<void> | null = null;
+  let primaryWindowCreation: Promise<OwnedDesktopWindow<TNavigationTarget>> | null = null;
+  let linkSequence = 0;
 
   const open = async (input: {
     initialRoute: string | null;
     pendingProjectPath: string | null;
     restoreWindowState: boolean;
-  }): Promise<void> => {
-    await port.create({
+  }): Promise<OwnedDesktopWindow<TNavigationTarget>> => {
+    return port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
       onCreated: (webContentsId) => pendingProjects.set(webContentsId, input.pendingProjectPath),
@@ -57,40 +60,41 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     });
   };
 
+  function openPrimary(input: PrimaryWindowOptions = {}) {
+    primaryWindowCreation ??= open({
+      initialRoute: input.initialRoute ?? null,
+      pendingProjectPath: input.pendingProjectPath ?? null,
+      restoreWindowState: true,
+    }).finally(() => {
+      primaryWindowCreation = null;
+    });
+    return primaryWindowCreation;
+  }
+
   const owner: DesktopWindowOwner<TNavigationTarget> = {
-    openPrimary: (input = {}) =>
-      open({
-        initialRoute: input.initialRoute ?? null,
-        pendingProjectPath: input.pendingProjectPath ?? null,
-        restoreWindowState: true,
-      }),
-    openAdditional: (input = {}) =>
-      open({
+    openPrimary,
+    async openAdditional(input = {}) {
+      await open({
         initialRoute: null,
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
-      }),
+      });
+    },
     async openOrFocusNavigation(target, options) {
+      const sequence = ++linkSequence;
       const preferred = options?.preferredWindow;
-      const windows = port.windows();
-      const window =
+      const windows = port.windows().filter((candidate) => !candidate.isDestroyed());
+      const focused = port.focusedWindow();
+      let window =
         (preferred && !preferred.isDestroyed() ? preferred : null) ??
-        port.focusedWindow() ??
+        (focused && !focused.isDestroyed() ? focused : null) ??
         windows.find((candidate) => candidate.isVisible()) ??
         windows[0];
-      if (!window || window.isDestroyed()) {
-        if (!navigationWindowCreation) {
-          navigationWindowCreation = owner
-            .openPrimary({ initialRoute: port.navigationRoute(target) })
-            .finally(() => {
-              navigationWindowCreation = null;
-            });
-          await navigationWindowCreation;
-          return;
-        }
-        await navigationWindowCreation;
-        await owner.openOrFocusNavigation(target, options);
-        return;
+      if (!window) {
+        const route = port.navigationRoute(target);
+        const opensAtTarget = !primaryWindowCreation && route !== null;
+        window = await openPrimary({ initialRoute: route });
+        if (sequence !== linkSequence || opensAtTarget || window.isDestroyed()) return;
       }
       if (window.isMinimized()) window.restore();
       window.show();

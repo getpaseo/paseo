@@ -53,6 +53,9 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ready: () =>
       ipcRenderer.invoke("paseo:agent-navigation:ready") as Promise<PaseoInternalLinkTarget | null>,
   },
+  workspaceNavigation: {
+    ready: () => ipcRenderer.invoke("paseo:workspace-navigation:ready") as Promise<void>,
+  },
   events: {
     on: (event: string, handler: EventHandler): Promise<() => void> => {
       const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {

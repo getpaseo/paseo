@@ -5,7 +5,7 @@ interface Target {
   id: string;
 }
 
-function harness() {
+function harness(beforePrimary?: Promise<void>) {
   const windows: OwnedDesktopWindow<Target>[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
   const sent: Array<{ webContentsId: number; target: Target }> = [];
@@ -18,6 +18,7 @@ function harness() {
         initialRoute: input.initialRoute,
         restoreWindowState: input.restoreWindowState,
       });
+      if (input.restoreWindowState) await beforePrimary;
       const id = nextId++;
       closeWindow = input.onClosed;
       const window: OwnedDesktopWindow<Target> = {
@@ -36,7 +37,7 @@ function harness() {
     },
     windows: () => windows,
     focusedWindow: () => focused,
-    navigationRoute: (target) => `/agent/${target.id}`,
+    navigationRoute: (target) => (target.id === "workspace-path" ? null : `/agent/${target.id}`),
     deliverNavigation: (_id, target) => target,
   });
   return {
@@ -82,6 +83,44 @@ describe("desktop window owner", () => {
     await h.owner.openOrFocusNavigation({ id: "agent-9" }, { preferredWindow: h.windows[1] });
     expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-9" } }]);
   });
+
+  it("delivers a deferred workspace link to its primary window even if a project window gains focus", async () => {
+    const creation = Promise.withResolvers<void>();
+    const h = harness(creation.promise);
+    const target = { id: "workspace-path" };
+    const pending = h.owner.openOrFocusNavigation(target);
+
+    await h.owner.openAdditional({ pendingProjectPath: "/project/other" });
+    const projectWindow = h.windows[0];
+    h.setFocused(projectWindow);
+    creation.resolve();
+    await pending;
+
+    const primaryWindow = h.windows[1];
+    expect(h.sent).toEqual([{ webContentsId: primaryWindow.webContentsId, target }]);
+    expect(h.owner.takePendingProject(projectWindow.webContentsId)).toBe("/project/other");
+  });
+
+  it.each(["workspace-path", "agent-7"])(
+    "shares cold window creation and delivers only the newer link when %s arrives first",
+    async (first) => {
+      const creation = Promise.withResolvers<void>();
+      const h = harness(creation.promise);
+      const latest = { id: first === "workspace-path" ? "agent-7" : "workspace-path" };
+      const earlier = h.owner.openOrFocusNavigation({ id: first });
+      const later = h.owner.openOrFocusNavigation(latest);
+      creation.resolve();
+      await Promise.all([earlier, later]);
+
+      expect(h.launches).toEqual([
+        {
+          initialRoute: first === "workspace-path" ? null : "/agent/agent-7",
+          restoreWindowState: true,
+        },
+      ]);
+      expect(h.sent).toEqual([{ webContentsId: 1, target: latest }]);
+    },
+  );
 
   it("removes pending routing state when a window closes", async () => {
     const h = harness();
