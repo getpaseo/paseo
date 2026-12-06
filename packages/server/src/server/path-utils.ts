@@ -23,6 +23,9 @@ export function expandUserPath(value: string, options?: { platform?: NodeJS.Plat
         : trimmed.slice(2);
     return resolve(homedir(), relative);
   }
+  if (!posix.isAbsolute(trimmed) && win32.isAbsolute(trimmed)) {
+    return win32.normalize(trimmed);
+  }
   return resolve(trimmed);
 }
 
@@ -33,7 +36,7 @@ export function resolvePathFromBase(
 ): string {
   const platform = options?.platform ?? process.platform;
   const trimmed = requestedPath.trim();
-  if (hasHomePrefix(trimmed, platform) || isAbsolute(trimmed)) {
+  if (hasHomePrefix(trimmed, platform) || isAbsolute(trimmed) || win32.isAbsolute(trimmed)) {
     return expandUserPath(trimmed, { platform });
   }
   return resolve(baseCwd, trimmed);
@@ -43,7 +46,12 @@ export function isSameOrDescendantPath(basePath: string, candidatePath: string):
   let normalizedBase = basePath.replace(/\\/g, "/").replace(/\/$/, "");
   let normalizedCandidate = candidatePath.replace(/\\/g, "/").replace(/\/$/, "");
 
-  if (/^[a-zA-Z]:\//.test(normalizedBase) || /^[a-zA-Z]:\//.test(normalizedCandidate)) {
+  const isWindowsPath =
+    /^[a-zA-Z]:\//.test(normalizedBase) ||
+    /^[a-zA-Z]:\//.test(normalizedCandidate) ||
+    basePath.startsWith("\\\\") ||
+    candidatePath.startsWith("\\\\");
+  if (isWindowsPath) {
     normalizedBase = normalizedBase.toLowerCase();
     normalizedCandidate = normalizedCandidate.toLowerCase();
   }
