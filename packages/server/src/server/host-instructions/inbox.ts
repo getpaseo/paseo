@@ -543,14 +543,23 @@ export class HostInstructionInbox {
     await this.update(request, { state });
   }
 
-  async reply(
-    sourceId: string,
-    instructionId: string,
-    agentId: string,
-    text: string,
-  ): Promise<void> {
+  async reply({
+    sourceId,
+    instructionId,
+    agentId,
+    text,
+    admitted,
+  }: {
+    sourceId: string;
+    instructionId: string;
+    agentId: string;
+    text: string;
+    admitted?: boolean;
+  }): Promise<void> {
     const request = this.requireRequest(sourceId, instructionId);
-    if (request.state !== "running" || request.agentId !== agentId) {
+    // The runtime can confirm admission while the provider still owes its start acknowledgment.
+    const replyable = request.state === "running" || (request.state === "dispatching" && admitted);
+    if (!replyable || request.agentId !== agentId) {
       throw new Error("Reply is outside the originating execution");
     }
     const reply = HostInstructionSchema.shape.prompt.parse(text);

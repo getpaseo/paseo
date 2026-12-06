@@ -134,7 +134,12 @@ describe("host instruction inbox", () => {
     await inbox.submit({ principal: grant, input: instruction });
     await inbox.claim(grant.sourceId, instruction.id, instruction.target);
     await inbox.markRunning(grant.sourceId, instruction.id, "recipient");
-    await inbox.reply(grant.sourceId, instruction.id, "recipient", "The checks passed");
+    await inbox.reply({
+      sourceId: grant.sourceId,
+      instructionId: instruction.id,
+      agentId: "recipient",
+      text: "The checks passed",
+    });
     await inbox.finish(grant.sourceId, instruction.id, "completed");
 
     for (let index = 0; index < 99; index++) {
@@ -455,10 +460,20 @@ describe("host instruction inbox", () => {
     await inbox.submit({ principal: grant, input: instruction });
     await inbox.claim(grant.sourceId, instruction.id, instruction.target);
     await inbox.markRunning(grant.sourceId, instruction.id, "recipient");
-    await expect(inbox.reply(grant.sourceId, instruction.id, "stranger", "Result")).rejects.toThrow(
-      "outside the originating execution",
-    );
-    await inbox.reply(grant.sourceId, instruction.id, "recipient", "Result");
+    await expect(
+      inbox.reply({
+        sourceId: grant.sourceId,
+        instructionId: instruction.id,
+        agentId: "stranger",
+        text: "Result",
+      }),
+    ).rejects.toThrow("outside the originating execution");
+    await inbox.reply({
+      sourceId: grant.sourceId,
+      instructionId: instruction.id,
+      agentId: "recipient",
+      text: "Result",
+    });
     await inbox.finish(grant.sourceId, instruction.id, "completed");
 
     expect(await inbox.status(other, instruction.id)).toBeNull();
@@ -480,7 +495,13 @@ describe("host instruction inbox", () => {
     renameSync(file, saved);
     mkdirSync(file);
     try {
-      const sendReply = () => inbox.reply(grant.sourceId, instruction.id, "recipient", "Result");
+      const sendReply = () =>
+        inbox.reply({
+          sourceId: grant.sourceId,
+          instructionId: instruction.id,
+          agentId: "recipient",
+          text: "Result",
+        });
       const acknowledgments = await Promise.allSettled([sendReply(), sendReply()]);
       expect(acknowledgments.map((result) => result.status)).toEqual(["rejected", "rejected"]);
     } finally {

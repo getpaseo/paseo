@@ -460,7 +460,14 @@ export class HostInstructionsRuntime {
   }
 
   async reply(agentId: string, sourceId: string, id: string, text: string) {
-    await this.inbox.reply(sourceId, id, agentId, text);
+    const active = this.active.get(agentId);
+    await this.inbox.reply({
+      sourceId,
+      instructionId: id,
+      agentId,
+      text,
+      admitted: active?.sourceId === sourceId && active.id === id && active.admitted,
+    });
     return { id };
   }
 
@@ -733,6 +740,7 @@ export class HostInstructionsRuntime {
     const claim = await active.claim;
     if (this.stopped || claim?.state !== "dispatching") return;
     let blockedByPermission = false;
+    let placementChanged = false;
     try {
       const result = await agentMessages.sendDirect(
         {
@@ -765,7 +773,13 @@ export class HostInstructionsRuntime {
               allowOutOfBand: false,
               admit: () => {
                 if (this.stopped || !this.inbox.canDispatch(sourceId, id)) return false;
-                if (agentManager.getAgent(target.agentId)?.pendingPermissions.size) {
+                // Loading or queueing can race a reimport that keeps the conversation ID.
+                const recipient = agentManager.getAgent(target.agentId);
+                if (recipient?.workspaceId !== target.workspaceId) {
+                  placementChanged = true;
+                  return false;
+                }
+                if (recipient.pendingPermissions.size) {
                   blockedByPermission = true;
                   return false;
                 }
@@ -806,7 +820,7 @@ export class HostInstructionsRuntime {
       ) {
         await this.inbox.markBusy(sourceId, id);
       } else {
-        await this.inbox.finish(sourceId, id, "outcome_unknown");
+        await this.inbox.finish(sourceId, id, placementChanged ? "failed" : "outcome_unknown");
       }
     }
   }
