@@ -608,6 +608,7 @@ function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
     case "attention":
       return <ThemedCircleCheck uniProps={attentionGroupIconProps} />;
     case "running":
+    case "waiting":
       return <ThemedCircleDot uniProps={runningGroupIconProps} />;
     case "done":
       return <ThemedCircleCheck uniProps={mutedGroupIconProps} />;

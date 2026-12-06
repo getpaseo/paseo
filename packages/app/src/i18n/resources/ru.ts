@@ -1353,6 +1353,7 @@ export const ru: TranslationResources = {
       failed: "Ошибка",
       readyToReview: "На проверку",
       working: "В работе",
+      waiting: "Ожидание",
       done: "Готово",
     },
     display: {

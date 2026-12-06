@@ -38,14 +38,15 @@ const STATUS_BUCKET_PRIORITY: readonly SidebarStateBucket[] = [
 /**
  * The order states are listed in when all of them are shown side by side rather than collapsed
  * into one — the sidebar's status groups, and the subagent pill's segments. Anything the user has
- * to act on comes before anything that is still moving on its own. A waiting row is listed with
- * the working ones: both are busy, and nothing here has a group of its own for it.
+ * to act on comes before anything that is still moving on its own, and a turn that is running
+ * comes before one that is only waiting on background work.
  */
-export const STATUS_BUCKET_ORDER: readonly Exclude<SidebarStateBucket, "waiting">[] = [
+export const STATUS_BUCKET_ORDER: readonly SidebarStateBucket[] = [
   "needs_input",
   "failed",
   "attention",
   "running",
+  "waiting",
   "done",
 ] as const;
 

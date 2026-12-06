@@ -6,6 +6,7 @@ import {
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
+import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 
 const BACKGROUND_COMMAND_MS = 20_000;
 
@@ -79,5 +80,34 @@ test.describe("Waiting on background work", () => {
       timeout: BACKGROUND_COMMAND_MS + 15_000,
     });
     expect(await rowHeight(page, subject.workspaceId)).toBe(waitingHeight);
+  });
+
+  test("status grouping files the row under Waiting, then under Ready to review", async ({
+    page,
+  }) => {
+    const other = await seedMockAgentWorkspace({
+      repoPrefix: "waiting-status-other-",
+      title: "Other agent",
+      initialPrompt: "Finish this turn.",
+    });
+    seeded.push(other);
+    await other.client.waitForFinish(other.agentId, 20_000);
+    await other.client.clearWorkspaceAttention(other.workspaceId);
+    await openAgentRoute(page, { workspaceId: other.workspaceId, agentId: other.agentId });
+    await selectSidebarStatusGrouping(page);
+
+    const subject = await seedBackgroundShellAgent("Grouped subject");
+    seeded.push(subject);
+    const rowTestId = `sidebar-workspace-row-${getServerId()}:${subject.workspaceId}`;
+    const group = (bucket: string) => page.getByTestId(`sidebar-status-group-rows-${bucket}`);
+
+    await expect(group("waiting").getByTestId(rowTestId)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("sidebar-status-group-waiting")).toContainText("Waiting");
+    await expect(group("running").getByTestId(rowTestId)).toHaveCount(0);
+
+    await expect(group("attention").getByTestId(rowTestId)).toBeVisible({
+      timeout: BACKGROUND_COMMAND_MS + 15_000,
+    });
+    await expect(group("waiting").getByTestId(rowTestId)).toHaveCount(0);
   });
 });

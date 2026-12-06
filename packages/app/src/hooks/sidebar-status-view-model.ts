@@ -2,8 +2,8 @@ import type { TFunction } from "i18next";
 import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 
-/** A group in status grouping. A waiting row is filed under Working, so it has no group of its own. */
-export type StatusBucket = Exclude<SidebarWorkspaceEntry["statusBucket"], "waiting">;
+/** A group in status grouping. A row is in the group named by its own status, and no other. */
+export type StatusBucket = SidebarWorkspaceEntry["statusBucket"];
 
 export { STATUS_BUCKET_ORDER };
 
@@ -12,7 +12,7 @@ const STATUS_BUCKET_LABEL_KEYS = {
   failed: "sidebar.statusBucket.failed",
   attention: "sidebar.statusBucket.readyToReview",
   running: "sidebar.statusBucket.working",
-  waiting: "sidebar.statusBucket.working",
+  waiting: "sidebar.statusBucket.waiting",
   done: "sidebar.statusBucket.done",
 } as const satisfies Record<SidebarWorkspaceEntry["statusBucket"], string>;
 
@@ -37,7 +37,7 @@ export function buildStatusGroups(
   const bucketRows = new Map<StatusBucket, SidebarWorkspaceEntry[]>();
 
   for (const ws of workspaces) {
-    const bucket: StatusBucket = ws.statusBucket === "waiting" ? "running" : ws.statusBucket;
+    const bucket = ws.statusBucket;
     let rows = bucketRows.get(bucket);
     if (!rows) {
       rows = [];
