@@ -2,7 +2,14 @@ import { pathToFileURL } from "node:url";
 import { resolvePassthroughCliEntrypoint } from "./entrypoints.js";
 
 const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
-const IGNORED_ARG_PREFIXES = ["-psn_", "--class=", "--no-sandbox", "--remote-debugging-port="];
+const IGNORED_ARG_PREFIXES = [
+  "-psn_",
+  "--class=",
+  "--remote-debugging-port=",
+  "--ozone-platform=",
+  "--ozone-platform-hint=",
+];
+const BACKEND_SWITCHES = new Set(["--ozone-platform", "--ozone-platform-hint"]);
 
 export type PassthroughCliRunner = (argv: string[]) => Promise<number>;
 
@@ -12,14 +19,23 @@ export function parsePassthroughCliArgs(input: {
   forceCli: boolean;
 }): string[] | null {
   const startIndex = input.isDefaultApp ? 2 : 1;
-  const effective: string[] = [];
-
-  for (const arg of input.argv.slice(startIndex)) {
-    if (IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
+  let index = startIndex;
+  for (; index < input.argv.length; index++) {
+    const arg = input.argv[index]!;
+    if (BACKEND_SWITCHES.has(arg)) {
+      if (input.argv[index + 1] && !input.argv[index + 1]!.startsWith("-")) index++;
       continue;
     }
-    effective.push(arg);
+    if (arg === "--") {
+      index++;
+      break;
+    }
+    if (arg === "--no-sandbox" || IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
+      continue;
+    }
+    break;
   }
+  const effective = input.argv.slice(index);
 
   if (input.forceCli) {
     return effective;
