@@ -2763,23 +2763,23 @@ async function resolveChangeRequestRemotePlan(
       })
     : undefined;
   const remotePlan: Pick<WorktreeSourcePlan, "pushRemote" | "trackingRemote"> = {};
-  if (source.pushRemoteUrl) {
+  const pushRemoteUrl =
+    source.pushRemoteUrl ||
+    (shouldTrackHead && localBranchName !== source.headRef
+      ? await getWorktreeRemotePushUrl(cwd, remoteName)
+      : undefined);
+  if (pushRemoteUrl) {
+    const track = Boolean(source.pushRemoteUrl);
+    // Git remote configuration is shared by every worktree in the repository.
+    const destination = createHash("sha256")
+      .update(JSON.stringify([pushRemoteUrl, source.headRef, track]))
+      .digest("hex");
     remotePlan.pushRemote = {
-      name: `paseo-pr-${changeRequestNumber}`,
-      url: source.pushRemoteUrl,
+      name: `paseo-pr-${changeRequestNumber}-${destination}`,
+      url: pushRemoteUrl,
       headRef: source.headRef,
-      track: true,
+      track,
     };
-  } else if (shouldTrackHead && localBranchName !== source.headRef) {
-    const remoteUrl = await getWorktreeRemotePushUrl(cwd, remoteName);
-    if (remoteUrl) {
-      remotePlan.pushRemote = {
-        name: `paseo-pr-${changeRequestNumber}`,
-        url: remoteUrl,
-        headRef: source.headRef,
-        track: false,
-      };
-    }
   }
   if (trackingRemote) {
     remotePlan.trackingRemote = trackingRemote;
