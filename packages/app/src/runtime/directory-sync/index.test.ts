@@ -391,6 +391,55 @@ it("retries the same workspace link after a workspace read times out while anoth
   }
 });
 
+it("waits for buffered workspace updates before resolving a link during subscription replacement", async () => {
+  const serverId = "srv_link_refresh_pending";
+  const { client, directory } = createDirectory(serverId);
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true },
+  });
+  const resolveLink = () => {
+    const session = useSessionStore.getState().sessions[serverId];
+    return resolveWorkspaceDeepLinkAction({
+      target: { serverId, path: "/repo/linked" },
+      hostExists: true,
+      directoryReady: session.hasLiveWorkspaceDirectory,
+      workspaces: session.workspaces.values(),
+    });
+  };
+
+  try {
+    directory.setDemand({}, true);
+    await directory.refreshDemand();
+    expect(resolveLink()).toEqual({ kind: "register-project" });
+
+    const completeFetch = client.holdWorkspaceFetch();
+    const refresh = directory.refreshDemand();
+    await expect.poll(() => client.fetchWorkspacesCalls).toBe(2);
+    client.emit({
+      type: "workspace_update",
+      payload: { kind: "upsert", workspace: createWorkspaceEntry("linked") },
+    });
+    const actionWhileRefreshing = resolveLink();
+    completeFetch({
+      requestId: "replacement-directory",
+      entries: [],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    });
+    await refresh;
+
+    expect(actionWhileRefreshing).toEqual({ kind: "wait-for-directory" });
+    expect(resolveLink()).toEqual({ kind: "open-workspace", workspaceId: "linked" });
+  } finally {
+    directory.dispose();
+  }
+});
+
 it("retries workspace demand after replacing a live subscription fails", async () => {
   const serverId = "srv_link_refresh_retry";
   const { client, directory } = createDirectory(serverId);

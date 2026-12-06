@@ -709,6 +709,11 @@ export class DirectorySync {
     input: { subscribe?: boolean } | undefined,
     loadDirectoryCache: boolean,
   ): Promise<void> {
+    const subscribe = input?.subscribe === true;
+    if (subscribe) {
+      // The replacement buffers updates until commit, so the old map cannot resolve links.
+      useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, false);
+    }
     if (loadDirectoryCache) {
       this.primeWorkspaceTransactionForCacheLoad();
       await this.loadCachedDirectory();
@@ -716,7 +721,6 @@ export class DirectorySync {
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
     const { client, source } = onlineConnection;
-    const subscribe = input?.subscribe === true;
     const subscriptionGeneration = this.subscriptionGeneration;
     const transaction = this.workspaceTransactions.begin(source, () =>
       this.createWorkspaceRefreshSnapshot(),
