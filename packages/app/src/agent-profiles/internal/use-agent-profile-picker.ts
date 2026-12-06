@@ -16,6 +16,7 @@ import {
 } from "./materialize-profile";
 import { selectApplicableProfiles } from "./applicable-profiles";
 import { buildAgentProfileTags } from "./profile-summary";
+import { willAdoptStagedAgentProfile } from "./resolve-active-agent-profile";
 import { useAgentProfiles } from "./use-agent-profiles";
 
 /** The draft composer owns profile application as one state transition. */
@@ -31,7 +32,10 @@ export type AgentProfileApplyTarget =
       currentProvider?: string | null;
       isSwitchInFlight?: () => boolean;
       onApplySameProvider?: () => void;
-      onStageProviderSwitch?: (profile: MaterializedAgentProfile) => void;
+      onStageProviderSwitch?: (
+        profile: MaterializedAgentProfile,
+        options: { adoptProfile: boolean },
+      ) => void;
     }
   | { kind: "draft"; controls: DraftAgentProfileControls };
 
@@ -164,7 +168,21 @@ export function useAgentProfilePicker(
         (target.isSwitchInFlight?.() ||
           (target.currentProvider && resolved.provider !== target.currentProvider))
       ) {
-        target.onStageProviderSwitch(resolved);
+        const currentStoredProfile = serverId
+          ? useSessionStore.getState().sessions[serverId]?.agents.get(target.agentId)?.profile
+          : undefined;
+        const adoptProfile = willAdoptStagedAgentProfile({
+          targetProfile: profile,
+          currentStoredProfile,
+          liveProfiles: profiles,
+        });
+        target.onStageProviderSwitch(resolved, { adoptProfile });
+        if (!adoptProfile && (currentStoredProfile || resolved.systemPrompt.length > 0)) {
+          toast.show(
+            t("modelSelector.profileSettingsAppliedWithoutPrompt", { name: profile.name }),
+            { variant: "info" },
+          );
+        }
         return;
       }
 
@@ -202,7 +220,7 @@ export function useAgentProfilePicker(
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, serverId, t, target, toast],
+    [applicableProfiles, client, persistSelection, profiles, serverId, t, target, toast],
   );
 
   return useMemo(

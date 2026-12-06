@@ -30,7 +30,16 @@ export function resolveActiveAgentProfile(input: {
       color: live.color ?? "",
     };
   }
-  if (input.stored && input.stored.id === targetId) {
+  if (input.stored) {
+    const fallbackLive = input.profiles?.find((entry) => entry.id === input.stored?.id);
+    if (fallbackLive) {
+      return {
+        id: fallbackLive.id,
+        name: fallbackLive.name,
+        icon: fallbackLive.icon ?? "",
+        color: fallbackLive.color ?? "",
+      };
+    }
     return {
       id: input.stored.id,
       name: input.stored.name,
@@ -39,4 +48,29 @@ export function resolveActiveAgentProfile(input: {
     };
   }
   return null;
+}
+
+/**
+ * Predicts whether staging a cross-provider profile switch will adopt the target
+ * profile on the daemon (matching creation-time system prompt). When the running
+ * session's creation prompt cannot be verified (deleted profile or non-empty
+ * target prompt on an unprofiled session), returns false so the UI keeps the
+ * current attribution and informs the user immediately.
+ */
+export function willAdoptStagedAgentProfile(input: {
+  targetProfile: Pick<AgentProfile, "id" | "systemPrompt">;
+  currentStoredProfile: AgentProfileRef | null | undefined;
+  liveProfiles: readonly AgentProfile[] | null | undefined;
+}): boolean {
+  const targetPrompt = (input.targetProfile.systemPrompt ?? "").trim();
+  if (!input.currentStoredProfile) {
+    return targetPrompt.length === 0;
+  }
+  const currentLiveProfile = input.liveProfiles?.find(
+    (entry) => entry.id === input.currentStoredProfile?.id,
+  );
+  if (!currentLiveProfile) {
+    return false;
+  }
+  return (currentLiveProfile.systemPrompt ?? "").trim() === targetPrompt;
 }
