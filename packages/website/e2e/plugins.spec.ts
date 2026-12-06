@@ -532,6 +532,46 @@ test.describe("registry fixture layout", () => {
     ).toHaveAttribute("src", source);
   });
 
+  test("shows localized card thumbnails, detail gallery media, and og:image while keeping English default", async ({
+    page,
+  }) => {
+    const plugin = registry.plugins.find((entry) => entry.id === "gpambrozio/herald")!;
+    const defaultShot = plugin.media[0];
+    const localizedShot = plugin.translations!["zh-CN"].media![0];
+
+    await openPlugins(page);
+    await expectThumbnailCard(
+      page.getByRole("region", { name: "Featured" }).getByRole("link", { name: /Herald/ }),
+      defaultShot,
+      plugin.id,
+    );
+
+    await page.goto("/zh-CN/plugins");
+    await expectThumbnailCard(
+      page.getByRole("region", { name: "精选" }).getByRole("link", { name: /传令官/ }),
+      localizedShot,
+      plugin.id,
+    );
+
+    await page.goto(`/plugins/${plugin.id}`);
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute("content", defaultShot);
+    await expect(page.getByRole("img", { name: /^Herald screenshot \d$/ })).toHaveCount(2);
+    await expect(
+      page.getByRole("img", { name: "Herald screenshot 1", exact: true }),
+    ).toHaveAttribute("src", defaultShot);
+
+    await page.goto(`/zh-CN/plugins/${plugin.id}`);
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      "content",
+      localizedShot,
+    );
+    await expect(page.getByRole("img", { name: /^传令官 截图 \d$/ })).toHaveCount(1);
+    await expect(page.getByRole("img", { name: "传令官 截图 1", exact: true })).toHaveAttribute(
+      "src",
+      localizedShot,
+    );
+  });
+
   test("shows images and videos as gallery tiles in registry order and opens each in the viewer", async ({
     page,
   }) => {
