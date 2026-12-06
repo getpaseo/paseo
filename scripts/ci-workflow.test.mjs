@@ -1413,6 +1413,25 @@ test("gpui-nightly updates an existing prerelease in place and formats title and
   assert.match(linuxDepsStep.run, /\blibfontconfig-dev\b/);
   assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
 
+  for (const [jobName, platformDir, buildStepName] of [
+    ["build-macos", "macos", "Build macOS GPUI app bundle"],
+    ["build-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
+  ]) {
+    const steps = parsed.jobs[jobName].steps;
+    const cacheStep = steps.find((step) => step.name === "Cache Cargo and GPUI target");
+    assert.ok(cacheStep, `${jobName} cache step exists`);
+    assert.match(cacheStep.with.path, new RegExp(`\\.artifacts/gpui/${platformDir}/native-deps`));
+    const clearCmakeStep = steps.find(
+      (step) => step.name === "Clear restored CMake cache before configure",
+    );
+    assert.ok(clearCmakeStep, `${jobName} clears restored CMakeCache.txt`);
+    const buildStep = steps.find((step) => step.name === buildStepName);
+    assert.equal(
+      buildStep?.env?.RN_GPUI_NATIVE_DEPS_CACHE,
+      `\${{ github.workspace }}/.artifacts/gpui/${platformDir}/native-deps`,
+    );
+  }
+
   const publishJob = parsed.jobs.publish;
   assert.deepEqual(publishJob.permissions, { contents: "write" });
   assert.deepEqual(publishJob.concurrency, {
@@ -1856,6 +1875,16 @@ process.exit(1);
           { name: "Stale-Old-Artifact.dmg", content: "old-stale" },
         ],
       );
+      const untouchedStale = restored.assets.find((a) => a.name === "Stale-Old-Artifact.dmg");
+      assert.equal(untouchedStale?.id, 102, "untouched asset keeps its original asset ID");
+      const restoreUploadCalls = res.state.calls.filter(
+        (c) =>
+          c.args[0] === "release" &&
+          c.args[1] === "upload" &&
+          c.args[3]?.includes("nightly-assets-backup"),
+      );
+      assert.equal(restoreUploadCalls.length, 1, "only replaced asset is re-uploaded");
+      assert.match(restoreUploadCalls[0].args[3], /Paseo-GPUI-nightly-macos-arm64\.dmg$/);
     },
   );
 

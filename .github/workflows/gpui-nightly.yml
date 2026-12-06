@@ -64,9 +64,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .artifacts/gpui/macos/target
-          key: gpui-nightly-cargo-macos26-arm64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+            .artifacts/gpui/macos/native-deps
+          key: gpui-nightly-cargo-v2-macos26-arm64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
           restore-keys: |
-            gpui-nightly-cargo-macos26-arm64-
+            gpui-nightly-cargo-v2-macos26-arm64-
+
+      - name: Clear restored CMake cache before configure
+        run: find .artifacts/gpui/macos/target -name CMakeCache.txt -delete 2>/dev/null || true
 
       - name: Install macOS build tools
         run: command -v ninja >/dev/null || brew install ninja
@@ -89,12 +93,11 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
           CARGO_BUILD_JOBS: "4"
           PASEO_RENDERER: gpui
+          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/macos/native-deps
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           repo_root="$PWD"
-          # Drop restored CMake state because native-deps is not cached across runners.
-          rm -rf "$repo_root/.artifacts/gpui/macos/target/rn-gpui-cmake"
           cd packages/app/gpui
           CARGO_TARGET_DIR="$repo_root/.artifacts/gpui/macos/target" \
             node node_modules/react-native/cli.js package-desktop \
@@ -261,9 +264,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .artifacts/gpui/linux/target
-          key: gpui-nightly-cargo-linux-x64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+            .artifacts/gpui/linux/native-deps
+          key: gpui-nightly-cargo-v2-linux-x64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
           restore-keys: |
-            gpui-nightly-cargo-linux-x64-
+            gpui-nightly-cargo-v2-linux-x64-
+
+      - name: Clear restored CMake cache before configure
+        run: find .artifacts/gpui/linux/target -name CMakeCache.txt -delete 2>/dev/null || true
 
       - name: Install Linux GPUI build dependencies
         run: |
@@ -308,6 +315,7 @@ jobs:
           CARGO_BUILD_JOBS: "4"
           CARGO_TARGET_DIR: ${{ github.workspace }}/.artifacts/gpui/linux/target
           PASEO_RENDERER: gpui
+          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/linux/native-deps
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/gpui.mjs package-linux --out "${{ runner.temp }}/gpui-nightly-linux-x64"
 
@@ -456,24 +464,43 @@ jobs:
             restore_existing_release() {
               local ec=$?
               set +e
+              local restore_failed="false"
               if [[ "$restore_needed" == "true" ]]; then
                 if [[ -n "$old_tag_sha" ]]; then
-                  gh api "repos/${repo}/git/refs/tags/${tag}" \
+                  if ! gh api "repos/${repo}/git/refs/tags/${tag}" \
                     -X PATCH \
                     -f sha="${old_tag_sha}" \
-                    -F force=true > /dev/null 2>&1 || true
-                fi
-                if compgen -G "${backup_dir}/*" > /dev/null; then
-                  node scripts/upload-release-assets.mjs "$tag" "$backup_dir" "$repo" > /dev/null 2>&1 || true
+                    -F force=true > /dev/null; then
+                    echo "::error::Failed to restore refs/tags/${tag} to ${old_tag_sha}" >&2
+                    restore_failed="true"
+                  fi
                 fi
                 local current_assets
                 current_assets="$(gh api "repos/${repo}/releases/${existing_id}/assets?per_page=100" --paginate --jq '.[] | "\(.id)\t\(.name)"' 2>/dev/null || true)"
+                while IFS=$'\t' read -r orig_id orig_name; do
+                  [[ -n "$orig_id" ]] || continue
+                  if awk -F'\t' -v id="$orig_id" -v name="$orig_name" '$1 == id && $2 == name { found = 1; exit } END { exit !found }' <<< "$current_assets"; then
+                    continue
+                  fi
+                  if [[ -f "${backup_dir}/${orig_name}" ]]; then
+                    if ! gh release upload "$tag" "${backup_dir}/${orig_name}" --clobber --repo "$repo" > /dev/null; then
+                      echo "::error::Failed to restore release asset ${orig_name}" >&2
+                      restore_failed="true"
+                    fi
+                  fi
+                done <<< "$existing_assets"
                 while IFS=$'\t' read -r asset_id asset_name; do
                   [[ -n "$asset_id" ]] || continue
-                  if [[ ! -f "${backup_dir}/${asset_name}" ]]; then
-                    gh api "repos/${repo}/releases/assets/${asset_id}" -X DELETE > /dev/null 2>&1 || true
+                  if ! awk -F'\t' -v target="$asset_name" '$2 == target { found = 1; exit } END { exit !found }' <<< "$existing_assets"; then
+                    if ! gh api "repos/${repo}/releases/assets/${asset_id}" -X DELETE > /dev/null; then
+                      echo "::error::Failed to delete partial asset ${asset_name} (${asset_id})" >&2
+                      restore_failed="true"
+                    fi
                   fi
                 done <<< "$current_assets"
+                if [[ "$restore_failed" == "true" ]]; then
+                  echo "::error::Rollback of ${tag} release left partial state" >&2
+                fi
               fi
               rm -rf "$backup_dir"
               return "$ec"
