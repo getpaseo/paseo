@@ -26,7 +26,9 @@ describe("worktree base refs", () => {
     git(repo, "add", "file");
     git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "initial");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  // On Windows the git/ssh child that timed out can still hold the repo directory for a moment
+  // after it is killed, so removal retries on EBUSY.
+  afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
   it("uses local refs without a remote and rejects invalid inputs", async () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/main");
