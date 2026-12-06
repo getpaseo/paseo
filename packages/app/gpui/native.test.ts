@@ -134,8 +134,8 @@ test.skipIf(!endpoint || appearanceFixture)(
     )?.text;
     const original = await driver.getText(firstInput.tag);
 
-    await driver.replaceText(firstInput.tag, "Kept across workspace switch");
     try {
+      await driver.replaceText(firstInput.tag, "Kept across workspace switch");
       await driver.click(secondRow!.tag);
       await expect
         .poll(
@@ -161,7 +161,8 @@ test.skipIf(!endpoint || appearanceFixture)(
       // The exact Fabric node tag and draft text must survive across workspace switching.
       expect(await driver.getText(firstInput.tag)).toBe("Kept across workspace switch");
     } finally {
-      await driver.replaceText(firstInput.tag, original);
+      const restoredInput = await driver.openWorkspaceAndWaitForComposer(firstRow!);
+      await driver.replaceText(restoredInput.tag, original);
     }
   },
   45_000,
