@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile, rm, chmod } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile, rm, chmod, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,8 @@ import {
   fetchWorkspaceGitRemote,
   isGitFetchAuthError,
   parseWorkspaceGitRefs,
+  removeStaleGitPackTempFiles,
+  STALE_GIT_PACK_TEMP_FILE_AGE_MS,
 } from "./workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 
@@ -167,6 +169,7 @@ describe("workspace Git remote refs", () => {
     });
     expect(commands).toEqual([
       ["for-each-ref", "--format=%(refname)%00%(objectname)"],
+      ["rev-parse", "--git-path", "objects/pack"],
       ["fetch", "origin", "--prune"],
       ["for-each-ref", "--format=%(refname)%00%(objectname)"],
     ]);
@@ -434,6 +437,107 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+// A real repository whose `origin` is a local bare clone with one commit the checkout lacks.
+async function withFetchableRepository(
+  verify: (fixture: {
+    cwd: string;
+    packDir: string;
+    run: RunGitCommand;
+    root: string;
+    localOid: string;
+    remoteOid: string;
+  }) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "paseo-fetch-tmp-pack-"));
+  const source = join(root, "source");
+  const remote = join(root, "remote.git");
+  const cwd = join(root, "checkout");
+  const run: RunGitCommand = (args, options) =>
+    runGitCommand(args, {
+      ...options,
+      env: { ...options.env, GIT_CONFIG_GLOBAL: join(root, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  const commit = (repo: string, message: string) =>
+    run(
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        message,
+      ],
+      { cwd: repo },
+    );
+  try {
+    await writeFile(join(root, "gitconfig"), "");
+    await run(["init", "--initial-branch=main", source], { cwd: root });
+    await commit(source, "initial");
+    await run(["clone", "--bare", source, remote], { cwd: root });
+    await run(["clone", remote, cwd], { cwd: root });
+    const localOid = (await run(["rev-parse", "HEAD"], { cwd })).stdout.trim();
+    await commit(source, "upstream");
+    await run(["push", remote, "main"], { cwd: source });
+    const remoteOid = (await run(["rev-parse", "HEAD"], { cwd: source })).stdout.trim();
+    await verify({
+      cwd,
+      packDir: join(cwd, ".git", "objects", "pack"),
+      run,
+      root,
+      localOid,
+      remoteOid,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function writePackDirFile(packDir: string, name: string, modifiedAtMs: number) {
+  await writeFile(join(packDir, name), "partial pack");
+  const modifiedAt = new Date(modifiedAtMs);
+  await utimes(join(packDir, name), modifiedAt, modifiedAt);
+}
+
+const staleAgeMs = STALE_GIT_PACK_TEMP_FILE_AGE_MS + 1_000;
+
+test("a background fetch removes partial packs left by earlier failed fetches", async () => {
+  await withFetchableRepository(async ({ cwd, packDir, run, localOid, remoteOid }) => {
+    const nowMs = Date.now();
+    await writePackDirFile(packDir, "tmp_pack_from_killed_fetch", nowMs - staleAgeMs);
+
+    const result = await fetchWorkspaceGitRemote(cwd, { onRefSnapshot() {} }, run);
+
+    expect(result.error).toBeNull();
+    expect(result.changes).toEqual([
+      { kind: "moved", ref: "origin/HEAD", beforeOid: localOid, afterOid: remoteOid },
+      { kind: "moved", ref: "origin/main", beforeOid: localOid, afterOid: remoteOid },
+    ]);
+    expect((await readdir(packDir)).filter((entry) => entry.startsWith("tmp_"))).toEqual([]);
+  });
+});
+
+test("keeps temporary files that a concurrent Git process may still be writing", async () => {
+  await withFetchableRepository(async ({ cwd, packDir, root, run }) => {
+    const worktree = join(root, "worktree");
+    await run(["worktree", "add", "-b", "feature", worktree], { cwd });
+    const nowMs = Date.now();
+    await writePackDirFile(packDir, "tmp_pack_stale", nowMs - staleAgeMs);
+    await writePackDirFile(packDir, "tmp_idx_stale", nowMs - staleAgeMs);
+    await writePackDirFile(packDir, "tmp_pack_receiving", nowMs - 5_000);
+    await writePackDirFile(packDir, "pack-old.pack", nowMs - staleAgeMs);
+
+    // A linked worktree shares the main repository's object directory.
+    await removeStaleGitPackTempFiles(worktree, run, nowMs);
+
+    const plantedOrTemporary = (await readdir(packDir))
+      .filter((entry) => entry.startsWith("tmp_") || entry === "pack-old.pack")
+      .sort();
+    expect(plantedOrTemporary).toEqual(["pack-old.pack", "tmp_pack_receiving"]);
+  });
+});
 
 describe("isGitFetchAuthError", () => {
   test.each([
