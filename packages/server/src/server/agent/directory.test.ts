@@ -265,9 +265,9 @@ test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and b
       isStoredProviderAvailable: () => true,
     });
 
-    // cwd expands ~ and matches descendants but not sibling prefix
+    // cwd expands ~ and matches descendants but not sibling prefix (sorted by updated_at desc)
     const byCwd = await queryDir.queryAgents({ cwd: "~/dev/paseo" });
-    expect(byCwd.entries.map((e) => e.agent.id)).toEqual(["ag-running", "ag-idle"]);
+    expect(byCwd.entries.map((e) => e.agent.id)).toEqual(["ag-idle", "ag-running"]);
     expect(byCwd.totalCount).toBe(2);
     expect(byCwd.hasMore).toBe(false);
 
@@ -302,7 +302,7 @@ test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and b
   }
 });
 
-test("queryAgents preserves status+attention sort without query and ranks by match class then recency with query", async () => {
+test("queryAgents defaults to updated_at desc with cursor pagination without query and ranks by match class then recency with query", async () => {
   const sortHome = await mkdtemp(join(tmpdir(), "agent-directory-sort-"));
   try {
     const queryStorage = new AgentStorage(sortHome, createTestLogger());
@@ -372,14 +372,23 @@ test("queryAgents preserves status+attention sort without query and ranks by mat
       isStoredProviderAvailable: () => true,
     });
 
-    // Without query: requiresAttention first, then running before idle, then recency desc
-    const unfiltered = await queryDir.queryAgents({ limit: 3 });
-    expect(unfiltered.totalCount).toBe(4);
-    expect(unfiltered.hasMore).toBe(true);
-    expect(unfiltered.entries.map((e) => e.agent.id)).toEqual([
-      "ag-idle-attention",
+    // Without query: updated_at desc (matching fetch_agents_request) with usable cursor pagination
+    const unfilteredP1 = await queryDir.queryAgents({ limit: 2 });
+    expect(unfilteredP1.totalCount).toBe(4);
+    expect(unfilteredP1.hasMore).toBe(true);
+    expect(unfilteredP1.nextCursor).toBeTypeOf("string");
+    expect(unfilteredP1.entries.map((e) => e.agent.id)).toEqual(["ag-scattered", "ag-inside-word"]);
+
+    const unfilteredP2 = await queryDir.queryAgents({
+      limit: 2,
+      cursor: unfilteredP1.nextCursor!,
+    });
+    expect(unfilteredP2.totalCount).toBe(4);
+    expect(unfilteredP2.hasMore).toBe(false);
+    expect(unfilteredP2.nextCursor).toBeNull();
+    expect(unfilteredP2.entries.map((e) => e.agent.id)).toEqual([
       "ag-running-word",
-      "ag-scattered",
+      "ag-idle-attention",
     ]);
 
     // With query: word matches first (ordered by recency desc), then inside-word, then scattered

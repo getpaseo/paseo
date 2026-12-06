@@ -1,3 +1,4 @@
+import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   compareMatchClasses,
@@ -6,11 +7,11 @@ import {
 } from "@getpaseo/protocol/search/text-match";
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 import { CursorError } from "../pagination/cursor.js";
+import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
-  compareAgentListItems,
   resolveAgentListActivityTime,
   resolveEffectiveThinkingOptionId,
 } from "./agent-projections.js";
@@ -32,6 +33,42 @@ interface DiscoverableAgent {
   workspaceId?: string;
   internal?: boolean;
   background?: boolean;
+}
+
+export const FETCH_AGENTS_SORT_KEYS = [
+  "status_priority",
+  "created_at",
+  "updated_at",
+  "title",
+] as const;
+
+export type FetchAgentsSortKey = (typeof FETCH_AGENTS_SORT_KEYS)[number];
+
+export function createFetchAgentsPager(): SortablePager<AgentSnapshotPayload, FetchAgentsSortKey> {
+  return new SortablePager<AgentSnapshotPayload, FetchAgentsSortKey>({
+    validKeys: FETCH_AGENTS_SORT_KEYS,
+    defaultSort: [{ key: "updated_at", direction: "desc" }],
+    label: "fetch_agents",
+    getId: (agent) => agent.id,
+    getSortValue: (agent, key): number | string => {
+      switch (key) {
+        case "status_priority":
+          return getAgentStatusPriority({
+            status: agent.status,
+            pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
+            requiresAttention: agent.requiresAttention,
+            attentionReason: agent.attentionReason ?? null,
+            backgroundWork: agent.backgroundWork,
+          });
+        case "created_at":
+          return Date.parse(agent.createdAt);
+        case "updated_at":
+          return Date.parse(agent.updatedAt);
+        case "title":
+          return agent.title?.toLocaleLowerCase() ?? "";
+      }
+    },
+  });
 }
 
 export interface QueryAgentsInput {
@@ -210,6 +247,8 @@ function thinkingOptionMatches(
 
 /** Public agent discovery owns background visibility for live and durable records. */
 export class AgentDirectory {
+  private readonly pager = createFetchAgentsPager();
+
   constructor(
     private readonly deps: {
       manager: Pick<AgentManager, "listAgents">;
@@ -348,9 +387,13 @@ export class AgentDirectory {
     ) => Promise<AgentSnapshotPayload[]> = (filter) => this.list(filter),
   ): Promise<QueryAgentsResult> {
     const queryText = input.query?.trim() ?? "";
-    const decodedQueryCursor =
-      input.cursor && queryText.length > 0 ? decodeAgentQueryCursor(input.cursor, queryText) : null;
+    if (queryText.length === 0) {
+      return this.queryAgentsByDefaultSort(input, loadCandidates);
+    }
 
+    const decodedQueryCursor = input.cursor
+      ? decodeAgentQueryCursor(input.cursor, queryText)
+      : null;
     const candidates = await this.loadQueryCandidates(input, loadCandidates);
     const matched = await this.matchAndRankAgents(candidates, input, queryText);
 
@@ -371,7 +414,7 @@ export class AgentDirectory {
     const hasMore = sliced.length < afterCursor.length;
     const lastSelected = sliced.at(-1);
     const nextCursor =
-      hasMore && queryText.length > 0 && lastSelected?.matchClass
+      hasMore && lastSelected?.matchClass
         ? encodeAgentQueryCursor({
             query: queryText,
             matchClass: lastSelected.matchClass,
@@ -379,6 +422,33 @@ export class AgentDirectory {
             id: lastSelected.entry.agent.id,
           })
         : null;
+    return { entries, totalCount, hasMore, nextCursor };
+  }
+
+  private async queryAgentsByDefaultSort(
+    input: QueryAgentsInput,
+    loadCandidates: (
+      filter?: Parameters<AgentDirectory["list"]>[0],
+    ) => Promise<AgentSnapshotPayload[]>,
+  ): Promise<QueryAgentsResult> {
+    const sort: SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined);
+    const decodedCursor = input.cursor ? this.pager.decode(input.cursor, sort) : null;
+    const candidates = await this.loadQueryCandidates(input, loadCandidates);
+    const matched = await this.matchAndRankAgents(candidates, input, "", sort);
+
+    const totalCount = matched.length;
+    const afterCursor = decodedCursor
+      ? matched.filter(
+          (item) => this.pager.compareWithCursor(item.entry.agent, decodedCursor, sort) > 0,
+        )
+      : matched;
+
+    const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
+    const entries = sliced.map((item) => item.entry);
+    const hasMore = sliced.length < afterCursor.length;
+    const lastSelected = sliced.at(-1);
+    const nextCursor =
+      hasMore && lastSelected ? this.pager.encode(lastSelected.entry.agent, sort) : null;
     return { entries, totalCount, hasMore, nextCursor };
   }
 
@@ -413,6 +483,7 @@ export class AgentDirectory {
     candidates: AgentSnapshotPayload[],
     input: QueryAgentsInput,
     queryText: string,
+    defaultSort: readonly SortSpec<FetchAgentsSortKey>[] = this.pager.normalizeSort(undefined),
   ): Promise<Array<{ entry: QueryAgentsEntry; matchClass: MatchClass | null; recencyMs: number }>> {
     const projectKeys =
       input.projectKeys && input.projectKeys.length > 0
@@ -447,7 +518,7 @@ export class AgentDirectory {
         if (right.recencyMs !== left.recencyMs) return right.recencyMs - left.recencyMs;
         return left.entry.agent.id.localeCompare(right.entry.agent.id);
       }
-      return compareAgentListItems(left.entry.agent, right.entry.agent);
+      return this.pager.compare(left.entry.agent, right.entry.agent, defaultSort);
     });
     return matched;
   }
