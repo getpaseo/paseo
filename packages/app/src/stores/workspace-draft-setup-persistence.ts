@@ -12,6 +12,22 @@ import {
 } from "./workspace-draft-submission-store";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { createDraftPersistStorage } from "./draft-store/persistence";
+import { withCreationAdmissionLock } from "@/composer/draft/creation-admission-lock";
+import { withLocalCreationAdmissionLock } from "@/composer/draft/creation-admission-lock.local";
+
+function mergeScopeUpdates<T>(
+  previous: Record<string, T>,
+  next: Record<string, T>,
+  saved: Record<string, T>,
+) {
+  const merged = { ...saved };
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (JSON.stringify(previous[key]) === JSON.stringify(next[key])) continue;
+    if (next[key] !== undefined) merged[key] = next[key];
+    else delete merged[key];
+  }
+  return merged;
+}
 
 type Store = typeof useWorkspaceDraftSubmissionStore;
 const KEY = "workspace-draft-setups";
@@ -33,8 +49,43 @@ const Schema: z.ZodType<{
 export function createWorkspaceDraftSetupPersistence(
   storage: StateStorage = AsyncStorage,
   store: Store = useWorkspaceDraftSubmissionStore,
+  withLock = withLocalCreationAdmissionLock,
 ) {
-  const persistence = createDraftPersistStorage(createValidatedPersistStorage(storage, Schema));
+  const validated = createValidatedPersistStorage(storage, Schema);
+  let lastWritten: z.infer<typeof Schema> = { setupByDraftId: {}, placementByScope: {} };
+  const persistence = createDraftPersistStorage({
+    getItem: (name) =>
+      withLock(KEY, async () => {
+        const saved = await validated.getItem(name);
+        lastWritten = saved?.state ?? { setupByDraftId: {}, placementByScope: {} };
+        return saved;
+      }),
+    setItem: (name, value) =>
+      withLock(KEY, async () => {
+        const saved = await validated.getItem(name);
+        await validated.setItem(name, {
+          ...value,
+          state: {
+            setupByDraftId: mergeScopeUpdates(
+              lastWritten.setupByDraftId,
+              value.state.setupByDraftId,
+              saved?.state.setupByDraftId ?? {},
+            ),
+            placementByScope: mergeScopeUpdates(
+              lastWritten.placementByScope,
+              value.state.placementByScope,
+              saved?.state.placementByScope ?? {},
+            ),
+          },
+        });
+        lastWritten = value.state;
+      }),
+    removeItem: (name) =>
+      withLock(KEY, async () => {
+        await validated.removeItem(name);
+        lastWritten = { setupByDraftId: {}, placementByScope: {} };
+      }),
+  });
   let ready = false;
   let hydrating: Promise<void> | undefined;
   const touched = new Set<string>();
@@ -99,4 +150,8 @@ export function createWorkspaceDraftSetupPersistence(
     dispose: unsubscribe,
   };
 }
-export const workspaceDraftSetups = createWorkspaceDraftSetupPersistence();
+export const workspaceDraftSetups = createWorkspaceDraftSetupPersistence(
+  AsyncStorage,
+  useWorkspaceDraftSubmissionStore,
+  withCreationAdmissionLock,
+);

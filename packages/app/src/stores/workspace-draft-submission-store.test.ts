@@ -256,3 +256,109 @@ test("restores admitted placement and ref action by host and draft after reload"
     reload.dispose();
   }
 });
+
+test("peer setup writes preserve admitted placement, inherited options and consumed clears", async () => {
+  const values = new Map<string, string>();
+  const disk = {
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      values.delete(key);
+    },
+  };
+  const inputs = {
+    serverId: "host",
+    locked: false,
+    project: { id: "project", name: "Repo" },
+    canCreateWorktree: true,
+    supportsMetadata: true,
+    supportsRefActions: true,
+    worktrees: [],
+  };
+  const setup = createNewWorkspaceSetup(inputs, {
+    persistIsolation: () => {},
+    syncBaseAttachment: () => {},
+  });
+  setup.chooseBase({
+    kind: "branch",
+    name: "release",
+    refName: "refs/heads/release",
+    accessibilityLabel: "release",
+  });
+  const identity = { serverId: "host", draftKey: "source" };
+  const placement = {
+    creationId: "pending",
+    target: setupTargetOf(inputs),
+    state: setup.getSnapshot(),
+  };
+  const first = createWorkspaceDraftSubmissionStore();
+  const peer = createWorkspaceDraftSubmissionStore();
+  const persistence = createWorkspaceDraftSetupPersistence(disk, first);
+  const peerPersistence = createWorkspaceDraftSetupPersistence(disk, peer);
+  const restored = createWorkspaceDraftSubmissionStore();
+  const reload = createWorkspaceDraftSetupPersistence(disk, restored);
+  try {
+    await Promise.all([persistence.hydrate(), peerPersistence.hydrate()]);
+    first.getState().setDraftSetup({
+      draftId: "pending",
+      setup: {
+        provider: "mock",
+        cwd: "/repo",
+        modeId: null,
+        model: null,
+        thinkingOptionId: null,
+        providerOptions: { inherited: true },
+      },
+    });
+    first.getState().setPlacement({ ...identity, placement });
+    peer.getState().setDraftSetup({
+      draftId: "other",
+      setup: {
+        provider: "mock",
+        cwd: "/repo",
+        modeId: null,
+        model: null,
+        thinkingOptionId: null,
+        providerOptions: {},
+      },
+    });
+    await Promise.all([persistence.checkpoint(), peerPersistence.checkpoint()]);
+    await reload.hydrate();
+    expect(restored.getState().getPlacement(identity)).toEqual(placement);
+    expect(restored.getState().setupByDraftId.pending?.setup.providerOptions).toEqual({
+      inherited: true,
+    });
+    expect(restored.getState().setupByDraftId.other).toBeDefined();
+    first.getState().clearPlacement({ ...identity, creationId: "pending" });
+    first.getState().clearDraftSetup({ draftId: "pending" });
+    await persistence.checkpoint();
+    restored.getState().setDraftSetup({
+      draftId: "third",
+      setup: {
+        provider: "mock",
+        cwd: "/repo",
+        modeId: null,
+        model: null,
+        thinkingOptionId: null,
+        providerOptions: {},
+      },
+    });
+    await reload.checkpoint();
+    const after = createWorkspaceDraftSubmissionStore();
+    const afterPersistence = createWorkspaceDraftSetupPersistence(disk, after);
+    try {
+      await afterPersistence.hydrate();
+      expect(after.getState().getPlacement(identity)).toBeUndefined();
+      expect(after.getState().setupByDraftId.pending).toBeUndefined();
+      expect(Object.keys(after.getState().setupByDraftId).sort()).toEqual(["other", "third"]);
+    } finally {
+      afterPersistence.dispose();
+    }
+  } finally {
+    persistence.dispose();
+    peerPersistence.dispose();
+    reload.dispose();
+  }
+});

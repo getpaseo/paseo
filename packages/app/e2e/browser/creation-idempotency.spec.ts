@@ -1944,3 +1944,57 @@ test("consumed plugin metadata clears in a peer before its next new-workspace ta
     await client.close();
   }
 });
+
+test("ordinary new-workspace windows claim one owner before receiving ownership storage events", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const peer = await page.context().newPage();
+  const frames = await loadSessionMessageReaders();
+  const requests: Array<string | undefined> = [];
+  await peer.addInitScript(() => {
+    window.addEventListener("storage", (event) => {
+      if (event.key === "paseo-drafts") event.stopImmediatePropagation();
+    });
+  });
+  for (const window of [page, peer]) {
+    await window.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+      const server = browser.connectToServer();
+      browser.onMessage((frame) => {
+        const message = frames.client(frame);
+        if (message?.type === "workspace.create.request") requests.push(message.idempotencyKey);
+        server.send(frame);
+      });
+      server.onMessage((frame) => browser.send(frame));
+    });
+  }
+  const client = await connectNewWorkspaceDaemonClient();
+  try {
+    await creation.openWorkspaceForm("local");
+    await peer.goto(page.url());
+    await expect(composerLocator(peer)).toBeEditable();
+    await fillComposerDraft(peer, "One shared unresolved creation");
+    await creation.submitPrompt("One shared unresolved creation", "Create");
+    await expect.poll(() => requests.length).toBe(1);
+    await peer.getByRole("button", { name: "Create", exact: true }).click();
+    // Independent windows may replay the request, but must share its daemon identity.
+    await expect.poll(() => requests.length).toBe(2);
+    expect(requests[0]).toBeTruthy();
+    expect(requests[1]).toBe(requests[0]);
+    await startup.release();
+    await creation.expectPromptVisible("One shared unresolved creation");
+    await expect(
+      peer
+        .getByTestId("user-message")
+        .filter({ visible: true, hasText: "One shared unresolved creation" }),
+    ).toBeVisible();
+    expect((await client.fetchAgents()).entries).toHaveLength(1);
+    expect(new Set(requests).size).toBe(1);
+  } finally {
+    await startup.release();
+    await peer.close();
+    await client.close();
+  }
+});

@@ -46,6 +46,7 @@ import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
 import { generateDraftId } from "@/stores/draft-keys";
+import { withCreationAdmissionLock } from "@/composer/draft/creation-admission-lock";
 
 export type { DraftInput, DraftLifecycleState } from "./state";
 
@@ -123,9 +124,28 @@ function cancelStagedDraftText(draftKey: string): void {
 const DRAFT_STORE_STORAGE_KEY = "paseo-drafts";
 
 let gcScheduled = false;
-const draftPersistStorage = createDraftPersistStorage(
-  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema),
+const validatedDraftStorage = createValidatedPersistStorage(
+  AsyncStorage,
+  PersistedDraftStoreSchema,
 );
+const draftPersistStorage = createDraftPersistStorage({
+  ...validatedDraftStorage,
+  setItem: (name, value) =>
+    withCreationAdmissionLock(DRAFT_STORE_STORAGE_KEY, async () => {
+      const saved = await validatedDraftStorage.getItem(name);
+      const current = DraftStoreStateSchema.safeParse(value.state);
+      const previous = DraftStoreStateSchema.safeParse(saved?.state);
+      // Initial migration still owns legacy shapes. Canonical writes retain peer owners
+      // even when their storage events have not reached this window yet.
+      await validatedDraftStorage.setItem(name, {
+        ...value,
+        state:
+          current.success && previous.success
+            ? mergeDraftStoreStates(previous.data, current.data)
+            : value.state,
+      });
+    }),
+});
 
 let finishInitialHydration: () => void;
 let hydrationError: unknown;
@@ -144,16 +164,23 @@ export async function prepareDraftCreation(input: {
     await useDraftStore.persist.rehydrate();
     if (hydrationError !== undefined) throw hydrationError;
   }
-  const store = useDraftStore.getState();
-  const retired =
-    store.creationIdByDraftKey[JSON.stringify([input.serverId, input.draftKey])] === null;
-  const proposedId = retired && !input.reclaimRetired ? generateDraftId() : input.proposedId;
-  const id = store.ensureDraftCreationId({ ...input, proposedId });
-  await draftPersistStorage.checkpoint("paseo-drafts", {
-    state: persistedDraftState(useDraftStore.getState()),
-    version: DRAFT_STORE_VERSION,
-  });
-  return id;
+  return withCreationAdmissionLock(
+    `draft-owner:${JSON.stringify([input.serverId, input.draftKey])}`,
+    async () => {
+      await draftPersistStorage.flush();
+      applyPersistedDraftStorageUpdate(await AsyncStorage.getItem(DRAFT_STORE_STORAGE_KEY));
+      const store = useDraftStore.getState();
+      const retired =
+        store.creationIdByDraftKey[JSON.stringify([input.serverId, input.draftKey])] === null;
+      const proposedId = retired && !input.reclaimRetired ? generateDraftId() : input.proposedId;
+      const id = store.ensureDraftCreationId({ ...input, proposedId });
+      await draftPersistStorage.checkpoint(DRAFT_STORE_STORAGE_KEY, {
+        state: persistedDraftState(useDraftStore.getState()),
+        version: DRAFT_STORE_VERSION,
+      });
+      return id;
+    },
+  );
 }
 
 /** Called under the creation admission lock, so a late terminal cannot detach this start. */

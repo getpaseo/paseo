@@ -176,6 +176,15 @@ export default defineConfig({
     projects: [
       {
         extends: true,
+        resolve: {
+          // Unit stores use the production native mutex; real browser tests use Web Locks.
+          alias: [
+            {
+              find: "@/composer/draft/creation-admission-lock",
+              replacement: path.resolve(__dirname, "src/composer/draft/creation-admission-lock.ts"),
+            },
+          ],
+        },
         test: {
           name: "unit",
           environment: "node",
