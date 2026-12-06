@@ -525,15 +525,15 @@ type UsageProblem =
 
 内置的会话路由：
 
-| 来源         | 会话                                           | 登录存储                                                                                                                                              |
-| ------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude       | `claude`                                       | `CLAUDE_CONFIG_DIR` 或默认位置；在 macOS 上，该目录对应的钥匙串条目优先                                                                               |
-| Claude       | 使用 `anthropic/…` 模型的 `pi`、`omp`          | 该运行环境的 Anthropic 登录存储                                                                                                                       |
-| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置                                                                                                                     |
-| Codex        | 使用 `openai/…` 模型的 `pi`、`opencode`、`omp` | 该运行环境的 OpenAI 登录存储                                                                                                                          |
-| Cursor       | `cursor`                                       | 该会话的 `XDG_CONFIG_HOME`、`APPDATA` 或主目录下 cursor-agent 的 `auth.json`；在 macOS 上默认读取钥匙串，除非设置了 `AGENT_CLI_CREDENTIAL_STORE=file` |
-| Muse         | `muse`                                         | 该会话自己的 Muse 启动配置                                                                                                                            |
-| 其他内置来源 | 任意                                           | 无会话发现                                                                                                                                            |
+| 来源         | 会话                                           | 登录存储                                                                                                                                                                                                  |
+| ------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude       | `claude`                                       | `CLAUDE_CONFIG_DIR` 或默认位置；在 macOS 上，该目录对应的钥匙串条目优先                                                                                                                                   |
+| Claude       | 使用 `anthropic/…` 模型的 `pi`、`omp`          | 该运行环境的 Anthropic 登录存储                                                                                                                                                                           |
+| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置                                                                                                                                                                         |
+| Codex        | 使用 `openai/…` 模型的 `pi`、`opencode`、`omp` | 该运行环境的 OpenAI 登录存储                                                                                                                                                                              |
+| Cursor       | `cursor`、`grok`（Cursor OIDC 登录）           | 该会话主目录下的 `~/.grok/auth.json`（`cursor::session`），或 `XDG_CONFIG_HOME`、`APPDATA`、主目录下 cursor-agent 的 `auth.json`；在 macOS 上默认读取钥匙串，除非设置了 `AGENT_CLI_CREDENTIAL_STORE=file` |
+| Muse         | `muse`                                         | 该会话自己的 Muse 启动配置                                                                                                                                                                                |
+| 其他内置来源 | 任意                                           | 无会话发现                                                                                                                                                                                                |
 
 Claude 会排除 Bedrock、Vertex 以及使用其他 `ANTHROPIC_BASE_URL` 的会话。Codex 会排除设置了 `OPENAI_BASE_URL` 的会话。Cursor 会排除通过 `CURSOR_API_KEY` 或 `CURSOR_AUTH_TOKEN` 验证的会话。
 

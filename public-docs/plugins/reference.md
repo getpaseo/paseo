@@ -706,15 +706,15 @@ time out: the Usage card counts down to `retryAt`, and `paseo usage` prints it. 
 
 Built-in session routes:
 
-| Source                 | Session                                       | Login store                                                                                                                                                    |
-| ---------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude                 | `claude`                                      | `CLAUDE_CONFIG_DIR`, or the default; on macOS, the directory's Keychain entry takes precedence                                                                 |
-| Claude                 | `pi`, `omp` with `anthropic/…` model          | That harness's Anthropic login store                                                                                                                           |
-| Codex                  | `codex`                                       | `CODEX_HOME/auth.json`, or the default                                                                                                                         |
-| Codex                  | `pi`, `opencode`, `omp` with `openai/…` model | That harness's OpenAI login store                                                                                                                              |
-| Cursor                 | `cursor`                                      | cursor-agent's `auth.json` for that session's `XDG_CONFIG_HOME`, `APPDATA`, or home directory; on macOS, the Keychain unless `AGENT_CLI_CREDENTIAL_STORE=file` |
-| Muse                   | `muse`                                        | That session's own Muse launch/config                                                                                                                          |
-| Other built-in sources | Any                                           | No session discovery                                                                                                                                           |
+| Source                 | Session                                       | Login store                                                                                                                                                                                               |
+| ---------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude                 | `claude`                                      | `CLAUDE_CONFIG_DIR`, or the default; on macOS, the directory's Keychain entry takes precedence                                                                                                            |
+| Claude                 | `pi`, `omp` with `anthropic/…` model          | That harness's Anthropic login store                                                                                                                                                                      |
+| Codex                  | `codex`                                       | `CODEX_HOME/auth.json`, or the default                                                                                                                                                                    |
+| Codex                  | `pi`, `opencode`, `omp` with `openai/…` model | That harness's OpenAI login store                                                                                                                                                                         |
+| Cursor                 | `cursor`, `grok` (Cursor OIDC login)          | `~/.grok/auth.json` (`cursor::session`) or cursor-agent's `auth.json` for that session's `XDG_CONFIG_HOME`, `APPDATA`, or home directory; on macOS, the Keychain unless `AGENT_CLI_CREDENTIAL_STORE=file` |
+| Muse                   | `muse`                                        | That session's own Muse launch/config                                                                                                                                                                     |
+| Other built-in sources | Any                                           | No session discovery                                                                                                                                                                                      |
 
 Claude excludes Bedrock, Vertex, and foreign `ANTHROPIC_BASE_URL` sessions. Codex excludes sessions
 with `OPENAI_BASE_URL` set. Cursor excludes sessions that authenticate with `CURSOR_API_KEY` or
