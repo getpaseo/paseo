@@ -51,8 +51,8 @@ export function useKeyboardShortcuts(options: KeyboardShortcutsOptions) {
   useEffect(() => {
     const publish = (chordState?: RegistryChordState) =>
       publishKeyboardPolicy({ bindings, chordState, isMac, usesDesktopBindings, enabled });
-    publish();
     let previous = keybindings.getChordState();
+    publish(previous);
     return keybindings.subscribe(() => {
       const next = keybindings.getChordState();
       if (next === previous) return;
