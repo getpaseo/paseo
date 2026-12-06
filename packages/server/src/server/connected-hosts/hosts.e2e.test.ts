@@ -1630,6 +1630,18 @@ test(
       serverId,
       workspaces: [expect.objectContaining({ workspaceId: destination.workspaceId })],
     });
+    expect(
+      await call("inspect_workspace", { serverId, workspaceId: destination.workspaceId }),
+    ).toMatchObject({
+      serverId,
+      workspaceId: destination.workspaceId,
+      cwd: b.staticDir,
+    });
+    expect(await call("inspect_workspace", {})).toMatchObject({
+      serverId: directory.self.serverId,
+      workspaceId: workspace.id,
+      cwd: a.staticDir,
+    });
     const self = await call("create_agent", {
       title: "Self child",
       provider: "claude/claude-test",
@@ -1698,14 +1710,14 @@ test(
     expect(await call("list_agents", { serverId })).toMatchObject({
       serverId,
       agents: expect.arrayContaining([
-        expect.objectContaining({ id: remote.agentId, title: "B child", cwd: b.staticDir }),
+        expect.objectContaining({ agentId: remote.agentId, title: "B child", cwd: b.staticDir }),
       ]),
     });
     expect(await call("list_agents", {})).toMatchObject({
       serverId: directory.self.serverId,
       agents: expect.arrayContaining([
         expect.objectContaining({
-          id: remote.agentId,
+          agentId: remote.agentId,
           title: "Unrelated equal ID on A",
           cwd: a.staticDir,
         }),
@@ -1754,7 +1766,7 @@ test(
       expect(await call("list_agents", selector)).toMatchObject({
         serverId: directory.self.serverId,
         agents: expect.arrayContaining([
-          expect.objectContaining({ id: self.agentId, title: "Self child" }),
+          expect.objectContaining({ agentId: self.agentId, title: "Self child" }),
         ]),
       });
       await expect
@@ -1909,7 +1921,7 @@ test(
     expect(task.content).toEqual([
       expect.objectContaining({
         type: "text",
-        text: expect.stringContaining('"deliveryStatus": "queued"'),
+        text: expect.stringContaining('"deliveryStatus":"queued"'),
       }),
     ]);
     expect(task.structuredContent).toMatchObject({
