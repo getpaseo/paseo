@@ -21,6 +21,8 @@ export interface UsageSource {
   id: string;
   label: string;
   icon?: string;
+  /** Provider whose resolved launch this source owns and may receive during discovery. */
+  provider?: string;
   /** Provider IDs associated with this source, used for default visibility and scoped host discovery. */
   providers?: readonly string[];
   /** "manual" fetches only on an explicit refresh; absent means "automatic". */
@@ -41,11 +43,16 @@ interface KnownReport {
   label?: string;
 }
 
+interface AgentScopeReports {
+  sessionIdentity: string;
+  reports: Map<string, KnownReport>;
+}
+
 interface TargetScope {
   at: number;
   usedAt: number;
   reports: Map<string, KnownReport>;
-  listeners: Set<() => void>;
+  listeners: Set<(discoveredReports?: ReadonlyMap<string, UsageReport>) => void>;
 }
 
 export interface AgentUsageLookup {
@@ -64,11 +71,21 @@ interface DiscoverOptions {
   scope: UsageScope;
   /** When set, dispatch ONLY to usage sources whose declared `providers` includes this ID. */
   matchProvider?: string;
+  /** When set, dispatch ONLY to usage sources that own this provider (`source.provider`). */
+  ownerProvider?: string;
+  /** When true with `matchProvider`, skip sources that already received an `ownerProvider` scope. */
+  excludeOwner?: boolean;
   /** Names logins discovered in this scope; defaults to the account's harness or source label. */
   harness?: string;
   /** This scope's last result; a source whose discovery fails keeps its accounts from it. */
   previous?: ReadonlyMap<string, KnownReport>;
-  onSource?: (source: UsageSource, reports: Map<string, KnownReport>) => void;
+  /** Request-scoped collector for reports already returned by discovery; never persisted. */
+  discoveredReports?: Map<string, UsageReport>;
+  onSource?: (
+    source: UsageSource,
+    reports: Map<string, KnownReport>,
+    discoveredReports: ReadonlyMap<string, UsageReport>,
+  ) => void;
 }
 
 interface PresentReportOptions {
@@ -116,7 +133,8 @@ export class UsageSourceRegistry {
   private readonly known = new Map<string, KnownReport>();
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
-  private readonly byAgent = new Map<string, Map<string, KnownReport>>();
+  private readonly byAgent = new Map<string, AgentScopeReports>();
+  private readonly discoveryReportedSources = new Set<string>();
   private readonly byTarget = new Map<string, TargetScope>();
   private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
   private readonly cache = new Map<
@@ -152,9 +170,10 @@ export class UsageSourceRegistry {
   unregister(id: string): void {
     const prefix = `${id}:`;
     this.sources.delete(id);
+    this.discoveryReportedSources.delete(id);
     deletePrefixed(this.defaults, prefix);
     for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
-    for (const reports of this.byAgent.values()) deletePrefixed(reports, prefix);
+    for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
     deletePrefixed(this.known, prefix);
     deletePrefixed(this.cache, prefix);
     deletePrefixed(this.successful, prefix);
@@ -183,7 +202,7 @@ export class UsageSourceRegistry {
     const reports =
       this.listeners.size > 0 || this.byTarget.size > 0
         ? await this.observedReports(agentId)
-        : (this.byAgent.get(agentId) ?? new Map<string, KnownReport>());
+        : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
     for (const [id, report] of reports) {
       if (
         report.source.id === observation.sourceId &&
@@ -194,7 +213,7 @@ export class UsageSourceRegistry {
   }
 
   private async observedReports(agentId: string): Promise<Map<string, KnownReport>> {
-    const listed = this.byAgent.get(agentId);
+    const listed = this.byAgent.get(agentId)?.reports;
     if (listed) return listed;
     const session = this.agents.usageSession(agentId);
     if (!session) {
@@ -244,45 +263,48 @@ export class UsageSourceRegistry {
     if (options.agentId !== undefined && options.reportIds !== undefined)
       throw new Error("agentId and reportIds cannot be combined");
     this.pruneAgents();
-    let ids: string[];
-    let reports = this.known;
-    if (options.agentId !== undefined) {
-      if (!this.agents.hasAgent(options.agentId))
-        throw new Error(`Unknown agent: ${options.agentId}`);
-      reports = await this.discoverAgent(options.agentId);
-      this.mergeKnown();
-      ids = [...reports.keys()];
-    } else if (options.reportIds !== undefined) {
-      reports = new Map(this.known);
+    const checkProvider =
+      options.agentId === undefined
+        ? this.createProviderActivityChecker(options.forceRefresh)
+        : undefined;
+    if (options.reportIds !== undefined) {
+      const reports = new Map(this.known);
       for (const target of this.byTarget.values()) {
         for (const [id, report] of target.reports) {
           if (!reports.has(id)) reports.set(id, report);
         }
       }
-      ids = options.reportIds;
-    } else {
-      const [defaults] = await Promise.all([
-        this.discoverHost(),
-        ...[...this.byAgent.keys()].map((agentId) => this.discoverAgent(agentId)),
-      ]);
-      this.defaults = defaults;
-      this.mergeKnown();
-      ids = [...this.known.keys()];
+      return this.fetchReportEntries(
+        [...new Set(options.reportIds)],
+        reports,
+        options,
+        checkProvider,
+      );
     }
-    const uniqueIds = [...new Set(ids)];
-    const checkProvider =
-      options.agentId === undefined
-        ? this.createProviderActivityChecker(options.forceRefresh)
-        : undefined;
+    if (options.agentId !== undefined) {
+      if (!this.agents.hasAgent(options.agentId))
+        throw new Error(`Unknown agent: ${options.agentId}`);
+      return this.listAgentReports(options.agentId, options);
+    }
+    return this.listHostReports(options, checkProvider);
+  }
+
+  private fetchReportEntries(
+    ids: readonly string[],
+    reports: ReadonlyMap<string, KnownReport>,
+    options: ListUsageReportsOptions,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+    discoveredReports?: ReadonlyMap<string, UsageReport>,
+  ): Promise<UsageReportEntry[]> {
     return Promise.all(
-      uniqueIds.flatMap((id) => {
+      ids.flatMap((id) => {
         const known = reports.get(id);
         if (!known) return [];
         // Resolve each report's provider hint alongside its fetch so a slow provider probe
         // never blocks unrelated reports from fetching or streaming.
         return [
           Promise.all([
-            this.fetchId(id, known, options.forceRefresh),
+            this.fetchId(id, known, options.forceRefresh, discoveredReports),
             this.resolveDefaultEnabled(known, checkProvider),
           ]).then(([entry, defaultEnabled]) => {
             const presented = presentReport({ entry, known });
@@ -294,6 +316,195 @@ export class UsageSourceRegistry {
         ];
       }),
     );
+  }
+
+  private async listAgentReports(
+    agentId: string,
+    options: ListUsageReportsOptions,
+  ): Promise<UsageReportEntry[]> {
+    const session = this.agents.usageSession(agentId);
+    if (!session) {
+      this.byAgent.delete(agentId);
+      this.mergeKnown();
+      return [];
+    }
+    const existing = this.byAgent.get(agentId);
+    const previous =
+      existing?.sessionIdentity === agentSessionIdentity(session) ? existing.reports : undefined;
+    const sources = [...this.sources.values()];
+    const perSource = await Promise.all(
+      sources.map(async (source) => {
+        const discoveredReports = new Map<string, UsageReport>();
+        const reports = await this.discoverSource(source, {
+          scope: {
+            kind: "session",
+            provider: session.provider,
+            model: session.model,
+            env: session.env,
+            launch: session.launch,
+          },
+          previous,
+          discoveredReports,
+        });
+        if (this.sources.get(source.id) !== source || !this.sessionMatches(agentId, session)) {
+          return [];
+        }
+        this.writeAgentSourceReports(agentId, session, source.id, reports);
+        this.mergeSourceKnown(source.id);
+        return this.fetchReportEntries(
+          [...reports.keys()],
+          reports,
+          options,
+          undefined,
+          discoveredReports,
+        );
+      }),
+    );
+    if (!this.sessionMatches(agentId, session)) {
+      this.clearStaleAgentSession(agentId, session);
+      this.mergeKnown();
+      return [];
+    }
+    this.mergeKnown();
+    return perSource.flat();
+  }
+
+  private async listHostReports(
+    options: ListUsageReportsOptions,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+  ): Promise<UsageReportEntry[]> {
+    const hostScopes = this.uniqueHostScopes();
+    const previousScopes = new Map(this.defaultsByScope);
+    const activeAgents: Array<{
+      agentId: string;
+      session: AgentUsageSession;
+      previous: Map<string, KnownReport> | undefined;
+    }> = [];
+    for (const agentId of this.byAgent.keys()) {
+      const session = this.agents.usageSession(agentId);
+      if (!session) {
+        this.byAgent.delete(agentId);
+        continue;
+      }
+      const existing = this.byAgent.get(agentId);
+      const previous =
+        existing?.sessionIdentity === agentSessionIdentity(session) ? existing.reports : undefined;
+      activeAgents.push({ agentId, session, previous });
+    }
+
+    // Start discovery in scope order (preserving dispatch ordering across sources) while
+    // settling and streaming each source independently so a slow or hung CLI source
+    // (e.g. a stalled OMP command) never delays already-discovered reports from other sources.
+    const sources = [...this.sources.values()];
+    const scopeTasksBySource = new Map<
+      string,
+      Array<Promise<readonly [string, Map<string, KnownReport>]>>
+    >();
+    const agentTasksBySource = new Map<
+      string,
+      Array<
+        Promise<{
+          agentId: string;
+          session: AgentUsageSession;
+          reports: Map<string, KnownReport>;
+        }>
+      >
+    >();
+    const discoveredBySource = new Map<string, Map<string, UsageReport>>();
+    for (const source of sources) {
+      scopeTasksBySource.set(source.id, []);
+      agentTasksBySource.set(source.id, []);
+      discoveredBySource.set(source.id, new Map());
+    }
+    for (const [key, entry] of hostScopes) {
+      for (const source of sources) {
+        if (!this.matchesDiscoveryTarget(source, entry)) continue;
+        const discoveredReports = discoveredBySource.get(source.id)!;
+        scopeTasksBySource.get(source.id)!.push(
+          this.discoverSource(source, {
+            ...entry,
+            previous: previousScopes.get(key),
+            discoveredReports,
+          }).then((reports) => [key, reports] as const),
+        );
+      }
+    }
+    for (const { agentId, session, previous } of activeAgents) {
+      for (const source of sources) {
+        const discoveredReports = discoveredBySource.get(source.id)!;
+        agentTasksBySource.get(source.id)!.push(
+          this.discoverSource(source, {
+            scope: {
+              kind: "session",
+              provider: session.provider,
+              model: session.model,
+              env: session.env,
+              launch: session.launch,
+            },
+            previous,
+            discoveredReports,
+          }).then((reports) => ({ agentId, session, reports })),
+        );
+      }
+    }
+
+    const perSource = await Promise.all(
+      sources.map(async (source) => {
+        const discoveredReports = discoveredBySource.get(source.id)!;
+        const [scopeResults, agentResults] = await Promise.all([
+          Promise.all(scopeTasksBySource.get(source.id)!),
+          Promise.all(agentTasksBySource.get(source.id)!),
+        ]);
+        if (this.sources.get(source.id) !== source) return [];
+
+        const prefix = `${source.id}:`;
+        const sourceDefaults = new Map<string, KnownReport>();
+        for (const [key, reports] of scopeResults) {
+          let stored = this.defaultsByScope.get(key);
+          if (!stored) {
+            stored = new Map();
+            this.defaultsByScope.set(key, stored);
+          }
+          replacePrefixed(stored, prefix, reports);
+          mergeReports({ into: sourceDefaults, reports });
+        }
+        for (const [key, stored] of this.defaultsByScope) {
+          if (!hostScopes.has(key)) deletePrefixed(stored, prefix);
+        }
+        replacePrefixed(this.defaults, prefix, sourceDefaults);
+
+        for (const { agentId, session, reports } of agentResults) {
+          if (!this.sessionMatches(agentId, session)) continue;
+          this.writeAgentSourceReports(agentId, session, source.id, reports);
+        }
+
+        const sourceKnown = this.mergeSourceKnown(source.id);
+        return this.fetchReportEntries(
+          [...sourceKnown.keys()],
+          sourceKnown,
+          options,
+          checkProvider,
+          discoveredReports,
+        );
+      }),
+    );
+
+    for (const key of previousScopes.keys()) {
+      if (!hostScopes.has(key)) this.defaultsByScope.delete(key);
+    }
+    const defaults = new Map<string, KnownReport>();
+    for (const key of hostScopes.keys()) {
+      const scoped = this.defaultsByScope.get(key);
+      if (scoped) mergeReports({ into: defaults, reports: scoped });
+    }
+    this.defaults = defaults;
+    for (const { agentId, session } of activeAgents) {
+      if (!this.sessionMatches(agentId, session)) {
+        this.clearStaleAgentSession(agentId, session);
+      }
+    }
+    this.mergeKnown();
+    return perSource.flat();
   }
 
   /** Resolve launch scopes without adding their accounts to the host usage list. */
@@ -368,7 +579,7 @@ export class UsageSourceRegistry {
     const hadReports = current.reports.size > 0;
     let output: TargetUsageReport[] = [];
     const pending = new Map<string, Promise<void>>();
-    const update = () => {
+    const update = (discoveredReports?: ReadonlyMap<string, UsageReport>) => {
       output = [];
       for (const [id, known] of current.reports) {
         if (this.sources.get(known.source.id) !== known.source) continue;
@@ -407,7 +618,7 @@ export class UsageSourceRegistry {
             account: known.label,
           });
         if (!fresh && known.source.refresh !== "manual" && !pending.has(cacheKey)) {
-          const request = this.fetchId(id, known).then((entry) => {
+          const request = this.fetchId(id, known, false, discoveredReports).then((entry) => {
             const position = output.findIndex((report) => report.id === id);
             if (position >= 0) {
               output[position] = {
@@ -433,12 +644,12 @@ export class UsageSourceRegistry {
         discovery = this.discover({
           scope,
           previous: new Map(current.reports),
-          onSource: (source, reports) => {
+          onSource: (source, reports, sourceReports) => {
             if (this.byTarget.get(key) !== current || this.sources.get(source.id) !== source)
               return;
             deletePrefixed(current.reports, `${source.id}:`);
             for (const [id, report] of reports) current.reports.set(id, report);
-            for (const listener of current.listeners) listener();
+            for (const listener of current.listeners) listener(sourceReports);
           },
         }).then((reports) => {
           if (this.targetDiscovery.get(key) === discovery) {
@@ -494,21 +705,42 @@ export class UsageSourceRegistry {
       launch,
     } of this.agents.providerEnvironments?.() ?? []) {
       const sanitizedEnv = selectProviderUsageEnv({ provider, env, configuredEnvKeys, launch });
+      if (provider === "omp") {
+        // OMP usage executes the configured CLI with its provider environment (e.g. auth broker
+        // or custom binary/profile). Dispatch this launch ONLY to the owning OMP usage source;
+        // non-owner sources still receive only the sanitized locator env below.
+        scopes.push({
+          scope: {
+            kind: "session",
+            provider,
+            env: sanitizedEnv ?? {},
+            launch: {
+              command: launch?.command ?? provider,
+              args: launch?.args ?? [],
+              env,
+            },
+          },
+          ownerProvider: provider,
+          harness: label,
+        });
+      }
       if (!sanitizedEnv) continue;
       scopes.push({
         scope: { kind: "session", provider, env: sanitizedEnv },
         matchProvider: provider,
+        ...(provider === "omp" ? { excludeOwner: true } : {}),
         harness: label,
       });
     }
     return scopes;
   }
 
-  private async discoverHost(): Promise<Map<string, KnownReport>> {
+  private uniqueHostScopes(): Map<string, DiscoverOptions> {
     // A configured provider's own locator env can name a login the daemon's default env doesn't,
     // so discover it before any of its agents run. The host's global logins come first in each
     // account's fallback order. Configured-provider scopes are dispatched ONLY to sources whose
-    // declared `providers` includes that provider's base ID and carry ONLY allowlisted locator vars.
+    // declared `providers` includes that provider's base ID and carry ONLY allowlisted locator vars,
+    // except CLI-owned launch scopes which go ONLY to the trusted owning source (`source.provider`).
     const scopes: DiscoverOptions[] = [
       { scope: { kind: "global" } },
       ...this.configuredProviderScopes(),
@@ -517,22 +749,14 @@ export class UsageSourceRegistry {
     // and keeps its own last result across transient discovery failures.
     const unique = new Map<string, DiscoverOptions>();
     for (const entry of scopes) {
-      const key = canonicalJson(entry.scope);
+      const key = canonicalJson({
+        scope: entry.scope,
+        ...(entry.ownerProvider ? { ownerProvider: entry.ownerProvider } : {}),
+        ...(entry.excludeOwner ? { excludeOwner: true } : {}),
+      });
       if (!unique.has(key)) unique.set(key, entry);
     }
-    const previous = this.defaultsByScope;
-    const settled = await Promise.all(
-      [...unique].map(
-        async ([key, entry]) =>
-          [key, await this.discover({ ...entry, previous: previous.get(key) })] as const,
-      ),
-    );
-    this.defaultsByScope = new Map(settled);
-    const defaults = new Map<string, KnownReport>();
-    for (const scoped of this.defaultsByScope.values()) {
-      mergeReports({ into: defaults, reports: scoped });
-    }
-    return defaults;
+    return unique;
   }
 
   private hintedProviders(known: KnownReport): string[] {
@@ -581,39 +805,61 @@ export class UsageSourceRegistry {
     this.mergeKnown();
   }
 
-  private async discoverAgent(agentId: string): Promise<Map<string, KnownReport>> {
-    const session = this.agents.usageSession(agentId);
-    if (!session) {
-      this.byAgent.delete(agentId);
-      return new Map();
-    }
-    const previous = this.byAgent.get(agentId);
-    const reports = await this.discover({
-      scope: {
-        kind: "session",
-        provider: session.provider,
-        model: session.model,
-        env: session.env,
-        launch: session.launch,
-      },
-    });
+  private sessionMatches(agentId: string, session: AgentUsageSession): boolean {
     const current = this.agents.usageSession(agentId);
-    if (
-      current?.sessionKey !== session.sessionKey ||
-      current.provider !== session.provider ||
-      current.model !== session.model
-    ) {
-      if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
-      return new Map();
-    }
+    return (
+      current?.sessionKey === session.sessionKey &&
+      current.provider === session.provider &&
+      current.model === session.model
+    );
+  }
 
-    this.byAgent.set(agentId, reports);
-    return reports;
+  private writeAgentSourceReports(
+    agentId: string,
+    session: AgentUsageSession,
+    sourceId: string,
+    reports: ReadonlyMap<string, KnownReport>,
+  ): void {
+    const identity = agentSessionIdentity(session);
+    let entry = this.byAgent.get(agentId);
+    if (!entry || entry.sessionIdentity !== identity) {
+      entry = { sessionIdentity: identity, reports: new Map() };
+      this.byAgent.set(agentId, entry);
+    }
+    replacePrefixed(entry.reports, `${sourceId}:`, reports);
+  }
+
+  private clearStaleAgentSession(agentId: string, session: AgentUsageSession): void {
+    const entry = this.byAgent.get(agentId);
+    if (entry?.sessionIdentity === agentSessionIdentity(session)) {
+      this.byAgent.delete(agentId);
+    }
+  }
+
+  private mergeSourceKnown(sourceId: string): Map<string, KnownReport> {
+    const prefix = `${sourceId}:`;
+    const merged = new Map<string, KnownReport>();
+    for (const reports of [
+      this.defaults,
+      ...[...this.byAgent.values()].map((agent) => agent.reports),
+    ]) {
+      mergeReports({
+        into: merged,
+        reports: [...reports].filter(
+          ([id, report]) => id.startsWith(prefix) && this.sources.get(sourceId) === report.source,
+        ),
+      });
+    }
+    replacePrefixed(this.known, prefix, merged);
+    return merged;
   }
 
   private mergeKnown(): void {
     this.known.clear();
-    for (const reports of [this.defaults, ...this.byAgent.values()]) {
+    for (const reports of [
+      this.defaults,
+      ...[...this.byAgent.values()].map((agent) => agent.reports),
+    ]) {
       mergeReports({
         into: this.known,
         reports: [...reports].filter(
@@ -633,62 +879,145 @@ export class UsageSourceRegistry {
       [
         this.known,
         this.defaults,
-        ...this.byAgent.values(),
+        ...[...this.byAgent.values()].map((agent) => agent.reports),
         ...[...this.byTarget.values()].map((target) => target.reports),
       ].flatMap((reports) => [...reports].map(([id, report]) => resultKey(id, report))),
     );
   }
 
+  private matchesDiscoveryTarget(
+    source: UsageSource,
+    {
+      ownerProvider,
+      matchProvider,
+      excludeOwner,
+    }: Pick<DiscoverOptions, "ownerProvider" | "matchProvider" | "excludeOwner">,
+  ): boolean {
+    if (ownerProvider) return source.provider === ownerProvider;
+    if (matchProvider) {
+      return Boolean(
+        source.providers?.includes(matchProvider) &&
+        !(excludeOwner && source.provider === matchProvider),
+      );
+    }
+    return true;
+  }
+
+  private preserveFailedDiscovery(
+    source: UsageSource,
+    previous: ReadonlyMap<string, KnownReport>,
+    errorMessage: string,
+    sourceReports: Map<string, UsageReport>,
+    discoveredReports?: Map<string, UsageReport>,
+  ): Map<string, KnownReport> {
+    const preserved = new Map<string, KnownReport>();
+    for (const [id, report] of previous) {
+      if (report.source !== source) continue;
+      preserved.set(id, report);
+      // Sources whose discovery already executes the quota command should not immediately
+      // run the same failing/stalled command a second time during the fetch stage.
+      if (this.discoveryReportedSources.has(source.id)) {
+        const failed: UsageReport = { status: "error", error: errorMessage };
+        for (const login of report.logins) {
+          const reportKey = loginReportKey(source.id, login.input);
+          sourceReports.set(reportKey, failed);
+          discoveredReports?.set(reportKey, failed);
+        }
+      }
+    }
+    return preserved;
+  }
+
+  private async discoverSource(
+    source: UsageSource,
+    {
+      scope,
+      harness,
+      previous = new Map(),
+      discoveredReports,
+      onSource,
+    }: Pick<DiscoverOptions, "scope" | "harness" | "previous" | "discoveredReports" | "onSource">,
+  ): Promise<Map<string, KnownReport>> {
+    const reports = new Map<string, KnownReport>();
+    const sourceReports = new Map<string, UsageReport>();
+    const sourceScope =
+      scope.kind === "session" && scope.launch && source.provider !== scope.provider
+        ? {
+            kind: "session" as const,
+            provider: scope.provider,
+            model: scope.model,
+            env: scope.env,
+          }
+        : scope;
+    try {
+      const accounts = z
+        .array(
+          z.object({
+            key: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
+            label: z.string().optional(),
+            harness: z.string().min(1).optional(),
+            provider: z.string().min(1).optional(),
+            input: z.json(),
+            report: UsageReportSchema.optional(),
+          }),
+        )
+        .parse(await source.discover(sourceScope));
+      for (const account of accounts) {
+        const id = `${source.id}:${account.key}`;
+        const known = reports.get(id);
+        // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
+        const login: Login = {
+          input: account.input,
+          harness: harness ?? account.harness ?? source.label,
+          ...(account.provider ? { provider: account.provider } : {}),
+        };
+        if (account.report !== undefined) {
+          this.discoveryReportedSources.add(source.id);
+          const reportKey = loginReportKey(source.id, account.input);
+          sourceReports.set(reportKey, account.report);
+          discoveredReports?.set(reportKey, account.report);
+        }
+        if (known) {
+          if (!known.logins.some((existing) => sameLogin(existing, login)))
+            known.logins.push(login);
+        } else reports.set(id, { source, logins: [login], label: account.label });
+      }
+    } catch (error) {
+      this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
+      const message = error instanceof Error ? error.message : String(error);
+      // A failed store read does not confirm removal. Agent session discovery has no previous
+      // mapping because a resumed agent may use a different launch environment.
+      for (const [id, report] of this.preserveFailedDiscovery(
+        source,
+        previous,
+        message,
+        sourceReports,
+        discoveredReports,
+      )) {
+        reports.set(id, report);
+      }
+    }
+    onSource?.(source, reports, sourceReports);
+    return reports;
+  }
+
   private async discover({
     scope,
     matchProvider,
+    ownerProvider,
+    excludeOwner,
     harness,
     previous = new Map(),
+    discoveredReports,
     onSource,
   }: DiscoverOptions): Promise<Map<string, KnownReport>> {
-    const targets = matchProvider
-      ? [...this.sources.values()].filter((source) => source.providers?.includes(matchProvider))
-      : [...this.sources.values()];
+    const targets = [...this.sources.values()].filter((source) =>
+      this.matchesDiscoveryTarget(source, { ownerProvider, matchProvider, excludeOwner }),
+    );
     const discovered = await Promise.all(
-      targets.map(async (source) => {
-        const reports = new Map<string, KnownReport>();
-        try {
-          const accounts = z
-            .array(
-              z.object({
-                key: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
-                label: z.string().optional(),
-                harness: z.string().min(1).optional(),
-                provider: z.string().min(1).optional(),
-                input: z.json(),
-              }),
-            )
-            .parse(await source.discover(scope));
-          for (const account of accounts) {
-            const id = `${source.id}:${account.key}`;
-            const known = reports.get(id);
-            // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
-            const login: Login = {
-              input: account.input,
-              harness: harness ?? account.harness ?? source.label,
-              ...(account.provider ? { provider: account.provider } : {}),
-            };
-            if (known) {
-              if (!known.logins.some((existing) => sameLogin(existing, login)))
-                known.logins.push(login);
-            } else reports.set(id, { source, logins: [login], label: account.label });
-          }
-        } catch (error) {
-          this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
-          // A failed store read does not confirm removal. Agent session discovery has no previous
-          // mapping because a resumed agent may use a different launch environment.
-          for (const [id, report] of previous) {
-            if (report.source === source) reports.set(id, report);
-          }
-        }
-        onSource?.(source, reports);
-        return reports;
-      }),
+      targets.map((source) =>
+        this.discoverSource(source, { scope, harness, previous, discoveredReports, onSource }),
+      ),
     );
     const merged = new Map<string, KnownReport>();
     for (const reports of discovered) {
@@ -729,7 +1058,12 @@ export class UsageSourceRegistry {
     };
   }
 
-  private fetchId(id: string, known: KnownReport, forceRefresh = false): Promise<UsageReportEntry> {
+  private fetchId(
+    id: string,
+    known: KnownReport,
+    forceRefresh = false,
+    discoveredReports?: ReadonlyMap<string, UsageReport>,
+  ): Promise<UsageReportEntry> {
     const cacheKey = resultKey(id, known);
     const cached = this.cache.get(cacheKey);
     if (!forceRefresh && cached && this.now() < cached.staleAt)
@@ -740,7 +1074,7 @@ export class UsageSourceRegistry {
       return Promise.resolve(this.notFetched(id, known));
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
-      const outcome = await this.fetchWithFallback(known);
+      const outcome = await this.fetchWithFallback(known, discoveredReports);
       const completedAt = new Date(this.now()).toISOString();
       const entry: UsageReportEntry = {
         id,
@@ -836,12 +1170,16 @@ export class UsageSourceRegistry {
 
   private async fetchWithFallback(
     known: KnownReport,
+    discoveredReports?: ReadonlyMap<string, UsageReport>,
   ): Promise<Pick<UsageReportEntry, "report" | "loginErrors">> {
     // Start each login within the same deadline window, then prefer discovery order.
     // Sequential deadlines can exceed the client's RPC timeout before all errors arrive.
-    const attempts = known.logins.map((login) =>
-      this.fetchBeforeDeadline(known.source, login.input),
-    );
+    const attempts = known.logins.map((login) => {
+      const discovered = discoveredReports?.get(loginReportKey(known.source.id, login.input));
+      return discovered
+        ? Promise.resolve(discovered)
+        : this.fetchBeforeDeadline(known.source, login.input);
+    });
     const loginErrors: NonNullable<UsageReportEntry["loginErrors"]> = [];
     for (const [index, login] of known.logins.entries()) {
       const report = await attempts[index]!;
@@ -933,6 +1271,15 @@ function deletePrefixed(map: Map<string, unknown>, prefix: string): void {
   }
 }
 
+function replacePrefixed<T>(
+  map: Map<string, T>,
+  prefix: string,
+  entries: ReadonlyMap<string, T>,
+): void {
+  deletePrefixed(map, prefix);
+  for (const [key, value] of entries) map.set(key, value);
+}
+
 /** The report with observed windows/balances/plan merged, or null when nothing matched. */
 function mergeObservedReport(
   report: Extract<UsageReport, { status: "available" }>,
@@ -981,6 +1328,14 @@ function mergeObservedReport(
 // The harness only names a login, so the scope that finds it first decides what it is called.
 function sameLogin(a: Login, b: Login): boolean {
   return canonicalJson(a.input) === canonicalJson(b.input);
+}
+
+function loginReportKey(sourceId: string, input: unknown): string {
+  return `${sourceId}:${canonicalJson(input)}`;
+}
+
+function agentSessionIdentity(session: AgentUsageSession): string {
+  return `${session.sessionKey}\0${session.provider}\0${session.model ?? ""}`;
 }
 
 function canonicalJson(value: unknown): string {
