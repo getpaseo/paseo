@@ -1560,6 +1560,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Optical nudge: center the chevron glyph on the title text's x-height.
   sublistChevron: {
+    width: 14,
+    height: 14,
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",

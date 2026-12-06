@@ -164,12 +164,25 @@ describe("CommandCenterResultRow", () => {
     );
 
     const row = getByTestId("row-long-sublist");
-    const chevron = row.querySelector('[data-testid="command-center-sublist-chevron"]');
-    const trailing = row.querySelector('[data-testid="command-center-row-trailing"]');
+    const titleEl = row.querySelector<HTMLElement>('[dir="auto"]');
+    const chevron = row.querySelector<HTMLElement>(
+      '[data-testid="command-center-sublist-chevron"]',
+    );
+    const trailing = row.querySelector<HTMLElement>('[data-testid="command-center-row-trailing"]');
+    expect(titleEl).not.toBeNull();
     expect(chevron).not.toBeNull();
     expect(trailing).not.toBeNull();
-    expect(chevron!.getBoundingClientRect().right).toBeLessThanOrEqual(
-      trailing!.getBoundingClientRect().left,
-    );
+
+    const titleStyle = getComputedStyle(titleEl!);
+    expect(titleStyle.textOverflow).toBe("ellipsis");
+    expect(titleStyle.overflow).toBe("hidden");
+    expect(titleEl!.scrollWidth).toBeGreaterThan(titleEl!.clientWidth);
+
+    const titleRect = titleEl!.getBoundingClientRect();
+    const chevronRect = chevron!.getBoundingClientRect();
+    const trailingRect = trailing!.getBoundingClientRect();
+    expect(chevronRect.width).toBe(14);
+    expect(titleRect.right).toBeLessThan(chevronRect.left);
+    expect(chevronRect.right).toBeLessThanOrEqual(trailingRect.left);
   });
 });
