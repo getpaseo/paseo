@@ -139,6 +139,14 @@ test("resuming Codex restores child descriptors and complete messages without hi
                         agentThreadId: "child",
                         agentPath: "explore",
                       },
+                      {
+                        type: "collabAgentToolCall",
+                        id: "wait",
+                        tool: "wait",
+                        status: "completed",
+                        receiverThreadIds: ["child"],
+                        agentsStates: { child: { status: "completed" } },
+                      },
                     ]
                   : [{ type: "agentMessage", id: "message", text: "Complete child answer" }],
             },

@@ -3093,6 +3093,14 @@ class ClaudeAgentSession implements AgentSession {
     yield* providerSubagentEvents;
   }
 
+  /** The resumed transcript's child events, left in place for `streamHistory` to replay. */
+  async readProviderSubagentHistory(): Promise<
+    readonly Extract<AgentStreamEvent, { type: "provider_subagent" }>[]
+  > {
+    await this.ensureHistoryReady();
+    return [...this.persistedProviderSubagentEvents];
+  }
+
   async getAvailableModes(): Promise<AgentMode[]> {
     return this.availableModes;
   }

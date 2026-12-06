@@ -864,6 +864,14 @@ export interface AgentSession {
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(callback: (event: AgentStreamEvent) => void): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
+  /**
+   * The provider child events of the history `streamHistory` replays, read without consuming that
+   * replay. Paseo uses it to end children a stopped runtime left running. Leave it out when the
+   * history cannot be read again cheaply.
+   */
+  readProviderSubagentHistory?(): Promise<
+    readonly Extract<AgentStreamEvent, { type: "provider_subagent" }>[]
+  >;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
   getCurrentMode(): Promise<string | null>;

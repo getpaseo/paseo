@@ -869,7 +869,11 @@ function codexAgentItem(text: string) {
 
 // An AgentManager over a real Codex provider whose every spawn gets a fresh fake
 // app-server serving `threads` from thread/read.
-function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry?: AgentStorage) {
+function createReopenableCodexAgent(
+  threads: Record<string, unknown[]>,
+  registry?: AgentStorage,
+  timeline?: AgentTimeline,
+) {
   const appServers: FakeCodexAppServer[] = [];
   const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
     appServerProcess: createFakeCodexAppServerProcess(() => {
@@ -904,6 +908,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
   const manager = new AgentManager({
     clients: { codex: client },
     registry,
+    timeline,
     logger: createTestLogger(),
   });
   const agentId = "00000000-0000-4000-8000-000000000001";
@@ -3085,6 +3090,100 @@ describe("Codex app-server provider", () => {
       await codex.close();
     }
   });
+
+  test.each([
+    { outcome: "none", status: "running" },
+    { outcome: "interruption", status: "canceled" },
+    { outcome: "wait result", status: "completed" },
+    { outcome: "pending follow-up", status: "running" },
+  ])(
+    "reconciles a saved running child on resume with outcome: $outcome",
+    async ({ outcome, status }) => {
+      const timeline = new AgentTimeline();
+      const childStarted = {
+        type: "subAgentActivity",
+        id: "spawn-child",
+        kind: "started",
+        agentThreadId: "child-thread",
+        agentPath: "/root/child",
+      };
+      const parentItems = [codexUserItem("user-1", "Delegate"), childStarted];
+      const recordedItems: unknown[] = [...parentItems];
+      if (outcome === "interruption") {
+        recordedItems.push({ ...childStarted, id: "interrupt-child", kind: "interrupted" });
+      }
+      if (outcome === "wait result" || outcome === "pending follow-up") {
+        recordedItems.push({
+          type: "collabAgentToolCall",
+          id: "wait-child",
+          tool: "wait",
+          status: "completed",
+          receiverThreadIds: ["child-thread"],
+          agentsStates: { "child-thread": { status: "completed" } },
+        });
+      }
+      if (outcome === "pending follow-up") {
+        recordedItems.push({
+          type: "collabAgentToolCall",
+          id: "follow-up-child",
+          tool: "sendInput",
+          status: "completed",
+          prompt: "Add tests",
+          receiverThreadIds: ["child-thread"],
+          agentsStates: { "child-thread": { status: "completed" } },
+        });
+      }
+      const childTurns = [{ id: "child-turn-1", items: [codexAgentItem("Child started.")] }];
+      const first = createReopenableCodexAgent(
+        {
+          "saved-thread": [{ id: "turn-1", items: parentItems }],
+          "child-thread": childTurns,
+        },
+        undefined,
+        timeline,
+      );
+      const restarted = createReopenableCodexAgent(
+        {
+          "saved-thread": [{ id: "turn-1", items: recordedItems }],
+          "child-thread": [{ id: "child-turn-1", items: [codexAgentItem("Changed history.")] }],
+        },
+        undefined,
+        timeline,
+      );
+
+      try {
+        await first.manager.resumeAgentFromPersistence(first.handle, first.config, first.agentId);
+        // Model the last descriptor saved before the daemon quit.
+        const savedChild = await timeline.recordChild(
+          { agentId: first.agentId, subagentId: "child-thread" },
+          (previous) => previous && { ...previous, status: "running" },
+        );
+        expect(savedChild).toMatchObject({ status: "running" });
+        const savedTimeline = await first.manager.getTimeline(first.agentId);
+        const savedChildTimeline = await first.manager.fetchProviderSubagentTimeline(
+          first.agentId,
+          "child-thread",
+        );
+
+        await restarted.manager.resumeAgentFromPersistence(
+          restarted.handle,
+          restarted.config,
+          restarted.agentId,
+        );
+
+        expect(
+          await restarted.manager.getProviderSubagent(restarted.agentId, "child-thread"),
+        ).toMatchObject({ status });
+        expect(await restarted.manager.getTimeline(restarted.agentId)).toEqual(savedTimeline);
+        expect(
+          await restarted.manager.fetchProviderSubagentTimeline(restarted.agentId, "child-thread"),
+        ).toEqual(savedChildTimeline);
+      } finally {
+        await restarted.close();
+        await first.close();
+      }
+    },
+  );
 
   test("persists an acknowledged instruction snapshot before a turn on repeated opens", async () => {
     const artifactDir = path.resolve(process.cwd(), "../../.artifacts");
@@ -6812,7 +6911,7 @@ describe("Codex app-server provider", () => {
         status: "completed",
         title: "Sentinel child",
       },
-      { type: "upsert", id: "v2-child-thread", status: "completed" },
+      { type: "upsert", id: "v2-child-thread", status: "running" },
     ]);
     expect(
       history.flatMap((event) =>
