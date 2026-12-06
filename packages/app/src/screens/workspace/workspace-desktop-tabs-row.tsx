@@ -55,7 +55,7 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
 import { retainWorkspaceTabMeasuredWidth } from "@/screens/workspace/workspace-tab-layout";
-import { useWorkspaceTabsWheelScroll } from "@/screens/workspace/workspace-tabs-wheel-scroll";
+import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabIcon,
@@ -1293,9 +1293,14 @@ function ResolvedWorkspaceDesktopTabsRow({
     metrics: layoutMetrics,
     compact: isCompact,
   });
-  // The strip hides its scrollbar and relies on the edge shades, so a plain mouse wheel
-  // has to pan it; otherwise tabs past the viewport are unreachable without a trackpad.
-  const tabsScrollRef = useWorkspaceTabsWheelScroll(layout.requiresHorizontalScrollFallback);
+  const activeTabKey = useMemo(() => {
+    const activeTab = displayedTabs.find((item) => item.isActive);
+    return activeTab ? tabKeyExtractor(activeTab) : null;
+  }, [displayedTabs]);
+  const tabsScrollRef = useWorkspaceTabsScroll(
+    layout.requiresHorizontalScrollFallback,
+    activeTabKey,
+  );
 
   // A scroll view keeps its offset when its content shrinks under the viewport, so a row that
   // stops scrolling would leave the tabs it had panned past out of view with no way back.
