@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
+import { fingerprintRequest, MessageReceipts } from "../../message-receipts/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import {
@@ -48,6 +49,7 @@ interface DaemonOptions {
   refuseStart?: () => boolean;
   history?: Record<string, AgentTimelineItem[]>;
   status?: Record<string, "active" | "archived" | "deleted">;
+  onDelivered?: Parameters<typeof createAgentMessageDelivery>[0]["onDelivered"];
 }
 
 /** The real store, with a way to wait until every write the delivery asked for has finished. */
@@ -82,7 +84,12 @@ function trackWrites(store: AgentMessageQueueStore) {
 function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
   const database = openQueueDatabase(paseoHome);
   const { store, settle } = trackWrites(createSqliteAgentMessageQueueStore(database));
-  const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
+  const sent: Array<{
+    ids: readonly string[];
+    behavior: string;
+    prompt: AgentPromptInput;
+    unarchive: boolean;
+  }> = [];
   const withdrawn: string[] = [];
   const errors: unknown[] = [];
   const timers = new Set<() => void>();
@@ -107,6 +114,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     },
     recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
+    onDelivered: options.onDelivered,
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -114,6 +122,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         prompt: request.prompt,
+        unarchive: request.unarchive,
       });
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
@@ -233,6 +242,167 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   expect(await restarted.saved("received")).toEqual([]);
   expect(await restarted.saved("lost")).toEqual([]);
   await restarted.delivery.close();
+});
+
+async function seedLegacyPeerDispatches(
+  store: AgentMessageQueueStore,
+  recipientId: string,
+  ids: string[],
+  text: string,
+  fingerprint: string,
+): Promise<void> {
+  const timestamp = new Date().toISOString();
+
+  for (const id of ids) {
+    await store.enqueue({
+      recipientId,
+      id,
+      enqueuedAt: timestamp,
+      text,
+      fingerprint,
+      source: peer,
+      unarchive: true,
+      clearPendingPermissions: false,
+      attachments: [],
+      held: false,
+      urgency: null,
+    });
+  }
+  await store.markDispatching(recipientId, ids, timestamp);
+}
+
+test("startup recovers the receipt for a submitted legacy peer message to an archived recipient", async () => {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true });
+  const recipientId = "archived";
+  const ids = ["seen", "unseen"];
+  const request = { prompt: "Peer follow-up" };
+  const fingerprint = fingerprintRequest(request);
+  await seedLegacyPeerDispatches(crashed.store, recipientId, ids, request.prompt, fingerprint);
+  expect(await crashed.store.listByRecipient(recipientId)).toMatchObject([
+    { id: "seen", state: "dispatching", source: peer, unarchive: true },
+    { id: "unseen", state: "dispatching", source: peer, unarchive: true },
+  ]);
+  await crashed.delivery.close();
+
+  const receipts = new MessageReceipts(join(home, "receipts"));
+  const delivered: string[] = [];
+  const status = { [recipientId]: "archived" } as const;
+  const restarted = openDaemon(home, {
+    status,
+    history: {
+      [recipientId]: [{ type: "user_message", text: request.prompt, clientMessageId: "seen" }],
+    },
+    async onDelivered(record) {
+      expect(record.fingerprint).toBe(fingerprint);
+      await receipts.complete({ agentId: record.recipientId, messageId: record.id, fingerprint });
+      delivered.push(record.id);
+    },
+  });
+  try {
+    await restarted.delivery.start();
+    expect(delivered).toEqual(["seen"]);
+    expect(restarted.withdrawn).toEqual(["unseen"]);
+    expect(await restarted.saved(recipientId)).toEqual([]);
+    const admitted: string[] = [];
+    for (const messageId of ids) {
+      await receipts.accept({
+        agentId: recipientId,
+        messageId,
+        resolveRequest: () => request,
+        admit: async () => {
+          admitted.push(messageId);
+        },
+      });
+    }
+    expect(admitted).toEqual(["unseen"]);
+    await restarted.tick();
+    expect(restarted.sent).toEqual([]);
+    expect(restarted.errors).toEqual([]);
+  } finally {
+    await restarted.delivery.close();
+  }
+});
+
+test("startup isolates a failed archived peer receipt and recovers it on the next restart", async () => {
+  const home = await createHome();
+  const crashed = openDaemon(home, { running: true });
+  const recipientId = "archived";
+  const ids = ["failed", "recorded", "unsubmitted"];
+  const request = { prompt: "Peer follow-up" };
+  const fingerprint = fingerprintRequest(request);
+  await seedLegacyPeerDispatches(crashed.store, recipientId, ids, request.prompt, fingerprint);
+  await queue(crashed.delivery, "active-queued", { recipientId: "active" });
+  await crashed.delivery.close();
+
+  const receipts = new MessageReceipts(join(home, "receipts"));
+  async function hasReceipt(messageId: string): Promise<boolean> {
+    let admitted = false;
+    await receipts.accept({
+      agentId: recipientId,
+      messageId,
+      resolveRequest: () => request,
+      admit: async () => {
+        admitted = true;
+      },
+    });
+    return !admitted;
+  }
+  const history: Record<string, AgentTimelineItem[]> = {
+    [recipientId]: ids.slice(0, 2).map((clientMessageId) => ({
+      type: "user_message",
+      text: request.prompt,
+      clientMessageId,
+    })),
+  };
+  const status = { [recipientId]: "archived" } as const;
+  const receiptError = new Error("Failed to write receipt");
+  const onDelivered: NonNullable<DaemonOptions["onDelivered"]> = async (record) => {
+    if (record.fingerprint) {
+      await receipts.complete({
+        agentId: record.recipientId,
+        messageId: record.id,
+        fingerprint: record.fingerprint,
+      });
+    }
+  };
+  const restarted = openDaemon(home, {
+    status,
+    history,
+    async onDelivered(record) {
+      if (record.id === "failed") throw receiptError;
+      await onDelivered(record);
+    },
+  });
+  try {
+    await restarted.delivery.start();
+    expect(restarted.errors).toEqual([receiptError]);
+    expect(restarted.withdrawn).toEqual(["unsubmitted"]);
+    expect(await hasReceipt("recorded")).toBe(true);
+    expect(await hasReceipt("failed")).toBe(false);
+    expect(await restarted.saved(recipientId)).toEqual([
+      { id: "failed", state: "dispatching", held: false },
+    ]);
+    expect(restarted.delivery.hasPending(recipientId)).toBe(false);
+    expect(restarted.delivery.dispatchOf(recipientId, "failed")).toBeUndefined();
+    await restarted.tick();
+    expect(restarted.ids()).toEqual([["active-queued"]]);
+    expect(await restarted.saved("active")).toEqual([]);
+  } finally {
+    await restarted.delivery.close();
+  }
+
+  const retried = openDaemon(home, { status, history, onDelivered });
+  try {
+    await retried.delivery.start();
+    expect(await hasReceipt("failed")).toBe(true);
+    expect(await retried.saved(recipientId)).toEqual([]);
+    expect(retried.errors).toEqual([]);
+    await retried.tick();
+    expect(retried.ids()).toEqual([]);
+  } finally {
+    await retried.delivery.close();
+  }
 });
 
 test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
@@ -405,12 +575,81 @@ test("clearing a recipient drops its queue and rejects whoever is waiting on it"
   await daemon.delivery.close();
 });
 
+test.each([
+  { next: "archived", error: "Agent parent is archived" },
+  { next: "deleted", error: "Agent parent not found" },
+] as const)(
+  "a peer enqueue rolls back its durable row if the recipient becomes $next",
+  async ({ next, error }) => {
+    const home = await createHome();
+    const store = createSqliteAgentMessageQueueStore(openQueueDatabase(home));
+    const written = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const status: Record<string, "active" | "archived" | "deleted"> = { parent: "active" };
+    const accepted: string[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: {
+        ...store,
+        async enqueue(input) {
+          const result = await store.enqueue(input);
+          written.resolve();
+          await release.promise;
+          return result;
+        },
+      },
+      recipientStatus: async (id) => status[id]!,
+      schedule: () => () => {},
+      dispatch: async () => {
+        throw new Error("An unadmitted message must not dispatch");
+      },
+      onError(failure) {
+        throw failure;
+      },
+    });
+    delivery.onEnqueued(({ id }) => accepted.push(id));
+    const message = delivery.enqueue({
+      recipientId: "parent",
+      messageId: "peer-message",
+      text: "Peer follow-up",
+      source: peer,
+      unarchive: false,
+    });
+    try {
+      await Promise.race([
+        written.promise,
+        message.then(() => {
+          throw new Error("Message was admitted before the store released its write");
+        }),
+      ]);
+      expect(await store.listByRecipient("parent")).toHaveLength(1);
+      status.parent = next;
+      release.resolve();
+
+      await expect(message).rejects.toThrow(error);
+      expect(await store.listByRecipient("parent")).toEqual([]);
+      expect(accepted).toEqual([]);
+      expect(delivery.hasPending("parent")).toBe(false);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([message]);
+      await delivery.close();
+    }
+  },
+);
+
 test("startup drops what a deleted agent, or an archived one it may not reopen, had queued", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "gone", { recipientId: "deleted" });
   await queue(first.delivery, "silent", { recipientId: "archived", unarchive: false });
-  await queue(first.delivery, "reopens", { recipientId: "archived" });
+  await queue(first.delivery, "legacy-peer", { recipientId: "archived", unarchive: true });
+  await queue(first.delivery, "reopens", { recipientId: "archived", source: undefined });
+  await queue(first.delivery, "legacy-active-peer", { recipientId: "active", unarchive: true });
+  expect(await first.store.listByRecipient("archived")).toMatchObject([
+    { id: "silent", unarchive: false },
+    { id: "legacy-peer", source: peer, unarchive: true },
+    { id: "reopens", source: null, unarchive: true },
+  ]);
   await first.delivery.close();
 
   const second = openDaemon(home, {
@@ -419,9 +658,21 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   });
   await second.delivery.start();
 
-  expect(second.withdrawn.sort()).toEqual(["gone", "silent"]);
+  expect(second.withdrawn.sort()).toEqual(["gone", "legacy-peer", "silent"]);
   expect(await second.saved("deleted")).toEqual([]);
   expect(await second.saved("archived")).toMatchObject([{ id: "reopens" }]);
+  await second.tick();
+  await second.endTurn();
+  await second.tick();
+  await second.endTurn();
+  await second.tick();
+  expect(second.sent).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ids: ["reopens"], unarchive: true }),
+      expect.objectContaining({ ids: ["legacy-active-peer"], unarchive: false }),
+    ]),
+  );
+  expect(second.sent).toHaveLength(2);
   await second.delivery.close();
 });
 

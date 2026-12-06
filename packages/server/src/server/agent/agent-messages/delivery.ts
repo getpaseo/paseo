@@ -1,6 +1,7 @@
 import {
   AgentTurnBusyError,
   AgentTurnChangedError,
+  ArchivedAgentMessageError,
   type PromptDispatchDisposition,
   type PromptDispatchResult,
 } from "../agent-prompt.js";
@@ -172,7 +173,7 @@ interface Dependencies {
   store: AgentMessageQueueStore;
   /** Where uploaded image attachments are read from at dispatch. */
   paseoHome?: string;
-  /** What startup recovery may do with a recipient's saved messages. Absent: active. */
+  /** Recipient state for startup recovery and admission of messages that do not unarchive. */
   recipientStatus?: (recipientId: string) => Promise<"active" | "archived" | "deleted">;
   /** The recipient's history, to tell which interrupted dispatches already reached it. */
   readHistory?: (recipientId: string) => Promise<readonly AgentTimelineItem[]>;
@@ -601,9 +602,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     message.reject(error);
   }
 
-  function withdrawFromInbox(message: Admitted): void {
+  function withdrawFromInbox(
+    message: Admitted,
+    error = new DOMException("Agent message withdrawn", "AbortError"),
+  ): void {
     settle(message, "withdrawn");
-    message.reject(new DOMException("Agent message withdrawn", "AbortError"));
+    message.reject(error);
+  }
+
+  async function withdrawArchived(
+    recipientId: string,
+    messages: Admitted[],
+    error: ArchivedAgentMessageError,
+  ): Promise<void> {
+    const withdrawn = messages.filter((message) => !isWithdrawn(message));
+    const ids = idsOf(withdrawn);
+    if (!ids.length) return;
+    const removed = write(store.remove(recipientId, ids), recipientId, ids);
+    for (const message of withdrawn) withdrawFromInbox(message, error);
+    await removed;
+    for (const id of ids) await announceWithdrawn(recipientId, id);
   }
 
   /** The provider may receive these from here on. Returns the ones that are still saved. */
@@ -728,6 +746,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean;
   }): Promise<"retry" | "done"> {
     const { error, recipientId, messages, request, stopped } = input;
+    if (error instanceof ArchivedAgentMessageError) {
+      await withdrawArchived(recipientId, messages, error);
+      return "done";
+    }
     // A Stop reached the recipient before the provider admitted the prompt.
     if (stopped()) {
       await handBack(recipientId, messages);
@@ -826,10 +848,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
       const request = requestFor(recipientId, dispatching, stopped, { idleOnly: true });
       try {
-        const accepted = await tryRunOutOfBand(request, () => {
-          if (!request.admit()) throw new Error("Queued agent message was withdrawn");
-          message.beforeDispatch?.();
-        });
+        // An archived recipient can still have a live session while archive cleanup runs.
+        // Leave this candidate for normal dispatch, where a human message can carry it.
+        const archived =
+          !request.unarchive && (await dependencies.recipientStatus?.(recipientId)) === "archived";
+        const accepted =
+          !archived &&
+          (await tryRunOutOfBand(request, () => {
+            if (!request.admit()) throw new Error("Queued agent message was withdrawn");
+            message.beforeDispatch?.();
+          }));
         if (accepted) await complete(recipientId, [message], "out_of_band");
         else {
           message.outOfBandDeclined = true;
@@ -1059,7 +1087,24 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
-  /** The store is called before this first yields (unless attachments are resolved lazily). */
+  async function requireActivePeerRecipient(recipientId: string): Promise<void> {
+    const status = await dependencies.recipientStatus?.(recipientId);
+    if (status === "archived") throw new ArchivedAgentMessageError(recipientId);
+    if (status === "deleted") throw new Error(`Agent ${recipientId} not found`);
+  }
+
+  async function verifySavedPeer(item: Admitted): Promise<void> {
+    try {
+      if (dependencies.recipientStatus) await requireActivePeerRecipient(item.recipientId);
+      if (isWithdrawn(item)) throw new ArchivedAgentMessageError(item.recipientId);
+    } catch (error) {
+      item.persisted = false;
+      await store.remove(item.recipientId, [item.id]);
+      throw error;
+    }
+  }
+
+  /** Save in inbox order, after resolving attachments and checking peer eligibility. */
   async function save(
     item: Admitted,
     insertBeforeId?: string,
@@ -1069,17 +1114,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     try {
       if (resolveAttachments) {
         item.attachments = [...(await resolveAttachments())];
-        // A Stop, withdrawal, or archive during lazy attachment saving may have mutated or removed item.
-        if (isWithdrawn(item) || item.state === "rejected") return;
+      }
+      if (!item.unarchive && dependencies.recipientStatus) {
+        await requireActivePeerRecipient(recipientId);
+      }
+      // A Stop, withdrawal, or archive can remove the item while attachments or state are read.
+      if (isWithdrawn(item) || item.state === "rejected") {
+        throw new DOMException("Agent message withdrawn", "AbortError");
       }
       if (!item.text.trim() && !item.attachments.length) {
         throw new Error("Agent message is empty");
       }
-      const inboxMessages = inboxes.get(recipientId)?.messages;
-      const itemIndex = inboxMessages ? inboxMessages.indexOf(item) : -1;
+      const inboxMessages = inboxes.get(recipientId)?.messages ?? [];
+      const itemIndex = inboxMessages.indexOf(item);
       const nextPersistedId =
         itemIndex >= 0
-          ? inboxMessages?.slice(itemIndex + 1).find((entry) => entry.persisted)?.id
+          ? inboxMessages.slice(itemIndex + 1).find((entry) => entry.persisted)?.id
           : undefined;
       const storeInsertBeforeId = nextPersistedId ?? insertBeforeId;
       const result = await store.enqueue({
@@ -1102,6 +1152,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (result.status === "full")
         throw new Error(`Agent ${recipientId} already has ${result.limit} queued messages`);
       item.persisted = true;
+      if (!item.unarchive) await verifySavedPeer(item);
       // A dispatch the store never saw removed already reached the recipient.
       if (result.status === "duplicate" && result.record.state === "dispatching")
         claim(item, "turn_started");
@@ -1163,15 +1214,61 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (inbox?.messages.every((message) => message.held)) hold(recipientId, inbox);
   }
 
+  async function readRecoveryHistory(
+    recipientId: string,
+    interrupted: readonly { id: string }[],
+  ): Promise<readonly AgentTimelineItem[]> {
+    try {
+      return (await dependencies.readHistory?.(recipientId)) ?? [];
+    } catch (error) {
+      report(
+        error,
+        recipientId,
+        interrupted.map(({ id }) => id),
+      );
+      return [];
+    }
+  }
+
+  async function withdrawSaved(
+    recipientId: string,
+    records: PersistedQueuedMessage[],
+  ): Promise<void> {
+    if (!records.length) return;
+    const ids = records.map(({ id }) => id);
+    await store.remove(recipientId, ids);
+    for (const id of ids) await announceWithdrawn(recipientId, id);
+  }
+
+  /** Recover receipts without putting archived messages back into the active queue. */
+  async function reconcileArchived(
+    recipientId: string,
+    interrupted: PersistedQueuedMessage[],
+  ): Promise<void> {
+    if (!interrupted.length) return;
+    const history = await readRecoveryHistory(recipientId, interrupted);
+    const submitted = findSubmitted(history, interrupted);
+    const delivered = interrupted.filter(({ id }) => submitted.has(id));
+    const recordedIds: string[] = [];
+    // A receipt write can fail independently of SQLite. Leave that row for the next startup.
+    for (const record of delivered) {
+      try {
+        await dependencies.onDelivered?.(record);
+        recordedIds.push(record.id);
+      } catch (error) {
+        report(error, recipientId, [record.id]);
+      }
+    }
+    if (recordedIds.length) await store.remove(recipientId, recordedIds);
+    await withdrawSaved(
+      recipientId,
+      interrupted.filter(({ id }) => !submitted.has(id)),
+    );
+  }
+
   /** Settle the dispatches a crash or shutdown interrupted, from what the history shows. */
   async function reconcile(recipientId: string, interrupted: Admitted[]): Promise<void> {
-    let history: readonly AgentTimelineItem[] = [];
-    try {
-      history = (await dependencies.readHistory?.(recipientId)) ?? [];
-    } catch (error) {
-      // Without a history, send again: a repeat is recoverable and a lost message is not.
-      report(error, recipientId, idsOf(interrupted));
-    }
+    const history = await readRecoveryHistory(recipientId, interrupted);
     const queued = interrupted.filter(isQueued);
     const submitted = findSubmitted(history, queued);
     await complete(
@@ -1242,6 +1339,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await Promise.all(writes);
   }
 
+  function resolveQueuedBehavior(message: Message): AgentMessageBehavior {
+    const behavior = message.activeTurnBehavior ?? "queue";
+    return behavior === "steer" && isRunning(message.recipientId) && !canSteer(message.recipientId)
+      ? "queue"
+      : behavior;
+  }
+
   async function enqueueMessage(
     message: Message,
     options: {
@@ -1252,6 +1356,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (closed) throw new Error("Agent message delivery is closed");
     const { recipientId, fingerprint } = message;
     const { insertBeforeId, resolveAttachments } = options;
+    if (message.unarchive === false && !resolveAttachments && dependencies.recipientStatus) {
+      await requireActivePeerRecipient(recipientId);
+    }
     const attachments = [...(message.attachments ?? [])];
     if (!message.text.trim() && !attachments.length && !resolveAttachments) {
       throw new Error("Agent message is empty");
@@ -1263,11 +1370,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await queued.saved;
       return queued.receipt;
     }
-    const requestedBehavior = message.activeTurnBehavior ?? "queue";
-    const activeTurnBehavior: AgentMessageBehavior =
-      requestedBehavior === "steer" && isRunning(recipientId) && !canSteer(recipientId)
-        ? "queue"
-        : requestedBehavior;
+    const activeTurnBehavior = resolveQueuedBehavior(message);
     const source = message.source ?? null;
     const item = createAdmitted(
       {
@@ -1327,7 +1430,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const queues = new Map<string, PersistedQueuedMessage[]>();
       for (const record of await store.listAll()) {
         const queue = queues.get(record.recipientId) ?? [];
-        queue.push(record);
+        // Older daemons saved peer prompts with the default restore policy.
+        queue.push(
+          record.source?.kind === "agent-message" ? { ...record, unarchive: false } : record,
+        );
         queues.set(record.recipientId, queue);
       }
       for (const [recipientId, records] of queues) {
@@ -1335,13 +1441,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         const purged = records.filter(
           (record) => status === "deleted" || (status === "archived" && !record.unarchive),
         );
-        if (purged.length) {
-          await store.remove(
-            recipientId,
-            purged.map((record) => record.id),
-          );
-          for (const record of purged) await announceWithdrawn(recipientId, record.id);
-        }
+        const archivedDispatching =
+          status === "archived" ? purged.filter(({ state }) => state === "dispatching") : [];
+        await withdrawSaved(
+          recipientId,
+          purged.filter((record) => !archivedDispatching.includes(record)),
+        );
+        await reconcileArchived(recipientId, archivedDispatching);
         restore(
           recipientId,
           records.filter((record) => !purged.includes(record)),

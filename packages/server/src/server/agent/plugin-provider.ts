@@ -73,7 +73,12 @@ import type {
   AgentClientDiagnosticContext,
   ConversationRewindCut,
 } from "./agent-sdk-types.js";
-import { RewindAppliedError, RewindNotAppliedError } from "./agent-sdk-types.js";
+import {
+  NATIVE_ARCHIVE_SESSION_TIMEOUT_MS,
+  RewindAppliedError,
+  RewindNotAppliedError,
+} from "./agent-sdk-types.js";
+import { raceProviderRefreshAbort as raceAbort } from "./provider-refresh-deadline.js";
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
@@ -123,6 +128,7 @@ interface Deferred<Value> {
 }
 
 interface PendingRequest {
+  connection: ProviderConnection;
   kind: ProviderInput["type"];
   sessionId?: string;
   resolve(event: ProviderEvent): void;
@@ -185,6 +191,42 @@ function toProviderLaunch(launch: ProviderInstallationLaunch): ProviderLaunch {
   return { command: launch.command, args: launch.args, env: launch.env };
 }
 
+function nativePersistenceKey(persistence: ProviderPersistence): string {
+  return JSON.stringify(persistence, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, (value as Record<string, unknown>)[key]]),
+    );
+  });
+}
+
+interface ProviderConnectionLifecycle {
+  onClosing(listener: (error?: Error) => void): () => void;
+  onRetired(listener: (error?: Error) => void): () => void;
+}
+
+const providerConnectionLifecycles = new WeakMap<ProviderConnection, ProviderConnectionLifecycle>();
+
+export function attachProviderConnectionLifecycle(
+  connection: ProviderConnection,
+  lifecycle: ProviderConnectionLifecycle,
+): ProviderConnection {
+  providerConnectionLifecycles.set(connection, lifecycle);
+  return connection;
+}
+
+function isNativeArchiveRequest(kind: ProviderInput["type"]): boolean {
+  return kind === "session.archive" || kind === "session.unarchive";
+}
+
+interface SharedNativeOperations {
+  dispatchedArchives: Map<string, Promise<void>>;
+  dispatchedRestores: Map<string, Promise<void>>;
+  queuedWaiters: Map<string, Set<Promise<void>>>;
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
@@ -193,6 +235,9 @@ class ProviderRuntime {
   private generation = 0;
   private closePromise: Promise<void> | null = null;
   private unsubscribe: (() => void) | null = null;
+  private readonly connectionSubscriptions = new Map<ProviderConnection, () => void>();
+  private readonly retiringConnections = new WeakSet<ProviderConnection>();
+  private readonly connectionRetirements = new Map<ProviderConnection, Deferred<void>>();
   private readonly sessions = new Map<string, ProviderRuntimeSession>();
   private readonly providerSessions = new Map<string, ProviderRuntimeSession>();
   private readonly sessionListeners = new Set<
@@ -211,7 +256,8 @@ class ProviderRuntime {
 
   constructor(
     private readonly registration: ProviderRegistration,
-    private readonly runtimeSettings?: ProviderRuntimeSettings,
+    private readonly runtimeSettings: ProviderRuntimeSettings | undefined,
+    private readonly nativeOperations: SharedNativeOperations,
   ) {}
 
   /** The launch after overrides, and where its executable resolves. */
@@ -434,6 +480,7 @@ class ProviderRuntime {
   }
 
   async openSession(input: OpenProviderSessionInput): Promise<ProviderRuntimeSession> {
+    if (input.persistence) await this.waitForNativeOperationsBeforeOpen(input.persistence);
     if (this.sessions.has(input.sessionId)) {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
@@ -475,49 +522,145 @@ class ProviderRuntime {
     } catch (error) {
       this.sessionRequests.delete(requestId);
       this.discardPendingOpenDescendants(session);
-      this.sessions.delete(input.sessionId);
-      this.providerSessions.delete(input.sessionId);
+      this.removeSession(input.sessionId, input.sessionId);
       throw error;
     }
   }
 
-  async archive(persistence: ProviderPersistence): Promise<void> {
-    const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.archive")) return;
-    await this.complete({ type: "session.archive", requestId: randomUUID(), persistence });
+  async archive(persistence: ProviderPersistence, signal?: AbortSignal): Promise<boolean> {
+    return this.updateNativeArchiveState("session.archive", persistence, signal);
   }
 
-  async unarchive(persistence: ProviderPersistence): Promise<void> {
-    const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.unarchive")) return;
-    await this.complete({ type: "session.unarchive", requestId: randomUUID(), persistence });
+  async unarchive(persistence: ProviderPersistence, signal?: AbortSignal): Promise<boolean> {
+    return this.updateNativeArchiveState("session.unarchive", persistence, signal);
+  }
+
+  private async waitForNativeOperationsBeforeOpen(persistence: ProviderPersistence): Promise<void> {
+    const key = nativePersistenceKey(persistence);
+    const { dispatchedArchives, dispatchedRestores, queuedWaiters } = this.nativeOperations;
+    const pending = () =>
+      [
+        dispatchedArchives.get(key),
+        dispatchedRestores.get(key),
+        ...(queuedWaiters.get(key) ?? []),
+      ].filter((operation) => operation !== undefined);
+    let operations = pending();
+    if (operations.length === 0) return;
+    const signal = AbortSignal.timeout(NATIVE_ARCHIVE_SESSION_TIMEOUT_MS);
+    while (operations.length > 0) {
+      await raceAbort(signal, Promise.allSettled(operations));
+      operations = pending();
+    }
+  }
+
+  private async updateNativeArchiveState(
+    type: "session.archive" | "session.unarchive",
+    persistence: ProviderPersistence,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    signal?.throwIfAborted();
+    let connection = await raceAbort(signal, this.getConnection());
+    const key = nativePersistenceKey(persistence);
+    const { dispatchedArchives, dispatchedRestores, queuedWaiters } = this.nativeOperations;
+    const archiving = type === "session.archive";
+    const same = archiving ? dispatchedArchives : dispatchedRestores;
+    const opposite = archiving ? dispatchedRestores : dispatchedArchives;
+    const waiters = queuedWaiters.get(key) ?? new Set<Promise<void>>();
+    const gate = deferred<void>();
+    queuedWaiters.set(key, waiters);
+    waiters.add(gate.promise);
+
+    let rpc: Promise<void>;
+    try {
+      let previous = opposite.get(key);
+      while (previous || this.connection !== connection) {
+        if (previous)
+          await raceAbort(
+            signal,
+            previous.catch(() => undefined),
+          );
+        else connection = await raceAbort(signal, this.getConnection());
+        previous = opposite.get(key);
+      }
+      signal?.throwIfAborted();
+      if (this.closed) throw new Error("Provider closed");
+      if (!connection.capabilities.includes(type)) return false;
+      rpc = this.joinPendingNativeRequest(connection, same, key, {
+        type,
+        requestId: randomUUID(),
+        persistence,
+      });
+    } finally {
+      // Publish the dispatched write before releasing the caller's pre-dispatch gate.
+      waiters.delete(gate.promise);
+      if (waiters.size === 0) queuedWaiters.delete(key);
+      gate.resolve(undefined);
+    }
+
+    await raceAbort(signal, rpc);
+    return true;
+  }
+
+  private joinPendingNativeRequest(
+    connection: ProviderConnection,
+    pending: Map<string, Promise<void>>,
+    key: string,
+    input: ProviderInput & { requestId: string },
+  ): Promise<void> {
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const operation = (async () => {
+      try {
+        // Cancelling a caller's wait does not stop the native write.
+        await this.completeOnConnection(connection, input);
+      } finally {
+        if (this.isConnectionClosing(connection) || this.closed) {
+          await this.waitForConnectionRetirement(connection);
+        }
+      }
+    })();
+    pending.set(key, operation);
+    const clear = () => {
+      if (pending.get(key) === operation) pending.delete(key);
+    };
+    void operation.then(clear, clear);
+    return operation;
   }
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.generation += 1;
-    const connection = this.connection;
-    const connecting = connection ? null : this.connecting;
-    this.connection = null;
-    this.unsubscribe?.();
-    this.unsubscribe = null;
-    for (const session of this.sessions.values()) session.connectionClosed();
-    this.sessions.clear();
-    this.providerSessions.clear();
-    this.pendingOpenDescendants.clear();
-    this.pendingOpenDescendantsByRoot.clear();
-    this.sessionListeners.clear();
-    for (const request of this.requests.values()) request.reject(new Error("Provider closed"));
-    this.requests.clear();
-    this.closePromise = Promise.all([
-      connection?.close(),
-      connecting?.then(
-        () => undefined,
-        () => undefined,
-      ),
-    ]).then(() => undefined);
+    this.closePromise = this.closeConnections();
     return this.closePromise;
+  }
+
+  private async closeConnections(): Promise<void> {
+    // Assign closePromise before notifying sessions that could call close again.
+    await Promise.resolve();
+    const connecting = this.connecting;
+    const connections = [...this.connectionRetirements.keys()];
+    this.sessionListeners.clear();
+    const results = await Promise.allSettled([
+      ...connections.map((connection) => this.closeConnection(connection)),
+      connecting?.catch(() => undefined),
+    ]);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  private async closeConnection(connection: ProviderConnection): Promise<void> {
+    this.beginConnectionClose(connection);
+    await connection.close();
+    if (!providerConnectionLifecycles.has(connection)) this.retireConnection(connection);
+  }
+
+  isConnectionClosing(connection: ProviderConnection): boolean {
+    return this.retiringConnections.has(connection);
+  }
+
+  async waitForConnectionRetirement(connection: ProviderConnection): Promise<void> {
+    await this.connectionRetirements.get(connection)?.promise;
   }
 
   async complete(
@@ -525,10 +668,20 @@ class ProviderRuntime {
     signal?: AbortSignal,
   ): Promise<ProviderEvent> {
     signal?.throwIfAborted();
-    const connection = await this.getConnection();
+    return this.completeOnConnection(await this.getConnection(), input, signal);
+  }
+
+  async completeOnConnection(
+    connection: ProviderConnection,
+    input: ProviderInput & { requestId: string },
+    signal?: AbortSignal,
+  ): Promise<ProviderEvent> {
     signal?.throwIfAborted();
+    if (this.isConnectionClosing(connection) || this.closed)
+      throw new Error("Provider connection closed");
     const pending = deferred<ProviderEvent>();
     this.requests.set(input.requestId, {
+      connection,
       kind: input.type,
       sessionId:
         "sessionId" in input
@@ -551,8 +704,11 @@ class ProviderRuntime {
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      await connection.send(input);
-      return await pending.promise;
+      const [, reply] = await Promise.all([
+        this.sendTrackedRequest(connection, input, pending.promise),
+        pending.promise,
+      ]);
+      return reply;
     } catch (error) {
       this.requests.delete(input.requestId);
       throw error;
@@ -561,9 +717,26 @@ class ProviderRuntime {
     }
   }
 
+  private async sendTrackedRequest(
+    connection: ProviderConnection,
+    input: ProviderInput,
+    reply: Promise<ProviderEvent>,
+  ): Promise<void> {
+    try {
+      await connection.send(input);
+    } catch (error) {
+      // A write can be delivered even when its transport acceptance was lost during closing.
+      if (!isNativeArchiveRequest(input.type) || !this.retiringConnections.has(connection))
+        throw error;
+      await reply;
+    }
+  }
+
   removeSession(sessionId: string, providerSessionId: string): void {
     this.sessions.delete(sessionId);
-    this.providerSessions.delete(providerSessionId);
+    if (this.providerSessions.get(providerSessionId)?.id === sessionId) {
+      this.providerSessions.delete(providerSessionId);
+    }
   }
 
   private getConnection(): Promise<ProviderConnection> {
@@ -614,7 +787,74 @@ class ProviderRuntime {
     }
     this.unsubscribe = unsubscribe;
     this.connection = connection;
+    this.connectionRetirements.set(connection, deferred<void>());
+    this.subscribeConnectionLifecycle(connection);
+    if (this.connection !== connection) throw new Error("Provider connection closed");
     return connection;
+  }
+
+  private subscribeConnectionLifecycle(connection: ProviderConnection): void {
+    const lifecycle = providerConnectionLifecycles.get(connection);
+    if (!lifecycle) return;
+
+    let unsubscribeClosing = () => {};
+    let unsubscribeRetired = () => {};
+    const unsubscribe = () => {
+      unsubscribeClosing();
+      unsubscribeRetired();
+    };
+    this.connectionSubscriptions.set(connection, unsubscribe);
+    unsubscribeClosing = lifecycle.onClosing((error) =>
+      this.beginConnectionClose(connection, error),
+    );
+    unsubscribeRetired = lifecycle.onRetired((error) => this.retireConnection(connection, error));
+    // A lifecycle subscription can synchronously replay an earlier retirement.
+    if (!this.connectionSubscriptions.has(connection)) unsubscribe();
+  }
+
+  private retireConnection(connection: ProviderConnection, error?: Error): void {
+    const retirement = this.connectionRetirements.get(connection);
+    if (!retirement) return;
+    this.beginConnectionClose(connection, error);
+    this.connectionSubscriptions.get(connection)?.();
+    this.connectionSubscriptions.delete(connection);
+    this.connectionRetirements.delete(connection);
+    this.rejectConnectionRequests(connection, error, true);
+    retirement.resolve(undefined);
+  }
+
+  private beginConnectionClose(connection: ProviderConnection, error?: Error): void {
+    if (this.retiringConnections.has(connection)) return;
+    this.retiringConnections.add(connection);
+    if (this.connection === connection) {
+      this.connection = null;
+      this.unsubscribe?.();
+      this.unsubscribe = null;
+    }
+    for (const session of this.sessions.values()) {
+      if (session.connection !== connection) continue;
+      session.connectionClosed(error);
+      this.removeSession(session.id, session.providerId);
+    }
+    for (const [requestId, sessionId] of this.sessionRequests) {
+      if (!this.sessions.has(sessionId)) this.sessionRequests.delete(requestId);
+    }
+    const requestError = error ?? (this.closed ? new Error("Provider closed") : undefined);
+    this.rejectConnectionRequests(connection, requestError, false);
+  }
+
+  private rejectConnectionRequests(
+    connection: ProviderConnection,
+    error: Error | undefined,
+    includeNative: boolean,
+  ): void {
+    const reason = error ?? new Error("Provider connection closed");
+    for (const [requestId, request] of this.requests) {
+      if (request.connection !== connection) continue;
+      if (!includeNative && isNativeArchiveRequest(request.kind)) continue;
+      this.requests.delete(requestId);
+      request.reject(reason);
+    }
   }
 
   private validateConnection(connection: ProviderConnection): void {
@@ -825,7 +1065,7 @@ class ProviderRuntimeSession {
 
   constructor(
     private readonly runtime: ProviderRuntime,
-    private readonly connection: ProviderConnection,
+    readonly connection: ProviderConnection,
     readonly id: string,
     private readonly providerSessionId: string,
     readonly restoration: "core" | "parent",
@@ -878,12 +1118,14 @@ class ProviderRuntimeSession {
   async canStopRuntime(): Promise<boolean> {
     if (
       this.terminal ||
+      this.runtime.isConnectionClosing(this.connection) ||
       this.prompts.size ||
       this.activeTurnIds.size ||
       !this.capabilities.includes("session.can_stop_runtime")
     )
       return false;
-    const event = await this.runtime.complete(
+    const event = await this.runtime.completeOnConnection(
+      this.connection,
       {
         type: "session.can_stop_runtime",
         requestId: randomUUID(),
@@ -905,7 +1147,7 @@ class ProviderRuntimeSession {
       changes,
     };
     requireProviderCapabilities(this.capabilities, input);
-    await this.runtime.complete(input);
+    await this.runtime.completeOnConnection(this.connection, input);
   }
 
   async respondToPermission(
@@ -925,11 +1167,11 @@ class ProviderRuntimeSession {
   async revert(token: ProviderInput & { type: "session.revert" }): Promise<void> {
     const input = { ...token, sessionId: this.providerSessionId };
     requireProviderCapabilities(this.capabilities, input);
-    await this.runtime.complete(input);
+    await this.runtime.completeOnConnection(this.connection, input);
   }
 
   async interrupt(): Promise<void> {
-    await this.runtime.complete({
+    await this.runtime.completeOnConnection(this.connection, {
       type: "session.interrupt",
       requestId: randomUUID(),
       sessionId: this.providerSessionId,
@@ -951,15 +1193,19 @@ class ProviderRuntimeSession {
 
   private async closeNativeSession(): Promise<void> {
     try {
-      await this.runtime.complete({
-        type: "session.close",
-        requestId: randomUUID(),
-        sessionId: this.providerSessionId,
-      });
+      if (!this.runtime.isConnectionClosing(this.connection) && !this.runtime.isClosed) {
+        await this.runtime.completeOnConnection(this.connection, {
+          type: "session.close",
+          requestId: randomUUID(),
+          sessionId: this.providerSessionId,
+        });
+      }
     } catch (error) {
-      if (!this.runtime.isClosed) throw error;
+      if (!this.runtime.isConnectionClosing(this.connection) && !this.runtime.isClosed) throw error;
     }
-    // A failed close still needs its routing for a subsequent session.closed ack.
+    if (this.runtime.isConnectionClosing(this.connection) || this.runtime.isClosed) {
+      await this.runtime.waitForConnectionRetirement(this.connection);
+    }
     this.runtime.removeSession(this.id, this.providerSessionId);
   }
 
@@ -1074,7 +1320,7 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
   const capabilities = PROVIDER_CAPABILITIES.filter((capability) =>
     connection.capabilities.includes(capability),
   );
-  return {
+  const normalized: ProviderConnection = {
     version: connection.version,
     capabilities,
     send: (input) => connection.send(ProviderInputSchema.parse(input)),
@@ -1086,6 +1332,8 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
       }),
     close: () => connection.close(),
   };
+  const lifecycle = providerConnectionLifecycles.get(connection);
+  return lifecycle ? attachProviderConnectionLifecycle(normalized, lifecycle) : normalized;
 }
 
 interface AdaptedPluginProvider {
@@ -1098,6 +1346,8 @@ interface AdaptedPluginProvider {
 /** Owns the complete plugin-provider adaptation behind the existing core provider boundary. */
 export class PluginAgentClientRegistry {
   private readonly providers = new Map<string, AdaptedPluginProvider>();
+  private readonly nativeOperations = new Map<string, SharedNativeOperations>();
+  private readonly retiringProviders = new Set<Promise<void>>();
 
   constructor(private readonly logger: Logger) {}
 
@@ -1113,19 +1363,37 @@ export class PluginAgentClientRegistry {
     for (const [id, adapted] of this.providers) {
       if (incoming.get(id) === adapted.registration) continue;
       this.providers.delete(id);
-      void Promise.all([...adapted.clients].map((client) => client.shutdown())).catch((error) => {
-        this.logger.warn({ err: error, provider: id }, "Failed to stop plugin provider");
+      const retiring = Promise.allSettled(
+        [...adapted.clients].map((client) => client.shutdown()),
+      ).then((results) => {
+        for (const result of results) {
+          if (result.status === "rejected") {
+            this.logger.warn(
+              { err: result.reason, provider: id },
+              "Failed to stop plugin provider",
+            );
+          }
+        }
+        return undefined;
       });
+      this.retiringProviders.add(retiring);
+      void retiring.then(() => this.retiringProviders.delete(retiring));
     }
 
     for (const [id, registration] of incoming) {
       if (this.providers.has(id)) continue;
-      const client = new PluginAgentClient(registration);
+      const shared = this.nativeOperations.get(id) ?? {
+        dispatchedArchives: new Map(),
+        dispatchedRestores: new Map(),
+        queuedWaiters: new Map(),
+      };
+      this.nativeOperations.set(id, shared);
+      const client = new PluginAgentClient(registration, undefined, shared);
       const clients = new Set([client]);
       const definition = createPluginProviderDefinition(
         registration,
         (_logger, runtimeSettings) => {
-          const configuredClient = new PluginAgentClient(registration, runtimeSettings);
+          const configuredClient = new PluginAgentClient(registration, runtimeSettings, shared);
           clients.add(configuredClient);
           return configuredClient;
         },
@@ -1151,9 +1419,11 @@ export class PluginAgentClientRegistry {
   async shutdown(): Promise<void> {
     const providers = [...this.providers.values()];
     this.providers.clear();
-    await Promise.all(
-      providers.flatMap(({ clients }) => [...clients].map((client) => client.shutdown())),
-    );
+    await Promise.all([
+      ...this.retiringProviders,
+      ...providers.flatMap(({ clients }) => [...clients].map((client) => client.shutdown())),
+    ]);
+    this.nativeOperations.clear();
   }
 }
 
@@ -1196,12 +1466,16 @@ class PluginAgentClient implements AgentClient {
   readonly installation?: AgentClientInstallation;
   readonly supportsLaunchWrap: boolean;
 
-  constructor(registration: ProviderRegistration, runtimeSettings?: ProviderRuntimeSettings) {
+  constructor(
+    registration: ProviderRegistration,
+    runtimeSettings: ProviderRuntimeSettings | undefined,
+    nativeOperations: SharedNativeOperations,
+  ) {
     this.provider = registration.id;
     this.label = registration.label;
     this.catalogRefresh = registration.catalogRefresh;
     this.supportsLaunchWrap = registration.launchWrap === true;
-    this.runtime = new ProviderRuntime(registration, runtimeSettings);
+    this.runtime = new ProviderRuntime(registration, runtimeSettings, nativeOperations);
     if (registration.getCatalogCacheKey)
       this.getCatalogCacheKey = (options) => this.runtime.catalogCacheKey(options);
     const installation = registration.installation;
@@ -1359,12 +1633,18 @@ class PluginAgentClient implements AgentClient {
     };
   }
 
-  async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
-    await this.runtime.archive(decodePersistence(handle));
+  async archiveNativeSession(
+    handle: AgentPersistenceHandle,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
+    return this.runtime.archive(decodePersistence(handle), options?.signal);
   }
 
-  async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
-    await this.runtime.unarchive(decodePersistence(handle));
+  async unarchiveNativeSession(
+    handle: AgentPersistenceHandle,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
+    return this.runtime.unarchive(decodePersistence(handle), options?.signal);
   }
 
   async shutdown(): Promise<void> {
@@ -1502,7 +1782,7 @@ class PluginAgentSession implements AgentSession {
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
   private currentTurnId: string | null = null;
-  private closed = false;
+  private closePromise: Promise<void> | null = null;
   private replay: {
     persistence: ProviderPersistence;
     config: ProviderConfigState;
@@ -1540,7 +1820,7 @@ class PluginAgentSession implements AgentSession {
   }
 
   usageSession() {
-    if (this.closed || !this.usageLaunch) return null;
+    if (this.closePromise || !this.usageLaunch) return null;
     return {
       provider: this.provider,
       model: this.bridge.config.model,
@@ -1697,15 +1977,19 @@ class PluginAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.listeners.clear();
-    await this.replaying?.catch(() => undefined);
-    await this.clearBinding();
-    this.replay = null;
-    this.listeners.clear();
-    this.onClose();
-    await this.bridge.close();
+    this.closePromise ??= (async () => {
+      this.listeners.clear();
+      await this.replaying?.catch(() => undefined);
+      await this.clearBinding();
+      this.replay = null;
+      this.listeners.clear();
+      await this.bridge.close();
+      this.onClose();
+    })().catch((error) => {
+      this.closePromise = null;
+      throw error;
+    });
+    await this.closePromise;
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -2150,7 +2434,7 @@ class PluginAgentSession implements AgentSession {
   // nor a new prompt may use the retired binding. Keep its latest handle for retry.
   private async ensureReplay(): Promise<void> {
     if (!this.replay) return;
-    if (this.closed) throw new StaleProviderSessionError(this.id);
+    if (this.closePromise) throw new StaleProviderSessionError(this.id);
     if (!this.replaying) {
       this.replaying = this.replayBinding().finally(() => {
         this.replaying = null;
