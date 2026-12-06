@@ -64,15 +64,43 @@ export function derivePendingPermissionKey(
   return `${agentId}:${fallbackId}`;
 }
 
+function projectOptionalAgentFields(
+  agent: Agent,
+): Pick<
+  AgentSnapshotPayload,
+  | "workspaceId"
+  | "options"
+  | "controls"
+  | "runtimeInfo"
+  | "usageScopeKey"
+  | "lastUsage"
+  | "sessionMetrics"
+  | "lastError"
+  | "profile"
+  | "metadata"
+  | "background"
+> {
+  return {
+    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
+    ...(agent.options ? { options: agent.options } : {}),
+    ...(agent.controls ? { controls: agent.controls } : {}),
+    ...(agent.runtimeInfo ? { runtimeInfo: agent.runtimeInfo } : {}),
+    ...(agent.usageScopeKey ? { usageScopeKey: agent.usageScopeKey } : {}),
+    ...(agent.lastUsage ? { lastUsage: agent.lastUsage } : {}),
+    ...(agent.sessionMetrics ? { sessionMetrics: agent.sessionMetrics } : {}),
+    ...(agent.lastError ? { lastError: agent.lastError } : {}),
+    ...(agent.profile ? { profile: agent.profile } : {}),
+    ...(agent.metadata ? { metadata: agent.metadata } : {}),
+    ...(agent.background ? { background: true } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
     provider: agent.provider,
     cwd: agent.cwd,
-    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.model,
-    ...(agent.options ? { options: agent.options } : {}),
-    ...(agent.controls ? { controls: agent.controls } : {}),
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
@@ -86,19 +114,13 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     availableModes: agent.availableModes,
     pendingPermissions: agent.pendingPermissions,
     persistence: agent.persistence,
-    ...(agent.runtimeInfo ? { runtimeInfo: agent.runtimeInfo } : {}),
-    ...(agent.usageScopeKey ? { usageScopeKey: agent.usageScopeKey } : {}),
-    ...(agent.lastUsage ? { lastUsage: agent.lastUsage } : {}),
-    ...(agent.sessionMetrics ? { sessionMetrics: agent.sessionMetrics } : {}),
-    ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
     labels: agent.labels,
-    ...(agent.metadata ? { metadata: agent.metadata } : {}),
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
-    ...(agent.background ? { background: true } : {}),
+    ...projectOptionalAgentFields(agent),
   };
 }
 
@@ -142,6 +164,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     sessionMetrics: snapshot.sessionMetrics,
     lastError: snapshot.lastError ?? null,
     title: snapshot.title ?? null,
+    ...(snapshot.profile ? { profile: snapshot.profile } : {}),
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,
     model: snapshot.model ?? null,

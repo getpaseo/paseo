@@ -1967,6 +1967,8 @@ export const ar: TranslationResources = {
     createProfile: "إنشاء ملف شخصي",
     createProfileFromModel: "إنشاء ملف شخصي من هذا النموذج",
     profileSaved: 'تم حفظ "{{name}}"',
+    profileSettingsAppliedWithoutPrompt:
+      "تم تطبيق إعدادات {{name}}. تنطبق موجهات النظام على الوكلاء الجدد فقط.",
     undo: "تراجع",
     undoProfileSave: "التراجع عن حفظ الملف الشخصي",
     editProfileLabel: "تحرير {{name}}",

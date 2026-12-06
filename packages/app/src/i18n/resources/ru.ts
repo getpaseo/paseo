@@ -1990,6 +1990,8 @@ export const ru: TranslationResources = {
     createProfile: "Создать профиль",
     createProfileFromModel: "Создать профиль из этой модели",
     profileSaved: "Сохранено: «{{name}}»",
+    profileSettingsAppliedWithoutPrompt:
+      "Настройки {{name}} применены. Системные промпты применяются только к новым агентам.",
     undo: "Отменить",
     undoProfileSave: "Отменить сохранение профиля",
     editProfileLabel: "Изменить {{name}}",

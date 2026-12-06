@@ -16,6 +16,7 @@ export interface FormInitialValues {
   modeId?: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  profileId?: string | null;
   systemPrompt?: string | null;
 }
 
@@ -24,6 +25,7 @@ export interface FormState {
   modeId: string;
   model: string;
   thinkingOptionId: string;
+  profileId: string;
   systemPrompt: string;
 }
 
@@ -32,6 +34,7 @@ export interface UserModifiedFields {
   modeId: boolean;
   model: boolean;
   thinkingOptionId: boolean;
+  profileId: boolean;
   systemPrompt: boolean;
 }
 
@@ -55,6 +58,7 @@ export const INITIAL_USER_MODIFIED: UserModifiedFields = {
   modeId: false,
   model: false,
   thinkingOptionId: false,
+  profileId: false,
   systemPrompt: false,
 };
 
@@ -102,6 +106,7 @@ export type AgentFormAction =
     }
   | {
       type: "APPLY_PROFILE_FROM_USER";
+      profileId: string;
       provider: AgentProvider;
       modelId: string;
       modeId: string;
@@ -248,6 +253,7 @@ export function hasFormStateChanged(prev: FormState, next: FormState): boolean {
     prev.modeId !== next.modeId ||
     prev.model !== next.model ||
     prev.thinkingOptionId !== next.thinkingOptionId ||
+    prev.profileId !== next.profileId ||
     prev.systemPrompt !== next.systemPrompt
   );
 }
@@ -438,6 +444,10 @@ export function resolveFormState(
     });
   }
 
+  result.profileId = userModified.profileId
+    ? result.profileId
+    : normalizeSelectedModelId(initialValues?.profileId);
+
   result.systemPrompt = userModified.systemPrompt
     ? result.systemPrompt
     : normalizeSelectedModelId(initialValues?.systemPrompt);
@@ -596,6 +606,7 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       model: nextModelId,
       modeId: nextModeId,
       thinkingOptionId: nextThinkingOptionId,
+      profileId: action.profileId,
       systemPrompt: action.systemPrompt,
     },
     userModified: {
@@ -604,6 +615,7 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       model: true,
       modeId: true,
       thinkingOptionId: true,
+      profileId: true,
       systemPrompt: true,
     },
   };
@@ -615,6 +627,7 @@ function sameInitialValues(left: FormInitialValues = {}, right: FormInitialValue
     left.model === right.model &&
     left.modeId === right.modeId &&
     left.thinkingOptionId === right.thinkingOptionId &&
+    left.profileId === right.profileId &&
     left.systemPrompt === right.systemPrompt
   );
 }
@@ -685,9 +698,16 @@ export function resolveAgentForm(
           model: nextModelId,
           modeId: nextModeId,
           thinkingOptionId: nextThinkingOptionId,
+          profileId: "",
           systemPrompt: "",
         },
-        userModified: { ...state.userModified, provider: true, model: true, systemPrompt: true },
+        userModified: {
+          ...state.userModified,
+          provider: true,
+          model: true,
+          profileId: true,
+          systemPrompt: true,
+        },
       };
     }
 
@@ -719,9 +739,10 @@ export function resolveAgentForm(
           ...state.form,
           model: nextModelId,
           thinkingOptionId: nextThinkingOptionId,
+          profileId: "",
           systemPrompt: "",
         },
-        userModified: { ...state.userModified, model: true, systemPrompt: true },
+        userModified: { ...state.userModified, model: true, profileId: true, systemPrompt: true },
       };
     }
 
@@ -734,6 +755,7 @@ export function resolveAgentForm(
           model: "",
           modeId: "",
           thinkingOptionId: "",
+          profileId: "",
           systemPrompt: "",
         },
         userModified: {
@@ -742,6 +764,7 @@ export function resolveAgentForm(
           model: true,
           modeId: true,
           thinkingOptionId: true,
+          profileId: true,
           systemPrompt: true,
         },
       };

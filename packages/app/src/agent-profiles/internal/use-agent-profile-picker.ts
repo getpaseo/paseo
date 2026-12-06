@@ -51,6 +51,7 @@ export interface AgentProfilePickerRow {
 
 export interface AgentProfilePicker {
   rows: AgentProfilePickerRow[];
+  activeProfileId: string | null;
   applyProfile: (profileId: string) => void;
   /** What a picked profile configures: a running agent, or the draft of a new one. */
   target: AgentProfileApplyTarget["kind"];
@@ -65,6 +66,7 @@ export interface UseAgentProfilePickerInput {
    * the draft form ignores a provider the host does not offer.
    */
   availableProviders: readonly string[];
+  activeProfileId?: string | null;
   target: AgentProfileApplyTarget;
 }
 
@@ -77,7 +79,7 @@ export interface UseAgentProfilePickerInput {
 export function useAgentProfilePicker(
   input: UseAgentProfilePickerInput,
 ): AgentProfilePicker | null {
-  const { serverId, availableProviders, target } = input;
+  const { serverId, availableProviders, activeProfileId = null, target } = input;
   const { t } = useTranslation();
   const { profiles, isSupported } = useAgentProfiles(serverId);
   // Profiles are host config, so their labels read from the host-wide catalog
@@ -181,17 +183,33 @@ export function useAgentProfilePicker(
         config: toAgentConfigApply(reconciled),
         expectedProvider: target.currentProvider ?? undefined,
       })
-        .then((notice) => showProviderNoticeToast(toast, notice))
+        .then((notice) => {
+          showProviderNoticeToast(toast, notice);
+          const updatedAgent = useSessionStore
+            .getState()
+            .sessions[serverId]?.agents.get(target.agentId);
+          const adopted = updatedAgent?.profile?.id === profile.id;
+          if (!adopted && (updatedAgent?.profile || resolved.systemPrompt.length > 0)) {
+            toast.show(
+              t("modelSelector.profileSettingsAppliedWithoutPrompt", { name: profile.name }),
+              { variant: "info" },
+            );
+          }
+          return undefined;
+        })
         .catch((error) => {
           console.warn("[useAgentProfilePicker] applyAgentConfig failed", error);
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, serverId, target, toast],
+    [applicableProfiles, client, persistSelection, serverId, t, target, toast],
   );
 
   return useMemo(
-    () => (isSupported && profiles !== null ? { rows, applyProfile, target: target.kind } : null),
-    [applyProfile, isSupported, profiles, rows, target.kind],
+    () =>
+      isSupported && profiles !== null
+        ? { rows, activeProfileId, applyProfile, target: target.kind }
+        : null,
+    [activeProfileId, applyProfile, isSupported, profiles, rows, target.kind],
   );
 }

@@ -1984,6 +1984,8 @@ export const ptBR: TranslationResources = {
     createProfile: "Criar perfil",
     createProfileFromModel: "Criar perfil a partir deste modelo",
     profileSaved: 'Salvo "{{name}}"',
+    profileSettingsAppliedWithoutPrompt:
+      "Configurações de {{name}} aplicadas. Os prompts do sistema se aplicam apenas a novos agentes.",
     undo: "Desfazer",
     undoProfileSave: "Desfazer salvamento do perfil",
     editProfileLabel: "Editar {{name}}",

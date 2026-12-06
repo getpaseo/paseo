@@ -2000,6 +2000,8 @@ export const es: TranslationResources = {
     createProfile: "Crear perfil",
     createProfileFromModel: "Crear perfil desde este modelo",
     profileSaved: 'Guardado "{{name}}"',
+    profileSettingsAppliedWithoutPrompt:
+      "Se aplicó la configuración de {{name}}. Los prompts del sistema solo se aplican a agentes nuevos.",
     undo: "Deshacer",
     undoProfileSave: "Deshacer perfil guardado",
     editProfileLabel: "Editar {{name}}",

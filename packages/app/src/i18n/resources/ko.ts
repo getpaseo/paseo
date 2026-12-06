@@ -1976,6 +1976,8 @@ export const ko: TranslationResources = {
     createProfile: "프로필 만들기",
     createProfileFromModel: "이 모델에서 프로필 만들기",
     profileSaved: '"{{name}}" 저장됨',
+    profileSettingsAppliedWithoutPrompt:
+      "{{name}} 설정을 적용했습니다. 시스템 프롬프트는 새 에이전트에만 적용됩니다.",
     undo: "실행 취소",
     undoProfileSave: "프로필 저장 취소",
     editProfileLabel: "{{name}} 편집",

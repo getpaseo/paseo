@@ -813,6 +813,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     persistence: null,
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
+    ...(agent.profile ? { profile: agent.profile } : {}),
     labels: agent.labels,
     metadata: agent.metadata ?? {},
     ...(agent.background ? { background: true } : {}),

@@ -1970,6 +1970,8 @@ export const ja: TranslationResources = {
     createProfile: "プロファイルを作成",
     createProfileFromModel: "このモデルからプロファイルを作成",
     profileSaved: "「{{name}}」を保存しました",
+    profileSettingsAppliedWithoutPrompt:
+      "{{name}} の設定を適用しました。システムプロンプトは新しいエージェントにのみ適用されます。",
     undo: "元に戻す",
     undoProfileSave: "プロファイル保存を取り消す",
     editProfileLabel: "{{name}}を編集",

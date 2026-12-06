@@ -1980,6 +1980,8 @@ export const en = {
     createProfile: "Create profile",
     createProfileFromModel: "Create profile from this model",
     profileSaved: 'Saved "{{name}}"',
+    profileSettingsAppliedWithoutPrompt:
+      "Applied {{name}} settings. System prompts only apply to new agents.",
     undo: "Undo",
     undoProfileSave: "Undo saving profile",
     editProfileLabel: "Edit {{name}}",

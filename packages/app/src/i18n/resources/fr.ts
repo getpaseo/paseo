@@ -1998,6 +1998,8 @@ export const fr: TranslationResources = {
     createProfile: "Créer un profil",
     createProfileFromModel: "Créer un profil à partir de ce modèle",
     profileSaved: "« {{name}} » enregistré",
+    profileSettingsAppliedWithoutPrompt:
+      "Paramètres de {{name}} appliqués. Les prompts système ne s'appliquent qu'aux nouveaux agents.",
     undo: "Annuler",
     undoProfileSave: "Annuler l’enregistrement du profil",
     editProfileLabel: "Modifier {{name}}",

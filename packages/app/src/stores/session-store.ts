@@ -40,6 +40,7 @@ import type {
 import type {
   ActiveTurnBehavior,
   AgentBackgroundWorkSummary,
+  AgentProfileRef,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
   ServerCapabilities,
@@ -102,6 +103,7 @@ export interface Agent {
   sessionMetrics?: AgentMetric[];
   lastError?: string | null;
   title: string | null;
+  profile?: AgentProfileRef;
   cwd: string;
   workspaceId?: string;
   model: string | null;

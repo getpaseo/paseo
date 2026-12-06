@@ -1932,6 +1932,7 @@ export const zhCN: TranslationResources = {
     createProfile: "创建配置文件",
     createProfileFromModel: "从此模型创建配置文件",
     profileSaved: "已保存“{{name}}”",
+    profileSettingsAppliedWithoutPrompt: "已应用 {{name}} 的设置。系统提示词仅对新代理生效。",
     undo: "撤销",
     undoProfileSave: "撤销保存配置文件",
     editProfileLabel: "编辑 {{name}}",
