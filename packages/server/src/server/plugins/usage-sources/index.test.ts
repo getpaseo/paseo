@@ -2689,20 +2689,12 @@ test("listReports streams fast sources before a slow source finishes discovery",
   expect(all.map((entry) => entry.id)).toEqual(["claude:native", "omp:acct"]);
 });
 
-test("listReports returns bounded batch results when discovery stalls and does not retry failed discovery commands in fetch", async () => {
+test("failed discovery on a discovery-reported source preserves lastSuccessful without retrying fetch in the same list", async () => {
   let now = 1_000;
   let ompFetches = 0;
-  let stallDiscovery = false;
-  let finishStalled: ((value: unknown) => void) | undefined;
+  let failDiscovery = false;
 
-  const registry = new UsageSourceRegistry(
-    () => now,
-    300_000,
-    { warn: () => {} },
-    undefined,
-    20_000,
-    40,
-  );
+  const registry = new UsageSourceRegistry(() => now, 300_000, { warn: () => {} });
   registry.register({
     id: "claude",
     label: "Claude",
@@ -2719,11 +2711,7 @@ test("listReports returns bounded batch results when discovery stalls and does n
     provider: "omp",
     providers: ["omp"],
     discover: async () => {
-      if (stallDiscovery) {
-        return new Promise((resolve) => {
-          finishStalled = resolve;
-        });
-      }
+      if (failDiscovery) throw new Error("Oh My Pi usage command timed out.");
       return [
         {
           key: "acct",
@@ -2750,48 +2738,72 @@ test("listReports returns bounded batch results when discovery stalls and does n
   ]);
   expect(ompFetches).toBe(0);
 
-  // Expire cache and stall OMP discovery: listReports must settle at discoveryDeadlineMs
-  // with Claude available, OMP preserved as error + lastSuccessful, and 0 omp.fetch retries.
+  // Expire cache and fail OMP discovery: listReports preserves OMP with lastSuccessful and
+  // reports the discovery error directly without retrying omp.fetch in the same request.
   now += 400_000;
-  stallDiscovery = true;
-  const announced: UsageReportEntry[] = [];
-  const unsubscribe = registry.subscribe((entry) => announced.push(entry));
-  const startedAt = Date.now();
-  const duringStall = await registry.listReports();
-  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  failDiscovery = true;
+  const duringFailure = await registry.listReports();
   expect(ompFetches).toBe(0);
-  expect(duringStall.find((entry) => entry.id === "claude:native")?.report.status).toBe(
+  expect(duringFailure.find((entry) => entry.id === "claude:native")?.report.status).toBe(
     "available",
   );
-  const ompDuringStall = duringStall.find((entry) => entry.id === "omp:acct");
-  expect(ompDuringStall?.report).toEqual({
+  const ompDuringFailure = duringFailure.find((entry) => entry.id === "omp:acct");
+  expect(ompDuringFailure?.report).toEqual({
     status: "error",
-    error: "Usage discovery timed out",
+    error: "Oh My Pi usage command timed out.",
   });
-  expect(ompDuringStall?.lastSuccessful?.report).toMatchObject({
+  expect(ompDuringFailure?.lastSuccessful?.report).toMatchObject({
     status: "available",
     windows: [expect.objectContaining({ id: "5h", usedPct: 20 })],
   });
+});
 
-  // When the detached background OMP discovery eventually completes, subscribers are announced.
-  finishStalled?.([
+test("failed discovery after an agent model switch does not reuse the previous model account", async () => {
+  let model = "anthropic/claude-opus-4-6";
+  let failDiscovery = false;
+
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    { warn: () => {} },
     {
-      key: "acct",
-      label: "Anthropic · alice@example.com",
-      input: { accountKey: "acct" },
-      report: {
-        status: "available",
-        windows: [{ id: "5h", label: "5 Hour", usedPct: 35 }],
-      },
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1" ? { provider: "omp", model, env: {}, sessionKey: "session-1" } : null,
     },
+  );
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      if (scope.kind !== "session") return [];
+      if (failDiscovery) throw new Error("Broker unavailable");
+      const key = scope.model === "openai-codex/gpt-5.4" ? "codex" : "claude";
+      return [
+        {
+          key,
+          input: { key },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: 10 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  expect((await registry.listReports({ agentId: "agent-1" })).map((entry) => entry.id)).toEqual([
+    "omp:claude",
   ]);
-  await expect
-    .poll(() => announced.find((entry) => entry.id === "omp:acct")?.report)
-    .toMatchObject({
-      status: "available",
-      windows: [expect.objectContaining({ id: "5h", usedPct: 35 })],
-    });
-  unsubscribe();
+
+  // Switch model to Codex and fail broker discovery: must NOT return the old Anthropic account.
+  model = "openai-codex/gpt-5.4";
+  failDiscovery = true;
+  expect(await registry.listReports({ agentId: "agent-1", forceRefresh: true })).toEqual([]);
+  expect(await registry.listReports()).toEqual([]);
 });
 
 test("overlapping agent usage lookups across a model switch do not erase the newer session reports", async () => {

@@ -3,7 +3,7 @@ import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
-export const DEFAULT_OMP_USAGE_TIMEOUT_MS = 15_000;
+export const DEFAULT_OMP_USAGE_TIMEOUT_MS = 10_000;
 export const DEFAULT_OMP_KILL_GRACE_MS = 1_000;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES = 256 * 1024;
