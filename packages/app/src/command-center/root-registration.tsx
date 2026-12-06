@@ -11,10 +11,12 @@ import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Home from "lucide-react-native/icons/house";
 import Import from "lucide-react-native/icons/import";
 import Keyboard from "lucide-react-native/icons/keyboard";
+import Palette from "lucide-react-native/icons/palette";
 import PanelLeft from "lucide-react-native/icons/panel-left";
 import Plus from "lucide-react-native/icons/plus";
 import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
+import { useThemeOptions } from "@/appearance/theme-options";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { getDesktopHost } from "@/desktop/host";
@@ -38,7 +40,8 @@ import {
 import type { CommandCenterContribution, CommandCenterIconProps } from "./contributions";
 import { getCommandCenterIcon } from "./icon";
 import { useCommandCenterActionRunner, useCommandCenterActions } from "./provider";
-import { buildGroupingContribution } from "./root-contributions";
+import { buildGroupingContribution, buildThemeSublistContribution } from "./root-contributions";
+import { getThemeCommandCenterIcon } from "./theme-icon";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
@@ -69,6 +72,7 @@ const ThemedArrowLeftRight = withUnistyles(ArrowLeftRight, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const BrowserHostCopyIcon = getCommandCenterIcon(Copy);
+const ThemeIcon = getCommandCenterIcon(Palette);
 
 function PlusIcon({ size }: CommandCenterIconProps) {
   return <ThemedPlus size={size} strokeWidth={2.4} />;
@@ -141,6 +145,7 @@ export function CommandCenterRootActions() {
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
+  const themeOptions = useThemeOptions();
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const platform = getDisplayPlatform();
     const shortcutKeys = (actionId: string) =>
@@ -367,6 +372,30 @@ export function CommandCenterRootActions() {
     }
 
     availableActions.push(
+      buildThemeSublistContribution({
+        labels: {
+          section: t("shell.commandCenter.actions"),
+          changeTheme: t("shell.commandCenter.changeTheme"),
+          placeholder: t("shell.commandCenter.themePlaceholder"),
+          themeKeyword: t("settings.appearance.theme.title"),
+          searchKeywords: t("shell.commandCenter.themeSearchKeywords"),
+        },
+        icon: ThemeIcon,
+        options: themeOptions.map((option) => ({
+          key: option.key,
+          id: option.id,
+          label: option.label,
+          keywords: [
+            option.id,
+            ...(option.colorScheme
+              ? [option.colorScheme, t(`settings.appearance.theme.options.${option.colorScheme}`)]
+              : []),
+          ],
+          icon: getThemeCommandCenterIcon(option.swatch),
+          selected: option.selected,
+          select: option.select,
+        })),
+      }),
       buildGroupingContribution({
         groupMode,
         labels: {
@@ -396,6 +425,7 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutsAvailable,
     t,
+    themeOptions,
     toast,
     toggleAgentList,
   ]);
