@@ -632,7 +632,7 @@
         "packages/app/src/components/combined-model-selector.tsx",
         "packages/app/src/components/compact-explorer-sidebar.tsx",
         "packages/app/src/components/context-window-meter.tsx",
-        "packages/app/src/components/desktop/window-controls.tsx",
+        "packages/app/src/components/desktop/caption-button.tsx",
         "packages/app/src/components/dictation-controls.tsx",
         "packages/app/src/components/download-toast.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",

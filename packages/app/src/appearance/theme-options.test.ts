@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { darkTheme } from "@/styles/theme";
-import { resolveThemeCatalog } from "./theme-catalog";
+import { resolveThemeCatalog, resolveWindowChromeAppearance } from "./theme-catalog";
 import type { PluginThemeOption } from "@/plugins/themes";
 
 const PLUGIN_THEME: PluginThemeOption = {
@@ -67,5 +67,44 @@ describe("resolveThemeCatalog", () => {
     ]);
     missingPlugin.find((option) => option.id === "auto")?.select();
     expect(selected).toEqual(["auto"]);
+  });
+
+  it("maps auto and missing plugin fallback to system chrome appearance across Light -> Dark -> System", () => {
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "auto",
+        hasContributedTheme: false,
+        colorScheme: "light",
+      }),
+    ).toBe("system");
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "dark",
+        hasContributedTheme: false,
+        colorScheme: "dark",
+      }),
+    ).toBe("dark");
+    // Switching back to System ("auto") while theme.colorScheme still reads "dark" must emit "system".
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "auto",
+        hasContributedTheme: false,
+        colorScheme: "dark",
+      }),
+    ).toBe("system");
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "plugin",
+        hasContributedTheme: true,
+        colorScheme: "dark",
+      }),
+    ).toBe("dark");
+    expect(
+      resolveWindowChromeAppearance({
+        theme: "plugin",
+        hasContributedTheme: false,
+        colorScheme: "dark",
+      }),
+    ).toBe("system");
   });
 });
