@@ -1,6 +1,5 @@
 /* oxlint-disable import/no-unassigned-import -- Install globals before app modules evaluate. */
-import "./adapters/intl";
-import "../src/polyfills/install-early";
+import "./bootstrap";
 import "../src/styles/unistyles";
 import { AppRegistry } from "react-native";
 import { RootApp } from "../src/root-app";
