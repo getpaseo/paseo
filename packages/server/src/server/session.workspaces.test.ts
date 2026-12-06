@@ -11480,6 +11480,49 @@ test("fetch_agents_request supports query, workspaceId, cwd, and accurate totalC
     emitted.length = 0;
     await session.handleMessage({
       type: "fetch_agents_request",
+      requestId: "req-q-limit-page-2",
+      filter: { query: "relay", workspaceId: "wks_one", cwd: "/tmp/agents-q/one" },
+      page: { limit: 1, cursor: res!.payload.pageInfo.nextCursor! },
+    });
+    const resPage2 = findByType(emitted, "fetch_agents_response");
+    expect(resPage2?.payload.entries.map((e) => e.agent.id)).toEqual(["ag-2"]);
+    expect(resPage2?.payload.pageInfo).toMatchObject({
+      hasMore: false,
+      totalCount: 2,
+    });
+
+    // Unsorted / no-query pagination keeps consistent updated_at desc order across mixed statuses.
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "req-no-query-p1",
+      filter: { workspaceId: "wks_one" },
+      page: { limit: 1 },
+    });
+    const noQueryP1 = findByType(emitted, "fetch_agents_response");
+    expect(noQueryP1?.payload.entries.map((e) => e.agent.id)).toEqual(["ag-2"]);
+    expect(noQueryP1?.payload.pageInfo).toMatchObject({
+      hasMore: true,
+      totalCount: 2,
+    });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "req-no-query-p2",
+      filter: { workspaceId: "wks_one" },
+      page: { limit: 1, cursor: noQueryP1!.payload.pageInfo.nextCursor! },
+    });
+    const noQueryP2 = findByType(emitted, "fetch_agents_response");
+    expect(noQueryP2?.payload.entries.map((e) => e.agent.id)).toEqual(["ag-1"]);
+    expect(noQueryP2?.payload.pageInfo).toMatchObject({
+      hasMore: false,
+      totalCount: 2,
+    });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agents_request",
       requestId: "req-ws-two",
       filter: { workspaceId: "wks_two" },
       sort: [{ key: "updated_at", direction: "desc" }],

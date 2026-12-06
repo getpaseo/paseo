@@ -1514,6 +1514,63 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(rpc.pageInfo.hasMore).toBe(false);
   });
 
+  test("listFetchEntries preserves query match-class order across cursor pages and hydrates only the requested page", async () => {
+    const builtIds: string[] = [];
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_older_word",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/relay",
+        kind: "worktree",
+        displayName: "relay",
+        branch: "feat/relay",
+        createdAt: "2026-06-01T10:00:00.000Z",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_newer_inside",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/unrelayed",
+        kind: "worktree",
+        displayName: "unrelayed",
+        branch: "feat/unrelayed",
+        createdAt: "2026-06-05T10:00:00.000Z",
+        updatedAt: "2026-06-05T10:00:00.000Z",
+      }),
+    ];
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha],
+      workspaces,
+      onBuildDescriptor: (id) => builtIds.push(id),
+    });
+
+    const page1 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-ws-page-1",
+      filter: { query: "relay" },
+      page: { limit: 1 },
+    });
+    expect(page1.entries.map((e) => e.id)).toEqual(["wks_older_word"]);
+    expect(page1.pageInfo.totalCount).toBe(2);
+    expect(page1.pageInfo.hasMore).toBe(true);
+    expect(page1.pageInfo.nextCursor).toBeTypeOf("string");
+    expect(builtIds).toEqual(["wks_older_word"]);
+
+    builtIds.length = 0;
+    const page2 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-ws-page-2",
+      filter: { query: "relay" },
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+    });
+    expect(page2.entries.map((e) => e.id)).toEqual(["wks_newer_inside"]);
+    expect(page2.pageInfo.totalCount).toBe(2);
+    expect(page2.pageInfo.hasMore).toBe(false);
+    expect(page2.pageInfo.nextCursor).toBeNull();
+    expect(builtIds).toEqual(["wks_newer_inside"]);
+  });
+
   test("getWorkspace hydrates only the requested workspace and returns null when missing or archived", async () => {
     const builtIds: string[] = [];
     let listActiveCalls = 0;

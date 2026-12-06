@@ -20,6 +20,7 @@ import {
 } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { expandUserPath, isSameOrDescendantPath } from "./path-utils.js";
+import { CursorError } from "./pagination/cursor.js";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import { resolveProjectDisplayName } from "./workspace-registry.js";
@@ -184,6 +185,89 @@ export function workspaceIdsForProjects(
     if (projectIds.has(workspace.projectId)) workspaceIds.add(workspace.workspaceId);
   }
   return Array.from(workspaceIds);
+}
+
+const MATCH_CLASS_CURSOR_ORDER: Record<MatchClass, number> = {
+  word: 0,
+  "inside-word": 1,
+  scattered: 2,
+};
+
+interface WorkspaceDiscoveryCursor {
+  mode: "workspace_discovery";
+  hasQuery: boolean;
+  matchClassRank: number | null;
+  recencyMs: number;
+  id: string;
+}
+
+function encodeWorkspaceDiscoveryCursor(input: {
+  hasQuery: boolean;
+  matchClass: MatchClass | null;
+  recencyMs: number;
+  id: string;
+}): string {
+  const payload: WorkspaceDiscoveryCursor = {
+    mode: "workspace_discovery",
+    hasQuery: input.hasQuery,
+    matchClassRank: input.matchClass ? MATCH_CLASS_CURSOR_ORDER[input.matchClass] : null,
+    recencyMs: input.recencyMs,
+    id: input.id,
+  };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeWorkspaceDiscoveryCursor(
+  token: string,
+  hasQuery: boolean,
+): WorkspaceDiscoveryCursor {
+  const invalid = new CursorError("Invalid fetch_workspaces cursor");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw invalid;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw invalid;
+  }
+  const candidate = parsed as Partial<WorkspaceDiscoveryCursor>;
+  if (
+    candidate.mode !== "workspace_discovery" ||
+    typeof candidate.hasQuery !== "boolean" ||
+    typeof candidate.recencyMs !== "number" ||
+    typeof candidate.id !== "string" ||
+    (candidate.matchClassRank !== null && typeof candidate.matchClassRank !== "number")
+  ) {
+    throw invalid;
+  }
+  if (candidate.hasQuery !== hasQuery) {
+    throw new CursorError("fetch_workspaces cursor does not match current sort");
+  }
+  return candidate as WorkspaceDiscoveryCursor;
+}
+
+function isAfterWorkspaceDiscoveryCursor(
+  item: {
+    matchClass: MatchClass | null;
+    recencyMs: number;
+    workspace: PersistedWorkspaceRecord;
+  },
+  cursor: WorkspaceDiscoveryCursor,
+): boolean {
+  if (cursor.hasQuery) {
+    const itemRank = item.matchClass
+      ? MATCH_CLASS_CURSOR_ORDER[item.matchClass]
+      : Number.MAX_SAFE_INTEGER;
+    const cursorRank = cursor.matchClassRank ?? Number.MAX_SAFE_INTEGER;
+    if (itemRank !== cursorRank) {
+      return itemRank > cursorRank;
+    }
+  }
+  if (item.recencyMs !== cursor.recencyMs) {
+    return item.recencyMs < cursor.recencyMs;
+  }
+  return item.workspace.workspaceId.localeCompare(cursor.id) > 0;
 }
 
 function normalizeFetchWorkspacesFilter(
@@ -890,13 +974,20 @@ export class WorkspaceDirectory {
     persistedProjects: PersistedProjectRecord[];
     filter: FetchWorkspacesRequestFilter | undefined;
     limit: number | undefined;
+    cursorToken?: string;
   }): Promise<{
     entries: WorkspaceDescriptorPayload[];
     totalCount: number;
     hasMore: boolean;
+    nextCursor: string | null;
     listedCount: number;
   }> {
-    const { persistedWorkspaces, persistedProjects, filter, limit } = input;
+    const { persistedWorkspaces, persistedProjects, filter, limit, cursorToken } = input;
+    const hasQuery = Boolean(filter?.query?.trim());
+    const decodedCursor = cursorToken
+      ? decodeWorkspaceDiscoveryCursor(cursorToken, hasQuery)
+      : null;
+
     const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
       (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
@@ -925,6 +1016,7 @@ export class WorkspaceDirectory {
         entries: [],
         totalCount: 0,
         hasMore: false,
+        nextCursor: null,
         listedCount: activeRecords.length,
       };
     }
@@ -932,7 +1024,6 @@ export class WorkspaceDirectory {
     const lastUserMessageTimes = await this.deps.workspaceLastUserMessageTimes(
       matched.map((entry) => entry.workspace.workspaceId),
     );
-    const hasQuery = Boolean(filter?.query?.trim());
     const ranked = matched
       .map((entry) => ({
         workspace: entry.workspace,
@@ -953,8 +1044,22 @@ export class WorkspaceDirectory {
         return left.workspace.workspaceId.localeCompare(right.workspace.workspaceId);
       });
 
-    const sliced = limit !== undefined ? ranked.slice(0, limit) : ranked;
-    const hasMore = sliced.length < totalCount;
+    const afterCursor = decodedCursor
+      ? ranked.filter((item) => isAfterWorkspaceDiscoveryCursor(item, decodedCursor))
+      : ranked;
+
+    const sliced = limit !== undefined ? afterCursor.slice(0, limit) : afterCursor;
+    const hasMore = sliced.length < afterCursor.length;
+    const lastSelected = sliced.at(-1);
+    const nextCursor =
+      hasMore && lastSelected
+        ? encodeWorkspaceDiscoveryCursor({
+            hasQuery,
+            matchClass: lastSelected.matchClass,
+            recencyMs: lastSelected.recencyMs,
+            id: lastSelected.workspace.workspaceId,
+          })
+        : null;
     const slicedRecords = sliced.map((entry) => entry.workspace);
     const slicedIds = new Set(slicedRecords.map((workspace) => workspace.workspaceId));
     const descriptorMap = await this.buildDescriptorsForRecords({
@@ -972,6 +1077,7 @@ export class WorkspaceDirectory {
       entries,
       totalCount,
       hasMore,
+      nextCursor,
       listedCount: activeRecords.length,
     };
   }
@@ -996,17 +1102,14 @@ export class WorkspaceDirectory {
       cursorToken,
     });
 
-    if (!request.sort?.length && !cursorToken) {
+    if (!request.sort?.length) {
       const result = await this.queryFromLoadedRecords({
         persistedWorkspaces,
         persistedProjects,
         filter,
         limit,
+        cursorToken,
       });
-      const nextCursor =
-        result.hasMore && result.entries.length > 0
-          ? this.pager.encode(result.entries[result.entries.length - 1], sort)
-          : null;
       this.logFetchEntries({
         request,
         sort,
@@ -1014,14 +1117,14 @@ export class WorkspaceDirectory {
         filteredCount: result.totalCount,
         returnedCount: result.entries.length,
         hasMore: result.hasMore,
-        nextCursor,
+        nextCursor: result.nextCursor,
       });
       return {
         entries: result.entries,
         emptyProjects,
         pageInfo: {
-          nextCursor,
-          prevCursor: null,
+          nextCursor: result.nextCursor,
+          prevCursor: cursorToken ?? null,
           hasMore: result.hasMore,
           totalCount: result.totalCount,
         },
