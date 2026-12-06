@@ -1812,7 +1812,7 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 从 `@getpaseo/plugin/client` 导入 `useTabState`，从 `zod` 导入 `z`。setter 替换整个 JSON 值。
 标签页恢复和应用重新加载后，状态仍然保留。
 
-`tab.state` 变化时，`tab` 是一个新对象，因此读取 `tab.state` 的组件会在每次写入后重新渲染。`tab.setModified`、`tab.setTitle` 和 `tab.setState` 始终保持不变，因此你可以解构它们（`const { setTitle } = tab`），并将它们列入 effect 的依赖项，而不会在状态写入时重新运行 effect。
+`tab.state` 的值变化时，`tab` 是一个新对象，因此读取 `tab.state` 的组件会在改变该值的写入之后重新渲染。写入与当前原始类型状态相等的值则不会。`tab.setModified`、`tab.setTitle` 和 `tab.setState` 始终保持不变，因此你可以解构它们（`const { setTitle } = tab`），并将它们列入 effect 的依赖项，而不会在状态写入时重新运行 effect。
 
 统一属性、`addAgentPanel` 和 `useTabState` 需要 Paseo 0.13.0 或更高版本。
 
@@ -2691,7 +2691,7 @@ Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否�
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。    |
 | `openPopover(Content)`    | 在宽布局中锚定于按下的胶囊上方打开 `Content`，在紧凑布局中以底部面板打开。 |
 
-`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
+`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。旧版应用不会传入这两个 ID，因此在旧版应用中它们都是 `undefined`。发布读取它们的插件之前，请将 `requirements.app` 设置为加入这些字段的版本（参见 [requirements](#requirements)）。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
 
 使用 `@getpaseo/plugin/client/ui` 中的 `ComposerPill` 渲染，或在无需显示时返回 `null`（返回 `null` 不会在轨道中留下空隙）。抛出错误的项不会渲染，轨道其余部分继续正常工作。
 

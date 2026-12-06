@@ -222,8 +222,9 @@ interface PluginWorkspacePanelBase<Text extends PluginText = string> {
  * whoever opens or retargets the tab). `tab.state` is never passed to `workspaceLayout.open(...)`
  * and is preserved across in-place `params` updates, `revision` bumps, and app reloads.
  *
- * `tab` is a new object when `state` changes, so a component that reads `tab.state` renders again
- * after each write. `setModified`, `setTitle`, and `setState` never change identity: destructure
+ * `tab` is a new object when the value of `state` changes, so a component that reads `tab.state`
+ * renders again after a write that changes it. Writing a value equal to the current primitive state
+ * does not. `setModified`, `setTitle`, and `setState` never change identity: destructure
  * them (`const { setTitle } = tab`) and list them as effect dependencies without re-running the
  * effect on a state write.
  */

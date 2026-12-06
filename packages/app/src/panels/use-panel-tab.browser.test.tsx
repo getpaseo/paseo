@@ -1,6 +1,3 @@
-/**
- * @vitest-environment jsdom
- */
 import { act } from "@testing-library/react";
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
