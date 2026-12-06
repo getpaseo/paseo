@@ -9,6 +9,7 @@ import {
   createMemoryAgentMessageQueueStore,
   parseAgentMessages,
 } from "../agent-messages/index.js";
+import { createGitHubService } from "../../../services/github-service.js";
 import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import type {
   ChangeRequestSnapshot,
@@ -135,6 +136,54 @@ function createHarness(
     },
   };
 }
+
+test("subscribes to a GitHub Enterprise pull request without API rate limiting", async () => {
+  const home = await createTestHome();
+  const enterpriseUrl = "https://ghe.example.com/owner/repo/pull/42";
+  const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+  const github = createGitHubService({
+    resolveGhPath: async () => "gh",
+    async runner(args, options) {
+      if (args.at(-1) === "user") return { stdout: "", stderr: "" };
+      expect(options.envOverlay?.GH_HOST).toBe("ghe.example.com");
+      expect(args.at(-1)).toContain("pullRequest(number: 42)");
+      return {
+        stderr: "",
+        stdout: JSON.stringify({
+          data: {
+            rateLimit: null,
+            request0: {
+              pullRequest: {
+                state: "OPEN",
+                headRefOid: "abc",
+                reviewDecision: null,
+                statusCheckRollup: null,
+                comments: empty,
+                reviews: empty,
+                reviewThreads: empty,
+              },
+            },
+          },
+        }),
+      };
+    },
+  });
+  const h = createHarness(home, { extraSources: { github: github.changeRequests } });
+  try {
+    await h.watches.start();
+    await expect(h.watches.subscribe("first", enterpriseUrl)).resolves.toMatchObject({
+      url: enterpriseUrl,
+      state: "open",
+      headSha: "abc",
+      subscribed: true,
+      stale: false,
+    });
+  } finally {
+    await h.close();
+    github.dispose();
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("lists and stops each agent's subscription through the background work registry", async () => {
   const home = await createTestHome();
