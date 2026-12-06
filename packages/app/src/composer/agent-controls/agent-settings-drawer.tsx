@@ -284,6 +284,7 @@ export function AgentSettingsDrawer({
         {profiles !== null ? (
           <CollapsibleProfilesCard
             profiles={profiles.rows}
+            activeProfileId={profiles.activeProfileId}
             expanded={profilesExpanded}
             onToggle={toggleProfiles}
             serverId={serverId}
@@ -336,6 +337,7 @@ export function AgentSettingsDrawer({
           selectedModel={selectedModel}
           serverId={serverId}
           profiles={profiles?.rows ?? null}
+          activeProfileId={profiles?.activeProfileId ?? null}
           actions={pickerActions}
         />
       );

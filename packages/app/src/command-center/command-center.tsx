@@ -1580,7 +1580,7 @@ function ActionResultContent({
   const hasSublist = Boolean(result.contribution.sublist);
   const hasSubtitle = Boolean(presentation.subtitle);
   const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
-  const hasTrailing = Boolean(presentation.value || hasShortcut);
+  const hasTrailing = Boolean(presentation.value || hasShortcut || presentation.selected);
   const titleStyle = hasSubtitle ? styles.title : styles.titleSingleLine;
   return (
     <View style={styles.rowContent}>
@@ -1631,6 +1631,11 @@ function ActionResultContent({
           ) : null}
           {hasShortcut && presentation.shortcutKeys ? (
             <Shortcut chord={presentation.shortcutKeys} style={styles.rowShortcut} />
+          ) : null}
+          {presentation.selected ? (
+            <View style={styles.iconSlot}>
+              <ThemedCheck size={16} strokeWidth={2.2} />
+            </View>
           ) : null}
         </View>
       ) : null}

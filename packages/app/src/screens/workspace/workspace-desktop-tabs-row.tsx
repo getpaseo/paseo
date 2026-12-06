@@ -1,4 +1,5 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useActiveAgentProfile } from "@/agent-profiles";
 import React, {
   Fragment,
   createContext,
@@ -169,6 +170,12 @@ function AgentTabTooltipBody({
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     return state.agentLastActivity.get(agentId) ?? agent?.lastActivityAt ?? null;
   });
+  const storedProfile = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
+    return agent?.profile ?? null;
+  });
+  const activeProfile = useActiveAgentProfile({ serverId, stored: storedProfile });
   const compactActivity = useCompactTimeAgo(lastActivityAt);
   const activity = formatCompactTimeAgoAsProse(compactActivity);
 
@@ -178,6 +185,14 @@ function AgentTabTooltipBody({
         {title}
       </Text>
       <View style={styles.tooltipAgentMetadata}>
+        {activeProfile ? (
+          <>
+            <Text style={styles.tooltipAgentActivity} numberOfLines={1}>
+              {activeProfile.name}
+            </Text>
+            <Text style={styles.tooltipAgentSeparator}>·</Text>
+          </>
+        ) : null}
         <Text style={styles.tooltipAgentId}>{agentId.slice(0, 7)}</Text>
         {activity ? (
           <>

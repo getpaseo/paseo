@@ -27,6 +27,8 @@ export interface ComposerControlPresence {
   hasThinking: boolean;
   hasMode: boolean;
   features: readonly ComposerFeatureControlPresence[];
+  /** Active profile name prepended to the model trigger label, when any. */
+  profileLabel?: string | null;
   /** The plugin items' measured width in the toolbar row; 0 when none of them renders anything. */
   pluginItemsWidth: number;
   fontScale: number;
@@ -74,6 +76,17 @@ export function composerToolbarGeometry(sizing: ControlSizing): ComposerToolbarG
 const DENSITY_HYSTERESIS = 12;
 /** The model label's narrowest useful width: enough for the model family, such as "GPT-6…". */
 const MODEL_FAMILY_LABEL_WIDTH = 56;
+/** Max extra width budgeted for an active profile prefix in full/condensed toolbar floors. */
+const MAX_PROFILE_LABEL_BUDGET = 120;
+
+function resolveProfileLabelBudget(
+  profileLabel: string | null | undefined,
+  fontScale: number,
+): number {
+  const trimmed = profileLabel?.trim();
+  if (!trimmed) return 0;
+  return Math.min(MAX_PROFILE_LABEL_BUDGET, estimateLabelWidth(`${trimmed} · `, 1)) * fontScale;
+}
 
 function normalizedFontScale(fontScale: number): number {
   return Number.isFinite(fontScale) ? Math.max(1, fontScale) : 1;
@@ -115,8 +128,9 @@ function resolveCondensedFloor(
 ): number {
   const fontScale = normalizedFontScale(controls.fontScale);
   const chrome = labelledChrome(geometry);
+  const profileBudget = resolveProfileLabelBudget(controls.profileLabel, fontScale);
   const widths: number[] = [];
-  if (controls.hasModel) widths.push(chrome + 60 * fontScale);
+  if (controls.hasModel) widths.push(chrome + 60 * fontScale + profileBudget);
   if (controls.hasThinking) widths.push(geometry.controlSize);
   if (controls.hasMode) widths.push(chrome + 96 * fontScale);
   if (controls.features.length > 0 || controls.pluginItemsWidth > 0) {
@@ -132,8 +146,9 @@ function resolveFullFloor(
   const fontScale = normalizedFontScale(controls.fontScale);
   const chrome = labelledChrome(geometry);
   const caret = geometry.caretSize;
+  const profileBudget = resolveProfileLabelBudget(controls.profileLabel, fontScale);
   const widths: number[] = [];
-  if (controls.hasModel) widths.push(chrome + caret + 70 * fontScale);
+  if (controls.hasModel) widths.push(chrome + caret + 70 * fontScale + profileBudget);
   if (controls.hasThinking) widths.push(chrome + geometry.iconLabelGap + caret + 48 * fontScale);
   if (controls.hasMode) widths.push(chrome + geometry.iconLabelGap + caret + 96 * fontScale);
   for (const feature of controls.features) {

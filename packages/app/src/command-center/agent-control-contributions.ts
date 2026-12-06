@@ -103,7 +103,7 @@ interface CommandCenterChoiceGroup {
   choices: readonly CommandCenterChoice[];
 }
 
-/** A profile as the command center offers it: applied in one step, never "selected". */
+/** A profile as the command center offers it: stays runnable when active so users can reset drifted settings. */
 export interface AgentControlProfile {
   id: string;
   name: string;
@@ -122,6 +122,7 @@ export interface AgentControlContributionSource {
   /** Absent when the host has no profiles to offer this surface. */
   profiles?: {
     rows: readonly AgentControlProfile[];
+    activeProfileId?: string | null;
     apply(profileId: string): void;
   };
   models: {
@@ -257,6 +258,10 @@ function buildProfileSublistContribution(
   const profiles = source.profiles;
   if (!profiles || profiles.rows.length === 0) return null;
 
+  const activeProfileId = profiles.activeProfileId ?? null;
+  const activeProfile = activeProfileId
+    ? profiles.rows.find((profile) => profile.id === activeProfileId)
+    : undefined;
   const items: CommandCenterContribution[] = profiles.rows.map((profile, rank) => ({
     id: `profiles:${profile.id}`,
     group: "profiles",
@@ -269,6 +274,7 @@ function buildProfileSublistContribution(
       kind: "action",
       title: profile.name,
       subtitle: profile.summary,
+      selected: activeProfileId !== null && profile.id === activeProfileId,
       icon: source.icons.profile(profile),
       testId: `command-center-profile-${source.serverId}:${source.ownerKey}:${profile.id}`,
     },
@@ -284,6 +290,7 @@ function buildProfileSublistContribution(
     presentation: {
       kind: "action",
       title: source.labels.applyProfile,
+      value: activeProfile?.name,
       sectionTitle: source.labels.section,
       icon: source.icons.profiles,
       testId: "command-center-apply-profile",

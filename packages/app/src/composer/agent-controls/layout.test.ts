@@ -67,6 +67,25 @@ describe("composer control layout", () => {
         controls,
       }),
     ).toBe("condensed");
+
+    // An active profile label reserves width in the full/condensed floors (capped at 120px) so
+    // thinking and mode labels collapse before the model label is crushed.
+    expect(
+      resolveComposerControlDensity({
+        availableWidth: 420,
+        currentDensity: "full",
+        geometry: POINTER,
+        controls: { ...controls, profileLabel: "Team Lead" },
+      }),
+    ).toBe("condensed");
+    expect(
+      resolveComposerControlDensity({
+        availableWidth: 540,
+        currentDensity: "full",
+        geometry: POINTER,
+        controls: { ...controls, profileLabel: "Very Long Agent Profile Name That Caps At 120px" },
+      }),
+    ).toBe("full");
     expect(
       resolveComposerControlDensity({
         availableWidth: 290,

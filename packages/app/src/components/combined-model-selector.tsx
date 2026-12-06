@@ -3,7 +3,13 @@ import { Keyboard, Pressable, Text, View, type PressableStateCallbackType } from
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
-import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
+import {
+  AgentProfileGlyph,
+  type AgentProfile,
+  type AgentProfilePicker,
+  type AgentProfileSeed,
+  type ResolvedAgentProfile,
+} from "@/agent-profiles";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import type { ComboboxProps } from "@/components/ui/combobox";
 import {
@@ -44,6 +50,7 @@ interface CombinedModelSelectorProps {
   selectedModel: string;
   onSelect: (provider: AgentProvider, modelId: string) => void;
   isLoading: boolean;
+  activeProfile?: ResolvedAgentProfile | null;
   profiles?: AgentProfilePicker | null;
   onApplyProfile?: (profileId: string) => void;
   onEditProfiles?: () => void;
@@ -97,6 +104,7 @@ function DesktopCombinedModelSelector({
   selectedModel,
   onSelect,
   isLoading,
+  activeProfile = null,
   profiles = null,
   onApplyProfile,
   onEditProfiles,
@@ -155,6 +163,7 @@ function DesktopCombinedModelSelector({
         disabled={disabled}
         onPress={handleTriggerPress}
         labels={labels}
+        activeProfile={activeProfile}
         selectedProvider={selectedProvider}
         serverId={serverId}
         renderTrigger={renderTrigger}
@@ -190,6 +199,7 @@ function CompactCombinedModelSelector({
   selectedModel,
   onSelect,
   isLoading,
+  activeProfile = null,
   profiles = null,
   onApplyProfile,
   onEditProfiles,
@@ -306,6 +316,7 @@ function CompactCombinedModelSelector({
         disabled={disabled}
         onPress={handleTriggerPress}
         labels={labels}
+        activeProfile={activeProfile}
         selectedProvider={selectedProvider}
         serverId={serverId}
         renderTrigger={renderTrigger}
@@ -331,6 +342,7 @@ function CompactCombinedModelSelector({
           selectedModel={selectedModel}
           serverId={serverId}
           profiles={profiles?.rows ?? null}
+          activeProfileId={profiles?.activeProfileId ?? null}
           actions={pickerActions}
         />
       </AdaptiveModalSheet>
@@ -403,6 +415,7 @@ function ModelSelectorTrigger({
   disabled,
   onPress,
   labels,
+  activeProfile,
   selectedProvider,
   serverId,
   renderTrigger,
@@ -414,6 +427,7 @@ function ModelSelectorTrigger({
   disabled: boolean;
   onPress: () => void;
   labels: { selectedModelLabel: string; triggerLabel: string };
+  activeProfile: ResolvedAgentProfile | null;
   selectedProvider: string;
   serverId: string | null;
   renderTrigger: CombinedModelSelectorProps["renderTrigger"];
@@ -441,8 +455,14 @@ function ModelSelectorTrigger({
     },
     [disabled, isOpen, renderTrigger, triggerFill],
   );
+  const composedSelectedLabel = activeProfile
+    ? `${activeProfile.name} · ${labels.selectedModelLabel}`
+    : labels.selectedModelLabel;
+  const composedTriggerLabel = activeProfile
+    ? `${activeProfile.name} · ${labels.triggerLabel}`
+    : labels.triggerLabel;
   const accessibilityLabel = t("modelSelector.selectedModel", {
-    model: labels.selectedModelLabel,
+    model: composedSelectedLabel,
   });
   const { showCaret, tooltip } = toolbar ?? DEFAULT_TRIGGER_DECORATION;
 
@@ -460,7 +480,7 @@ function ModelSelectorTrigger({
       >
         {({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) =>
           renderTrigger({
-            selectedModelLabel: labels.triggerLabel,
+            selectedModelLabel: composedTriggerLabel,
             onPress,
             disabled,
             isOpen,
@@ -471,6 +491,7 @@ function ModelSelectorTrigger({
       </Pressable>
     );
   }
+  const hasGlyph = Boolean(activeProfile || selectedProvider.trim().length > 0);
   return (
     <ComboboxTrigger
       ref={anchorRef}
@@ -484,19 +505,31 @@ function ModelSelectorTrigger({
       chevron={showCaret === false ? null : undefined}
       tooltip={tooltip}
     >
-      {selectedProvider.trim().length > 0 ? (
+      {hasGlyph ? (
         <View style={toolbar ? styles.toolbarGlyph : styles.glyph}>
-          <ModelProviderGlyph
-            provider={selectedProvider}
-            serverId={serverId}
-            size={toolbar?.glyph.size ?? ICON_SIZE.md}
-            strokeWidth={toolbar?.glyph.strokeWidth}
-            tone={toolbar?.glyph.tone}
-          />
+          {activeProfile ? (
+            <AgentProfileGlyph
+              icon={activeProfile.icon}
+              color={activeProfile.color}
+              provider={selectedProvider}
+              serverId={serverId}
+              size={toolbar?.glyph.size ?? ICON_SIZE.md}
+              strokeWidth={toolbar?.glyph.strokeWidth}
+              tone={toolbar?.glyph.tone}
+            />
+          ) : (
+            <ModelProviderGlyph
+              provider={selectedProvider}
+              serverId={serverId}
+              size={toolbar?.glyph.size ?? ICON_SIZE.md}
+              strokeWidth={toolbar?.glyph.strokeWidth}
+              tone={toolbar?.glyph.tone}
+            />
+          )}
         </View>
       ) : null}
       <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-        {labels.triggerLabel}
+        {composedTriggerLabel}
       </Text>
     </ComboboxTrigger>
   );

@@ -179,6 +179,7 @@ export interface MobileModelPageViewProps {
   serverId: string | null;
   /** Profiles whose model a row names, for the row's profile action. */
   profiles?: readonly AgentProfilePickerRow[] | null;
+  activeProfileId?: string | null;
 }
 
 type SearchEntry =
@@ -192,6 +193,7 @@ export function MobileModelPageView({
   selectedModel,
   serverId,
   profiles,
+  activeProfileId = null,
   actions,
 }: MobileModelPageViewProps) {
   const { t } = useTranslation();
@@ -211,9 +213,12 @@ export function MobileModelPageView({
         item={item}
         active={false}
         selected={
-          item.kind === "model" &&
-          item.row.provider === selectedProvider &&
-          item.row.modelId === selectedModel
+          (item.kind === "model" &&
+            item.row.provider === selectedProvider &&
+            item.row.modelId === selectedModel) ||
+          (item.kind === "profile" &&
+            activeProfileId !== null &&
+            item.profile.id === activeProfileId)
         }
         inSearch={projection.kind === "search"}
         serverId={serverId}
@@ -225,6 +230,7 @@ export function MobileModelPageView({
     ),
     [
       actions,
+      activeProfileId,
       handleToggleFold,
       profiledLookup,
       projection.kind,
@@ -364,6 +370,7 @@ export function MobileModelPageView({
  */
 export function CollapsibleProfilesCard({
   profiles,
+  activeProfileId = null,
   expanded,
   onToggle,
   serverId,
@@ -371,6 +378,7 @@ export function CollapsibleProfilesCard({
   onEditProfiles,
 }: {
   profiles: readonly AgentProfilePickerRow[];
+  activeProfileId?: string | null;
   expanded: boolean;
   onToggle: () => void;
   serverId: string | null;
@@ -397,7 +405,9 @@ export function CollapsibleProfilesCard({
       <ModelPickerItemRow
         item={item}
         active={false}
-        selected={false}
+        selected={
+          item.kind === "profile" && activeProfileId !== null && item.profile.id === activeProfileId
+        }
         inSearch={false}
         serverId={serverId}
         profiledLookup={emptyLookup}
@@ -406,7 +416,7 @@ export function CollapsibleProfilesCard({
         actions={actions}
       />
     ),
-    [actions, emptyLookup, serverId],
+    [actions, activeProfileId, emptyLookup, serverId],
   );
   const leading = useMemo(
     () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,

@@ -10,7 +10,13 @@ import {
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
-import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
+import {
+  AgentProfileGlyph,
+  type AgentProfile,
+  type AgentProfilePicker,
+  type AgentProfileSeed,
+  type ResolvedAgentProfile,
+} from "@/agent-profiles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
@@ -55,6 +61,7 @@ interface CompactModelSheetProps {
   effortKeys: ReturnType<typeof useShortcutKeys>;
   onSelect: (provider: string, modelId: string) => void;
   isLoading: boolean;
+  activeProfile?: ResolvedAgentProfile | null;
   profiles?: AgentProfilePicker | null;
   onApplyProfile?: (profileId: string) => void;
   onEditProfiles?: () => void;
@@ -153,6 +160,7 @@ export function CompactModelSheet({
   effortKeys,
   onSelect,
   isLoading,
+  activeProfile = null,
   profiles = null,
   onApplyProfile,
   onEditProfiles,
@@ -216,20 +224,31 @@ export function CompactModelSheet({
     open();
   }, [close, isOpen, open]);
 
+  const composedModelLabel = activeProfile
+    ? `${activeProfile.name} · ${shortModelLabel(rootBrowser.triggerLabel)}`
+    : shortModelLabel(rootBrowser.triggerLabel);
+  const composedFullLabel = activeProfile
+    ? `${activeProfile.name} · ${rootBrowser.selectedModelLabel}`
+    : rootBrowser.selectedModelLabel;
+
   return (
     <>
       <ModelSheetTrigger
         ModelIcon={hasSelectedProvider ? ModelIcon : null}
-        modelLabel={shortModelLabel(rootBrowser.triggerLabel)}
+        activeProfile={activeProfile}
+        selectedProvider={selectedProvider}
+        serverId={serverId}
+        modelLabel={composedModelLabel}
+        fullLabel={activeProfile ? composedFullLabel : null}
         thinkingLabel={thinkingLabel}
         glyphs={glyphs}
-        iconOnly={!showLabels && hasSelectedProvider}
+        iconOnly={!showLabels && (hasSelectedProvider || Boolean(activeProfile))}
         isOpen={isOpen}
         searchFocused={rootBrowser.isSearchFocused}
         disabled={disabled}
         onPress={toggle}
         accessibilityLabel={t("modelSelector.selectedModel", {
-          model: rootBrowser.selectedModelLabel,
+          model: composedFullLabel,
         })}
         effortKeys={effortKeys}
       />
@@ -436,7 +455,11 @@ function NarrowPaneModelDialog({
 interface ModelSheetTriggerProps {
   /** The selected provider's glyph, or null before a provider is selected. */
   ModelIcon: ReturnType<typeof useProviderIcon> | null;
+  activeProfile: ResolvedAgentProfile | null;
+  selectedProvider: string;
+  serverId: string | null;
   modelLabel: string;
+  fullLabel: string | null;
   thinkingLabel: string | null;
   glyphs: ToolbarGlyphs;
   iconOnly: boolean;
@@ -450,7 +473,11 @@ interface ModelSheetTriggerProps {
 
 function ModelSheetTrigger({
   ModelIcon,
+  activeProfile,
+  selectedProvider,
+  serverId,
   modelLabel,
+  fullLabel,
   thinkingLabel,
   glyphs,
   iconOnly,
@@ -491,6 +518,29 @@ function ModelSheetTrigger({
     [disabled, iconOnly, isOpen],
   );
 
+  let triggerGlyph: ReactNode = null;
+  if (activeProfile) {
+    triggerGlyph = (
+      <ComposerToolbarGlyph role={glyphRole}>
+        <AgentProfileGlyph
+          icon={activeProfile.icon}
+          color={activeProfile.color}
+          provider={selectedProvider}
+          serverId={serverId}
+          size={glyph.size}
+          strokeWidth={glyph.strokeWidth}
+          tone={glyph.tone}
+        />
+      </ComposerToolbarGlyph>
+    );
+  } else if (ModelIcon) {
+    triggerGlyph = (
+      <ComposerToolbarGlyph role={glyphRole}>
+        <ModelIcon size={glyph.size} strokeWidth={glyph.strokeWidth} color={providerIconColor} />
+      </ComposerToolbarGlyph>
+    );
+  }
+
   const trigger = (
     <View style={styles.triggerFrame} onLayout={triggerLabels.onFrameLayout}>
       <ComboboxTrigger
@@ -503,15 +553,7 @@ function ModelSheetTrigger({
         testID="combined-model-selector"
         chevron={null}
       >
-        {ModelIcon ? (
-          <ComposerToolbarGlyph role={glyphRole}>
-            <ModelIcon
-              size={glyph.size}
-              strokeWidth={glyph.strokeWidth}
-              color={providerIconColor}
-            />
-          </ComposerToolbarGlyph>
-        ) : null}
+        {triggerGlyph}
         {!iconOnly ? (
           <View
             style={[
@@ -548,7 +590,9 @@ function ModelSheetTrigger({
           importantForAccessibility="no-hide-descendants"
           aria-hidden
         >
-          {ModelIcon ? <ComposerToolbarGlyph role={glyphRole}>{null}</ComposerToolbarGlyph> : null}
+          {activeProfile || ModelIcon ? (
+            <ComposerToolbarGlyph role={glyphRole}>{null}</ComposerToolbarGlyph>
+          ) : null}
           <View style={styles.triggerLabels}>
             <Text style={[styles.triggerText, styles.triggerMeasuredText]} numberOfLines={1}>
               {modelLabel}
@@ -568,7 +612,10 @@ function ModelSheetTrigger({
         {trigger}
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
-        <ControlTooltipHint label={t(getAgentControlHintKey("model"))} shortcutKeys={modelKeys} />
+        <ControlTooltipHint
+          label={fullLabel ?? t(getAgentControlHintKey("model"))}
+          shortcutKeys={modelKeys}
+        />
         {effortKeys ? (
           <ControlTooltipHint
             label={t("settings.shortcuts.help.cycleEffort")}

@@ -111,15 +111,18 @@ import {
   usePluginToolbarWidth,
 } from "@/composer/agent-controls/plugin-toolbar-slot";
 import {
+  useActiveAgentProfile,
   useAgentProfileEditor,
   useAgentProfilePicker,
   type AgentProfile,
   type AgentProfileApplyTarget,
   type AgentProfileEditorControls,
   type AgentProfilePicker,
+  type AgentProfileRef,
   type AgentProfileSeed,
   type DraftAgentProfileControls,
   type MaterializedAgentProfile,
+  type ResolvedAgentProfile,
 } from "@/agent-profiles";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
@@ -143,6 +146,7 @@ interface ControlledAgentControlsProps {
   disabled?: boolean;
   isModelLoading?: boolean;
   modelSelectorProviders?: ProviderSelectorProvider[];
+  activeProfile?: ResolvedAgentProfile | null;
   agentProfiles?: AgentProfilePicker | null;
   onApplyAgentProfile?: (profileId: string) => void;
   onEditAgentProfiles?: () => void;
@@ -176,6 +180,7 @@ export interface DraftAgentControlsProps {
   thinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   selectedThinkingOptionId: string;
   onSelectThinkingOption: (thinkingOptionId: string) => void;
+  selectedProfileId?: string;
   onApplyAgentProfile: DraftAgentProfileControls["applyProfile"];
   /** The controls the daemon described for the draft; absent until it answers. */
   optionControls?: ComposerOptionControls;
@@ -383,6 +388,7 @@ type AgentControlsSlice = {
   controls: AgentOptionControl[] | undefined;
   runtimeThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
+  profile: AgentProfileRef | undefined;
 } | null;
 
 function selectAgentControlsSlice(
@@ -403,6 +409,7 @@ function selectAgentControlsSlice(
     controls: currentAgent.controls,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
+    profile: currentAgent.profile,
   };
 }
 
@@ -434,6 +441,44 @@ function buildAgentProviderModels(
     map.set(agentProvider, models);
   }
   return map;
+}
+
+function resolveModelTooltipLabel(
+  activeProfile: ResolvedAgentProfile | null,
+  selectedModelLabel: string,
+  fallbackLabel: string,
+): string {
+  if (!activeProfile) {
+    return fallbackLabel;
+  }
+  return selectedModelLabel ? `${activeProfile.name} · ${selectedModelLabel}` : activeProfile.name;
+}
+
+function resolveFeatureControlPresence(optionControls: ComposerOptionControls | undefined) {
+  return (optionControls?.controls ?? []).map((control) => {
+    if (control.type === "toggle") return { type: "toggle" as const };
+    if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
+    const selected = readSelectOption(control, optionControls?.options ?? {});
+    const choice = control.choices.find((candidate) => candidate.value === selected);
+    return {
+      type: "select" as const,
+      label: choice?.label ?? control.label,
+    };
+  });
+}
+
+function resolveActiveProfileId(profile: ResolvedAgentProfile | null | undefined): string | null {
+  return profile ? profile.id : null;
+}
+
+function resolveActiveProfileName(profile: ResolvedAgentProfile | null | undefined): string | null {
+  return profile ? profile.name : null;
+}
+
+function resolveActiveProfileOrNull(
+  profile: ResolvedAgentProfile | null | undefined,
+): ResolvedAgentProfile | null {
+  return profile ?? null;
 }
 
 function densityFolds(density: ComposerControlDensity): boolean {
@@ -476,6 +521,7 @@ function ControlledAgentControls({
   disabled = false,
   isModelLoading = false,
   modelSelectorProviders,
+  activeProfile,
   agentProfiles = null,
   onApplyAgentProfile,
   onEditAgentProfiles,
@@ -539,29 +585,30 @@ function ControlledAgentControls({
     pluginItemCount,
   });
   const featureControls = useMemo(
-    () =>
-      (optionControls?.controls ?? []).map((control) => {
-        if (control.type === "toggle") return { type: "toggle" as const };
-        if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
-        const selected = readSelectOption(control, optionControls?.options ?? {});
-        const choice = control.choices.find((candidate) => candidate.value === selected);
-        return {
-          type: "select" as const,
-          label: choice?.label ?? control.label,
-        };
-      }),
+    () => resolveFeatureControlPresence(optionControls),
     [optionControls],
   );
+  const resolvedActiveProfile = resolveActiveProfileOrNull(activeProfile);
+  const profileLabel = resolveActiveProfileName(resolvedActiveProfile);
   const controlPresence = useMemo(
     () => ({
       hasModel: canSelectModel,
       hasThinking: canSelectThinking,
       hasMode: modeControl !== null && modeControl !== undefined,
       features: featureControls,
+      profileLabel,
       pluginItemsWidth,
       fontScale,
     }),
-    [canSelectModel, canSelectThinking, featureControls, fontScale, modeControl, pluginItemsWidth],
+    [
+      canSelectModel,
+      canSelectThinking,
+      featureControls,
+      fontScale,
+      modeControl,
+      pluginItemsWidth,
+      profileLabel,
+    ],
   );
   // When a mounted composer enters compact mode across a viewport resize, fold synchronously on
   // the same render so the desktop model selector never flashes or intercepts a click/shortcut
@@ -714,6 +761,7 @@ function ControlledAgentControls({
             onModelSelectorOpen={onModelSelectorOpen}
             onRetryModelProvider={onRetryModelProvider}
             isRetryingModelProvider={isRetryingModelProvider}
+            activeProfile={resolvedActiveProfile}
             agentProfiles={agentProfiles}
             disabled={disabled}
             isModelLoading={isModelLoading}
@@ -747,6 +795,7 @@ function ControlledAgentControls({
             onModelSelectorOpen={onModelSelectorOpen}
             onRetryModelProvider={onRetryModelProvider}
             isRetryingModelProvider={isRetryingModelProvider}
+            activeProfile={resolvedActiveProfile}
             agentProfiles={agentProfiles}
             disabled={disabled}
             isModelLoading={isModelLoading}
@@ -790,6 +839,7 @@ interface AgentControlsContentProps {
   onModelSelectorOpen?: () => void;
   onRetryModelProvider?: (provider: AgentProvider) => void;
   isRetryingModelProvider: boolean;
+  activeProfile: ResolvedAgentProfile | null;
   agentProfiles: AgentProfilePicker | null;
   disabled: boolean;
   isModelLoading: boolean;
@@ -830,6 +880,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     onModelSelectorOpen,
     onRetryModelProvider,
     isRetryingModelProvider,
+    activeProfile,
     agentProfiles,
     disabled,
     isModelLoading,
@@ -849,7 +900,21 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     modelSelectorServerId,
   } = props;
   const { action: toggleAction, keys: modelKeys } = useModelPickerShortcut(disabled);
-  const modelTooltipLabel = t(getAgentControlHintKey("model"));
+  const selectedModelLabel = useMemo(() => {
+    const providerEntry = modelSelectorProviders.find((entry) => entry.id === provider);
+    if (providerEntry?.modelSelection.kind === "models") {
+      const match = providerEntry.modelSelection.rows.find(
+        (row) => row.modelId === selectedModelId,
+      );
+      if (match) return match.modelLabel;
+    }
+    return selectedModelId || "";
+  }, [modelSelectorProviders, provider, selectedModelId]);
+  const modelTooltipLabel = resolveModelTooltipLabel(
+    activeProfile,
+    selectedModelLabel,
+    t(getAgentControlHintKey("model")),
+  );
   const modelToolbar = useMemo(
     () => ({
       glyph: glyphs.label,
@@ -873,6 +938,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
             selectedProvider={provider}
             selectedModel={selectedModelId ?? ""}
             onSelect={handleDesktopModelSelect}
+            activeProfile={activeProfile}
             profiles={agentProfiles}
             onApplyProfile={onApplyAgentProfile}
             onEditProfiles={onEditAgentProfiles}
@@ -975,6 +1041,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     onModelSelectorOpen,
     onRetryModelProvider,
     isRetryingModelProvider,
+    activeProfile,
     agentProfiles,
     disabled,
     isModelLoading,
@@ -1008,6 +1075,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       thinkingLabel={displayThinking}
       effortKeys={effortKeys}
       onSelect={handleSheetModelSelect}
+      activeProfile={activeProfile}
       profiles={agentProfiles}
       onApplyProfile={onApplyAgentProfile}
       onEditProfiles={onEditAgentProfiles}
@@ -1463,6 +1531,7 @@ export const AgentControls = memo(function AgentControls({
         modeId: validModeId,
         thinkingOptionId: resolved.thinkingOptionId ?? null,
         providerOptions: resolved.options ? { ...resolved.options } : {},
+        profileId: resolved.profileId || null,
       });
       stagedDraftOptions.applyProfile({
         provider: resolved.provider,
@@ -1510,9 +1579,14 @@ export const AgentControls = memo(function AgentControls({
       supportsProviderSwitching,
     ],
   );
+  const activeProfile = useActiveAgentProfile({
+    serverId,
+    stored: agent?.profile,
+  });
   const agentProfiles = useAgentProfilePicker({
     serverId,
     availableProviders: profileProviders,
+    activeProfileId: resolveActiveProfileId(activeProfile),
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(serverId, agentProfiles !== null);
@@ -1736,6 +1810,7 @@ export const AgentControls = memo(function AgentControls({
             modelSelectorProviders={agentModelSelectorProviders}
             modelOptions={modelOptions}
             onSelectModel={handleSelectModel}
+            activeProfile={activeProfile}
             agentProfiles={agentProfiles}
             onApplyAgentProfile={agentProfiles?.applyProfile}
             onEditAgentProfiles={handleEditAgentProfiles}
@@ -1778,6 +1853,7 @@ export function DraftAgentControls({
   thinkingOptions,
   selectedThinkingOptionId,
   onSelectThinkingOption,
+  selectedProfileId = "",
   onApplyAgentProfile,
   optionControls,
   options,
@@ -1823,9 +1899,14 @@ export function DraftAgentControls({
     }),
     [onApplyAgentProfile],
   );
+  const activeProfile = useActiveAgentProfile({
+    serverId: modelSelectorServerId,
+    profileId: selectedProfileId,
+  });
   const agentProfiles = useAgentProfilePicker({
     serverId: modelSelectorServerId,
     availableProviders: profileProviders,
+    activeProfileId: activeProfile?.id ?? null,
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(
@@ -1959,6 +2040,7 @@ export function DraftAgentControls({
               onSelectModel={onSelectModel}
               onSelectProviderAndModel={onSelectProviderAndModel}
               isModelLoading={isAllModelsLoading}
+              activeProfile={activeProfile}
               agentProfiles={agentProfiles}
               onApplyAgentProfile={agentProfiles?.applyProfile}
               onEditAgentProfiles={handleEditAgentProfiles}
