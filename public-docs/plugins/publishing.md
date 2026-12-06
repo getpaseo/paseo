@@ -85,10 +85,11 @@ After (English default with localized Simplified Chinese text and screenshots):
 }
 ```
 
-Each field is optional, and a missing or empty one falls back to the English default. English
-visitors always see the default `media`. Other locales match the exact language tag first, then the
-base language tag, then the default `media`. If `translations.<locale>.media` lists only videos,
-cards and link previews use the first image from the default `media`.
+Each field is optional. English visitors always see the default fields. For other locales, each
+field checks the exact language tag first, then the base language tag, then the English default. An
+explicit empty `media` list (`[]`) stops fallback and uses the English default `media`. If
+`translations.<locale>.media` lists only videos, cards and link previews use the first image from
+the default `media`.
 
 The registry checks `translations` when it publishes the plugin. Keys must be canonical language tags
 other than `en`. Each entry sets only `name`, `description`, or `media`. `name` and `description`
