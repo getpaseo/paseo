@@ -347,15 +347,18 @@ async function fetchAllCompatWorkspaces(
   parsed: ParsedListWorkspacesArgs,
 ): Promise<FetchWorkspacesEntry[]> {
   assertCompatRemoteCwdFilter(parsed.cwd);
+  // Request background workspaces when searching by query so exact ID lookups can match
+  // background rows before client-side visibility filtering runs.
+  const requestBackground = parsed.includeBackground || Boolean(parsed.query);
   const filter: Record<string, unknown> = {};
   if (parsed.projectId) filter.projectId = parsed.projectId;
-  if (parsed.includeBackground) filter.includeBackground = true;
+  if (requestBackground) filter.includeBackground = true;
 
   const collected: FetchWorkspacesEntry[] = [];
   let cursor: string | undefined;
   do {
     const response = await client.fetchWorkspaces({
-      ...(parsed.includeBackground ? { includeBackground: true } : {}),
+      ...(requestBackground ? { includeBackground: true } : {}),
       filter,
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });

@@ -314,6 +314,7 @@ import {
   summarizeFetchWorkspacesEntries,
   workspaceIdsOnCheckout,
   WorkspaceDirectory,
+  type WorkspaceBucketHistoryEntry,
   type WorkspaceUpdatesFilter,
 } from "./workspace-directory.js";
 import { shouldEmitPendingBootstrapUpdate } from "./workspace-bootstrap-dedupe.js";
@@ -671,6 +672,7 @@ export interface SessionOptions {
   workspaceSetupRuntime?: WorkspaceSetupRuntime;
   /** Shared by every session so an undo from any connection reaches the archive it cancels. */
   workspaceArchiveOperations?: WorkspaceArchiveOperations;
+  workspaceStatusHistory?: Map<string, WorkspaceBucketHistoryEntry>;
   onBranchChanged?: (
     workspaceId: string,
     oldBranch: string | null,
@@ -1062,6 +1064,7 @@ export class Session {
       workspaceSetupObservation,
       workspaceSetupRuntime,
       workspaceArchiveOperations,
+      workspaceStatusHistory,
       onBranchChanged,
       getDaemonTcpPort,
       getDaemonTcpHost,
@@ -1512,6 +1515,7 @@ export class Session {
       getGlobalServicePorts: () => this.daemonConfigStore.readServicePorts(),
     });
     this.workspaceDirectory = new WorkspaceDirectory({
+      bucketHistory: workspaceStatusHistory,
       getArchivingAt: (workspaceId) => this.workspaceArchiveOperations.getArchivingAt(workspaceId),
       logger: this.sessionLogger,
       projectRegistry: this.projectRegistry,
