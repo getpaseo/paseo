@@ -11,7 +11,6 @@ import { toggleForgeAttachmentFromPicker } from "@/composer/actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { getForgePresentation } from "@/git/forge";
 import { useForgeSearchQuery, type ForgeSearchClient } from "@/git/use-forge-search-query";
-import { installWebFocusModality } from "@/styles/web-focus-modality";
 import { ComposerGithubPicker } from "./github-picker";
 
 const FORGE_ITEMS: ForgeSearchItem[] = [
@@ -193,16 +192,12 @@ function QueryBackedPickerHarness({
 }
 
 describe("ComposerGithubPicker keyboard activation", () => {
-  let uninstallModality: () => void;
-
   beforeEach(() => {
     toggledItems.length = 0;
-    uninstallModality = installWebFocusModality();
   });
 
   afterEach(() => {
     cleanup();
-    uninstallModality();
   });
 
   it("attaches the active GitHub result when pressing Enter without clicking", async () => {

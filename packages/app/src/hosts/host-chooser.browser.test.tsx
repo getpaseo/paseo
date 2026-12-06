@@ -9,7 +9,6 @@ import { AddHostProvider } from "@/hosts/add-host";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { installWebFocusModality } from "@/styles/web-focus-modality";
 import type { HostProfile } from "@/types/host-connection";
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
@@ -81,13 +80,11 @@ function Harness({ onChooseHost }: { onChooseHost: (serverId: string) => void })
   );
 }
 
-describe("HostChooserModal combobox ARIA and focus modality", () => {
+describe("HostChooserModal combobox ARIA", () => {
   let queryClient: QueryClient;
-  let uninstallModality: () => void;
 
   beforeEach(async () => {
     chosenHosts.length = 0;
-    uninstallModality = installWebFocusModality();
     await AsyncStorage.setItem(E2E_STORAGE_KEY, "1");
     await AsyncStorage.setItem(
       REGISTRY_STORAGE_KEY,
@@ -109,7 +106,6 @@ describe("HostChooserModal combobox ARIA and focus modality", () => {
   afterEach(async () => {
     cleanup();
     queryClient.clear();
-    uninstallModality();
     await AsyncStorage.removeItem(E2E_STORAGE_KEY);
     await AsyncStorage.removeItem(REGISTRY_STORAGE_KEY);
     const store = getHostRuntimeStore();

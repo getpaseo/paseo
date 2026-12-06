@@ -138,7 +138,6 @@ import { getNextThemePreference, ICON_STROKE_WIDTH } from "@/styles/theme";
 import { useSessionStore } from "@/stores/session-store";
 import { WorkspaceLayoutModePublisher } from "@/workspace-tabs/layout-mode-publisher";
 import { installWebScrollbarStyles } from "@/styles/install-web-scrollbar-styles";
-import { installWebFocusModality } from "@/styles/web-focus-modality";
 import type { HostProfile } from "@/types/host-connection";
 import {
   useHasWindowChromeObstruction,
@@ -1036,7 +1035,6 @@ function RootAppTree() {
 
 export default function RootLayout() {
   useEffect(() => installWebScrollbarStyles(), []);
-  useEffect(() => installWebFocusModality(), []);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState !== "active") {

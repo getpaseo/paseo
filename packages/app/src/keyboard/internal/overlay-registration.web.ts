@@ -1,9 +1,4 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import {
-  isTabNavigationKey,
-  markWebKeyboardFocusNav,
-  suppressWebFocusRing,
-} from "@/styles/web-focus-modality";
 import { overlays, type OverlayEntry, type KeyboardInputEvent } from "./overlays";
 import type { OverlayRegistration } from "./overlay-contract";
 type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
@@ -89,6 +84,12 @@ function getFocusableElements(scope: HTMLElement): HTMLElement[] {
   );
 }
 
+function isPlainTabKey(event: KeyboardInputEvent): boolean {
+  return (
+    event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
+  );
+}
+
 function focusFirstElement(scope: HTMLElement): void {
   const firstMenuItem = scope.querySelector<HTMLElement>(
     '[data-menu-item="true"]:not([data-menu-disabled="true"])',
@@ -113,7 +114,6 @@ function handleWebOverlayFocus(event: FocusEvent): void {
     const currentScope = currentTop?.getScope();
     if (!currentTop?.manageFocus || !currentScope || currentScope.contains(document.activeElement))
       return;
-    suppressWebFocusRing();
     focusFirstElement(currentScope);
   });
 }
@@ -134,8 +134,8 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
 
   // An overlay that declares Tab owns it (the command center rotates its tabs); the focus trap
   // only moves focus for overlays that leave plain Tab navigation alone. Modified chords such as
-  // Ctrl+Tab belong to shortcuts and must not wrap focus or activate keyboard-nav focus rings.
-  if (top.manageFocus && isTabNavigationKey(event) && !top.getKeys().includes("Tab")) {
+  // Ctrl+Tab belong to shortcuts and must not wrap focus.
+  if (top.manageFocus && isPlainTabKey(event) && !top.getKeys().includes("Tab")) {
     const focusable = getFocusableElements(scope);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -145,7 +145,6 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
     if (shouldWrapBackward || shouldWrapForward) {
       event.preventDefault();
       event.stopPropagation();
-      markWebKeyboardFocusNav();
       (shouldWrapBackward ? last : first)?.focus();
       if (!first) scope.focus();
       return true;
@@ -193,7 +192,6 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       scope &&
       !scope.contains(document.activeElement)
     ) {
-      suppressWebFocusRing();
       focusFirstElement(scope);
     }
   });
@@ -229,7 +227,6 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
         shouldRestoreFocusAfterRemoval(removedScope, entry.openerElement, activeAtRemove) &&
         canRestoreFocusTo(target)
       ) {
-        suppressWebFocusRing();
         target.focus();
       }
     };

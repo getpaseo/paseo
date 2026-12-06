@@ -1,9 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import {
-  isWebFocusModalityInstalled,
-  isWebKeyboardFocusNavActive,
-} from "@/styles/web-focus-modality";
-import {
   createContext,
   useCallback,
   useContext,
@@ -104,10 +100,7 @@ function WebHoverCard({
   // Keyboard focus keeps the card open for keyboard users; the focus a pointer click leaves
   // behind on the trigger or a button in the card does not outlast the pointer leaving.
   const keyboardFocusInside = useCallback(() => {
-    if (!focusInside()) return false;
-    return isWebFocusModalityInstalled()
-      ? isWebKeyboardFocusNavActive()
-      : document.activeElement?.matches(":focus-visible") === true;
+    return focusInside() && document.activeElement?.matches(":focus-visible") === true;
   }, [focusInside]);
 
   const scheduleClose = useCallback(() => {
@@ -198,9 +191,7 @@ function WebHoverCard({
     };
     const focusEntered = (event: FocusEvent) => {
       const target = event.target as Element;
-      keyboardFocusedRef.current = isWebFocusModalityInstalled()
-        ? isWebKeyboardFocusNavActive()
-        : target.matches(":focus-visible");
+      keyboardFocusedRef.current = target.matches(":focus-visible");
       if (trigger.contains(target)) {
         openNow();
       } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
