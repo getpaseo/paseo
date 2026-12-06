@@ -1,6 +1,6 @@
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,10 +14,11 @@ import { LocalSpeechWorkerClient, WorkerBackedTurnDetectionProvider } from "./wo
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const dir of tempDirs.splice(0)) {
-    // Windows may briefly retain directory handles while a child process exits.
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // Windows may briefly retain directory handles while a child process exits;
+    // async rm honors retryDelay backoff whereas rmSync retries with zero delay.
+    await rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
   }
 });
 
