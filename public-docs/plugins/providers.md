@@ -158,9 +158,12 @@ Return an empty array for a category the agent does not expose. The selected `mo
 `thinkingOption` arrive in the session configuration.
 
 Each `ProviderMode` also accepts optional `permissionTier` (`"planning" | "safe" | "moderate" | "dangerous"`)
-for MCP mode-ceiling checks and `isUnattended` for modes that execute tools without prompting. Both
-are independent of display `colorTier`, so custom hex colors or neutral UI tones do not change a
-mode's security rank or warning state.
+for MCP mode-ceiling checks and `isUnattended` (`boolean`) for modes that execute tools without
+prompting. Set both fields explicitly whenever a mode uses a custom hex `colorTier` or when its
+display color differs from its security rank or unattended warning state. When either field is
+omitted, Paseo falls back to `colorTier` for compatibility with older plugins and daemons (a named
+tier for ceiling rank, or `"dangerous"` for the compact mode picker warning); omitting
+`permissionTier` on a hex-colored mode leaves it unclassified.
 
 The catalog describes choices available before a session exists. Session-specific controls come
 later through `session.config`.
