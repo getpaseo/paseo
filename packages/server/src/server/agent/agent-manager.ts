@@ -2073,6 +2073,10 @@ export class AgentManager {
     return this.agents.get(agentId)?.session.hasPendingWakeup?.() ?? false;
   }
 
+  hasRunningProviderSubagents(agentId: string): boolean {
+    return this.runningProviderSubagents.has(agentId);
+  }
+
   private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
     if (items) this.dispatch({ type: "background_work", agentId, items });
   }
@@ -3456,7 +3460,7 @@ export class AgentManager {
       !this.foregroundMutationTails.has(agent.id) &&
       !this.replacementMutationTails.has(agent.id) &&
       !this.sessionEventTails.has(agent.id) &&
-      !this.runningProviderSubagents.has(agent.id)
+      !this.hasRunningProviderSubagents(agent.id)
     );
   }
 
