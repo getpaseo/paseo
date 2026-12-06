@@ -272,6 +272,15 @@ export function HostChooserModal() {
     />
   ));
 
+  let renderedOptionRows: React.ReactNode = optionRows;
+  if (isWeb) {
+    renderedOptionRows = createElement(
+      "div",
+      { id: listboxId, role: "listbox", "aria-label": request.title },
+      optionRows,
+    );
+  }
+
   const modal = (
     <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
       <OverlayLayerProvider layer={modalLayer}>
@@ -305,13 +314,7 @@ export function HostChooserModal() {
               {options.length === 0 ? (
                 <Text style={styles.emptyText}>No matching hosts</Text>
               ) : null}
-              {isWeb
-                ? createElement(
-                    "div",
-                    { id: listboxId, role: "listbox", "aria-label": request.title },
-                    optionRows,
-                  )
-                : optionRows}
+              {renderedOptionRows}
             </ScrollView>
           </View>
         </View>
