@@ -1,5 +1,5 @@
-import { access } from "node:fs/promises";
-import { join } from "node:path";
+import { access, lstat, readdir, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "./paseo-env.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 
@@ -139,6 +139,7 @@ export async function fetchWorkspaceGitRemote(
   } catch (caught) {
     error = caught;
   }
+  await removeStaleGitPackTempFiles(cwd, run);
   try {
     await run(["fetch", "origin", "--prune"], {
       cwd,
@@ -167,6 +168,50 @@ export async function fetchWorkspaceGitRemote(
   } satisfies WorkspaceGitFetchResult;
   observer.onRefSnapshot("after");
   return result;
+}
+
+// `git index-pack` streams an incoming pack into `objects/pack/tmp_pack_*` and only renames it on
+// success. A fetch that is killed (our timeout) or dies (ENOSPC, dropped connection) leaves the
+// partial file behind. Git removes such files in `git prune` (`remove_temporary_files` in
+// builtin/prune.c) once their mtime is older than the expiry, which `git gc` sets from
+// `gc.pruneExpire` (two weeks). A repository whose fetch cannot finish inside the timeout gains one
+// partial pack per retry, which is far faster than that, so apply the same mtime rule here with a
+// shorter grace period. A live index-pack keeps writing to its file, so the mtime check never
+// touches packs that concurrent Git processes (other worktrees, the user's terminal) are receiving.
+const GIT_PACK_TEMP_FILE_PREFIX = "tmp_";
+export const STALE_GIT_PACK_TEMP_FILE_AGE_MS = 60 * 60 * 1000;
+
+export async function removeStaleGitPackTempFiles(
+  cwd: string,
+  run: RunGitCommand,
+  nowMs: number = Date.now(),
+): Promise<void> {
+  let packDir: string;
+  let entries: string[];
+  try {
+    // `--git-path` resolves linked worktrees to the shared object directory.
+    const { stdout } = await run(["rev-parse", "--git-path", "objects/pack"], { cwd });
+    packDir = resolve(cwd, stdout.trim());
+    entries = await readdir(packDir);
+  } catch {
+    return;
+  }
+  const expireBeforeMs = nowMs - STALE_GIT_PACK_TEMP_FILE_AGE_MS;
+  await Promise.all(
+    entries
+      .filter((entry) => entry.startsWith(GIT_PACK_TEMP_FILE_PREFIX))
+      .map(async (entry) => {
+        const path = join(packDir, entry);
+        try {
+          const stats = await lstat(path);
+          if (stats.isFile() && stats.mtimeMs <= expireBeforeMs) {
+            await rm(path, { force: true });
+          }
+        } catch {
+          // Best effort: a concurrent Git process may have renamed or removed the file.
+        }
+      }),
+  );
 }
 
 function collectWorkspaceGitRemoteRefs(refs: ReadonlyMap<string, string>): Set<string> {
