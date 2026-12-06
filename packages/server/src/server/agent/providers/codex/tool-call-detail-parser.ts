@@ -12,6 +12,7 @@ import {
   ToolShellOutputSchema,
   ToolWriteInputSchema,
   ToolWriteOutputSchema,
+  type ParsedToolSearchInput,
   toEditToolDetail,
   toReadToolDetail,
   toSearchToolDetail,
@@ -180,11 +181,43 @@ const CodexToolDetailPass2Schema = z.union([
   toolDetailBranchByNameWithCwd("search", ToolSearchInputSchema, z.unknown(), (input) =>
     toSearchToolDetail({ input, toolName: "search" }),
   ),
-  toolDetailBranchByNameWithCwd("web_search", ToolSearchInputSchema, z.unknown(), (input) =>
-    toSearchToolDetail({ input, toolName: "web_search" }),
+  toolDetailBranchByNameWithCwd("web_search", ToolSearchInputSchema, z.unknown(), (input, output) =>
+    toCodexWebSearchDetail(input, output),
   ),
   CodexSpeakToolDetailSchema,
 ]);
+
+// Codex passes web search hits through as opaque JSON so new result types can
+// ship without a Codex release; keep the ones that link somewhere.
+const CodexWebSearchHitSchema = z
+  .object({ url: z.string().min(1), title: z.string().nullable().optional() })
+  .passthrough();
+
+const CodexWebSearchResultsSchema = z.object({ results: z.array(z.unknown()) });
+
+function toCodexWebSearchDetail(
+  input: ParsedToolSearchInput | null,
+  output: unknown,
+): ToolCallDetail | undefined {
+  const results = CodexWebSearchResultsSchema.safeParse(output);
+  if (!results.success) {
+    return toSearchToolDetail({ input, toolName: "web_search" });
+  }
+  const webResults: Array<{ title: string; url: string }> = [];
+  const seen = new Set<string>();
+  for (const entry of results.data.results) {
+    const hit = CodexWebSearchHitSchema.safeParse(entry);
+    if (!hit.success || seen.has(hit.data.url)) {
+      continue;
+    }
+    seen.add(hit.data.url);
+    webResults.push({ title: hit.data.title?.trim() || hit.data.url, url: hit.data.url });
+  }
+  if (webResults.length === 0) {
+    return toSearchToolDetail({ input, toolName: "web_search" });
+  }
+  return { type: "search", query: input?.query ?? "", toolName: "web_search", webResults };
+}
 
 export function deriveCodexToolDetail(params: {
   name: string;
