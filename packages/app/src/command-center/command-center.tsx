@@ -73,7 +73,7 @@ import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
+import { ActionScope, useActionRegistry } from "@/actions";
 import {
   clearCommandCenterFocusRestoreElement,
   takeCommandCenterFocusRestoreElement,
@@ -88,7 +88,7 @@ import {
   COMMAND_CENTER_SECTION_GAP,
   type CommandCenterListMetrics,
 } from "./list-metrics";
-import { useCommandCenterContributions } from "./provider";
+import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider";
 import { createWorkspaceRanker } from "./workspace-search";
 import {
   joinSubtitleParts,
@@ -366,7 +366,7 @@ function useCommandCenterState(
   interaction: CommandCenterInteraction,
   getInputHandle: () => EditingTextInputHandle | null,
 ): CommandCenterState {
-  const keyboardActionDispatcher = useKeyboardActionDispatcher();
+  const actionRegistry = useActionRegistry();
   const { t } = useTranslation();
   const open = useKeyboardShortcutsStore((state) => state.commandCenterOpen);
   const requestedTab = useKeyboardShortcutsStore((state) => state.commandCenterTab);
@@ -595,11 +595,10 @@ function useCommandCenterState(
     const cancel = focusWithRetries({
       focus: () => element.focus(),
       isFocused: () => typeof document !== "undefined" && document.activeElement === element,
-      onTimeout: () =>
-        keyboardActionDispatcher.dispatch({ id: "message-input.focus", scope: "message-input" }),
+      onTimeout: () => actionRegistry.dispatch("paseo/message-input.focus"),
     });
     return cancel;
-  }, [getInputHandle, keyboardActionDispatcher, open]);
+  }, [actionRegistry, getInputHandle, open]);
 
   return {
     open,
@@ -1124,7 +1123,8 @@ export function CommandCenter() {
     },
     [state],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
+    name: COMMAND_CENTER_SCOPE,
     keys: state.activeSublist ? SUBLIST_OVERLAY_KEYS : ROOT_OVERLAY_KEYS,
     active: state.open,
     layer: modalLayer,
@@ -1179,30 +1179,20 @@ export function CommandCenter() {
         accessible={false}
       >
         <OverlayLayerProvider layer={modalLayer}>
-          <View style={styles.header} testID="command-center-header">
-            <View style={styles.searchRow}>
-              <TextInput
-                testID="command-center-input"
-                ref={bottomSheetInputRef}
-                initialValue={state.query}
-                variant="bottom-sheet"
-                onChangeText={state.setQuery}
-                onSubmitEditing={submit}
-                placeholder={placeholder}
-                style={[styles.input, styles.growingInput]}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoFocus
-              />
-              <FileSearchLoadingIndicator
-                loading={state.fileSearchLoading}
-                label={t("shell.commandCenter.searchingFiles")}
-              />
-            </View>
-          </View>
-          <View style={styles.tabBar}>{scopeBar}</View>
-          {fileSearchError}
-          <BottomSheetFlatList ref={bottomSheetListRef} {...commonListProps} />
+          <ActionScope activation={overlayHandle.actionScope}>
+            <CommandCenterSearchHeader
+              inputRef={bottomSheetInputRef}
+              variant="bottom-sheet"
+              query={state.query}
+              onChangeQuery={state.setQuery}
+              onSubmit={submit}
+              placeholder={placeholder}
+              loading={state.fileSearchLoading}
+            />
+            <View style={styles.tabBar}>{scopeBar}</View>
+            {fileSearchError}
+            <BottomSheetFlatList ref={bottomSheetListRef} {...commonListProps} />
+          </ActionScope>
         </OverlayLayerProvider>
       </IsolatedBottomSheetModal>
     );
@@ -1218,38 +1208,28 @@ export function CommandCenter() {
         animationType="fade"
         onRequestClose={isNative ? state.requestClose : undefined}
       >
-        <View style={styles.overlay}>
-          <Pressable style={styles.backdrop} onPress={state.close} />
-          <View
-            ref={setOverlayScope}
-            testID="command-center-panel"
-            style={styles.panel}
-            onPointerMove={isWeb ? interaction.pointerMoved : undefined}
-          >
-            <View style={styles.header} testID="command-center-header">
-              <View style={styles.searchRow}>
-                <TextInput
-                  testID="command-center-input"
-                  ref={inputRef}
-                  initialValue={state.query}
-                  onChangeText={state.setQuery}
-                  placeholder={placeholder}
-                  style={[styles.input, styles.growingInput]}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoFocus
-                />
-                <FileSearchLoadingIndicator
-                  loading={state.fileSearchLoading}
-                  label={t("shell.commandCenter.searchingFiles")}
-                />
-              </View>
+        <ActionScope activation={overlayHandle.actionScope}>
+          <View style={styles.overlay}>
+            <Pressable style={styles.backdrop} onPress={state.close} />
+            <View
+              ref={overlayHandle.ref}
+              testID="command-center-panel"
+              style={styles.panel}
+              onPointerMove={isWeb ? interaction.pointerMoved : undefined}
+            >
+              <CommandCenterSearchHeader
+                inputRef={inputRef}
+                query={state.query}
+                onChangeQuery={state.setQuery}
+                placeholder={placeholder}
+                loading={state.fileSearchLoading}
+              />
+              <View style={styles.tabBar}>{scopeBar}</View>
+              {fileSearchError}
+              <FlatList ref={listRef} {...commonListProps} />
             </View>
-            <View style={styles.tabBar}>{scopeBar}</View>
-            {fileSearchError}
-            <FlatList ref={listRef} {...commonListProps} />
           </View>
-        </View>
+        </ActionScope>
       </Modal>
     </OverlayLayerProvider>
   );
@@ -1382,6 +1362,49 @@ function CommandCenterTabPills({
         ))}
       </View>
     </ScrollView>
+  );
+}
+
+function CommandCenterSearchHeader({
+  inputRef,
+  variant,
+  query,
+  onChangeQuery,
+  onSubmit,
+  placeholder,
+  loading,
+}: {
+  inputRef: React.RefObject<EditingTextInputHandle | null>;
+  variant?: "bottom-sheet";
+  query: string;
+  onChangeQuery: (query: string) => void;
+  onSubmit?: () => void;
+  placeholder: string;
+  loading: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.header} testID="command-center-header">
+      <View style={styles.searchRow}>
+        <TextInput
+          testID="command-center-input"
+          ref={inputRef}
+          initialValue={query}
+          variant={variant}
+          onChangeText={onChangeQuery}
+          onSubmitEditing={onSubmit}
+          placeholder={placeholder}
+          style={[styles.input, styles.growingInput]}
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoFocus
+        />
+        <FileSearchLoadingIndicator
+          loading={loading}
+          label={t("shell.commandCenter.searchingFiles")}
+        />
+      </View>
+    </View>
   );
 }
 

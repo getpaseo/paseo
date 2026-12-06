@@ -13,11 +13,8 @@ import type { ToastApi } from "@/components/toast-host";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { i18n } from "@/i18n/i18next";
 import { dispatchTopOverlayKeyDown } from "@/keyboard";
-import {
-  KeyboardActionDispatcherProvider,
-  useKeyboardActionDispatcher,
-} from "@/keyboard/keyboard-action-dispatcher-context";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
+import { ActionRegistryProvider, useActionHandler } from "@/actions";
+import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
@@ -66,21 +63,13 @@ function makeEntry(id: string): SidebarWorkspaceEntry {
   };
 }
 
-let capturedDispatcher: ReturnType<typeof useKeyboardActionDispatcher> | null = null;
+let core: CoreRegistries | null = null;
 let capturedSidebarToast: ToastApi | null = null;
 let fallbackArchiveCount = 0;
 
 function FallbackArchiveProbe() {
-  capturedDispatcher = useKeyboardActionDispatcher();
-  useKeyboardActionHandler({
-    handlerId: "test-global-workspace-archive-fallback",
-    actions: ["workspace.archive"],
-    enabled: true,
-    priority: 0,
-    handle: () => {
-      fallbackArchiveCount += 1;
-      return true;
-    },
+  useActionHandler("paseo/workspace.archive", () => {
+    fallbackArchiveCount += 1;
   });
   return null;
 }
@@ -141,12 +130,14 @@ function mountHost(
   container.style.cssText = `display:flex;flex-direction:column;width:${sidebarWidth}px;height:640px;`;
   document.body.appendChild(container);
   root = createRoot(container);
+  const registries = createCoreRegistries();
+  core = registries;
   act(() => {
     root?.render(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider>
-            <KeyboardActionDispatcherProvider>
+            <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
               <FallbackArchiveProbe />
               <ToastProvider>
                 <SidebarToastRegion active>
@@ -157,7 +148,7 @@ function mountHost(
                   <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
                 </SidebarToastRegion>
               </ToastProvider>
-            </KeyboardActionDispatcherProvider>
+            </ActionRegistryProvider>
           </SafeAreaProvider>
         </I18nextProvider>
       </QueryClientProvider>,
@@ -166,7 +157,7 @@ function mountHost(
 }
 
 afterEach(() => {
-  capturedDispatcher = null;
+  core = null;
   capturedSidebarToast = null;
   fallbackArchiveCount = 0;
   navigatedKeys = [];
@@ -383,9 +374,7 @@ describe("SidebarSelectionHost", () => {
 
     // Outside select mode, the global fallback receives workspace.archive.
     act(() => {
-      expect(capturedDispatcher?.dispatch({ id: "workspace.archive", scope: "sidebar" })).toBe(
-        true,
-      );
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
     });
     expect(fallbackArchiveCount).toBe(1);
 
@@ -400,9 +389,7 @@ describe("SidebarSelectionHost", () => {
 
     // The archive shortcut must be absorbed by select mode rather than archiving the open workspace.
     act(() => {
-      expect(capturedDispatcher?.dispatch({ id: "workspace.archive", scope: "sidebar" })).toBe(
-        true,
-      );
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
     });
     expect(fallbackArchiveCount).toBe(1);
 
@@ -412,9 +399,7 @@ describe("SidebarSelectionHost", () => {
       useSidebarSelectionStore.getState().setArchiving(true);
     });
     act(() => {
-      expect(capturedDispatcher?.dispatch({ id: "workspace.archive", scope: "sidebar" })).toBe(
-        true,
-      );
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
       expect(
         dispatchTopOverlayKeyDown({
           key: "Escape",
@@ -431,6 +416,15 @@ describe("SidebarSelectionHost", () => {
     });
     expect(fallbackArchiveCount).toBe(1);
     expect(useSidebarSelectionStore.getState().active).toBe(true);
+
+    // A dialog over select mode hides both select mode and the global fallback, so the archive
+    // shortcut archives nothing rather than the open workspace.
+    const dialog = core?.scopes.activate("paseo/dialog", { covers: true });
+    act(() => {
+      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(false);
+    });
+    dialog?.release();
+    expect(fallbackArchiveCount).toBe(1);
   });
 
   it("keeps the selection bar visible when an Undo toast is already displayed in the sidebar", () => {

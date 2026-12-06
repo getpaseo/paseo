@@ -65,7 +65,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
     },
     [onClose],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
     active: open,
     layer: modalLayer,
@@ -97,7 +97,7 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
             where the image was opened (inside a sheet tab, the bottom one is already spent). */}
         <WindowSafeArea>
           <WindowChromeRootRegion corners="both">
-            <View ref={setOverlayScope} style={styles.root}>
+            <View ref={overlayHandle.ref} style={styles.root}>
               <Pressable
                 testID="attachment-lightbox-backdrop"
                 accessibilityRole="button"

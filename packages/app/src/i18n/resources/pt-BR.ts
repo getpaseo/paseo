@@ -3229,6 +3229,9 @@ export const ptBR: TranslationResources = {
       unavailableOnMobile: "Atalhos de teclado estão disponíveis apenas no desktop",
       capturePrompt: "Pressione o atalho...",
       captureIndexPrompt: "Termine com um número de 1 a 9.",
+      captureRefused:
+        "Este atalho funciona enquanto você digita, então precisa de Ctrl, Cmd ou Alt.",
+      collidesWith: "Também usado por {{actions}}",
       unassigned: "Não definido",
       actions: {
         menu: "Ações para {{name}}",

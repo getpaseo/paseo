@@ -3249,6 +3249,8 @@ export const es: TranslationResources = {
       unavailableOnMobile: "Los atajos de teclado solo están disponibles en el escritorio",
       capturePrompt: "Presione el acceso directo...",
       captureIndexPrompt: "Termina con un número del 1 al 9.",
+      captureRefused: "Este atajo funciona mientras escribes, así que necesita Ctrl, Cmd o Alt.",
+      collidesWith: "También lo usa {{actions}}",
       unassigned: "Sin asignar",
       actions: {
         menu: "Acciones para {{name}}",

@@ -47,7 +47,8 @@ import {
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
+import { useActionHandler, useActionScope } from "@/actions";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -78,11 +79,8 @@ import {
 import type { Theme } from "@/styles/theme";
 import { RenderProfile } from "@/utils/render-profiler";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { formatCompactTimeAgoAsProse } from "@/utils/time";
-import { buildWorkspaceKeyboardHandlerId } from "@/keyboard/handler-id";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import { WorkspaceNewTabMenuContent } from "@/screens/workspace/workspace-new-tab-menu";
 import {
   paneContentToolbarIconSize,
@@ -301,8 +299,8 @@ function WorkspacePaneToolbarActions({
   onTogglePaneMaximized?: () => void;
 }) {
   const { t } = useTranslation();
-  const splitRightKeys = useShortcutKeys("workspace-pane-split-right");
-  const splitDownKeys = useShortcutKeys("workspace-pane-split-down");
+  const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
+  const splitDownKeys = useShortcutKeys("paseo/workspace.pane.split.down");
   const splitActionsVisible = showSplitActions && Boolean(onSplitRight && onSplitDown);
   const splitRightLeading = useMemo(
     () => <ThemedColumns2 size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />,
@@ -403,7 +401,7 @@ function WorkspaceExitFocusModeButton({
   onLayout: (event: LayoutChangeEvent) => void;
 }) {
   const { t } = useTranslation();
-  const focusModeKeys = useShortcutKeys("toggle-focus");
+  const focusModeKeys = useShortcutKeys("paseo/workspace.focus.toggle");
   if (!visible) {
     return null;
   }
@@ -1014,45 +1012,20 @@ function TabChip({
   );
 }
 
+/**
+ * Opens the new-tab menu in the pane that owns the keys. The pane is a scope,
+ * so it goes ahead of the workspace's own handler, which opens it in whichever
+ * pane has focus.
+ */
 export function useWorkspaceNewTabKeyboardAction({
-  handlerName = "workspace-new-tab",
   ownsKeyboardShortcuts,
-  normalizedServerId,
-  normalizedWorkspaceId,
-  paneId,
   createNewTab,
 }: {
-  handlerName?: string;
   ownsKeyboardShortcuts: boolean;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
-  paneId?: string;
   createNewTab: () => void;
 }) {
-  const handleNewTabKeyboardAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (!ownsKeyboardShortcuts) return false;
-      if (action.id === "workspace.tab.menu.open") {
-        createNewTab();
-        return true;
-      }
-      return false;
-    },
-    [createNewTab, ownsKeyboardShortcuts],
-  );
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: handlerName,
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-      paneId,
-    }),
-    actions: ["workspace.tab.menu.open"],
-    enabled: ownsKeyboardShortcuts,
-    priority: 200,
-    handle: handleNewTabKeyboardAction,
-  });
+  const actionScope = useActionScope("paseo/workspace-pane", { active: ownsKeyboardShortcuts });
+  useActionHandler("paseo/workspace.tab.menu.open", createNewTab, { scope: actionScope });
 }
 
 export function WorkspaceDesktopTabsRow(props: WorkspaceDesktopTabsRowProps) {
@@ -1151,7 +1124,7 @@ function ResolvedWorkspaceDesktopTabsRow({
 }: ResolvedWorkspaceDesktopTabsRowProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const newTabKeys = useShortcutKeys("workspace-tab-new");
+  const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const [tabsContainerWidth, setTabsContainerWidth] = useState<number>(0);
   const [exitFocusModeWidth, setExitFocusModeWidth] = useState<number>(0);
   const tabScrollBoundary = useHorizontalScrollBoundary();
@@ -1350,13 +1323,7 @@ function ResolvedWorkspaceDesktopTabsRow({
 
   const createNewTab = useCallback(() => onCreateNewTab({ paneId }), [onCreateNewTab, paneId]);
 
-  useWorkspaceNewTabKeyboardAction({
-    ownsKeyboardShortcuts,
-    normalizedServerId,
-    normalizedWorkspaceId,
-    paneId,
-    createNewTab,
-  });
+  useWorkspaceNewTabKeyboardAction({ ownsKeyboardShortcuts, createNewTab });
 
   const rail: WorkspaceTabRailSurface = host === "explorer" ? "sidebar" : "surface";
   const onSidebar = rail === "sidebar";

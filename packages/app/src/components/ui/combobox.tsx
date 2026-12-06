@@ -1,3 +1,4 @@
+import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
@@ -1770,7 +1771,7 @@ export function Combobox({
     },
     [handleClose, handleDesktopKey, hasChildren, keyboard],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     active: isOpen,
     layer: floatingLayer,
     keys: overlayKeys,
@@ -1779,6 +1780,9 @@ export function Combobox({
   });
 
   const effectiveSearchPlaceholder = searchPlaceholder ?? resolvedPlaceholder;
+  const coveredChildren = (
+    <ActionScope activation={overlayHandle.actionScope}>{children}</ActionScope>
+  );
 
   if (isMobile) {
     return (
@@ -1811,7 +1815,7 @@ export function Combobox({
         handleSelect={handleSelect}
         renderOption={renderOption}
       >
-        {children}
+        {coveredChildren}
       </MobileComboboxBody>
     );
   }
@@ -1824,7 +1828,7 @@ export function Combobox({
       isOpen={isOpen}
       handleClose={handleClose}
       handleDesktopKey={handleDesktopKey}
-      setOverlayScope={setOverlayScope}
+      setOverlayScope={overlayHandle.ref}
       refs={refs}
       shouldUseDesktopFade={shouldUseDesktopFade}
       desktopFrameStyle={desktopFrameStyle}
@@ -1851,7 +1855,7 @@ export function Combobox({
       hasChildren={hasChildren}
       childrenScrollEnabled={desktopChildrenScrollEnabled}
     >
-      {children}
+      {coveredChildren}
     </DesktopComboboxBody>
   );
 }

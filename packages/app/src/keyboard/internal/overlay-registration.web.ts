@@ -240,7 +240,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
  * Only the highest painted overlay receives keyboard input. By default, focus is trapped
  * there and restored to the opener when it closes; hover surfaces preserve focus instead.
  */
-export function useOverlayRegistration({
+export function useOverlayKeys({
   active,
   layer,
   keys,

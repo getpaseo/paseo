@@ -21,6 +21,21 @@ export async function openCommandCenterWithShortcut(page: Page): Promise<void> {
   await expect(page.getByTestId("command-center-panel")).toBeVisible();
 }
 
+/**
+ * Opens the Command Center with its keys, so the screen beneath keeps its focus, and runs the row
+ * whose title starts with `title`.
+ */
+export async function runCommandCenterItem(page: Page, title: string): Promise<void> {
+  await openCommandCenterWithShortcut(page);
+  const panel = page.getByTestId("command-center-panel");
+  await panel.getByTestId("command-center-input").fill(title);
+  await panel
+    .getByRole("button", { name: new RegExp(`^${title}`) })
+    .first()
+    .click();
+  await expect(panel).not.toBeVisible();
+}
+
 export async function closeCommandCenter(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("command-center-panel")).not.toBeVisible();
