@@ -16,6 +16,18 @@ names, and workspace foreign keys. Attached workspaces are independently refresh
 from their own cwd, so an explicit project root never implies a workspace checkout. Empty projects
 are observed too.
 
+A linked Git worktree does not get a project of its own: a new directory workspace or added project
+resolves to the same directory in the main checkout, while the workspace keeps the worktree as its
+cwd. It keeps its own project when one is already registered there, when the main checkout is not a
+plain `<root>/.git` repository (submodule, separate Git dir, bare repository), or when the selected
+subdirectory is absent from the main checkout.
+
+A project is deleted by explicit removal, or by pruning (`project-pruning.ts`; at daemon startup
+and `paseo project prune`) when its root is gone and no workspace, active or archived, refers to it.
+Pruning keeps the record on any doubt, because a missing root can mean an unmounted volume: the
+root's parent must still exist and have entries, and must not resolve under a mount directory.
+Finder's own files do not count as entries; any other file left in an unmounted mount point does.
+
 The workspace registry model defines placement once: initial directory/worktree construction,
 mutable reconciliation fields, and the persisted-to-wire checkout projection. Its update policy
 preserves `displayName` and `baseBranch`. `WorkspaceProvisioningService` owns the corresponding
