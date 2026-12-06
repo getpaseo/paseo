@@ -319,6 +319,7 @@ export interface CreateWorktreeOptions {
   paseoHome?: string;
   worktreesRoot?: string;
   worktreePath?: string;
+  preserveWorktreeProjectDirectory?: true;
 }
 
 export class BranchAlreadyCheckedOutError extends Error {
@@ -1789,7 +1790,8 @@ async function prepareWorktreeRemoval(options: {
   if (!effectiveManagerPluginId) {
     return removeReason === "archive" &&
       metadata !== undefined &&
-      !metadata?.worktreeManagerPluginId
+      !metadata?.worktreeManagerPluginId &&
+      !metadata?.preserveWorktreeProjectDirectory
       ? "prune-project-directory"
       : "remove-checkout";
   }
@@ -1962,6 +1964,7 @@ async function createWorktreeAtRepositoryRoot({
   paseoHome,
   worktreesRoot,
   worktreePath: explicitWorktreePath,
+  preserveWorktreeProjectDirectory,
 }: CreateWorktreeOptions): Promise<
   Omit<CreatedWorktree, "branchName"> & { branchName: string | null }
 > {
@@ -2001,6 +2004,7 @@ async function createWorktreeAtRepositoryRoot({
 
     await writePaseoWorktreeMetadata(worktreePath, {
       baseRefName: sourcePlan.metadataBaseRefName,
+      preserveWorktreeProjectDirectory,
       ...(sourcePlan.metadataBaseRef ? { baseRef: sourcePlan.metadataBaseRef } : {}),
       ...(sourcePlan.changeRequestLookupTarget
         ? { changeRequestLookupTarget: sourcePlan.changeRequestLookupTarget }
