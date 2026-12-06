@@ -64,7 +64,11 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
 
 type ActiveStatusBucket = Exclude<SidebarStateBucket, "done" | "waiting">;
 
-/** The sidebar's list order, minus the states the pill does not report: children never wait. */
+/**
+ * The sidebar's list order, minus the states the pill does not report. A child that only waits on
+ * background work is reported as running (see `deriveSubagentStatusBucket`), so `waiting` never
+ * reaches the pill.
+ */
 const ACTIVE_STATUS_BUCKET_ORDER = STATUS_BUCKET_ORDER.filter(
   (bucket): bucket is ActiveStatusBucket => bucket !== "done" && bucket !== "waiting",
 );
