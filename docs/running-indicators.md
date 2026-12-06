@@ -26,8 +26,11 @@ Animate only `transform` and `opacity`. Anything else is painted on the main thr
 
 ## The waiting mark
 
-A workspace or agent with no turn running and counted background work alive shows the waiting mark
-instead of the ring: one 10 px circle stroked with eight equal dashes and gaps, so each dash is a
+A workspace or agent with no turn running and `waitingOn > 0` shows the waiting mark instead of
+the ring. `waitingOn` is one number per agent: counted background work plus the agents it awaits a
+finish notification from. The agent manager computes it (finish subscriptions own the second part,
+see [agent-lifecycle.md](agent-lifecycle.md)); the workspace descriptor carries the sum and the
+sidebar reads it from there, never from agent lists. The mark is: one 10 px circle stroked with eight equal dashes and gaps, so each dash is a
 short arc with its ends cut along the radius. It has no centre dot and does not move, so it needs
 none of the machinery above. It is centred in the running ring's frame
 (`components/status-ring/waiting.tsx`). Draw it wherever the ring shows for this state and nowhere
@@ -35,6 +38,11 @@ else. The frame and its knockout stay the running ring's size so a row never cha
 state changes; the smaller ring only leaves more space between the mark and the icon it sits on.
 It is `react-native-svg`, the same on web and native. The whole `Svg` is wrapped in
 `withUnistyles`, as in the context window ring, so the stroke follows theme changes.
+
+The sidebar row repeats the mark with the number, in the same blue, on the title line before the
+time or diff slot (`components/sidebar/workspace-waiting-count.tsx`). It shows whenever the number
+is above zero, also while the row is running, and it has the title line's height so it never
+changes the row. The Show menu's "Waiting count" item hides it.
 
 ## Hidden panels
 
