@@ -77,6 +77,7 @@ function buildOmpModelId(provider: unknown, model: unknown): string | null {
 /** What a replay learned that the live session reports from later. */
 export interface OmpHistoryReplay {
   lastReply: MeasuredStep | null;
+  lastTimelineTimestamp: string | null;
 }
 
 interface OmpHistoryStreamInput {
@@ -91,7 +92,7 @@ interface OmpHistoryStreamInput {
 export async function* streamOmpHistory(
   input: OmpHistoryStreamInput,
 ): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
-  const replay: OmpHistoryReplay = { lastReply: null };
+  const replay: OmpHistoryReplay = { lastReply: null, lastTimelineTimestamp: null };
   if (!input.sessionFile) {
     return replay;
   }
@@ -152,7 +153,12 @@ export async function* streamOmpHistory(
             ...(await mapper.mapMessages([replayEntry.message])),
           ];
     for (const event of events) {
-      yield timestamp && event.type === "timeline" ? { ...event, timestamp } : event;
+      if (timestamp && event.type === "timeline") {
+        replay.lastTimelineTimestamp = timestamp;
+        yield { ...event, timestamp };
+      } else {
+        yield event;
+      }
     }
   }
   yield* turnCompleted(turns.end());
@@ -179,28 +185,16 @@ export async function* streamOmpHistoryWithTodos(
     readTodos: () => Promise<readonly AgentTimelineItem[]> | readonly AgentTimelineItem[];
   },
 ): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
-  let lastTimestamp: string | undefined;
-  const history = streamOmpHistory(input);
-  try {
-    let next = await history.next();
-    while (!next.done) {
-      const event = next.value;
-      if (event.type === "timeline" && event.timestamp) lastTimestamp = event.timestamp;
-      yield event;
-      next = await history.next();
-    }
-    for (const item of await input.readTodos()) {
-      yield {
-        type: "timeline",
-        provider: input.provider,
-        item,
-        ...(lastTimestamp ? { timestamp: lastTimestamp } : {}),
-      };
-    }
-    return next.value;
-  } finally {
-    await history.return({ lastReply: null });
+  const replay = yield* streamOmpHistory(input);
+  for (const item of await input.readTodos()) {
+    yield {
+      type: "timeline",
+      provider: input.provider,
+      item,
+      ...(replay.lastTimelineTimestamp ? { timestamp: replay.lastTimelineTimestamp } : {}),
+    };
   }
+  return replay;
 }
 
 async function* replaySubagentTranscript(
