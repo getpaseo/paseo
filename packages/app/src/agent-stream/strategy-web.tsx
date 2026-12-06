@@ -113,10 +113,16 @@ function isScrollContainerMeasurable(
 }
 
 function hasLayoutBox(element: HTMLElement, bounds?: DOMRect): boolean {
+  // Callers measuring rows already have their bounds. Only ambiguous zero-size
+  // bounds need a separate check to distinguish a box from display:none.
+  if (bounds && (bounds.width > 0 || bounds.height > 0)) {
+    return true;
+  }
   if (element.getClientRects().length > 0) {
     return true;
   }
-  const rect = bounds ?? element.getBoundingClientRect();
+  if (bounds) return false;
+  const rect = element.getBoundingClientRect();
   return rect.width > 0 || rect.height > 0;
 }
 
