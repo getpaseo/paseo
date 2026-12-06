@@ -347,9 +347,10 @@ async function fetchAllCompatWorkspaces(
   parsed: ParsedListWorkspacesArgs,
 ): Promise<FetchWorkspacesEntry[]> {
   assertCompatRemoteCwdFilter(parsed.cwd);
-  // Request background workspaces when searching by query so exact ID lookups can match
-  // background rows before client-side visibility filtering runs.
-  const requestBackground = parsed.includeBackground || Boolean(parsed.query);
+  // Request background workspaces when searching by query on hosts that support them so exact ID
+  // lookups can match background rows before client-side visibility filtering runs.
+  const requestBackground =
+    parsed.includeBackground || (Boolean(parsed.query) && client.supportsBackgroundWorkspaces());
   const filter: Record<string, unknown> = {};
   if (parsed.projectId) filter.projectId = parsed.projectId;
   if (requestBackground) filter.includeBackground = true;

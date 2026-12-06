@@ -24,7 +24,6 @@ import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
-import { createAgentMcpDirectories } from "./tools/paseo-tools.js";
 import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
@@ -3073,19 +3072,19 @@ describe("create_agent MCP tool", () => {
     expect(lookupTool(restricted, "inspect_workspace")).toBeUndefined();
   });
 
-  it("retains statusEnteredAt across repeated inspect_workspace calls while running", async () => {
-    let agentUpdatedAt = "2026-07-17T00:05:00.000Z";
+  it("inspect_workspace reflects live workspace status statelessly without stateful statusEnteredAt", async () => {
+    let lifecycle: ManagedAgent["lifecycle"] = "running";
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const runningAgent = createManagedAgent({
+    const agent = createManagedAgent({
       id: "agent-running-1",
       cwd: REPO_CWD,
       workspaceId: "ws-inspect-1",
       lifecycle: "running",
-      updatedAt: new Date(agentUpdatedAt),
+      updatedAt: new Date("2026-07-17T00:05:00.000Z"),
     });
     spies.agentManager.listAgents.mockImplementation(() => {
-      runningAgent.updatedAt = new Date(agentUpdatedAt);
-      return [runningAgent];
+      agent.lifecycle = lifecycle;
+      return [agent];
     });
     const workspace = createPersistedWorkspaceRecord({
       workspaceId: "ws-inspect-1",
@@ -3113,85 +3112,20 @@ describe("create_agent MCP tool", () => {
       workspaceId: "ws-inspect-1",
     });
     expect(first.structuredContent).toMatchObject({
+      workspaceId: "ws-inspect-1",
       status: "running",
-      statusEnteredAt: "2026-07-17T00:05:00.000Z",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T00:00:00.000Z",
     });
+    expect(first.structuredContent).not.toHaveProperty("statusEnteredAt");
 
-    agentUpdatedAt = "2026-07-17T00:12:00.000Z";
+    lifecycle = "idle";
     const second = await invokeToolWithParsedInput(registeredTool(server, "inspect_workspace"), {
       workspaceId: "ws-inspect-1",
     });
     expect(second.structuredContent).toMatchObject({
-      status: "running",
-      statusEnteredAt: "2026-07-17T00:05:00.000Z",
-    });
-
-    // Also verify shared directories persist statusEnteredAt across separate stateless MCP server instances.
-    let sharedAgentUpdatedAt = "2026-07-17T00:20:00.000Z";
-    const {
-      agentManager: sharedMgr,
-      agentStorage: sharedStore,
-      spies: sharedSpies,
-    } = createTestDeps();
-    const sharedAgent = createManagedAgent({
-      id: "agent-running-2",
-      cwd: REPO_CWD,
       workspaceId: "ws-inspect-1",
-      lifecycle: "running",
-      updatedAt: new Date(sharedAgentUpdatedAt),
-    });
-    sharedSpies.agentManager.listAgents.mockImplementation(() => {
-      sharedAgent.updatedAt = new Date(sharedAgentUpdatedAt);
-      return [sharedAgent];
-    });
-    const sharedRegistry = {
-      get: vi.fn(async (id: string) => (id === workspace.workspaceId ? workspace : null)),
-      listActive: vi.fn(async () => [workspace]),
-      upsert: vi.fn(async () => undefined),
-      update: vi.fn(async () => workspace),
-    };
-    const sharedSnapshotMgr = createOpenCodeManager().manager;
-    const sharedDirectories = createAgentMcpDirectories({
-      agentManager: sharedMgr,
-      agentStorage: sharedStore,
-      workspaceRegistry: sharedRegistry,
-      providerSnapshotManager: sharedSnapshotMgr,
-      logger,
-    });
-    const sessionOne = await createAgentMcpServer({
-      agentManager: sharedMgr,
-      agentStorage: sharedStore,
-      providerSnapshotManager: sharedSnapshotMgr,
-      workspaceRegistry: sharedRegistry,
-      agentDirectory: sharedDirectories.agentDirectory,
-      workspaceDirectory: sharedDirectories.workspaceDirectory,
-      logger,
-    });
-    const sessionTwo = await createAgentMcpServer({
-      agentManager: sharedMgr,
-      agentStorage: sharedStore,
-      providerSnapshotManager: sharedSnapshotMgr,
-      workspaceRegistry: sharedRegistry,
-      agentDirectory: sharedDirectories.agentDirectory,
-      workspaceDirectory: sharedDirectories.workspaceDirectory,
-      logger,
-    });
-    const firstShared = await invokeToolWithParsedInput(
-      registeredTool(sessionOne, "inspect_workspace"),
-      { workspaceId: "ws-inspect-1" },
-    );
-    expect(firstShared.structuredContent).toMatchObject({
-      status: "running",
-      statusEnteredAt: "2026-07-17T00:20:00.000Z",
-    });
-    sharedAgentUpdatedAt = "2026-07-17T00:35:00.000Z";
-    const secondShared = await invokeToolWithParsedInput(
-      registeredTool(sessionTwo, "inspect_workspace"),
-      { workspaceId: "ws-inspect-1" },
-    );
-    expect(secondShared.structuredContent).toMatchObject({
-      status: "running",
-      statusEnteredAt: "2026-07-17T00:20:00.000Z",
+      status: "done",
     });
   });
 

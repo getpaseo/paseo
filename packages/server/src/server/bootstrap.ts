@@ -126,13 +126,10 @@ import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
 import {
-  connectWorkspaceStatusObserver,
-  createAgentMcpDirectories,
   createPaseoToolCatalog,
   createPaseoAgentToolManifest,
   type PaseoToolHostDependencies,
 } from "./agent/tools/paseo-tools.js";
-import type { WorkspaceBucketHistoryEntry } from "./workspace-directory.js";
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
@@ -1203,9 +1200,6 @@ async function assemblePaseoDaemon({
     });
     if (!existingWorkspace || existingWorkspace.archivedAt) return;
     teardownArchivedWorkspaceRuntime(workspaceId);
-    void mcpDirectories.workspaceDirectory.refreshStatusHistory([workspaceId]).catch((err) => {
-      logger.warn({ err, workspaceId }, "Failed to clear archived workspace status history");
-    });
   };
   // external path→workspace adapter, not ownership: archive-by-path requests that
   // arrive with a worktree path and no workspaceId (old clients / CLI).
@@ -1673,26 +1667,6 @@ async function assemblePaseoDaemon({
     idleRuntimeCleanup,
   );
 
-  const workspaceStatusHistory = new Map<string, WorkspaceBucketHistoryEntry>();
-  const mcpDirectories = createAgentMcpDirectories({
-    agentManager,
-    agentStorage,
-    workspaceRegistry,
-    projectRegistry,
-    providerSnapshotManager,
-    workspaceRuntimeStore,
-    terminalManager,
-    workspaceStatusHistory,
-    getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
-    logger,
-  });
-  const unsubscribeWorkspaceStatusObserver = connectWorkspaceStatusObserver({
-    agentManager,
-    terminalManager,
-    workspaceDirectory: mcpDirectories.workspaceDirectory,
-    logger,
-  });
-
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -1740,9 +1714,6 @@ async function assemblePaseoDaemon({
     workspaceRegistry,
     projectRegistry,
     workspaceRuntimeStore,
-    agentDirectory: mcpDirectories.agentDirectory,
-    workspaceDirectory: mcpDirectories.workspaceDirectory,
-    workspaceStatusHistory,
     getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
     createDirectoryWorkspace: async (cwd, title, projectId, context) => {
       const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
@@ -2060,7 +2031,6 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
-                workspaceStatusHistory,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -2202,7 +2172,6 @@ async function assemblePaseoDaemon({
       unsubscribeServiceTunnelStatus();
       await tunnelManager.closeAll().catch(() => undefined);
       unsubscribeObservedUsage();
-      unsubscribeWorkspaceStatusObserver();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
       await listeners.stop();
@@ -2230,7 +2199,6 @@ async function assemblePaseoDaemon({
       // they serve has been closed, further down.
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
-      unsubscribeWorkspaceStatusObserver();
       unsubscribeServiceTunnelStatus();
       await hubRelationships.stop();
       workspaceReconciliation.dispose();
