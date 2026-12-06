@@ -112,10 +112,9 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
     await rm(paseoHome, { recursive: true, force: true });
     await rm(staticDir, { recursive: true, force: true });
   };
-  const port = await getAvailablePort();
   const daemon = await createPaseoDaemon(
     {
-      listen: `127.0.0.1:${port}`,
+      listen: "127.0.0.1:0",
       paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
@@ -136,11 +135,15 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
   };
   try {
     await daemon.start();
+    const target = daemon.getListenTarget();
+    if (target?.type !== "tcp") {
+      throw new Error("Offline MCP daemon did not expose a TCP listen target");
+    }
+    return { mcpUrl: `http://${target.host}:${target.port}/mcp/agents`, stop };
   } catch (error) {
     await stop();
     throw error;
   }
-  return { mcpUrl: `http://127.0.0.1:${port}/mcp/agents`, stop };
 }
 
 interface OfflineMcpDaemon {
