@@ -90,6 +90,7 @@ function transformSourceItem(
     item: cloneAndFreeze(source),
     phase,
     sourceId: item.id,
+    ...(item.kind === "todo_list" ? { todoActivityIndex: item.activityIndex } : {}),
   });
   if (transformed === undefined) return [item];
   return transformed.map((pluginItem) => {
