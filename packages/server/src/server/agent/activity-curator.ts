@@ -87,7 +87,9 @@ function inputFromUnknownDetail(
   return detail.type === "unknown" ? detail.input : undefined;
 }
 
-function projectForCuration(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
+export function projectAgentActivityItems(
+  items: readonly AgentTimelineItem[],
+): AgentTimelineItem[] {
   const rows = items.map((item, index) => ({
     seq: index + 1,
     timestamp: "",
@@ -210,7 +212,7 @@ function curateAgentActivityEntries(
   timeline: AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
-  const collapsed = projectForCuration(timeline);
+  const collapsed = projectAgentActivityItems(timeline);
   return curateProjectedActivityEntries(collapsed, options);
 }
 
