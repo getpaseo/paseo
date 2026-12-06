@@ -1,8 +1,5 @@
 import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
-
-const WORKSPACE_ARCHIVE_ACTIONS: readonly KeyboardActionId[] = ["workspace.archive"];
+import { useActionHandler } from "@/actions";
 
 // The archive shortcut used to live on the sidebar row, so it did nothing whenever the row was not
 // rendered — a collapsed project or status group, a collapsed Pinned section, or focus mode. Like
@@ -11,11 +8,7 @@ const WORKSPACE_ARCHIVE_ACTIONS: readonly KeyboardActionId[] = ["workspace.archi
 export function useGlobalWorkspaceArchiveAction() {
   const { canArchive, archive } = useActiveWorkspaceArchive();
 
-  useKeyboardActionHandler({
-    handlerId: "workspace-archive-global",
-    actions: WORKSPACE_ARCHIVE_ACTIONS,
+  useActionHandler("paseo/workspace.archive", () => (archive() ? undefined : { handled: false }), {
     enabled: canArchive,
-    priority: 0,
-    handle: archive,
   });
 }

@@ -10,6 +10,7 @@ import {
 } from "./settings";
 import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
+import { decodeWsTextFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
@@ -471,15 +472,15 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
   page.on("websocket", (socket) => {
     if (!socket.url().includes(`:${port}`)) return;
     socket.on("framesent", ({ payload }) => {
-      const message = typeof payload === "string" ? payload : payload.toString();
-      if (message.includes('"type":"daemon.get_status.request"')) {
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"daemon.get_status.request"')) {
         waitingForRequest?.();
         waitingForRequest = null;
       }
     });
     socket.on("framereceived", ({ payload }) => {
-      const message = typeof payload === "string" ? payload : payload.toString();
-      if (message.includes('"type":"daemon.get_status.response"')) {
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"daemon.get_status.response"')) {
         lastResponseAt = Date.now();
         waitingForResponse?.();
         waitingForResponse = null;
@@ -623,8 +624,8 @@ export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon):
   page.on("websocket", (socket) => {
     if (!socket.url().includes(`:${port}`)) return;
     socket.on("framesent", ({ payload }) => {
-      const message = typeof payload === "string" ? payload : payload.toString();
-      if (message.includes('"type":"daemon.get_pairing_offer.request"')) requestCount += 1;
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"daemon.get_pairing_offer.request"')) requestCount += 1;
     });
   });
   return () => expect(requestCount).toBe(0);

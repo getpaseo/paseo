@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -283,7 +285,21 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
   expect((await readFile(paths[0]!)).equals(firstBytes)).toBe(true);
   expect((await readFile(paths[1]!)).equals(secondBytes)).toBe(true);
 
-  const binary = wire.frames.filter((frame) => frame.binary);
+  const unwrapped = wire.frames.map((frame) => {
+    if (
+      frame.binary &&
+      frame.bytes.length > 4 &&
+      frame.bytes[0] === 0x31 &&
+      (frame.bytes[3]! & 0x07) === 0x07
+    ) {
+      return {
+        binary: frame.bytes[2] === 1,
+        bytes: inflateRawSync(frame.bytes.subarray(4)),
+      };
+    }
+    return frame;
+  });
+  const binary = unwrapped.filter((frame) => frame.binary);
   expect(binary.length).toBeGreaterThan(0);
   expect(binary.every((frame) => decodeHostRouteFrame(frame.bytes) !== null)).toBe(true);
   expect(
@@ -298,7 +314,7 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
       );
     }),
   ).toBe(true);
-  const json = wire.frames
+  const json = unwrapped
     .filter((frame) => !frame.binary)
     .map((frame) => JSON.parse(frame.bytes.toString()));
   expect(json.filter((frame) => frame.type === "hello")).toHaveLength(1);
@@ -551,6 +567,8 @@ test("server plugins use ordinary remote SDK operations and retain qualified sou
     join(directory, "index.server.ts"),
     `
 import { defineRpc } from "@getpaseo/plugin";
+import { randomBytes } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 const operate = defineRpc({ name: "operate", input: z.object({ serverId: z.string(), path: z.string() }), output: z.object({ workspaceId: z.string(), registrationId: z.string(), sourceId: z.string() }) });
 export default function contribute(server) {
@@ -2681,7 +2699,7 @@ test("a pre-write host budget rejection leaves sibling routes connected", async 
     await peer.connect();
   }
   await expect(async () =>
-    origin.sendHostFrame(routeIds[0]!, new Uint8Array(2 * 1024 * 1024)),
+    origin.sendHostFrame(routeIds[0]!, new Uint8Array(randomBytes(2 * 1024 * 1024))),
   ).rejects.toMatchObject({ code: "resource_limit" });
   await peers[1]!.ping({ timeoutMs: 2000 });
   expect([origin.isConnected, ...peers.map((peer) => peer.isConnected)]).toEqual([

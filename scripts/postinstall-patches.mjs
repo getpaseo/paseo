@@ -101,6 +101,14 @@ const patchedPackages = [
     patchPrefix: "react-native-svg+",
     cwd: "packages/app",
   },
+  // Exports the package's context module as lucide-react-native/context so the app imports
+  // LucideProvider without loading the barrel that evaluates every icon. Remove when an installed
+  // release exports ./context.
+  {
+    nodeModulesPath: "packages/app/node_modules/lucide-react-native",
+    patchPrefix: "lucide-react-native+",
+    cwd: "packages/app",
+  },
   // Reconcile ResponderEventPlugin trackedTouchCount and ResponderTouchHistoryStore touchBank with
   // nativeEvent.touches.length so an unmatched touch start or single-pointer synthetic cancel
   // (e.g. Modal dismiss while touching, RNGH pinch takeover, or double ACTION_DOWN in

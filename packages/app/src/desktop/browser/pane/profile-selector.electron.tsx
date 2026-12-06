@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
-import { ChevronDown, Plus, UserRound } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Plus from "lucide-react-native/icons/plus";
+import UserRound from "lucide-react-native/icons/user-round";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {

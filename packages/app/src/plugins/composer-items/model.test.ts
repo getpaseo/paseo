@@ -40,6 +40,8 @@ function installed(): InstalledPlugin {
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [

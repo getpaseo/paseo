@@ -16,8 +16,9 @@ import {
   type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, CheckCircle } from "lucide-react-native";
-import { AdaptiveTextInput } from "@/components/adaptive-modal-sheet";
+import Check from "lucide-react-native/icons/check";
+import CheckCircle from "lucide-react-native/icons/circle-check-big";
+import { EditingTextInput } from "@/components/ui/text-input";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
@@ -172,7 +173,7 @@ export function menuRowContentInset(theme: Theme): number {
  * (12pt padding, 32pt tall) and lands its text 4pt inside the labels above it, which is exactly
  * the misalignment a menu makes obvious.
  *
- * `AdaptiveTextInput` underneath, so a compact sheet gets `BottomSheetTextInput` and the keyboard
+ * `EditingTextInput` underneath, so a compact sheet gets `BottomSheetTextInput` and the keyboard
  * moves the sheet rather than covering it. That also means the compact presentation has to be a
  * sheet: `BottomSheetTextInput` outside a sheet has no context to read.
  */
@@ -202,7 +203,7 @@ export function MenuTextField({
   const fieldStyle = useMemo(() => [styles.field, focused ? styles.fieldFocused : null], [focused]);
   return (
     <View style={fieldStyle}>
-      <AdaptiveTextInput
+      <EditingTextInput
         initialValue={initialValue}
         onChangeText={onChangeText}
         onFocus={handleFocus}
@@ -583,6 +584,8 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: MENU_ITEM_LINE_HEIGHT,
     paddingVertical: 0,
     paddingHorizontal: 0,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   itemHovered: {
     backgroundColor: theme.colors.surface2,

@@ -3,7 +3,7 @@ import type {
   PluginComposerPillItemProps,
   PluginHostProps,
   PluginOpenScreenInput,
-  PluginPopoverProps,
+  PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
 import { router } from "expo-router";
 import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
@@ -30,7 +30,7 @@ import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./fram
 
 export { ComposerPill } from "./kit";
 
-type PopoverContent = ComponentType<PluginPopoverProps>;
+type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
 
 interface ComposerPillItemTarget {
   plugin: InstalledPlugin;
@@ -233,6 +233,8 @@ function ComposerPillItemContent({
                 <Popover
                   {...hostProps}
                   navigation={navigation}
+                  workspaceId={workspaceId}
+                  agentId={agentId}
                   close={close}
                   openScreen={openScreen}
                 />
