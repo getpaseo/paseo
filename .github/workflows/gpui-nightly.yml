@@ -93,6 +93,8 @@ jobs:
         run: |
           set -euo pipefail
           repo_root="$PWD"
+          # Drop restored CMake state because native-deps is not cached across runners.
+          rm -rf "$repo_root/.artifacts/gpui/macos/target/rn-gpui-cmake"
           cd packages/app/gpui
           CARGO_TARGET_DIR="$repo_root/.artifacts/gpui/macos/target" \
             node node_modules/react-native/cli.js package-desktop \

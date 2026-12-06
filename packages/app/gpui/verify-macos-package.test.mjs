@@ -158,6 +158,12 @@ test("verifyMacosAppIcon accepts canonical Paseo .icns (with and without Assets.
     const legacyResult = verifyMacosAppIcon(legacy.appPath, { info: legacy.info });
     assert.equal(legacyResult.hasAssetsCar, false);
 
+    // Standalone verification must still work from a clean checkout before gpui:install.
+    verifyMacosAppIcon(legacy.appPath, {
+      info: legacy.info,
+      defaultIconPngPath: path.join(tempDir, "missing-cli-default-icon.png"),
+    });
+
     const stemOnly = createFakeMacosApp(tempDir, {
       bundleName: "StemOnly.app",
       iconFileName: "icon@2x.icns",

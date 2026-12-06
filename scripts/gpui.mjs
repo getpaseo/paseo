@@ -171,12 +171,14 @@ function findXcode26Actool() {
   return null;
 }
 
-function findSetFile() {
-  for (const candidate of ["/usr/bin/SetFile", "SetFile"]) {
-    const result = spawnSync(candidate, ["-h"], { encoding: "utf8" });
-    if (!result.error) return candidate;
+function runMacosDevTool(tool, args, spawnOptions = { stdio: "inherit" }) {
+  for (const candidate of [`/usr/bin/${tool}`, tool]) {
+    const check = spawnSync(candidate, ["-h"], { encoding: "utf8" });
+    if (!check.error) {
+      return execFileSync(candidate, args, spawnOptions);
+    }
   }
-  return "xcrun";
+  return execFileSync("xcrun", [tool, ...args], spawnOptions);
 }
 
 function run(command, args, env = {}) {
@@ -413,7 +415,7 @@ function packageMacosDmg(appPath, outDir) {
   const dmgStage = path.join(workDir, "stage");
   const mountDir = path.join(workDir, "mount");
   const rwDmg = path.join(workDir, "Paseo-GPUI-rw.dmg");
-  let mounted = false;
+  let mountedDir = null;
   try {
     mkdirSync(dmgStage, { recursive: true });
     mkdirSync(mountDir, { recursive: true });
@@ -447,17 +449,15 @@ function packageMacosDmg(appPath, outDir) {
       ["attach", rwDmg, "-readwrite", "-noverify", "-noautoopen", "-mountpoint", mountDir],
       { stdio: "inherit" },
     );
-    mounted = true;
+    mountedDir = mountDir;
 
     const volumeIcon = path.join(mountDir, ".VolumeIcon.icns");
     cpSync(canonicalIcns, volumeIcon);
-    const setFile = findSetFile();
-    const setFilePrefix = setFile === "xcrun" ? ["SetFile"] : [];
-    execFileSync(setFile, [...setFilePrefix, "-c", "icnC", volumeIcon], { stdio: "inherit" });
-    execFileSync(setFile, [...setFilePrefix, "-a", "C", mountDir], { stdio: "inherit" });
+    runMacosDevTool("SetFile", ["-c", "icnC", volumeIcon]);
+    runMacosDevTool("SetFile", ["-a", "C", mountDir]);
 
     execFileSync("hdiutil", ["detach", mountDir], { stdio: "inherit" });
-    mounted = false;
+    mountedDir = null;
 
     const dmgPath = path.join(resolvedOut, "Paseo-GPUI-nightly-macos-arm64.dmg");
     const zipPath = path.join(resolvedOut, "Paseo-GPUI-nightly-macos-arm64.zip");
@@ -469,13 +469,48 @@ function packageMacosDmg(appPath, outDir) {
       ["convert", rwDmg, "-format", "UDZO", "-imagekey", "zlib-level=9", "-o", dmgPath],
       { stdio: "inherit" },
     );
+
+    const verifyMountDir = path.join(workDir, "verify-mount");
+    mkdirSync(verifyMountDir, { recursive: true });
+    execFileSync(
+      "hdiutil",
+      ["attach", dmgPath, "-readonly", "-noverify", "-noautoopen", "-mountpoint", verifyMountDir],
+      { stdio: "inherit" },
+    );
+    mountedDir = verifyMountDir;
+    const mountedVolumeIcon = path.join(verifyMountDir, ".VolumeIcon.icns");
+    if (
+      !existsSync(mountedVolumeIcon) ||
+      !readFileSync(mountedVolumeIcon).equals(readFileSync(canonicalIcns))
+    ) {
+      throw new Error(`Mounted DMG .VolumeIcon.icns mismatch in ${dmgPath}`);
+    }
+    const customIconBit = runMacosDevTool("GetFileInfo", ["-ac", verifyMountDir], {
+      encoding: "utf8",
+    }).trim();
+    if (customIconBit !== "1") {
+      throw new Error(
+        `Mounted DMG root lacks custom-icon Finder attribute (got ${JSON.stringify(customIconBit)})`,
+      );
+    }
+    execFileSync(
+      "node",
+      [
+        path.join(project, "verify-macos-package.mjs"),
+        path.join(verifyMountDir, path.basename(resolvedApp)),
+      ],
+      { stdio: "inherit" },
+    );
+    execFileSync("hdiutil", ["detach", verifyMountDir], { stdio: "inherit" });
+    mountedDir = null;
+
     execFileSync("ditto", ["-c", "-k", "--keepParent", resolvedApp, zipPath], {
       stdio: "inherit",
     });
   } finally {
-    if (mounted) {
+    if (mountedDir) {
       try {
-        execFileSync("hdiutil", ["detach", mountDir, "-force"], { stdio: "ignore" });
+        execFileSync("hdiutil", ["detach", mountedDir, "-force"], { stdio: "ignore" });
       } catch {
         // Best-effort cleanup if mount remained attached.
       }

@@ -84,16 +84,14 @@ export function verifyMacosAppIcon(
   );
 
   const actualIcns = readFileSync(bundledIconPath);
-  const chunks = parseIcnsChunks(actualIcns);
-  assert.ok(
-    existsSync(defaultIconPngPath),
-    `Missing CLI fallback icon reference at ${defaultIconPngPath}; run npm run gpui:install first`,
-  );
-  const defaultIconPng = readFileSync(defaultIconPngPath);
-  assert.ok(
-    !chunks.some((chunk) => chunk.data.equals(defaultIconPng)),
-    `Packaged macOS app icon fell back to @react-native-gpui/cli default-icon.png (${bundledIconPath})`,
-  );
+  if (existsSync(defaultIconPngPath)) {
+    const chunks = parseIcnsChunks(actualIcns);
+    const defaultIconPng = readFileSync(defaultIconPngPath);
+    assert.ok(
+      !chunks.some((chunk) => chunk.data.equals(defaultIconPng)),
+      `Packaged macOS app icon fell back to @react-native-gpui/cli default-icon.png (${bundledIconPath})`,
+    );
+  }
 
   assert.ok(existsSync(canonicalIcnsPath), `Missing canonical Paseo .icns: ${canonicalIcnsPath}`);
   const canonicalIcns = readFileSync(canonicalIcnsPath);
