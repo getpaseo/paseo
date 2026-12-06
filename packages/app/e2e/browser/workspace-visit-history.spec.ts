@@ -1,6 +1,13 @@
 import { expect, test } from "../support/fixtures";
 import { openSettings as openGeneralSettings } from "../support/helpers/app";
 import {
+  expectAgentProfileNameDraft,
+  fillAgentProfileName,
+  openAgentProfileEditor,
+  saveOpenAgentProfile,
+  seedAgentProfiles,
+} from "../support/helpers/agent-profiles";
+import {
   archiveAgentFromSessions,
   clickSessionRow,
   createMockIdleAgent,
@@ -13,6 +20,7 @@ import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { clickNewTerminal } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { openSettingsHost } from "../support/helpers/settings";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 import {
   dragTabIntoExplorer,
@@ -46,6 +54,51 @@ function replaceWithIncompleteTerminalList(message: string): string {
     message: { ...envelope.message, payload: { cwd, requestId, terminals: [] } },
   });
 }
+
+test("can retry Back after canceling the Settings discard dialog", async ({ page }) => {
+  await page.setViewportSize({ width: 1680, height: 900 });
+  const profiles = await seedAgentProfiles([
+    {
+      id: "agent_profile_history_guard",
+      name: "UI work",
+      provider: "mock",
+      model: "one-minute-stream",
+    },
+  ]);
+  const workspace = await seedWorkspace({ repoPrefix: "visit-history-settings-" });
+  try {
+    const agent = await createMockIdleAgent(workspace.client, {
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Alpha",
+    });
+    await openWorkspaceWithAgents(page, [agent]);
+    const workspaceUrl = page.url();
+    await openGeneralSettings(page);
+    await openSettingsHost(page, getServerId());
+    await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
+    await openAgentProfileEditor(page, "UI work");
+    await fillAgentProfileName(page, "Draft name");
+    const settingsUrl = page.url();
+
+    const discarded = page.waitForEvent("dialog").then(async (dialog) => {
+      const message = dialog.message();
+      await dialog.dismiss();
+      return message;
+    });
+    await page.keyboard.press("Alt+[");
+    expect(await discarded).toMatch(/discard|unsaved/i);
+    await expect(page).toHaveURL(settingsUrl);
+    await expectAgentProfileNameDraft(page, "Draft name");
+
+    await saveOpenAgentProfile(page);
+    await page.keyboard.press("Alt+[");
+    await expect(page).toHaveURL(workspaceUrl);
+  } finally {
+    await workspace.cleanup();
+    await profiles.restore();
+  }
+});
 
 test("replays tabs, workspaces and plugin screens in both directions", async ({ page }) => {
   test.setTimeout(120_000);

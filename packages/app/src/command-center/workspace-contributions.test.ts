@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { GitAction, GitActions } from "@/git/policy";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import {
   buildWorkspaceCommandCenterContributions,
   buildWorkspaceFileSearchContribution,
@@ -23,14 +22,14 @@ function gitAction(id: GitAction["id"], label: string): GitAction {
 function source(gitActions: GitActions): {
   value: WorkspaceCommandCenterSource;
   runGitActions: GitAction[];
-  dispatched: KeyboardActionDefinition[];
+  dispatched: string[];
   copiedPaths: number;
   copiedBranchNames: number;
   archivedWorkspaces: number;
   toggledLabels: Array<{ name: string; assigned: boolean }>;
 } {
   const runGitActions: GitAction[] = [];
-  const dispatched: KeyboardActionDefinition[] = [];
+  const dispatched: string[] = [];
   const toggledLabels: Array<{ name: string; assigned: boolean }> = [];
   const counters = { copiedPaths: 0, copiedBranchNames: 0, archivedWorkspaces: 0 };
   return {
@@ -82,7 +81,7 @@ function source(gitActions: GitActions): {
         labelsGroup: "Labels",
       },
       icons: {},
-      shortcuts: {},
+      shortcutKeys: () => undefined,
       capabilities: {
         canSplitPanes: true,
         canOpenBrowserTabs: true,
@@ -96,7 +95,7 @@ function source(gitActions: GitActions): {
       currentBranch: null,
       isPinned: false,
       labelCatalog: null,
-      dispatch: (action) => dispatched.push(action),
+      dispatch: (actionId) => dispatched.push(actionId),
       runGitAction: (action) => runGitActions.push(action),
       archiveWorkspace: () => {
         counters.archivedWorkspaces += 1;
@@ -181,9 +180,7 @@ describe("workspace command center contributions", () => {
       .find((item) => item.id === "tab:reveal-in-files")
       ?.run?.();
 
-    expect(fixture.dispatched).toEqual([
-      { id: "workspace.tab.reveal-in-files", scope: "workspace" },
-    ]);
+    expect(fixture.dispatched).toEqual(["paseo/workspace.tab.reveal-in-files"]);
   });
 
   it("omits archive while the workspace cannot be archived", () => {
@@ -289,21 +286,15 @@ describe("workspace command center contributions", () => {
     expect(contributions.some((item) => item.id === "workspace:copy-path")).toBe(true);
   });
 
-  it("dispatches every tab and pane command to the workspace scope", () => {
+  it("dispatches every tab and pane command through the action registry", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
     for (const contribution of contributions) contribution.run?.();
 
     expect(fixture.dispatched.length).toBeGreaterThan(5);
-    // workspace:rename dispatches to workspace scope
-    expect(
-      fixture.dispatched.some((a) => a.id === "workspace.rename" && a.scope === "workspace"),
-    ).toBe(true);
-    // workspace:toggle-explorer-sidebar intentionally dispatches to sidebar scope
-    expect(
-      fixture.dispatched.some((a) => a.id === "sidebar.toggle.right" && a.scope === "sidebar"),
-    ).toBe(true);
+    expect(fixture.dispatched).toContain("paseo/workspace.rename");
+    expect(fixture.dispatched).toContain("paseo/sidebar.toggle.right");
   });
 
   it("keeps workspace creation commands available outside Git", () => {
@@ -319,7 +310,7 @@ describe("workspace command center contributions", () => {
     expect(contributions.some((item) => item.id.startsWith("git:"))).toBe(false);
   });
 
-  it("dispatches rename to the workspace scope", () => {
+  it("dispatches rename", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
@@ -327,7 +318,7 @@ describe("workspace command center contributions", () => {
     expect(rename?.presentation).toMatchObject({ title: "Rename workspace" });
     rename?.run?.();
 
-    expect(fixture.dispatched).toEqual([{ id: "workspace.rename", scope: "workspace" }]);
+    expect(fixture.dispatched).toEqual(["paseo/workspace.rename"]);
   });
 
   it("labels active tab rename by the active tab kind", () => {
@@ -388,7 +379,7 @@ describe("workspace command center contributions", () => {
     expect(pinContribution?.presentation).toMatchObject({ title: "Pin to top" });
     expect(pinContribution?.visibility).toBe("always");
     pinContribution?.run?.();
-    expect(unpinned.dispatched).toEqual([{ id: "workspace.pin", scope: "sidebar" }]);
+    expect(unpinned.dispatched).toEqual(["paseo/workspace.pin"]);
 
     const pinned = source({ primary: null, secondary: [], menu: [] });
     pinned.value.capabilities.canPin = true;
@@ -421,7 +412,7 @@ describe("workspace command center contributions", () => {
       .find((item) => item.id === "workspace:show-setup")
       ?.run?.();
 
-    expect(withSetup.dispatched).toEqual([{ id: "workspace.setup.show", scope: "workspace" }]);
+    expect(withSetup.dispatched).toEqual(["paseo/workspace.setup.show"]);
   });
 
   // Regression guard for the registration split: these two are handled only by workspace-screen.tsx
@@ -436,8 +427,8 @@ describe("workspace command center contributions", () => {
     contributions.find((item) => item.id === "workspace:toggle-focus-mode")?.run?.();
 
     expect(fixture.dispatched).toEqual([
-      { id: "sidebar.toggle.right", scope: "sidebar" },
-      { id: "workspace.focus.toggle", scope: "workspace" },
+      "paseo/sidebar.toggle.right",
+      "paseo/workspace.focus.toggle",
     ]);
     for (const contribution of contributions) {
       expect(contribution.group).toBe("workspace");

@@ -1,6 +1,11 @@
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from "react";
-import { View, type NativeSyntheticEvent, type TextInputKeyPressEventData } from "react-native";
-import { Search } from "lucide-react-native";
+import {
+  View,
+  type NativeSyntheticEvent,
+  type TextInputKeyPressEventData,
+  type TextInputProps,
+} from "react-native";
+import Search from "lucide-react-native/icons/search";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -27,6 +32,10 @@ export interface SearchFieldProps {
   variant?: "default" | "card";
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
+  role?: TextInputProps["role"];
+  "aria-activedescendant"?: string;
+  "aria-controls"?: string;
+  "aria-expanded"?: boolean;
   testID?: string;
   clearTestID?: string;
 }
@@ -47,6 +56,10 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       size = "md",
       variant = "default",
       clearOnEscape = false,
+      role,
+      "aria-activedescendant": ariaActiveDescendant,
+      "aria-controls": ariaControls,
+      "aria-expanded": ariaExpanded,
       testID,
       clearTestID,
     },
@@ -99,6 +112,10 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         autoCorrect={false}
         returnKeyType="search"
         onKeyPress={clearOnEscape ? handleKeyPress : undefined}
+        role={role}
+        aria-activedescendant={ariaActiveDescendant}
+        aria-controls={ariaControls}
+        aria-expanded={ariaExpanded}
         leading={leading}
         clearable
         clearAccessibilityLabel={clearAccessibilityLabel}

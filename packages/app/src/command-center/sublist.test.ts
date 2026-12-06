@@ -3,6 +3,7 @@ import type { CommandCenterContribution } from "./contributions";
 import {
   COMMAND_CENTER_FILES_SUBLIST_ID,
   COMMAND_CENTER_MODELS_SUBLIST_ID,
+  COMMAND_CENTER_THEMES_SUBLIST_ID,
   resolveCommandCenterSublist,
 } from "./sublist";
 
@@ -61,6 +62,29 @@ describe("resolveCommandCenterSublist", () => {
         contributions: [model],
       }),
     ).toBe(model.sublist);
+
+    const themeSublist: CommandCenterContribution = {
+      id: "root:change-theme",
+      group: "actions",
+      groupRank: 0,
+      rank: 6.5,
+      keywords: ["theme"],
+      visibility: "always",
+      presentation: { kind: "action", title: "Change theme", sectionTitle: "Actions" },
+      sublist: {
+        kind: "items",
+        id: COMMAND_CENTER_THEMES_SUBLIST_ID,
+        title: "Change theme",
+        placeholder: "Search themes...",
+        items: [],
+      },
+    };
+    expect(
+      resolveCommandCenterSublist({
+        activeSublist: { id: COMMAND_CENTER_THEMES_SUBLIST_ID, openedDirectly: false },
+        contributions: [themeSublist],
+      }),
+    ).toBe(themeSublist.sublist);
   });
 
   it("resolves the registered workspace files sub-list for both action and shortcut entry points", () => {

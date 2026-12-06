@@ -1,15 +1,13 @@
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpToLine,
-  Globe,
-  Monitor,
-  Pencil,
-  Plus,
-  RotateCw,
-  SquareTerminal,
-  Trash2,
-} from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ArrowUpToLine from "lucide-react-native/icons/arrow-up-to-line";
+import Globe from "lucide-react-native/icons/globe";
+import Monitor from "lucide-react-native/icons/monitor";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";

@@ -66,7 +66,7 @@ async function selectSpeed(page: Page, label: string): Promise<void> {
     await expect(pill).toHaveAttribute("aria-selected", "true");
     return;
   }
-  await page.getByRole("button", { name: label, exact: true }).last().click();
+  await page.getByRole("option", { name: label, exact: true }).last().click();
   const toolbarTrigger = page.getByRole("button", { name: `Speed: ${label}`, exact: true });
   const sheetTrigger = page.getByRole("button", { name: "Select speed", exact: true });
   await expect(toolbarTrigger.or(sheetTrigger)).toBeVisible();

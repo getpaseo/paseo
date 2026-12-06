@@ -1,5 +1,6 @@
 import { router } from "expo-router";
 import { useLayoutEffect } from "react";
+import { confirmRouteLeaveIfDirty } from "./route-leave-guard";
 import { pluginRegistry } from "@/plugins/registry";
 import { parsePluginSurfaceRoute } from "@/plugins/routes";
 import { resolvePluginSurfaceContribution } from "@/plugins/surface-contribution";
@@ -25,14 +26,14 @@ import {
 type TerminalVisitAvailability = "available" | "closed" | "unavailable";
 
 let currentPathname: string | undefined;
-let pendingTerminalReplay: AppVisitReplay | undefined;
+let pendingReplayBeforeNavigation: AppVisitReplay | undefined;
 
 function observePathname(pathname: string): void {
   if (currentPathname === pathname) return;
   currentPathname = pathname;
-  if (pendingTerminalReplay) {
-    appVisitHistory.cancelReplay(pendingTerminalReplay);
-    pendingTerminalReplay = undefined;
+  if (pendingReplayBeforeNavigation) {
+    appVisitHistory.cancelReplay(pendingReplayBeforeNavigation);
+    pendingReplayBeforeNavigation = undefined;
   }
 }
 
@@ -133,7 +134,7 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
     applyReplay(replay);
     return;
   }
-  pendingTerminalReplay = replay;
+  pendingReplayBeforeNavigation = replay;
   void finishTerminalReplay(replay, confirmation, activeRoute, skippedVisits);
 }
 
@@ -144,8 +145,8 @@ async function finishTerminalReplay(
   skippedVisits: Set<AppVisit>,
 ): Promise<void> {
   const availability = await confirmation;
-  if (pendingTerminalReplay !== replay) return;
-  pendingTerminalReplay = undefined;
+  if (pendingReplayBeforeNavigation !== replay) return;
+  pendingReplayBeforeNavigation = undefined;
 
   if (availability === "available") {
     if (appVisitHistory.isCurrentReplay(replay)) applyReplay(replay);
@@ -190,6 +191,30 @@ function confirmTerminalVisit(visit: WorkspaceVisit): Promise<TerminalVisitAvail
 }
 
 function applyReplay(replay: AppVisitReplay): void {
+  const approval = replay.navigateRoute ? confirmRouteLeaveIfDirty() : undefined;
+  if (!approval) {
+    dispatchReplay(replay);
+    return;
+  }
+  pendingReplayBeforeNavigation = replay;
+  void finishRouteApproval(replay, approval);
+}
+
+async function finishRouteApproval(
+  replay: AppVisitReplay,
+  approval: Promise<boolean>,
+): Promise<void> {
+  const approved = await approval.catch(() => false);
+  if (pendingReplayBeforeNavigation !== replay) return;
+  pendingReplayBeforeNavigation = undefined;
+  if (!approved) {
+    appVisitHistory.cancelReplay(replay);
+  } else if (appVisitHistory.isCurrentReplay(replay)) {
+    dispatchReplay(replay);
+  }
+}
+
+function dispatchReplay(replay: AppVisitReplay): void {
   const { visit, navigateRoute } = replay;
   if (visit.kind === "plugin") {
     router.dismissTo(visit.href);

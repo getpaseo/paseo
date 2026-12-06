@@ -29,12 +29,15 @@ function InboxScreen({ theme, params }) {
   );
 }
 
-function InboxPopover({ theme, layout, close, openScreen }) {
+function InboxPopover({ theme, layout, close, openScreen, workspaceId, agentId }) {
   const workspaceName = useWorkspace(${JSON.stringify(workspaceId)}, (w) => w.name);
   return (
     <View style={{ padding: 12, gap: 10 }}>
       <Text style={{ color: theme.colors.foreground, fontSize: 16 }}>Inbox decisions</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Workspace: {workspaceName}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>
+        Pill IDs: {workspaceId} / {agentId}
+      </Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>
         Presentation: {layout.compact ? "compact" : "wide"}
       </Text>
@@ -195,16 +198,20 @@ function RevealResultsPill({ openPopover }) {
 
 function FixedScrollPopover({ theme, close }) {
   const [expanded, setExpanded] = React.useState(false);
+  const [height, setHeight] = React.useState(600);
   const [extraFooterAction, setExtraFooterAction] = React.useState(false);
   const [filtered, setFiltered] = React.useState(false);
   return (
     <View style={expanded ? { flex: 1, minHeight: 0 } : undefined}>
       <View testID="fixed-scroll-header" style={{ paddingHorizontal: 14, paddingVertical: 10 }}>
         <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Fixed viewport</Text>
+        <Pressable accessibilityRole="button" onPress={() => setHeight(120)}>
+          <Text style={{ color: theme.colors.foreground }}>Shrink fixed viewport</Text>
+        </Pressable>
       </View>
-      <ScrollView testID="fixed-scroll-body" style={expanded ? { flex: 1 } : { height: 120 }}>
+      <ScrollView testID="fixed-scroll-body" style={expanded ? { flex: 1 } : { height }}>
         {Array.from({ length: filtered ? 1 : 16 }, (_, index) => (
-          <View key={index} style={{ height: 28, justifyContent: "center", paddingHorizontal: 14 }}>
+          <View key={index} style={{ height: 40, justifyContent: "center", paddingHorizontal: 14 }}>
             <Text style={{ color: theme.colors.foreground }}>{"Fixed row " + index}</Text>
           </View>
         ))}
@@ -558,6 +565,9 @@ async function expectCompactSheetHugsFixedScrollPopover(page: Page, pluginId: st
   const sheetContent = page.getByTestId(`plugin-composer-pill-${pluginId}-fixed-popover-content`);
   const scroll = page.getByTestId("fixed-scroll-body");
   await expect(sheetContent).toBeVisible();
+  await expect.poll(async () => (await sheetContent.boundingBox())!.height).toBeGreaterThan(600);
+  await page.getByRole("button", { name: "Shrink fixed viewport", exact: true }).click();
+  await expect.poll(async () => (await sheetContent.boundingBox())!.height).toBeLessThan(340);
   await expect(page.getByTestId("fixed-scroll-footer")).toBeInViewport();
   await expectStill(sheetContent);
 
@@ -685,6 +695,9 @@ test("declarative addComposerPillItem + ComposerPill and imperative pill fixes w
       const popoverTitle = page.getByText("Inbox decisions", { exact: true });
       await expect(popoverTitle).toBeInViewport();
       await expect(page.getByText("Presentation: wide", { exact: true })).toBeVisible();
+      await expect(
+        page.getByText(`Pill IDs: ${workspace.workspaceId} / ${agent.id}`, { exact: true }),
+      ).toBeVisible();
       await expectStill(popoverTitle);
 
       const pillBox = (await inboxPill.boundingBox())!;
