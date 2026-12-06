@@ -354,6 +354,10 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
   },
   // Plain details use a small inset; account usage cards have their own content density.
-  plainPopover: { paddingVertical: theme.spacing[1], paddingHorizontal: theme.spacing[2] },
+  plainPopover: {
+    minWidth: 200 + theme.spacing[2] * 2 + theme.borderWidth[1] * 2,
+    paddingVertical: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+  },
   usagePopover: { padding: theme.spacing[3], gap: theme.spacing[3] },
 }));

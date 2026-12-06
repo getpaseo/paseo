@@ -612,23 +612,70 @@ test("context details stay beside a desktop browser pane instead of under it", a
   expect(box.x + box.width).toBeLessThanOrEqual(browserLeft);
 });
 
+async function presentBrowsersAroundTrigger(page: Page, trigger: Locator) {
+  await expect(trigger).toBeVisible();
+  const bounds = await elementBox(trigger);
+  // A 200px chat pane between two full-height browser panes.
+  const right = Math.round(bounds.x + bounds.width + 24);
+  const left = right - 200;
+  await presentBrowserSurfaces(page, [
+    { left: 0, right: left },
+    { left: right, right: DESKTOP.width },
+  ]);
+  return { left, right };
+}
+
+async function expectCardInsideBrowserGap(card: Locator, gap: { left: number; right: number }) {
+  await expect
+    .poll(async () => {
+      const box = await elementBox(card);
+      return {
+        clearsLeftBrowser: box.x >= gap.left,
+        clearsRightBrowser: box.x + box.width <= gap.right,
+      };
+    })
+    .toEqual({ clearsLeftBrowser: true, clearsRightBrowser: true });
+  await expect
+    .poll(() => card.evaluate((element) => element.scrollWidth - element.clientWidth))
+    .toBe(0);
+}
+
 test("context details narrow to fit a chat pane between two browser panes", async ({
   page,
   agent,
 }) => {
-  const meter = await openAgentWithUsage(page, agent);
-  // A chat pane about 280px wide, narrower than the details card, with a browser on each side.
-  const gapRight = Math.round(meter.x + meter.width + 24);
-  const gapLeft = gapRight - 280;
-  await presentBrowserSurfaces(page, [
-    { left: 0, right: gapLeft },
-    { left: gapRight, right: DESKTOP.width },
-  ]);
-
-  const box = await elementBox(await hoverContextWindowMeter(page));
+  await openAgentWithUsage(page, agent);
+  const gap = await presentBrowsersAroundTrigger(
+    page,
+    page.getByRole("img", { name: /^Context window/ }),
+  );
+  const details = await hoverContextWindowMeter(page);
   await qaScreenshot(page, "context-window-between-browsers");
-  expect(box.x).toBeGreaterThanOrEqual(gapLeft);
-  expect(box.x + box.width).toBeLessThanOrEqual(gapRight);
+  await expectCardInsideBrowserGap(details, gap);
+  await details.getByRole("button", { name: "Refresh Claude" }).hover();
+  await expect(details).toBeVisible();
+});
+
+test("turn stats narrow to fit a chat pane between two browser panes", async ({ page }) => {
+  const session = await seedMockAgentWorkspace({
+    repoPrefix: "turn-stats-between-browsers-",
+    title: "Turn stats beside browsers",
+    initialPrompt: "emit 4 tool agent stream updates",
+  });
+  try {
+    await session.client.waitForFinish(session.agentId, 15_000);
+    await page.setViewportSize(DESKTOP);
+    await openAgent(page, session);
+
+    const trigger = page.getByRole("button", { name: "Turn stats" }).last();
+    const gap = await presentBrowsersAroundTrigger(page, trigger);
+    await trigger.hover();
+    const card = page.getByRole("dialog", { name: "Turn stats" });
+    await expect(card).toBeVisible();
+    await expectCardInsideBrowserGap(card, gap);
+  } finally {
+    await session.cleanup();
+  }
 });
 
 async function switchWorkspaceBesideBrowser(page: Page, workspaceId: string): Promise<void> {

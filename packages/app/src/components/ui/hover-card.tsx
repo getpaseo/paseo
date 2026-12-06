@@ -12,7 +12,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
+import {
+  Dimensions,
+  StyleSheet as NativeStyleSheet,
+  View,
+  type Role,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal } from "@gorhom/portal";
@@ -445,7 +452,7 @@ function HoverCardSurface({
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
   const [bridge, setBridge] = useState<RectLike | null>(null);
-  const [maxWidth, setMaxWidth] = useState<number | undefined>(undefined);
+  const [browserAdjacentWidth, setBrowserAdjacentWidth] = useState<number | undefined>(undefined);
 
   const place = useCallback(() => {
     const trigger = triggerRef.current;
@@ -465,9 +472,7 @@ function HoverCardSurface({
             })
           : windowArea;
       // A pane narrower than the card needs both a width cap and position clamping.
-      setMaxWidth(
-        displayArea.width < width ? fitSurfaceWidth({}, displayArea.width).maxWidth : undefined,
-      );
+      setBrowserAdjacentWidth(displayArea.width < width ? displayArea.width : undefined);
       const { x, y, actualPlacement } = computePosition({
         triggerRect: layout.trigger,
         contentSize: layout.content,
@@ -528,10 +533,20 @@ function HoverCardSurface({
         : null,
     [bridge],
   );
-  const surfaceStyle = useMemo(
-    () => [styles.surface, style, maxWidth === undefined ? undefined : { maxWidth }],
-    [style, maxWidth],
-  );
+  const surfaceStyle = useMemo(() => {
+    if (browserAdjacentWidth === undefined) return [styles.surface, style];
+
+    const { width, minWidth, maxWidth } = NativeStyleSheet.flatten(style) ?? {};
+    const fittedWidth = fitSurfaceWidth(
+      {
+        width: typeof width === "number" ? width : undefined,
+        minWidth: typeof minWidth === "number" ? minWidth : undefined,
+        maxWidth: typeof maxWidth === "number" ? maxWidth : undefined,
+      },
+      browserAdjacentWidth,
+    );
+    return [styles.surface, style, fittedWidth];
+  }, [style, browserAdjacentWidth]);
 
   return (
     <View
