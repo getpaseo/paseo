@@ -1410,7 +1410,7 @@ export class Session {
       manager: this.agentManager,
       storage: this.agentStorage,
       workspaces: this.workspaceRegistry,
-      listWorkspaceProjectKeys: () => this.listWorkspaceProjectKeys(),
+      listWorkspaceProjectKeys: (workspaceIds) => this.listWorkspaceProjectKeys(workspaceIds),
       resolveProjectPlacement: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
       projectLive: (agent) => this.buildAgentPayload(agent),
@@ -2694,9 +2694,17 @@ export class Session {
     return this.buildProjectPlacementForWorkspace(workspace, project);
   }
 
-  private async listWorkspaceProjectKeys(): Promise<Map<string, string>> {
-    const workspaces = await this.workspaceRegistry.listAll();
-    const uniqueProjectIds = [...new Set(workspaces.map((workspace) => workspace.projectId))];
+  private async listWorkspaceProjectKeys(
+    workspaceIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    const uniqueWorkspaceIds = [...new Set(workspaceIds)];
+    const workspaces = await Promise.all(
+      uniqueWorkspaceIds.map((workspaceId) => this.workspaceRegistry.get(workspaceId)),
+    );
+    const validWorkspaces = workspaces.filter(
+      (workspace): workspace is PersistedWorkspaceRecord => workspace !== null,
+    );
+    const uniqueProjectIds = [...new Set(validWorkspaces.map((workspace) => workspace.projectId))];
     const projects = await Promise.all(
       uniqueProjectIds.map((projectId) => this.projectRegistry.get(projectId)),
     );
@@ -2704,7 +2712,7 @@ export class Session {
       uniqueProjectIds.filter((_, index) => projects[index] !== null),
     );
     const keysByWorkspaceId = new Map<string, string>();
-    for (const workspace of workspaces) {
+    for (const workspace of validWorkspaces) {
       if (validProjectIds.has(workspace.projectId)) {
         keysByWorkspaceId.set(workspace.workspaceId, workspace.projectId);
       }
