@@ -105,6 +105,7 @@
     "expo-localization": "~57.0.2",
     "expo-notifications": "~57.0.23",
     "expo-router": "~57.0.28",
+    "expo-secure-store": "~57.0.4",
     "expo-sharing": "~57.0.23",
     "expo-splash-screen": "~57.0.10",
     "expo-sqlite": "~57.0.4",
