@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEffectiveBindings } from "./keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
 import { createHardwareKeyboardSource } from "./internal/sources/native";
@@ -20,15 +20,11 @@ function gpuiKey(key: string, code: string, modifiers: { metaKey?: boolean; ctrl
 }
 
 function attachGpuiShortcuts(isMac: boolean) {
-  const actions: string[] = [];
+  const core = createRecordingCoreRegistries();
   const pipeline = createKeyboardPipeline({
     getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
-    getBindings: () => buildEffectiveBindings({}),
+    keybindings: core.keybindings,
     isCapturing: () => false,
-    dispatch: (match) => {
-      actions.push(match.action);
-      return true;
-    },
     overlays,
   });
   const source = createHardwareKeyboardSource({
@@ -42,9 +38,11 @@ function attachGpuiShortcuts(isMac: boolean) {
     blur: () => {},
     commandCenterOpen: () => false,
     subscribeCommandCenter: () => () => {},
+    activeScopes: () => [],
+    subscribeScopes: () => () => {},
   });
   return {
-    actions,
+    ranIds: core.ranIds,
     dispose() {
       detach();
       pipeline.dispose();
@@ -60,7 +58,10 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("n", "KeyN", { ctrlKey: true }), "down");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("2", "Digit2", { metaKey: true }), "down");
 
-    expect(shortcuts.actions).toEqual(["command-center.toggle", "workspace.navigate.index"]);
+    expect(shortcuts.ranIds()).toEqual([
+      "paseo/command-center.toggle",
+      "paseo/workspace.navigate.index",
+    ]);
     shortcuts.dispose();
   });
 
@@ -70,7 +71,7 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { metaKey: true }), "down");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { ctrlKey: true }), "down");
 
-    expect(shortcuts.actions).toEqual(["command-center.toggle"]);
+    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
     shortcuts.dispose();
   });
 
@@ -80,7 +81,7 @@ describe("GPUI keyboard shortcuts", () => {
 
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { metaKey: true }), "down");
 
-    expect(shortcuts.actions).toEqual([]);
+    expect(shortcuts.ranIds()).toEqual([]);
   });
 
   it("reports a hardware keyboard, since a desktop window always has one", () => {
