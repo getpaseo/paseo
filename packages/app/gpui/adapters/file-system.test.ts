@@ -1,4 +1,5 @@
 import fs, { promises } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -30,4 +31,84 @@ test("File.write and writeAsStringAsync create missing cache parent directories 
   const asyncUri = `${Paths.document}nested/note.txt`;
   await writeAsStringAsync(asyncUri, "hello");
   expect(fs.readFileSync(asyncUri.replace(/^file:\/\//, ""), "utf8")).toBe("hello");
+});
+
+test("overlapping createDownloadResumable transfers keep distinct targets and clean up failures", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-dl-"));
+  tempDirs.push(root);
+  const { createDownloadResumable, Directory, File, Paths } = createFileSystem({
+    fs,
+    promises,
+    paths: { appCache: path.join(root, "cache"), appData: path.join(root, "data") },
+  });
+
+  let releaseFirst: (() => void) | null = null;
+  let firstRequested!: () => void;
+  const firstRequestedPromise = new Promise<void>((resolve) => {
+    firstRequested = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/a/report.txt") {
+      firstRequested();
+      releaseFirst = () => {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("first-report");
+      };
+      return;
+    }
+    if (req.url === "/b/report.txt") {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("second-report");
+      return;
+    }
+    res.writeHead(500);
+    res.end("boom");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected ephemeral IPv4 server address");
+  }
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const resolveSlot = (name: string) => {
+      const dir = new Directory(Paths.cache);
+      let candidate = new File(dir, name);
+      let index = 1;
+      while (candidate.exists) {
+        candidate = new File(dir, `report (${index}).txt`);
+        index += 1;
+      }
+      return candidate.uri;
+    };
+
+    const firstUri = resolveSlot("report.txt");
+    const first = createDownloadResumable(`${baseUrl}/a/report.txt`, firstUri);
+    const firstDone = first.downloadAsync();
+    await firstRequestedPromise;
+
+    const secondUri = resolveSlot("report.txt");
+    expect(secondUri).not.toBe(firstUri);
+    const second = createDownloadResumable(`${baseUrl}/b/report.txt`, secondUri);
+    const secondResult = await second.downloadAsync();
+
+    releaseFirst?.();
+    const firstResult = await firstDone;
+
+    expect(firstResult.uri).toBe(firstUri);
+    expect(secondResult.uri).toBe(secondUri);
+    expect(fs.readFileSync(firstResult.uri.replace(/^file:\/\//, ""), "utf8")).toBe("first-report");
+    expect(fs.readFileSync(secondResult.uri.replace(/^file:\/\//, ""), "utf8")).toBe(
+      "second-report",
+    );
+
+    const failedUri = resolveSlot("report.txt");
+    const failed = createDownloadResumable(`${baseUrl}/error`, failedUri);
+    await expect(failed.downloadAsync()).rejects.toThrow("Download failed: 500");
+    expect(new File(failedUri).exists).toBe(false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

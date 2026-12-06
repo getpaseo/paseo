@@ -11,9 +11,22 @@ function parentDir(filePath) {
 }
 
 export function createFileSystem({ fs, promises, paths }) {
+  let nextDownloadPartId = 0;
+
   function ensureParentSync(targetPath) {
     const dir = parentDir(targetPath);
     if (dir) fs.mkdirSync(dir, { recursive: true });
+  }
+
+  function reserveExclusiveSync(targetPath) {
+    ensureParentSync(targetPath);
+    try {
+      fs.writeFileSync(targetPath, "", { flag: "wx" });
+      return true;
+    } catch (error) {
+      if (error?.code === "EEXIST") return false;
+      throw error;
+    }
   }
 
   async function ensureParentAsync(targetPath) {
@@ -149,24 +162,50 @@ export function createFileSystem({ fs, promises, paths }) {
 
   function createDownloadResumable(url, uri, options = {}, onProgress) {
     const controller = new AbortController();
+    const target = pathOf(uri);
+    // Reserve the cache slot synchronously before awaiting fetch so concurrent downloads
+    // picking unused filenames with `File.exists` never collide on the same target path.
+    const reservedTarget = reserveExclusiveSync(target);
+    const partPath = `${target}.${++nextDownloadPartId}.part`;
+    let downloaded = false;
+
+    const cleanup = async () => {
+      if (reservedTarget && !downloaded) {
+        await promises.rm(target, { force: true }).catch(() => {});
+      }
+      await promises.rm(partPath, { force: true }).catch(() => {});
+    };
+
     return {
       async downloadAsync() {
-        const response = await fetch(url, { headers: options.headers, signal: controller.signal });
-        if (!response.ok) throw new Error(`Download failed: ${response.status}`);
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        const target = pathOf(uri);
-        await ensureParentAsync(target);
-        await promises.writeFile(`${target}.part`, bytes);
-        await promises.rename(`${target}.part`, target);
-        onProgress?.({ totalBytesWritten: bytes.length, totalBytesExpectedToWrite: bytes.length });
-        return {
-          uri,
-          status: response.status,
-          headers: Object.fromEntries(response.headers.entries()),
-        };
+        try {
+          const response = await fetch(url, {
+            headers: options.headers,
+            signal: controller.signal,
+          });
+          if (!response.ok) throw new Error(`Download failed: ${response.status}`);
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          await ensureParentAsync(target);
+          await promises.writeFile(partPath, bytes);
+          await promises.rename(partPath, target);
+          downloaded = true;
+          onProgress?.({
+            totalBytesWritten: bytes.length,
+            totalBytesExpectedToWrite: bytes.length,
+          });
+          return {
+            uri,
+            status: response.status,
+            headers: Object.fromEntries(response.headers.entries()),
+          };
+        } catch (error) {
+          await cleanup();
+          throw error;
+        }
       },
       async cancelAsync() {
         controller.abort();
+        await cleanup();
       },
     };
   }
