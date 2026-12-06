@@ -1,4 +1,5 @@
 {
   "identifier": "sh.paseo.gpui",
+  "icon": "../../../desktop/assets/icon.png",
   "bundle": { "macos": { "minimumSystemVersion": "15.0" } }
 }
