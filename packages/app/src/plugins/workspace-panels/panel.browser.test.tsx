@@ -9,7 +9,13 @@ import {
 } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetBottomInset } from "@/components/adaptive-modal-sheet";
-import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import {
+  createPaneFocusContextValue,
+  PaneFocusProvider,
+  PaneProvider,
+  type PaneContextValue,
+} from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { pluginWorkspaceLayoutSource } from "@/plugins/workspace-layout";
@@ -211,9 +217,15 @@ function mountPanel(tabId: string, insets: EdgeInsets, options?: { insideSheet?:
   root = createRoot(container);
 
   const panelNode = (
-    <PaneProvider value={paneValue}>
-      <PanelComponent />
-    </PaneProvider>
+    <CoreRegistriesProvider>
+      <PaneProvider value={paneValue}>
+        <PaneFocusProvider
+          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+        >
+          <PanelComponent />
+        </PaneFocusProvider>
+      </PaneProvider>
+    </CoreRegistriesProvider>
   );
   const body = options?.insideSheet ? (
     <SheetBottomInset style={FILL_STYLE} testID="sheet-body">

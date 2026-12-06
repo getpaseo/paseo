@@ -6,9 +6,13 @@ import {
   PublishedPluginDetailSchema,
   normalizePluginFundingPlatform,
   pluginAuthorCount,
+  pluginFirstMediaImage,
   pluginFundingLinks,
+  pluginHasMediaUrl,
   pluginHealthScore,
   pluginHealthTone,
+  pluginLocalizedMedia,
+  pluginLocalizedText,
   pluginMediaKind,
   pluginReleasesUrl,
   pluginReportBugUrl,
@@ -70,6 +74,20 @@ describe("plugin listing translations", () => {
 
   it("keeps per-language name and description, each optional", () => {
     const translations = { "zh-CN": { description: "深色主题。" } };
+    const index = PluginRegistryIndexSchema.parse({
+      ...LEGACY_INDEX,
+      plugins: [{ ...LEGACY_PLUGIN, translations }],
+    });
+    expect(index.plugins[0].translations).toEqual(translations);
+  });
+
+  it("keeps optional per-language media arrays while older readers ignore them", () => {
+    const translations = {
+      "zh-CN": {
+        description: "深色主题。",
+        media: ["https://cdn.example.com/zh-preview.png", "https://cdn.example.com/zh-demo.mp4"],
+      },
+    };
     const index = PluginRegistryIndexSchema.parse({
       ...LEGACY_INDEX,
       plugins: [{ ...LEGACY_PLUGIN, translations }],
@@ -371,5 +389,92 @@ describe("plugin registry helpers", () => {
         url: "https://github.com/acme/theme/commit/0123456789abcdef0123456789abcdef01234567",
       },
     ]);
+  });
+
+  it("resolves localized listing text and media with exact -> base tag -> default fallback and keeps English default", () => {
+    const enImg = "https://cdn.example.com/en-1.png";
+    const enVid = "https://cdn.example.com/en-demo.mp4";
+    const zhCnImg = "https://cdn.example.com/zh-cn.png";
+    const frImg = "https://cdn.example.com/fr.png";
+    const frCaVid = "https://cdn.example.com/fr-ca.mp4";
+    const translated = {
+      ...LEGACY_PLUGIN,
+      media: [enVid, enImg],
+      translations: {
+        en: {
+          name: "Ignored English",
+          description: "Ignored description",
+          media: ["https://cdn.example.com/should-not-win.png"],
+        },
+        "zh-CN": { name: "简体名称", media: [zhCnImg] },
+        fr: { name: "Français", media: [frImg] },
+        "fr-CA": { media: [frCaVid] },
+        ja: { description: "日本語", media: [] },
+      },
+    };
+
+    expect(pluginLocalizedText(translated, "en")).toEqual({
+      name: "Acme theme",
+      description: "A dark theme.",
+    });
+    expect(pluginLocalizedText(translated, "en-US")).toEqual({
+      name: "Acme theme",
+      description: "A dark theme.",
+    });
+    expect(pluginLocalizedText(translated, "fr-CA")).toEqual({
+      name: "Français",
+      description: "A dark theme.",
+    });
+
+    expect(pluginLocalizedMedia(translated, "en")).toEqual([enVid, enImg]);
+    expect(pluginLocalizedMedia(translated, "en-US")).toEqual([enVid, enImg]);
+    expect(pluginLocalizedMedia(translated, "zh-CN")).toEqual([zhCnImg]);
+    expect(pluginLocalizedMedia(translated, "fr-BE")).toEqual([frImg]);
+    expect(pluginLocalizedMedia(translated, "ja")).toEqual([enVid, enImg]);
+    expect(pluginLocalizedMedia(translated, "ko")).toEqual([enVid, enImg]);
+    expect(
+      pluginLocalizedMedia(
+        {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: {
+            "zh-CN": { media: [] },
+            zh: { media: [zhCnImg] },
+          },
+        },
+        "zh-CN",
+      ),
+    ).toEqual([enImg]);
+
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "en" })).toBe(enImg);
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "zh-CN" })).toBe(zhCnImg);
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "fr-CA" })).toBe(enImg);
+    expect(
+      pluginFirstMediaImage({
+        plugin: {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: { "zh-CN": { media: ["data:image/png;base64,AAAA", zhCnImg] } },
+        },
+        locale: "zh-CN",
+        isAllowedUrl: (url) => url.startsWith("https://"),
+      }),
+    ).toBe(zhCnImg);
+    expect(
+      pluginFirstMediaImage({
+        plugin: {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: { "zh-CN": { media: ["./relative.png"] } },
+        },
+        locale: "zh-CN",
+        isAllowedUrl: (url) => url.startsWith("https://"),
+      }),
+    ).toBe(enImg);
+
+    expect(pluginHasMediaUrl(translated, enImg)).toBe(true);
+    expect(pluginHasMediaUrl(translated, zhCnImg)).toBe(true);
+    expect(pluginHasMediaUrl(translated, frCaVid)).toBe(true);
+    expect(pluginHasMediaUrl(translated, "https://cdn.example.com/other.png")).toBe(false);
   });
 });

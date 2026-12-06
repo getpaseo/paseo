@@ -1262,7 +1262,9 @@ describe("composer pill item SDK boundary", () => {
         PluginClientContext,
         PluginComposerPillItemContribution,
         PluginComposerPillItemProps,
+        PluginComposerPillPopoverProps,
         PluginPopoverProps,
+        PluginSidebarItemProps,
       } from "@getpaseo/plugin/client";
       import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
       import { Text } from "react-native";
@@ -1273,6 +1275,19 @@ describe("composer pill item SDK boundary", () => {
         return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
       }
 
+      function Scoped({ workspaceId, agentId, close }: PluginComposerPillPopoverProps) {
+        close();
+        return <Text>{\`\${workspaceId}:\${agentId}\`}</Text>;
+      }
+
+      function SidebarEntry({ openPopover }: PluginSidebarItemProps) {
+        // @ts-expect-error a sidebar item has no workspace or agent to hand its popover
+        openPopover(Scoped);
+        openPopover(Details);
+        return null;
+      }
+      void SidebarEntry;
+
       function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
         const props: ComposerPillProps = {
           icon: "Inbox",
@@ -1281,6 +1296,7 @@ describe("composer pill item SDK boundary", () => {
           disabled: false,
           async onPress() {
             openPopover(Details);
+            openPopover(Scoped);
           },
         };
         if (workspaceId === "hidden") return null;
@@ -1380,6 +1396,116 @@ describe("HtmlFrame SDK boundary", () => {
       export default function contribute(client: PluginClientContext) {
         client.addScreen({ id: "main", title: "Main", Component: Surface });
         return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin actions and shortcuts SDK boundary", () => {
+  it("lets a plugin add actions and keybindings, handle them in scopes, and show their keys", () => {
+    expect(
+      typeErrors(`
+      import {
+        useActionHandler,
+        useActionScope,
+        type PluginActionContribution,
+        type PluginActionEvent,
+        type PluginActionScope,
+        type PluginClientContext,
+        type PluginCommandCenterActionItem,
+        type PluginCommandCenterItemContribution,
+        type PluginKeybindingContribution,
+        type PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      import { Shortcut, type ShortcutProps } from "@getpaseo/plugin/client/ui";
+      import { useState } from "react";
+      import { Pressable, Text, TextInput, View } from "react-native";
+
+      function DecisionList({ active }: { active: boolean }) {
+        const [index, setIndex] = useState(0);
+        const scope: PluginActionScope | null = useActionScope("list", { active });
+        useActionHandler("decision.next", (event: PluginActionEvent) => {
+          if (event.action !== "decision.next") return { handled: false };
+          setIndex(index + 1);
+        }, { scope });
+        return <TextInput placeholder={String(index)} />;
+      }
+
+      function DecisionPanel({ theme }: PluginWorkspacePanelProps) {
+        const [canSubmit] = useState(true);
+        useActionScope("decision");
+        useActionHandler("decision.submit", async () => {}, { enabled: canSubmit });
+        const badge: ShortcutProps = { action: "decision.submit" };
+        return (
+          <View>
+            <DecisionList active />
+            <Pressable onPress={() => {}}>
+              <Text style={{ color: theme.colors.foreground }}>Submit</Text>
+              <Shortcut {...badge} />
+            </Pressable>
+          </View>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const open: PluginActionContribution = {
+          id: "open",
+          title: "Open Inbox",
+          icon: "Inbox",
+          context: "global",
+          run: ({ openScreen }) => openScreen({ screenId: "inbox" }),
+        };
+        const removers: Array<() => void> = [
+          client.addAction(open),
+          client.addAction({ id: "decision.next", title: "Next decision", context: "global" }),
+          client.addAction({
+            id: "decision.submit",
+            title: "Submit decision",
+            context: "workspace",
+            async run({ workspace, workspaceLayout }) {
+              workspaceLayout.open({ panelId: workspace.id });
+            },
+          }),
+          client.addAction({
+            id: "agent.summarize",
+            title: "Summarize agent",
+            context: "agent",
+            run: ({ agent }) => void agent.id,
+          }),
+        ];
+        const binding: PluginKeybindingContribution = { action: "open", combo: "Mod+Shift+I" };
+        const row: PluginCommandCenterActionItem = { id: "next", action: "decision.next" };
+        // Items written before action rows keep their title.
+        const command: PluginCommandCenterItemContribution = {
+          id: "legacy",
+          title: " Legacy ",
+          icon: "Inbox",
+          context: "global",
+          onSelect() {},
+        };
+        void command.title.trim();
+        removers.push(
+          client.addKeybinding(binding),
+          client.addKeybinding({ action: "decision.next", combo: "J", when: { scope: "list" } }),
+          client.addKeybinding({ id: "decision.next-arrow", action: "decision.next", combo: "ArrowDown", when: { scope: "list" } }),
+          client.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: ["decisions"] }),
+          client.addCommandCenterItem(row),
+          client.addWorkspacePanel({ id: "decisions", title: "Decisions", icon: "Inbox", Component: DecisionPanel }),
+        );
+        // @ts-expect-error a global action's run receives no workspace
+        client.addAction({ id: "bad", title: "Bad", context: "global", run: ({ workspace }) => void workspace });
+        // @ts-expect-error an action declares where it runs
+        client.addAction({ id: "no-context", title: "No context" });
+        // @ts-expect-error a keybinding names the action it runs
+        client.addKeybinding({ combo: "K" });
+        // @ts-expect-error SDK v1 bindings take only a scope condition
+        client.addKeybinding({ action: "open", combo: "K", when: { editable: false } });
+        // @ts-expect-error Shortcut names an action
+        void (<Shortcut />);
+        return () => {
+          for (const remove of removers) remove();
+        };
       }
     `),
     ).toEqual([]);

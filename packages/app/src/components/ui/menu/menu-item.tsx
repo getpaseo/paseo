@@ -16,7 +16,8 @@ import {
   type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, CheckCircle } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import CheckCircle from "lucide-react-native/icons/circle-check-big";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
