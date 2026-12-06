@@ -204,6 +204,7 @@ export const ru: TranslationResources = {
       addFile: "Загрузить файл",
       addIssueOrPr: "Добавить проблему или PR",
       addIssueOrPr_mr: "Добавить проблему или MR",
+      attachPluginSource: "Прикрепить {{source}}",
       dropImagesHere: "Скиньте изображения сюда",
       dropFilesHere: "Переместите файлы сюда",
       openImage: "Открыть прикрепленное изображение",

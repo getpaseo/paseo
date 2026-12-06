@@ -204,6 +204,7 @@ export const ja: TranslationResources = {
       addFile: "ファイルをアップロード",
       addIssueOrPr: "イシューまたはPRを追加",
       addIssueOrPr_mr: "イシューまたはMRを追加",
+      attachPluginSource: "{{source}}を添付",
       dropImagesHere: "ここに画像をドロップ",
       dropFilesHere: "ここにファイルをドロップ",
       openImage: "画像添付ファイルを開く",

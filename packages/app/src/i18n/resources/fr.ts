@@ -205,6 +205,7 @@ export const fr: TranslationResources = {
       addFile: "Importer un fichier",
       addIssueOrPr: "Ajouter un ticket ou une PR",
       addIssueOrPr_mr: "Ajouter un ticket ou une MR",
+      attachPluginSource: "Joindre {{source}}",
       dropImagesHere: "Déposez des images ici",
       dropFilesHere: "Déposez des fichiers ici",
       openImage: "Ouvrir l’image jointe",
