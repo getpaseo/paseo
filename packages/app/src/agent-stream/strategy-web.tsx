@@ -26,7 +26,7 @@ import type { Theme } from "@/styles/theme";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
-import { createReadingAnchor } from "./reading-anchor";
+import { createReadingAnchor, READING_POSITION_OFFSET_PX } from "./reading-anchor";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
@@ -869,14 +869,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   );
 
   const scheduleStickToBottom = useCallback(() => {
-    if (!isActiveRef.current) {
-      return;
-    }
-    const scrollContainer = scrollContainerRef.current;
-    if (scrollContainer && isScrollContainerOverscrolledPastBottom(scrollContainer)) {
-      return;
-    }
-    if (pendingAutoScrollFrameRef.current !== null) {
+    if (!isActiveRef.current || pendingAutoScrollFrameRef.current !== null) {
       return;
     }
     pendingAutoScrollFrameRef.current = window.requestAnimationFrame(() => {
@@ -909,7 +902,21 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       onReadingPositionChange(null);
       return;
     }
-    if (!hasLayoutBox(scrollContainer)) {
+    if (!hasLayoutBox(scrollContainer)) return;
+    if (followOutputRef.current) {
+      // Work backwards from the live edge and ignore rows hidden by plugins.
+      const rows = contentNode.querySelectorAll<HTMLElement>("[data-history-row-id]");
+      const readingLine = scrollContainer.getBoundingClientRect().top + READING_POSITION_OFFSET_PX;
+      let readingRowId: string | null = null;
+      for (let index = rows.length - 1; index >= 0; index--) {
+        const row = rows[index]!;
+        const bounds = row.getBoundingClientRect();
+        if (!hasLayoutBox(row, bounds)) continue;
+        if (bounds.bottom <= readingLine && readingRowId !== null) break;
+        readingRowId = row.dataset.historyRowId ?? null;
+        if (bounds.bottom <= readingLine) break;
+      }
+      onReadingPositionChange(readingRowId);
       return;
     }
     onReadingPositionChange(readingAnchor.getReadingRowId(scrollContainer.scrollTop));
@@ -940,7 +947,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   isJumpSettlingRef.current = isJumpSettling;
 
   // Row tops in content coordinates, which survive scrolling.
-  const measureRows = useStableEvent(() => {
+  const measureRows = useStableEvent((heightsOnly = false) => {
     const container = scrollContainerRef.current;
     const content = contentRef.current;
     if (!container || !content) return null;
@@ -970,6 +977,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
           firstRowId = id;
         }
         mountedIndex += 1;
+      }
+      if (heightsOnly) {
+        // Keep estimates for the mounted-to-virtualized handoff, including rows
+        // that became display:none. Following the tail needs no per-row tops.
+        measuredRowHeights.current.set(id, { width, height: element.offsetHeight });
+        continue;
       }
       const bounds = element.getBoundingClientRect();
       if (!hasLayoutBox(element, bounds)) {
@@ -1044,10 +1057,14 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const reconcileReadingPosition = useStableEvent(() => {
     const container = scrollContainerRef.current;
     if (!isActiveRef.current || !container) return;
-    const measured = measureRows();
+    const measured = measureRows(followOutputRef.current);
     if (!measured) return;
     const { rows, hiddenIds } = measured;
-    const shouldAnchor = !followOutputRef.current && !isJumpSettling();
+    if (followOutputRef.current) {
+      readingAnchor.reset();
+      return;
+    }
+    const shouldAnchor = !isJumpSettling();
     if (!shouldAnchor) readingAnchor.reset();
     const anchorScrollTop = shouldAnchor
       ? getUnclampedScrollTop(container, lastClampedBaselineScrollTopRef.current)
@@ -1117,6 +1134,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, [
     cancelDeferredLayoutPass,
     contentWidth,
+    followOutput,
     isActive,
     segments,
     virtualRows,
@@ -1130,6 +1148,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     cancelPendingStickToBottom();
     if (followOutputRef.current) {
       setFollowOutput(false);
+      reconcileReadingPosition();
     }
     rearmHistoryStartFromUserIntent();
   });
@@ -1351,11 +1370,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (contentNode) {
       observer.observe(contentNode);
     }
-    // Paced reveal commits inside a message without rerendering this viewport.
-    // Observe those commits too, so the next frame sees the grown content at the
-    // bottom instead of waiting for the resize notification after animation frames.
+    // Paced reveal mutates individual messages. Coalesce those changes into one
+    // pending frame without forcing layout in the mutation observer. The resize
+    // observer still corrects changed geometry before paint.
     const contentChanges = new MutationObserver(() => {
-      if (isActiveRef.current && followOutputRef.current) forceStickToBottom();
+      if (followOutputRef.current) scheduleStickToBottom();
     });
     if (contentNode)
       contentChanges.observe(contentNode, { childList: true, characterData: true, subtree: true });
@@ -1371,6 +1390,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scheduleHistoryStartPrependSettle,
     isHistoryStartSettling,
     forceStickToBottom,
+    scheduleStickToBottom,
     updateScrollMetrics,
     measureVirtualizedRows,
   ]);
