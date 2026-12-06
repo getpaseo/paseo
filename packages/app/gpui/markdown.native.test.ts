@@ -2,87 +2,26 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import sharp from "sharp";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
 const markdownFixture = process.env.PASEO_GPUI_TEST_SCENE === "markdown";
 const driverLogPath = process.env.PASEO_GPUI_DRIVER_LOG;
 
-interface Node {
-  tag: number;
-  component: string;
-  testID: string;
-  text: string;
-  frame?: [number, number, number, number];
-  children?: Node[];
-}
-
-let socket: WebSocket;
-let nextId = 0;
-const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-
-function request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  const id = ++nextId;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`GPUI ${method} timed out`));
-    }, 15_000);
-    pending.set(id, {
-      resolve: (value) => {
-        clearTimeout(timer);
-        resolve(value as T);
-      },
-      reject: (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    });
-    socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, token } }));
-  });
-}
-
-function flatten(node: Node): Node[] {
-  return [node, ...(node.children ?? []).flatMap(flatten)];
-}
-
-async function nodes() {
-  return (await request<{ children: Node[] }>("tree")).children.flatMap(flatten);
-}
-
-async function nodeWithId(testID: string) {
-  await expect
-    .poll(async () => {
-      const node = (await nodes()).find((item) => item.testID === testID);
-      return (node?.frame?.[2] ?? 0) > 0 && (node?.frame?.[3] ?? 0) > 0;
-    })
-    .toBe(true);
-  return (await nodes()).find((node) => node.testID === testID)!;
-}
+let driver: GpuiDriver;
 
 beforeAll(async () => {
   if (!endpoint) return;
   if (!token) throw new Error("PASEO_GPUI_TEST_TOKEN is required");
-  socket = new WebSocket(endpoint);
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener("error", () => reject(new Error("GPUI driver connection failed")), {
-      once: true,
-    });
-  });
-  socket.addEventListener("message", (event) => {
-    const response = JSON.parse(String(event.data));
-    const waiter = pending.get(response.id);
-    if (!waiter) return;
-    pending.delete(response.id);
-    const error = response.error ?? response.result?.error;
-    if (error) waiter.reject(new Error(JSON.stringify(error)));
-    else waiter.resolve(response.result);
-  });
-  await new Promise((r) => setTimeout(r, 800));
+  driver = await connectGpuiDriver({ endpoint, token, settleMs: 800 });
 });
 
-afterAll(() => socket?.close());
+afterAll(() => driver?.close());
+
+async function nodeWithId(testID: string) {
+  return driver.nodeWithId(testID, true);
+}
 
 async function captureRaw(tag: number) {
   let png: string | undefined;
@@ -90,7 +29,7 @@ async function captureRaw(tag: number) {
     .poll(
       async () => {
         try {
-          const res = await request<{ png: string }>("screenshot", { tag });
+          const res = await driver.request<{ png: string }>("screenshot", { tag });
           png = res.png;
           return true;
         } catch {
@@ -219,7 +158,7 @@ test.skipIf(!endpoint || !markdownFixture)(
     expect(countMatchingPixels(taskUnchecked, accentBlue)).toBe(0);
 
     const taskToggleNode = await nodeWithId("block-task-toggle-md");
-    expect(await request("click", { tag: taskToggleNode.tag })).toEqual({ clicked: true });
+    await driver.click(taskToggleNode.tag);
     await expect.poll(async () => (await nodeWithId("task-event")).text).toBe("0:true:Ok");
 
     // 6. Blockquote paints left accent bar and tinted background.
@@ -254,7 +193,7 @@ test.skipIf(!endpoint || !markdownFixture)(
     expect(cbSyntaxColors).toBeGreaterThan(30);
 
     const codeNode = await nodeWithId("block-code-md");
-    expect(await request("click", { tag: codeNode.tag })).toEqual({ clicked: true });
+    await driver.click(codeNode.tag);
     await expect.poll(async () => (await nodeWithId("code-event")).text).toBe("ts:21");
 
     // 8. Table paints header tint and blue border.
@@ -303,14 +242,14 @@ test.skipIf(!endpoint || !markdownFixture)(
     const linkTarget = await nodeWithId("markdown-link-target");
     expect(linkTarget.frame?.[2] ?? 0).toBeGreaterThan(40);
     expect(linkTarget.frame?.[3] ?? 0).toBeGreaterThan(10);
-    expect(await request("click", { tag: linkTarget.tag })).toEqual({ clicked: true });
+    await driver.click(linkTarget.tag);
     await expect
       .poll(async () => (await nodeWithId("pressed-link")).text)
       .toBe("https://example.com/docs");
 
     // 11. Streaming append increases layout height and paints new ink pixels in the composite screenshot.
     const streamBtn = await nodeWithId("markdown-stream-next");
-    expect(await request("click", { tag: streamBtn.tag })).toEqual({ clicked: true });
+    await driver.click(streamBtn.tag);
     await expect
       .poll(
         async () =>

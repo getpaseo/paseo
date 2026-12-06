@@ -1833,10 +1833,6 @@ function useDetailWheelPropagationBlocker(input: {
   }, [detailWrapperRef, enabled]);
 }
 
-function shouldTrackBadgePointer(finePointer: boolean): boolean {
-  return finePointer || isWeb;
-}
-
 export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
@@ -1957,7 +1953,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
-    showChevron: isInteractive && (isHovered || isExpanded),
+    showChevron: isInteractive && isActive,
     chevronStyle,
     iconNode,
   });
@@ -1971,7 +1967,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       }
     : {};
 
-  const allowsBadgePointerHover = shouldTrackBadgePointer(finePointer);
+  const allowsBadgePointerHover = finePointer || isWeb;
 
   return (
     <View

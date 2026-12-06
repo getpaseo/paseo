@@ -473,10 +473,8 @@ impl<'a> InlineBuilder<'a> {
                 }
             }
             "Image" => {
-                let label = node
-                    .attr("alt")
-                    .or_else(|| node.attr("title"))
-                    .unwrap_or("[image]");
+                let alt = image_alt_text(node);
+                let label = if alt.is_empty() { "[image]" } else { alt.as_str() };
                 self.push_text(label, ctx);
             }
             "Spoiler" => {
@@ -690,6 +688,19 @@ impl<'a> LayoutEngine<'a> {
         match node.node_type.as_str() {
             "BlankLine" => (0.0, y),
             "Paragraph" => {
+                if let [only] = node.children_slice() {
+                    if only.node_type == "Image" {
+                        return self.layout_block(
+                            only,
+                            x,
+                            y,
+                            avail_width,
+                            list_depth,
+                            is_first,
+                            keep_bottom_margin,
+                        );
+                    }
+                }
                 let p = &self.style().paragraph;
                 let is_tight = node.attr("tight") == Some("true");
                 if !is_first && !is_tight {
@@ -1536,7 +1547,7 @@ impl<'a> LayoutEngine<'a> {
                     y += im.margin_top.max(4.0);
                 }
                 let url = node.attr("url").unwrap_or("").to_string();
-                let alt_text = node.attr("alt").unwrap_or("").to_string();
+                let alt_text = image_alt_text(node);
                 let w = avail_width.unwrap_or(240.0).min(360.0);
                 let mut h = if im.height > 0.0 {
                     im.height
@@ -1617,6 +1628,27 @@ impl<'a> LayoutEngine<'a> {
         self.doc.height = total_h.max(0.0);
         self.doc
     }
+}
+
+fn collect_node_text(node: &AstNode, out: &mut String) {
+    if let Some(content) = &node.content {
+        out.push_str(content);
+    }
+    for child in node.children_slice() {
+        collect_node_text(child, out);
+    }
+}
+
+fn image_alt_text(node: &AstNode) -> String {
+    if let Some(alt) = node.attr("alt").filter(|s| !s.is_empty()) {
+        return alt.to_string();
+    }
+    let mut children_text = String::new();
+    collect_node_text(node, &mut children_text);
+    if !children_text.is_empty() {
+        return children_text;
+    }
+    node.attr("title").unwrap_or("").to_string()
 }
 
 fn matching_link_variant<'a>(
@@ -1960,5 +1992,40 @@ mod tests {
             .items
             .iter()
             .any(|i| matches!(i, LaidOutItem::Image { alt_text, .. } if alt_text == "Chart")));
+    }
+
+    #[test]
+    fn standalone_image_inside_paragraph_lays_out_as_image_with_child_alt_text() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Paragraph",
+                        "children": [
+                            {
+                                "type": "Image",
+                                "attributes": { "url": "https://example.com/chart.png" },
+                                "children": [{ "type": "Text", "content": "Quarterly Chart" }]
+                            }
+                        ]
+                    }
+                ]
+            },
+            "enableImagePress": true,
+            "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 21 }
+            }
+        }))
+        .unwrap();
+
+        let doc = layout_document(&snap, Some(320.0));
+        assert!(doc.items.iter().any(|i| matches!(
+            i,
+            LaidOutItem::Image { url, alt_text, .. }
+                if url == "https://example.com/chart.png" && alt_text == "Quarterly Chart"
+        )));
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!(doc.images[0].alt_text, "Quarterly Chart");
     }
 }

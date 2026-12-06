@@ -21,6 +21,7 @@ import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
   computePosition,
@@ -406,6 +407,17 @@ function measureCardLayout(
   });
 }
 
+function isSameBridge(current: RectLike | null, next: RectLike | null): boolean {
+  if (current === next) return true;
+  if (!current || !next) return false;
+  return (
+    current.left === next.left &&
+    current.right === next.right &&
+    current.top === next.top &&
+    current.bottom === next.bottom
+  );
+}
+
 // Rendered inside the portal so the card is placed in the commit that mounts it: on the web the
 // first painted frame already sits beside the trigger.
 function HoverCardSurface({
@@ -429,6 +441,7 @@ function HoverCardSurface({
 }): ReactElement {
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
+  const [bridge, setBridge] = useState<RectLike | null>(null);
 
   const place = useCallback(() => {
     const trigger = triggerRef.current;
@@ -455,14 +468,47 @@ function HoverCardSurface({
             }
           : { left, top: y - layout.overlay.y };
       setPosition((current) => (isSamePosition(current, next) ? current : next));
+      if (pointerHandlers) {
+        const triggerLeft = layout.trigger.x - layout.overlay.x;
+        const triggerTop = layout.trigger.y - layout.overlay.y;
+        const contentTop = y - layout.overlay.y;
+        const nextBridge = computeHoverBridgeRect(
+          {
+            left: triggerLeft,
+            right: triggerLeft + layout.trigger.width,
+            top: triggerTop,
+            bottom: triggerTop + layout.trigger.height,
+          },
+          {
+            left,
+            right: left + layout.content.width,
+            top: contentTop,
+            bottom: contentTop + layout.content.height,
+          },
+        );
+        setBridge((current) => (isSameBridge(current, nextBridge) ? current : nextBridge));
+      }
     });
-  }, [alignment, contentRef, offset, placement, triggerRef]);
+  }, [alignment, contentRef, offset, placement, pointerHandlers, triggerRef]);
 
   useLayoutEffect(place, [place]);
 
   const frameStyle = useMemo(
     () => ({ position: "absolute" as const, ...(position ?? { top: -9999, left: -9999 }) }),
     [position],
+  );
+  const bridgeStyle = useMemo(
+    () =>
+      bridge
+        ? {
+            position: "absolute" as const,
+            left: bridge.left,
+            top: bridge.top,
+            width: bridge.right - bridge.left,
+            height: bridge.bottom - bridge.top,
+          }
+        : null,
+    [bridge],
   );
   const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
 
@@ -472,6 +518,7 @@ function HoverCardSurface({
       pointerEvents="box-none"
       style={[styles.portalOverlay, { zIndex: layer }]}
     >
+      {pointerHandlers && bridgeStyle ? <View style={bridgeStyle} {...pointerHandlers} /> : null}
       <FloatingSurface
         ref={contentRef}
         entering={FadeIn.duration(80)}
