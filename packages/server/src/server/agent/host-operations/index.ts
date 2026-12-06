@@ -3,6 +3,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentActiveTurnBehavior, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
+import { posix, win32 } from "node:path";
 import { z } from "zod";
 import {
   DaemonClient,
@@ -289,10 +290,20 @@ async function fetchRemoteAgentsDirect(client: DaemonClient, parsed: ParsedListA
   };
 }
 
+function assertCompatRemoteCwdFilter(cwd: string | undefined): void {
+  if (!cwd) return;
+  if (!posix.isAbsolute(cwd) && !win32.isAbsolute(cwd)) {
+    throw new PaseoToolInputError(
+      "Home-relative or relative cwd filters require a destination daemon with discoveryQuery support; pass an absolute path on the target host.",
+    );
+  }
+}
+
 async function fetchAllCompatAgents(
   client: DaemonClient,
   parsed: ParsedListAgentsArgs,
 ): Promise<FetchAgentsEntry[]> {
+  assertCompatRemoteCwdFilter(parsed.cwd);
   const filter: Record<string, unknown> = { includeArchived: parsed.includeArchived };
   if (parsed.statuses?.length) filter.statuses = parsed.statuses;
   if (parsed.hasLabels && parsed.labels) filter.labels = parsed.labels;
@@ -335,6 +346,7 @@ async function fetchAllCompatWorkspaces(
   client: DaemonClient,
   parsed: ParsedListWorkspacesArgs,
 ): Promise<FetchWorkspacesEntry[]> {
+  assertCompatRemoteCwdFilter(parsed.cwd);
   const filter: Record<string, unknown> = {};
   if (parsed.projectId) filter.projectId = parsed.projectId;
   if (parsed.includeBackground) filter.includeBackground = true;

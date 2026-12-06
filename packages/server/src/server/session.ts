@@ -214,11 +214,7 @@ import {
 } from "./agent/import-sessions.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
-import {
-  checkoutLiteFromGitSnapshot,
-  checkoutFromPersistedWorkspacePlacement,
-  deriveWorkspaceDisplayName,
-} from "./workspace-registry-model.js";
+import { checkoutFromPersistedWorkspacePlacement } from "./workspace-registry-model.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   resolveProjectDisplayName,
@@ -312,6 +308,8 @@ import {
 } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
+  projectWorkspaceDescriptorRecord,
+  resolveWorkspaceDescriptorName,
   resolveWorkspaceRootAgent,
   summarizeFetchWorkspacesEntries,
   workspaceIdsOnCheckout,
@@ -6837,121 +6835,34 @@ export class Session {
     }
   }
 
-  private buildOptionalWorkspaceDescriptorFields(
-    workspace: PersistedWorkspaceRecord,
-  ): Partial<WorkspaceDescriptorPayload> {
-    return {
-      ...(workspace.branch !== undefined ? { branch: workspace.branch } : {}),
-      ...(workspace.baseBranch !== undefined ? { baseBranch: workspace.baseBranch } : {}),
-      ...(workspace.labels && workspace.labels.length > 0 ? { labels: workspace.labels } : {}),
-      ...(workspace.updatedAt ? { updatedAt: workspace.updatedAt } : {}),
-    };
-  }
-
   private async describeWorkspaceRecord(
     workspace: PersistedWorkspaceRecord,
     projectRecord?: PersistedProjectRecord | null,
+    includeGitData = false,
   ): Promise<WorkspaceDescriptorPayload> {
     const resolvedProjectRecord =
       projectRecord ?? (await this.projectRegistry.get(workspace.projectId));
-
     const snapshot = this.workspaceRuntimeStore.get(workspace.cwd);
-    const diffStat = snapshot?.git.diffStat ?? null;
-    const worktreeSlug =
-      workspace.isPaseoOwnedWorktree && workspace.worktreeRoot
-        ? basename(workspace.worktreeRoot)
-        : undefined;
-    const optionalFields = this.buildOptionalWorkspaceDescriptorFields(workspace);
-    if (resolvedProjectRecord) {
-      optionalFields.project = await this.buildProjectPlacementForWorkspace(
-        workspace,
-        resolvedProjectRecord,
-      );
-    }
+    const project = resolvedProjectRecord
+      ? await this.buildProjectPlacementForWorkspace(workspace, resolvedProjectRecord)
+      : undefined;
 
-    return {
-      id: workspace.workspaceId,
-      projectId: workspace.projectId,
-      projectDisplayName: resolvedProjectRecord
-        ? resolveProjectDisplayName(resolvedProjectRecord)
-        : workspace.projectId,
-      projectCustomName: resolvedProjectRecord?.customName ?? null,
-      projectCustomIconRevision: resolvedProjectRecord?.customIconRevision ?? null,
-      projectRootPath: resolvedProjectRecord?.rootPath ?? workspace.cwd,
-      workspaceDirectory: workspace.cwd,
+    return projectWorkspaceDescriptorRecord({
+      workspace,
+      resolvedProjectRecord,
+      snapshot,
+      includeGitData,
       setupStatus: this.workspaceSetupObservation.status(workspace),
-      worktreeSlug,
-      projectKind: (resolvedProjectRecord?.kind ?? "directory") === "git" ? "git" : "non_git",
-      workspaceKind: workspace.kind,
-      name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: false }),
-      title: workspace.title,
-      pinnedAt: workspace.pinnedAt,
-      metadata: workspace.metadata,
-      background: workspace.background,
-      parentWorkspaceId: workspace.parentWorkspaceId,
-      archivingAt: null,
-      status: "done",
-      statusEnteredAt: null,
-      activityAt: null,
-      createdAt: workspace.createdAt,
-      diffStat,
       scripts: await this.buildWorkspaceScriptPayloadSnapshot(workspace, resolvedProjectRecord),
-      ...optionalFields,
-    };
+      project,
+    });
   }
 
-  private buildWorkspaceGitRuntimePayload(
-    snapshot: WorkspaceGitRuntimeSnapshot,
-  ): NonNullable<WorkspaceDescriptorPayload["gitRuntime"]> | null {
-    if (!snapshot.git.isGit) {
-      return null;
-    }
-
-    return {
-      currentBranch: snapshot.git.currentBranch,
-      remoteUrl: snapshot.git.remoteUrl,
-      isPaseoOwnedWorktree: snapshot.git.isPaseoOwnedWorktree,
-      isDirty: snapshot.git.isDirty,
-      aheadBehind: snapshot.git.aheadBehind,
-      aheadOfOrigin: snapshot.git.aheadOfOrigin,
-      behindOfOrigin: snapshot.git.behindOfOrigin,
-    };
-  }
-
-  private buildWorkspaceGitHubRuntimePayload(
-    snapshot: WorkspaceGitRuntimeSnapshot,
-  ): NonNullable<WorkspaceDescriptorPayload["githubRuntime"]> {
-    return {
-      featuresEnabled: snapshot.forge.featuresEnabled,
-      pullRequest: snapshot.forge.pullRequest,
-      error: snapshot.forge.error,
-    };
-  }
-
-  private async describeWorkspaceRecordWithGitData(
+  private describeWorkspaceRecordWithGitData(
     workspace: PersistedWorkspaceRecord,
     projectRecord?: PersistedProjectRecord | null,
   ): Promise<WorkspaceDescriptorPayload> {
-    const base = await this.describeWorkspaceRecord(workspace, projectRecord);
-    const snapshot = this.workspaceRuntimeStore.get(workspace.cwd);
-    if (!snapshot) {
-      return base;
-    }
-
-    const branch = snapshot.git.currentBranch ?? workspace.branch;
-    return {
-      ...base,
-      name: this.resolveWorkspaceDescriptorName(workspace, { includeGitData: true, snapshot }),
-      ...(branch !== undefined ? { branch } : {}),
-      diffStat: snapshot.git.diffStat ?? null,
-      gitRuntime: this.buildWorkspaceGitRuntimePayload(snapshot) ?? undefined,
-      githubRuntime: this.buildWorkspaceGitHubRuntimePayload(snapshot),
-      // Reuse the forge already resolved on the snapshot (probe-aware; GitHub-only
-      // resolves to "github") so the sidebar/hover-card brand mark matches the
-      // status projection without a second resolve.
-      forge: snapshot.forge.forge,
-      forgeWeb: snapshot.forgeWeb,
-    };
+    return this.describeWorkspaceRecord(workspace, projectRecord, true);
   }
 
   private async describeCreatedWorktreeWorkspace(
@@ -7009,21 +6920,15 @@ export class Session {
     workspace: PersistedWorkspaceRecord,
     options: { includeGitData: boolean; snapshot?: WorkspaceGitRuntimeSnapshot | null },
   ): string {
-    if (workspace.title != null) {
-      return workspace.title;
-    }
-    if (options.includeGitData && workspace.kind !== "directory") {
-      const snapshot =
-        options.snapshot !== undefined
-          ? options.snapshot
-          : this.workspaceRuntimeStore.get(workspace.cwd);
-      if (snapshot) {
-        const checkout = checkoutLiteFromGitSnapshot(workspace.cwd, snapshot.git);
-        const displayName = deriveWorkspaceDisplayName({ cwd: workspace.cwd, checkout });
-        return resolveWorkspaceName({ title: workspace.title, derivedDisplayName: displayName });
-      }
-    }
-    return resolveWorkspaceDisplayName(workspace);
+    const snapshot =
+      options.snapshot !== undefined
+        ? options.snapshot
+        : this.workspaceRuntimeStore.get(workspace.cwd);
+    return resolveWorkspaceDescriptorName({
+      workspace,
+      includeGitData: options.includeGitData,
+      snapshot,
+    });
   }
 
   private async buildWorkspaceDescriptor(input: {

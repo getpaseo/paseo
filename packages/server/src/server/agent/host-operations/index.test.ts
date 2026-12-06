@@ -805,4 +805,16 @@ test("older remote daemon fallback pages past 200 items and applies local filter
       }),
     ],
   });
+
+  await expect(
+    resolverFor(client, null).use("srv_older", (host) =>
+      host.listWorkspaces({ cwd: "~/dev" }, {} as never),
+    ),
+  ).rejects.toThrow(/absolute path|discoveryQuery/i);
+
+  await expect(
+    resolverFor(client, null).use("srv_older", (host) =>
+      host.listAgents({ cwd: "~/dev" }, {} as never),
+    ),
+  ).rejects.toThrow(/absolute path|discoveryQuery/i);
 });
