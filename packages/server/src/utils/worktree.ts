@@ -1614,6 +1614,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
         cwd,
         resolvedWorktree,
         worktreesBaseRoot: baseRoot,
+        paseoHome,
         teardownCwds,
         worktreeManagers,
         worktreeManagerPluginId,
@@ -1650,6 +1651,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       worktreePath: resolvedWorktree,
       projectWorktreesRoot: resolvedWorktreesRoot,
       worktreesBaseRoot: baseRoot,
+      paseoHome,
     });
   }
 }
@@ -1743,6 +1745,7 @@ async function prepareWorktreeRemoval(options: {
   cwd: string | null;
   resolvedWorktree: string;
   worktreesBaseRoot: string;
+  paseoHome?: string;
   teardownCwds?: string[];
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
@@ -1755,6 +1758,7 @@ async function prepareWorktreeRemoval(options: {
     cwd,
     resolvedWorktree,
     worktreesBaseRoot,
+    paseoHome,
     teardownCwds,
     worktreeManagers,
     worktreeManagerPluginId,
@@ -1797,6 +1801,7 @@ async function prepareWorktreeRemoval(options: {
       ? await prepareWorktreeProjectDirectoryArchive({
           worktreePath: resolvedWorktree,
           worktreesBaseRoot,
+          paseoHome,
           managerPluginId: effectiveManagerPluginId ?? metadata?.worktreeManagerPluginId,
           metadataReadable: metadata !== undefined,
         })
@@ -1828,11 +1833,12 @@ async function prepareWorktreeRemoval(options: {
 async function prepareWorktreeProjectDirectoryArchive(options: {
   worktreePath: string;
   worktreesBaseRoot: string;
+  paseoHome?: string;
   managerPluginId: string | null | undefined;
   metadataReadable: boolean;
 }): Promise<"remove-checkout" | "prune-project-directory"> {
   if (options.managerPluginId) {
-    await preserveWorktreeProjectDirectory(options.worktreePath, options.worktreesBaseRoot);
+    await preserveWorktreeProjectDirectory(options);
     return "remove-checkout";
   }
   return options.metadataReadable ? "prune-project-directory" : "remove-checkout";
@@ -2011,10 +2017,11 @@ async function createWorktreeAtRepositoryRoot({
       (await resolveDefaultWorktreePath({ cwd, paseoHome, worktreesRoot, worktreeSlug }));
     await mkdir(dirname(worktreePath), { recursive: true });
     if (preserveProjectDirectory) {
-      await preserveWorktreeProjectDirectory(
+      await preserveWorktreeProjectDirectory({
         worktreePath,
-        resolvePaseoWorktreesBaseRoot({ paseoHome, worktreesRoot }),
-      );
+        worktreesBaseRoot: resolvePaseoWorktreesBaseRoot({ paseoHome, worktreesRoot }),
+        paseoHome,
+      });
     }
 
     // Primitive owner for `git worktree add`; callers route through createWorktreeCore.
