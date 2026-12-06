@@ -36,7 +36,7 @@ const EXPECTED_REMOTE_ATTACHMENT = {
 interface AttachmentSourceActions {
   openShortcut(): Promise<void>;
   expectPickerLabels(viewport: "desktop" | "compact"): Promise<void>;
-  attachDefaultResult(): Promise<void>;
+  attachDefaultResult(viewport: "desktop" | "compact"): Promise<void>;
   expectAttachmentInDraft(): Promise<void>;
 }
 
@@ -157,7 +157,9 @@ export async function withAttachmentSourceFixture(
         }),
       expectPickerLabels: (viewport) =>
         test.step("show the title, workspace, and source host", async () => {
-          const result = page.getByRole("button", { name: new RegExp(`^${RESULT_TITLE}`) });
+          const result = page.getByRole(viewport === "desktop" ? "option" : "button", {
+            name: new RegExp(`^${RESULT_TITLE}`),
+          });
           const title = result.getByText(RESULT_TITLE);
           const workspaceLabel = result.getByText("Example workspace", { exact: true });
           const host = page.getByTestId("plugin-attachment-source-host");
@@ -193,9 +195,11 @@ export async function withAttachmentSourceFixture(
             contentType: "image/png",
           });
         }),
-      attachDefaultResult: () =>
+      attachDefaultResult: (viewport) =>
         test.step("select the default result without typing a query", async () => {
-          const result = page.getByRole("button", { name: new RegExp(RESULT_TITLE) });
+          const result = page.getByRole(viewport === "desktop" ? "option" : "button", {
+            name: new RegExp(RESULT_TITLE),
+          });
           await expect(result).toBeVisible({ timeout: 30_000 });
           await result.click();
         }),

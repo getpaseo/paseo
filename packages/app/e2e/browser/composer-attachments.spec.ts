@@ -74,7 +74,7 @@ test.describe("Composer attachments", () => {
     await withAttachmentSourceFixture(page, info, async (context) => {
       await context.openShortcut();
       await context.expectPickerLabels("desktop");
-      await context.attachDefaultResult();
+      await context.attachDefaultResult("desktop");
       await context.expectAttachmentInDraft();
     });
   });
@@ -145,15 +145,16 @@ test.describe("Composer attachments", () => {
       await page
         .getByRole("menuitem", { name: "Attach Conversation context from Secondary" })
         .click();
-      const approveRemoteSearch = page.getByRole("button", {
+      const approveRemoteSearch = page.getByRole("option", {
         name: "Search Conversation context on Secondary",
       });
       await expect(approveRemoteSearch).toBeVisible();
-      const disclosure = page.getByText(
-        "Readable results will be copied to this app. Your selected snapshot goes to the destination host when you send.",
-        { exact: true },
-      );
+      const disclosureText =
+        "Readable results will be copied to this app. Your selected snapshot goes to the destination host when you send.";
+      const disclosure = page.getByText(disclosureText, { exact: true });
       await expect(disclosure).toBeVisible();
+      const picker = page.getByTestId("combobox-desktop-container");
+      expect(await picker.ariaSnapshot()).toContain(disclosureText);
       await expect(approveRemoteSearch).not.toContainText("Readable results");
       const disclosureLineCount = await disclosure.evaluate((element) => {
         const range = element.ownerDocument.createRange();
@@ -169,7 +170,7 @@ test.describe("Composer attachments", () => {
       await approveRemoteSearch.click();
       await expect(page.getByPlaceholder("Search conversations")).toBeVisible();
       await expect(disclosure).toHaveCount(0);
-      const result = page.getByRole("button", { name: /^Example conversation/ });
+      const result = page.getByRole("option", { name: /^Example conversation/ });
       await expect(result).toBeVisible({ timeout: 30_000 });
       await expect(result).toContainText("Example workspace");
       await expect(page.getByTestId("plugin-attachment-source-host")).toHaveText("Secondary");
@@ -210,7 +211,7 @@ test.describe("Composer attachments", () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await context.openShortcut();
       await context.expectPickerLabels("compact");
-      await context.attachDefaultResult();
+      await context.attachDefaultResult("compact");
     });
   });
 
