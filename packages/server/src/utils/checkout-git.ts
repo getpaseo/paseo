@@ -8,6 +8,7 @@ import {
   type CheckoutBaseBranch,
 } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
+import { randomUUID } from "node:crypto";
 import { resolve, dirname, basename } from "path";
 import {
   open as openFile,
@@ -36,6 +37,7 @@ import {
 import { parseGitHubRepoFromRemote } from "../server/workspace-git-metadata.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
+  ApprovedPullRequestTarget,
   CurrentPullRequestStatus,
   ForgeAuthState,
   ForgeService,
@@ -4683,6 +4685,12 @@ function parseHeadPushRefspec(refspec: string | null): string | null {
 }
 
 export interface CreatePullRequestOptions {
+  approvedTarget?: ApprovedPullRequestTarget;
+  approvedApiHost?: string;
+  approvedRepositoryUrl?: string;
+  approvedOriginConfig?: Array<[string, string]>;
+  approvedPushUrls?: string[];
+  approvedHeadSha?: string;
   title: string;
   body?: string;
   base?: string;
@@ -4748,6 +4756,227 @@ export type ChecksStatus = "none" | "pending" | "success" | "failure";
 
 export type ReviewDecision = "approved" | "changes_requested" | "pending" | null;
 
+function approvedPushConfigEnv(config: Array<[string, string]>): Record<string, string> {
+  const offset = Number(process.env.GIT_CONFIG_COUNT ?? "0");
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(offset + config.length) };
+  for (const [index, [key, value]] of config.entries()) {
+    env[`GIT_CONFIG_KEY_${offset + index}`] = key;
+    env[`GIT_CONFIG_VALUE_${offset + index}`] = value;
+  }
+  return env;
+}
+
+async function readPrRemoteConfig(cwd: string, remote: string): Promise<Array<[string, string]>> {
+  const prefix = `remote.${remote}.`;
+  const { stdout } = await runGitCommand(["config", "--null", "--get-regexp", "^remote\\."], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  return stdout
+    .split("\0")
+    .filter((entry) => entry.startsWith(prefix))
+    .map((entry): [string, string] => {
+      const separator = entry.indexOf("\n");
+      return [
+        entry.slice(prefix.length, separator < 0 ? undefined : separator),
+        separator < 0 ? "true" : entry.slice(separator + 1),
+      ];
+    })
+    .filter(([key]) => !key.includes("."));
+}
+
+async function submodulePrPushConfig(
+  cwd: string,
+  head: string,
+  scratch: string,
+): Promise<Array<[string, string]>> {
+  const { stdout } = await runGitCommand(
+    ["submodule", "foreach", "--quiet", "--recursive", 'printf "%s\\0" "$PWD"'],
+    { cwd },
+  );
+  const config: Array<[string, string]> = [];
+  const ref = `refs/heads/${head}`;
+  const alias = `paseo-submodule-${randomUUID()}`;
+  for (const child of stdout.split("\0").filter(Boolean)) {
+    const attached = await runGitCommand(["symbolic-ref", "--quiet", "HEAD"], {
+      cwd: child,
+      acceptExitCodes: [0, 1],
+    });
+    const remotes = (await runGitCommand(["remote"], { cwd: child })).stdout.trim().split("\n");
+    const remote = remotes.includes("origin")
+      ? "origin"
+      : ((await getGitConfigValue(child, "remote.pushDefault")) ??
+        (remotes.length === 1 ? remotes[0] : undefined));
+
+    const gitDir = parseGitRevParsePath(
+      (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd: child })).stdout,
+    );
+    if (!gitDir) throw new Error("Unable to locate submodule Git directory");
+    const file = resolve(scratch, String(config.length));
+    // A private alias avoids appending to an existing push refspec or
+    // inheriting mirror mode, while preserving the selected remote's transport.
+    const settings: Array<[string, string]> = [
+      ["remote.pushDefault", alias],
+      [`remote.${alias}.push`, `${ref}:${ref}`],
+    ];
+    const attachedRef = attached.stdout.trim();
+    if (attachedRef.startsWith("refs/heads/")) {
+      settings.push([`branch.${branchNameFromRef(attachedRef)}.pushRemote`, alias]);
+    }
+    if (remote && remotes.includes(remote)) {
+      for (const [key, value] of await readPrRemoteConfig(child, remote)) {
+        if (key !== "push" && key !== "mirror") settings.push([`remote.${alias}.${key}`, value]);
+      }
+    }
+    for (const [key, value] of settings) {
+      await runGitCommand(["config", "--file", file, "--add", key, value], { cwd: child });
+    }
+    const pattern = gitDir.replace(/[[?*]/g, "\\$&");
+    config.push([`includeIf.gitdir:${pattern}.path`, file]);
+  }
+  return config;
+}
+
+async function pushApprovedPullRequest(
+  cwd: string,
+  destination: string,
+  head: string,
+  headSha: string,
+  originSettings: Map<string, string>,
+): Promise<void> {
+  // A literal URL keeps the parent's SHA refspec out of recursive child pushes.
+  const target = originSettings.has("vcs")
+    ? `${originSettings.get("vcs")}::${destination}`
+    : destination;
+  const receivePack = originSettings.get("receivepack");
+  const push = async (overrides: Array<[string, string]>) => {
+    const config: Array<[string, string]> = [
+      ...overrides,
+      // The approved URL is already expanded. Longer identity rules prevent
+      // shorter rewrite rules from changing it; conflicts are checked below.
+      [`url.${target}.insteadOf`, target],
+      [`url.${target}.pushInsteadOf`, target],
+    ];
+    for (const key of ["proxy", "proxyauthmethod"]) {
+      const value = originSettings.get(key);
+      if (value !== undefined) config.push([`http.${destination}.${key}`, value]);
+    }
+    const envOverlay = approvedPushConfigEnv(config);
+    await assertApprovedPushUrl(cwd, target, envOverlay);
+    await runGitCommand(
+      [
+        "push",
+        ...(receivePack !== undefined ? [`--receive-pack=${receivePack}`] : []),
+        "--",
+        target,
+        `${headSha}:refs/heads/${head}`,
+      ],
+      { cwd, timeout: 120_000, envOverlay },
+    );
+  };
+  const recurse = await getGitConfigValue(cwd, "push.recurseSubmodules");
+  const implicitRecursion =
+    recurse === null
+      ? await runGitCommand(["config", "--bool", "--get", "submodule.recurse"], {
+          cwd,
+          acceptExitCodes: [0, 1],
+        })
+      : null;
+  if (
+    recurse !== "on-demand" &&
+    recurse !== "only" &&
+    implicitRecursion?.stdout.trim() !== "true"
+  ) {
+    await push([]);
+    return;
+  }
+  // A URL push does not propagate its SHA refspec into children. Give Git
+  // the same named child ref regardless of the child checkout's HEAD.
+  const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-submodule-"));
+  try {
+    await push([["push.default", "nothing"], ...(await submodulePrPushConfig(cwd, head, scratch))]);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function assertApprovedPushUrl(
+  cwd: string,
+  target: string,
+  envOverlay: Record<string, string>,
+): Promise<void> {
+  const { stdout, truncated } = await runGitCommand(
+    ["config", "--includes", "--null", "--get-regexp", "^url\\..*\\.(insteadof|pushinsteadof)$"],
+    // GIT_CONFIG would make this read a different file from git push.
+    { cwd, envOverlay: { ...envOverlay, GIT_CONFIG: undefined } },
+  );
+  if (truncated)
+    throw new Error("Unable to verify the approved push URL against Git's URL configuration");
+  // A URL operand uses both rewrite families, unlike an explicit pushurl.
+  // The full-length identity rules beat shorter prefixes, but an existing
+  // full-length tie could still redirect the push, depending on config order.
+  for (const entry of stdout.split("\0")) {
+    const separator = entry.indexOf("\n");
+    if (separator < 0 || entry.slice(separator + 1) !== target) continue;
+    const key = entry.slice(0, separator);
+    const replacement = key.slice("url.".length, key.lastIndexOf("."));
+    if (replacement !== target) {
+      throw new Error("Approved push URL cannot be preserved by Git's URL configuration");
+    }
+  }
+}
+
+export async function capturePrCheckoutState(
+  cwd: string,
+  requestedBaseRef?: string,
+  context?: CheckoutContext,
+) {
+  const attachedHead = await runGitCommand(["symbolic-ref", "--quiet", "HEAD"], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  const headRef = attachedHead.stdout.trim();
+  if (!headRef.startsWith("refs/heads/"))
+    throw new Error("Finish the rebase or attach a branch before preparing a PR");
+  const head = headRef.slice("refs/heads/".length);
+  const { storedBaseRef, resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
+  const base = resolveOperationBaseRef({ storedBaseRef, resolvedBaseRef, requestedBaseRef });
+  if (!head || !base) throw new Error("Unable to determine PR head and base");
+  const git = async (...args: string[]) => (await runGitCommand(args, { cwd })).stdout.trim();
+  const originConfig = (await readPrRemoteConfig(cwd, "origin")).filter(
+    ([key]) => key !== "url" && key !== "pushurl",
+  );
+  return {
+    head,
+    base,
+    headSha: await git("rev-parse", "HEAD"),
+    baseSha: await git("rev-parse", await resolveBestComparisonBaseRef(cwd, base)),
+    origin: await git("remote", "get-url", "origin"),
+    pushUrls: (await git("remote", "get-url", "--push", "--all", "origin")).split("\n"),
+    originConfig,
+  };
+}
+
+async function trackApprovedPrPush(cwd: string, head: string, headSha: string): Promise<void> {
+  // Match push -u without requiring a remote-tracking ref: single-branch
+  // clones may deliberately exclude this branch from origin's fetch refspec.
+  await runGitCommand(["config", `branch.${head}.remote`, "origin"], { cwd });
+  await runGitCommand(["config", `branch.${head}.merge`, `refs/heads/${head}`], { cwd });
+  // Literal-URL pushes do not update origin's tracking refs. Let Git resolve
+  // the configured fetch mapping (which may deliberately exclude this head).
+  const upstream = (
+    await runGitCommand(["for-each-ref", "--format=%(upstream)", `refs/heads/${head}`], { cwd })
+  ).stdout.trim();
+  if (!upstream.startsWith("refs/remotes/")) return;
+  const symbolic = await runGitCommand(["symbolic-ref", "--quiet", upstream], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  if (symbolic.exitCode === 1) {
+    await runGitCommand(["update-ref", "--no-deref", upstream, headSha], { cwd });
+  }
+}
+
 export async function createPullRequest(
   cwd: string,
   options: CreatePullRequestOptions,
@@ -4774,18 +5003,39 @@ export async function createPullRequest(
     throw new Error(`No target branch is recorded for base ref ${base}`);
   }
 
-  // The push deliberately happens before the adapter resolves the target
-  // repository: slug resolution is adapter-internal (e.g. `gh repo view`, which
-  // handles GHES and renamed repos), and the RPC path only reaches here after
-  // the forge resolver has already matched the origin remote to a forge. If the
-  // adapter still fails after the push, retrying is safe — the non-force push
-  // of the head branch is idempotent.
-  await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
+  // Approved workflows pin both the transport and API repository before any
+  // hook can change origin. Legacy callers still let the adapter resolve it.
+  // Push the approved commit rather than a branch tip that may have moved
+  // since confirmation. This remains a non-force push.
+  const originSettings = new Map(
+    options.approvedOriginConfig?.map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  if (options.approvedHeadSha) {
+    if (!options.approvedPushUrls?.length) {
+      throw new Error("Approved PR creation requires a captured push URL");
+    }
+    for (const destination of options.approvedPushUrls) {
+      await pushApprovedPullRequest(
+        cwd,
+        destination,
+        head,
+        options.approvedHeadSha,
+        originSettings,
+      );
+    }
+    await trackApprovedPrPush(cwd, head, options.approvedHeadSha);
+  } else {
+    await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
+  }
 
   const result = await forgeService.createPullRequest({
     cwd,
+    ...(options.approvedTarget ? { approvedTarget: options.approvedTarget } : {}),
+    ...(options.approvedRepositoryUrl ? { repositoryUrl: options.approvedRepositoryUrl } : {}),
+    ...(options.approvedApiHost ? { repositoryApiHost: options.approvedApiHost } : {}),
     title: options.title,
     body: options.body,
+    draft: options.draft,
     head,
     base: target.branch,
   });
