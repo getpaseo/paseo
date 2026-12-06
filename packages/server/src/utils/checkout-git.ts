@@ -11,6 +11,7 @@ import {
   realpath,
   access,
   rm,
+  writeFile,
 } from "fs/promises";
 import { tmpdir } from "node:os";
 import { setImmediate } from "node:timers/promises";
@@ -4816,7 +4817,7 @@ async function pushApprovedPullRequest(
     ? `${originSettings.get("vcs")}::${destination}`
     : destination;
   const receivePack = originSettings.get("receivepack");
-  const push = async (overrides: Array<[string, string]>) => {
+  const push = async (overrides: Array<[string, string]>, hook: [string, string]) => {
     const config: Array<[string, string]> = [
       ...overrides,
       // The approved URL is already expanded. Longer identity rules prevent
@@ -4828,8 +4829,24 @@ async function pushApprovedPullRequest(
       const value = originSettings.get(key);
       if (value !== undefined) config.push([`http.${destination}.${key}`, value]);
     }
+    // Keep the hook include last so the forwarding script can remove it.
+    config.push(hook);
     const envOverlay = approvedPushConfigEnv(config);
     await assertApprovedPushUrl(cwd, target, envOverlay);
+    const hookPath = parseGitRevParsePath(
+      (
+        await runGitCommand(
+          ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push"],
+          {
+            cwd,
+            envOverlay,
+          },
+        )
+      ).stdout,
+    );
+    if (!hookPath || !areEquivalentPaths(hookPath, resolve(dirname(hook[1]), "pre-push"))) {
+      throw new Error("Unable to preserve origin's pre-push hook for the approved push");
+    }
     await runGitCommand(
       [
         "push",
@@ -4849,22 +4866,43 @@ async function pushApprovedPullRequest(
           acceptExitCodes: [0, 1],
         })
       : null;
-  if (
-    recurse !== "on-demand" &&
-    recurse !== "only" &&
-    implicitRecursion?.stdout.trim() !== "true"
-  ) {
-    await push([]);
-    return;
-  }
-  // A URL push does not propagate its SHA refspec into children. Give Git
-  // the same named child ref regardless of the child checkout's HEAD.
-  const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-submodule-"));
+  const recursive =
+    recurse === "on-demand" || recurse === "only" || implicitRecursion?.stdout.trim() === "true";
+  const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-push-"));
   try {
-    await push([["push.default", "nothing"], ...(await submodulePrPushConfig(cwd, head, scratch))]);
+    // A URL push doesn't propagate the parent SHA refspec into children.
+    // Supply their named ref regardless of which branch is checked out.
+    const overrides: Array<[string, string]> = recursive
+      ? [["push.default", "nothing"], ...(await submodulePrPushConfig(cwd, head, scratch))]
+      : [];
+    await push(overrides, await approvedPrePushHookConfig(cwd, scratch));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+async function approvedPrePushHookConfig(cwd: string, scratch: string): Promise<[string, string]> {
+  const gitDir = parseGitRevParsePath(
+    (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd })).stdout,
+  );
+  if (!gitDir) throw new Error("Unable to locate the approved checkout's Git directory");
+
+  // Let Git generate the real pre-push stdin, including the remote's old
+  // object IDs. Only translate argv[1]; preserve the URL and exit status.
+  // Scope the override so local receive-pack and recursive pushes keep their
+  // own hooks. Restore the checkout's hooksPath before invoking its hook.
+  await writeFile(
+    resolve(scratch, "pre-push"),
+    '#!/bin/sh\nexport GIT_CONFIG_COUNT="$((GIT_CONFIG_COUNT - 1))"\n' +
+      "hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push) || exit $?\n" +
+      '[ -f "$hook" ] && [ -x "$hook" ] || exit 0\n' +
+      'exec "$hook" origin "$2"\n',
+    { mode: 0o755 },
+  );
+  const config = resolve(scratch, "pre-push-config");
+  await runGitCommand(["config", "--file", config, "core.hooksPath", scratch], { cwd });
+  const pattern = gitDir.replace(/[[?*]/g, "\\$&");
+  return [`includeIf.gitdir:${pattern}.path`, config];
 }
 
 async function assertApprovedPushUrl(

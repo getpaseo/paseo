@@ -44,6 +44,7 @@ import type {
   PullRequestTimelineItem,
   SearchResult,
 } from "../../../services/forge-service.js";
+import type { ForgeResolution } from "../../../services/forge-resolver.js";
 import {
   commitChanges,
   createPullRequest,
@@ -249,19 +250,11 @@ export class CheckoutSession {
     this.logger = options.logger;
   }
 
-  private async resolveForgeService(
-    cwd: string,
-  ): Promise<{ forge: string; service: ForgeService } | null> {
-    const resolution = await this.workspaceGitService.resolveForge(cwd);
-    if (!resolution) {
-      return null;
-    }
-    return { forge: resolution.forge, service: resolution.service };
+  private resolveForgeService(cwd: string): Promise<ForgeResolution | null> {
+    return this.workspaceGitService.resolveForge(cwd);
   }
 
-  private async requireForgeService(
-    cwd: string,
-  ): Promise<{ forge: string; service: ForgeService }> {
+  private async requireForgeService(cwd: string): Promise<ForgeResolution> {
     const resolution = await this.resolveForgeService(cwd);
     if (!resolution) {
       throw new NoResolvedForgeServiceError(cwd);
@@ -1149,9 +1142,9 @@ export class CheckoutSession {
     }
     const context = { paseoHome: this.paseoHome, worktreesRoot: this.worktreesRoot };
     const checkoutState = await capturePrCheckoutState(msg.cwd, msg.baseRef, context);
-    const { service, forge } = await this.requireForgeService(msg.cwd);
+    const { service, forge, host } = await this.requireForgeService(msg.cwd);
     const approvedApiHost =
-      forge === "github" ? await resolveGitHubApiHost(checkoutState.origin) : null;
+      forge === "github" ? await resolveGitHubApiHost(checkoutState.origin) : host;
     const approvedTarget = approvedApiHost
       ? await service.resolvePullRequestCreateTarget?.({
           cwd: msg.cwd,

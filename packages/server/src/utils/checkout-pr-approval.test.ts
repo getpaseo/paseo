@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,6 +104,60 @@ it("rejects a push-only rewrite of an explicitly approved push URL without publi
     for (const destination of [remote, other]) {
       expect(git(root, "--git-dir", destination, "for-each-ref", "refs/heads/feature")).toBe("");
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("lets an origin-scoped pre-push hook reject the approved SHA", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-pre-push-"));
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    const approved = await capturePrCheckoutState(repo, "main");
+    git(repo, "commit", "--allow-empty", "-m", "Not approved");
+    git(repo, "config", "core.hooksPath", "custom hooks");
+    mkdirSync(join(repo, "custom hooks"));
+    const hookInput = join(repo, "hook-stdin");
+    writeFileSync(
+      join(repo, "custom hooks", "pre-push"),
+      [
+        "#!/bin/sh",
+        'test "$1" = origin || exit 0',
+        'printf "%s\\n" "$2" > hook-stdin',
+        "cat >> hook-stdin",
+        'echo "origin policy rejected push" >&2',
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+    await expect(
+      createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        { ...createGitHubService(), createPullRequest: create },
+      ),
+    ).rejects.toThrow("origin policy rejected push");
+    expect(create).not.toHaveBeenCalled();
+    const [hookDestination, hookUpdate] = readFileSync(hookInput, "utf8").split("\n");
+    expect(hookDestination).toBe(remote);
+    expect(hookUpdate?.split(" ").slice(0, 3)).toEqual([
+      approved.headSha,
+      approved.headSha,
+      "refs/heads/feature",
+    ]);
+    expect(git(root, "--git-dir", remote, "for-each-ref", "refs/heads/feature")).toBe("");
+    expect(git(repo, "config", "core.hooksPath")).toBe("custom hooks");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

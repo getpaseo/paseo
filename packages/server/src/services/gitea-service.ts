@@ -2096,7 +2096,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
           login = findTeaLoginNameForBaseUrl(logins, baseUrl);
           repositoryPath = location.path.split("/").slice(-2).join("/");
         } else {
-          login = findTeaLoginNameForHost(logins, location.host);
+          login = findTeaLoginNameForHost(logins, input.repositoryApiHost ?? location.host);
         }
         if (!login) throw new Error("No login for the approved Gitea host");
         args.push("--repo", repositoryPath, "--login", login);

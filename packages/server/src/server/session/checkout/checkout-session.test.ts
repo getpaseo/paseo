@@ -1823,6 +1823,72 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
   }
 });
 
+it("pins the resolved Gitea SSH host before the approved push", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-gitea-preview-")));
+  const repo = join(root, "repo");
+  const remote = join(root, "remote.git");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  try {
+    git(root, "init", "-b", "main", repo);
+    git(repo, "config", "user.name", "Test");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "commit", "--allow-empty", "-m", "base");
+    git(root, "init", "--bare", remote);
+    const repositoryUrl = "git@work-alias:team/project.git";
+    git(repo, "remote", "add", "origin", repositoryUrl);
+    git(repo, "remote", "set-url", "--push", "origin", remote);
+    git(repo, "push", "origin", "main");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "feature");
+
+    const requests: Array<Parameters<ForgeService["createPullRequest"]>[0]> = [];
+    const service: ForgeService = {
+      ...createGitHubService(),
+      resolvePullRequestCreateTarget: undefined,
+      createPullRequest: async (input) => {
+        requests.push(input);
+        return { url: "https://forge.example/team/project/pulls/1", number: 1 };
+      },
+    };
+    let host = "forge.example";
+    const { checkout, emitted } = makeCheckoutSession({
+      git: { resolveForge: async () => ({ forge: "gitea", host, service }) },
+      gitMetadataGenerator: {
+        generatePullRequestText: async () => ({ title: "Feature", body: "", draft: false }),
+      },
+    });
+    await checkout.handleCheckoutPrCreateRequest({
+      type: "checkout_pr_create_request",
+      cwd: repo,
+      baseRef: "main",
+      previewOnly: true,
+      requestId: "preview",
+    });
+    const preview = emitted.at(-1) as Extract<
+      SessionOutboundMessage,
+      { type: "checkout_pr_create_response" }
+    >;
+    expect(preview.payload).toMatchObject({ error: null, proposal: { title: "Feature" } });
+    host = "different.example";
+    await checkout.handleCheckoutPrCreateRequest({
+      type: "checkout_pr_create_request",
+      cwd: repo,
+      proposalId: preview.payload.proposal?.id,
+      requestId: "approve",
+    });
+    expect(emitted.at(-1)).toMatchObject({ payload: { error: null, number: 1 } });
+    expect(requests).toEqual([
+      expect.objectContaining({ repositoryUrl, repositoryApiHost: "forge.example" }),
+    ]);
+    expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
+      git(repo, "rev-parse", "HEAD"),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("previews related issues and creates only explicitly approved issue links", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-pr-preview-")));
   const repo = join(root, "repo");

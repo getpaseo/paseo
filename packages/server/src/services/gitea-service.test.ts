@@ -2855,6 +2855,33 @@ describe("createGiteaService", () => {
     );
   });
 
+  it.each(["git@work-alias:team/project.git", "ssh://git@work-alias:2222/team/project.git"])(
+    "selects the approved canonical host for the SSH alias %s",
+    async (repositoryUrl) => {
+      const { service, calls } = makeService((args) =>
+        args[0] === "login"
+          ? ok(
+              JSON.stringify([
+                { name: "alias-login", url: "https://work-alias" },
+                { name: "canonical-login", url: "https://forge.example" },
+              ]),
+            )
+          : ok("https://forge.example/team/project/pulls/7"),
+      );
+      await service.createPullRequest({
+        cwd: "/repo",
+        title: "Approved",
+        head: "feature",
+        base: "main",
+        repositoryUrl,
+        repositoryApiHost: "forge.example",
+      });
+      expect(calls[1]).toEqual(
+        expect.arrayContaining(["--repo", "team/project", "--login", "canonical-login"]),
+      );
+    },
+  );
+
   it.each(["http", "https"])(
     "selects the approved %s origin when logins share a hostname",
     async (scheme) => {
