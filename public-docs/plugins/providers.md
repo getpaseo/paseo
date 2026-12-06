@@ -157,6 +157,11 @@ if (input.type === "catalog") {
 Return an empty array for a category the agent does not expose. The selected `model`, `mode`, and
 `thinkingOption` arrive in the session configuration.
 
+Each `ProviderMode` also accepts optional `permissionTier` (`"planning" | "safe" | "moderate" | "dangerous"`)
+for MCP mode-ceiling checks and `isUnattended` for modes that execute tools without prompting. Both
+are independent of display `colorTier`, so custom hex colors or neutral UI tones do not change a
+mode's security rank or warning state.
+
 The catalog describes choices available before a session exists. Session-specific controls come
 later through `session.config`.
 

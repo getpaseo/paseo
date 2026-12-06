@@ -172,7 +172,11 @@ afterEach(async () => {
 });
 
 async function createHarness(
-  options: { openCodeDefaults?: ProviderOptions; openCodeModes?: AgentMode[] } = {},
+  options: {
+    openCodeDefaults?: ProviderOptions;
+    openCodeModes?: AgentMode[];
+    customAcpModes?: AgentMode[];
+  } = {},
 ) {
   const logger = createTestLogger();
   const workdir = await mkdtemp(join(tmpdir(), "agent-caller-policy-test-"));
@@ -205,10 +209,13 @@ async function createHarness(
         isCreateConfigUnattended: realOpenCode.isCreateConfigUnattended.bind(realOpenCode),
       },
     ),
-    "custom-acp": new StubClient("custom-acp", [
-      { id: "review", label: "Review" },
-      { id: "yolo", label: "Yolo", isUnattended: true },
-    ]),
+    "custom-acp": new StubClient(
+      "custom-acp",
+      options.customAcpModes ?? [
+        { id: "review", label: "Review" },
+        { id: "yolo", label: "Yolo", isUnattended: true },
+      ],
+    ),
     pi: new StubClient("pi", []),
   };
   const agentManager = new AgentManager({ clients, registry: agentStorage, logger });
@@ -223,7 +230,7 @@ async function createHarness(
   });
   const providerStub = createProviderSnapshotManagerStub();
   const customModes: Record<string, AgentMode[]> = {
-    "custom-acp": [
+    "custom-acp": options.customAcpModes ?? [
       { id: "review", label: "Review" },
       { id: "yolo", label: "Yolo", isUnattended: true },
     ],
@@ -890,6 +897,49 @@ describe("agent MCP caller authorization policy", () => {
     );
     await expect(create(claudeCaller.id, "opencode/model", "review")).rejects.toThrow(
       "cannot switch to unclassified mode 'review'",
+    );
+  });
+
+  it("enforces explicit permissionTier independently of colorTier and keeps COMPAT fallback for external plugins", async () => {
+    const h = await createHarness({
+      customAcpModes: [
+        {
+          id: "auto",
+          label: "Auto",
+          colorTier: "moderate",
+          permissionTier: "dangerous",
+          isUnattended: false,
+        },
+        {
+          id: "safe-colored",
+          label: "Safe Colored",
+          colorTier: "#38bdf8",
+          permissionTier: "safe",
+        },
+        { id: "legacy-safe", label: "Legacy Safe", colorTier: "safe" },
+      ],
+    });
+    const moderateCaller = await h.spawn("claude", { modeId: "acceptEdits" });
+    const planCaller = await h.spawn("claude", { modeId: "plan" });
+    const create = (callerId: string, modeId: string) =>
+      h.catalogFor(callerId).executeTool("create_agent", {
+        provider: "custom-acp/model",
+        title: "Child",
+        initialPrompt: "Hi",
+        settings: { modeId },
+      });
+
+    await expect(create(moderateCaller.id, "auto")).rejects.toThrow(
+      "cannot set more permissive mode 'auto'",
+    );
+    await expect(create(moderateCaller.id, "safe-colored")).resolves.toMatchObject({
+      structuredContent: expect.objectContaining({ currentModeId: "safe-colored" }),
+    });
+    await expect(create(moderateCaller.id, "legacy-safe")).resolves.toMatchObject({
+      structuredContent: expect.objectContaining({ currentModeId: "legacy-safe" }),
+    });
+    await expect(create(planCaller.id, "legacy-safe")).rejects.toThrow(
+      "cannot set more permissive mode 'legacy-safe'",
     );
   });
 
