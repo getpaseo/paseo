@@ -3070,6 +3070,64 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     await service.dispose();
   });
 
+  test.each([
+    { name: "cold", cached: false, delayMs: 0 },
+    { name: "warm", cached: true, delayMs: 5_000 },
+    { name: "retained", cached: true, delayMs: 90_000 },
+  ])(
+    "an observerless PR refresh detects a missing directory with a $name cache",
+    async ({ cached, delayMs }) => {
+      const workspace = await createTemporaryFolder();
+      const git = createFolderBackedGit();
+      const service = createService(git.deps);
+      try {
+        if (cached) {
+          await service.refreshPrStatus(workspace);
+          await vi.advanceTimersByTimeAsync(delayMs);
+        }
+        const before = service.readPrStatus(workspace);
+        expect(before.state).toBe(cached ? "ready" : "pending");
+
+        await rm(workspace, { recursive: true, force: true });
+        const commandsBefore = git.gitCommandsIn(workspace);
+        const error = "Workspace directory is unavailable.";
+        await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+          outcome: "failed",
+          error,
+        });
+        expect(service.readPrStatus(workspace)).toEqual({
+          ...before,
+          state: "error",
+          stale: cached,
+          error,
+        });
+        expect(git.gitCommandsIn(workspace)).toBe(commandsBefore);
+
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        expect(service.readPrStatus(workspace)).toEqual({
+          ...before,
+          state: "error",
+          stale: cached,
+          error,
+        });
+
+        await mkdir(workspace);
+        await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+          outcome: "completed",
+          error: null,
+        });
+        expect(service.readPrStatus(workspace)).toMatchObject({
+          state: "ready",
+          status: { state: "open" },
+          error: null,
+        });
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
   test("directory-unavailability stays cached after target release and clears when the folder returns", async () => {
     const workspace = await createTemporaryFolder();
     const git = createFolderBackedGit();

@@ -1003,6 +1003,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       includeForge: true,
       reason: "workspace-pr-status",
       resumeRemoteFetch: false,
+      checkUnobservedDirectory: true,
     })
       .then<WorkspacePrRefreshOutcome, WorkspacePrRefreshOutcome>(
         ({ forcedForgeError }) => {
@@ -1056,7 +1057,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async getSnapshotResult(
     cwd: string,
-    options?: WorkspaceGitSnapshotOptions,
+    options?: WorkspaceGitSnapshotOptions & { checkUnobservedDirectory?: true },
   ): Promise<WorkspaceGitRefreshResult> {
     this.assertNotDisposed();
     cwd = resolve(cwd);
@@ -1067,6 +1068,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       await target.folderRestorePromise;
     } else if (target.folderMissing) {
       await this.resumeWorkspaceIfFolderRestored(target);
+    } else if (options?.checkUnobservedDirectory && target.listeners.size === 0) {
+      await this.suspendWorkspaceIfFolderMissing(target);
     }
     if (options?.force && options.resumeRemoteFetch !== false) {
       this.resumeRepoFetchIfPausedOrErrored(target);
