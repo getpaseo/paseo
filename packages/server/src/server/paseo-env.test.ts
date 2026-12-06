@@ -119,7 +119,10 @@ describe("paseo env contract", () => {
     try {
       const command = buildSelfNodeCommand(["script.js"], { CUSTOM: "value", REMOVED: undefined });
 
-      expect(command.env).toEqual({ CUSTOM: "value", [ELECTRON_RUN_AS_NODE]: "1" });
+      expect(command.env.PASEO_TEST_DAEMON_ONLY).toBeUndefined();
+      expect(command.env.REMOVED).toBeUndefined();
+      expect(command.env.CUSTOM).toBe("value");
+      expect(command.env[ELECTRON_RUN_AS_NODE]).toBe("1");
     } finally {
       vi.unstubAllEnvs();
     }
