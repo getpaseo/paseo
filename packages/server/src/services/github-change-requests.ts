@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ChangeRequestSnapshot } from "./change-request-source.js";
+import type { ChangeRequestCheck, ChangeRequestSnapshot } from "./change-request-source.js";
 
 const PAGE_SIZE = 100;
 // GitHub charges GraphQL points for requested nested connections, even on quiet PRs.
@@ -75,13 +75,12 @@ const checkSchema = z
       state: z.string(),
     }),
   ])
-  .transform((check): ChangeRequestSnapshot["checks"][number] => {
+  .transform((check): ChangeRequestCheck => {
     if (check.__typename === "CheckRun") {
-      const status = check.status === "COMPLETED" ? check.conclusion : "PENDING";
       return {
         id: check.id,
         name: check.name,
-        state: checkState(status),
+        state: check.status === "COMPLETED" ? checkState(check.conclusion) : "pending",
         url: checkUrlSchema.safeParse(check.detailsUrl).data,
       };
     }

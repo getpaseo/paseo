@@ -1,5 +1,8 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
-import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
+import {
+  changeRequestStatusSchema,
+  changeRequestWatchOptionsSchema,
+} from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
@@ -3101,7 +3104,12 @@ function createToolCatalog(
         title: "Watch change request",
         description:
           "Watch a pull request or merge request for check failures, passing checks, new comments, reviews, approvals, and closure. Returns the current state and sends future updates after your current turn.",
-        inputSchema,
+        inputSchema: {
+          ...inputSchema,
+          requiredCheckNames: changeRequestWatchOptionsSchema.shape.requiredCheckNames.describe(
+            "Exact check names for passing-check updates. Every named check must be present and all matches must pass. Omit to use the forge's overall check status.",
+          ),
+        },
         outputSchema: {
           url: z.string(),
           ...changeRequestStatusSchema.shape,
@@ -3111,7 +3119,7 @@ function createToolCatalog(
             .describe("The last stored status is shown because a fresh read is pending or failed."),
         },
       },
-      async ({ url }) => {
+      async ({ url, requiredCheckNames }) => {
         if (!callerAgentId) {
           throw new PaseoToolInputError(
             "subscribe_change_request requires an agent-scoped session",
@@ -3120,7 +3128,9 @@ function createToolCatalog(
         resolveCallerAgent();
         return {
           content: [],
-          structuredContent: ensureValidJson(await watches.subscribe(callerAgentId, url)),
+          structuredContent: ensureValidJson(
+            await watches.subscribe(callerAgentId, url, { requiredCheckNames }),
+          ),
         };
       },
     );

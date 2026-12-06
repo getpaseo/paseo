@@ -115,6 +115,26 @@ host that is either a known cloud host or one the CLI is already authenticated
 to. Adapter probes must not make anonymous HTTP requests to remote-derived
 hosts, and adapters must not route credentials to an unauthenticated host.
 
+### Exact change-request watches
+
+`subscribe_change_request` watches a pull request or merge request by URL.
+To get a passing-check notification for specific checks, add
+`"requiredCheckNames": ["ci-ok"]` to the subscription arguments. The list must
+be nonempty and names match exactly, including case. Every selected name must
+be present, and every entry matching a selected name must pass. Missing,
+pending, failed, and neutral checks do not count as passing.
+
+The watch can report `Selected checks passed on <SHA>: "ci-ok".` even when an
+unrelated approval gate keeps the full rollup pending. It sends this notification
+at most once per head SHA, even if checks rerun on that head. A new head can
+notify again. Without `requiredCheckNames`, the watch still waits for the full
+forge check rollup to pass.
+
+The option only changes passing-check notifications. The subscription still
+returns the full rollup, merge readiness is unchanged, and failure and activity
+alerts are unaffected. Subscribing again keeps the existing watch options. To
+change them, call `unsubscribe_change_request` first, then subscribe again.
+
 ### Web links: `forgeWeb`
 
 The daemon publishes `forgeWeb` on the workspace descriptor and on

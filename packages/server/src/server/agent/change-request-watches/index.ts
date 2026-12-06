@@ -6,7 +6,9 @@ import { z } from "zod";
 import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import {
   changeRequestStatusSchema,
+  changeRequestWatchOptionsSchema,
   type ChangeRequestSnapshot,
+  type ChangeRequestWatchOptions,
 } from "../../../services/change-request-source.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type {
@@ -23,7 +25,14 @@ const persistedWatchGroupSchema = z.object({
   url: z.url(),
   snapshot: changeRequestStatusSchema,
   seenActivity: z.array(z.string()),
-  watchers: z.array(z.object({ agentId: z.string(), startedAt: z.string().optional() })),
+  // Agent IDs already credited with a selected-check pass on snapshot.headSha.
+  selectedChecksPassed: z.array(z.string()).optional(),
+  watchers: z.array(
+    changeRequestWatchOptionsSchema.extend({
+      agentId: z.string(),
+      startedAt: z.string().optional(),
+    }),
+  ),
 });
 type PersistedWatchGroup = z.infer<typeof persistedWatchGroupSchema>;
 type WatchGroup = Omit<PersistedWatchGroup, "forge"> & { forge: string };
@@ -55,34 +64,76 @@ function backgroundWorkKey(agentId: string, url: string): DaemonBackgroundWorkKe
   return { agentId, namespace: "change-request-watch", id: url };
 }
 
+function checksPassedByName(checks: ChangeRequestSnapshot["checks"]): Map<string, boolean> {
+  const passed = new Map<string, boolean>();
+  for (const check of checks) {
+    passed.set(check.name, check.state === "passed" && passed.get(check.name) !== false);
+  }
+  return passed;
+}
+
+function describeActivity(group: WatchGroup, next: ChangeRequestSnapshot) {
+  const seen = new Set(group.seenActivity);
+  const activityChanges: string[] = [];
+  for (const activity of next.activity) {
+    if (seen.has(activity.id)) continue;
+    activityChanges.push(activity.message ?? `New ${activity.kind}: ${activity.url}`);
+    seen.add(activity.id);
+  }
+  const seenActivity = activityChanges.length ? [...seen] : group.seenActivity;
+  if (next.state !== "open") activityChanges.push(`Change request ${next.state}.`);
+  return { activityChanges, seenActivity };
+}
+
 function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
   const previous = group.snapshot;
+  const sameHead = next.headSha === previous.headSha;
   const failed = new Set(
     previous.checks.filter((check) => check.state === "failed").map((check) => check.id),
   );
-  const seen = new Set(group.seenActivity);
-  const changes = next.checks
-    .filter(
-      (check) =>
-        check.state === "failed" && (next.headSha !== previous.headSha || !failed.has(check.id)),
-    )
+  const failures = next.checks
+    .filter((check) => check.state === "failed" && (!sameHead || !failed.has(check.id)))
     .map(
       (check) =>
         `Check failed on ${next.headSha}: ${JSON.stringify(check.name)}${check.url ? ` (${check.url})` : ""}`,
     );
-  if (
-    next.checksState === "passed" &&
-    (previous.checksState !== "passed" || previous.headSha !== next.headSha)
-  ) {
-    changes.push(`Checks passed on ${next.headSha}.`);
+  const aggregatePassed =
+    next.checksState === "passed" && (previous.checksState !== "passed" || !sameHead)
+      ? `Checks passed on ${next.headSha}.`
+      : undefined;
+  const { activityChanges, seenActivity } = describeActivity(group, next);
+
+  let selectedChecksPassed = sameHead ? group.selectedChecksPassed : undefined;
+  const accountedFor = selectedChecksPassed && new Set(selectedChecksPassed);
+  let newlyPassed: string[] | undefined;
+  let passedByName: Map<string, boolean> | undefined;
+  const changes = new Map<string, string[]>();
+  for (const { agentId, requiredCheckNames } of group.watchers) {
+    let passed: string | undefined;
+    if (!requiredCheckNames) {
+      passed = aggregatePassed;
+    } else if (!accountedFor?.has(agentId)) {
+      const passedChecks = (passedByName ??= checksPassedByName(next.checks));
+      if (requiredCheckNames.every((name) => passedChecks.get(name) === true)) {
+        (newlyPassed ??= []).push(agentId);
+        passed = `Selected checks passed on ${next.headSha}: ${requiredCheckNames.map((name) => JSON.stringify(name)).join(", ")}.`;
+      }
+    }
+    if (failures.length || passed || activityChanges.length) {
+      const agentChanges = [...failures];
+      if (passed) agentChanges.push(passed);
+      agentChanges.push(...activityChanges);
+      changes.set(agentId, agentChanges);
+    }
   }
-  for (const activity of next.activity) {
-    if (seen.has(activity.id)) continue;
-    changes.push(activity.message ?? `New ${activity.kind}: ${activity.url}`);
-    seen.add(activity.id);
+  if (next.state !== "open") {
+    selectedChecksPassed = undefined;
+  } else if (newlyPassed) {
+    selectedChecksPassed = selectedChecksPassed
+      ? [...selectedChecksPassed, ...newlyPassed]
+      : newlyPassed;
   }
-  if (next.state !== "open") changes.push(`Change request ${next.state}.`);
-  return { changes, seenActivity: [...seen] };
+  return { changes, seenActivity, selectedChecksPassed };
 }
 
 export type ChangeRequestWatches = ReturnType<typeof createChangeRequestWatches>;
@@ -134,8 +185,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
 
   function recordChanges(
     url: string,
-    watchers: WatchGroup["watchers"],
-    changes: string[],
+    changesByAgent: Map<string, string[]>,
     observedAt: number,
   ): void {
     let window = windows.get(url);
@@ -161,10 +211,10 @@ export function createChangeRequestWatches(deps: Dependencies) {
       windows.set(url, pending);
       window = pending;
     }
-    for (const { agentId } of watchers) {
+    for (const [agentId, changes] of changesByAgent) {
       const events = window.recipients.get(agentId);
       if (events) events.push(...changes);
-      else window.recipients.set(agentId, [...changes]);
+      else window.recipients.set(agentId, changes);
     }
   }
 
@@ -285,24 +335,24 @@ export function createChangeRequestWatches(deps: Dependencies) {
             resolve(snapshot);
             return;
           }
-          const { changes, seenActivity } = describeUpdate(group, snapshot);
+          const { changes, seenActivity, selectedChecksPassed } = describeUpdate(group, snapshot);
           const { activity: _activity, ...status } = snapshot;
-          if (!changes.length) {
-            if (JSON.stringify(status) !== JSON.stringify(group.snapshot)) {
-              await commit({ ...group, snapshot: status });
-            }
-            observation.stale = false;
-            resolve(snapshot);
-            return;
+          const observedAt = changes.size ? Date.now() : undefined;
+          if (
+            observedAt !== undefined ||
+            status.state !== "open" ||
+            seenActivity !== group.seenActivity ||
+            JSON.stringify(status) !== JSON.stringify(group.snapshot)
+          ) {
+            await commit({
+              ...group,
+              snapshot: status,
+              seenActivity,
+              selectedChecksPassed,
+              watchers: status.state === "open" ? group.watchers : [],
+            });
           }
-          const observedAt = Date.now();
-          await commit({
-            ...group,
-            snapshot: status,
-            seenActivity,
-            watchers: status.state === "open" ? group.watchers : [],
-          });
-          if (!closed) recordChanges(url, group.watchers, changes, observedAt);
+          if (!closed && observedAt !== undefined) recordChanges(url, changes, observedAt);
           observation.stale = false;
           resolve(snapshot);
           if (snapshot.state !== "open") stopObserving(url);
@@ -357,7 +407,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
     return null;
   }
 
-  function subscribe(agentId: string, input: string) {
+  function subscribe(agentId: string, input: string, options: ChangeRequestWatchOptions = {}) {
     if (closed) return Promise.reject(new Error("Change request watches are closed"));
     if (recoveryError) {
       return Promise.reject(
@@ -366,14 +416,19 @@ export function createChangeRequestWatches(deps: Dependencies) {
     }
     const active = matchActiveGroup(input);
     if (active) {
-      return subscribeResolved(agentId, active.forge, active.url);
+      return subscribeResolved(agentId, active.forge, active.url, options);
     }
     return deps.router
       .resolve(input)
-      .then(({ forge, url }) => subscribeResolved(agentId, forge, url));
+      .then(({ forge, url }) => subscribeResolved(agentId, forge, url, options));
   }
 
-  function subscribeResolved(agentId: string, forge: string, url: string) {
+  function subscribeResolved(
+    agentId: string,
+    forge: string,
+    url: string,
+    options: ChangeRequestWatchOptions,
+  ) {
     registrations.set(url, (registrations.get(url) ?? 0) + 1);
     const existing = groups.get(url);
     const finish = () => {
@@ -396,14 +451,23 @@ export function createChangeRequestWatches(deps: Dependencies) {
         const snapshot = group?.snapshot ?? initialStatus;
         const subscribed = snapshot.state === "open";
         if (subscribed && !group?.watchers.some((watcher) => watcher.agentId === agentId)) {
+          const { requiredCheckNames } = changeRequestWatchOptionsSchema.parse(options);
+          let selectedChecksPassed = group?.selectedChecksPassed;
+          if (requiredCheckNames) {
+            const passedChecks = checksPassedByName(snapshot.checks);
+            if (requiredCheckNames.every((name) => passedChecks.get(name) === true)) {
+              selectedChecksPassed = [...(selectedChecksPassed ?? []), agentId];
+            }
+          }
           await commit({
             forge: group?.forge ?? forge,
             url,
             snapshot,
             seenActivity: group?.seenActivity ?? activity.map(({ id }) => id),
+            selectedChecksPassed,
             watchers: [
               ...(group?.watchers ?? []),
-              { agentId, startedAt: new Date().toISOString() },
+              { agentId, startedAt: new Date().toISOString(), requiredCheckNames },
             ],
           });
         }
@@ -424,11 +488,15 @@ export function createChangeRequestWatches(deps: Dependencies) {
     return pending.finally(finish);
   }
 
-  function removeWatcher(group: WatchGroup, agentId: string): Promise<void> {
-    return commit({
+  function withoutWatcher(group: WatchGroup, agentId: string): WatchGroup {
+    const watchers = group.watchers.filter((watcher) => watcher.agentId !== agentId);
+    if (watchers.length === group.watchers.length) return group;
+    const selectedChecksPassed = group.selectedChecksPassed?.filter((id) => id !== agentId);
+    return {
       ...group,
-      watchers: group.watchers.filter((watcher) => watcher.agentId !== agentId),
-    });
+      watchers,
+      selectedChecksPassed: selectedChecksPassed?.length ? selectedChecksPassed : undefined,
+    };
   }
 
   function unsubscribe(agentId: string, url: string, expected?: Watcher) {
@@ -439,7 +507,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
       if (expected && watcher !== expected) {
         throw new Error("Background work is no longer available to stop");
       }
-      if (group && watcher) await removeWatcher(group, agentId);
+      if (group && watcher) await commit(withoutWatcher(group, agentId));
       const withdrawn = withdraw(agentId, (address) => address === url);
       return { url, removed: Boolean(watcher || withdrawn) };
     });
@@ -451,8 +519,8 @@ export function createChangeRequestWatches(deps: Dependencies) {
       withdraw(agentId, () => true);
       const updates: WatchGroup[] = [];
       for (const group of groups.values()) {
-        const watchers = group.watchers.filter((watcher) => watcher.agentId !== agentId);
-        if (watchers.length !== group.watchers.length) updates.push({ ...group, watchers });
+        const updated = withoutWatcher(group, agentId);
+        if (updated !== group) updates.push(updated);
       }
       if (updates.length) await commit(...updates);
     });
@@ -497,7 +565,14 @@ export function createChangeRequestWatches(deps: Dependencies) {
           }
           pruned ||= watchers.length !== group.watchers.length;
           if (!watchers.length) continue;
-          const nextGroup = { ...group, watchers };
+          let { selectedChecksPassed } = group;
+          if (selectedChecksPassed?.length) {
+            const activeIds = new Set(watchers.map(({ agentId }) => agentId));
+            const retained = selectedChecksPassed.filter((id) => activeIds.has(id));
+            pruned ||= retained.length !== selectedChecksPassed.length;
+            selectedChecksPassed = retained.length ? retained : undefined;
+          }
+          const nextGroup = { ...group, watchers, selectedChecksPassed };
           if (!deps.router.source(nextGroup.forge)) {
             deps.logger.warn(
               { forge: nextGroup.forge, url: nextGroup.url },

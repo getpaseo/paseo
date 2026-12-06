@@ -6,6 +6,13 @@ const changeRequestCheckSchema = z.object({
   url: z.url({ protocol: /^https?$/ }).optional(),
   state: z.enum(["pending", "failed", "passed", "neutral"]),
 });
+export type ChangeRequestCheck = z.infer<typeof changeRequestCheckSchema>;
+
+export const changeRequestWatchOptionsSchema = z.object({
+  requiredCheckNames: z.array(z.string().min(1)).min(1).optional(),
+});
+export type ChangeRequestWatchOptions = z.infer<typeof changeRequestWatchOptionsSchema>;
+
 export const changeRequestStatusSchema = z.object({
   state: z.enum(["open", "closed", "merged"]),
   headSha: z.string(),

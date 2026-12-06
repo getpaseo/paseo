@@ -14,6 +14,7 @@ import type {
   ChangeRequestSnapshot,
   ChangeRequestSource,
 } from "../../../services/change-request-source.js";
+import { createGitHubService } from "../../../services/github-service.js";
 
 const url = "https://github.com/owner/repo/pull/42";
 const gitlabUrl = "https://gitlab.com/org/sub/app/-/merge_requests/9";
@@ -544,6 +545,145 @@ test("watches multiple forges concurrently with forge-native descriptions and cu
     ]);
   } finally {
     await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("wakes once per head for selected GitHub checks without waiting for the full rollup", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const home = await createTestHome();
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const emptyPage = { nodes: [], pageInfo };
+  let headSha = "aaa";
+  let ciRunId = "ci-run-1";
+  let ciPassed = false;
+  let reviewFreshness = "PENDING";
+  const github = createGitHubService({
+    resolveGhPath: async () => "gh",
+    async runner([command, endpoint, , query]) {
+      if (
+        command !== "api" ||
+        endpoint !== "graphql" ||
+        !query?.includes("pullRequest(number: 42)")
+      ) {
+        throw new Error(`Unexpected gh request: ${command} ${endpoint} ${query}`);
+      }
+      const pullRequest = {
+        state: "OPEN",
+        headRefOid: headSha,
+        reviewDecision: null,
+        comments: emptyPage,
+        reviews: emptyPage,
+        reviewThreads: emptyPage,
+        statusCheckRollup: {
+          state: reviewFreshness,
+          contexts: {
+            pageInfo,
+            nodes: [
+              {
+                __typename: "CheckRun",
+                id: ciRunId,
+                name: "ci-ok",
+                status: ciPassed ? "COMPLETED" : "IN_PROGRESS",
+                conclusion: ciPassed ? "SUCCESS" : null,
+              },
+              {
+                __typename: "StatusContext",
+                id: "review-freshness",
+                context: "jorengo-review-freshness",
+                state: reviewFreshness,
+              },
+            ],
+          },
+        },
+      };
+      const rateLimit = { limit: 5000, remaining: 4900, resetAt: "2026-12-06T00:00:00.000Z" };
+      return {
+        stdout: JSON.stringify({ data: { rateLimit, request0: { pullRequest } } }),
+        stderr: "",
+      };
+    },
+  });
+  let completedPolls = 0;
+  const h = createHarness(home, {
+    extraSources: {
+      github: {
+        ...github.changeRequests,
+        observe(address, callbacks) {
+          return github.changeRequests.observe(address, {
+            ...callbacks,
+            async snapshot(snapshot) {
+              await callbacks.snapshot(snapshot);
+              completedPolls += 1;
+            },
+          });
+        },
+      },
+    },
+  });
+  async function pollAndDeliverDigest() {
+    const before = completedPolls;
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The real snapshot callback may still be persisting the new state.
+    await vi.waitFor(() => expect(completedPolls).toBeGreaterThan(before));
+    await vi.advanceTimersByTimeAsync(32_000);
+  }
+  function updates() {
+    return h.turns.map(({ recipientId, prompt }) => ({
+      recipientId,
+      messages: parseAgentMessages(prompt)?.map(({ text }) => text),
+    }));
+  }
+  function digest(recipientId: string, event: string) {
+    return { recipientId, messages: [`Paseo change request update for ${url}\n${event}`] };
+  }
+  try {
+    await h.watches.start();
+    const selected = h.watches.subscribe("selected", url, { requiredCheckNames: ["ci-ok"] });
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(selected).resolves.toMatchObject({ checksState: "pending", headSha: "aaa" });
+    await h.watches.subscribe("unfiltered", url);
+    await h.watches.subscribe("selected", url);
+
+    ciPassed = true;
+    await pollAndDeliverDigest();
+    const firstWake = digest("selected", 'Selected checks passed on aaa: "ci-ok".');
+    expect(updates()).toEqual([firstWake]);
+    await expect(h.watches.subscribe("selected", url)).resolves.toMatchObject({
+      checksState: "pending",
+      checks: [
+        { name: "ci-ok", state: "passed" },
+        { name: "jorengo-review-freshness", state: "pending" },
+      ],
+    });
+
+    await pollAndDeliverDigest();
+    expect(updates()).toEqual([firstWake]);
+
+    ciRunId = "ci-run-2";
+    ciPassed = false;
+    await pollAndDeliverDigest();
+    ciPassed = true;
+    await pollAndDeliverDigest();
+    expect(updates()).toEqual([firstWake]);
+
+    headSha = "bbb";
+    ciRunId = "ci-run-3";
+    await pollAndDeliverDigest();
+    const secondWake = digest("selected", 'Selected checks passed on bbb: "ci-ok".');
+    expect(updates()).toEqual([firstWake, secondWake]);
+
+    reviewFreshness = "SUCCESS";
+    await pollAndDeliverDigest();
+    expect(updates()).toEqual([
+      firstWake,
+      secondWake,
+      digest("unfiltered", "Checks passed on bbb."),
+    ]);
+  } finally {
+    await h.close();
+    github.dispose?.();
     await rm(home, { recursive: true, force: true });
   }
 });
