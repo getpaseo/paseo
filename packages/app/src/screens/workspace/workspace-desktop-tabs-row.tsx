@@ -868,6 +868,29 @@ function TabChip({
     [onCloseTab, tab.tabId],
   );
 
+  // The rename dialog opens over the chip and closes without a pointer-leave, so
+  // the chip would keep its hover state and its close control after the dialog.
+  const clearTabHover = useCallback(() => {
+    setHovered(false);
+    setHoveredCloseTabKey((current) => (current === tab.key ? null : current));
+  }, [setHoveredCloseTabKey, tab.key]);
+
+  const tabMenuEntries = useMemo(
+    () =>
+      menuEntries.map((entry) =>
+        entry.kind === "item" && entry.key === "rename"
+          ? {
+              ...entry,
+              onSelect: () => {
+                clearTabHover();
+                entry.onSelect();
+              },
+            }
+          : entry,
+      ),
+    [clearTabHover, menuEntries],
+  );
+
   const tabAccessibilityState = useMemo(() => ({ selected: isActive }), [isActive]);
   const testIdentity =
     tab.target.kind === "new_tab" ? tab.tabId : buildDeterministicWorkspaceTabId(tab.target);
@@ -977,7 +1000,7 @@ function TabChip({
           pages={openWith.pages}
           testID={contextMenuTestId}
         >
-          {menuEntries.map((entry) => {
+          {tabMenuEntries.map((entry) => {
             if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
             if (entry.kind === "file-actions") {
               return <Fragment key={entry.key}>{fileMenu}</Fragment>;
