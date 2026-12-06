@@ -126,6 +126,7 @@ import {
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import {
+  defaultProviderExecutableError,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
@@ -1992,7 +1993,11 @@ export class ACPAgentClient implements AgentClient {
     });
     const availability = await checkProviderLaunchAvailable(prefix);
     if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+      const message = `${this.provider} command '${prefix.command}' not found`;
+      if (prefix.source === "override") {
+        throw new Error(message);
+      }
+      throw await defaultProviderExecutableError(prefix.command, message);
     }
     return {
       command: prefix.command,
