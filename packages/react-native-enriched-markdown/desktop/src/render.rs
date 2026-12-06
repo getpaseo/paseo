@@ -1,9 +1,10 @@
-use crate::interaction::InteractionState;
+use crate::interaction::{release_table_scroll, InteractionState};
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
 use gpui::{
-    div, img, px, AnyElement, CursorStyle, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, SharedUri, StatefulInteractiveElement, Styled, StyledImage,
+    div, img, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ObjectFit, ParentElement,
+    Pixels, SharedUri, StatefulInteractiveElement, Style, Styled, StyledImage, Window,
 };
 use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
@@ -200,7 +201,8 @@ pub fn render_document(
                     .border_color(border_c);
 
                 if table.content_width > table.width + 1.0 {
-                    let scroll_handle = interaction.table_scroll_handle(node_tag, idx);
+                    let (scroll_handle, scroll_gen) =
+                        interaction.acquire_table_scroll(node_tag, idx);
                     outer = outer.child(
                         div()
                             .id(("md-table-scroll", ((node_tag as u64) << 24) | idx as u64))
@@ -209,7 +211,17 @@ pub fn render_document(
                             .overflow_x_scroll()
                             .overflow_y_hidden()
                             .track_scroll(&scroll_handle)
-                            .child(content),
+                            .child(content)
+                            .child(TableScrollLifecycle {
+                                id: (
+                                    "md-table-scroll-guard",
+                                    ((node_tag as u64) << 24) | idx as u64,
+                                )
+                                    .into(),
+                                tag: node_tag,
+                                table_idx: idx,
+                                generation: scroll_gen,
+                            }),
                     );
                 } else {
                     outer = outer.child(content);
@@ -280,6 +292,90 @@ pub fn render_document(
     }
 
     root.into_any_element()
+}
+
+struct TableScrollGuard {
+    tag: i32,
+    table_idx: usize,
+    generation: u64,
+}
+
+impl Drop for TableScrollGuard {
+    fn drop(&mut self) {
+        release_table_scroll(self.tag, self.table_idx, self.generation);
+    }
+}
+
+struct TableScrollLifecycle {
+    id: ElementId,
+    tag: i32,
+    table_idx: usize,
+    generation: u64,
+}
+
+impl IntoElement for TableScrollLifecycle {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for TableScrollLifecycle {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(Style::default(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        if let Some(global_id) = id {
+            window.with_element_state::<TableScrollGuard, _>(global_id, |prev, _| {
+                let mut guard = prev.unwrap_or(TableScrollGuard {
+                    tag: self.tag,
+                    table_idx: self.table_idx,
+                    generation: self.generation,
+                });
+                guard.generation = self.generation;
+                ((), guard)
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
 }
 
 fn render_bullet(x: f32, y: f32, width: f32, line_height: f32, kind: &BulletKind) -> AnyElement {

@@ -3,6 +3,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use react_native_gpui::DesktopAppConfig;
+use rn_gpui_enriched_markdown::interaction::InteractionState;
 use rn_gpui_enriched_markdown::layout::{layout_document, LaidOutDocument};
 use rn_gpui_enriched_markdown::model::MarkdownSnapshot;
 use rn_gpui_enriched_markdown::render::render_document;
@@ -30,13 +31,14 @@ struct BenchState {
 
 struct BenchView {
     doc: Arc<LaidOutDocument>,
+    interaction: InteractionState,
     state: Arc<Mutex<BenchState>>,
 }
 
 impl Render for BenchView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t0 = Instant::now();
-        let el = render_document(&self.doc, 1);
+        let el = render_document(&self.doc, 1, &self.interaction);
         let elapsed_ns = t0.elapsed().as_secs_f64() * 1e9;
         if let Ok(mut s) = self.state.lock() {
             s.render_doc_ns = elapsed_ns;
@@ -149,6 +151,7 @@ fn run_bench_on_app(cx: &mut App) {
             |_, cx| {
                 cx.new(|_| BenchView {
                     doc: Arc::new(LaidOutDocument::default()),
+                    interaction: InteractionState::default(),
                     state: bench_state_init,
                 })
             },

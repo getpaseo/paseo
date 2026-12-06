@@ -395,32 +395,60 @@ jobs:
           } > "${notes_file}"
 
           tag="gpui-nightly"
+          staging_tag="gpui-nightly-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          staging_id=""
+          cleanup_staging() {
+            if [[ -n "$staging_id" ]]; then
+              gh api "repos/${{ github.repository }}/releases/${staging_id}" -X DELETE > /dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_staging EXIT
+
+          # Stage the complete build set onto a draft release first so any upload error leaves
+          # the public rolling gpui-nightly release untouched.
+          gh release create "$staging_tag" \
+            --repo "${{ github.repository }}" \
+            --title "Paseo GPUI Nightly (${short_sha})" \
+            --notes-file "${notes_file}" \
+            --draft \
+            --prerelease \
+            --latest=false \
+            --target "${GITHUB_SHA}"
+
+          staging_id="$(gh release view "$staging_tag" --repo "${{ github.repository }}" --json databaseId --jq '.databaseId')"
+          node scripts/upload-release-assets.mjs "$staging_tag" "${assets_dir}" "${{ github.repository }}"
+
+          uploaded_assets="$(gh release view "$staging_tag" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')"
+          for file in "${assets_dir}"/*; do
+            [[ -f "$file" ]] || continue
+            name="$(basename "$file")"
+            if ! grep -Fxq "$name" <<< "$uploaded_assets"; then
+              echo "::error::Missing staged release asset: ${name}"
+              exit 1
+            fi
+          done
+
           if gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release delete "$tag" --repo "${{ github.repository }}" --yes
+          fi
+
+          if gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" > /dev/null 2>&1; then
             gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" \
               -X PATCH \
               -f sha="${GITHUB_SHA}" \
               -F force=true
-            gh release edit "$tag" \
-              --repo "${{ github.repository }}" \
-              --title "Paseo GPUI Nightly (${short_sha})" \
-              --notes-file "${notes_file}" \
-              --prerelease \
-              --latest=false
           else
-            gh release create "$tag" \
-              --repo "${{ github.repository }}" \
-              --title "Paseo GPUI Nightly (${short_sha})" \
-              --notes-file "${notes_file}" \
-              --prerelease \
-              --latest=false \
-              --target "${GITHUB_SHA}"
+            gh api "repos/${{ github.repository }}/git/refs" \
+              -X POST \
+              -f ref="refs/tags/${tag}" \
+              -f sha="${GITHUB_SHA}"
           fi
 
-          existing_assets="$(gh release view "$tag" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')"
-          for asset in $existing_assets; do
-            if [[ ! -f "${assets_dir}/${asset}" ]]; then
-              gh release delete-asset "$tag" "$asset" --repo "${{ github.repository }}" --yes
-            fi
-          done
-
-          node scripts/upload-release-assets.mjs "$tag" "${assets_dir}" "${{ github.repository }}"
+          gh api "repos/${{ github.repository }}/releases/${staging_id}" \
+            -X PATCH \
+            -f tag_name="$tag" \
+            -f target_commitish="${GITHUB_SHA}" \
+            -F draft=false \
+            -F prerelease=true \
+            -f make_latest="false"
+          staging_id=""

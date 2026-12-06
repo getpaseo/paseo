@@ -7,12 +7,32 @@ use react_native_gpui::extensions::input::{
     ButtonSet, InputContext, InputSpec, MouseEvent, Propagation,
 };
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+struct TableScrollEntry {
+    handle: ScrollHandle,
+    generation: u64,
+}
+
 thread_local! {
-    static TABLE_SCROLLS: RefCell<HashMap<(i32, usize), ScrollHandle>> = RefCell::new(HashMap::new());
+    static NEXT_SCROLL_GENERATION: Cell<u64> = const { Cell::new(1) };
+    static TABLE_SCROLLS: RefCell<HashMap<(i32, usize), TableScrollEntry>> = RefCell::new(HashMap::new());
+}
+
+/// Remove a table scroll handle when its mounted GPUI element unmounts, ignoring
+/// stale cleanups if the same `(tag, table_idx)` was re-mounted in a newer generation.
+pub fn release_table_scroll(tag: i32, table_idx: usize, generation: u64) {
+    TABLE_SCROLLS.with(|scrolls| {
+        let mut map = scrolls.borrow_mut();
+        if map
+            .get(&(tag, table_idx))
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            map.remove(&(tag, table_idx));
+        }
+    });
 }
 
 const CLICK_DRAG_THRESHOLD_PX: f32 = 6.0;
@@ -174,13 +194,26 @@ impl InteractionState {
         }
     }
 
-    pub fn table_scroll_handle(&self, tag: i32, table_idx: usize) -> ScrollHandle {
+    pub fn acquire_table_scroll(&self, tag: i32, table_idx: usize) -> (ScrollHandle, u64) {
         TABLE_SCROLLS.with(|scrolls| {
-            scrolls
-                .borrow_mut()
-                .entry((tag, table_idx))
-                .or_default()
-                .clone()
+            let mut map = scrolls.borrow_mut();
+            if let Some(existing) = map.get(&(tag, table_idx)) {
+                return (existing.handle.clone(), existing.generation);
+            }
+            let generation = NEXT_SCROLL_GENERATION.with(|next| {
+                let current = next.get();
+                next.set(current.wrapping_add(1).max(1));
+                current
+            });
+            let handle = ScrollHandle::new();
+            map.insert(
+                (tag, table_idx),
+                TableScrollEntry {
+                    handle: handle.clone(),
+                    generation,
+                },
+            );
+            (handle, generation)
         })
     }
 
@@ -189,7 +222,7 @@ impl InteractionState {
             scrolls
                 .borrow()
                 .get(&(tag, table_idx))
-                .map(|handle| -f32::from(handle.offset().x))
+                .map(|entry| -f32::from(entry.handle.offset().x))
                 .unwrap_or(0.0)
         })
     }
@@ -359,5 +392,19 @@ mod tests {
             hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
             None
         );
+    }
+
+    #[test]
+    fn release_table_scroll_clears_matching_generation_only() {
+        let state = InteractionState::default();
+        let (_, gen1) = state.acquire_table_scroll(77, 0);
+        let (_, reused_gen) = state.acquire_table_scroll(77, 0);
+        assert_eq!(gen1, reused_gen);
+
+        release_table_scroll(77, 0, gen1.wrapping_add(1));
+        assert!(TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+
+        release_table_scroll(77, 0, gen1);
+        assert!(!TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
     }
 }
