@@ -5,7 +5,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonClient, DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
-import { SquarePen } from "lucide-react-native";
+import SquarePen from "lucide-react-native/icons/square-pen";
 import React, {
   memo,
   type ReactNode,
@@ -57,7 +57,8 @@ import {
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import {
@@ -1883,7 +1884,7 @@ function AgentComposer({
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}
-        blurOnSubmit={isNative}
+        blurOnSubmit={hasSoftwareKeyboard}
         isPaneFocused={isPaneFocused}
         textSource={agentInputDraft.textSource}
         onChangeText={agentInputDraft.editText}

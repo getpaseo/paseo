@@ -12,16 +12,16 @@ export function resolveSheetCanvasScrollContentHeight(input: {
   scrollLayoutHeight: number;
   scrollContentHeight: number;
   intrinsicScrollHeight: boolean;
-  measuring?: boolean;
+  measuring: boolean;
 }): { height: number; intrinsicScrollHeight: boolean } {
   const hostChrome = Math.max(0, input.frameHeight - input.bodyHeight);
   // Measure at maxHeight first: when the plugin tree stops short of the host body (for example a
   // fixed-height ScrollView), its laid-out height (`contentEndY`) already includes the exact
   // viewport height it chose, so adding scrollContentHeight would create dead space below it.
-  // When `measuring` is true (initial mount or sizing-mode flip), re-evaluate from `bodyHeight`
-  // rather than keeping an old intrinsic latch.
+  // Choose the sizing mode only during a measure pass. After the sheet starts resizing, the
+  // content end and body height can arrive in separate layout callbacks.
   const bodyTruncated = input.contentEndY > 0 && input.bodyHeight - input.contentEndY > 1;
-  const intrinsic = input.measuring ? bodyTruncated : input.intrinsicScrollHeight || bodyTruncated;
+  const intrinsic = input.measuring ? bodyTruncated : input.intrinsicScrollHeight;
   if (intrinsic) {
     return {
       height: hostChrome + Math.max(0, input.contentEndY),

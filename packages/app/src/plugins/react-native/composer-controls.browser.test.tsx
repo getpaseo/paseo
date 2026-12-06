@@ -6,6 +6,7 @@ import type { ComboboxItem } from "@getpaseo/plugin/client/ui";
 import type { ToastApi } from "@/components/toast-host";
 import { ComposerControlSurfaceProvider } from "@/composer/agent-controls/composer-control";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { Combobox } from "./composer-controls";
 
@@ -60,17 +61,19 @@ function Harness({
   const [queryClient] = React.useState(() => new QueryClient());
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastApiProvider api={toast}>
-        <ComposerControlSurfaceProvider value="field">
-          <Combobox
-            title="Issue"
-            icon="CircleDot"
-            value={value}
-            search={search}
-            onSelect={onSelect}
-          />
-        </ComposerControlSurfaceProvider>
-      </ToastApiProvider>
+      <CoreActionsProvider>
+        <ToastApiProvider api={toast}>
+          <ComposerControlSurfaceProvider value="field">
+            <Combobox
+              title="Issue"
+              icon="CircleDot"
+              value={value}
+              search={search}
+              onSelect={onSelect}
+            />
+          </ComposerControlSurfaceProvider>
+        </ToastApiProvider>
+      </CoreActionsProvider>
     </QueryClientProvider>
   );
 }

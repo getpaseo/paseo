@@ -23,6 +23,34 @@ import {
 } from "../../../../../../plugins/cursor-usage-source/server/usage.js";
 import { inputSchema as cursorInputSchema } from "../../../../../../plugins/cursor-usage-source/shared/input.js";
 
+test("target usage returns pending within its budget and warms the cache", async () => {
+  let finish!: (value: unknown) => void;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: () => {
+      fetches++;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  const first = await registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  expect(first[0]?.[0]).toMatchObject({ id: "test:account", status: "pending" });
+  finish({ status: "available", windows: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const second = await registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  expect(second[0]?.[0]).toMatchObject({
+    id: "test:account",
+    entry: { report: { status: "available" } },
+  });
+  expect(fetches).toBe(1);
+});
+
 test("switching a shared Claude home replaces the account without borrowing its usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "claude-accounts-"));
   try {
@@ -2324,4 +2352,281 @@ test("#11529: selectProviderUsageEnv keeps stock binaries with harmless flags an
 
   expect(SERVER_CLAUDE_ISOLATING_FLAGS).toEqual(PLUGIN_CLAUDE_ISOLATING_FLAGS);
   expect(SERVER_CODEX_ISOLATING_FLAGS).toEqual(PLUGIN_CODEX_ISOLATING_FLAGS);
+});
+
+test("target discovery shares the deadline and continues warming after a timeout", async () => {
+  let finish!: (value: unknown) => void;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "slow",
+    label: "Slow",
+    discover: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const scope = { kind: "session", provider: "slow", env: {} } as const;
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toEqual([[]]);
+  finish([{ key: "account", input: {} }]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
+    [{ id: "slow:account", entry: { report: { status: "available" } } }],
+  ]);
+});
+
+test("target reads reuse host account usage and keep target accounts out of the host list", async () => {
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "shared",
+    label: "Shared",
+    discover: async (scope) =>
+      scope.kind === "global"
+        ? [
+            { key: "account", input: { login: 1 } },
+            { key: "account", input: { login: 2 } },
+          ]
+        : [
+            { key: "account", input: { login: 1 } },
+            { key: "target-only", input: {} },
+          ],
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["shared:account"]);
+  const hostFetches = fetches;
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  const reports = await registry.resolveTargetReports([scope, scope], { maxWaitMs: 100 });
+  expect(reports[0]?.map((entry) => entry.id)).toEqual(["shared:account", "shared:target-only"]);
+  expect(reports[1]).toEqual(reports[0]);
+  expect(fetches).toBe(hostFetches + 1);
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["shared:account"]);
+});
+
+test("stale target usage returns immediately after the deadline and refreshes in the background", async () => {
+  let now = 0;
+  let finish!: (value: unknown) => void;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now, 100);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () =>
+      ++fetches === 1
+        ? { status: "available", windows: [] }
+        : new Promise((resolve) => {
+            finish = resolve;
+          }),
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  now = 101;
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
+    [{ status: "ready", stale: true }],
+  ]);
+  finish({ status: "available", windows: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
+    [{ status: "ready", stale: false }],
+  ]);
+});
+
+test("manual target readings retain their timestamp until explicit refresh", async () => {
+  let now = 0;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  const scope = { kind: "session", provider: "manual", env: {} } as const;
+  const first = await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  now = 100;
+  const second = await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  expect(first).toEqual(second);
+  expect(fetches).toBe(0);
+  await registry.listReports();
+  await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true });
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 100 })).toMatchObject([
+    [{ entry: { report: { status: "available" } } }],
+  ]);
+  expect(fetches).toBe(1);
+});
+
+test("shared account reports do not depend on target order", async () => {
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "shared",
+    label: "Shared",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: "account", input: { provider: scope.provider } }] : [],
+    fetch: async (input) =>
+      (input as { provider: string }).provider === "good"
+        ? { status: "available", windows: [] }
+        : { status: "error", error: "failed" },
+  });
+  const good = { kind: "session", provider: "good", env: {} } as const;
+  const bad = { kind: "session", provider: "bad", env: {} } as const;
+  for (const scopes of [
+    [good, bad],
+    [bad, good],
+  ]) {
+    const reports = await registry.resolveTargetReports(scopes, { maxWaitMs: 100 });
+    expect(reports).toMatchObject([
+      [{ entry: { report: { status: "available" } } }],
+      [{ entry: { report: { status: "available" } } }],
+    ]);
+  }
+});
+
+test("an exact report lookup can refresh an account discovered only by a target", async () => {
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) => (scope.kind === "session" ? [{ key: "account", input: {} }] : []),
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  expect(await registry.listReports()).toEqual([]);
+  expect(
+    await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true }),
+  ).toMatchObject([{ report: { status: "available" } }]);
+  expect(fetches).toBe(1);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("a slow scope does not hide a ready target at the shared deadline", async () => {
+  let finish!: (scope: { kind: "session"; provider: string; env: {} }) => void;
+  const slow = new Promise<{ kind: "session"; provider: string; env: {} }>((resolve) => {
+    finish = resolve;
+  });
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const fast = { kind: "session", provider: "fast", env: {} } as const;
+  const reports = await registry.resolveTargetReports([Promise.resolve(fast), slow], {
+    maxWaitMs: 20,
+  });
+  expect(reports).toMatchObject([[{ entry: { report: { status: "available" } } }], []]);
+  finish({ kind: "session", provider: "slow", env: {} });
+});
+
+test("abandoned target accounts expire without entering the host list", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: scope.provider, input: {} }] : [],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  await registry.resolveTargetReports([{ kind: "session", provider: "old", env: {} }], {
+    maxWaitMs: 100,
+  });
+  now = 300_001;
+  await registry.resolveTargetReports([{ kind: "session", provider: "new", env: {} }], {
+    maxWaitMs: 100,
+  });
+  expect(await registry.listReports({ reportIds: ["test:old"] })).toEqual([]);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("slow source discovery does not hide a ready source", async () => {
+  let finish!: (value: unknown) => void;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "slow",
+    label: "Slow",
+    discover: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  registry.register({
+    id: "fast",
+    label: "Fast",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  const reports = await registry.resolveTargetReports([scope], { maxWaitMs: 20 });
+  expect(reports).toMatchObject([
+    [{ id: "fast:account", entry: { report: { status: "available" } } }],
+  ]);
+  finish([]);
+});
+
+test("a batch preserves manual readings for every still-requested scope after idle", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: scope.provider, input: {} }] : [],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const first = { kind: "session", provider: "first", env: {} } as const;
+  const second = { kind: "session", provider: "second", env: {} } as const;
+  await registry.resolveTargetReports([first, second], { maxWaitMs: 100 });
+  await registry.listReports({ reportIds: ["manual:second"], forceRefresh: true });
+  now = 300_001;
+  const results = await registry.resolveTargetReports(
+    [Promise.resolve(first), Promise.resolve(second)],
+    { maxWaitMs: 100 },
+  );
+  expect(results[1]).toMatchObject([{ entry: { report: { status: "available" } } }]);
+});
+
+test("fresh cached readings return while discovery refresh is slow", async () => {
+  let now = 0;
+  let discoveries = 0;
+  let finish!: (value: unknown) => void;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () =>
+      ++discoveries === 1
+        ? [{ key: "account", input: {} }]
+        : new Promise((resolve) => {
+            finish = resolve;
+          }),
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  now = 60_001;
+  const reading = registry.resolveTargetReports([scope], { maxWaitMs: 1000 });
+  const returned = await Promise.race([
+    reading.then(() => true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 40)),
+  ]);
+  finish([{ key: "account", input: {} }]);
+  await reading;
+  expect(returned).toBe(true);
 });

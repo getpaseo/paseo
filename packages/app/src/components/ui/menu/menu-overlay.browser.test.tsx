@@ -1,6 +1,7 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
@@ -34,7 +35,7 @@ function mount(node: ReactNode): void {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(node));
+  act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
   mounted.push({ root, container });
 }
 
