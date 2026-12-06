@@ -2563,6 +2563,7 @@ export const ru: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "Код выхода: {{code}}",
     error: "Ошибка",
     empty: "Дополнительные сведения отсутствуют",
     input: "Входные данные",

@@ -268,6 +268,8 @@ export type ToolCallDetail =
       command: string;
       cwd?: string;
       output?: string;
+      /** Number of UTF-16 code units in the provider header at the start of output. */
+      outputHeaderLength?: number;
       exitCode?: number | null;
     }
   | {

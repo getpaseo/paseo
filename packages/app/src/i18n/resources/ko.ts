@@ -2537,6 +2537,7 @@ export const ko: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "종료 코드: {{code}}",
     error: "오류",
     empty: "추가 세부 정보가 없습니다",
     input: "입력",
