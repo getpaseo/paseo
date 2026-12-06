@@ -1786,6 +1786,7 @@ function useModelBrowserKeyboard(
 function ModelBrowserBrowseView({
   serverId,
   projection,
+  activeProfileId,
   activeNavIndex,
   listKey,
   onApplyProfile,
@@ -1794,6 +1795,7 @@ function ModelBrowserBrowseView({
 }: {
   serverId: string | null;
   projection: Extract<ModelBrowserProjection<AgentProfilePickerRowModel>, { kind: "browse" }>;
+  activeProfileId: string | null;
   activeNavIndex: number;
   listKey: string;
   onApplyProfile?: (profileId: string) => void;
@@ -1824,7 +1826,7 @@ function ModelBrowserBrowseView({
       <View ref={browseReveal.contentRef} collapsable={false}>
         <ModelBrowserProfileSectionView
           section={projection.profileSection}
-          activeProfileId={profiles?.activeProfileId ?? null}
+          activeProfileId={activeProfileId}
           serverId={serverId}
           onApplyProfile={onApplyProfile}
           onEditProfiles={onEditProfiles}
@@ -2019,6 +2021,7 @@ function ModelBrowserContent({
       <ModelBrowserBrowseView
         serverId={serverId}
         projection={projection}
+        activeProfileId={activeProfileId}
         activeNavIndex={activeNavIndex}
         listKey={browseListKey}
         onApplyProfile={onApplyProfile}

@@ -587,6 +587,7 @@ describe("resolveFormState", () => {
         model: true,
         thinkingOptionId: true,
         systemPrompt: false,
+        profileId: false,
       },
       makeState({
         provider: "codex",
