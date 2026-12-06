@@ -1,3 +1,4 @@
+import { zUsage } from "@agentclientprotocol/sdk/dist/schema/zod.gen.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import {
   createBoundedNdJsonStream,
@@ -2355,6 +2356,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const turnId = randomUUID();
     const messageId = options?.clientMessageId ?? randomUUID();
     this.activeForegroundTurnId = turnId;
+    this.currentTurnUsage = undefined;
     this.activeTurn = this.createActiveTurnWaiter(turnId);
     this.fallbackAssistantMessageId = null;
     this.submittedUserMessageTurnId = null;
@@ -3347,6 +3349,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       },
       "provider.acp.extension_notification",
     );
+
+    // Grok reports token counts on its turn-completed notification before resolving the prompt.
+    if (
+      method === "_x.ai/session/update" &&
+      this.activeForegroundTurnId &&
+      params.sessionId === this.sessionId &&
+      isRecord(params.update) &&
+      params.update.sessionUpdate === "turn_completed"
+    ) {
+      const usage = zUsage.safeParse(params.update.usage);
+      if (usage.success) {
+        this.currentTurnUsage = mapACPUsage(usage.data);
+      }
+    }
 
     const parsedCommands = this.extensionCommandsParser?.(method, params);
     if (parsedCommands) {

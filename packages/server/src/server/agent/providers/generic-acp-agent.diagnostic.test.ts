@@ -226,6 +226,29 @@ describe("GenericACPAgentClient diagnostics", () => {
     });
   });
 
+  test("reports Grok turn usage only for the active session and turn", async () => {
+    await withFakeACPAgent("grok-usage", async (scriptPath, mode, cwd) => {
+      const client = new GenericACPAgentClient({
+        logger: createTestLogger(),
+        command: [process.execPath, scriptPath, mode],
+        providerId: "grok",
+      });
+      const session = await client.createSession({ provider: "acp", cwd });
+      try {
+        const first = await session.run("first");
+        const second = await session.run("second");
+        expect(first.usage).toMatchObject({
+          inputTokens: 90,
+          outputTokens: 10,
+          cachedInputTokens: 40,
+        });
+        expect(second.usage).toBeUndefined();
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   test("terminates an ACP catalog probe when session/new times out", async () => {
     await withFakeACPAgent("hang-session", async (scriptPath, mode, testDir) => {
       const pidPath = path.join(testDir, "agent.pid");
@@ -333,6 +356,7 @@ describe("GenericACPAgentClient diagnostics", () => {
 
 async function withFakeACPAgent(
   mode:
+    | "grok-usage"
     | "success"
     | "hang-session"
     | "history-list"
@@ -384,6 +408,7 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 
 const mode = process.argv[2];
+let promptCount = 0;
 const pidPath = process.argv[3];
 const initializeTracePath = process.argv[4];
 const closeTracePath = process.argv[5];
@@ -421,6 +446,19 @@ rl.on("line", (line) => {
         sessionCapabilities: { close: {}, list: {} },
       },
     });
+    return;
+  }
+
+  if (mode === "grok-usage" && message.method === "session/prompt") {
+    promptCount++;
+    const usage = { inputTokens: 90, outputTokens: 10, totalTokens: 100, cachedReadTokens: 40 };
+    const notification = {
+      jsonrpc: "2.0", method: "_x.ai/session/update",
+      params: { sessionId: promptCount === 1 ? message.params.sessionId : "another-session",
+        update: { sessionUpdate: "turn_completed", usage } },
+    };
+    process.stdout.write(JSON.stringify(notification) + "\\n");
+    send(message.id, {stopReason: "end_turn"});
     return;
   }
 
