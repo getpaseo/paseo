@@ -93,8 +93,25 @@ describe("window chrome seam", () => {
 
     const onSurface = container.querySelector('[data-testid="drag-surface-on"]');
     const offSurface = container.querySelector('[data-testid="drag-surface-off"]');
-    expect(onSurface?.querySelectorAll("[data-window-drag-region]").length).toBe(1);
+    const dragRegions = onSurface?.querySelectorAll("[data-window-drag-region]");
+    expect(dragRegions?.length).toBe(1);
+    const dragOverlay = dragRegions?.[0] as HTMLElement;
+    expect(getComputedStyle(dragOverlay).position).toBe("absolute");
+    expect(getComputedStyle(dragOverlay).getPropertyValue("-webkit-app-region")).toBe("drag");
+    const resizer = dragOverlay.nextElementSibling as HTMLElement | null;
+    expect(resizer).not.toBeNull();
+    expect(getComputedStyle(resizer as HTMLElement).position).toBe("absolute");
+    expect(getComputedStyle(resizer as HTMLElement).top).toBe("0px");
+    expect(getComputedStyle(resizer as HTMLElement).height).toBe("4px");
+    expect(getComputedStyle(resizer as HTMLElement).getPropertyValue("-webkit-app-region")).toBe(
+      "no-drag",
+    );
     expect(offSurface?.querySelectorAll("[data-window-drag-region]").length).toBe(0);
+    expect(
+      [...(offSurface?.querySelectorAll("div") ?? [])].some(
+        (node) => getComputedStyle(node).getPropertyValue("-webkit-app-region") === "no-drag",
+      ),
+    ).toBe(false);
   });
 
   it("drives DesktopWindowControls through WindowChromeProvider and DesktopCaptionButton", async () => {
