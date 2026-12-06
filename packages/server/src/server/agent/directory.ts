@@ -5,6 +5,7 @@ import {
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
+import { CursorError } from "../pagination/cursor.js";
 import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
@@ -48,6 +49,7 @@ export interface QueryAgentsInput {
   activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload> | null;
   requireProjectPlacement?: boolean;
   limit?: number;
+  cursor?: string;
 }
 
 export interface QueryAgentsEntry {
@@ -59,6 +61,105 @@ export interface QueryAgentsResult {
   entries: QueryAgentsEntry[];
   totalCount: number;
   hasMore: boolean;
+  nextCursor: string | null;
+}
+
+const AGENT_MATCH_CLASS_CURSOR_ORDER: Record<MatchClass, number> = {
+  word: 0,
+  "inside-word": 1,
+  scattered: 2,
+};
+
+interface AgentQueryCursor {
+  mode: "agent_query";
+  query: string;
+  matchClassRank: number;
+  recencyMs: number;
+  id: string;
+}
+
+function encodeAgentQueryCursor(input: {
+  query: string;
+  matchClass: MatchClass;
+  recencyMs: number;
+  id: string;
+}): string {
+  const payload: AgentQueryCursor = {
+    mode: "agent_query",
+    query: input.query,
+    matchClassRank: AGENT_MATCH_CLASS_CURSOR_ORDER[input.matchClass],
+    recencyMs: input.recencyMs,
+    id: input.id,
+  };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeAgentQueryCursor(token: string, query: string): AgentQueryCursor {
+  const invalid = new CursorError("Invalid fetch_agents cursor");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw invalid;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw invalid;
+  }
+  const candidate = parsed as Partial<AgentQueryCursor>;
+  if (
+    candidate.mode !== "agent_query" ||
+    typeof candidate.query !== "string" ||
+    typeof candidate.matchClassRank !== "number" ||
+    typeof candidate.recencyMs !== "number" ||
+    typeof candidate.id !== "string"
+  ) {
+    throw invalid;
+  }
+  if (candidate.query !== query) {
+    throw new CursorError("fetch_agents cursor does not match current query");
+  }
+  return candidate as AgentQueryCursor;
+}
+
+function isAfterAgentQueryCursor(
+  item: { entry: QueryAgentsEntry; matchClass: MatchClass; recencyMs: number },
+  cursor: AgentQueryCursor,
+): boolean {
+  const itemRank = AGENT_MATCH_CLASS_CURSOR_ORDER[item.matchClass];
+  if (itemRank !== cursor.matchClassRank) {
+    return itemRank > cursor.matchClassRank;
+  }
+  if (item.recencyMs !== cursor.recencyMs) {
+    return item.recencyMs < cursor.recencyMs;
+  }
+  return item.entry.agent.id.localeCompare(cursor.id) > 0;
+}
+
+export function matchesAgentSnapshotFilters(
+  agent: AgentSnapshotPayload,
+  filter: {
+    cwd?: string;
+    statuses?: readonly AgentSnapshotPayload["status"][];
+    requiresAttention?: boolean;
+    thinkingOptionId?: string | null;
+  },
+): boolean {
+  if (filter.statuses && filter.statuses.length > 0 && !filter.statuses.includes(agent.status)) {
+    return false;
+  }
+  if (!matchesAgentCwd(filter.cwd, agent.cwd)) {
+    return false;
+  }
+  if (
+    typeof filter.requiresAttention === "boolean" &&
+    (agent.requiresAttention ?? false) !== filter.requiresAttention
+  ) {
+    return false;
+  }
+  if (!thinkingOptionMatches(agent, filter.thinkingOptionId)) {
+    return false;
+  }
+  return true;
 }
 
 export function matchesAgentCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
@@ -246,6 +347,47 @@ export class AgentDirectory {
       filter?: Parameters<AgentDirectory["list"]>[0],
     ) => Promise<AgentSnapshotPayload[]> = (filter) => this.list(filter),
   ): Promise<QueryAgentsResult> {
+    const queryText = input.query?.trim() ?? "";
+    const decodedQueryCursor =
+      input.cursor && queryText.length > 0 ? decodeAgentQueryCursor(input.cursor, queryText) : null;
+
+    const candidates = await this.loadQueryCandidates(input, loadCandidates);
+    const matched = await this.matchAndRankAgents(candidates, input, queryText);
+
+    const totalCount = matched.length;
+    const afterCursor = decodedQueryCursor
+      ? matched.filter(
+          (item) =>
+            item.matchClass !== null &&
+            isAfterAgentQueryCursor(
+              { entry: item.entry, matchClass: item.matchClass, recencyMs: item.recencyMs },
+              decodedQueryCursor,
+            ),
+        )
+      : matched;
+
+    const sliced = input.limit !== undefined ? afterCursor.slice(0, input.limit) : afterCursor;
+    const entries = sliced.map((item) => item.entry);
+    const hasMore = sliced.length < afterCursor.length;
+    const lastSelected = sliced.at(-1);
+    const nextCursor =
+      hasMore && queryText.length > 0 && lastSelected?.matchClass
+        ? encodeAgentQueryCursor({
+            query: queryText,
+            matchClass: lastSelected.matchClass,
+            recencyMs: lastSelected.recencyMs,
+            id: lastSelected.entry.agent.id,
+          })
+        : null;
+    return { entries, totalCount, hasMore, nextCursor };
+  }
+
+  private async loadQueryCandidates(
+    input: QueryAgentsInput,
+    loadCandidates: (
+      filter?: Parameters<AgentDirectory["list"]>[0],
+    ) => Promise<AgentSnapshotPayload[]>,
+  ): Promise<AgentSnapshotPayload[]> {
     const workspaceIdFilter = input.workspaceId?.trim() || undefined;
     let candidates = await loadCandidates({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
@@ -257,7 +399,6 @@ export class AgentDirectory {
     if (workspaceIdFilter) {
       candidates = candidates.filter((agent) => agent.workspaceId === workspaceIdFilter);
     }
-
     const activePlacements = input.activePlacementsByWorkspaceId ?? null;
     if (activePlacements) {
       candidates = candidates.filter(
@@ -265,103 +406,83 @@ export class AgentDirectory {
           !agent.archivedAt && agent.workspaceId != null && activePlacements.has(agent.workspaceId),
       );
     }
+    return candidates.filter((agent) => matchesAgentSnapshotFilters(agent, input));
+  }
 
-    const statusSet = input.statuses && input.statuses.length > 0 ? new Set(input.statuses) : null;
-    candidates = candidates.filter((agent) => {
-      if (statusSet && !statusSet.has(agent.status)) return false;
-      if (!matchesAgentCwd(input.cwd, agent.cwd)) return false;
-      if (
-        typeof input.requiresAttention === "boolean" &&
-        (agent.requiresAttention ?? false) !== input.requiresAttention
-      ) {
-        return false;
-      }
-      if (!thinkingOptionMatches(agent, input.thinkingOptionId)) return false;
-      return true;
-    });
-
+  private async matchAndRankAgents(
+    candidates: AgentSnapshotPayload[],
+    input: QueryAgentsInput,
+    queryText: string,
+  ): Promise<Array<{ entry: QueryAgentsEntry; matchClass: MatchClass | null; recencyMs: number }>> {
     const projectKeys =
       input.projectKeys && input.projectKeys.length > 0
         ? new Set(input.projectKeys.filter((item) => item.trim().length > 0))
         : null;
+    const getPlacement = this.createCachedPlacementLoader(
+      input.activePlacementsByWorkspaceId ?? null,
+    );
+    const getWorkspaceRecord = this.createCachedWorkspaceLoader();
 
-    const placementCache = new Map<string, Promise<ProjectPlacementPayload | null>>();
-    const getPlacement = (
-      workspaceId: string | undefined,
-    ): Promise<ProjectPlacementPayload | null> => {
-      if (!workspaceId) return Promise.resolve(null);
-      if (activePlacements) {
-        return Promise.resolve(activePlacements.get(workspaceId) ?? null);
-      }
-      const cached = placementCache.get(workspaceId);
-      if (cached) return cached;
-      const promise = this.deps.resolveProjectPlacement
-        ? this.deps.resolveProjectPlacement(workspaceId)
-        : Promise.resolve(null);
-      placementCache.set(workspaceId, promise);
-      return promise;
-    };
-
-    const workspaceCache = new Map<string, Promise<PersistedWorkspaceRecord | null>>();
-    const getWorkspaceRecord = (
-      workspaceId: string | undefined,
-    ): Promise<PersistedWorkspaceRecord | null> => {
-      if (!workspaceId) return Promise.resolve(null);
-      const cached = workspaceCache.get(workspaceId);
-      if (cached) return cached;
-      const promise = this.deps.workspaces.get(workspaceId);
-      workspaceCache.set(workspaceId, promise);
-      return promise;
-    };
-
-    const queryText = input.query?.trim() ?? "";
-    const matched: Array<{ entry: QueryAgentsEntry; matchClass: MatchClass | null }> = [];
     const hydrated = await Promise.all(
       candidates.map(async (agent) => {
         const project = await getPlacement(agent.workspaceId);
         if (input.requireProjectPlacement && !project) return null;
-        if (
-          projectKeys &&
-          projectKeys.size > 0 &&
-          (!project || !projectKeys.has(project.projectKey))
-        ) {
-          return null;
+        if (projectKeys?.size && (!project || !projectKeys.has(project.projectKey))) return null;
+        const recencyMs = resolveAgentListActivityTime(agent);
+        if (queryText.length === 0) {
+          return { entry: { agent, project }, matchClass: null, recencyMs };
         }
-        if (queryText.length > 0) {
-          const workspace =
-            !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
-          const matchClass = agentQueryMatchClass(queryText, agent, project, workspace);
-          if (!matchClass) return null;
-          return { entry: { agent, project }, matchClass };
-        }
-        return { entry: { agent, project }, matchClass: null };
+        const workspace =
+          !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
+        const matchClass = agentQueryMatchClass(queryText, agent, project, workspace);
+        return matchClass ? { entry: { agent, project }, matchClass, recencyMs } : null;
       }),
     );
 
-    for (const item of hydrated) {
-      if (item) matched.push(item);
-    }
-
+    const matched = hydrated.filter((item): item is NonNullable<typeof item> => item !== null);
     matched.sort((left, right) => {
       if (queryText.length > 0 && left.matchClass && right.matchClass) {
         const classDelta = compareMatchClasses(left.matchClass, right.matchClass);
         if (classDelta !== 0) return classDelta;
-        const timeDelta =
-          resolveAgentListActivityTime(right.entry.agent) -
-          resolveAgentListActivityTime(left.entry.agent);
-        if (timeDelta !== 0) return timeDelta;
+        if (right.recencyMs !== left.recencyMs) return right.recencyMs - left.recencyMs;
         return left.entry.agent.id.localeCompare(right.entry.agent.id);
       }
       return compareAgentListItems(left.entry.agent, right.entry.agent);
     });
+    return matched;
+  }
 
-    const totalCount = matched.length;
-    const entries =
-      input.limit !== undefined
-        ? matched.slice(0, input.limit).map((item) => item.entry)
-        : matched.map((item) => item.entry);
-    const hasMore = entries.length < totalCount;
-    return { entries, totalCount, hasMore };
+  private createCachedPlacementLoader(
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+  ): (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null> {
+    const cache = new Map<string, Promise<ProjectPlacementPayload | null>>();
+    return (workspaceId) => {
+      if (!workspaceId) return Promise.resolve(null);
+      if (activePlacements) {
+        return Promise.resolve(activePlacements.get(workspaceId) ?? null);
+      }
+      const cached = cache.get(workspaceId);
+      if (cached) return cached;
+      const promise = this.deps.resolveProjectPlacement
+        ? this.deps.resolveProjectPlacement(workspaceId)
+        : Promise.resolve(null);
+      cache.set(workspaceId, promise);
+      return promise;
+    };
+  }
+
+  private createCachedWorkspaceLoader(): (
+    workspaceId: string | undefined,
+  ) => Promise<PersistedWorkspaceRecord | null> {
+    const cache = new Map<string, Promise<PersistedWorkspaceRecord | null>>();
+    return (workspaceId) => {
+      if (!workspaceId) return Promise.resolve(null);
+      const cached = cache.get(workspaceId);
+      if (cached) return cached;
+      const promise = this.deps.workspaces.get(workspaceId);
+      cache.set(workspaceId, promise);
+      return promise;
+    };
   }
 }
 
