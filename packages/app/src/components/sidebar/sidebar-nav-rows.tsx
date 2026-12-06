@@ -1,5 +1,8 @@
 import { router, usePathname } from "expo-router";
-import { CalendarClock, History, Plus, Search } from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import Plus from "lucide-react-native/icons/plus";
+import Search from "lucide-react-native/icons/search";
 import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";

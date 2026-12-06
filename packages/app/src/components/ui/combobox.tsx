@@ -32,7 +32,10 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { BottomSheetScrollView, type BottomSheetBackgroundProps } from "@gorhom/bottom-sheet";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { Check, File, Folder, Search } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import File from "lucide-react-native/icons/file";
+import Folder from "lucide-react-native/icons/folder";
+import Search from "lucide-react-native/icons/search";
 import {
   flip,
   offset as floatingOffset,

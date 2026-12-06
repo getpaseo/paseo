@@ -2,7 +2,9 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useCallback, useMemo } from "react";
 import { View, Text, Pressable, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { ChevronDown, GitBranch, MoreVertical } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import { useTranslation } from "react-i18next";
 import {
   DropdownMenu,

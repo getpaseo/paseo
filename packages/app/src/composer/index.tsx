@@ -64,17 +64,15 @@ import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
-import {
-  ArrowRightLeft,
-  Square,
-  AudioLines,
-  CircleDot,
-  FileText,
-  GitPullRequest,
-  Image as ImageIcon,
-  ClipboardPaste,
-  Paperclip,
-} from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import Square from "lucide-react-native/icons/square";
+import AudioLines from "lucide-react-native/icons/audio-lines";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import FileText from "lucide-react-native/icons/file-text";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import ImageIcon from "lucide-react-native/icons/image";
+import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import Paperclip from "lucide-react-native/icons/paperclip";
 import * as Clipboard from "expo-clipboard";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import {

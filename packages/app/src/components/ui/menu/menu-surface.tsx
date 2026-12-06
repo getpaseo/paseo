@@ -29,7 +29,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
 } from "react-native-reanimated";
-import { ChevronLeft } from "lucide-react-native";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import {

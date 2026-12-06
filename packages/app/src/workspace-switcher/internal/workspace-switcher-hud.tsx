@@ -9,7 +9,8 @@ import {
 } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { GitBranch, GitPullRequest } from "lucide-react-native";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Modal } from "@/components/ui/modal";
 import { PressHighlight } from "@/components/ui/press-highlight";
