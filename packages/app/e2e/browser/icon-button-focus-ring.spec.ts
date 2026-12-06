@@ -70,6 +70,16 @@ test.describe("Icon button focus ring", () => {
         await expectNoPointerFocusRing(page, testId);
       }
 
+      // Verify the New tab panel edit-terminal-profiles pencil button (#9758) draws a :focus-visible ring.
+      const editProfilesButton = visible(page, "workspace-new-tab-edit-terminal-profiles");
+      await expect(editProfilesButton).toBeVisible();
+      await tabUntilFocused(page, editProfilesButton);
+      expect(await matchesFocusVisible(editProfilesButton)).toBe(true);
+      await expect(editProfilesButton).toHaveCSS("outline-style", "solid");
+      await expect(editProfilesButton).toHaveCSS("outline-width", "2px");
+      await editProfilesButton.blur();
+      await expect(editProfilesButton).toHaveCSS("outline-style", "none");
+
       await openSettings(page);
       await openSettingsSection(page, "chat");
       const outlineSwitch = page.getByRole("switch", { name: "Chat outline" });
