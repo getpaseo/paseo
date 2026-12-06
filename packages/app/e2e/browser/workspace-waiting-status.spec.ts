@@ -7,6 +7,8 @@ import {
 } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
+import { seedParentWithSubagent, seedSubagent } from "../support/helpers/subagents";
+import { seedWorkspace } from "../support/helpers/seed-client";
 
 const BACKGROUND_COMMAND_MS = 20_000;
 
@@ -109,5 +111,37 @@ test.describe("Waiting on background work", () => {
       timeout: BACKGROUND_COMMAND_MS + 15_000,
     });
     await expect(group("waiting").getByTestId(rowTestId)).toHaveCount(0);
+  });
+
+  test("the subagent pill counts a child that only waits on background work as waiting", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "waiting-status-pill-" });
+    try {
+      const agents = await seedParentWithSubagent(workspace, {
+        parentTitle: "Pill parent",
+        childTitle: "Working child",
+      });
+      const waitingChild = await seedSubagent(workspace, {
+        parentId: agents.parent.id,
+        title: "Waiting child",
+      });
+      await workspace.client.sendAgentMessage(
+        agents.child.id,
+        "Please hold a running shell tool call for 90000ms.",
+      );
+      await workspace.client.sendAgentMessage(
+        waitingChild.id,
+        "Please start a background shell command for 90000ms.",
+      );
+      await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
+
+      const pill = page.getByTestId("subagents-track-header");
+      await expect(pill).toContainText("1 working", { timeout: 30_000 });
+      await expect(pill).toContainText("1 waiting");
+      await expect(pill.getByTestId("status-waiting-ring")).toHaveCount(1);
+    } finally {
+      await workspace.cleanup();
+    }
   });
 });

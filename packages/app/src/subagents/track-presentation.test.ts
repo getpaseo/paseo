@@ -49,6 +49,22 @@ describe("buildSubagentPillPresentation", () => {
     });
   });
 
+  it("counts a child that only waits on background work in its own segment after working", () => {
+    expect(
+      pill([
+        row({ id: "waits", status: "idle", backgroundWork: { count: 1 } }),
+        row({ id: "works", status: "running" }),
+        row({ id: "waits-too", status: "idle", backgroundWork: { count: 2 } }),
+      ]),
+    ).toEqual({
+      segments: [
+        { bucket: "running", text: "1 working" },
+        { bucket: "waiting", text: "2 waiting" },
+      ],
+      accessibilityLabel: "1 working, 2 waiting",
+    });
+  });
+
   it("counts every child in the state it reports", () => {
     expect(
       pill([
@@ -194,10 +210,18 @@ describe("buildSubagentRowPresentationData", () => {
     );
   });
 
-  it("shows a child with background work as running after its foreground turn ends", () => {
+  it("shows a child with background work as waiting after its foreground turn ends", () => {
     expect(
       buildSubagentRowPresentationData(
         row({ id: "a", status: "idle", backgroundWork: { count: 1 } }),
+      ).statusBucket,
+    ).toBe("waiting");
+  });
+
+  it("keeps a child that is running a turn as running while it has background work", () => {
+    expect(
+      buildSubagentRowPresentationData(
+        row({ id: "a", status: "running", backgroundWork: { count: 1 } }),
       ).statusBucket,
     ).toBe("running");
   });
