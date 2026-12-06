@@ -1,4 +1,4 @@
-import { requirePluginText } from "@getpaseo/plugin/client/host";
+import { callPluginRpc, requirePluginText } from "@getpaseo/plugin/client/host";
 import type { createPluginHosts } from "./hosts";
 import { openExternalUrl } from "@/utils/open-external-url";
 import * as pluginUiRuntime from "./react-native/ui";
@@ -807,6 +807,12 @@ export function runPluginClientBundle(
         useActionScope: shortcutRuntime.useActionScope,
         useActionHandler: shortcutRuntime.useActionHandler,
         openExternalUrl,
+        callHostRpc: ((serverId, contract, input) =>
+          callPluginRpc(
+            contract,
+            (method, payload) => runtime.hosts.invoke(serverId, id, method, payload),
+            input,
+          )) satisfies typeof pluginClientRuntime.callHostRpc,
         getPaseoClient: (serverId: string) => runtime.hosts.getPaseoClient(serverId),
         useHosts: () =>
           React.useSyncExternalStore(
