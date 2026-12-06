@@ -1917,7 +1917,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
-    const shouldSubmitOnEnter = supportsConfigurableComposerSendKeys && !isCompact;
+    const shouldSubmitOnEnter = !isCompact || getIsElectron();
 
     const handleDesktopKeyPress = useCallback(
       (event: WebTextInputKeyPressEvent) => {
