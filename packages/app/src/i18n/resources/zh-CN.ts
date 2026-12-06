@@ -224,6 +224,7 @@ export const zhCN: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "请先移除附件，再运行 /{{command}}。",
       failedToSend: "发送消息失败",
+      sendConnectionLost: "连接已断开。Paseo 无法确认消息是否已发送。",
       failedToCreateAgent: "创建 Agent 失败",
       noHostSelected: "未选择 Host",
       initialPromptRequired: "初始 prompt 必填",
