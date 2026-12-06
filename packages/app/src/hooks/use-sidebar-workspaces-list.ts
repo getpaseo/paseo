@@ -1,4 +1,4 @@
-import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
+import { useHostFeatureAvailabilityMap, useHostFeatureMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -96,19 +96,12 @@ export interface SidebarWorkspacesListResult {
   refreshAll: () => void;
 }
 
-export function useSidebarWorkspacesList(options?: {
-  hostFilters?: readonly string[];
-  enabled?: boolean;
-}): SidebarWorkspacesListResult {
-  const runtime = getHostRuntimeStore();
+function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[]) {
   const allHosts = useHosts();
   const hostRegistryLoaded = useHostRegistryLoaded();
   const allServerIds = useMemo(() => allHosts.map((h) => h.serverId), [allHosts]);
-
   const storeHostFilters = useSidebarViewStore((state) => state.hostFilters);
-  const hostFilters = options?.hostFilters ?? storeHostFilters;
-  const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
-  const isActive = options?.enabled !== false;
+  const hostFilters = hostFilterOverride ?? storeHostFilters;
 
   const serverIds = useMemo(() => {
     if (hostFilters.length === 0) {
@@ -123,6 +116,25 @@ export function useSidebarWorkspacesList(options?: {
     }
     return matched;
   }, [allServerIds, hostFilters, hostRegistryLoaded]);
+  return { allServerIds, hostRegistryLoaded, serverIds };
+}
+
+export function useSidebarSettingsWorkspaceSortSupported() {
+  const { serverIds } = useSidebarWorkspaceScope();
+  const sortSupport = useHostFeatureMap(serverIds, "workspaceSortTimes");
+  return [...sortSupport.values()].every(Boolean);
+}
+
+export function useSidebarWorkspacesList(options?: {
+  hostFilters?: readonly string[];
+  enabled?: boolean;
+}): SidebarWorkspacesListResult {
+  const runtime = getHostRuntimeStore();
+  const { allServerIds, hostRegistryLoaded, serverIds } = useSidebarWorkspaceScope(
+    options?.hostFilters,
+  );
+  const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
+  const isActive = options?.enabled !== false;
   useEffect(() => {
     if (!isActive) return;
     const releases = serverIds.map((serverId) => runtime.acquireDirectoryDemand(serverId));
