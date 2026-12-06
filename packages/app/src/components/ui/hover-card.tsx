@@ -454,11 +454,16 @@ function HoverCardSurface({
     if (!trigger || !overlay || !content) return;
     measureCardLayout(trigger, overlay, content, (layout) => {
       const { width, height } = Dimensions.get("window");
-      const displayArea = displayAreaBesideObstacles({
-        displayArea: { x: 0, y: 0, width, height },
-        triggerRect: layout.trigger,
-        obstacles: isWeb ? readPresentedBrowserRects() : [],
-      });
+      const windowArea = { x: 0, y: 0, width, height };
+      // A side-opening card can cover its trigger when a browser fills the pane beside it.
+      const displayArea =
+        isWeb && (placement === "top" || placement === "bottom")
+          ? displayAreaBesideObstacles({
+              displayArea: windowArea,
+              triggerRect: layout.trigger,
+              obstacles: readPresentedBrowserRects(),
+            })
+          : windowArea;
       // A pane narrower than the card needs both a width cap and position clamping.
       setMaxWidth(
         displayArea.width < width ? fitSurfaceWidth({}, displayArea.width).maxWidth : undefined,

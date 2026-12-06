@@ -32,6 +32,8 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { claudeAndCodexReports, expectUnpinnableRows } from "../support/helpers/usage-sidebar-item";
 import { installLoginUsage } from "../support/helpers/usage-login";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
+import { seedWorkspace } from "../support/helpers/seed-client";
+import { getServerId } from "../support/helpers/server-id";
 
 const test = base.extend<{ agent: MockAgentSession }>({
   agent: async ({ page: _page }, provide) => {
@@ -591,9 +593,9 @@ async function openAgentWithUsage(page: Page, agent: MockAgentSession) {
   return meter;
 }
 
-async function cardBox(card: Locator) {
-  const box = await card.boundingBox();
-  if (!box) throw new Error("The context window details must be on screen.");
+async function elementBox(element: Locator) {
+  const box = await element.boundingBox();
+  if (!box) throw new Error("Expected an element on screen.");
   return box;
 }
 
@@ -605,7 +607,7 @@ test("context details stay beside a desktop browser pane instead of under it", a
   const browserLeft = Math.round(meter.x + meter.width + 24);
   await presentBrowserSurfaces(page, [{ left: browserLeft, right: DESKTOP.width }]);
 
-  const box = await cardBox(await hoverContextWindowMeter(page));
+  const box = await elementBox(await hoverContextWindowMeter(page));
   await qaScreenshot(page, "context-window-beside-browser");
   expect(box.x + box.width).toBeLessThanOrEqual(browserLeft);
 });
@@ -623,8 +625,30 @@ test("context details narrow to fit a chat pane between two browser panes", asyn
     { left: gapRight, right: DESKTOP.width },
   ]);
 
-  const box = await cardBox(await hoverContextWindowMeter(page));
+  const box = await elementBox(await hoverContextWindowMeter(page));
   await qaScreenshot(page, "context-window-between-browsers");
   expect(box.x).toBeGreaterThanOrEqual(gapLeft);
   expect(box.x + box.width).toBeLessThanOrEqual(gapRight);
+});
+
+async function switchWorkspaceBesideBrowser(page: Page, workspaceId: string): Promise<void> {
+  const workspaceKey = `${getServerId()}:${workspaceId}`;
+  const row = page.getByTestId(`sidebar-workspace-row-${workspaceKey}`);
+  const box = await elementBox(row);
+  await presentBrowserSurfaces(page, [{ left: box.x + box.width + 4, right: DESKTOP.width }]);
+  await row.hover();
+  await expect(page.getByRole("menu", { name: "Workspace scripts" })).toBeVisible();
+  await row.click({ timeout: 5000 });
+  await expect(page.getByTestId(`workspace-deck-entry-${workspaceKey}`)).toBeVisible();
+}
+
+test("a workspace row stays clickable beside a desktop browser pane", async ({ page, agent }) => {
+  const target = await seedWorkspace({ repoPrefix: "workspace-beside-browser-" });
+  try {
+    await page.setViewportSize(DESKTOP);
+    await openAgent(page, agent);
+    await switchWorkspaceBesideBrowser(page, target.workspaceId);
+  } finally {
+    await target.cleanup();
+  }
 });
