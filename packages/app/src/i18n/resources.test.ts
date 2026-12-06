@@ -255,6 +255,10 @@ describe("translation resources", () => {
     expect(ko.desktop.daemon.status.notRunning).toBe("실행 중이 아님");
   });
 
+  it("uses reservation wording for Korean schedule labels", () => {
+    expect(ko.sidebar.sections.schedules).toBe("예약");
+  });
+
   it("uses the French navigation and Git meanings for reported labels", () => {
     expect(fr.common.back).toBe("Retour");
     expect(fr.common.actions.back).toBe("Retour");
