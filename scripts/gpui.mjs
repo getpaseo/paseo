@@ -161,11 +161,15 @@ function findXcode26Actool() {
     }
   }
   for (const candidate of candidates) {
-    const result = spawnSync(candidate, ["--version"], { encoding: "utf8" });
+    const developerDir = candidate.endsWith("/Contents/Developer/usr/bin/actool")
+      ? path.resolve(path.dirname(candidate), "../..")
+      : null;
+    const env = developerDir ? { ...process.env, DEVELOPER_DIR: developerDir } : process.env;
+    const result = spawnSync(candidate, ["--version"], { encoding: "utf8", env });
     if (result.status !== 0) continue;
     const major = parseActoolMajorVersion(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
     if (major !== null && major >= 26) {
-      return candidate;
+      return { command: candidate, developerDir };
     }
   }
   return null;
@@ -330,7 +334,7 @@ function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
     mkdirSync(outDir, { recursive: true });
 
     execFileSync(
-      actool,
+      actool.command,
       [
         iconCopy,
         "--compile",
@@ -357,7 +361,12 @@ function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
         "--platform",
         "macosx",
       ],
-      { stdio: "inherit" },
+      {
+        stdio: "inherit",
+        env: actool.developerDir
+          ? { ...process.env, DEVELOPER_DIR: actool.developerDir }
+          : process.env,
+      },
     );
 
     const assetsCarSrc = path.join(outDir, "Assets.car");
