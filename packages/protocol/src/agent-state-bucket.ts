@@ -10,11 +10,13 @@ export interface AgentStateBucketInput {
   requiresAttention?: boolean;
   attentionReason?: AgentAttentionReason;
   backgroundWork?: AgentBackgroundWorkSummary | null;
+  waitingOn?: number | null;
 }
 
 interface AgentActivityInput {
   status: AgentLifecycleStatus | null | undefined;
   backgroundWork?: AgentBackgroundWorkSummary | null;
+  waitingOn?: number | null;
 }
 
 /** A turn is running. Background work alone does not make this true. */
@@ -22,14 +24,28 @@ export function isAgentTurnRunning(input: Pick<AgentActivityInput, "status">): b
   return input.status === "running";
 }
 
-function hasCountedBackgroundWork(input: Pick<AgentActivityInput, "backgroundWork">): boolean {
-  const { backgroundWork } = input;
-  return (backgroundWork?.runningCount ?? backgroundWork?.count ?? 0) > 0;
+/** The background work that counts toward waiting: running items, or all of them when not split. */
+export function countedBackgroundWork(backgroundWork?: AgentBackgroundWorkSummary | null): number {
+  return backgroundWork?.runningCount ?? backgroundWork?.count ?? 0;
 }
 
-/** Running a turn, or waiting on counted background work after the turn ended. */
+/**
+ * What the agent is waiting on. The daemon sends the number; a daemon that predates it sends only
+ * background work, so that is the fallback.
+ */
+export function getAgentWaitingOn(
+  input: Pick<AgentActivityInput, "backgroundWork" | "waitingOn">,
+): number {
+  return input.waitingOn ?? countedBackgroundWork(input.backgroundWork);
+}
+
+function isWaitingOnAnything(input: Pick<AgentActivityInput, "backgroundWork" | "waitingOn">) {
+  return getAgentWaitingOn(input) > 0;
+}
+
+/** Running a turn, or waiting on something it started after the turn ended. */
 export function isAgentBusy(input: AgentActivityInput): boolean {
-  return isAgentTurnRunning(input) || hasCountedBackgroundWork(input);
+  return isAgentTurnRunning(input) || isWaitingOnAnything(input);
 }
 
 const WORKSPACE_STATE_BUCKET_PRIORITY = {
@@ -57,7 +73,7 @@ export function deriveAgentStateBucket(input: AgentStateBucketInput): WorkspaceS
   if (isAgentTurnRunning(input)) {
     return "running";
   }
-  if (hasCountedBackgroundWork(input)) {
+  if (isWaitingOnAnything(input)) {
     return "waiting";
   }
   if (input.requiresAttention) {

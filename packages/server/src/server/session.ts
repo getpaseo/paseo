@@ -2450,6 +2450,16 @@ export class Session {
           return;
         }
 
+        if (event.type === "waiting_on") {
+          void this.forwardAgentUpdate(event.agentId).catch((error) =>
+            this.sessionLogger.error(
+              { err: error, agentId: event.agentId },
+              "Failed to emit waiting-on update",
+            ),
+          );
+          return;
+        }
+
         if (
           this.voiceSessions.isActiveForAgent(event.agentId) &&
           event.event.type === "permission_requested" &&
@@ -2534,6 +2544,14 @@ export class Session {
     this.forwardProviderSubagentUpdate(event);
   }
 
+  private async forwardAgentUpdate(agentId: string): Promise<void> {
+    const target = await this.resolveVisibleAgent(agentId);
+    if ("error" in target) return;
+    const { agent, record } = target;
+    if (agent) await this.agentUpdates.forwardLiveAgent(agent);
+    else if (record) await this.agentUpdates.forwardStoredAgent(record);
+  }
+
   private async forwardBackgroundWork(agentId: string): Promise<void> {
     const target = await this.resolveVisibleAgent(agentId);
     if ("error" in target) return;
@@ -2601,6 +2619,7 @@ export class Session {
     payload.archivedAt = storedRecord?.archivedAt ?? null;
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
+      payload.waitingOn = this.agentManager.getAgentWaitingOn(payload.id);
     }
     return payload;
   }
@@ -2631,6 +2650,7 @@ export class Session {
       registeredProviderIds,
       (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
       this.agentManager.getAgentBackgroundWorkSummary(record.id),
+      this.agentManager.getAgentWaitingOn(record.id),
     );
   }
 
@@ -6626,6 +6646,7 @@ export class Session {
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
             backgroundWork: agent.backgroundWork,
+            waitingOn: agent.waitingOn,
           });
         case "created_at":
           return Date.parse(agent.createdAt);

@@ -267,6 +267,10 @@ class WorkspaceStatus {
     });
   }
 
+  async waitingOn(): Promise<number | undefined> {
+    return (await this.workspaceDescriptor()).waitingOn;
+  }
+
   async workspaceDescriptor(): Promise<WorkspaceDescriptorPayload> {
     const entries = await this.directory.listFetchEntries({
       type: "fetch_workspaces_request",
@@ -289,6 +293,7 @@ interface AgentState {
   requiresAttention?: boolean;
   attentionReason?: AgentSnapshotPayload["attentionReason"];
   backgroundWork?: AgentSnapshotPayload["backgroundWork"];
+  waitingOn?: number;
   background?: boolean;
 }
 
@@ -310,6 +315,7 @@ function createAgent(
     lastUserMessageAt: input.lastUserMessageAt ?? null,
     status: input.status,
     backgroundWork: input.backgroundWork,
+    waitingOn: input.waitingOn,
     capabilities: {
       supportsStreaming: true,
       supportsSessionPersistence: true,
@@ -351,6 +357,47 @@ describe("WorkspaceDirectory", () => {
       attentionReason: "finished",
     });
     await expect(workspace.workspaceStatus()).resolves.toBe("waiting");
+  });
+
+  test("an agent that awaits other agents makes its workspace waiting", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "lead", status: "idle", waitingOn: 3 });
+    await expect(workspace.workspaceStatus()).resolves.toBe("waiting");
+    await expect(workspace.waitingOn()).resolves.toBe(3);
+  });
+
+  test("a workspace's waitingOn is the sum over its agents, a running one included", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "lead", status: "idle", waitingOn: 2 });
+    workspace.hasRootAgent({ id: "builder", status: "running", waitingOn: 1 });
+    workspace.hasDelegatedAgent({ id: "helper", status: "idle", waitingOn: 4 });
+    await expect(workspace.workspaceStatus()).resolves.toBe("running");
+    await expect(workspace.waitingOn()).resolves.toBe(7);
+  });
+
+  test("a background agent and an archived agent add nothing to waitingOn", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "lead", status: "idle", waitingOn: 1 });
+    workspace.hasRootAgent({ id: "classifier", status: "idle", waitingOn: 5, background: true });
+    workspace.hasRootAgent({
+      id: "archived",
+      status: "idle",
+      waitingOn: 5,
+      archivedAt: "2026-03-01T12:00:00.000Z",
+    });
+    await expect(workspace.waitingOn()).resolves.toBe(1);
+  });
+
+  test("a workspace with nothing to wait on has waitingOn 0", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "lead", status: "idle", waitingOn: 0 });
+    await expect(workspace.waitingOn()).resolves.toBe(0);
+  });
+
+  test("an older daemon's agents count their counted background work", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "lead", status: "idle", backgroundWork: { count: 2 } });
+    await expect(workspace.waitingOn()).resolves.toBe(2);
   });
 
   test("a running turn outranks background work in the same workspace", async () => {

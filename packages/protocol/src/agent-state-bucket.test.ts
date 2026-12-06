@@ -43,6 +43,32 @@ describe("deriveAgentStateBucket", () => {
     ).toBe("waiting");
   });
 
+  it("waits on the number the daemon sent, which also counts agents the agent awaits", () => {
+    expect(deriveAgentStateBucket({ status: "idle", waitingOn: 3 })).toBe("waiting");
+    expect(deriveAgentStateBucket({ status: "idle", waitingOn: 0 })).toBe("done");
+    expect(deriveAgentStateBucket({ status: "idle", waitingOn: 0, requiresAttention: true })).toBe(
+      "attention",
+    );
+    expect(isAgentBusy({ status: "idle", waitingOn: 2 })).toBe(true);
+    expect(isAgentBusy({ status: "idle", waitingOn: 0 })).toBe(false);
+  });
+
+  it("trusts waitingOn over background work when both are present", () => {
+    expect(
+      deriveAgentStateBucket({ status: "idle", waitingOn: 0, backgroundWork: { count: 1 } }),
+    ).toBe("done");
+  });
+
+  it("keeps waitingOn from changing a running turn", () => {
+    expect(deriveAgentStateBucket({ status: "running", waitingOn: 2 })).toBe("running");
+  });
+
+  it("falls back to background work when an older daemon sends no waitingOn", () => {
+    expect(deriveAgentStateBucket({ status: "idle", backgroundWork: { count: 1 } })).toBe(
+      "waiting",
+    );
+  });
+
   it("keeps a running turn as running while background work is alive", () => {
     expect(deriveAgentStateBucket({ status: "running", backgroundWork: { count: 1 } })).toBe(
       "running",

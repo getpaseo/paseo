@@ -8,6 +8,7 @@ import type {
 } from "./messages.js";
 import {
   deriveAgentStateBucket,
+  getAgentWaitingOn,
   isAgentBusy,
   isAgentTurnRunning,
   getWorkspaceStateBucketPriority,
@@ -372,6 +373,10 @@ export class WorkspaceDirectory {
         nowIso,
       });
       descriptor.statusEnteredAt = result.statusEnteredAt;
+      descriptor.waitingOn = contributingAgents.reduce(
+        (total, agent) => total + getAgentWaitingOn(agent),
+        0,
+      );
       if (result.recordUpdate) {
         this.bucketHistoryByWorkspaceId.set(workspaceId, result.recordUpdate);
       } else if (result.recordDelete) {
@@ -453,6 +458,7 @@ export class WorkspaceDirectory {
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
             backgroundWork: agent.backgroundWork,
+            waitingOn: agent.waitingOn,
           })
         : descendantBucket(agent);
 
@@ -603,6 +609,7 @@ export class WorkspaceDirectory {
           requiresAttention: agent.requiresAttention,
           attentionReason: agent.attentionReason ?? null,
           backgroundWork: agent.backgroundWork,
+          waitingOn: agent.waitingOn,
         });
         return derived === winningBucket;
       })
