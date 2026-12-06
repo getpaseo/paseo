@@ -129,198 +129,19 @@ test("history search filters before pagination and keeps newest matches first", 
 });
 
 test("daemon WebSocket handles fetch_workspace_request and two-page filtered discovery", async () => {
-  const repoRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-"));
-  const wsRelayDir = path.join(repoRoot, "relay");
-  const wsUnrelayedDir = path.join(repoRoot, "unrelayed");
-  const wsAlphaDir = path.join(repoRoot, "alpha");
-  const wsOtherDir = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-other-"));
-  mkdirSync(wsRelayDir, { recursive: true });
-  mkdirSync(wsUnrelayedDir, { recursive: true });
-  mkdirSync(wsAlphaDir, { recursive: true });
-
-  const paseoHomeRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-home-"));
-  const paseoHome = path.join(paseoHomeRoot, ".paseo");
-  const projectsDir = path.join(paseoHome, "projects");
-  const agentsDir = path.join(paseoHome, "agents");
-  mkdirSync(projectsDir, { recursive: true });
-  mkdirSync(agentsDir, { recursive: true });
-
-  writeJson(path.join(projectsDir, "projects.json"), [
-    {
-      projectId: "prj_disc",
-      rootPath: repoRoot,
-      kind: "non_git",
-      displayName: "Discovery Project",
-      customName: null,
-      createdAt: CREATED_AT,
-      updatedAt: HEALTHY_UPDATED_AT,
-      archivedAt: null,
-    },
-    {
-      projectId: "prj_other",
-      rootPath: wsOtherDir,
-      kind: "non_git",
-      displayName: "Other",
-      customName: null,
-      createdAt: CREATED_AT,
-      updatedAt: HEALTHY_UPDATED_AT,
-      archivedAt: null,
-    },
-  ]);
-
-  writeJson(path.join(projectsDir, "workspaces.json"), [
-    {
-      workspaceId: "wks_relay_word",
-      projectId: "prj_disc",
-      cwd: wsRelayDir,
-      kind: "directory",
-      displayName: "Relay",
-      title: "Relay",
-      branch: "feat/relay",
-      baseBranch: "origin/main",
-      metadata: { issues: ["#77"] },
-      createdAt: "2026-06-01T10:00:00.000Z",
-      updatedAt: "2026-06-01T10:00:00.000Z",
-      archivedAt: null,
-    },
-    {
-      workspaceId: "wks_unrelayed_inside",
-      projectId: "prj_disc",
-      cwd: wsUnrelayedDir,
-      kind: "directory",
-      displayName: "Unrelayed",
-      title: "Unrelayed",
-      branch: "feat/unrelayed",
-      baseBranch: "origin/main",
-      createdAt: "2026-06-05T10:00:00.000Z",
-      updatedAt: "2026-06-05T10:00:00.000Z",
-      archivedAt: null,
-    },
-    {
-      workspaceId: "wks_alpha",
-      projectId: "prj_disc",
-      cwd: wsAlphaDir,
-      kind: "directory",
-      displayName: "Alpha",
-      title: "Alpha",
-      createdAt: "2026-06-01T10:00:00.000Z",
-      updatedAt: "2026-06-01T10:00:00.000Z",
-      archivedAt: null,
-    },
-    {
-      workspaceId: "wks_outside",
-      projectId: "prj_other",
-      cwd: wsOtherDir,
-      kind: "directory",
-      displayName: "Relay Outside",
-      title: "Relay Outside",
-      createdAt: "2026-06-06T10:00:00.000Z",
-      updatedAt: "2026-06-06T10:00:00.000Z",
-      archivedAt: null,
-    },
-  ]);
-
-  const baseAgent = {
-    provider: "codex",
-    createdAt: CREATED_AT,
-    lastUserMessageAt: null,
-    labels: {},
-    lastModeId: "full-access",
-    config: null,
-    persistence: null,
-  };
-  writeJson(path.join(agentsDir, "ag_word_older.json"), {
-    ...baseAgent,
-    id: "ag_word_older",
-    cwd: wsAlphaDir,
-    workspaceId: "wks_alpha",
-    title: "Relay Lead",
-    lastStatus: "running",
-    updatedAt: "2026-06-01T10:00:00.000Z",
-    lastActivityAt: "2026-06-01T10:00:00.000Z",
-  });
-  writeJson(path.join(agentsDir, "ag_inside_newer.json"), {
-    ...baseAgent,
-    id: "ag_inside_newer",
-    cwd: wsAlphaDir,
-    workspaceId: "wks_alpha",
-    title: "Unrelayed Helper",
-    lastStatus: "idle",
-    updatedAt: "2026-06-05T10:00:00.000Z",
-    lastActivityAt: "2026-06-05T10:00:00.000Z",
-  });
-  writeJson(path.join(agentsDir, "ag_other_ws.json"), {
-    ...baseAgent,
-    id: "ag_other_ws",
-    cwd: wsOtherDir,
-    workspaceId: "wks_outside",
-    title: "Relay Outside",
-    lastStatus: "idle",
-    updatedAt: "2026-06-06T10:00:00.000Z",
-    lastActivityAt: "2026-06-06T10:00:00.000Z",
-  });
-
+  const fixture = seedDiscoveryFixture();
   let daemon: TestPaseoDaemon | null = null;
   let client: DaemonClient | null = null;
-  let socket: WebSocket | null = null;
+  let rawPeer: RawSessionPeer | null = null;
 
   try {
-    daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+    daemon = await createTestPaseoDaemon({ paseoHomeRoot: fixture.paseoHomeRoot, cleanup: false });
     client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     await client.connect();
+    rawPeer = await connectRawSessionPeer(daemon.port);
 
-    // 1. Raw WebSocket check for fetch_workspace_request (found and missing).
-    socket = new WebSocket(`ws://127.0.0.1:${daemon.port}/ws`);
-    const frames: Array<Record<string, unknown>> = [];
-    socket.on("message", (data, binary) => {
-      if (!binary) frames.push(JSON.parse(data.toString()) as Record<string, unknown>);
-    });
-    await new Promise<void>((resolve, reject) => {
-      socket!.once("open", resolve);
-      socket!.once("error", reject);
-    });
-    socket.send(
-      JSON.stringify({
-        type: "hello",
-        clientType: "browser",
-        clientId: "clid_ws_discovery_e2e",
-        protocolVersion: 1,
-        appVersion: "0.19.2",
-        capabilities: {},
-      }),
-    );
-    await expect
-      .poll(() =>
-        frames.some(
-          (f) =>
-            f.type === "session" &&
-            (f.message as { type?: string; payload?: { status?: string } })?.type === "status" &&
-            (f.message as { payload?: { status?: string } })?.payload?.status === "server_info",
-        ),
-      )
-      .toBe(true);
-
-    const requestRaw = async (msg: Record<string, unknown>) => {
-      const startIndex = frames.length;
-      socket!.send(JSON.stringify({ type: "session", message: msg }));
-      let found: Record<string, unknown> | undefined;
-      await expect
-        .poll(() => {
-          found = frames
-            .slice(startIndex)
-            .find(
-              (f) =>
-                f.type === "session" &&
-                (f.message as { payload?: { requestId?: string } })?.payload?.requestId ===
-                  msg.requestId,
-            );
-          return Boolean(found);
-        })
-        .toBe(true);
-      return found!.message as { type: string; payload: Record<string, unknown> };
-    };
-
-    const wsFound = await requestRaw({
+    // 1. Single-workspace lookup by ID (found and missing).
+    const wsFound = await rawPeer.request({
       type: "fetch_workspace_request",
       requestId: "req-ws-found",
       workspaceId: "wks_relay_word",
@@ -334,7 +155,7 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
       updatedAt: expect.any(String),
     });
 
-    const wsMissing = await requestRaw({
+    const wsMissing = await rawPeer.request({
       type: "fetch_workspace_request",
       requestId: "req-ws-missing",
       workspaceId: "wks_missing",
@@ -346,13 +167,13 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
 
     // 2. Filtered workspace discovery across two pages (word match before newer inside-word match).
     const wsPage1 = await client.fetchWorkspaces({
-      filter: { query: "relay", cwd: repoRoot },
+      filter: { query: "relay", cwd: fixture.repoRoot },
       page: { limit: 1 },
     });
     expect(wsPage1.entries.map((e) => e.id)).toEqual(["wks_relay_word"]);
     expect(wsPage1.pageInfo).toMatchObject({ hasMore: true, totalCount: 2 });
     const wsPage2 = await client.fetchWorkspaces({
-      filter: { query: "relay", cwd: repoRoot },
+      filter: { query: "relay", cwd: fixture.repoRoot },
       page: { limit: 1, cursor: wsPage1.pageInfo.nextCursor! },
     });
     expect(wsPage2.entries.map((e) => e.id)).toEqual(["wks_unrelayed_inside"]);
@@ -374,22 +195,22 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
 
     // 4. Filtered agent query pagination preserves match-class order across two pages.
     const agQueryP1 = await client.fetchAgents({
-      filter: { query: "relay", workspaceId: "wks_alpha", cwd: wsAlphaDir },
+      filter: { query: "relay", workspaceId: "wks_alpha", cwd: fixture.wsAlphaDir },
       page: { limit: 1 },
     });
     expect(agQueryP1.entries.map((e) => e.agent.id)).toEqual(["ag_word_older"]);
     expect(agQueryP1.pageInfo).toMatchObject({ hasMore: true, totalCount: 2 });
     const agQueryP2 = await client.fetchAgents({
-      filter: { query: "relay", workspaceId: "wks_alpha", cwd: wsAlphaDir },
+      filter: { query: "relay", workspaceId: "wks_alpha", cwd: fixture.wsAlphaDir },
       page: { limit: 1, cursor: agQueryP1.pageInfo.nextCursor! },
     });
     expect(agQueryP2.entries.map((e) => e.agent.id)).toEqual(["ag_inside_newer"]);
     expect(agQueryP2.pageInfo).toMatchObject({ hasMore: false, totalCount: 2 });
   } finally {
-    socket?.close();
+    rawPeer?.close();
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    for (const target of [repoRoot, wsOtherDir, paseoHomeRoot]) {
+    for (const target of fixture.cleanupPaths) {
       rmSync(target, { recursive: true, force: true });
     }
   }
@@ -532,5 +353,214 @@ function toAgentEntrySummary(entry: AgentDirectoryEntrySummaryInput) {
     projectKey: entry.project.projectKey,
     projectName: entry.project.projectName,
     workspaceName: entry.project.workspaceName ?? null,
+  };
+}
+
+interface RawSessionPeer {
+  request(
+    message: Record<string, unknown>,
+  ): Promise<{ type: string; payload: Record<string, unknown> }>;
+  close(): void;
+}
+
+async function connectRawSessionPeer(port: number): Promise<RawSessionPeer> {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  const frames: Array<Record<string, unknown>> = [];
+  socket.on("message", (data, binary) => {
+    if (!binary) frames.push(JSON.parse(data.toString()) as Record<string, unknown>);
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.once("error", reject);
+  });
+  socket.send(
+    JSON.stringify({
+      type: "hello",
+      clientType: "browser",
+      clientId: "clid_ws_discovery_e2e",
+      protocolVersion: 1,
+      appVersion: "0.19.2",
+      capabilities: {},
+    }),
+  );
+  await expect
+    .poll(() =>
+      frames.some(
+        (frame) =>
+          frame.type === "session" &&
+          (frame.message as { type?: string; payload?: { status?: string } })?.type === "status" &&
+          (frame.message as { payload?: { status?: string } })?.payload?.status === "server_info",
+      ),
+    )
+    .toBe(true);
+
+  return {
+    async request(message: Record<string, unknown>) {
+      const startIndex = frames.length;
+      socket.send(JSON.stringify({ type: "session", message }));
+      let found: Record<string, unknown> | undefined;
+      await expect
+        .poll(() => {
+          found = frames
+            .slice(startIndex)
+            .find(
+              (frame) =>
+                frame.type === "session" &&
+                (frame.message as { payload?: { requestId?: string } })?.payload?.requestId ===
+                  message.requestId,
+            );
+          return Boolean(found);
+        })
+        .toBe(true);
+      return found!.message as { type: string; payload: Record<string, unknown> };
+    },
+    close() {
+      socket.close();
+    },
+  };
+}
+
+function seedDiscoveryFixture(): {
+  repoRoot: string;
+  wsAlphaDir: string;
+  paseoHomeRoot: string;
+  cleanupPaths: string[];
+} {
+  const repoRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-"));
+  const wsRelayDir = path.join(repoRoot, "relay");
+  const wsUnrelayedDir = path.join(repoRoot, "unrelayed");
+  const wsAlphaDir = path.join(repoRoot, "alpha");
+  const wsOtherDir = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-other-"));
+  mkdirSync(wsRelayDir, { recursive: true });
+  mkdirSync(wsUnrelayedDir, { recursive: true });
+  mkdirSync(wsAlphaDir, { recursive: true });
+
+  const paseoHomeRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-home-"));
+  const paseoHome = path.join(paseoHomeRoot, ".paseo");
+  const projectsDir = path.join(paseoHome, "projects");
+  const agentsDir = path.join(paseoHome, "agents");
+  mkdirSync(projectsDir, { recursive: true });
+  mkdirSync(agentsDir, { recursive: true });
+
+  writeJson(path.join(projectsDir, "projects.json"), [
+    {
+      projectId: "prj_disc",
+      rootPath: repoRoot,
+      kind: "non_git",
+      displayName: "Discovery Project",
+      customName: null,
+      createdAt: CREATED_AT,
+      updatedAt: HEALTHY_UPDATED_AT,
+      archivedAt: null,
+    },
+    {
+      projectId: "prj_other",
+      rootPath: wsOtherDir,
+      kind: "non_git",
+      displayName: "Other",
+      customName: null,
+      createdAt: CREATED_AT,
+      updatedAt: HEALTHY_UPDATED_AT,
+      archivedAt: null,
+    },
+  ]);
+
+  writeJson(path.join(projectsDir, "workspaces.json"), [
+    {
+      workspaceId: "wks_relay_word",
+      projectId: "prj_disc",
+      cwd: wsRelayDir,
+      kind: "directory",
+      displayName: "Relay",
+      title: "Relay",
+      branch: "feat/relay",
+      baseBranch: "origin/main",
+      metadata: { issues: ["#77"] },
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+      archivedAt: null,
+    },
+    {
+      workspaceId: "wks_unrelayed_inside",
+      projectId: "prj_disc",
+      cwd: wsUnrelayedDir,
+      kind: "directory",
+      displayName: "Unrelayed",
+      title: "Unrelayed",
+      branch: "feat/unrelayed",
+      baseBranch: "origin/main",
+      createdAt: "2026-06-05T10:00:00.000Z",
+      updatedAt: "2026-06-05T10:00:00.000Z",
+      archivedAt: null,
+    },
+    {
+      workspaceId: "wks_alpha",
+      projectId: "prj_disc",
+      cwd: wsAlphaDir,
+      kind: "directory",
+      displayName: "Alpha",
+      title: "Alpha",
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+      archivedAt: null,
+    },
+    {
+      workspaceId: "wks_outside",
+      projectId: "prj_other",
+      cwd: wsOtherDir,
+      kind: "directory",
+      displayName: "Relay Outside",
+      title: "Relay Outside",
+      createdAt: "2026-06-06T10:00:00.000Z",
+      updatedAt: "2026-06-06T10:00:00.000Z",
+      archivedAt: null,
+    },
+  ]);
+
+  const baseAgent = {
+    provider: "codex",
+    createdAt: CREATED_AT,
+    lastUserMessageAt: null,
+    labels: {},
+    lastModeId: "full-access",
+    config: null,
+    persistence: null,
+  };
+  writeJson(path.join(agentsDir, "ag_word_older.json"), {
+    ...baseAgent,
+    id: "ag_word_older",
+    cwd: wsAlphaDir,
+    workspaceId: "wks_alpha",
+    title: "Relay Lead",
+    lastStatus: "running",
+    updatedAt: "2026-06-01T10:00:00.000Z",
+    lastActivityAt: "2026-06-01T10:00:00.000Z",
+  });
+  writeJson(path.join(agentsDir, "ag_inside_newer.json"), {
+    ...baseAgent,
+    id: "ag_inside_newer",
+    cwd: wsAlphaDir,
+    workspaceId: "wks_alpha",
+    title: "Unrelayed Helper",
+    lastStatus: "idle",
+    updatedAt: "2026-06-05T10:00:00.000Z",
+    lastActivityAt: "2026-06-05T10:00:00.000Z",
+  });
+  writeJson(path.join(agentsDir, "ag_other_ws.json"), {
+    ...baseAgent,
+    id: "ag_other_ws",
+    cwd: wsOtherDir,
+    workspaceId: "wks_outside",
+    title: "Relay Outside",
+    lastStatus: "idle",
+    updatedAt: "2026-06-06T10:00:00.000Z",
+    lastActivityAt: "2026-06-06T10:00:00.000Z",
+  });
+
+  return {
+    repoRoot,
+    wsAlphaDir,
+    paseoHomeRoot,
+    cleanupPaths: [repoRoot, wsOtherDir, paseoHomeRoot],
   };
 }

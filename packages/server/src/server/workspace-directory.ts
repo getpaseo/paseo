@@ -425,6 +425,32 @@ export class WorkspaceDirectory {
     },
   });
 
+  private readonly recordPager = new SortablePager<
+    {
+      workspace: PersistedWorkspaceRecord;
+      name: string;
+      recencyMs: number;
+    },
+    FetchWorkspacesRequestSort["key"]
+  >({
+    validKeys: FETCH_WORKSPACES_SORT_KEYS,
+    defaultSort: [{ key: "activity_at", direction: "desc" }],
+    label: "fetch_workspaces",
+    getId: (item) => item.workspace.workspaceId,
+    getSortValue: (item, key) => {
+      switch (key) {
+        case "activity_at":
+          return item.recencyMs > 0 ? item.recencyMs : null;
+        case "name":
+          return item.name;
+        case "project_id":
+          return item.workspace.projectId.toLocaleLowerCase();
+        default:
+          throw new Error("status_priority requires hydrated workspace descriptors");
+      }
+    },
+  });
+
   constructor(private readonly deps: WorkspaceDirectoryDeps) {}
 
   async buildDescriptorMap(options: {
@@ -1205,6 +1231,22 @@ export class WorkspaceDirectory {
         }).matched,
     );
     const totalCount = candidateRecords.length;
+    const decodedCursor = cursorToken ? this.pager.decode(cursorToken, sort) : null;
+
+    if (!sort.some((spec) => spec.key === "status_priority")) {
+      const page = await this.listSortedRecordsWithoutStatus({
+        candidateRecords,
+        persistedProjects,
+        sort,
+        limit,
+        decodedCursor,
+      });
+      return {
+        ...page,
+        totalCount,
+        listedCount: activeRecords.length,
+      };
+    }
 
     let entries: WorkspaceDescriptorPayload[] = [];
     if (candidateRecords.length > 0) {
@@ -1222,10 +1264,9 @@ export class WorkspaceDirectory {
     }
 
     entries.sort((left, right) => this.pager.compare(left, right, sort));
-    if (cursorToken) {
-      const cursor = this.pager.decode(cursorToken, sort);
+    if (decodedCursor) {
       entries = entries.filter(
-        (workspace) => this.pager.compareWithCursor(workspace, cursor, sort) > 0,
+        (workspace) => this.pager.compareWithCursor(workspace, decodedCursor, sort) > 0,
       );
     }
 
@@ -1242,6 +1283,63 @@ export class WorkspaceDirectory {
       hasMore,
       nextCursor,
     };
+  }
+
+  private async listSortedRecordsWithoutStatus(input: {
+    candidateRecords: PersistedWorkspaceRecord[];
+    persistedProjects: PersistedProjectRecord[];
+    sort: ReturnType<WorkspaceDirectory["pager"]["normalizeSort"]>;
+    limit: number;
+    decodedCursor: ReturnType<WorkspaceDirectory["pager"]["decode"]> | null;
+  }): Promise<{
+    entries: WorkspaceDescriptorPayload[];
+    hasMore: boolean;
+    nextCursor: string | null;
+  }> {
+    const { candidateRecords, persistedProjects, sort, limit, decodedCursor } = input;
+    if (candidateRecords.length === 0) {
+      return { entries: [], hasMore: false, nextCursor: null };
+    }
+
+    const needsActivity = sort.some((spec) => spec.key === "activity_at");
+    const lastUserMessageTimes = needsActivity
+      ? await this.deps.workspaceLastUserMessageTimes(
+          candidateRecords.map((workspace) => workspace.workspaceId),
+        )
+      : undefined;
+
+    const sortableItems = candidateRecords.map((workspace) => ({
+      workspace,
+      name: this.deps.resolveWorkspaceName(workspace, { includeGitData: true }).toLocaleLowerCase(),
+      recencyMs: lastUserMessageTimes
+        ? resolveWorkspaceRecencyMs(workspace, lastUserMessageTimes.get(workspace.workspaceId))
+        : 0,
+    }));
+    sortableItems.sort((left, right) => this.recordPager.compare(left, right, sort));
+    const afterCursor = decodedCursor
+      ? sortableItems.filter(
+          (item) => this.recordPager.compareWithCursor(item, decodedCursor, sort) > 0,
+        )
+      : sortableItems;
+
+    const pagedItems = afterCursor.slice(0, limit);
+    const hasMore = afterCursor.length > limit;
+    const nextCursor =
+      hasMore && pagedItems.length > 0
+        ? this.recordPager.encode(pagedItems[pagedItems.length - 1], sort)
+        : null;
+    const pagedRecords = pagedItems.map((item) => item.workspace);
+    const descriptorMap = await this.buildDescriptorsForRecords({
+      activeRecords: pagedRecords,
+      persistedProjects,
+      includeGitData: true,
+      requestedIds: new Set(pagedRecords.map((workspace) => workspace.workspaceId)),
+      prefetchedLastUserMessageTimes: lastUserMessageTimes,
+    });
+    const entries = pagedRecords
+      .map((workspace) => descriptorMap.get(workspace.workspaceId))
+      .filter((descriptor): descriptor is WorkspaceDescriptorPayload => descriptor !== undefined);
+    return { entries, hasMore, nextCursor };
   }
 
   private logFetchEntries(input: {

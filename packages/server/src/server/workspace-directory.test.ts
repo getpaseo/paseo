@@ -1616,4 +1616,64 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(await directory.getWorkspace("wks_archived")).toBeNull();
     expect(await directory.getWorkspace("wks_missing")).toBeNull();
   });
+
+  test("sorted fetch pages without status_priority slice before hydrating descriptors", async () => {
+    const builtIds: string[] = [];
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_oldest",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/oldest",
+        kind: "worktree",
+        displayName: "oldest",
+        createdAt: "2026-06-01T10:00:00.000Z",
+        updatedAt: "2026-06-01T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_middle",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/middle",
+        kind: "worktree",
+        displayName: "middle",
+        createdAt: "2026-06-02T10:00:00.000Z",
+        updatedAt: "2026-06-02T10:00:00.000Z",
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_newest",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/newest",
+        kind: "worktree",
+        displayName: "newest",
+        createdAt: "2026-06-03T10:00:00.000Z",
+        updatedAt: "2026-06-03T10:00:00.000Z",
+      }),
+    ];
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha],
+      workspaces,
+      onBuildDescriptor: (id) => builtIds.push(id),
+    });
+
+    const page1 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-sorted-p1",
+      sort: [{ key: "activity_at", direction: "desc" }],
+      page: { limit: 1 },
+    });
+    expect(page1.entries.map((e) => e.id)).toEqual(["wks_newest"]);
+    expect(page1.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
+    expect(builtIds).toEqual(["wks_newest"]);
+
+    builtIds.length = 0;
+    const page2 = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "req-sorted-p2",
+      sort: [{ key: "activity_at", direction: "desc" }],
+      page: { limit: 1, cursor: page1.pageInfo.nextCursor! },
+    });
+    expect(page2.entries.map((e) => e.id)).toEqual(["wks_middle"]);
+    expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
+    expect(builtIds).toEqual(["wks_middle"]);
+  });
 });
