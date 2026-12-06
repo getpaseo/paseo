@@ -118,7 +118,7 @@ describe("plugin Combobox", () => {
     controlled.forQuery("").resolve([ONE, TWO]);
     await screen.findByText("Slow sidebar");
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "c" } });
     await waitFor(() => expect(controlled.queries()).toEqual(["", "c"]));
     expect(screen.getByText("Slow sidebar")).toBeTruthy();
@@ -144,8 +144,8 @@ describe("plugin Combobox", () => {
     controlled.forQuery("").resolve([ONE]);
     await screen.findByText("Slow sidebar");
 
-    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Issue" }));
     await waitFor(() => expect(controlled.queries()).toEqual(["", ""]));
     controlled.reject(1, new Error("tracker is down"));
