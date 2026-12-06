@@ -62,6 +62,13 @@ sdk:
   - "packages/protocol/**"
   - "packages/workflows/**"
 
+nix_hash:
+  - "package-lock.json"
+  - "nix/**"
+  - "flake.lock"
+  - "scripts/fix-lockfile.mjs"
+  - "scripts/update-nix.sh"
+
 browser:
   - "packages/server/src/server/agent/provider-snapshot-manager.ts"
   - "packages/server/src/server/session/provider/provider-catalog-session.ts"
