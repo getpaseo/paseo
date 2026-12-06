@@ -28,7 +28,6 @@ import {
   projectUpstreamStatus,
   hasOriginRemote,
   listBranchSuggestions,
-  resolveRepositoryDefaultBranch,
   resolveBranchCheckout,
   resolveAbsoluteGitDir,
 } from "../utils/checkout-git.js";
@@ -59,6 +58,7 @@ import {
 import type { GitProcessPriority } from "../utils/git-process-scheduler.js";
 import { GitObservationPaths } from "./git-observation-paths.js";
 import { branchNameFromRef } from "../utils/worktree-metadata.js";
+import type { CheckoutBaseBranch } from "../utils/worktree-base-ref.js";
 import { listPaseoWorktrees, type PaseoWorktreeInfo } from "../utils/worktree.js";
 import { READ_ONLY_GIT_ENV } from "./checkout-git-utils.js";
 import { classifyGitMetadataPath, getPrunedGitMetadataPaths } from "./git-metadata-event-rules.js";
@@ -200,6 +200,8 @@ export interface WorkspaceGitRuntimeSnapshot {
     baseRef: string | null;
     baseRefExact?: string | null;
     comparisonBaseRef?: string | null;
+    defaultBaseRef: string | null;
+    baseRefBranch: CheckoutBaseBranch | null;
     aheadBehind: { ahead: number; behind: number } | null;
     upstreamRef: string | null;
     aheadOfOrigin: number | null;
@@ -290,7 +292,6 @@ export interface WorkspaceGitService {
   invalidateWorktrees(): void;
   getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
-  resolveDefaultBranch(cwdOrRepoRoot: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRemoteUrl(cwd: string, options?: WorkspaceGitReadOptions): Promise<string | null>;
   refresh(cwd: string, options?: { priority?: "normal" | "high" }): Promise<void>;
   requestWorkingTreeWatch(
@@ -442,7 +443,6 @@ interface WorkspaceGitServiceDependencies {
   getCheckoutDiff: typeof getCheckoutDiff;
   getPullRequestStatus: typeof getPullRequestStatus;
   resolveBranchCheckout: typeof resolveBranchCheckout;
-  resolveRepositoryDefaultBranch: typeof resolveRepositoryDefaultBranch;
   listBranchSuggestions: typeof listBranchSuggestions;
   listPaseoWorktrees: typeof listPaseoWorktrees;
   /**
@@ -686,7 +686,6 @@ function buildDefaultWorkspaceGitServiceDeps(
     getCheckoutDiff,
     getPullRequestStatus,
     resolveBranchCheckout,
-    resolveRepositoryDefaultBranch,
     listBranchSuggestions,
     listPaseoWorktrees,
     resolveAbsoluteGitDir,
@@ -769,10 +768,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly worktreeListCache = new LRUCache<
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitWorktreeInfo[]>
-  >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
-  private readonly defaultBranchCache = new LRUCache<
-    string,
-    WorkspaceGitAuxiliaryReadCacheEntry<string>
   >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
   private readonly retainedSnapshots = new LRUCache<string, RetainedWorkspaceSnapshot>({
     max: WORKSPACE_GIT_RETAINED_SNAPSHOT_MAX,
@@ -1125,22 +1120,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // Checkout paths can cache the same list under different roots, including bare repos.
     // Detach in-flight reads too, so a pre-mutation result cannot refill the cache.
     this.worktreeListCache.clear();
-  }
-
-  async resolveDefaultBranch(
-    cwdOrRepoRoot: string,
-    options?: WorkspaceGitReadOptions,
-  ): Promise<string> {
-    this.assertNotDisposed();
-    const cwd = resolve(cwdOrRepoRoot);
-    const key = JSON.stringify(["default-branch", cwd]);
-    return this.readAuxiliaryCache(this.defaultBranchCache, key, options, async () => {
-      const defaultBranch = await this.deps.resolveRepositoryDefaultBranch(cwd);
-      if (!defaultBranch) {
-        throw new Error("Unable to resolve repository default branch");
-      }
-      return defaultBranch;
-    });
   }
 
   async getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
@@ -3425,6 +3404,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           cwd: target.cwd,
           ...pollTarget,
           reason: "self-heal-forge-pr-status",
+          pollRemoteUrl: target.latestGit?.remoteUrl ?? undefined,
         });
         if (!closed && this.isActiveObservedWorkspaceTarget(target)) {
           latestStatus = status;
@@ -3958,6 +3938,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       baseRef: checkoutStatus.baseRef,
       baseRefExact: checkoutStatus.baseRefExact,
       comparisonBaseRef: checkoutStatus.comparisonBaseRef,
+      defaultBaseRef: checkoutStatus.defaultBaseRef,
+      baseRefBranch: checkoutStatus.baseRefBranch,
       aheadBehind: checkoutStatus.aheadBehind,
       upstreamRef: checkoutStatus.upstreamRef,
       aheadOfOrigin: checkoutStatus.aheadOfOrigin,
@@ -4848,6 +4830,8 @@ function buildNotGitSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
       isPaseoOwnedWorktree: false,
       isDirty: null,
       baseRef: null,
+      defaultBaseRef: null,
+      baseRefBranch: null,
       aheadBehind: null,
       upstreamRef: null,
       aheadOfOrigin: null,

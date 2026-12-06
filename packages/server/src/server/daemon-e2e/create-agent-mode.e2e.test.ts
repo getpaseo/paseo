@@ -15,7 +15,7 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
     const parent = await ctx.client.createAgent({
       provider: "claude",
       cwd: root,
-      modeId: "default",
+      modeId: "auto",
       title: "Attended parent",
     });
     await mcp.connect(

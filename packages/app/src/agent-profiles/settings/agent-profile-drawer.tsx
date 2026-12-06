@@ -1,7 +1,12 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, Copy, MoreVertical, Trash2, X } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Copy from "lucide-react-native/icons/copy";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Trash2 from "lucide-react-native/icons/trash";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
@@ -312,7 +317,7 @@ function AgentProfileDrawerContent({
     [onClose, state.isSubmitting],
   );
 
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
     active: true,
     layer: drawerLayer,
@@ -361,7 +366,7 @@ function AgentProfileDrawerContent({
   const drawerPanel = (
     <WindowChromeRegion corners="top-right">
       <OverlayLayerProvider layer={drawerLayer}>
-        <View ref={setOverlayScope} style={drawerStyle} testID="agent-profile-drawer">
+        <View ref={overlayHandle.ref} style={drawerStyle} testID="agent-profile-drawer">
           <DrawerHeader
             serverId={serverId}
             mode={mode}

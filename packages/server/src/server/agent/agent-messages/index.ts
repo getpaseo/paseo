@@ -1,5 +1,6 @@
 export {
   formatAgentMessage,
+  isNotificationOnlyPrompt,
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,

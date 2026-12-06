@@ -8,6 +8,7 @@ import { expect, test as base, type Page } from "../fixtures";
 import appPackage from "../../../package.json";
 import { gotoAppShell, openSettings } from "./app";
 import { addConnectedHostAndReload } from "./hosts";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   expectToast,
@@ -396,6 +397,7 @@ export async function installListingFromRow(page: Page) {
   const sheet = page.getByTestId("plugin-install-sheet");
   await expect(sheet).toContainText("Acme");
   await sheet.getByTestId("plugin-install-confirm").click();
+  await approveClientPluginsInUi(page, ["directory-example"]);
   await expect(listingRow(page).getByTestId(`plugin-uninstall-${LISTING.id}`)).toBeVisible({
     timeout: 60_000,
   });
@@ -430,6 +432,7 @@ export async function uninstallFromPage(page: Page) {
 export async function installFromPage(page: Page) {
   await page.getByTestId(`plugin-install-${LISTING.id}`).filter({ visible: true }).click();
   await page.getByTestId("plugin-install-confirm").click();
+  await approveClientPluginsInUi(page, ["directory-example"]);
   await expect(
     page.getByRole("button", { name: `Actions for ${LISTING.name}`, exact: true }),
   ).toBeVisible({ timeout: 60_000 });
@@ -497,12 +500,11 @@ async function sampleFramesDuring(
       }
       return match;
     };
-    const findOverviewCard = (tabsEl: Element | null, stacked: boolean): Element | null => {
+    const findOverviewCard = (tabsEl: Element | null): Element | null => {
       if (!tabsEl) return null;
-      const container = stacked
-        ? (tabsEl.closest('[style*="overflow"]')?.parentElement ??
-          tabsEl.parentElement?.parentElement?.parentElement)
-        : tabsEl.parentElement?.parentElement;
+      const container =
+        tabsEl.closest('[style*="overflow"]')?.parentElement ??
+        tabsEl.parentElement?.parentElement?.parentElement;
       if (!container) return null;
       const visibleChildren = Array.from(container.children).filter(isVisible);
       return visibleChildren[visibleChildren.length - 1] ?? null;
@@ -516,7 +518,7 @@ async function sampleFramesDuring(
       const skeletonEl = queryVisible('[data-testid="plugin-overview-skeleton"]');
       const licenseRect = roundRect(findVisibleText("License"));
       const relatedRect = roundRect(findVisibleText("Related plugins"));
-      const overviewCard = findOverviewCard(tabsEl, stacked);
+      const overviewCard = findOverviewCard(tabsEl);
       const overviewRect = roundRect(overviewCard);
 
       samples.push({
