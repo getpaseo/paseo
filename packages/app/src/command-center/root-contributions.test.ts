@@ -102,6 +102,16 @@ function matchIds(contributions: readonly CommandCenterContribution[], query: st
   return sections.flatMap((section) => section.results.map((result) => result.id));
 }
 
+function requireItemsSublist(
+  contribution: CommandCenterContribution,
+): Extract<NonNullable<CommandCenterContribution["sublist"]>, { kind: "items" }> {
+  expect(contribution.sublist?.kind).toBe("items");
+  if (contribution.sublist?.kind !== "items") {
+    throw new Error(`Expected items sublist on ${contribution.id}`);
+  }
+  return contribution.sublist;
+}
+
 describe("theme command center contribution", () => {
   function themeSource(): {
     value: ThemeCommandCenterSource;
@@ -179,13 +189,12 @@ describe("theme command center contribution", () => {
         testId: "command-center-change-theme",
       },
     });
-    expect(contribution.sublist?.kind).toBe("items");
-    if (contribution.sublist?.kind !== "items") return;
-    expect(contribution.sublist.id).toBe(COMMAND_CENTER_THEMES_SUBLIST_ID);
-    expect(contribution.sublist.title).toBe("Change theme");
-    expect(contribution.sublist.placeholder).toBe("Search themes...");
+    const sublist = requireItemsSublist(contribution);
+    expect(sublist.id).toBe(COMMAND_CENTER_THEMES_SUBLIST_ID);
+    expect(sublist.title).toBe("Change theme");
+    expect(sublist.placeholder).toBe("Search themes...");
     expect(
-      contribution.sublist.items.map((item) => ({
+      sublist.items.map((item) => ({
         id: item.id,
         selected: selected(item),
         testId: item.presentation.testId,
@@ -215,19 +224,19 @@ describe("theme command center contribution", () => {
       ["change-theme"],
     );
 
-    if (contribution.sublist?.kind !== "items") return;
-    expect(matchIds(contribution.sublist.items, "pure")).toEqual(["themes:built-in:pureBlack"]);
-    expect(matchIds(contribution.sublist.items, "dark")[0]).toBe("themes:built-in:dark");
+    const sublist = requireItemsSublist(contribution);
+    expect(matchIds(sublist.items, "pure")).toEqual(["themes:built-in:pureBlack"]);
+    expect(matchIds(sublist.items, "dark")[0]).toBe("themes:built-in:dark");
   });
 
-  it("selects a new theme and skips re-applying the already active theme", () => {
+  it("invokes select even when choosing an entry already marked active (e.g. System fallback)", () => {
     const fixture = themeSource();
     const contribution = buildThemeSublistContribution(fixture.value);
-    if (contribution.sublist?.kind !== "items") return;
+    const sublist = requireItemsSublist(contribution);
 
-    contribution.sublist.items[1].run?.();
-    contribution.sublist.items[2].run?.();
-    contribution.sublist.items[3].run?.();
-    expect(fixture.selectedIds).toEqual(["pureBlack", "catppuccin/theme/mocha"]);
+    sublist.items[1].run?.();
+    sublist.items[2].run?.();
+    sublist.items[3].run?.();
+    expect(fixture.selectedIds).toEqual(["dark", "pureBlack", "catppuccin/theme/mocha"]);
   });
 });

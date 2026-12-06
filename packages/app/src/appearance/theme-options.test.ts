@@ -41,6 +41,7 @@ describe("resolveThemeCatalog", () => {
   });
 
   it("marks the contributed plugin theme active when selected and falls back to System when missing", () => {
+    const selected: string[] = [];
     const withPlugin = resolveThemeCatalog({
       theme: "plugin",
       pluginThemes: [PLUGIN_THEME],
@@ -58,11 +59,13 @@ describe("resolveThemeCatalog", () => {
       pluginThemes: [],
       selectedPluginTheme: null,
       labelForBuiltIn: (name) => name,
-      onSelectBuiltIn: () => undefined,
+      onSelectBuiltIn: (name) => selected.push(name),
       onSelectPlugin: () => undefined,
     });
     expect(missingPlugin.filter((option) => option.selected).map((option) => option.id)).toEqual([
       "auto",
     ]);
+    missingPlugin.find((option) => option.id === "auto")?.select();
+    expect(selected).toEqual(["auto"]);
   });
 });

@@ -35,9 +35,7 @@ export function buildThemeSublistContribution(
     rank,
     keywords: option.keywords,
     visibility: "always",
-    run: () => {
-      if (!option.selected) option.select();
-    },
+    run: () => option.select(),
     presentation: {
       kind: "choice",
       path: [option.label],
