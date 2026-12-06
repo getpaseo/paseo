@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -79,9 +80,7 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
   } finally {
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    for (const target of fixture.cleanupPaths) {
-      rmSync(target, { recursive: true, force: true });
-    }
+    await removeTempPaths(fixture.cleanupPaths);
   }
 });
 
@@ -124,7 +123,7 @@ test("history search filters before pagination and keeps newest matches first", 
   } finally {
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    for (const target of fixture.cleanupPaths) rmSync(target, { recursive: true, force: true });
+    await removeTempPaths(fixture.cleanupPaths);
   }
 });
 
@@ -210,9 +209,7 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
     rawPeer?.close();
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    for (const target of fixture.cleanupPaths) {
-      rmSync(target, { recursive: true, force: true });
-    }
+    await removeTempPaths(fixture.cleanupPaths);
   }
 });
 
@@ -319,6 +316,14 @@ function seedStaleAgentFixture(): StaleAgentFixture {
 
 function writeJson(filePath: string, value: unknown): void {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+async function removeTempPaths(paths: readonly string[]): Promise<void> {
+  await Promise.all(
+    paths.map((target) =>
+      rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+    ),
+  );
 }
 
 interface AgentDirectoryEntrySummaryInput {
