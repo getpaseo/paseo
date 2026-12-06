@@ -62,6 +62,21 @@ describe("buildAgentAttentionNotificationPayload", () => {
     expect(body("see _italic_ here")).toBe("see italic here");
   });
 
+  it.each([
+    ["Updated _snake_case_name_ today.", "Updated snake_case_name today."],
+    ["_Use agent_manager.ts here._", "Use agent_manager.ts here."],
+  ])("removes outer emphasis from %s", (assistantMessage, expected) => {
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "finished",
+      serverId: "srv-1",
+      workspaceId: "workspace-1",
+      agentId: "agent-1",
+      assistantMessage,
+    });
+
+    expect(payload.body).toBe(expected);
+  });
+
   it("builds permission notifications from request details", () => {
     const payload = buildAgentAttentionNotificationPayload({
       reason: "permission",
