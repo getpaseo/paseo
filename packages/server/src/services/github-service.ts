@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import { resolve as resolvePath } from "node:path";
 import type { ChangeRequestSource } from "./change-request-source.js";
 import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
@@ -9,12 +11,14 @@ import {
 import { z } from "zod";
 import {
   isGitHubHost,
+  normalizeHost,
   parseGitHubRemoteIdentity,
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
+import { resolveGitRevParsePath } from "../utils/git-rev-parse-path.js";
 import {
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
@@ -147,6 +151,9 @@ const GITHUB_ENV = {
 // (e.g. a stalled network call) fails the same way across every forge.
 const GITHUB_COMMAND_TIMEOUT_MS = 30_000;
 const REPO_HOST_NULL_TTL_MS = 60_000;
+const REPO_VIEW_TTL_MS = 60 * 60 * 1_000;
+const REPO_VIEW_NOT_FOUND_TTL_MS = 5 * 60 * 1_000;
+const REPO_VIEW_CACHE_MAX_ENTRIES = 256;
 const GIT_ORIGIN_URL_READ_TIMEOUT_MS = 5_000;
 
 const LabelSchema = z.object({
@@ -1085,6 +1092,11 @@ interface CreateGitHubServiceOptions {
 }
 
 type PullRequestCheckRunNode = z.infer<typeof PullRequestCheckRunNodeSchema>;
+type GitHubRepoView = z.infer<typeof GitHubRepoViewSchema>;
+interface GitHubRepoViewResult {
+  value: GitHubRepoView | null;
+  ttlMs: number | null;
+}
 type PullRequestStatusContextNode = z.infer<typeof PullRequestStatusContextNodeSchema>;
 type CurrentPullRequestStatusItem = z.infer<typeof CurrentPullRequestStatusSchema>;
 type GitHubPullRequestFactsGraphql = z.infer<typeof GitHubPullRequestFactsGraphqlSchema>;
@@ -1184,6 +1196,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   >();
   const cache = new Map<string, CacheEntry>();
   const inFlight = new Map<string, InFlightCacheEntry>();
+  const repoViews = new Map<string, { value: GitHubRepoView | null; expiresAt: number }>();
+  const repoViewLoads = new Map<string, Promise<GitHubRepoView | null>>();
   const pollTargets = new Map<string, GitHubPollTarget>();
   const checkLogTailCache = new Map<string, { logTail: string; logTruncated: boolean }>();
   // Rollup nodes for merged/closed PRs keyed by repo#number@headOid: their
@@ -1271,6 +1285,66 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       force: params.readOptions?.force === true,
     });
     return request;
+  }
+
+  async function getGitHubRepoView(input: GitHubRepoViewOptions): Promise<GitHubRepoView | null> {
+    const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
+    const scope = input.repo
+      ? ["repo", input.repo.trim().toLowerCase()]
+      : await resolveGitHubRepoViewScope(input.cwd);
+    const key = scope ? stableStringify([normalizeHost(host), scope]) : null;
+    const entry = key ? repoViews.get(key) : undefined;
+    if (key && entry && entry.expiresAt > deps.now()) {
+      repoViews.delete(key);
+      repoViews.set(key, entry);
+      return structuredClone(entry.value);
+    }
+    if (key) repoViews.delete(key);
+    const existing = key ? repoViewLoads.get(key) : undefined;
+    if (existing) return structuredClone(await existing);
+
+    const request = readGitHubRepoView(input)
+      .then(
+        (value): GitHubRepoViewResult => ({
+          value,
+          ttlMs: value.owner?.login && value.name ? REPO_VIEW_TTL_MS : null,
+        }),
+      )
+      .catch((error: unknown): GitHubRepoViewResult => {
+        if (
+          error instanceof GitHubEnterpriseHostProbeError ||
+          error instanceof GitHubCliMissingError ||
+          isGitHubAuthenticationError(error)
+        ) {
+          throw error;
+        }
+        // Preserve the optional lookup's fallback without retaining transient failures.
+        return {
+          value: null,
+          ttlMs: isGitHubRepositoryNotFoundError(error) ? REPO_VIEW_NOT_FOUND_TTL_MS : null,
+        };
+      })
+      .then(({ value, ttlMs: repoTtlMs }) => {
+        if (key && repoTtlMs !== null) {
+          repoViews.delete(key);
+          repoViews.set(key, {
+            value,
+            expiresAt: deps.now() + repoTtlMs,
+          });
+          while (repoViews.size > REPO_VIEW_CACHE_MAX_ENTRIES) {
+            const oldestKey = repoViews.keys().next().value;
+            if (!oldestKey) break;
+            repoViews.delete(oldestKey);
+          }
+        }
+        return value;
+      })
+      .finally(() => {
+        if (key && repoViewLoads.get(key) === request) repoViewLoads.delete(key);
+      });
+    if (key) repoViewLoads.set(key, request);
+    // Each caller owns its snapshot, including callers sharing an in-flight read.
+    return structuredClone(await request);
   }
 
   function resolveRepoHostCached(cwd: string): Promise<string | null> {
@@ -2460,6 +2534,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             headRepositoryOwner: input.headRepositoryOwner,
             currentBranch: input.currentBranch,
             resolveOriginRepo: () => resolveRepoSlugCached(input.cwd),
+            getRepoView: (repo) => getGitHubRepoView({ cwd: input.cwd, repo, run }),
             run,
           });
           return addCurrentPullRequestGithubFacts({ cwd: input.cwd, status, run });
@@ -3316,11 +3391,12 @@ function isGitHubRateLimitError(error: unknown): boolean {
 async function loadCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
     resolveOriginRepo(): Promise<string | null>;
+    getRepoView(repo?: string): Promise<GitHubRepoView | null>;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
-  let repoRead: ReturnType<typeof getGitHubRepoView> | undefined;
-  const readRepo = () => (repoRead ??= getGitHubRepoView(options));
+  let repoRead: Promise<GitHubRepoView | null> | undefined;
+  const readRepo = () => (repoRead ??= options.getRepoView());
   const status = await resolveCurrentPullRequestView({ ...options, readRepo });
   if (!status || status.state === "open") {
     return status;
@@ -3331,7 +3407,7 @@ async function loadCurrentPullRequestView(
   const repoName = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
   const origin =
     originRepo && originRepo.toLowerCase() !== repoName?.toLowerCase()
-      ? await getGitHubRepoView({ ...options, repo: originRepo })
+      ? await options.getRepoView(originRepo)
       : await readRepo();
   return isOnDefaultBranch(options, origin?.defaultBranchRef?.name) ? null : status;
 }
@@ -3671,24 +3747,48 @@ async function readGitHubRepoView(
   });
 }
 
-async function getGitHubRepoView(
-  options: GitHubRepoViewOptions,
-): Promise<z.infer<typeof GitHubRepoViewSchema> | null> {
+async function resolveGitHubRepoViewScope(cwd: string): Promise<string[] | null> {
+  const gitOptions = {
+    cwd,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+  };
+  const commonDir = await runGitCommand(["rev-parse", "--git-common-dir"], gitOptions)
+    .then(({ stdout }) => resolveGitRevParsePath(cwd, stdout))
+    .catch(() => null);
   try {
-    return await readGitHubRepoView(options);
-  } catch (error) {
-    // A missing CLI or an auth failure must surface as its typed class so the
-    // caller reports the real problem; only a genuine "not a resolvable repo"
-    // (gh command failure / malformed output) degrades to null.
-    if (
-      error instanceof GitHubEnterpriseHostProbeError ||
-      error instanceof GitHubCliMissingError ||
-      isGitHubAuthenticationError(error)
-    ) {
-      throw error;
-    }
+    // gh may select upstream or a remote marked by `gh repo set-default`.
+    // Read all remote URLs and selection markers so changing either misses
+    // the old entry, even without a service-wide invalidation.
+    const { stdout } = await runGitCommand(
+      ["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"],
+      { ...gitOptions, acceptExitCodes: [0, 1] },
+    );
+    const directory = commonDir
+      ? await realpath(commonDir).catch(() => commonDir)
+      : resolvePath(cwd);
+    return [commonDir ? "common-dir" : "cwd", directory, stdout.trim()];
+  } catch {
+    // Without the remote configuration, a cwd-only cache could survive a
+    // remote change. Keep the lookup working but do not reuse its result.
     return null;
   }
+}
+
+function isGitHubRepositoryNotFoundError(error: unknown): boolean {
+  if (!(error instanceof GitHubCommandError) || error.exitCode === null || error.exitCode <= 0) {
+    return false;
+  }
+  // Cache only definitive resolution failures. Any additional diagnostic
+  // (auth, rate limit, timeout, or server failure) must remain retryable.
+  return error.stderr
+    .trim()
+    .split(/\r?\n/)
+    .every((line) =>
+      /^(?:GraphQL:\s*)?Could not resolve to a Repository(?: with the name '[^'\r\n]+')?\.?(?: \(repository\))?$/i.test(
+        line.trim(),
+      ),
+    );
 }
 
 function parseCurrentPullRequestCandidate(

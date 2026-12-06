@@ -5551,3 +5551,528 @@ it("re-resolves gh and retries when the previously cached executable disappears"
   expect(secondResult.featuresEnabled).toBe(true);
   expect(seenExecutablePaths).toEqual(["/first/bin/gh", "/first/bin/gh", "/second/bin/gh"]);
 });
+
+describe("repository metadata cache", () => {
+  let root: string;
+  let cwd: string;
+
+  beforeEach(() => {
+    vi.useRealTimers();
+    root = mkdtempSync(join(tmpdir(), "github-repo-cache-"));
+    cwd = join(root, "repo");
+    execFileSync("git", ["init", cwd], { stdio: "pipe" });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/repo.git"], {
+      cwd,
+      stdio: "pipe",
+    });
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Initial commit",
+      ],
+      { cwd, stdio: "pipe" },
+    );
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function addWorktree(name: string): string {
+    const worktree = join(root, name);
+    execFileSync("git", ["worktree", "add", "--detach", worktree], { cwd, stdio: "pipe" });
+    return worktree;
+  }
+
+  function createMetadataRunner(
+    input: {
+      readRepo?: GitHubCommandRunner;
+      currentPr?: string;
+    } = {},
+  ) {
+    const calls: RunnerCall[] = [];
+    const runner: GitHubCommandRunner = async (args, options) => {
+      calls.push({ args, cwd: options.cwd, envOverlay: options.envOverlay });
+      if (args[0] === "repo") {
+        if (input.readRepo) return input.readRepo(args, options);
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "acme" },
+            name: "repo",
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[1] === "view") {
+        if (input.currentPr) return { stdout: input.currentPr, stderr: "" };
+        throw noPullRequestError(args);
+      }
+      if (args[0] === "api") return { stdout: "{}", stderr: "" };
+      return { stdout: "[]", stderr: "" };
+    };
+    return { calls, runner };
+  }
+
+  function createMetadataService(runner: GitHubCommandRunner) {
+    return createGitHubService({
+      runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+    });
+  }
+
+  function metadataCalls(calls: RunnerCall[]): RunnerCall[] {
+    return calls.filter((call) => call.args[0] === "repo");
+  }
+
+  const mergedPr = JSON.stringify({
+    number: 7,
+    url: "https://github.com/upstream/repo/pull/7",
+    title: "Merged change",
+    state: "MERGED",
+    mergedAt: "2026-04-01T00:00:00Z",
+    headRefName: "main",
+    headRepositoryOwner: { login: "acme" },
+  });
+
+  it("shares repository metadata across worktrees and later PR status polls", async () => {
+    const worktree = addWorktree("worktree");
+    const runner = createMetadataRunner();
+    let now = 0;
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      now: () => now,
+    });
+
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd, headRef: "feature" }),
+    ).resolves.toBeNull();
+    now = 120_000;
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: worktree, headRef: "feature" }),
+    ).resolves.toBeNull();
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd, headRef: "feature" }),
+    ).resolves.toBeNull();
+
+    expect(runner.calls.filter((call) => call.args[0] === "repo")).toHaveLength(1);
+    expect(
+      currentPullRequestStatusCalls(runner.calls).filter((call) => call.args[1] === "view"),
+    ).toHaveLength(3);
+  });
+
+  it("coalesces a wave of 24 worktrees into one in-flight metadata read", async () => {
+    const worktrees = Array.from({ length: 24 }, (_, index) => addWorktree(`worktree-${index}`));
+    const deferred = createDeferredRunner();
+    let signalStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const runner = createMetadataRunner({
+      currentPr: mergedPr,
+      readRepo: (args, options) => {
+        signalStarted();
+        return deferred.runner(args, options);
+      },
+    });
+    const service = createGitHubService({
+      runner: runner.runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/repo",
+    });
+    const reads = worktrees.map((worktree) =>
+      service.getCurrentPullRequestStatus({
+        cwd: worktree,
+        headRef: "main",
+        currentBranch: "main",
+        headRepositoryOwner: "acme",
+      }),
+    );
+    await started;
+    await flushMicrotasks();
+    expect(metadataCalls(runner.calls)).toHaveLength(1);
+    deferred.resolveNext(
+      JSON.stringify({
+        owner: { login: "acme" },
+        name: "repo",
+        defaultBranchRef: { name: "main" },
+      }),
+    );
+    await expect(Promise.all(reads)).resolves.toEqual(Array(24).fill(null));
+    expect(metadataCalls(runner.calls)).toHaveLength(1);
+  });
+
+  it("expires successful metadata after one hour, independently of PR status TTL", async () => {
+    let now = 0;
+    const runner = createMetadataRunner();
+    const service = createGitHubService({
+      runner: runner.runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      now: () => now,
+    });
+    const lookup = { cwd, headRef: "feature" };
+    await service.getCurrentPullRequestStatus(lookup);
+    now = 60 * 60 * 1_000 - 1;
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls)).toHaveLength(1);
+    now += 1;
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls)).toHaveLength(2);
+  });
+
+  it("does not share an implicit lookup with an explicit origin lookup", async () => {
+    const runner = createMetadataRunner({
+      currentPr: JSON.stringify({
+        ...JSON.parse(mergedPr),
+        headRepositoryOwner: { login: "upstream" },
+      }),
+      readRepo: async (args) => ({
+        stdout: JSON.stringify({
+          owner: { login: args[2] === "--json" ? "upstream" : "acme" },
+          name: "repo",
+          defaultBranchRef: { name: args[2] === "--json" ? "trunk" : "main" },
+        }),
+        stderr: "",
+      }),
+    });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "main", currentBranch: "main" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(metadataCalls(runner.calls).map((call) => call.args[2])).toEqual([
+      "--json",
+      "acme/repo",
+    ]);
+  });
+
+  it("normalizes explicit repo names while keeping different repos isolated", async () => {
+    let repo = "ACME/Repo";
+    const runner = createMetadataRunner({ currentPr: mergedPr });
+    const service = createGitHubService({
+      runner: runner.runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => repo,
+    });
+    const lookup = { cwd, headRef: "main", currentBranch: "main", headRepositoryOwner: "acme" };
+    await service.getCurrentPullRequestStatus(lookup);
+    service.invalidate({ cwd });
+    repo = "acme/repo";
+    await service.getCurrentPullRequestStatus(lookup);
+    service.invalidate({ cwd });
+    repo = "upstream/repo";
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls).map((call) => call.args[2])).toEqual([
+      "ACME/Repo",
+      "upstream/repo",
+    ]);
+  });
+
+  it.each([false, true])("isolates hosts for an explicit repo: %s", async (explicit) => {
+    const worktree = addWorktree("enterprise-worktree");
+    const runner = createMetadataRunner(explicit ? { currentPr: mergedPr } : {});
+    const service = createGitHubService({
+      runner: runner.runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async (path) => (path === cwd ? null : "github.example.com"),
+      resolveRepoSlug: async () => "acme/repo",
+    });
+    const lookup = {
+      headRef: "main",
+      currentBranch: "main",
+      ...(explicit ? { headRepositoryOwner: "acme" } : {}),
+    };
+    await service.getCurrentPullRequestStatus({ ...lookup, cwd });
+    await service.getCurrentPullRequestStatus({ ...lookup, cwd: worktree });
+    expect(
+      metadataCalls(runner.calls).map((call) => call.envOverlay?.GH_HOST ?? "github.com"),
+    ).toEqual(["github.com", "github.example.com"]);
+  });
+
+  it.each([
+    ["set-url", "origin", "https://github.com/other/repo.git"],
+    ["add", "upstream", "https://github.com/upstream/repo.git"],
+  ])("refreshes metadata after remote %s without invalidation", async (...remoteArgs) => {
+    const runner = createMetadataRunner();
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await service.getCurrentPullRequestStatus(lookup);
+    execFileSync("git", ["remote", ...remoteArgs], { cwd, stdio: "pipe" });
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls)).toHaveLength(2);
+  });
+
+  it("refreshes metadata when the gh default remote changes", async () => {
+    const runner = createMetadataRunner();
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await service.getCurrentPullRequestStatus(lookup);
+    execFileSync("git", ["config", "remote.origin.gh-resolved", "base"], { cwd, stdio: "pipe" });
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls)).toHaveLength(2);
+  });
+
+  it("keeps unrelated repositories with identical remote URLs separate", async () => {
+    const other = join(root, "other");
+    execFileSync("git", ["init", other], { stdio: "pipe" });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/repo.git"], {
+      cwd: other,
+      stdio: "pipe",
+    });
+    const runner = createMetadataRunner();
+    const service = createMetadataService(runner.runner);
+    await service.getCurrentPullRequestStatus({ cwd, headRef: "feature" });
+    await service.getCurrentPullRequestStatus({ cwd: other, headRef: "feature" });
+    expect(metadataCalls(runner.calls)).toHaveLength(2);
+  });
+
+  it("falls back to cwd when a git common directory cannot be resolved", async () => {
+    const first = join(root, "outside-first");
+    const second = join(root, "outside-second");
+    mkdirSync(first);
+    mkdirSync(second);
+    const runner = createMetadataRunner();
+    const service = createMetadataService(runner.runner);
+    await service.getCurrentPullRequestStatus({ cwd: first, headRef: "feature" });
+    await service.getCurrentPullRequestStatus({ cwd: first, headRef: "feature" });
+    await service.getCurrentPullRequestStatus({ cwd: second, headRef: "feature" });
+    expect(metadataCalls(runner.calls)).toHaveLength(2);
+  });
+
+  it("retries without caching when remote configuration cannot be read", async () => {
+    const missing = join(root, "missing");
+    const runner = createMetadataRunner();
+    const service = createMetadataService(runner.runner);
+    await service.getCurrentPullRequestStatus({ cwd: missing, headRef: "feature" });
+    await service.getCurrentPullRequestStatus({ cwd: missing, headRef: "feature" });
+    expect(metadataCalls(runner.calls)).toHaveLength(2);
+  });
+
+  it("caches repository-not-found for five minutes and retries at expiry", async () => {
+    let now = 0;
+    const error = new GitHubCommandError({
+      args: ["repo", "view"],
+      cwd,
+      exitCode: 1,
+      stderr: "GraphQL: Could not resolve to a Repository with the name 'acme/repo'.",
+    });
+    const readRepo = vi
+      .fn<GitHubCommandRunner>()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue({
+        stdout: JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
+        stderr: "",
+      });
+    const runner = createMetadataRunner({ readRepo });
+    const service = createGitHubService({
+      runner: runner.runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      now: () => now,
+    });
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    now = 5 * 60 * 1_000 - 1;
+    await expect(
+      service.getCurrentPullRequestStatus({ ...lookup, cwd: addWorktree("missing-worktree") }),
+    ).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(1);
+    now += 1;
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(readRepo).toHaveBeenCalledTimes(2);
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes not-found even when the repository name mentions tokens or networking", async () => {
+    const error = new GitHubCommandError({
+      args: ["repo", "view"],
+      cwd,
+      exitCode: 1,
+      stderr:
+        "GraphQL: Could not resolve to a Repository with the name 'acme/network-token-rate-limit'. (repository)",
+    });
+    const readRepo = vi.fn<GitHubCommandRunner>().mockRejectedValue(error);
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd, headRef: "feature" }),
+    ).resolves.toBeNull();
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd, headRef: "feature" }),
+    ).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves auth classification and retries a mixed not-found/auth diagnostic", async () => {
+    const error = new GitHubCommandError({
+      args: ["repo", "view"],
+      cwd,
+      exitCode: 1,
+      stderr: "GraphQL: Could not resolve to a Repository\nHTTP 401: Bad credentials",
+    });
+    const readRepo = vi.fn<GitHubCommandRunner>().mockRejectedValue(error);
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).rejects.toBeInstanceOf(
+      GitHubAuthenticationError,
+    );
+    await expect(service.getCurrentPullRequestStatus(lookup)).rejects.toMatchObject({
+      stderr: error.stderr,
+    });
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("degrades malformed repo output to null and retries immediately", async () => {
+    const readRepo = vi
+      .fn<GitHubCommandRunner>()
+      .mockResolvedValue({ stdout: "not-json", stderr: "" });
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retain incomplete repository metadata for the positive TTL", async () => {
+    const readRepo = vi.fn<GitHubCommandRunner>().mockResolvedValue({ stdout: "{}", stderr: "" });
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    "API rate limit exceeded",
+    "GraphQL: API rate limit already exhausted",
+    "error connecting to api.github.com",
+    "could not resolve host: github.com",
+    "request timed out",
+    "HTTP 503: Service Unavailable",
+    "none of the git remotes configured for this repository point to a known GitHub host",
+    "GraphQL: Could not resolve to a Repository\nHTTP 403: Forbidden",
+    "GraphQL: Could not resolve to a Repository\nAPI rate limit exceeded",
+    "GraphQL: Could not resolve to a Repository\nHTTP 502: Bad Gateway",
+  ])("degrades %s to null and retries metadata immediately", async (stderr) => {
+    const error = new GitHubCommandError({ args: ["repo", "view"], cwd, exitCode: 1, stderr });
+    const readRepo = vi.fn<GitHubCommandRunner>().mockRejectedValue(error);
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    "error connecting to api.github.com",
+    "request timed out",
+    "HTTP 503: Service Unavailable",
+    "API rate limit exceeded",
+    "none of the git remotes configured for this repository point to a known GitHub host",
+  ])("preserves a merged PR when optional repository metadata fails with %s", async (stderr) => {
+    const error = new GitHubCommandError({ args: ["repo", "view"], cwd, exitCode: 1, stderr });
+    const readRepo = vi.fn<GitHubCommandRunner>().mockRejectedValue(error);
+    const runner = createMetadataRunner({ readRepo, currentPr: mergedPr });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "main", currentBranch: "main", headRepositoryOwner: "acme" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toMatchObject({
+      number: 7,
+      state: "merged",
+    });
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toMatchObject({
+      number: 7,
+      state: "merged",
+    });
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers metadata immediately after a transient failure and caches the success", async () => {
+    const error = new GitHubCommandError({
+      args: ["repo", "view"],
+      cwd,
+      exitCode: 1,
+      stderr: "error connecting to api.github.com",
+    });
+    const readRepo = vi
+      .fn<GitHubCommandRunner>()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue({
+        stdout: JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
+        stderr: "",
+      });
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(1);
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(2);
+    await expect(service.getCurrentPullRequestStatus(lookup)).resolves.toBeNull();
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    new GitHubCliMissingError(),
+    new GitHubAuthenticationError({ stderr: "To authenticate, run gh auth login" }),
+    new GitHubAuthenticationError({ stderr: "The token has expired" }),
+  ])("does not negative-cache a typed $name", async (error) => {
+    const readRepo = vi.fn<GitHubCommandRunner>().mockRejectedValue(error);
+    const runner = createMetadataRunner({ readRepo });
+    const service = createMetadataService(runner.runner);
+    const lookup = { cwd, headRef: "feature" };
+    await expect(service.getCurrentPullRequestStatus(lookup)).rejects.toBe(error);
+    await expect(service.getCurrentPullRequestStatus(lookup)).rejects.toBe(error);
+    expect(readRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts old repository metadata at the capacity limit", async () => {
+    let repo = "acme/repo-0";
+    const runner = createMetadataRunner({ currentPr: mergedPr });
+    const service = createGitHubService({
+      runner: runner.runner,
+      ttlMs: 0,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => repo,
+    });
+    const lookup = { cwd, headRef: "main", currentBranch: "main", headRepositoryOwner: "acme" };
+    for (let index = 0; index < 257; index++) {
+      repo = `acme/repo-${index}`;
+      service.invalidate({ cwd });
+      await service.getCurrentPullRequestStatus(lookup);
+    }
+    expect(metadataCalls(runner.calls)).toHaveLength(257);
+    repo = "acme/repo-256";
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls)).toHaveLength(257);
+    repo = "acme/repo-0";
+    service.invalidate({ cwd });
+    await service.getCurrentPullRequestStatus(lookup);
+    expect(metadataCalls(runner.calls)).toHaveLength(258);
+  });
+});
