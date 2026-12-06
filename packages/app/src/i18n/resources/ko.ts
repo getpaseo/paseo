@@ -1353,12 +1353,14 @@ export const ko: TranslationResources = {
         created: "생성일",
         manual: "수동",
         lastPrompt: "마지막 프롬프트",
+        statusChange: "상태 변경",
         updateHost: "작업 공간을 정렬하려면 호스트를 업데이트하세요",
       },
       grouping: {
         label: "그룹화",
         project: "프로젝트",
         status: "상태",
+        none: "없음",
         labels: "레이블",
       },
       titleSource: {

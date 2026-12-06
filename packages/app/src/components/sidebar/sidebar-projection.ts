@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
+import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
 import {
   splitPinnedSidebarGroups,
   type PinnedSidebarGroups,
@@ -20,6 +21,9 @@ import {
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import { resolveUngroupedSort, type SidebarSort } from "./sidebar-sort";
+
+const UNGROUPED_GROUP_KEY = "all";
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
@@ -43,6 +47,7 @@ export interface SidebarProjectionInput {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
+  workspaceSort: SidebarSort;
   pinnedCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
@@ -79,7 +84,8 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     sections.push(
       ...workspaceGroups.map((group) => ({
         workspaces: group.rows,
-        collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
+        // A headerless group has no control to collapse it.
+        collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
       })),
     );
   }
@@ -92,7 +98,10 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   };
 }
 
-/** Project mode keeps its project headers and groups nothing; status mode groups the rows. */
+/**
+ * Project mode keeps its project headers and groups nothing; status mode groups the rows; no
+ * grouping puts every row in one group that has no header.
+ */
 function buildWorkspaceGroups(
   input: SidebarProjectionInput,
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
@@ -104,5 +113,20 @@ function buildWorkspaceGroups(
       return statusWorkspaceGroups(
         buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
       );
+    case "none":
+      return unpinnedWorkspaces.length === 0
+        ? []
+        : [
+            {
+              key: UNGROUPED_GROUP_KEY,
+              label: "",
+              rows: sortUngroupedWorkspaces(
+                unpinnedWorkspaces,
+                resolveUngroupedSort(input.workspaceSort),
+                input.projectNamesByViewKey,
+              ),
+              leading: null,
+            },
+          ];
   }
 }

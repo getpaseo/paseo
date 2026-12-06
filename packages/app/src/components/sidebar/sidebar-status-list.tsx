@@ -219,7 +219,9 @@ export function SidebarStatusWorkspaceList({
         }
       }
       for (const group of current.groups) {
-        if (current.collapsedWorkspaceGroupKeys.has(group.key) || group.rows.length === 0) {
+        const collapsed =
+          group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key);
+        if (collapsed || group.rows.length === 0) {
           continue;
         }
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
@@ -429,7 +431,7 @@ const STATUS_GROUP_VISIBILITY = {
 
 function StatusGroupRows({
   group,
-  collapsed,
+  collapsed: collapsedByHeader,
   workspacesExpanded,
   onToggleWorkspacesExpanded,
   projectIconByProjectViewKey,
@@ -453,6 +455,9 @@ function StatusGroupRows({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  // A group with no header has nothing to collapse it with.
+  const hasHeader = group.leading !== null;
+  const collapsed = hasHeader && collapsedByHeader;
   const toggleWorkspacesExpanded = useCallback(
     () => onToggleWorkspacesExpanded(group.key),
     [group.key, onToggleWorkspacesExpanded],
@@ -489,7 +494,9 @@ function StatusGroupRows({
 
   return (
     <View style={collapsed ? undefined : styles.statusGroupBlockExpanded}>
-      <StatusGroupHeader group={group} collapsed={collapsed} />
+      {group.leading ? (
+        <StatusGroupHeader group={group} leading={group.leading} collapsed={collapsed} />
+      ) : null}
       {!collapsed ? (
         <View
           style={styles.statusWorkspaceListContainer}
@@ -535,9 +542,11 @@ function buildStatusRowProjectPresentation({
 
 function StatusGroupHeader({
   group,
+  leading,
   collapsed,
 }: {
   group: SidebarWorkspaceGroup;
+  leading: NonNullable<SidebarWorkspaceGroup["leading"]>;
   collapsed: boolean;
 }) {
   const { t } = useTranslation();
@@ -570,7 +579,7 @@ function StatusGroupHeader({
         <View style={styles.statusGroupRowLeft}>
           <View style={styles.statusGroupLeadingVisualSlot}>
             <StatusGroupLeadingVisual
-              leading={group.leading}
+              leading={leading}
               collapsed={collapsed}
               showChevron={isHovered}
             />
@@ -591,7 +600,7 @@ function StatusGroupLeadingVisual({
   collapsed,
   showChevron,
 }: {
-  leading: SidebarWorkspaceGroup["leading"];
+  leading: NonNullable<SidebarWorkspaceGroup["leading"]>;
   collapsed: boolean;
   showChevron: boolean;
 }) {
