@@ -21,7 +21,7 @@ import {
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
-import { resolveUngroupedSort, type SidebarSort } from "./sidebar-sort";
+import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
 
@@ -48,6 +48,8 @@ export interface SidebarProjectionInput {
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
   workspaceSort: SidebarSort;
+  /** False when a host predates the Created and Last prompt times. */
+  workspaceSortSupported: boolean;
   pinnedCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
@@ -122,7 +124,7 @@ function buildWorkspaceGroups(
               label: "",
               rows: sortUngroupedWorkspaces(
                 unpinnedWorkspaces,
-                resolveUngroupedSort(input.workspaceSort),
+                resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
                 input.projectNamesByViewKey,
               ),
               leading: null,

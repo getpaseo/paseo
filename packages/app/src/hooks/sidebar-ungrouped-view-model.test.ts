@@ -174,6 +174,18 @@ describe("sortUngroupedWorkspaces", () => {
     ]);
   });
 
+  it("orders by name when the hosts cannot supply the sort times", () => {
+    const rows = [
+      ws({ workspaceKey: "srv:2", name: "Zulu", createdAt: d("2026-03-01T00:00:00Z") }),
+      ws({ workspaceKey: "srv:1", name: "Alpha", createdAt: d("2026-01-01T00:00:00Z") }),
+    ];
+
+    expect(keys(sortUngroupedWorkspaces(rows, undefined, projectNames))).toEqual([
+      "srv:1",
+      "srv:2",
+    ]);
+  });
+
   it("does not reorder the input", () => {
     const rows = [
       ws({ workspaceKey: "srv:old", createdAt: d("2026-01-01T00:00:00Z") }),

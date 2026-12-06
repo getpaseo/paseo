@@ -89,6 +89,7 @@ function projectionInput(options?: {
     projectNamesByViewKey: new Map([["project", "Project"]]),
     groupMode: options?.groupMode ?? ("project" as const),
     workspaceSort: options?.workspaceSort ?? ("created" as const),
+    workspaceSortSupported: true,
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
     collapsedProjectKeys: new Set<string>(),
     collapsedWorkspaceGroupKeys: new Set<string>(),
@@ -188,6 +189,8 @@ describe("buildSidebarProjection", () => {
       const pinned = makeWorkspace("pinned", "running");
       const old = makeWorkspace("old", "done");
       const recent = makeWorkspace("recent", "done");
+      old.entry.name = "alpha";
+      recent.entry.name = "zulu";
       old.entry.createdAt = new Date("2026-01-01T00:00:00Z");
       old.entry.statusEnteredAt = new Date("2026-03-02T00:00:00Z");
       recent.entry.createdAt = new Date("2026-02-01T00:00:00Z");
@@ -223,6 +226,15 @@ describe("buildSidebarProjection", () => {
       const byStatusChange = buildSidebarProjection(ungroupedInput("statusChange"));
 
       expect(rowIds(byStatusChange.workspaceGroups[0]?.rows)).toEqual(["old", "recent"]);
+    });
+
+    it("orders by name when a host cannot supply the sort times", () => {
+      const projection = buildSidebarProjection({
+        ...ungroupedInput("created"),
+        workspaceSortSupported: false,
+      });
+
+      expect(rowIds(projection.workspaceGroups[0]?.rows)).toEqual(["old", "recent"]);
     });
 
     it("reads a stored sort this grouping does not offer as Created", () => {
