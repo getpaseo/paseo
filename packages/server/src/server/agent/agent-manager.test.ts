@@ -17835,6 +17835,116 @@ test("turn capture does not start a prompt canceled before baseline capture fini
   }
 });
 
+test("turn capture preserves a replacement baseline after Stop rescues a pending start", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "agent-turn-capture-replacement-"));
+  const cwd = join(scratch, "repo");
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-b", "main");
+  const file = join(cwd, "file.txt");
+  writeFileSync(file, "before canceled turn\n");
+
+  const firstPersistStarted = deferred<void>();
+  const releaseFirstPersist = deferred<void>();
+  const replacementCaptured = deferred<void>();
+  const interrupted = deferred<void>();
+  const baselines = new Set<string>();
+  const registry = new (class extends AgentStorage {
+    override async applySnapshot(...args: Parameters<AgentStorage["applySnapshot"]>) {
+      const commit = args[0].pendingTurnBaseline?.commit;
+      if (commit && !baselines.has(commit)) {
+        baselines.add(commit);
+        if (baselines.size === 1) {
+          firstPersistStarted.resolve();
+          await releaseFirstPersist.promise;
+        }
+      }
+      await super.applySnapshot(...args);
+    }
+  })(join(scratch, "agents"), logger);
+  const start = vi.fn(async () => {
+    writeFileSync(file, "after replacement\n");
+    return { turnId: "replacement" };
+  });
+  const session = new (class extends TestAgentSession {
+    override startTurn = start;
+    override async interrupt() {
+      interrupted.resolve();
+    }
+  })({ provider: "codex", cwd });
+  const client = new (class extends TestAgentClient {
+    override async createSession() {
+      return session;
+    }
+  })();
+  let captures = 0;
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry,
+    latestTurnChangesEnabled: true,
+    captureTurnTree: async (...args) => {
+      const ordinal = ++captures;
+      const snapshot = await turnChanges.captureTurnTree(...args);
+      if (ordinal === 2) replacementCaptured.resolve();
+      return snapshot;
+    },
+    rescueTimeouts: { interruptSessionMs: 10 },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  const canceled = drainAsyncGenerator(manager.streamAgent(agent.id, "canceled"));
+  const canceledDone = canceled.catch(() => undefined);
+  let replacement: Promise<void> | undefined;
+  let stop: ReturnType<AgentManager["cancelAgentRun"]> | undefined;
+  try {
+    await firstPersistStarted.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    stop = manager.cancelAgentRun(agent.id);
+    await interrupted.promise;
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(stop).resolves.toEqual({ status: "settled" });
+    vi.useRealTimers();
+
+    writeFileSync(file, "before replacement\n");
+    const run = drainAsyncGenerator(manager.streamAgent(agent.id, "replacement"));
+    replacement = run.catch(() => undefined);
+    await replacementCaptured.promise;
+    // Let the replacement's capture continuation run while persistence of the first baseline is held.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(baselines.size).toBe(1);
+    expect(start).not.toHaveBeenCalled();
+
+    releaseFirstPersist.resolve();
+    await canceled;
+    await manager.waitForAgentRunStart(agent.id);
+    const [, replacementBaseline] = [...baselines];
+    const refs = () =>
+      git("for-each-ref", "--format=%(objectname) %(refname)", "refs/paseo/turn-changes/");
+    expect(replacementBaseline).toEqual(expect.any(String));
+    expect(refs()).toMatch(new RegExp(`^${replacementBaseline} .*?/pending\n$`));
+    expect(start).toHaveBeenCalledExactlyOnceWith("replacement", undefined);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "replacement" });
+    await run;
+    const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+    expect(changes).toMatchObject({ turnId: "replacement", before: replacementBaseline });
+    expect(git("show", `${changes!.before}:file.txt`)).toBe("before replacement\n");
+    expect(git("show", `${changes!.after}:file.txt`)).toBe("after replacement\n");
+    expect(refs()).not.toContain("/pending");
+  } finally {
+    releaseFirstPersist.resolve();
+    vi.useRealTimers();
+    await stop;
+    await manager.closeAgent(agent.id);
+    await canceledDone;
+    await replacement;
+    await manager.flush();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test("turn capture leaves queued watch updates withdrawable until provider handoff", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-turn-capture-withdraw-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: workdir, encoding: "utf8" });

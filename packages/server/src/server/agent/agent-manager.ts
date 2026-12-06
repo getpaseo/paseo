@@ -1265,6 +1265,7 @@ export class AgentManager {
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
+  private readonly turnBaselinePinTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
@@ -4871,13 +4872,22 @@ export class AgentManager {
   private async tryCaptureTurnBaseline(agent: ActiveManagedAgent, run: PendingForegroundRun) {
     try {
       const before = await this.captureTurnTree(agent.cwd);
-      if (!before || run.settled || run.cancelRequested) return null;
-      // Record the exact checkout and object before Git pins it, even if the provider has yet
-      // to accept the turn. Startup can now recover the ref if the daemon exits at either step.
-      agent.pendingTurnBaseline = before;
-      await this.persistSnapshot(agent);
-      await retainTurnBaseline(before.checkoutRoot, agent.id, before.commit);
-      return before;
+      if (!before) return null;
+      // Stop can settle a pending start while its pin is in flight. Serialize pins for the
+      // shared ref so a replacement cannot be overtaken. Late cleanup checks the commit ID.
+      return await this.runQueuedMutation(this.turnBaselinePinTails, agent.id, async () => {
+        if (run.settled || run.cancelRequested) return null;
+        // Record the checkout and object before pinning, so startup can recover the ref.
+        agent.pendingTurnBaseline = before;
+        await this.persistSnapshot(agent);
+        if (run.settled || run.cancelRequested) {
+          agent.pendingTurnBaseline = null;
+          if (this.agents.get(agent.id) === agent) this.enqueueBackgroundPersist(agent);
+          return null;
+        }
+        await retainTurnBaseline(before.checkoutRoot, agent.id, before.commit);
+        return before;
+      });
     } catch (error) {
       this.logger.warn({ err: error, agentId: agent.id }, "Could not capture turn baseline");
       return null;
