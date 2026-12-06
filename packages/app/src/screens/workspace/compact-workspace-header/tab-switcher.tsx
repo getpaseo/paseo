@@ -532,11 +532,12 @@ const styles = StyleSheet.create((theme) => ({
   tabSwitcherFooterButton: {
     flex: 1,
   },
-  // Sized and stroked like the 16px header glyphs beside it (1.5 stroke on a 24 viewbox = 1px).
+  // Match the 16px header glyphs at default text size and give larger digits room to grow.
   tabCountBadge: {
     minWidth: 16,
-    height: 16,
+    minHeight: 16,
     paddingHorizontal: 2,
+    paddingVertical: 1,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.sm,
