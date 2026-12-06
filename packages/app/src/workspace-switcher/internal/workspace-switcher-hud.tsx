@@ -84,17 +84,6 @@ function formatReleaseModifierLabel(modifier: SwitcherReleaseModifier): string {
   }
 }
 
-function resolveActiveSwitcherRowId(
-  prefix: string,
-  itemCount: number,
-  selectedIndex: number,
-): string | undefined {
-  if (itemCount === 0 || selectedIndex < 0 || selectedIndex >= itemCount) {
-    return undefined;
-  }
-  return `${prefix}-row-${selectedIndex}`;
-}
-
 export function WorkspaceSwitcherHud() {
   const { t } = useTranslation();
   const snapshot = useSyncExternalStore(
@@ -227,11 +216,9 @@ export function WorkspaceSwitcherHud() {
     return null;
   }
 
-  const activeRowId = resolveActiveSwitcherRowId(
-    rowIdPrefix,
-    snapshot.items.length,
-    snapshot.selectedIndex,
-  );
+  const activeRowId = snapshot.items[snapshot.selectedIndex]
+    ? `${rowIdPrefix}-row-${snapshot.selectedIndex}`
+    : undefined;
 
   const releaseLabel =
     snapshot.mode === "hold" && snapshot.releaseModifier

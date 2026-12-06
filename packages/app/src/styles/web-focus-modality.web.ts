@@ -82,7 +82,15 @@ function finalizePendingTabCheck(): void {
   }
 }
 
-function isTabNavigationKey(event: KeyboardEvent): boolean {
+export interface FocusModalityKeyEvent {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  isComposing?: boolean;
+}
+
+export function isTabNavigationKey(event: FocusModalityKeyEvent): boolean {
   return (
     event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
   );

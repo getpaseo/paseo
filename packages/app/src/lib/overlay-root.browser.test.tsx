@@ -735,6 +735,20 @@ describe("an overlay registration covers the app while it holds focus", () => {
       expect(document.activeElement).toBe(first);
       expect(isWebKeyboardFocusNavActive()).toBe(true);
 
+      // Ctrl+Tab at the end of an overlay's focus order must not wrap focus or light up focus rings.
+      last.focus();
+      const ctrlTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(ctrlTabEvent);
+      expect(ctrlTabEvent.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(last);
+      expect(isWebKeyboardFocusNavActive()).toBe(false);
+      expect(document.documentElement.hasAttribute("data-keyboard-nav")).toBe(false);
+
       // Programmatic focus restoration on close clears keyboard-nav modality so opener gets no stray ring.
       flushSync(() => root.render(<TwoButtonOverlay active={false} />));
       await nextFrame();

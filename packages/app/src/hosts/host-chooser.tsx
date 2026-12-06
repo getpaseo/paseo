@@ -120,11 +120,16 @@ function HostChooserRow({
   );
 
   return (
-    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <View
+      role={isWeb ? "none" : undefined}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
       <Pressable
         nativeID={rowId}
         tabIndex={isWeb ? -1 : undefined}
-        accessibilityRole="button"
+        role={isWeb ? "option" : undefined}
+        accessibilityRole={isWeb ? undefined : "button"}
         aria-selected={active}
         onPress={handlePress}
         style={rowStyle}
@@ -255,19 +260,24 @@ export function HostChooserModal() {
 
   if (!request) return null;
 
+  const listboxId = `${rowIdPrefix}-listbox`;
   const activeRowId = options.length > 0 ? `${rowIdPrefix}-row-${activeOptionIndex}` : undefined;
+  const optionRows = options.map((host, index) => (
+    <HostChooserRow
+      key={host.serverId}
+      rowId={`${rowIdPrefix}-row-${index}`}
+      host={host}
+      active={index === activeOptionIndex}
+      onChooseHost={chooseHost}
+    />
+  ));
 
   const modal = (
     <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
       <OverlayLayerProvider layer={modalLayer}>
         <View style={styles.overlay}>
           <Pressable style={styles.backdrop} onPress={close} />
-          <View
-            ref={overlayHandle.ref}
-            tabIndex={isWeb ? -1 : undefined}
-            aria-activedescendant={activeRowId}
-            style={styles.panel}
-          >
+          <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.panel}>
             <View style={styles.header}>
               <Text style={styles.title}>{request.title}</Text>
               <View style={styles.searchRow}>
@@ -278,6 +288,10 @@ export function HostChooserModal() {
                   placeholder="Search hosts..."
                   clearAccessibilityLabel="Clear search"
                   fullWidth
+                  role={isWeb ? "combobox" : undefined}
+                  aria-expanded={isWeb ? true : undefined}
+                  aria-controls={isWeb ? listboxId : undefined}
+                  aria-activedescendant={isWeb ? activeRowId : undefined}
                   testID="host-chooser-search"
                 />
               </View>
@@ -291,15 +305,13 @@ export function HostChooserModal() {
               {options.length === 0 ? (
                 <Text style={styles.emptyText}>No matching hosts</Text>
               ) : null}
-              {options.map((host, index) => (
-                <HostChooserRow
-                  key={host.serverId}
-                  rowId={`${rowIdPrefix}-row-${index}`}
-                  host={host}
-                  active={index === activeOptionIndex}
-                  onChooseHost={chooseHost}
-                />
-              ))}
+              {isWeb
+                ? createElement(
+                    "div",
+                    { id: listboxId, role: "listbox", "aria-label": request.title },
+                    optionRows,
+                  )
+                : optionRows}
             </ScrollView>
           </View>
         </View>

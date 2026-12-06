@@ -1,5 +1,9 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import { markWebKeyboardFocusNav, suppressWebFocusRing } from "@/styles/web-focus-modality";
+import {
+  isTabNavigationKey,
+  markWebKeyboardFocusNav,
+  suppressWebFocusRing,
+} from "@/styles/web-focus-modality";
 import { overlays, type OverlayEntry, type KeyboardInputEvent } from "./overlays";
 import type { OverlayRegistration } from "./overlay-contract";
 type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
@@ -129,8 +133,9 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
   if (!scope) return top.getKeyHandler()(event);
 
   // An overlay that declares Tab owns it (the command center rotates its tabs); the focus trap
-  // only moves focus for overlays that leave Tab alone.
-  if (top.manageFocus && event.key === "Tab" && !top.getKeys().includes("Tab")) {
+  // only moves focus for overlays that leave plain Tab navigation alone. Modified chords such as
+  // Ctrl+Tab belong to shortcuts and must not wrap focus or activate keyboard-nav focus rings.
+  if (top.manageFocus && isTabNavigationKey(event) && !top.getKeys().includes("Tab")) {
     const focusable = getFocusableElements(scope);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];

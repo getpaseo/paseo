@@ -4,6 +4,7 @@ import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
   createContext,
+  createElement,
   useCallback,
   useContext,
   useEffect,
@@ -26,6 +27,7 @@ import {
   type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
+  type TextInputProps,
   type ViewStyle,
 } from "react-native";
 import { createPortal } from "react-dom";
@@ -208,6 +210,9 @@ export interface SearchInputProps {
   autoFocus?: boolean;
   useBottomSheetInput?: boolean;
   resetKey?: string | number;
+  role?: TextInputProps["role"];
+  ariaControls?: string;
+  ariaExpanded?: boolean;
   ariaActiveDescendant?: string;
 }
 
@@ -218,6 +223,9 @@ export function SearchInput({
   autoFocus = false,
   useBottomSheetInput: _useBottomSheetInput = false,
   resetKey,
+  role,
+  ariaControls,
+  ariaExpanded,
   ariaActiveDescendant,
 }: SearchInputProps): ReactElement {
   const inputRef = useRef<EditingTextInputHandle>(null);
@@ -239,6 +247,9 @@ export function SearchInput({
         style={styles.searchInput}
         placeholder={placeholder}
         resetKey={resetKey}
+        role={role}
+        aria-controls={ariaControls}
+        aria-expanded={ariaExpanded}
         aria-activedescendant={ariaActiveDescendant}
         onChangeText={onChangeText}
         autoCapitalize="none"
@@ -256,6 +267,23 @@ interface ComboboxOptionRowContextValue {
 }
 
 const ComboboxOptionRowContext = createContext<ComboboxOptionRowContextValue | null>(null);
+
+/**
+ * Returns listbox-option ARIA and focus attributes for custom `Combobox` `renderOption` rows
+ * rendered inside a desktop options listbox.
+ */
+export function useComboboxOptionRowAccessibilityProps(selected?: boolean) {
+  const optionRow = useContext(ComboboxOptionRowContext);
+  if (!optionRow) {
+    return null;
+  }
+  return {
+    nativeID: optionRow.rowId,
+    tabIndex: optionRow.tabIndex,
+    role: "option" as const,
+    "aria-selected": selected ?? optionRow.selected,
+  };
+}
 
 export interface ComboboxItemProps {
   label: string;
@@ -296,7 +324,7 @@ export function ComboboxItem({
   onPress,
   testID,
 }: ComboboxItemProps): ReactElement {
-  const optionRow = useContext(ComboboxOptionRowContext);
+  const rowAccessibility = useComboboxOptionRowAccessibilityProps(selected);
   let leadingContent: ReactElement | null = null;
   if (leadingSlot) {
     leadingContent = <View style={styles.comboboxItemLeadingSlot}>{leadingSlot}</View>;
@@ -390,14 +418,12 @@ export function ComboboxItem({
   if (!trailingAction) {
     return (
       <Pressable
-        nativeID={optionRow?.rowId}
-        tabIndex={optionRow?.tabIndex}
-        aria-selected={selected ?? optionRow?.selected}
+        {...rowAccessibility}
         testID={testID}
         disabled={disabled}
         onPress={onPress}
         style={itemPressableStyle}
-        accessibilityRole="button"
+        accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={accessibilityLabel ?? label}
       >
         {content}
@@ -408,14 +434,12 @@ export function ComboboxItem({
   return (
     <View style={splitRowStyle} onPointerEnter={handleHoverIn} onPointerLeave={handleHoverOut}>
       <Pressable
-        nativeID={optionRow?.rowId}
-        tabIndex={optionRow?.tabIndex}
-        aria-selected={selected ?? optionRow?.selected}
+        {...rowAccessibility}
         testID={testID}
         disabled={disabled}
         onPress={onPress}
         style={splitPressableStyle}
-        accessibilityRole="button"
+        accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={accessibilityLabel ?? label}
       >
         {content}
@@ -460,36 +484,40 @@ function OptionRow({
 }: OptionRowProps) {
   const handlePress = useCallback(() => onSelect(option.id), [onSelect, option.id]);
   const optionDataset = useMemo(() => ({ comboboxOptionIndex: String(index) }), [index]);
-  const rowContext = useMemo<ComboboxOptionRowContextValue | null>(
-    () =>
-      optionIdPrefix !== undefined && rowTabIndex !== undefined
-        ? { rowId: `${optionIdPrefix}-option-${index}`, tabIndex: rowTabIndex, selected }
-        : null,
-    [index, optionIdPrefix, rowTabIndex, selected],
-  );
-  const item = renderOption ? (
-    renderOption({ option, selected, active, onPress: handlePress })
-  ) : (
-    <ComboboxItem
-      label={option.label}
-      description={option.description}
-      kind={option.kind}
-      selected={selected}
-      active={active}
-      onPress={handlePress}
-    />
-  );
-  return (
-    <View dataSet={optionDataset}>
-      {rowContext ? (
+  const rowContext = useMemo<ComboboxOptionRowContextValue | null>(() => {
+    if (optionIdPrefix === undefined || rowTabIndex === undefined) {
+      return null;
+    }
+    return { rowId: `${optionIdPrefix}-option-${index}`, tabIndex: rowTabIndex, selected };
+  }, [index, optionIdPrefix, rowTabIndex, selected]);
+
+  let item: ReactElement;
+  if (renderOption) {
+    item = renderOption({ option, selected, active, onPress: handlePress });
+  } else {
+    item = (
+      <ComboboxItem
+        label={option.label}
+        description={option.description}
+        kind={option.kind}
+        selected={selected}
+        active={active}
+        onPress={handlePress}
+      />
+    );
+  }
+
+  if (rowContext) {
+    return (
+      <View dataSet={optionDataset}>
         <ComboboxOptionRowContext.Provider value={rowContext}>
           {item}
         </ComboboxOptionRowContext.Provider>
-      ) : (
-        item
-      )}
-    </View>
-  );
+      </View>
+    );
+  }
+
+  return <View dataSet={optionDataset}>{item}</View>;
 }
 
 interface OptionsListProps {
@@ -1313,6 +1341,8 @@ function DesktopComboboxOptionsBody(props: {
   handleSelect: (id: string) => void;
   renderOption: RenderOptionFn | undefined;
   optionIdPrefix: string;
+  listboxId: string;
+  isSearchOwned: boolean;
   activeOptionId: string | undefined;
 }): ReactElement {
   const list = (
@@ -1327,20 +1357,31 @@ function DesktopComboboxOptionsBody(props: {
       rowTabIndex={IS_WEB ? -1 : undefined}
     />
   );
+  let renderedList: ReactNode = list;
+  if (IS_WEB && props.isSearchOwned) {
+    renderedList = createElement(
+      "div",
+      { id: props.listboxId, role: "listbox", "aria-label": props.searchPlaceholder },
+      list,
+    );
+  }
 
   return (
     <>
       {props.header ? <InlineHeaderView header={props.header} /> : props.stickyHeader}
-      {props.header || !props.searchable ? null : (
+      {props.isSearchOwned ? (
         <SearchInput
           placeholder={props.searchPlaceholder}
           onChangeText={props.setSearchQueryWithCallback}
           onSubmitEditing={props.handleSubmitSearch}
           autoFocus
           useBottomSheetInput={false}
+          role={IS_WEB ? "combobox" : undefined}
+          ariaExpanded={IS_WEB ? true : undefined}
+          ariaControls={IS_WEB ? props.listboxId : undefined}
           ariaActiveDescendant={props.activeOptionId}
         />
-      )}
+      ) : null}
       {props.toolbar ? <View style={styles.toolbar}>{props.toolbar}</View> : null}
       {props.effectiveOptionsPosition === "above-search" ? (
         <ScrollView
@@ -1351,7 +1392,7 @@ function DesktopComboboxOptionsBody(props: {
           style={styles.desktopScroll}
           onContentSizeChange={props.handleDesktopOptionsContentSizeChange}
         >
-          {list}
+          {renderedList}
         </ScrollView>
       ) : (
         <ScrollView
@@ -1360,7 +1401,7 @@ function DesktopComboboxOptionsBody(props: {
           showsVerticalScrollIndicator={false}
           style={styles.desktopScroll}
         >
-          {list}
+          {renderedList}
         </ScrollView>
       )}
     </>
@@ -1370,21 +1411,28 @@ function DesktopComboboxOptionsBody(props: {
 function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
   const active = useRetainedPanelActive();
   const optionIdPrefix = useId();
+  const listboxId = `${optionIdPrefix}-listbox`;
+  const isSearchOwned = !props.hasChildren && props.searchable && !props.header;
+  const containerIsListbox = !props.hasChildren && !isSearchOwned;
   const activeOptionId =
     !props.hasChildren &&
     props.activeIndex >= 0 &&
     props.activeIndex < props.orderedVisibleOptions.length
       ? `${optionIdPrefix}-option-${props.activeIndex}`
       : undefined;
-  const containerActiveDescendant =
-    !props.hasChildren && (props.header || !props.searchable) ? activeOptionId : undefined;
+  const containerActiveDescendant = containerIsListbox ? activeOptionId : undefined;
   const setOverlayScope = props.setOverlayScope;
   // Floating UI allocates a fresh `refs` object per render; keep the callback ref stable so
   // React does not detach and re-register the overlay focus scope on every state update.
   const setFloatingFnRef = useRef(props.refs.setFloating);
   setFloatingFnRef.current = props.refs.setFloating;
+  const containerIsListboxRef = useRef(containerIsListbox);
+  containerIsListboxRef.current = containerIsListbox;
   const setFloatingRef = useCallback(
     (node: View | null) => {
+      if (IS_WEB && typeof HTMLElement !== "undefined" && node instanceof HTMLElement) {
+        node.setAttribute("role", containerIsListboxRef.current ? "listbox" : "dialog");
+      }
       setFloatingFnRef.current(node);
       setOverlayScope(node);
     },
@@ -1414,8 +1462,8 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
           frameStyle={props.desktopFrameStyle}
           ref={setFloatingRef}
           collapsable={false}
-          role="dialog"
-          aria-modal
+          role={containerIsListbox ? undefined : "dialog"}
+          aria-modal={containerIsListbox ? undefined : true}
           aria-activedescendant={containerActiveDescendant}
           tabIndex={-1}
           onLayout={props.handleDesktopContentLayout}
@@ -1451,6 +1499,8 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
               handleSelect={props.handleSelect}
               renderOption={props.renderOption}
               optionIdPrefix={optionIdPrefix}
+              listboxId={listboxId}
+              isSearchOwned={isSearchOwned}
               activeOptionId={activeOptionId}
             />
           )}

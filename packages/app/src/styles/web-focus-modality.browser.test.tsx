@@ -1,9 +1,11 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { HostPicker, type HostPickerHost } from "@/components/hosts/host-picker";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -22,6 +24,45 @@ const SELECT_OPTIONS = [
   { id: "one", value: "one", label: "One", testID: "choice-opt-1" },
   { id: "two", value: "two", label: "Two", testID: "choice-opt-2" },
 ];
+
+const PICKER_HOSTS: HostPickerHost[] = [
+  { serverId: "srv-alpha", label: "Alpha Host" },
+  { serverId: "srv-beta", label: "Beta Host" },
+  ...Array.from({ length: 9 }, (_, index) => ({
+    serverId: `srv-${index + 3}`,
+    label: `Host ${index + 3}`,
+  })),
+];
+
+function hostOptionTestId(serverId: string): string {
+  return `picker-host-${serverId}`;
+}
+
+function SearchableHostPickerSurface() {
+  const anchorRef = useRef<View | null>(null);
+  const [open, setOpen] = useState(false);
+  const [hostId, setHostId] = useState("srv-alpha");
+  const handleToggle = useCallback(() => setOpen((prev) => !prev), []);
+  return (
+    <View ref={anchorRef}>
+      <HostPicker
+        hosts={PICKER_HOSTS}
+        value={hostId}
+        onSelect={setHostId}
+        open={open}
+        onOpenChange={setOpen}
+        anchorRef={anchorRef}
+        searchable
+        title="Pick host"
+        hostOptionTestID={hostOptionTestId}
+      >
+        <Button testID="picker-trigger" onPress={handleToggle}>
+          Pick host
+        </Button>
+      </HostPicker>
+    </View>
+  );
+}
 
 function FocusSurface() {
   const [checked, setChecked] = useState(false);
@@ -213,6 +254,9 @@ describe("web focus modality", () => {
     expect(opt1).toBeTruthy();
     expect(opt2).toBeTruthy();
 
+    expect(popup?.getAttribute("role")).toBe("listbox");
+    expect(opt1?.getAttribute("role")).toBe("option");
+    expect(opt2?.getAttribute("role")).toBe("option");
     expect(opt1?.getAttribute("tabindex")).toBe("-1");
     expect(opt2?.getAttribute("tabindex")).toBe("-1");
     expect(document.activeElement).toBe(popup);
@@ -227,5 +271,57 @@ describe("web focus modality", () => {
     expect(popup?.getAttribute("aria-activedescendant")).toBe(opt2?.id);
     expect(getComputedStyle(opt1!).outlineStyle).toBe("none");
     expect(getComputedStyle(opt2!).outlineStyle).toBe("none");
+  });
+
+  it("applies combobox, listbox, and option ARIA contracts to searchable custom HostPicker options without Tab stops", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { getByTestId } = render(
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider>
+          <SearchableHostPickerSurface />
+        </CoreRegistriesProvider>
+      </QueryClientProvider>,
+    );
+
+    await userEvent.click(getByTestId("picker-trigger"));
+    // SearchInput uses a 50ms autoFocus timer on web desktop.
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    await nextFrame();
+
+    const searchInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="combobox-desktop-container"] input',
+    );
+    const listbox = document.querySelector<HTMLElement>(
+      '[data-testid="combobox-desktop-container"] [role="listbox"]',
+    );
+    const host1 = document.querySelector<HTMLElement>('[data-testid="picker-host-srv-alpha"]');
+    const host2 = document.querySelector<HTMLElement>('[data-testid="picker-host-srv-beta"]');
+
+    expect(searchInput).toBeTruthy();
+    expect(listbox).toBeTruthy();
+    expect(host1).toBeTruthy();
+    expect(host2).toBeTruthy();
+
+    expect(document.activeElement).toBe(searchInput);
+    expect(searchInput?.getAttribute("role")).toBe("combobox");
+    expect(searchInput?.getAttribute("aria-expanded")).toBe("true");
+    expect(searchInput?.getAttribute("aria-controls")).toBe(listbox?.id);
+    expect(searchInput?.getAttribute("aria-activedescendant")).toBe(host1?.id);
+
+    expect(host1?.getAttribute("role")).toBe("option");
+    expect(host2?.getAttribute("role")).toBe("option");
+    expect(host1?.getAttribute("tabindex")).toBe("-1");
+    expect(host2?.getAttribute("tabindex")).toBe("-1");
+    expect(host1?.getAttribute("aria-selected")).toBe("true");
+    expect(host2?.getAttribute("aria-selected")).toBe("false");
+
+    await userEvent.keyboard("{ArrowDown}");
+    await nextFrame();
+
+    expect(searchInput?.getAttribute("aria-activedescendant")).toBe(host2?.id);
+    expect(getComputedStyle(host1!).outlineStyle).toBe("none");
+    expect(getComputedStyle(host2!).outlineStyle).toBe("none");
   });
 });
