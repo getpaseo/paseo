@@ -15,6 +15,7 @@ import {
   setNotificationSwitch,
   setPluginNotificationSwitch,
 } from "../support/helpers/notification-settings";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { seedWorkspace, type SeedDaemonClient } from "../support/helpers/seed-client";
 
@@ -173,6 +174,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
         await seeded.client.patchDaemonConfig({ pluginsEnabled: true });
         await seeded.client.installDirectoryPlugin(pluginExample.directory);
         installedPlugin = true;
+        await approveClientPluginsInUi(page, ["notifications-example"]);
 
         const pluginToggle = page.getByRole("switch", { name: "Build alerts", exact: true });
         await expect(pluginToggle).toBeVisible();

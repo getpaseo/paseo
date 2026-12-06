@@ -2580,6 +2580,58 @@ test("shows a streamed narration block as assistant text before its question", a
   expect(questionIndex).toBeGreaterThan(comparisonIndex);
 });
 
+test("shows the chosen answer in a live completed Claude question", async () => {
+  const callId = "toolu_live_question";
+  const question = "Which environment should receive the first rollout?";
+  const answer = "Preview";
+  const questions = [
+    {
+      question,
+      header: "Rollout",
+      multiSelect: false,
+      options: [
+        { label: "Staging", description: "Run integration checks." },
+        { label: answer, description: "Review the change." },
+      ],
+    },
+  ];
+
+  const items = await runScriptedTurn([
+    {
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        id: "msg-question",
+        content: [{ type: "tool_use", id: callId, name: "AskUserQuestion", input: { questions } }],
+      },
+    },
+    {
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: callId,
+            content: `Your questions have been answered: "${question}"="${answer}". You can now continue with these answers in mind.`,
+          },
+        ],
+      },
+      tool_use_result: { questions, answers: { [question]: answer } },
+    },
+  ]);
+
+  expect(items).toContainEqual({
+    type: "tool_call",
+    name: "AskUserQuestion",
+    callId,
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", label: question, text: `${question}\n${answer}` },
+  });
+});
+
 test("classifies only the marked thinking block of a snapshot-only message", async () => {
   const items = await runScriptedTurn([
     {

@@ -397,5 +397,146 @@ describe("OMP tool call mapper", () => {
         ),
       ).toEqual({ type: "plain_text", label: "Rollout scope", text: "Ask interrupted by message" });
     });
+
+    test("uses a lone checkbox option label as the question and Yes as its checked answer", () => {
+      const checkboxHtml =
+        '<form><label><input type="checkbox" name="agree" value="yes">I accept the terms</label></form>';
+      expect(mapOmpToolDetail(parseToolArgs("ask", { html: checkboxHtml }), null)).toMatchObject({
+        type: "plain_text",
+        label: "I accept the terms",
+      });
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: checkboxHtml }),
+          parseToolResult({
+            content: [{ type: "text", text: 'User answers:\n{\n  "agree": "yes"\n}' }],
+            details: {
+              answers: [
+                {
+                  name: "agree",
+                  question: "I accept the terms",
+                  answer: "I accept the terms",
+                },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "I accept the terms",
+        text: "I accept the terms\nYes",
+      });
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: checkboxHtml }),
+          parseToolResult({
+            content: [{ type: "text", text: 'User answers:\n{\n  "agree": "yes"\n}' }],
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "I accept the terms",
+        text: "I accept the terms\nYes",
+      });
+    });
+
+    test("maps multi-field details.answers and handles missing question, missing name, and empty answers", () => {
+      const multiHtml = [
+        "<form>",
+        "  <fieldset>",
+        "    <legend>Rollout scope</legend>",
+        '    <label><input type="radio" name="scope" value="one">Staging only</label>',
+        "  </fieldset>",
+        '  <label>Notes <textarea name="notes"></textarea></label>',
+        "</form>",
+      ].join("\n");
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: multiHtml }),
+          parseToolResult({
+            content: [{ type: "text", text: 'User answers:\n{"scope":"one","notes":""}' }],
+            details: {
+              answers: [
+                { name: "scope", answer: "Staging only" },
+                { question: "Extra question", answer: "Custom reply" },
+                { name: "notes", question: "Notes", answer: "" },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "Rollout scope\nStaging only\n\nExtra question\nCustom reply",
+      });
+    });
+
+    test("maps checkbox arrays, free-text fields, unmatched options, and skips empty values in User answers", () => {
+      const multiHtml = [
+        "<form>",
+        "  <p>Which tools?</p>",
+        '  <label><input type="checkbox" name="tools" value="d">Docker</label>',
+        '  <label><input type="checkbox" name="tools" value="k">Kubernetes</label>',
+        '  <label>Days <input type="number" name="days"></label>',
+        '  <label>Note <textarea name="note"></textarea></label>',
+        '  <label>Optional <input type="text" name="optional"></label>',
+        "</form>",
+      ].join("\n");
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: multiHtml }),
+          parseToolResult({
+            content: [
+              {
+                type: "text",
+                text: 'User answers:\n{"tools":["d","custom-cli"],"days":7,"note":"keep logs","optional":""}',
+              },
+            ],
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Which tools?",
+        text: "Which tools?\nDocker, custom-cli\n\nDays\n7\n\nNote\nkeep logs",
+      });
+    });
+
+    test("falls back to raw text with the form question when User answers JSON is malformed", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({
+            content: [{ type: "text", text: "User answers:\n{not valid json" }],
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "User answers:\n{not valid json",
+      });
+    });
+
+    test("preserves legacy multi-question details.results mapping", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", {
+            questions: [{ question: "Which colors?" }, { question: "Which shape?" }],
+          }),
+          parseToolResult({
+            content: [{ type: "text", text: "raw" }],
+            details: {
+              results: [
+                { question: "Which colors?", selectedOptions: ["Red", "Blue"] },
+                { question: "Which shape?", customInput: "Hexagon" },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Which colors?",
+        text: "Which colors?\nRed, Blue\n\nWhich shape?\nHexagon",
+      });
+    });
   });
 });

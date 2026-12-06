@@ -326,7 +326,7 @@ describe("upsertHostConnectionInProfiles", () => {
         connections: [directC],
         preferredConnectionId: directC.id,
       };
-      const profiles = upsertHostConnectionInProfiles({
+      const { profiles } = upsertHostConnectionInProfiles({
         profiles: savedC ? [b, c] : [b],
         serverId: "srv_c",
         label: "Fleet C",
@@ -346,13 +346,15 @@ describe("upsertHostConnectionInProfiles", () => {
           serverId: "srv_b",
           label: "Fleet B",
           connection: route,
-        }),
+        }).profiles,
       ).toBe(profiles);
     },
   );
 
   it("gives a newly discovered host the default appearance", () => {
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
       profiles: [],
       serverId: "srv_new",
       connection,
@@ -369,7 +371,9 @@ describe("upsertHostConnectionInProfiles", () => {
       connections: [],
     };
 
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
       profiles: [existing],
       serverId: "srv_known",
       connection,
@@ -400,7 +404,9 @@ describe("upsertHostConnectionInProfiles", () => {
       useTls: true,
     };
 
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
       profiles: [existing],
       serverId: "srv_known",
       connection: replacement,
@@ -433,11 +439,15 @@ describe("relay daemon identity", () => {
 
   it("replaces the key on the same relay and clears the saved password", () => {
     const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
       profiles: [saved],
       serverId: "srv",
       connection: rotated,
     });
+    expect(identityReplaced).toBe(true);
     expect(profile.connections).toEqual([direct, rotated]);
     expect(profile.password).toBeUndefined();
     expect(profile.label).toBe("MacBook Pro");
@@ -451,11 +461,15 @@ describe("relay daemon identity", () => {
       useTls: true,
       daemonPublicKeyB64: "pk_new",
     };
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
       profiles: [saved],
       serverId: "srv",
       connection: elsewhere,
     });
+    expect(identityReplaced).toBe(true);
     expect(profile.connections).toEqual([direct, elsewhere]);
     expect(profile.preferredConnectionId).toBe(elsewhere.id);
     expect(profile.password).toBeUndefined();
@@ -463,12 +477,16 @@ describe("relay daemon identity", () => {
 
   it("keeps a password supplied with the new key", () => {
     const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
       profiles: [saved],
       serverId: "srv",
       connection: rotated,
       password: "new-secret",
     });
+    expect(identityReplaced).toBe(true);
     expect(profile.password).toBe("new-secret");
   });
 
@@ -478,22 +496,30 @@ describe("relay daemon identity", () => {
       id: "relay:wss:other.example.com:443",
       relayEndpoint: "other.example.com:443",
     };
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
       profiles: [saved],
       serverId: "srv",
       connection: elsewhere,
     });
+    expect(identityReplaced).toBe(false);
     expect(profile.connections).toEqual([direct, savedRelay, elsewhere]);
     expect(profile.password).toBe("saved-secret");
   });
 
   it("keeps the saved password when a direct host gets its first relay route", () => {
     const directOnly: HostProfile = { ...saved, connections: [direct] };
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
       profiles: [directOnly],
       serverId: "srv",
       connection: savedRelay,
     });
+    expect(identityReplaced).toBe(false);
     expect(profile.connections).toEqual([direct, savedRelay]);
     expect(profile.password).toBe("saved-secret");
   });
@@ -536,7 +562,7 @@ describe("relay endpoint security pin", () => {
   });
 
   it("is kept when the same daemon identity is paired again without it", () => {
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles } = upsertHostConnectionInProfiles({
       profiles: [{ ...makeHost("srv"), connections: [pinned], preferredConnectionId: pinned.id }],
       serverId: "srv",
       connection: unpinned,
@@ -548,7 +574,7 @@ describe("relay endpoint security pin", () => {
     const profiles = [
       { ...makeHost("srv"), connections: [unpinned], preferredConnectionId: unpinned.id },
     ];
-    const next = upsertHostConnectionInProfiles({
+    const { profiles: next } = upsertHostConnectionInProfiles({
       profiles,
       serverId: "srv",
       connection: pinned,
@@ -566,7 +592,7 @@ describe("relay endpoint security pin", () => {
       daemonPublicKeyB64: "pk_a",
       minimumSecurityMode: "protected",
     };
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles } = upsertHostConnectionInProfiles({
       profiles: [
         { ...makeHost("srv"), connections: [unpinned], preferredConnectionId: unpinned.id },
       ],
@@ -584,7 +610,7 @@ describe("relay endpoint security pin", () => {
       useTls: true,
       daemonPublicKeyB64: "pk_a",
     };
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles } = upsertHostConnectionInProfiles({
       profiles: [{ ...makeHost("srv"), connections: [pinned], preferredConnectionId: pinned.id }],
       serverId: "srv",
       connection: elsewhere,
@@ -597,11 +623,12 @@ describe("relay endpoint security pin", () => {
 
   it("does not carry over to a different daemon identity", () => {
     const rotated: HostConnection = { ...unpinned, daemonPublicKeyB64: "pk_b" };
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles, identityReplaced } = upsertHostConnectionInProfiles({
       profiles: [{ ...makeHost("srv"), connections: [pinned], preferredConnectionId: pinned.id }],
       serverId: "srv",
       connection: rotated,
     });
+    expect(identityReplaced).toBe(true);
     expect(profiles[0].connections).toEqual([rotated]);
   });
 
@@ -763,5 +790,52 @@ describe("hostConnectionUri", () => {
         "",
       ),
     ).toBeNull();
+  });
+});
+
+describe("upsertHostConnectionInProfiles identity replacement", () => {
+  it("reports identityReplaced only when a relay connection replaces a saved host's daemon public key", () => {
+    const saved: HostProfile = {
+      ...makeHost("srv-host"),
+      connections: [
+        {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "old-key",
+        },
+      ],
+    };
+    expect(
+      upsertHostConnectionInProfiles({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "old-key",
+        },
+      }).identityReplaced,
+    ).toBe(false);
+    expect(
+      upsertHostConnectionInProfiles({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "new-key",
+        },
+      }).identityReplaced,
+    ).toBe(true);
+    expect(
+      upsertHostConnectionInProfiles({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
+      }).identityReplaced,
+    ).toBe(false);
   });
 });

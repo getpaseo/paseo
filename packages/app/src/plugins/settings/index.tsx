@@ -91,7 +91,7 @@ function SettingsTabs({ plugin, screenId }: { plugin: InstalledPlugin; screenId:
         options={options}
         value={screenId}
         onValueChange={select}
-        onSegmentLayout={reveal.onTabLayout}
+        onOptionLayout={reveal.onTabLayout}
       />
     </ScrollView>
   );
@@ -125,8 +125,9 @@ function useSelectedTabReveal(screenId: string) {
   }, [screenId]);
   useEffect(revealSelected, [revealSelected]);
   const onTabLayout = useCallback(
-    (id: string, layout: { x: number; width: number }) => {
-      tabs.current.set(id, layout);
+    (id: string, event: LayoutChangeEvent) => {
+      const { x, width } = event.nativeEvent.layout;
+      tabs.current.set(id, { x, width });
       if (id === screenId) revealSelected();
     },
     [revealSelected, screenId],

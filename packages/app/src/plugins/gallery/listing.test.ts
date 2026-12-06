@@ -5,6 +5,7 @@ import {
   featuredListings,
   filterDirectory,
   formatInstallCount,
+  listingFirstImage,
   listingImages,
   listingText,
 } from "./listing";
@@ -108,7 +109,36 @@ describe("listing presentation", () => {
     const entry = listing("acme/alpha", {
       media: ["https://cdn.test/a.png", "https://cdn.test/demo.mp4", "https://cdn.test/b.webp"],
     });
-    expect(listingImages(entry)).toEqual(["https://cdn.test/a.png", "https://cdn.test/b.webp"]);
+    expect(listingImages(entry, "en")).toEqual([
+      "https://cdn.test/a.png",
+      "https://cdn.test/b.webp",
+    ]);
+  });
+
+  it("resolves localized images and card thumbnails for the active app locale", () => {
+    const entry = listing("acme/alpha", {
+      media: ["https://cdn.test/en.png", "https://cdn.test/en-demo.mp4"],
+      translations: {
+        en: { name: "Ignored", media: ["https://cdn.test/wrong-en.png"] },
+        "zh-CN": { media: ["https://cdn.test/zh-demo.mp4", "https://cdn.test/zh.png"] },
+        fr: { media: ["https://cdn.test/fr.png"] },
+        ja: { media: ["https://cdn.test/ja-demo.mp4"] },
+        ko: { media: [] },
+      },
+    });
+
+    expect(listingText(entry, "en").name).toBe("alpha");
+    expect(listingImages(entry, "en")).toEqual(["https://cdn.test/en.png"]);
+    expect(listingImages(entry, "en-US")).toEqual(["https://cdn.test/en.png"]);
+    expect(listingImages(entry, "zh-CN")).toEqual(["https://cdn.test/zh.png"]);
+    expect(listingImages(entry, "fr-CA")).toEqual(["https://cdn.test/fr.png"]);
+    expect(listingImages(entry, "ja")).toEqual(["https://cdn.test/en.png"]);
+    expect(listingImages(entry, "ko")).toEqual(["https://cdn.test/en.png"]);
+
+    expect(listingFirstImage(entry, "en")).toBe("https://cdn.test/en.png");
+    expect(listingFirstImage(entry, "zh-CN")).toBe("https://cdn.test/zh.png");
+    expect(listingFirstImage(entry, "ja")).toBe("https://cdn.test/en.png");
+    expect(listingFirstImage(entry, "fr-CA")).toBe("https://cdn.test/fr.png");
   });
 
   it("features listed plugins in the maintainer's order and skips unlisted ones", () => {

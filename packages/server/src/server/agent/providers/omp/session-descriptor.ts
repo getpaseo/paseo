@@ -8,6 +8,7 @@ import type {
   ImportableProviderSession,
   ListImportableSessionsOptions,
 } from "../../agent-sdk-types.js";
+import { resolveOmpProfile } from "./provider-config.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 
@@ -217,21 +218,6 @@ function resolveOmpAgentDir(input: { env: NodeJS.ProcessEnv; homeDir: string }):
   const configRoot = path.join(input.homeDir, env.PI_CONFIG_DIR || OMP_CONFIG_DIR_NAME);
   const profileRoot = profile ? path.join(configRoot, "profiles", profile) : configRoot;
   return path.join(profileRoot, "agent");
-}
-
-function resolveOmpProfile(env: NodeJS.ProcessEnv): string | undefined {
-  const profile = (env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE)?.trim();
-  if (!profile || profile === "default") return undefined;
-  if (
-    profile === "." ||
-    profile === ".." ||
-    profile.endsWith(".") ||
-    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||
-    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(profile)
-  ) {
-    throw new Error(`Invalid OMP profile "${profile}"`);
-  }
-  return profile;
 }
 
 async function readConfiguredSessionDir(input: {

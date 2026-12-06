@@ -1,5 +1,9 @@
 import net, { type AddressInfo, type Server, type Socket } from "node:net";
-import { getHostBrowserProxyPartition, isHostBrowserProxyPartition } from "./partition.js";
+import {
+  DEFAULT_BROWSER_PROFILE_SLUG,
+  getBrowserPartition,
+  parseBrowserPartition,
+} from "../../browser-partition.js";
 import { createOsSocketOwnerVerifier, type SocketOwnerVerifier } from "./socket-owner.js";
 import {
   performSocks5Handshake,
@@ -17,7 +21,8 @@ export type BrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting
 
 export interface BrowserProxyStatusSnapshot {
   serverId: string;
-  partition: string;
+  /** Profile slug -> partition, for every profile session bound and verified on this host. */
+  profilePartitions: Record<string, string>;
   status: BrowserProxyStatus;
   error: string | null;
   socksPort: number | null;
@@ -51,6 +56,8 @@ export interface BrowserProxyManagerDeps {
 export interface EnsureHostProxyInput {
   serverId: string;
   target: HostTransportSpec;
+  /** The browser profile whose session to bind to the host proxy. Defaults to `default`. */
+  profileSlug?: string;
   forceReconnect?: boolean;
 }
 
@@ -61,23 +68,28 @@ export interface BrowserProxyManager {
   isAllowedHostPartition(partition: string): boolean;
   isProxiedSession(session: object): boolean;
   listKnownPartitions(): string[];
+  releaseProfile(profileSlug: string): void;
   releaseHostProxy(serverId: string): Promise<void>;
   disposeAll(): Promise<void>;
 }
 
+/**
+ * One host route: one loopback SOCKS5 server and one tunnel. Every profile session
+ * on the host points `setProxy` at the same SOCKS5 port.
+ */
 interface HostProxyEntry {
   readonly serverId: string;
-  readonly partition: string;
   target: HostTransportSpec;
   status: BrowserProxyStatus;
   error: string | null;
   socksServer: Server | null;
   socksPort: number | null;
-  session: BrowserProxySessionLike | null;
-  sessionConfigured: boolean;
+  /** Profile slug -> bound partition and Chromium session. */
+  boundPartitions: Map<string, { partition: string; session: BrowserProxySessionLike }>;
+  bindPromises: Map<string, Promise<boolean>>;
   mux: TunnelMuxClient | null;
   connectPromise: Promise<TunnelMuxClient> | null;
-  ensurePromise: Promise<BrowserProxyStatusSnapshot> | null;
+  routePromise: Promise<number> | null;
   activeSockets: Set<Socket>;
   disposed: boolean;
 }
@@ -106,17 +118,24 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
   const allowedPartitions = new Set<string>();
   const knownPartitions = new Set<string>();
   const proxiedSessions = new WeakSet<object>();
+  const profileReleaseGeneration = new Map<string, number>();
 
   function snapshotOf(entry: HostProxyEntry): BrowserProxyStatusSnapshot {
     return {
       serverId: entry.serverId,
-      partition: entry.partition,
+      profilePartitions: Object.fromEntries(
+        Array.from(entry.boundPartitions, ([slug, bound]) => [slug, bound.partition]),
+      ),
       status: entry.status,
       error: entry.error,
-      // Only expose socksPort once Chromium's session proxy has been configured and
+      // Only expose socksPort once a Chromium session proxy has been configured and
       // verified via resolveProxy so renderers never mount an unverified partition.
-      socksPort: entry.sessionConfigured ? entry.socksPort : null,
+      socksPort: hasBoundSession(entry) ? entry.socksPort : null,
     };
+  }
+
+  function hasBoundSession(entry: HostProxyEntry): boolean {
+    return entry.boundPartitions.size > 0;
   }
 
   function setEntryStatus(
@@ -167,12 +186,56 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     return address.port;
   }
 
-  async function ensureSessionConfigured(entry: HostProxyEntry, socksPort: number): Promise<void> {
-    if (entry.sessionConfigured && entry.session) {
-      return;
+  async function bindSession(
+    entry: HostProxyEntry,
+    profileSlug: string,
+    partition: string,
+    socksPort: number,
+    releaseGeneration: number,
+  ): Promise<boolean> {
+    if ((profileReleaseGeneration.get(profileSlug) ?? 0) !== releaseGeneration) {
+      return false;
     }
+    if (entry.boundPartitions.has(profileSlug)) {
+      return true;
+    }
+    let bindTask = entry.bindPromises.get(profileSlug);
+    if (!bindTask) {
+      bindTask = (async () => {
+        const session = await configureSession(partition, socksPort);
+        if (entry.disposed) {
+          throw new Error("Host browser proxy was disposed");
+        }
+        if ((profileReleaseGeneration.get(profileSlug) ?? 0) !== releaseGeneration) {
+          if (!entry.bindPromises.has(profileSlug) && !entry.boundPartitions.has(profileSlug)) {
+            knownPartitions.delete(partition);
+          }
+          return false;
+        }
+        entry.boundPartitions.set(profileSlug, { partition, session });
+        allowedPartitions.add(partition);
+        knownPartitions.add(partition);
+        proxiedSessions.add(session);
+        deps.onStatusChange?.(snapshotOf(entry));
+        return true;
+      })();
+      entry.bindPromises.set(profileSlug, bindTask);
+      const settled = () => {
+        if (entry.bindPromises.get(profileSlug) === bindTask) {
+          entry.bindPromises.delete(profileSlug);
+        }
+      };
+      bindTask.then(settled, settled);
+    }
+    return await bindTask;
+  }
 
-    const hostSession = deps.getSessionForPartition(entry.partition);
+  async function configureSession(
+    partition: string,
+    socksPort: number,
+  ): Promise<BrowserProxySessionLike> {
+    knownPartitions.add(partition);
+    const hostSession = deps.getSessionForPartition(partition);
     await hostSession.setProxy({
       mode: "fixed_servers",
       proxyRules: `socks5://127.0.0.1:${socksPort}`,
@@ -194,12 +257,26 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
         `Session resolveProxy verification failed (localhost="${resolvedLocalhost}", 127.0.0.1="${resolvedLoopbackIp}")`,
       );
     }
+    return hostSession;
+  }
 
-    entry.session = hostSession;
-    entry.sessionConfigured = true;
-    allowedPartitions.add(entry.partition);
-    knownPartitions.add(entry.partition);
-    proxiedSessions.add(hostSession);
+  /** The host route: its fixed SOCKS5 port and a connected tunnel, shared by every profile. */
+  async function ensureRoute(entry: HostProxyEntry): Promise<number> {
+    if (!entry.routePromise) {
+      const routeTask = (async () => {
+        const socksPort = await ensureSocksServer(entry);
+        await ensureTunnelConnected(entry);
+        return socksPort;
+      })();
+      entry.routePromise = routeTask;
+      const settled = () => {
+        if (entry.routePromise === routeTask) {
+          entry.routePromise = null;
+        }
+      };
+      routeTask.then(settled, settled);
+    }
+    return await entry.routePromise;
   }
 
   async function ensureTunnelConnected(entry: HostProxyEntry): Promise<TunnelMuxClient> {
@@ -214,7 +291,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     }
 
     const nextStatus: BrowserProxyStatus =
-      entry.sessionConfigured || entry.status === "ready" || entry.status === "reconnecting"
+      hasBoundSession(entry) || entry.status === "ready" || entry.status === "reconnecting"
         ? "reconnecting"
         : "connecting";
     setEntryStatus(entry, nextStatus, null);
@@ -238,13 +315,13 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       mux.onClose(() => {
         if (entry.mux === mux) {
           entry.mux = null;
-          if (!entry.disposed && entry.sessionConfigured) {
+          if (!entry.disposed && hasBoundSession(entry)) {
             setEntryStatus(entry, "reconnecting", null);
           }
         }
       });
 
-      if (entry.sessionConfigured) {
+      if (hasBoundSession(entry)) {
         setEntryStatus(entry, "ready", null);
       }
       return mux;
@@ -358,21 +435,18 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       return existing;
     }
 
-    const partition = getHostBrowserProxyPartition(serverId);
-    knownPartitions.add(partition);
     const entry: HostProxyEntry = {
       serverId,
-      partition,
       target,
       status: "idle",
       error: null,
       socksServer: null,
       socksPort: null,
-      session: null,
-      sessionConfigured: false,
+      boundPartitions: new Map(),
+      bindPromises: new Map(),
       mux: null,
       connectPromise: null,
-      ensurePromise: null,
+      routePromise: null,
       activeSockets: new Set(),
       disposed: false,
     };
@@ -385,6 +459,9 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     if (!serverId) {
       throw new Error("Host serverId is required");
     }
+    const profileSlug = input.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
+    const releaseGeneration = profileReleaseGeneration.get(profileSlug) ?? 0;
+    const partition = getBrowserPartition({ kind: "host", serverId }, profileSlug);
 
     const entry = getOrCreateEntry(serverId, input.target);
     if (input.forceReconnect && entry.mux) {
@@ -392,37 +469,24 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       entry.mux = null;
     }
 
-    if (entry.ensurePromise) {
-      return await entry.ensurePromise;
-    }
-
-    const ensureTask = (async (): Promise<BrowserProxyStatusSnapshot> => {
-      try {
-        if (entry.status !== "ready") {
-          setEntryStatus(entry, entry.sessionConfigured ? "reconnecting" : "connecting", null);
-        }
-        const socksPort = await ensureSocksServer(entry);
-        await ensureTunnelConnected(entry);
-        await ensureSessionConfigured(entry, socksPort);
-        setEntryStatus(entry, "ready", null);
-        return snapshotOf(entry);
-      } catch (error) {
-        const message = formatError(error);
-        if (!entry.disposed) {
-          setEntryStatus(entry, "error", message);
-        }
-        return snapshotOf(entry);
-      }
-    })();
-
-    entry.ensurePromise = ensureTask;
     try {
-      return await ensureTask;
-    } finally {
-      if (entry.ensurePromise === ensureTask) {
-        entry.ensurePromise = null;
+      if (entry.status !== "ready") {
+        setEntryStatus(entry, hasBoundSession(entry) ? "reconnecting" : "connecting", null);
+      }
+      const socksPort = await ensureRoute(entry);
+      if ((profileReleaseGeneration.get(profileSlug) ?? 0) !== releaseGeneration) {
+        return snapshotOf(entry);
+      }
+      const bound = await bindSession(entry, profileSlug, partition, socksPort, releaseGeneration);
+      if (bound) {
+        setEntryStatus(entry, "ready", null);
+      }
+    } catch (error) {
+      if (!entry.disposed) {
+        setEntryStatus(entry, "error", formatError(error));
       }
     }
+    return snapshotOf(entry);
   }
 
   function updateHostProxyTarget(input: { serverId: string; target: HostTransportSpec }): void {
@@ -432,7 +496,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       entry.target = input.target;
       entry.mux?.close();
       entry.mux = null;
-      if (entry.sessionConfigured) {
+      if (hasBoundSession(entry)) {
         setEntryStatus(entry, "reconnecting", null);
       }
     }
@@ -444,7 +508,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
   }
 
   function isAllowedHostPartition(partition: string): boolean {
-    return isHostBrowserProxyPartition(partition) && allowedPartitions.has(partition);
+    return parseBrowserPartition(partition)?.route === "host" && allowedPartitions.has(partition);
   }
 
   function isProxiedSession(session: object): boolean {
@@ -455,11 +519,44 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     return [...knownPartitions];
   }
 
+  function releaseProfile(profileSlug: string): void {
+    const normalized = profileSlug.trim();
+    if (!normalized || normalized === DEFAULT_BROWSER_PROFILE_SLUG) {
+      return;
+    }
+    profileReleaseGeneration.set(normalized, (profileReleaseGeneration.get(normalized) ?? 0) + 1);
+
+    for (const partition of knownPartitions) {
+      const parsed = parseBrowserPartition(partition);
+      if (parsed?.route === "host" && parsed.profileSlug === normalized) {
+        knownPartitions.delete(partition);
+        allowedPartitions.delete(partition);
+      }
+    }
+
+    for (const entry of entriesByServerId.values()) {
+      if (entry.disposed) continue;
+      entry.bindPromises.delete(normalized);
+      const bound = entry.boundPartitions.get(normalized);
+      if (!bound) continue;
+      entry.boundPartitions.delete(normalized);
+      allowedPartitions.delete(bound.partition);
+      knownPartitions.delete(bound.partition);
+      proxiedSessions.delete(bound.session);
+      deps.onStatusChange?.(snapshotOf(entry));
+    }
+  }
+
   async function disposeEntry(entry: HostProxyEntry): Promise<void> {
     if (entry.disposed) return;
     entry.disposed = true;
     entriesByServerId.delete(entry.serverId);
-    allowedPartitions.delete(entry.partition);
+    for (const { partition, session } of entry.boundPartitions.values()) {
+      allowedPartitions.delete(partition);
+      proxiedSessions.delete(session);
+    }
+    entry.boundPartitions.clear();
+    entry.bindPromises.clear();
 
     entry.mux?.close();
     entry.mux = null;
@@ -497,6 +594,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     isAllowedHostPartition,
     isProxiedSession,
     listKnownPartitions,
+    releaseProfile,
     releaseHostProxy,
     disposeAll,
   };

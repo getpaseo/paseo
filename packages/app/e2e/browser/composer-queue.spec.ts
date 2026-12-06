@@ -4,6 +4,7 @@ import {
   attachComposerTestImage,
   cancelAgent,
   composerLocator,
+  configureComposerQueueSend,
   expectAttachmentPill,
   expectComposerDraft,
   expectComposerVisible,
@@ -97,6 +98,27 @@ test.describe("Composer queue", () => {
 
       await expectDeliveredOnce(page, prompt);
       await expect(queuePausedNotice(page)).toHaveCount(0);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("Send now with the queue send behavior steers instead of interrupting", async ({ page }) => {
+    const prompt = "Fold this into the running turn.";
+    await configureComposerQueueSend(page);
+    const agent = await seedAgentWithOpenTurn({ repoPrefix: "queue-steer-", title: "Queue steer" });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await queueMessage(page, prompt);
+
+      await sendQueuedMessageNow(page, prompt);
+
+      await expectDeliveredOnce(page, prompt);
+      // Steering keeps the open turn, so its plan approval is still waiting. An interrupt
+      // would have replaced the turn and dropped it.
+      const fetched = await agent.client.fetchAgent({ agentId: agent.agentId });
+      expect(fetched?.agent.pendingPermissions).toHaveLength(1);
     } finally {
       await agent.cleanup();
     }

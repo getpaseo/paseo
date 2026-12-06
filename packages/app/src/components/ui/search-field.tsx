@@ -1,27 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef } from "react";
 import {
-  Pressable,
   View,
   type NativeSyntheticEvent,
   type TextInputKeyPressEventData,
+  type TextInputProps,
 } from "react-native";
-import { Search, X } from "lucide-react-native";
+import Search from "lucide-react-native/icons/search";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
-import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 
 const ThemedSearch = withUnistyles(Search);
-const ThemedX = withUnistyles(X);
-const ThemedTextInput = withUnistyles(TextInput, (theme: Theme) => ({
-  // Placeholders sit at foregroundMuted and no dimmer — see docs/design.md §14.
-  placeholderTextColor: theme.colors.foregroundMuted,
-  selectionColor: theme.colors.foreground,
-}));
-
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export interface SearchFieldProps {
@@ -42,120 +32,112 @@ export interface SearchFieldProps {
   variant?: "default" | "card";
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
+  role?: TextInputProps["role"];
+  "aria-activedescendant"?: string;
+  "aria-controls"?: string;
+  "aria-expanded"?: boolean;
   testID?: string;
   clearTestID?: string;
 }
 
 /**
- * The standalone search box that leads a screen's filter rail. Its chrome is
- * the host filter pill's, so the two sit on the same rail and read as one row
- * of controls; only the border colour moves on focus, which keeps the leading
- * icon from shifting. It owns its own clear affordance — a caller rendering its
- * own X has been handed the wrong component.
+ * The standalone search box that leads a screen's filter rail. Built on `FormTextInput` so search
+ * and form inputs share one chrome, hover, focus-ring, and clear-affordance contract.
  */
-export function SearchField({
-  value,
-  onChangeText,
-  placeholder,
-  accessibilityLabel,
-  clearAccessibilityLabel,
-  fullWidth = false,
-  size = "md",
-  variant = "default",
-  clearOnEscape = false,
-  testID,
-  clearTestID,
-}: SearchFieldProps): ReactElement {
-  const [isFocused, setIsFocused] = useState(false);
-  const inputRef = useRef<EditingTextInputHandle>(null);
-  const handleFocus = useCallback(() => setIsFocused(true), []);
-  const handleBlur = useCallback(() => setIsFocused(false), []);
-  const handleClear = useCallback(() => {
-    inputRef.current?.replaceText("");
-    onChangeText("");
-  }, [onChangeText]);
-  const handleKeyPress = useCallback(
-    (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
-      if (event.nativeEvent.key === "Escape") handleClear();
+export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
+  function SearchField(
+    {
+      value,
+      onChangeText,
+      placeholder,
+      accessibilityLabel,
+      clearAccessibilityLabel,
+      fullWidth = false,
+      size = "md",
+      variant = "default",
+      clearOnEscape = false,
+      role,
+      "aria-activedescendant": ariaActiveDescendant,
+      "aria-controls": ariaControls,
+      "aria-expanded": ariaExpanded,
+      testID,
+      clearTestID,
     },
-    [handleClear],
-  );
-  // The input owns its text, so an owner emptying `value` has to empty it too.
-  useEffect(() => {
-    if (value === "" && inputRef.current?.getText()) inputRef.current.replaceText("");
-  }, [value]);
-  const small = size === "sm";
-  const card = variant === "card";
-  const leadingIcon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
+    ref,
+  ) {
+    const inputRef = useRef<EditingTextInputHandle | null>(null);
+    const setInputRef = useCallback(
+      (handle: EditingTextInputHandle | null) => {
+        inputRef.current = handle;
+        if (typeof ref === "function") ref(handle);
+        else if (ref) ref.current = handle;
+      },
+      [ref],
+    );
+    const handleClear = useCallback(() => {
+      inputRef.current?.replaceText("");
+      onChangeText("");
+    }, [onChangeText]);
+    const handleKeyPress = useCallback(
+      (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+        if (event.nativeEvent.key === "Escape") handleClear();
+      },
+      [handleClear],
+    );
+    // The input owns its text, so an owner emptying `value` has to empty it too.
+    useEffect(() => {
+      if (value === "" && inputRef.current?.getText()) inputRef.current.replaceText("");
+    }, [value]);
 
-  return (
-    <View
-      testID={testID ? `${testID}-container` : undefined}
-      style={[
-        styles.field,
-        small && styles.fieldSmall,
-        card && styles.fieldCard,
-        fullWidth && styles.fieldFullWidth,
-        isFocused && styles.fieldFocused,
-      ]}
-    >
-      {card ? <View style={styles.leadingSlot}>{leadingIcon}</View> : leadingIcon}
-      <ThemedTextInput
+    const card = variant === "card";
+    const leading = useMemo(() => {
+      const icon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
+      return card ? <View style={styles.leadingSlot}>{icon}</View> : icon;
+    }, [card]);
+    const fieldStyle = useMemo(
+      () => [styles.field, fullWidth && styles.fieldFullWidth, card && styles.fieldCard],
+      [card, fullWidth],
+    );
+
+    return (
+      <FormTextInput
+        ref={setInputRef}
         testID={testID}
-        ref={inputRef}
+        size={size}
         initialValue={value}
         onChangeText={onChangeText}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
         placeholder={placeholder}
         accessibilityLabel={accessibilityLabel ?? placeholder}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
         onKeyPress={clearOnEscape ? handleKeyPress : undefined}
-        style={[styles.input, small && styles.inputSmall]}
+        role={role}
+        aria-activedescendant={ariaActiveDescendant}
+        aria-controls={ariaControls}
+        aria-expanded={ariaExpanded}
+        leading={leading}
+        clearable
+        clearAccessibilityLabel={clearAccessibilityLabel}
+        clearTestID={clearTestID}
+        frameStyle={fieldStyle}
       />
-      {value.length > 0 ? (
-        <Pressable
-          testID={clearTestID}
-          onPress={handleClear}
-          accessibilityRole="button"
-          accessibilityLabel={clearAccessibilityLabel}
-          hitSlop={8}
-          style={card ? styles.clearSlot : undefined}
-        >
-          <ThemedX size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
+    );
+  },
+);
 
 const SEARCH_FIELD_MAX_WIDTH = 420;
 
 const styles = StyleSheet.create((theme) => ({
   field: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
     flex: 1,
     minWidth: 0,
     maxWidth: SEARCH_FIELD_MAX_WIDTH,
-    paddingVertical: theme.spacing[1.5],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface1,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-  },
-  fieldSmall: {
-    height: CONTROL_HEIGHTS.sm,
-    paddingVertical: 0,
-    paddingHorizontal: theme.spacing[1.5],
   },
   fieldCard: {
     // Matches a collapsed SettingsCard row: 44pt inner row height + 1px top/bottom border = 46pt.
     height: 46,
+    minHeight: 46,
     paddingVertical: 0,
     paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
     borderRadius: theme.borderRadius.lg,
@@ -165,33 +147,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  clearSlot: {
-    width: ICON_SIZE.sm,
-    height: ICON_SIZE.sm,
-    marginRight: -theme.spacing[1],
-    alignItems: "center",
-    justifyContent: "center",
-  },
   fieldFullWidth: {
     maxWidth: "100%",
-  },
-  fieldFocused: {
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface2,
-  },
-  input: {
-    flex: 1,
-    minWidth: 0,
-    padding: 0,
-    minHeight: 20,
-    // The browser's focus ring would sit inside the field's own focus border.
-    // `outlineWidth` is typed on ViewStyle since RN 0.81 and is a no-op on
-    // native, so this needs neither a cast nor a platform branch.
-    outlineWidth: 0,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-  },
-  inputSmall: {
-    fontSize: theme.fontSize.sm,
   },
 }));

@@ -28,7 +28,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { hasSoftwareKeyboard } from "@/keyboard";
 import {
   usePanelStore,
   type MobilePanelSelection,
@@ -138,7 +138,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (selection.revision !== revision || selection.target !== panel) {
         return;
       }
-      if (isNative && panel !== "agent") {
+      if (hasSoftwareKeyboard && panel !== "agent") {
         Keyboard.dismiss();
       }
       settledPanel.setState(panel);
@@ -299,6 +299,20 @@ export function useMobilePanelsRuntime(): MobilePanelsRuntime {
     throw new Error("useMobilePanelsRuntime must be used within MobilePanelsProvider");
   }
   return context;
+}
+
+/**
+ * The panel pans a surface inside the panels can block. A sheet portaled above the panels has none.
+ */
+export function useMobilePanelGestureRefs(): readonly RefObject<GestureType | undefined>[] {
+  const context = useContext(MobilePanelsContext);
+  const leftOpen = context?.leftOpenGestureRef;
+  const leftClose = context?.leftCloseGestureRef;
+  const rightOpen = context?.rightOpenGestureRef;
+  return useMemo(
+    () => (leftOpen && leftClose && rightOpen ? [leftOpen, leftClose, rightOpen] : []),
+    [leftOpen, leftClose, rightOpen],
+  );
 }
 
 /** The resolved left sidebar width shared by the dock, the overlay, and their gestures. */
