@@ -896,6 +896,9 @@ export const ar: TranslationResources = {
       title: "البرامج النصية",
       actions: {
         copyUrl: "نسخ الرابط",
+        forwardLocally: "إعادة توجيه محليًا",
+        stopForwarding: "إيقاف إعادة التوجيه",
+        copyForward: "نسخ {{address}}",
         openService: "عرض الخدمة",
         restart: "إعادة التشغيل",
         run: "يجري",
@@ -934,6 +937,11 @@ export const ar: TranslationResources = {
         unavailable: "غير متاح",
       },
       states: {
+        forwardStartFailed: "تعذر بدء إعادة التوجيه. تحقق من الاتصال بالمضيف وحاول مجددًا.",
+        forwardStopFailed: "تعذر إيقاف إعادة التوجيه. حاول مجددًا.",
+        forwardStatusFailed:
+          "تعذر التحقق من إعادة التوجيه. أعد فتح قائمة البرامج النصية للمحاولة مجددًا.",
+        forwardCopyFailed: "تعذر نسخ العنوان المحلي. حاول مجددًا.",
         exitCode: "الخروج من{{code}}",
         startFailed: "فشل بدء تشغيل{{scriptName}}",
         stopFailed: "فشل إيقاف{{scriptName}}",

@@ -236,6 +236,7 @@ async function startLocalRelayBridge() {
   const clientSockets = new Map();
   const pendingClientMessages = new Map();
   const statsByServerId = new Map();
+  const rejectNextClient = new Set();
   let nextConnSeq = 0;
 
   function getStats(serverId) {
@@ -265,6 +266,10 @@ async function startLocalRelayBridge() {
     }
 
     if (role === "client") {
+      if (rejectNextClient.delete(serverId)) {
+        ws.close(1011, "Fixture relay unavailable");
+        return;
+      }
       const id = `conn-${++nextConnSeq}`;
       const connStats = { id, clientToServerBytes: 0, serverToClientBytes: 0, binaryFrames: 0 };
       const stats = getStats(serverId);
@@ -336,6 +341,7 @@ async function startLocalRelayBridge() {
   return {
     port,
     getStats,
+    rejectNextClient: (serverId) => rejectNextClient.add(serverId),
     waitForServerControl: (serverId) => {
       if (controlByServerId.has(serverId)) return Promise.resolve();
       return new Promise((resolve, reject) => {
@@ -377,16 +383,15 @@ function sendWebSocketAsync(ws, data) {
   });
 }
 
-function stripNetworkTunnelFeature(text) {
+function setLegacyDaemonVersion(text) {
   try {
     const parsed = JSON.parse(text);
     if (
       parsed?.type === "session" &&
       parsed?.message?.type === "status" &&
-      parsed?.message?.payload?.status === "server_info" &&
-      parsed?.message?.payload?.features
+      parsed?.message?.payload?.status === "server_info"
     ) {
-      delete parsed.message.payload.features.networkTunnel;
+      parsed.message.payload.version = "0.17.6";
       return JSON.stringify(parsed);
     }
   } catch {
@@ -454,7 +459,7 @@ async function bridgeLegacyDaemonConnection({
 
   upstreamWs.on("message", (data, isBinary) => {
     if (!isBinary) {
-      const text = stripNetworkTunnelFeature(data.toString("utf8"));
+      const text = setLegacyDaemonVersion(data.toString("utf8"));
       void channel.send(text).catch(ignoreSendError);
       return;
     }
@@ -474,8 +479,7 @@ async function bridgeLegacyDaemonConnection({
 
 /**
  * Connects to the local relay as `serverId` using Noise NK E2EE, forwarding to a
- * real local Paseo daemon while stripping `features.networkTunnel` from `server_info`
- * to simulate an older daemon that lacks network tunnel support.
+ * real local Paseo daemon while reporting v0.17.6 in `server_info` to exercise the version cutoff.
  */
 async function startLegacyDaemonRelayAdapter({ relayPort, serverId, upstreamDaemonPort }) {
   const keyPair = generateKeyPair();
@@ -978,6 +982,96 @@ async function openNewBrowserTabAndNavigate(page, url) {
   await urlInput.press("Enter");
 }
 
+async function openScriptsMenu(page, workspace) {
+  await page
+    .getByTestId(`workspace-deck-entry-${workspace}`)
+    .getByTestId("workspace-scripts-button")
+    .click();
+  const menu = page.getByTestId("workspace-scripts-menu");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+async function startService(menu) {
+  await menu.getByTestId("workspace-scripts-start-web").click();
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Forward to this computer" })).toBeVisible();
+}
+
+async function openServiceForward(menu, serviceResponse) {
+  await menu.getByRole("button", { name: "Forward to this computer" }).click();
+  const addressButton = menu.getByRole("button", { name: /^Copy 127\.0\.0\.1:/ });
+  await expect(addressButton).toBeVisible();
+  const url = `http://${(await addressButton.textContent()).trim()}`;
+  await expect
+    .poll(async () => {
+      try {
+        return await (await fetch(url, { signal: AbortSignal.timeout(2000) })).text();
+      } catch {
+        return "";
+      }
+    })
+    .toBe(serviceResponse);
+  return url;
+}
+
+async function expectLocalForwardClosed(url) {
+  await expect
+    .poll(async () => {
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+        await response.body?.cancel();
+        return response.status;
+      } catch (error) {
+        return error.cause?.code;
+      }
+    })
+    .toBe("ECONNREFUSED");
+}
+
+async function verifyServiceForward(page, artifactDir) {
+  const menu = await openScriptsMenu(page, "e2e-remote-host:wks-remote-proxy");
+  await startService(menu);
+  await menu.screenshot({ path: path.join(artifactDir, "05-service-menu.png") });
+  const url = await openServiceForward(menu, "remote service");
+  await menu.screenshot({ path: path.join(artifactDir, "05-forward-to-computer.png") });
+  await menu.getByRole("button", { name: "Stop forwarding" }).click();
+  await expect(menu.getByRole("button", { name: "Forward to this computer" })).toBeVisible();
+  await expectLocalForwardClosed(url);
+  await menu.getByTestId("workspace-scripts-stop-web").click();
+}
+
+async function verifyRoutedServiceForward(page, nextWorkspace) {
+  const menu = await openScriptsMenu(page, "e2e-routed-host:wks-routed-proxy");
+  await startService(menu);
+  const stoppedUrl = await openServiceForward(menu, "routed service");
+  await menu.getByTestId("workspace-scripts-stop-web").click();
+  await expect(menu.getByRole("button", { name: "Forward to this computer" })).toBeHidden();
+  await expectLocalForwardClosed(stoppedUrl);
+
+  await startService(menu);
+  const navigatedUrl = await openServiceForward(menu, "routed service");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await nextWorkspace.click();
+  await expectLocalForwardClosed(navigatedUrl);
+}
+
+async function verifyServiceForwardRecovery(page, relayBridge) {
+  const menu = await openScriptsMenu(page, "e2e-remote-host:wks-remote-proxy");
+  await startService(menu);
+  relayBridge.rejectNextClient("e2e-remote-host");
+  await menu.getByRole("button", { name: "Forward to this computer" }).click();
+  const error = menu.getByRole("alert");
+  await expect(error).toHaveText(
+    "Couldn’t start forwarding. Check the host connection and try again.",
+  );
+  const url = await openServiceForward(menu, "remote service");
+  await expect(error).toBeHidden();
+  await menu.getByRole("button", { name: "Stop forwarding" }).click();
+  await expectLocalForwardClosed(url);
+}
+
 /**
  * Opens a browser tab on the routed host and proves the guest page loaded
  * through desktop -> local daemon -> routed daemon -> target.
@@ -1343,6 +1437,20 @@ async function main() {
       workspaceTitle: "Routed Proxy Workspace",
     });
 
+    for (const [workspace, response] of [
+      ["wks-remote-proxy", "remote service"],
+      ["wks-routed-proxy", "routed service"],
+    ]) {
+      writeJson(path.join(workspaceRoot, workspace, "paseo.json"), {
+        scripts: {
+          web: {
+            type: "service",
+            command: `node -e "require('node:http').createServer((req,res) => res.end('${response}')).listen(Number(process.env.PASEO_PORT),'127.0.0.1')"`,
+          },
+        },
+      });
+    }
+
     const baseEnv = {
       ...process.env,
       PASEO_CORS_ORIGINS: "*",
@@ -1563,6 +1671,12 @@ async function main() {
     await expect(remoteWsButton).toBeVisible({ timeout: timeoutMs });
     await remoteWsButton.click();
 
+    if (process.env.PASEO_DESKTOP_SERVICE_FORWARD_ONLY === "1") {
+      await verifyServiceForwardRecovery(page, relayBridge);
+      console.log("PASS: displayed a translated forwarding error and recovered on retry.");
+      return;
+    }
+
     await openNewBrowserTabAndNavigate(page, targetUrl);
 
     const routingPill = page
@@ -1682,7 +1796,7 @@ async function main() {
     await page.screenshot({ path: path.join(artifactDir, "03-host-profiles.png") });
 
     // -------------------------------------------------------------------------
-    // 4. Old daemon without features.networkTunnel fails closed + Browse locally
+    // 4. Daemon below v0.18.0 fails closed + Browse locally
     // -------------------------------------------------------------------------
     const oldWsButton = page
       .getByRole("button", {
@@ -1767,6 +1881,9 @@ async function main() {
       runtimeDir,
     });
 
+    await verifyRoutedServiceForward(page, remoteWsButton);
+    await verifyServiceForward(page, artifactDir);
+
     console.log(
       JSON.stringify(
         {
@@ -1783,6 +1900,7 @@ async function main() {
           oldDaemonFailClosedAndBrowseLocally: "passed",
           routedHost,
           crossHostBoundary,
+          serviceForwards: "passed",
           artifactDir,
         },
         null,

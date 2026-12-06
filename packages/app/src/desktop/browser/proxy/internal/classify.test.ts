@@ -402,7 +402,10 @@ describe("toBrowserRoutingHost", () => {
           activeConnectionId: "tcp",
           connectionStatus: "online",
         },
-        serverInfo: { features: { networkTunnel: true, routedNetworkTunnel: true } },
+        serverInfo: {
+          version: "0.18.3",
+          features: { networkTunnel: true, routedNetworkTunnel: true },
+        },
       }),
     ).toEqual({
       serverId: "srv-a",
@@ -427,9 +430,24 @@ describe("toBrowserRoutingHost", () => {
       features: null,
     });
     expect(
-      toBrowserRoutingHost({ serverId: "srv-x", profile: null, snapshot: null, serverInfo: {} })
-        .features,
-    ).toEqual({});
+      toBrowserRoutingHost({
+        serverId: "srv-x",
+        profile: null,
+        snapshot: null,
+        serverInfo: { version: null },
+      }).features,
+    ).toEqual({ networkTunnel: false });
+  });
+
+  it("disables tunnel routing below the released daemon version even when advertised", () => {
+    expect(
+      toBrowserRoutingHost({
+        serverId: "srv-x",
+        profile: null,
+        snapshot: null,
+        serverInfo: { version: "0.17.6", features: { networkTunnel: true } },
+      }).features,
+    ).toEqual({ networkTunnel: false });
   });
 
   it("names the origin only for a routed active connection", () => {
