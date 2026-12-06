@@ -352,30 +352,38 @@ jobs:
           set -euo pipefail
           assets_dir="${RUNNER_TEMP}/nightly-assets"
           notes_file="${RUNNER_TEMP}/gpui-nightly-notes.md"
+          title_date="$(date -u +%d-%m-%Y)"
           build_date="$(date -u +"%Y-%m-%d %H:%M UTC")"
           short_sha="$(printf '%s' "${GITHUB_SHA}" | cut -c1-9)"
+          release_title="Paseo GPUI Nightly ${title_date} (Experimental)"
 
-          cat > "${assets_dir}/SHA256SUMS-gpui-nightly.txt" <<'EOF'
-          EOF
           rm -f "${assets_dir}/SHA256SUMS-gpui-nightly.txt"
           if compgen -G "${assets_dir}/SHA256SUMS-gpui-nightly-*.txt" > /dev/null; then
             cat "${assets_dir}"/SHA256SUMS-gpui-nightly-*.txt > "${assets_dir}/SHA256SUMS-gpui-nightly.txt"
             rm -f "${assets_dir}"/SHA256SUMS-gpui-nightly-*.txt
           fi
 
+          expected_assets=()
+          for file in "${assets_dir}"/*; do
+            [[ -f "$file" && "$file" != *.yml ]] || continue
+            expected_assets+=("$(basename "$file")")
+          done
+          if [[ ${#expected_assets[@]} -eq 0 ]]; then
+            echo "::error::No release artifacts found in ${assets_dir}" >&2
+            exit 1
+          fi
+
           {
-            echo "## Paseo GPUI Nightly Preview"
+            echo "This build is the native desktop app for Paseo. It runs on GPUI instead of Electron."
             echo ""
-            echo "- **Build date:** ${build_date}"
-            echo "- **Commit:** \`${GITHUB_SHA}\` (\`${short_sha}\`)"
-            echo "- **JS engine:** V8 14.6 (\`@react-native-gpui/v8\`)"
-            echo "- **Targets:** macOS arm64 (\`.dmg\`, \`.zip\`), Linux x64 (\`.tar.gz\`)"
+            echo "It is under heavy development and is not ready for daily use. It is not a Paseo beta."
             echo ""
-            echo "### Preview Limitations"
+            echo "If you want to use Paseo normally, download the [latest release](https://github.com/getpaseo/paseo/releases/latest)."
             echo ""
-            echo "- Connects to a separately running Paseo daemon (defaults to \`localhost:6767\` or remote hosts); does not bundle the daemon."
-            echo "- \`HtmlFrame\` / HTML previews and Mermaid diagrams render placeholders / source fallback (no embedded WebView backend)."
-            echo "- Embedded terminal and Skia diff views are not yet ported to GPUI."
+            echo "This app connects to a running Paseo daemon. It does not bundle the daemon."
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\` (\`${short_sha}\`)"
+            echo "- Built: \`${build_date}\`"
             echo ""
             echo "### SHA-256 Checksums"
             echo ""
@@ -389,91 +397,125 @@ jobs:
           } > "${notes_file}"
 
           tag="gpui-nightly"
-          staging_tag="gpui-nightly-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          staging_id=""
-          old_id=""
-          old_sha=""
-          swapping="false"
-          cleanup_staging() {
-            local ec=$?
-            set +e
-            if [[ "$swapping" == "true" && $ec -ne 0 && -n "$old_id" && -n "$old_sha" ]]; then
-              gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" \
-                -X PATCH -f sha="${old_sha}" -F force=true > /dev/null 2>&1 || true
-              gh api "repos/${{ github.repository }}/releases/${old_id}" \
-                -X PATCH -f tag_name="$tag" -F draft=false -F prerelease=true -f make_latest="false" > /dev/null 2>&1 || true
-              return 0
-            fi
-            if [[ -n "$staging_id" && "$swapping" != "true" ]]; then
-              gh api "repos/${{ github.repository }}/releases/${staging_id}" -X DELETE > /dev/null 2>&1 || true
+          repo="${{ github.repository }}"
+
+          update_release_tag() {
+            if gh api "repos/${repo}/git/refs/tags/${tag}" > /dev/null 2>&1; then
+              gh api "repos/${repo}/git/refs/tags/${tag}" \
+                -X PATCH \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true
+            else
+              gh api "repos/${repo}/git/refs" \
+                -X POST \
+                -f ref="refs/tags/${tag}" \
+                -f sha="${GITHUB_SHA}"
             fi
           }
-          trap cleanup_staging EXIT
 
-          # Stage and verify the full asset set on a draft first so upload failures never touch
-          # the public gpui-nightly release or its downloads.
-          gh release create "$staging_tag" \
-            --repo "${{ github.repository }}" \
-            --title "Paseo GPUI Nightly (${short_sha})" \
-            --notes-file "${notes_file}" \
-            --draft \
-            --prerelease \
-            --latest=false \
-            --target "${GITHUB_SHA}"
+          verify_uploaded_assets() {
+            local release_id="$1"
+            local assets_list
+            assets_list="$(gh api "repos/${repo}/releases/${release_id}/assets?per_page=100" --paginate --jq '.[] | "\(.id)\t\(.name)"')"
+            for name in "${expected_assets[@]}"; do
+              if ! awk -F'\t' -v target="$name" '$2 == target { found = 1; exit } END { exit !found }' <<< "$assets_list"; then
+                echo "::error::Missing release asset: ${name}" >&2
+                exit 1
+              fi
+            done
+            printf '%s\n' "$assets_list"
+          }
 
-          staging_id="$(gh release view "$staging_tag" --repo "${{ github.repository }}" --json databaseId --jq '.databaseId')"
-          node scripts/upload-release-assets.mjs "$staging_tag" "${assets_dir}" "${{ github.repository }}"
-
-          uploaded_assets="$(gh release view "$staging_tag" --repo "${{ github.repository }}" --json assets --jq '.assets[].name')"
-          for file in "${assets_dir}"/*; do
-            [[ -f "$file" ]] || continue
-            name="$(basename "$file")"
-            if ! grep -Fxq "$name" <<< "$uploaded_assets"; then
-              echo "::error::Missing staged release asset: ${name}"
+          release_err="$(mktemp)"
+          existing_id=""
+          if release_json="$(gh api "repos/${repo}/releases/tags/${tag}" 2>"$release_err")"; then
+            existing_id="$(printf '%s' "$release_json" | node -e 'const fs = require("node:fs"); console.log(JSON.parse(fs.readFileSync(0, "utf8")).id);')"
+            rm -f "$release_err"
+          else
+            err_text="$(cat "$release_err")"
+            rm -f "$release_err"
+            if ! grep -q "HTTP 404" <<< "$err_text"; then
+              echo "::error::Failed to query existing ${tag} release: ${err_text}" >&2
               exit 1
             fi
-          done
+          fi
 
-          if old_id="$(gh release view "$tag" --repo "${{ github.repository }}" --json databaseId --jq '.databaseId' 2>/dev/null)"; then
-            old_sha="$(gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" --jq '.object.sha' 2>/dev/null || true)"
-            swapping="true"
-            # Hold the prior release as a draft rather than deleting it before promotion completes.
-            gh api "repos/${{ github.repository }}/releases/${old_id}" \
+          if [[ -n "$existing_id" ]]; then
+            update_release_tag
+            node scripts/upload-release-assets.mjs "$tag" "${assets_dir}" "$repo"
+            release_assets="$(verify_uploaded_assets "$existing_id")"
+
+            while IFS=$'\t' read -r asset_id asset_name; do
+              [[ -n "$asset_id" ]] || continue
+              keep="false"
+              for name in "${expected_assets[@]}"; do
+                if [[ "$asset_name" == "$name" ]]; then
+                  keep="true"
+                  break
+                fi
+              done
+              if [[ "$keep" != "true" ]]; then
+                gh api "repos/${repo}/releases/assets/${asset_id}" -X DELETE > /dev/null
+              fi
+            done <<< "$release_assets"
+
+            updated_id="$(gh api "repos/${repo}/releases/${existing_id}" \
               -X PATCH \
-              -F draft=true > /dev/null
-          else
-            old_id=""
-            swapping="true"
-          fi
+              -f name="$release_title" \
+              -F body=@"${notes_file}" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -F prerelease=true \
+              -f make_latest="false" \
+              --jq '.id')"
 
-          if gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" > /dev/null 2>&1; then
-            gh api "repos/${{ github.repository }}/git/refs/tags/${tag}" \
+            if [[ "$updated_id" != "$existing_id" ]]; then
+              echo "::error::Updated release ID mismatch (${updated_id} != ${existing_id})" >&2
+              exit 1
+            fi
+          else
+            staging_tag="gpui-nightly-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            staging_id=""
+            cleanup_staging() {
+              local ec=$?
+              set +e
+              if [[ -n "$staging_id" ]]; then
+                gh api "repos/${repo}/releases/${staging_id}" -X DELETE > /dev/null 2>&1 || true
+              fi
+              return "$ec"
+            }
+            trap cleanup_staging EXIT
+
+            # Stage and verify the full asset set on a draft first so initial upload failures
+            # never publish a half-empty release.
+            gh release create "$staging_tag" \
+              --repo "$repo" \
+              --title "$release_title" \
+              --notes-file "${notes_file}" \
+              --draft \
+              --prerelease \
+              --latest=false \
+              --target "${GITHUB_SHA}"
+
+            staging_id="$(gh release view "$staging_tag" --repo "$repo" --json databaseId --jq '.databaseId')"
+            node scripts/upload-release-assets.mjs "$staging_tag" "${assets_dir}" "$repo"
+            verify_uploaded_assets "$staging_id" > /dev/null
+
+            update_release_tag
+
+            promoted_draft="$(gh api "repos/${repo}/releases/${staging_id}" \
               -X PATCH \
-              -f sha="${GITHUB_SHA}" \
-              -F force=true
-          else
-            gh api "repos/${{ github.repository }}/git/refs" \
-              -X POST \
-              -f ref="refs/tags/${tag}" \
-              -f sha="${GITHUB_SHA}"
-          fi
+              -f tag_name="$tag" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -f name="$release_title" \
+              -F body=@"${notes_file}" \
+              -F draft=false \
+              -F prerelease=true \
+              -f make_latest="false" \
+              --jq '.draft')"
 
-          promoted_draft="$(gh api "repos/${{ github.repository }}/releases/${staging_id}" \
-            -X PATCH \
-            -f tag_name="$tag" \
-            -f target_commitish="${GITHUB_SHA}" \
-            -F draft=false \
-            -F prerelease=true \
-            -f make_latest="false" \
-            --jq '.draft')"
-
-          if [[ "$promoted_draft" != "false" ]]; then
-            echo "::error::Promoted release is still a draft"
-            exit 1
-          fi
-          swapping="false"
-          staging_id=""
-
-          if [[ -n "$old_id" ]]; then
-            gh api "repos/${{ github.repository }}/releases/${old_id}" -X DELETE > /dev/null 2>&1 || true
+            if [[ "$promoted_draft" != "false" ]]; then
+              echo "::error::Promoted release is still a draft" >&2
+              exit 1
+            fi
+            staging_id=""
           fi
