@@ -2189,6 +2189,8 @@ async function assemblePaseoDaemon({
   };
 
   const stop = async (options?: { keepTerminals?: boolean }) => {
+    // Before the first await: provider runtimes can exit from the same stop signal meanwhile.
+    agentManager.beginShutdown();
     try {
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
