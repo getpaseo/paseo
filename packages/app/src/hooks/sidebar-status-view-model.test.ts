@@ -64,6 +64,19 @@ describe("buildStatusGroups", () => {
     expect(groups[2]?.label).toBe("Done");
   });
 
+  it("puts waiting workspaces in the Working group beside running ones", () => {
+    const workspaces = [
+      ws({ workspaceKey: "srv:waiting-ws", statusBucket: "waiting", name: "waiting-ws" }),
+      ws({ workspaceKey: "srv:running-ws", statusBucket: "running", name: "running-ws" }),
+    ];
+
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t);
+
+    expect(groups.map((g) => g.bucket)).toEqual(["running"]);
+    expect(groups[0]?.label).toBe("Working");
+    expect(groups[0]?.rows.map((w) => w.name).toSorted()).toEqual(["running-ws", "waiting-ws"]);
+  });
+
   it("omits empty buckets", () => {
     const workspaces = [
       ws({ workspaceKey: "srv:a", statusBucket: "done" }),

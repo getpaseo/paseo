@@ -24,6 +24,15 @@ value.
 
 Animate only `transform` and `opacity`. Anything else is painted on the main thread every frame.
 
+## The waiting mark
+
+A workspace or agent with no turn running and counted background work alive shows the waiting mark
+instead of the ring: eight flat blue dashes, no centre dot, drawn in the ring's box
+(`components/status-ring/waiting.tsx`). It does not move, so it needs none of the machinery above.
+Draw it wherever the ring shows for this state and nowhere else, and keep its box equal to the ring's
+so a row never changes height when the state changes. The dashes are plain Views, so they follow
+theme changes through `StyleSheet.create` like any other themed surface.
+
 ## Hidden panels
 
 A phone's sidebar slides into view before its panel counts as showing: the panel's active signal

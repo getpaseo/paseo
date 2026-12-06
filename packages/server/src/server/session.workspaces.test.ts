@@ -252,6 +252,7 @@ function makeAgent(input: {
   attentionReason?: AgentSnapshotPayload["attentionReason"];
   attentionTimestamp?: string | null;
   labels?: Record<string, string>;
+  backgroundWork?: AgentSnapshotPayload["backgroundWork"];
 }): AgentSnapshotPayload {
   const pendingPermissionCount = input.pendingPermissions ?? 0;
   return {
@@ -292,6 +293,7 @@ function makeAgent(input: {
     requiresAttention: input.requiresAttention ?? false,
     attentionReason: input.attentionReason ?? null,
     attentionTimestamp: input.attentionTimestamp ?? null,
+    ...(input.backgroundWork ? { backgroundWork: input.backgroundWork } : {}),
     archivedAt: null,
   };
 }
@@ -3759,6 +3761,54 @@ test("branch/detached policies and dominant status bucket are deterministic", as
   expect(result.entries).toHaveLength(1);
   expect(result.entries[0]?.name).toBe("repo");
   expect(result.entries[0]?.status).toBe("needs_input");
+});
+
+test("an idle agent with background work makes its workspace waiting only for clients that know the state", async () => {
+  const deliveries = new Map<object, SessionOutboundMessage[]>();
+  const session = createSessionForWorkspaceTests({
+    onMessageToSource: (source, message) => {
+      deliveries.set(source, [...(deliveries.get(source) ?? []), message]);
+    },
+  });
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    createPersistedWorkspaceRecord({
+      workspaceId: "ws-waiting",
+      projectId: "proj-waiting",
+      cwd: REPO_CWD,
+      kind: "local_checkout",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  ];
+  session.listAgentPayloads = async () => [
+    makeAgent({
+      id: "a1",
+      cwd: REPO_CWD,
+      workspaceId: "ws-waiting",
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      backgroundWork: { count: 1 },
+    }),
+  ];
+
+  const olderApp = {};
+  const currentApp = {};
+  session.updateClientCapabilities({}, olderApp);
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceWaitingStatus]: true }, currentApp);
+  for (const source of [olderApp, currentApp]) {
+    await session.handleMessage(
+      { type: "fetch_workspaces_request", requestId: "fetch-waiting" },
+      source,
+    );
+  }
+
+  const statusSeenBy = (source: object) =>
+    filterByType(deliveries.get(source) ?? [], "fetch_workspaces_response").map((message) =>
+      message.payload.entries.map((entry) => entry.status),
+    );
+  expect(statusSeenBy(currentApp)).toEqual([["waiting"]]);
+  expect(statusSeenBy(olderApp)).toEqual([["running"]]);
 });
 
 test("subdirectory agents contribute to their owning workspace descriptor", async () => {

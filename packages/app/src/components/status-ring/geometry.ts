@@ -27,6 +27,14 @@ export const STATUS_RING_FRAME_SIZE = STATUS_RING_SIZE + STATUS_RING_HALO_INSET 
 export const STATUS_RING_TRACK_OPACITY = 0.3;
 export const STATUS_RING_HEAD_OPACITY = 0.9;
 
+// The waiting mark is the same ring without the dot and without motion: the quarter that rides the
+// running ring is replaced by this many flat dashes, each as long as the gap after it. Nothing is
+// in flight, so nothing turns.
+export const STATUS_WAITING_DASH_COUNT = 8;
+const STATUS_RING_RADIUS = (STATUS_RING_SIZE - STATUS_RING_STROKE) / 2;
+export const STATUS_WAITING_DASH_LENGTH =
+  (2 * Math.PI * STATUS_RING_RADIUS) / STATUS_WAITING_DASH_COUNT / 2;
+
 // One period for every ring in the app. Each platform runs the rings off one clock that does not
 // depend on when a ring mounted, so a row that appears mid-flight lands in step with the rings
 // already turning.

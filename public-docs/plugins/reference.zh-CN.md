@@ -1826,23 +1826,23 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 
 工作区快照字段：
 
-| 字段                 | 类型                                                              |
-| -------------------- | ----------------------------------------------------------------- |
-| `id`                 | `string`                                                          |
-| `projectId`          | `string`                                                          |
-| `projectDisplayName` | `string`                                                          |
-| `projectRootPath`    | `string`                                                          |
-| `directory`          | `string`                                                          |
-| `projectKind`        | `"git" \| "non_git" \| "directory"`                               |
-| `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`     |
-| `name`               | `string`                                                          |
-| `title`              | `string \| null`                                                  |
-| `status`             | `"needs_input" \| "failed" \| "running" \| "attention" \| "done"` |
-| `statusEnteredAt`    | ISO 时间戳或 `null`                                               |
-| `archivingAt`        | ISO 时间戳或 `null`                                               |
-| `diffStat`           | `{ additions: number; deletions: number } \| null`                |
-| `parentWorkspace`    | `WorkspaceRef \| null`                                            |
-| `metadata`           | `Readonly<Record<string, JsonValue>>`                             |
+| 字段                 | 类型                                                                           |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `id`                 | `string`                                                                       |
+| `projectId`          | `string`                                                                       |
+| `projectDisplayName` | `string`                                                                       |
+| `projectRootPath`    | `string`                                                                       |
+| `directory`          | `string`                                                                       |
+| `projectKind`        | `"git" \| "non_git" \| "directory"`                                            |
+| `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`                  |
+| `name`               | `string`                                                                       |
+| `title`              | `string \| null`                                                               |
+| `status`             | `"needs_input" \| "failed" \| "running" \| "waiting" \| "attention" \| "done"` |
+| `statusEnteredAt`    | ISO 时间戳或 `null`                                                            |
+| `archivingAt`        | ISO 时间戳或 `null`                                                            |
+| `diffStat`           | `{ additions: number; deletions: number } \| null`                             |
+| `parentWorkspace`    | `WorkspaceRef \| null`                                                         |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                                          |
 
 Agent 快照字段：
 

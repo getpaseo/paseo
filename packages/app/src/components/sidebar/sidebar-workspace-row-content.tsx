@@ -34,6 +34,7 @@ import {
 } from "@/utils/status-indicator-geometry";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
 import { StatusRing } from "@/components/status-ring";
+import { StatusWaitingRing } from "@/components/status-ring/waiting";
 import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { SCRIM_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
@@ -296,6 +297,14 @@ function WorkspaceStatusIndicator({
     );
   }
 
+  if (bucket === "waiting") {
+    return (
+      <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-waiting">
+        <StatusWaitingRing />
+      </View>
+    );
+  }
+
   if (bucket === "needs_input") {
     return (
       <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-needs_input">
@@ -349,6 +358,7 @@ function getStatusDotColorStyle(bucket: SidebarStateBucket) {
     case "failed":
       return styles.statusDotFailed;
     case "running":
+    case "waiting":
       return styles.statusDotRunning;
     case "attention":
       return styles.statusDotAttention;

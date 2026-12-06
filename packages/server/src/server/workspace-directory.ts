@@ -8,7 +8,8 @@ import type {
 } from "./messages.js";
 import {
   deriveAgentStateBucket,
-  isAgentRunning,
+  isAgentBusy,
+  isAgentTurnRunning,
   getWorkspaceStateBucketPriority,
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
@@ -428,7 +429,7 @@ export class WorkspaceDirectory {
   // keeping the highest-priority bucket. A record's owner IS its `workspaceId`;
   // status never fans out to same-cwd siblings. A subagent in another workspace
   // is a root for that workspace. Same-workspace descendants contribute only
-  // running activity to the nearest ancestor in that workspace.
+  // running (a turn) or waiting (background work) to the nearest ancestor in that workspace.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
     descriptorsByWorkspaceId: Map<string, WorkspaceDescriptorPayload>;
@@ -442,7 +443,7 @@ export class WorkspaceDirectory {
         continue;
       }
       const isWorkspaceRoot = workspaceAgent.id === agent.id;
-      if (!isWorkspaceRoot && !isAgentRunning(agent)) {
+      if (!isWorkspaceRoot && !isAgentBusy(agent)) {
         continue;
       }
       const bucket = isWorkspaceRoot
@@ -453,7 +454,7 @@ export class WorkspaceDirectory {
             attentionReason: agent.attentionReason ?? null,
             backgroundWork: agent.backgroundWork,
           })
-        : "running";
+        : descendantBucket(agent);
 
       const workspaceId = workspaceAgent.workspaceId;
       if (!workspaceId) {
@@ -848,6 +849,10 @@ function groupAgentsByWorkspaceId(
     byWorkspaceId.set(workspaceId, entries);
   }
   return byWorkspaceId;
+}
+
+function descendantBucket(agent: AgentSnapshotPayload): "running" | "waiting" {
+  return isAgentTurnRunning(agent) ? "running" : "waiting";
 }
 
 export function resolveWorkspaceRootAgent(

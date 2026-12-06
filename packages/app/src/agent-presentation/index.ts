@@ -72,7 +72,7 @@ export function buildAgentDescriptor(input: {
   return {
     label: label ?? "",
     subtitle:
-      statusBucket === "running" && !input.isTurnActive && input.status !== "running"
+      statusBucket === "waiting"
         ? i18n.t("message.backgroundWork.running")
         : `${formatProviderLabel(provider)} agent`,
     tooltip: label ?? `${formatProviderLabel(provider)} agent`,

@@ -21,6 +21,7 @@ import {
   STATUS_INDICATOR_FILLED_DOT_SIZE,
 } from "@/utils/status-indicator-geometry";
 import { StatusRing } from "@/components/status-ring";
+import { StatusWaitingRing } from "@/components/status-ring/waiting";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 
@@ -180,7 +181,7 @@ function ProjectStatusBadge({
   // Running skips the shell. The ring is wider than the 12pt shell and carries its own knockout,
   // so nesting it inside would clip it against the very thing that was meant to separate it from
   // the icon. It anchors to the same corner instead, growing around the centre the dot had.
-  if (content.kind === "dot" && content.bucket === "running") {
+  if (content.kind === "dot" && (content.bucket === "running" || content.bucket === "waiting")) {
     return (
       <View
         role="status"
@@ -188,7 +189,11 @@ function ProjectStatusBadge({
         style={styles.statusRingAnchor}
         testID="project-status-badge"
       >
-        <StatusRing backdrop={backdrop} />
+        {content.bucket === "waiting" ? (
+          <StatusWaitingRing backdrop={backdrop} />
+        ) : (
+          <StatusRing backdrop={backdrop} />
+        )}
       </View>
     );
   }
@@ -257,7 +262,7 @@ function ProjectInlineChevron({ chevron }: { chevron: "expand" | "collapse" | nu
 
 function getStatusDotColorStyle(bucket: ProjectStatusBadgeDotBucket): ViewStyle {
   if (bucket === "failed") return styles.statusDotFailed;
-  if (bucket === "running") return styles.statusDotRunning;
+  if (bucket === "running" || bucket === "waiting") return styles.statusDotRunning;
   return styles.statusDotAttention;
 }
 

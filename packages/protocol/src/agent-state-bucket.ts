@@ -12,20 +12,33 @@ export interface AgentStateBucketInput {
   backgroundWork?: AgentBackgroundWorkSummary | null;
 }
 
-export function isAgentRunning(input: {
+interface AgentActivityInput {
   status: AgentLifecycleStatus | null | undefined;
   backgroundWork?: AgentBackgroundWorkSummary | null;
-}): boolean {
-  const { status, backgroundWork } = input;
-  return status === "running" || (backgroundWork?.runningCount ?? backgroundWork?.count ?? 0) > 0;
+}
+
+/** A turn is running. Background work alone does not make this true. */
+export function isAgentTurnRunning(input: Pick<AgentActivityInput, "status">): boolean {
+  return input.status === "running";
+}
+
+function hasCountedBackgroundWork(input: Pick<AgentActivityInput, "backgroundWork">): boolean {
+  const { backgroundWork } = input;
+  return (backgroundWork?.runningCount ?? backgroundWork?.count ?? 0) > 0;
+}
+
+/** Running a turn, or waiting on counted background work after the turn ended. */
+export function isAgentBusy(input: AgentActivityInput): boolean {
+  return isAgentTurnRunning(input) || hasCountedBackgroundWork(input);
 }
 
 const WORKSPACE_STATE_BUCKET_PRIORITY = {
   needs_input: 0,
   failed: 1,
   running: 2,
-  attention: 3,
-  done: 4,
+  waiting: 3,
+  attention: 4,
+  done: 5,
 } as const satisfies Record<WorkspaceStateBucket, number>;
 
 // An error is a notification like a finish: once the user has seen it, the agent stops showing as
@@ -41,8 +54,11 @@ export function deriveAgentStateBucket(input: AgentStateBucketInput): WorkspaceS
   if (hasUnreadError(input)) {
     return "failed";
   }
-  if (isAgentRunning(input)) {
+  if (isAgentTurnRunning(input)) {
     return "running";
+  }
+  if (hasCountedBackgroundWork(input)) {
+    return "waiting";
   }
   if (input.requiresAttention) {
     return "attention";
@@ -61,7 +77,8 @@ export function getAgentStatusPriority(input: AgentStateBucketInput): number {
   if (hasUnreadError(input)) {
     return 1;
   }
-  if (isAgentRunning(input)) {
+  // Lists keep every busy agent together; running versus waiting is a display distinction.
+  if (isAgentBusy(input)) {
     return 2;
   }
   if (input.status === "initializing") {

@@ -20,7 +20,13 @@ export interface PluginTheme {
   };
 }
 
-export type WorkspaceIndicator = "needs_input" | "failed" | "running" | "attention" | "done";
+export type WorkspaceIndicator =
+  | "needs_input"
+  | "failed"
+  | "running"
+  | "waiting"
+  | "attention"
+  | "done";
 
 export interface PluginWorkspaceSnapshot {
   readonly ref: WorkspaceRef;
@@ -50,8 +56,12 @@ export interface PluginWorkspaceSnapshot {
   readonly kind: "directory" | "local_checkout" | "checkout" | "worktree";
   readonly name: string;
   readonly title: string | null;
-  /** Raw daemon status; prefer indicator for presentation. */
-  readonly status: "needs_input" | "failed" | "running" | "attention" | "done";
+  /**
+   * Raw daemon status; prefer indicator for presentation. `waiting` means no turn is running and
+   * the workspace is waiting on background work an agent started. Hosts that predate it report
+   * that state as `running`.
+   */
+  readonly status: WorkspaceIndicator;
   readonly statusEnteredAt: string | null;
   readonly archivingAt: string | null;
   readonly diffStat: { readonly additions: number; readonly deletions: number } | null;

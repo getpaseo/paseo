@@ -1550,6 +1550,7 @@ const WorkspaceStateBucketSchema = z.enum([
   "needs_input",
   "failed",
   "running",
+  "waiting",
   "attention",
   "done",
 ]);
