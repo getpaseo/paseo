@@ -341,4 +341,79 @@ describe("LocalSpeechWorkerRuntime", () => {
 
     runtime.dispose();
   });
+
+  it("falls back to bundled Silero VAD when modelsDir cannot be created or entered", async () => {
+    const vadConfigs: unknown[] = [];
+    const fakeNative: SherpaOnnxNodeModule = {
+      OfflineRecognizer: class {
+        free() {}
+      } as unknown as SherpaOnnxNodeModule["OfflineRecognizer"],
+      Vad: class {
+        constructor(config: unknown) {
+          vadConfigs.push(config);
+        }
+        acceptWaveform() {}
+        isDetected() {
+          return false;
+        }
+        isEmpty() {
+          return true;
+        }
+        flush() {}
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["Vad"],
+      CircularBuffer: class {
+        push() {}
+        get() {
+          return new Float32Array(0);
+        }
+        pop() {}
+        size() {
+          return 0;
+        }
+        head() {
+          return 0;
+        }
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["CircularBuffer"],
+    };
+
+    const responses: LocalSpeechWorkerToParentMessage[] = [];
+    const runtime = new LocalSpeechWorkerRuntime({
+      logger: pino({ level: "silent" }),
+      sendToParent: (msg) => responses.push(msg),
+      loadNative: () => fakeNative,
+      mkdirSync: () => {
+        throw new Error("EROFS: read-only file system");
+      },
+      chdir: () => {
+        throw new Error("should not chdir when mkdir fails");
+      },
+    });
+
+    await runtime.handleMessage({
+      type: "session.create",
+      requestId: "req-vad-ro",
+      config: {
+        modelsDir: "/readonly/한글사용자/models",
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      },
+      sessionId: "s-vad-ro",
+      kind: "vad",
+    });
+
+    expect(responses).toContainEqual({
+      type: "response",
+      requestId: "req-vad-ro",
+      ok: true,
+      result: { requiredSampleRate: 16000 },
+    });
+    expect((vadConfigs[0] as { sileroVad: { model: string } }).sileroVad.model).toMatch(
+      /silero_vad\.onnx$/,
+    );
+
+    runtime.dispose();
+  });
 });

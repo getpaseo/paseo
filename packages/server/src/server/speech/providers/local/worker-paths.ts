@@ -10,6 +10,7 @@ export interface WorkerPathApi {
 export interface WorkerModelsDirScopeDeps {
   mkdirSync?: (target: string, options: { recursive: boolean }) => void;
   chdir?: (target: string) => void;
+  baseCwd?: string;
   pathApi?: WorkerPathApi;
 }
 
@@ -73,11 +74,13 @@ export class WorkerModelsDirScope {
   private currentModelsDir: string | null = null;
   private readonly mkdir: (target: string, options: { recursive: boolean }) => void;
   private readonly chdir: (target: string) => void;
+  private readonly baseCwd: string;
   private readonly pathApi: WorkerPathApi;
 
   constructor(deps: WorkerModelsDirScopeDeps = {}) {
     this.mkdir = deps.mkdirSync ?? mkdirSync;
     this.chdir = deps.chdir ?? process.chdir;
+    this.baseCwd = deps.baseCwd ?? process.cwd();
     this.pathApi = deps.pathApi ?? path;
   }
 
@@ -85,7 +88,9 @@ export class WorkerModelsDirScope {
     if (!modelsDir.trim()) {
       throw new Error("modelsDir must be a non-empty path");
     }
-    const resolvedModelsDir = this.pathApi.resolve(modelsDir);
+    // Always resolve against the worker's initial cwd so relative modelsDir values
+    // do not drift after earlier process.chdir() calls.
+    const resolvedModelsDir = this.pathApi.resolve(this.baseCwd, modelsDir);
     if (this.currentModelsDir !== resolvedModelsDir) {
       this.mkdir(resolvedModelsDir, { recursive: true });
       this.chdir(resolvedModelsDir);

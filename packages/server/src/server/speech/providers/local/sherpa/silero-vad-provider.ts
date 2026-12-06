@@ -7,7 +7,6 @@ import type {
   TurnDetectionProvider,
   TurnDetectionSession,
 } from "../../../turn-detection-provider.js";
-import type { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
 import {
   resolveBundledSileroVadModelPath,
   SherpaSileroVadSession,
@@ -45,18 +44,9 @@ export class SherpaSileroTurnDetectionProvider implements TurnDetectionProvider 
 
   private readonly config: SherpaSileroVadSessionConfig;
   private readonly logger: Logger;
-  private readonly loadNative?: () => Pick<
-    ReturnType<typeof loadSherpaOnnxNode>,
-    "Vad" | "CircularBuffer"
-  >;
 
-  constructor(
-    config: SherpaSileroVadSessionConfig,
-    logger: Logger,
-    loadNative?: () => Pick<ReturnType<typeof loadSherpaOnnxNode>, "Vad" | "CircularBuffer">,
-  ) {
+  constructor(config: SherpaSileroVadSessionConfig, logger: Logger) {
     this.config = config;
-    this.loadNative = loadNative;
     this.logger = logger.child({
       module: "speech",
       provider: "local",
@@ -75,7 +65,6 @@ export class SherpaSileroTurnDetectionProvider implements TurnDetectionProvider 
         component: "silero-vad-session",
       }),
       config: this.config,
-      loadNative: this.loadNative,
     });
   }
 }

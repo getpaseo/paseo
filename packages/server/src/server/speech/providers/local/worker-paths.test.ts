@@ -108,4 +108,29 @@ describe("worker-paths", () => {
       `chdir:${dirB}`,
     ]);
   });
+
+  it("keeps relative modelsDir anchored to initial baseCwd across repeated calls", () => {
+    const baseCwd = path.resolve("/tmp", "app-root");
+    const expectedModelsDir = path.join(baseCwd, "models", "한글");
+    const events: string[] = [];
+    const scope = new WorkerModelsDirScope({
+      baseCwd,
+      mkdirSync(target) {
+        events.push(`mkdir:${target}`);
+      },
+      chdir(target) {
+        events.push(`chdir:${target}`);
+      },
+    });
+
+    expect(scope.enterModelsDir("models/한글")).toBe(expectedModelsDir);
+    expect(scope.enterModelsDir("models/한글")).toBe(expectedModelsDir);
+    expect(
+      scope.resolveRelative(
+        "models/한글",
+        path.join(expectedModelsDir, "silero-vad", "silero_vad.onnx"),
+      ),
+    ).toBe("silero-vad/silero_vad.onnx");
+    expect(events).toEqual([`mkdir:${expectedModelsDir}`, `chdir:${expectedModelsDir}`]);
+  });
 });

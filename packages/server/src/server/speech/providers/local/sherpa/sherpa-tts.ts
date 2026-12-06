@@ -15,6 +15,8 @@ export interface SherpaTtsConfig {
   speed?: number;
   lengthScale?: number;
   numThreads?: number;
+  loadNative?: () => Pick<ReturnType<typeof loadSherpaOnnxNode>, "OfflineTts">;
+  fileExists?: (filePath: string) => boolean;
 }
 
 // Each engine family takes its own block under sherpa's TTS model config.
@@ -90,13 +92,12 @@ export class SherpaOnnxTTS implements TextToSpeechProvider {
       ReturnType<typeof loadSherpaOnnxNode>,
       "OfflineTts"
     > = loadSherpaOnnxNode,
-    fileExists?: (filePath: string) => boolean,
   ) {
     this.logger = logger.child({ module: "speech", provider: "local", component: "tts" });
     this.speakerId = config.speakerId ?? 0;
     this.speed = config.speed ?? 1.0;
 
-    const sherpa = loadNative();
+    const sherpa = (config.loadNative ?? loadNative)();
     if (typeof sherpa.OfflineTts !== "function") {
       throw new Error("sherpa-onnx-node OfflineTts is unavailable");
     }
@@ -105,7 +106,7 @@ export class SherpaOnnxTTS implements TextToSpeechProvider {
       assertSherpaModelFileExists(
         joinSherpaModelPath(config.modelDir, name),
         `${config.engine.family} TTS file`,
-        fileExists,
+        config.fileExists,
       );
     }
 

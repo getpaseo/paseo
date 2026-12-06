@@ -48,6 +48,8 @@ export interface SherpaOfflineRecognizerConfig {
   featureDim?: number;
   decodingMethod?: "greedy_search";
   maxActivePaths?: number;
+  loadNative?: () => Pick<ReturnType<typeof loadSherpaOnnxNode>, "OfflineRecognizer">;
+  fileExists?: (filePath: string) => boolean;
 }
 
 interface SherpaOfflineRecognizerNative {
@@ -69,15 +71,7 @@ export class SherpaOfflineRecognizerEngine {
   public readonly sampleRate: number;
   private readonly logger: pino.Logger;
 
-  constructor(
-    config: SherpaOfflineRecognizerConfig,
-    logger: pino.Logger,
-    loadNative: () => Pick<
-      ReturnType<typeof loadSherpaOnnxNode>,
-      "OfflineRecognizer"
-    > = loadSherpaOnnxNode,
-    fileExists?: (filePath: string) => boolean,
-  ) {
+  constructor(config: SherpaOfflineRecognizerConfig, logger: pino.Logger) {
     this.logger = logger.child({
       module: "speech",
       provider: "local",
@@ -88,11 +82,11 @@ export class SherpaOfflineRecognizerEngine {
       assertSherpaModelFileExists(
         joinSherpaModelPath(config.modelDir, name),
         `${config.engine.family} model file`,
-        fileExists,
+        config.fileExists,
       );
     }
 
-    const sherpa = loadNative();
+    const sherpa = (config.loadNative ?? loadSherpaOnnxNode)();
 
     const recognizerConfig = {
       featConfig: {

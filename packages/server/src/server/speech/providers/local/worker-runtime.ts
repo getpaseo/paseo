@@ -186,10 +186,10 @@ export class LocalSpeechWorkerRuntime {
         engine: getLocalSttEngine(modelId),
         numThreads: 2,
         debug: 0,
+        loadNative: this.loadNative,
+        fileExists: this.fileExists,
       },
       this.logger,
-      this.loadNative,
-      this.fileExists,
     );
     this.sttEngines.set(key, created);
     return created;
@@ -232,10 +232,10 @@ export class LocalSpeechWorkerRuntime {
         engine: getLocalTtsEngine(modelId),
         speakerId: config.voiceTtsSpeakerId,
         speed: config.voiceTtsSpeed,
+        loadNative: this.loadNative,
+        fileExists: this.fileExists,
       },
       this.logger,
-      this.loadNative,
-      this.fileExists,
     );
     this.ttsProviders.set(key, created);
     return created;
@@ -303,21 +303,19 @@ export class LocalSpeechWorkerRuntime {
     message: Extract<LocalSpeechWorkerRequest, { type: "session.create" }>,
   ): Promise<{ requiredSampleRate: number }> {
     this.cleanupSession(message.sessionId);
-    const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
 
     if (message.kind === "vad") {
       let vadModelPath: string | undefined;
       try {
+        const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
         const provisionedPath = await this.ensureVadModel(modelsDir, this.logger);
         vadModelPath = this.workerPaths.resolveRelative(modelsDir, provisionedPath);
       } catch (err) {
         this.logger.warn({ err }, "Failed to provision Silero VAD model, falling back to bundled");
       }
-      this.workerPaths.enterModelsDir(modelsDir);
       const provider = new SherpaSileroTurnDetectionProvider(
-        { modelPath: vadModelPath },
+        { modelPath: vadModelPath, loadNative: this.loadNative },
         this.logger,
-        this.loadNative,
       );
       const session = provider.createSession({ logger: this.logger });
       this.trackTurnDetectionSession(message.sessionId, session);
@@ -326,6 +324,7 @@ export class LocalSpeechWorkerRuntime {
       return { requiredSampleRate: session.requiredSampleRate };
     }
 
+    const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
     const model = message.kind === "voiceStt" ? "voice" : "dictation";
     const engine = this.getSttEngine(modelsDir, message.config, model);
     const session =
