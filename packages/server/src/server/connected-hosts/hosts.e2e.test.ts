@@ -786,6 +786,10 @@ test("old capabilities fail before execution and authentication errors recover t
   await expect
     .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code)
     .toBe("authentication_failed");
+  expect((await paseo.hosts.list()).hosts[0]).toMatchObject({
+    status: "error",
+    nextRetryAt: null,
+  });
   expect(JSON.stringify(await paseo.hosts.list())).not.toContain("wrong-password");
   await paseo.hosts.update(saved.registrationId, {
     connection: `tcp://127.0.0.1:${b.port}?password=right-password`,
@@ -1497,12 +1501,22 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     await writeFile(join(root, "authorized_keys"), "");
     await paseo.hosts.update(host.registrationId, { enabled: true });
     await expect
-      .poll(async () => (await paseo.hosts.list()).hosts[0]?.error?.code, { timeout: 15000 })
-      .toBe("authentication_failed");
-    expect((await paseo.hosts.list()).hosts[0]?.nextRetryAt).toBeNull();
+      .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 15000 })
+      .toMatchObject({
+        status: "offline",
+        error: { code: "ssh_authentication_failed" },
+        nextRetryAt: expect.any(String),
+      });
+    const attemptsDuringFailure = await attempts();
     await writeFile(join(root, "authorized_keys"), authorized);
-    await paseo.hosts.update(host.registrationId, { enabled: true });
-    await online(paseo);
+    const recovered = (await online(paseo)).hosts[0];
+    expect(recovered).toMatchObject({
+      registrationId: host.registrationId,
+      serverId: b.daemon.getServerId(),
+      error: null,
+      nextRetryAt: null,
+    });
+    expect(await attempts()).toBeGreaterThan(attemptsDuringFailure);
   },
   60000,
 );
