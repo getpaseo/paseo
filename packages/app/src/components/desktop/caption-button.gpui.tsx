@@ -7,7 +7,6 @@ import DesktopWindowControl, {
 export interface DesktopCaptionButtonProps {
   action: "minimize" | "maximize" | "close";
   label: string;
-  onPress: () => void;
   style?: StyleProp<ViewStyle>;
   children: (state: { hovered: boolean; pressed: boolean }) => ReactNode;
 }

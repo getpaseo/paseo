@@ -5,21 +5,37 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 
 export interface DesktopCaptionButtonProps {
   action: "minimize" | "maximize" | "close";
   label: string;
-  onPress: () => void;
   style?: StyleProp<ViewStyle>;
   children: (state: { hovered: boolean; pressed: boolean }) => ReactNode;
 }
 
+function executeCaptionAction(action: DesktopCaptionButtonProps["action"]): void {
+  if (action === "minimize") {
+    void desktopWindowChromeHost.minimize();
+    return;
+  }
+  if (action === "maximize") {
+    void desktopWindowChromeHost.toggleMaximize();
+    return;
+  }
+  void desktopWindowChromeHost.close();
+}
+
 export function DesktopCaptionButton({
+  action,
   label,
-  onPress,
   style,
   children,
 }: DesktopCaptionButtonProps) {
+  const handlePress = useCallback(() => {
+    executeCaptionAction(action);
+  }, [action]);
+
   const renderChildren = useCallback(
     (state: PressableStateCallbackType & { hovered?: boolean }) =>
       children({ hovered: Boolean(state.hovered), pressed: state.pressed }),
@@ -30,7 +46,7 @@ export function DesktopCaptionButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      onPress={onPress}
+      onPress={handlePress}
       style={style}
     >
       {renderChildren}

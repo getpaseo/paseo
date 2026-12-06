@@ -36,7 +36,8 @@ import { AppState, useWindowDimensions, View } from "react-native";
 import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { AppearanceProvider } from "@/appearance/provider";
+import { AppearanceProvider, useContributedThemes } from "@/appearance/provider";
+import { resolveWindowChromeAppearance } from "@/appearance/theme-catalog";
 import { CommandCenter } from "@/command-center/command-center";
 import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
@@ -696,23 +697,28 @@ function ProvidersWrapper({ children }: { children: ReactNode }) {
 }
 
 function DesktopWindowControlsSync() {
-  const { isLoading } = useAppSettings();
+  const { settings, isLoading } = useAppSettings();
+  const { selected: selectedPluginTheme } = useContributedThemes();
   const { theme } = useUnistyles();
   const surface0 = theme.colors.surface0;
-  const colorScheme = theme.colorScheme;
+  const appearance = resolveWindowChromeAppearance({
+    theme: settings.theme,
+    hasContributedTheme: selectedPluginTheme !== null,
+    colorScheme: theme.colorScheme,
+  });
 
   useEffect(() => {
     if (isLoading) return;
     void desktopWindowChromeHost
       .updateChrome({
         backgroundColor: surface0,
-        appearance: colorScheme,
+        appearance,
         trafficLightOffsetY: -4,
       })
       .catch((error) => {
         console.warn("[DesktopWindow] Failed to update window controls overlay", error);
       });
-  }, [colorScheme, isLoading, surface0]);
+  }, [appearance, isLoading, surface0]);
 
   return null;
 }

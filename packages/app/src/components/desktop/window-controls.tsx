@@ -8,7 +8,6 @@ import {
   type DesktopCaptionButtonProps,
 } from "@/components/desktop/caption-button";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
-import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import {
   getDesktopWindowControlsPresentation,
   type DesktopWindowControlsPresentation,
@@ -84,13 +83,11 @@ function WindowControl({
   action,
   kind,
   label,
-  onPress,
   presentation,
 }: {
   action: DesktopCaptionButtonProps["action"];
   kind: WindowControlKind;
   label: string;
-  onPress: () => void;
   presentation: DesktopWindowControlsPresentation;
 }) {
   const glyph = useCallback(
@@ -124,7 +121,7 @@ function WindowControl({
     [presentation.controlWidth],
   );
   return (
-    <DesktopCaptionButton action={action} label={label} onPress={onPress} style={controlStyle}>
+    <DesktopCaptionButton action={action} label={label} style={controlStyle}>
       {glyph}
     </DesktopCaptionButton>
   );
@@ -133,9 +130,6 @@ function WindowControl({
 export function DesktopWindowControls() {
   const { t } = useTranslation();
   const { visible, mode, isMaximized } = useCustomDesktopWindowControls();
-  const minimize = useCallback(() => void desktopWindowChromeHost.minimize(), []);
-  const toggleMaximize = useCallback(() => void desktopWindowChromeHost.toggleMaximize(), []);
-  const close = useCallback(() => void desktopWindowChromeHost.close(), []);
   if (!visible || !mode) return null;
   const presentation = getDesktopWindowControlsPresentation(mode);
 
@@ -149,7 +143,6 @@ export function DesktopWindowControls() {
         action="minimize"
         kind="minimize"
         label={t("desktop.windowControls.minimize")}
-        onPress={minimize}
         presentation={presentation}
       />
       <WindowControl
@@ -158,14 +151,12 @@ export function DesktopWindowControls() {
         label={t(
           isMaximized ? "desktop.windowControls.restore" : "desktop.windowControls.maximize",
         )}
-        onPress={toggleMaximize}
         presentation={presentation}
       />
       <WindowControl
         action="close"
         kind="close"
         label={t("desktop.windowControls.close")}
-        onPress={close}
         presentation={presentation}
       />
     </View>
