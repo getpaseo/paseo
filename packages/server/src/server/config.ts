@@ -658,6 +658,7 @@ export function resolveConfigFromPersisted(
     pluginRegistries: persisted.pluginRegistries,
     pluginRegistryUrl: env.PASEO_PLUGIN_REGISTRY,
     mcpDebug: env.MCP_DEBUG === "1",
+    maxInflightRequests: parsePositiveIntegerEnv(env.PASEO_MAX_SESSION_INFLIGHT_REQUESTS),
     isDev: resolvePaseoNodeEnv(env) === "development",
     agentStoragePath: path.join(paseoHome, "agents"),
     staticDir: "public",
