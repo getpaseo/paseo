@@ -126,6 +126,7 @@ import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
 import {
+  createAgentMcpDirectories,
   createPaseoToolCatalog,
   createPaseoAgentToolManifest,
   type PaseoToolHostDependencies,
@@ -1667,6 +1668,18 @@ async function assemblePaseoDaemon({
     idleRuntimeCleanup,
   );
 
+  const mcpDirectories = createAgentMcpDirectories({
+    agentManager,
+    agentStorage,
+    workspaceRegistry,
+    projectRegistry,
+    providerSnapshotManager,
+    workspaceRuntimeStore,
+    terminalManager,
+    getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
+    logger,
+  });
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -1714,6 +1727,8 @@ async function assemblePaseoDaemon({
     workspaceRegistry,
     projectRegistry,
     workspaceRuntimeStore,
+    agentDirectory: mcpDirectories.agentDirectory,
+    workspaceDirectory: mcpDirectories.workspaceDirectory,
     getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
     createDirectoryWorkspace: async (cwd, title, projectId, context) => {
       const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
