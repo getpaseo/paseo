@@ -19,6 +19,7 @@ function ws(
     currentBranch: null,
     statusBucket: "done",
     statusEnteredAt: null,
+    waitingOn: 0,
     createdAt: null,
     lastUserMessageAt: null,
     archivingAt: null,
