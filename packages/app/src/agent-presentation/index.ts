@@ -20,6 +20,12 @@ function formatProviderLabel(provider: Agent["provider"]): string {
     .join(" ");
 }
 
+type SessionAgents = ReturnType<typeof useSessionStore.getState>["sessions"][string];
+
+function findAgent(session: SessionAgents | undefined, agentId: string): Agent | null {
+  return session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId) ?? null;
+}
+
 export function useAgentDescriptor(
   target: { kind: "agent"; agentId: string },
   context: { serverId: string },
@@ -28,13 +34,13 @@ export function useAgentDescriptor(
   const descriptorState = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[context.serverId];
-      const agent =
-        session?.agents?.get(target.agentId) ?? session?.agentDetails?.get(target.agentId) ?? null;
+      const agent = findAgent(session, target.agentId);
       return {
         provider: agent?.provider ?? "codex",
         title: agent?.title ?? null,
         status: agent?.status ?? null,
         backgroundWork: agent?.backgroundWork,
+        waitingOn: agent?.waitingOn,
         pendingPermissionCount: agent?.pendingPermissions.length ?? 0,
         requiresAttention: agent?.requiresAttention ?? false,
         attentionReason: agent?.attentionReason ?? null,
@@ -51,6 +57,7 @@ export function buildAgentDescriptor(input: {
   title: string | null;
   status: Agent["status"] | null;
   backgroundWork?: Agent["backgroundWork"];
+  waitingOn?: Agent["waitingOn"];
   pendingPermissionCount: number;
   requiresAttention: boolean;
   attentionReason: Agent["attentionReason"];
@@ -63,6 +70,7 @@ export function buildAgentDescriptor(input: {
     ? deriveSidebarStateBucket({
         status: input.isTurnActive ? "running" : input.status,
         backgroundWork: input.backgroundWork,
+        waitingOn: input.waitingOn,
         pendingPermissionCount: input.pendingPermissionCount,
         requiresAttention: input.requiresAttention,
         attentionReason: input.attentionReason,
@@ -72,7 +80,7 @@ export function buildAgentDescriptor(input: {
   return {
     label: label ?? "",
     subtitle:
-      statusBucket === "running" && !input.isTurnActive && input.status !== "running"
+      statusBucket === "waiting"
         ? i18n.t("message.backgroundWork.running")
         : `${formatProviderLabel(provider)} agent`,
     tooltip: label ?? `${formatProviderLabel(provider)} agent`,

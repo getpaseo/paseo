@@ -263,11 +263,8 @@ function buildStoredOptionControls(
   };
 }
 
-function visibleStoredBackgroundWork(
-  record: StoredAgentRecord,
-  summary: AgentSnapshotPayload["backgroundWork"],
-): AgentSnapshotPayload["backgroundWork"] {
-  return record.internal || record.archivedAt ? undefined : summary;
+function visibleStoredActivity<T>(record: StoredAgentRecord, value: T | undefined): T | undefined {
+  return record.internal || record.archivedAt ? undefined : value;
 }
 
 export function buildStoredAgentPayload(
@@ -275,6 +272,7 @@ export function buildStoredAgentPayload(
   validProviders: Iterable<AgentProvider>,
   effectiveOptionsFor: EffectiveOptionsResolver,
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
+  waitingOn?: number,
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -315,7 +313,8 @@ export function buildStoredAgentPayload(
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
-    backgroundWork: visibleStoredBackgroundWork(record, backgroundWork),
+    backgroundWork: visibleStoredActivity(record, backgroundWork),
+    waitingOn: visibleStoredActivity(record, waitingOn),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: [],
@@ -347,6 +346,7 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
     effectiveThinkingOptionId: agent.effectiveThinkingOptionId,
     status: agent.status,
     ...(agent.backgroundWork ? { backgroundWork: agent.backgroundWork } : {}),
+    ...(agent.waitingOn === undefined ? {} : { waitingOn: agent.waitingOn }),
     cwd: agent.cwd,
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,

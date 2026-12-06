@@ -121,6 +121,10 @@ class InMemoryAgentManager {
     return undefined;
   }
 
+  getAgentWaitingOn() {
+    return 0;
+  }
+
   fetchTimeline(_agentId: string, options?: AgentTimelineFetchOptions) {
     return this.timeline.fetch({ agentId: "agent-1" }, options);
   }

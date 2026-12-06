@@ -1361,6 +1361,7 @@ export const ptBR: TranslationResources = {
       failed: "Com falha",
       readyToReview: "Para revisar",
       working: "Em execução",
+      waiting: "Aguardando",
       done: "Concluído",
     },
     display: {
@@ -1394,6 +1395,7 @@ export const ptBR: TranslationResources = {
         checks: "Verificações",
         services: "Serviços",
         labels: "Etiquetas",
+        waitingCount: "Contagem de espera",
         diff: "Estatísticas de diff",
         timestamp: "Última atividade",
       },
@@ -2469,6 +2471,7 @@ export const ptBR: TranslationResources = {
     pillLabelOne: "1 subagente",
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} em execução",
+    pillLabelWaiting: "{{count}} aguardando",
     pillLabelFailed: "{{count}} com falha",
     pillLabelNeedsInputOne: "1 precisa de resposta",
     pillLabelNeedsInputMany: "{{count}} precisam de resposta",

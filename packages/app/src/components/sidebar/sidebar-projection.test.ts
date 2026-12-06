@@ -31,6 +31,7 @@ function makeWorkspace(
     currentBranch: null,
     statusBucket,
     statusEnteredAt: null,
+    waitingOn: 0,
     archivingAt: null,
     diffStat: null,
     prHint: null,

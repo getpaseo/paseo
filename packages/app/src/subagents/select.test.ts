@@ -399,6 +399,7 @@ describe("selectSubagentsForParent", () => {
       "subtitle",
       "title",
       "turn",
+      "waitingOn",
     ]);
     expect(rows[0]).not.toHaveProperty("onOpen");
     expect(rows[0]).not.toHaveProperty("model");

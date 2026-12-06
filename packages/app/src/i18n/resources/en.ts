@@ -1345,6 +1345,7 @@ export const en = {
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
+      waiting: "Waiting",
       done: "Done",
     },
     display: {
@@ -1378,6 +1379,7 @@ export const en = {
         checks: "Checks",
         services: "Services",
         labels: "Labels",
+        waitingCount: "Waiting count",
         diff: "Diff stats",
         timestamp: "Last activity",
       },
@@ -2459,6 +2461,7 @@ export const en = {
     pillLabelOne: "1 subagent",
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
+    pillLabelWaiting: "{{count}} waiting",
     pillLabelFailed: "{{count}} failed",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",

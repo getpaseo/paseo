@@ -105,9 +105,9 @@ describe("shared agent descriptor", () => {
     expect(describeAgent({ isTurnActive: true }).statusBucket).toBe("running");
   });
 
-  it("shows background work as running without making the turn active", () => {
+  it("shows background work as waiting without making the turn active", () => {
     expect(describeAgent({ backgroundWork: { count: 1 } })).toMatchObject({
-      statusBucket: "running",
+      statusBucket: "waiting",
       subtitle: "Background work running",
     });
     expect(
@@ -118,6 +118,9 @@ describe("shared agent descriptor", () => {
       }).statusBucket,
     ).toBe("failed");
     expect(describeAgent({ backgroundWork: { count: 1 }, status: "error" }).statusBucket).toBe(
+      "waiting",
+    );
+    expect(describeAgent({ backgroundWork: { count: 1 }, isTurnActive: true }).statusBucket).toBe(
       "running",
     );
   });

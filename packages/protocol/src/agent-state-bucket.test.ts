@@ -3,10 +3,12 @@ import {
   deriveAgentStateBucket,
   getAgentStatusPriority,
   getWorkspaceStateBucketPriority,
+  isAgentBusy,
+  isAgentTurnRunning,
 } from "./agent-state-bucket.js";
 
 describe("deriveAgentStateBucket", () => {
-  it("shows idle agents with background work as running while preserving attention precedence", () => {
+  it("shows idle agents with background work as waiting while preserving attention precedence", () => {
     const backgroundWork = { count: 1 };
     expect(
       deriveAgentStateBucket({
@@ -15,11 +17,11 @@ describe("deriveAgentStateBucket", () => {
         requiresAttention: true,
         attentionReason: "finished",
       }),
-    ).toBe("running");
+    ).toBe("waiting");
     expect(
       deriveAgentStateBucket({ status: "idle", backgroundWork, attentionReason: "permission" }),
     ).toBe("needs_input");
-    expect(deriveAgentStateBucket({ status: "error", backgroundWork })).toBe("running");
+    expect(deriveAgentStateBucket({ status: "error", backgroundWork })).toBe("waiting");
     expect(
       deriveAgentStateBucket({
         status: "error",
@@ -38,7 +40,39 @@ describe("deriveAgentStateBucket", () => {
     expect(getAgentStatusPriority(passive)).toBe(getAgentStatusPriority({ status: "idle" }));
     expect(
       deriveAgentStateBucket({ ...passive, backgroundWork: { count: 2, runningCount: 1 } }),
-    ).toBe("running");
+    ).toBe("waiting");
+  });
+
+  it("waits on the number the daemon sent, which also counts agents the agent awaits", () => {
+    expect(deriveAgentStateBucket({ status: "idle", waitingOn: 3 })).toBe("waiting");
+    expect(deriveAgentStateBucket({ status: "idle", waitingOn: 0 })).toBe("done");
+    expect(deriveAgentStateBucket({ status: "idle", waitingOn: 0, requiresAttention: true })).toBe(
+      "attention",
+    );
+    expect(isAgentBusy({ status: "idle", waitingOn: 2 })).toBe(true);
+    expect(isAgentBusy({ status: "idle", waitingOn: 0 })).toBe(false);
+  });
+
+  it("trusts waitingOn over background work when both are present", () => {
+    expect(
+      deriveAgentStateBucket({ status: "idle", waitingOn: 0, backgroundWork: { count: 1 } }),
+    ).toBe("done");
+  });
+
+  it("keeps waitingOn from changing a running turn", () => {
+    expect(deriveAgentStateBucket({ status: "running", waitingOn: 2 })).toBe("running");
+  });
+
+  it("falls back to background work when an older daemon sends no waitingOn", () => {
+    expect(deriveAgentStateBucket({ status: "idle", backgroundWork: { count: 1 } })).toBe(
+      "waiting",
+    );
+  });
+
+  it("keeps a running turn as running while background work is alive", () => {
+    expect(deriveAgentStateBucket({ status: "running", backgroundWork: { count: 1 } })).toBe(
+      "running",
+    );
   });
 
   it("prioritizes pending permissions as needs_input", () => {
@@ -122,11 +156,25 @@ describe("deriveAgentStateBucket", () => {
 describe("getWorkspaceStateBucketPriority", () => {
   it("orders active buckets before done", () => {
     expect(
-      ["done", "attention", "running", "failed", "needs_input"].sort(
+      ["done", "attention", "waiting", "running", "failed", "needs_input"].sort(
         (left, right) =>
           getWorkspaceStateBucketPriority(left) - getWorkspaceStateBucketPriority(right),
       ),
-    ).toEqual(["needs_input", "failed", "running", "attention", "done"]);
+    ).toEqual(["needs_input", "failed", "running", "waiting", "attention", "done"]);
+  });
+});
+
+describe("agent busy predicates", () => {
+  it("separates a running turn from counted background work", () => {
+    const idleWithWork = { status: "idle", backgroundWork: { count: 1 } } as const;
+    expect(isAgentTurnRunning(idleWithWork)).toBe(false);
+    expect(isAgentBusy(idleWithWork)).toBe(true);
+    expect(isAgentTurnRunning({ status: "running" })).toBe(true);
+    expect(isAgentBusy({ status: "running" })).toBe(true);
+    expect(isAgentBusy({ status: "idle", backgroundWork: { count: 1, runningCount: 0 } })).toBe(
+      false,
+    );
+    expect(isAgentBusy({ status: "idle" })).toBe(false);
   });
 });
 

@@ -1049,6 +1049,11 @@ export const AgentSnapshotPayloadSchema = z.object({
   lastUserMessageAt: z.string().nullable(),
   status: AgentStatusSchema,
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  /**
+   * What the agent is waiting on: counted background work plus the agents it awaits a finish
+   * notification from. Absent from a daemon that predates it; clients then use `backgroundWork`.
+   */
+  waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
@@ -1088,6 +1093,11 @@ export const AgentListItemPayloadSchema = z.object({
   effectiveThinkingOptionId: z.string().nullable().optional(),
   status: AgentStatusSchema,
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  /**
+   * What the agent is waiting on: counted background work plus the agents it awaits a finish
+   * notification from. Absent from a daemon that predates it; clients then use `backgroundWork`.
+   */
+  waitingOn: z.number().int().nonnegative().optional(),
   cwd: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -1550,6 +1560,7 @@ const WorkspaceStateBucketSchema = z.enum([
   "needs_input",
   "failed",
   "running",
+  "waiting",
   "attention",
   "done",
 ]);
@@ -4889,6 +4900,8 @@ export const WorkspaceDescriptorPayloadSchema = z
     background: z.boolean().optional(),
     archivingAt: z.string().nullable().optional().default(null),
     status: WorkspaceStateBucketSchema,
+    /** The sum of `waitingOn` over the workspace's non-background agents. Absent from older daemons. */
+    waitingOn: z.number().int().nonnegative().optional(),
     // Best-effort workspace status entry timestamp. Old daemons omit the
     // field; old clients treat missing and null equivalently. The transform
     // coerces a missing field to `null` so downstream code never has to

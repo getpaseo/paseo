@@ -2362,7 +2362,11 @@ function createToolCatalog(
   async function projectLiveAgent(agent: ManagedAgent) {
     const snapshot = await serializeSnapshotWithMetadata(agentStorage, agent, childLogger);
     const backgroundWork = agentManager.getAgentBackgroundWorkSummary(agent.id);
-    return backgroundWork ? { ...snapshot, backgroundWork } : snapshot;
+    return {
+      ...snapshot,
+      ...(backgroundWork ? { backgroundWork } : {}),
+      waitingOn: agentManager.getAgentWaitingOn(agent.id),
+    };
   }
 
   function projectStoredAgent(record: StoredAgentRecord) {
@@ -2371,6 +2375,7 @@ function createToolCatalog(
       new Set(providerSnapshotManager.listRegisteredProviderIds()),
       (provider, own) => agentManager.effectiveOptionsFor(provider, own),
       agentManager.getAgentBackgroundWorkSummary(record.id),
+      agentManager.getAgentWaitingOn(record.id),
     );
   }
 

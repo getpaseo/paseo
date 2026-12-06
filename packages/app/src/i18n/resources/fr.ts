@@ -1363,6 +1363,7 @@ export const fr: TranslationResources = {
       failed: "Échec",
       readyToReview: "À relire",
       working: "En cours",
+      waiting: "En attente",
       done: "Terminé",
     },
     display: {
@@ -1396,6 +1397,7 @@ export const fr: TranslationResources = {
         checks: "Vérifications",
         services: "Services",
         labels: "Libellés",
+        waitingCount: "Nombre en attente",
         diff: "Statistiques du diff",
         timestamp: "Dernière activité",
       },
@@ -2483,6 +2485,7 @@ export const fr: TranslationResources = {
     pillLabelOne: "1 sous-agent",
     pillLabelMany: "{{count}} sous-agents",
     pillLabelWorking: "{{count}} en cours",
+    pillLabelWaiting: "{{count}} en attente",
     pillLabelFailed: "{{count}} en échec",
     pillLabelNeedsInputOne: "1 attend une réponse",
     pillLabelNeedsInputMany: "{{count}} attendent une réponse",

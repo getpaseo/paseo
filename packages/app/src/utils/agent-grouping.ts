@@ -272,6 +272,7 @@ function isAgentTrulyActive(agent: AggregatedAgent): boolean {
   return isSidebarActiveAgent({
     status: activityStatus(agent),
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     requiresAttention: agent.requiresAttention,
     attentionReason: agent.attentionReason,
     pendingPermissionCount: agent.pendingPermissionCount,

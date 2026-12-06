@@ -1371,6 +1371,7 @@ export const es: TranslationResources = {
       failed: "Con error",
       readyToReview: "Para revisar",
       working: "En ejecución",
+      waiting: "En espera",
       done: "Terminado",
     },
     display: {
@@ -1404,6 +1405,7 @@ export const es: TranslationResources = {
         checks: "Comprobaciones",
         services: "Servicios",
         labels: "Etiquetas",
+        waitingCount: "Recuento de espera",
         diff: "Estadísticas de cambios",
         timestamp: "Última actividad",
       },
@@ -2487,6 +2489,7 @@ export const es: TranslationResources = {
     pillLabelOne: "1 subagente",
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} en ejecución",
+    pillLabelWaiting: "{{count}} en espera",
     pillLabelFailed: "{{count}} con error",
     pillLabelNeedsInputOne: "1 necesita datos",
     pillLabelNeedsInputMany: "{{count}} necesitan datos",
