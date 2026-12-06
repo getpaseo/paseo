@@ -1,5 +1,6 @@
 /* oxlint-disable import/no-unassigned-import -- Install runtime globals before app modules evaluate. */
 import "./bootstrap";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { AppRegistry } from "react-native";
 import { HostRuntimeStore } from "../src/runtime/host-runtime";
 
@@ -40,7 +41,13 @@ async function pingOverRelay(store, serverId) {
   await client.ping({ timeoutMs: 10_000 });
 }
 
+// The app's own E2E switch: boot() loads the saved hosts and stops, instead of
+// also probing localhost:6767 (or EXPO_PUBLIC_LOCAL_DAEMON), so the run reaches
+// only its fixture daemons whatever is running on the developer's machine.
+const E2E_STORAGE_KEY = "@paseo:e2e";
+
 async function verify(name, { link, hostLabel }) {
+  await AsyncStorage.setItem(E2E_STORAGE_KEY, "1");
   const store = new HostRuntimeStore();
   await store.boot();
   const outcome = await pair(store, link);
