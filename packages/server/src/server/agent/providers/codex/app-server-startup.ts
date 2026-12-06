@@ -18,6 +18,7 @@ interface StartupOptions<TClient extends InitializableAppServerClient> {
   stateDirKey: string;
   spawn: () => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>;
   createClient: (child: ChildProcessWithoutNullStreams) => TClient;
+  disposeUnownedChild?: (child: ChildProcessWithoutNullStreams) => Promise<void>;
   initializeParams: unknown;
   logger: Pick<Logger, "warn" | "debug">;
   signal?: AbortSignal;
@@ -135,6 +136,7 @@ export class CodexAppServerStartupCoordinator {
       () => attemptAbort.abort(new Error("Timed out initializing Codex app-server")),
       this.attemptTimeoutMs,
     );
+    const disposeChild = options.disposeUnownedChild ?? disposeUnownedChild;
     let child: ChildProcessWithoutNullStreams | undefined;
     let client: TClient | undefined;
     try {
@@ -148,7 +150,7 @@ export class CodexAppServerStartupCoordinator {
         if (attemptAbort.signal.aborted) {
           // A future asynchronous spawner may finish after cancellation.
           void spawnPromise
-            .then((lateChild) => disposeUnownedChild(lateChild))
+            .then((lateChild) => disposeChild(lateChild))
             .catch((cleanupError) =>
               options.logger.warn({ err: cleanupError }, "Failed to clean up late Codex spawn"),
             );
@@ -169,7 +171,7 @@ export class CodexAppServerStartupCoordinator {
         if (client) {
           await client.dispose();
         } else if (child) {
-          await disposeUnownedChild(child);
+          await disposeChild(child);
         }
       } catch (cleanupError) {
         options.logger.warn(

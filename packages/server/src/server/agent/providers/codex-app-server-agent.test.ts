@@ -2241,6 +2241,7 @@ describe("Codex app-server provider", () => {
 
     try {
       const disposePromise = client.dispose();
+      await vi.advanceTimersByTimeAsync(0);
       expect(child.kill).toHaveBeenCalledWith("SIGTERM");
 
       await vi.advanceTimersByTimeAsync(2_000);
@@ -6284,8 +6285,7 @@ describe("Codex app-server provider", () => {
     );
 
     try {
-      const resultPromise = session.run("Start working.");
-      await appServer.waitForTurnStart();
+      await session.startTurn("Start working.");
 
       const interruptPromise = session.interrupt();
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
@@ -6293,9 +6293,6 @@ describe("Codex app-server provider", () => {
       await interruptPromise;
 
       expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "turn-identified-late" }]);
-      appServer.completeTurn();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await resultPromise;
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -6318,14 +6315,12 @@ describe("Codex app-server provider", () => {
     );
 
     try {
-      const resultPromise = session.run("Finish before identification.");
-      await appServer.waitForTurnStart();
+      await session.startTurn("Finish before identification.");
       const interruptPromise = session.interrupt();
       appServer.completeTurn();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       await expect(interruptPromise).resolves.toBeUndefined();
-      await resultPromise;
       expect(interruptedTurns).toEqual([]);
       appServer.assertNoErrors();
     } finally {
@@ -6359,33 +6354,21 @@ describe("Codex app-server provider", () => {
       async () => appServer.child,
     );
     const resultPromise = session.run("Start after the delayed thread.");
+    void resultPromise.catch(() => undefined);
 
     try {
       await appServer.waitForRequest("thread/start");
-      let interruptSettled = false;
-      const interruptPromise = session.interrupt().then(() => {
-        interruptSettled = true;
-        return undefined;
-      });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(interruptSettled).toBe(false);
-
-      threadStart.resolve({ thread: { id: "thread-1" } });
-      await expect(interruptPromise).resolves.toBeUndefined();
+      await expect(session.interrupt()).resolves.toBeUndefined();
       await expect(resultPromise).resolves.toMatchObject({ canceled: true, timeline: [] });
+      expect(
+        appServer.requests().filter((request) => request.method === "initialize"),
+      ).toHaveLength(1);
       expect(appServer.requests()).not.toContainEqual(
         expect.objectContaining({ method: "turn/start" }),
       );
       appServer.assertNoErrors();
     } finally {
       threadStart.resolve({ thread: { id: "thread-1" } });
-      const nativeStart = await appServer.waitForTurnStart().catch(() => null);
-      if (nativeStart) {
-        appServer.startsTurn({ threadId: "thread-1", turnId: "cleanup-turn" });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        appServer.completeTurn();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
       await resultPromise.catch(() => undefined);
       await session.close();
     }

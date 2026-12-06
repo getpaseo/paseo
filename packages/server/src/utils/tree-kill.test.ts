@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
-import { terminateWithTreeKill } from "./tree-kill.js";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { CapturedProcessDescendants, terminateWithTreeKill } from "./tree-kill.js";
 
 const pollIntervalMs = 50;
 
@@ -182,3 +182,28 @@ describe("terminateWithTreeKill", () => {
     },
   );
 });
+
+test.skipIf(process.platform === "win32")(
+  "leaves a process group alone when its leader PID was reused",
+  async () => {
+    const initial = [
+      { pid: 100, parentPid: 1, groupId: 100, state: "S", startedAt: "root" },
+      { pid: 101, parentPid: 100, groupId: 101, state: "S", startedAt: "tool" },
+    ];
+    const afterExit = [
+      { pid: 101, parentPid: 1, groupId: 101, state: "S", startedAt: "unrelated" },
+      { pid: 102, parentPid: 101, groupId: 101, state: "S", startedAt: "unrelated child" },
+    ];
+    const signalProcess = vi.fn(() => {
+      throw new Error("Unexpected signal to the unrelated process group");
+    });
+    const descendants = new CapturedProcessDescendants({
+      readProcessTable: vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(afterExit),
+      signalProcess,
+    });
+
+    await descendants.capture({ pid: 100, kill: () => true });
+    await descendants.confirmExit(1_000);
+    expect(signalProcess).not.toHaveBeenCalled();
+  },
+);

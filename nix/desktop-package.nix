@@ -9,6 +9,7 @@
   copyDesktopItems,
   makeDesktopItem,
   electron,
+  procps,
   libuv,
   buildVersion,
   # Reuse the daemon's prebuilt npm-deps FOD. Same lockfile, same content —
@@ -216,6 +217,7 @@ buildNpmPackage {
         --add-flags "$out/share/paseo-desktop/electron-app" \
         --add-flags "--no-sandbox" \
         --add-flags "--class=paseo-desktop" \
+        --set PASEO_PROCESS_TOOLS_PATH "${lib.makeBinPath [ procps ]}" \
         --set EXPO_DEV_URL "paseo://app/" \
         --set CHROME_DESKTOP "paseo-desktop.desktop"
 

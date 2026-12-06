@@ -197,6 +197,7 @@ export interface MessageInputProps {
   voiceModeContent?: React.ReactNode;
   /** Primary action to render when the agent is active and the composer has no sendable content. */
   activeActionContent?: React.ReactNode;
+  interruptRecoveryPending?: boolean;
   voiceServerId?: string;
   voiceAgentId?: string;
   /** When true and there's sendable content, calls onQueue instead of onSubmit */
@@ -953,12 +954,14 @@ function hasSendableComposerContent(input: {
 }
 
 function resolvePrimaryActionKind(input: {
+  interruptRecoveryPending: boolean;
   hasSendableContent: boolean;
   allowEmptySubmit: boolean;
   isAgentRunning: boolean;
   isSubmitLoading: boolean;
   offersVoiceMode: boolean;
 }): PrimaryActionKind {
+  if (input.interruptRecoveryPending) return "active";
   if (input.hasSendableContent || input.allowEmptySubmit) return "send";
   if (input.isAgentRunning) return "active";
   if (input.isSubmitLoading) return "send";
@@ -1231,6 +1234,7 @@ interface ResolvedMessageInputProps {
   beforeVoiceContent: React.ReactNode;
   voiceModeContent: React.ReactNode;
   activeActionContent: React.ReactNode;
+  interruptRecoveryPending: boolean;
   voiceServerId: string | undefined;
   voiceAgentId: string | undefined;
   isAgentRunning: boolean;
@@ -1280,6 +1284,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     beforeVoiceContent: props.beforeVoiceContent,
     voiceModeContent: props.voiceModeContent,
     activeActionContent: props.activeActionContent,
+    interruptRecoveryPending: props.interruptRecoveryPending ?? false,
     voiceServerId: props.voiceServerId,
     voiceAgentId: props.voiceAgentId,
     isAgentRunning: props.isAgentRunning ?? false,
@@ -1363,6 +1368,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       beforeVoiceContent,
       voiceModeContent,
       activeActionContent,
+      interruptRecoveryPending,
       voiceServerId,
       voiceAgentId,
       isAgentRunning,
@@ -1964,6 +1970,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const primaryActionKind = resolvePrimaryActionKind({
+      interruptRecoveryPending,
       hasSendableContent: hasSendableComposerContent({
         hasText: hasLiveText,
         attachments,

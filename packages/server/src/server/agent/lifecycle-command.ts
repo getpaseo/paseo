@@ -12,7 +12,6 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
 
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
-  hasInFlightRun(agentId: string): boolean;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
   archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
@@ -68,19 +67,8 @@ async function requestAgentRunCancellation(
     throw new Error(`Agent ${agentId} not found`);
   }
 
-  const hasInFlightRun = agentManager.hasInFlightRun(agentId);
-  if (!hasInFlightRun) {
-    logger.trace(
-      { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
-      "cancelAgentRunCommand: skipping because agent is not running",
-    );
-    return { agent, cancelled: false, cancellation: { status: "not_running" } };
-  }
-
-  logger.debug(
-    { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
-    "cancelAgentRunCommand: interrupting",
-  );
+  // The manager also owns runtime recovery after its last tracked turn settles.
+  logger.debug({ agentId, lifecycle: agent.lifecycle }, "cancelAgentRunCommand: interrupting");
   const startedAt = Date.now();
   const cancellation = await agentManager.cancelAgentRun(agentId);
   logger.debug(
