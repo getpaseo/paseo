@@ -651,6 +651,23 @@ test(
   PI_TEST_TIMEOUT_MS,
 );
 
+async function readPersistedPiPrompts(handle: AgentPersistenceHandle): Promise<string[]> {
+  const session = await createPiClient().resumeSession(handle, undefined, undefined, {
+    purpose: "history",
+  });
+  const prompts: string[] = [];
+  try {
+    for await (const event of session.streamHistory()) {
+      if (event.type === "timeline" && event.item.type === "user_message") {
+        prompts.push(event.item.text);
+      }
+    }
+    return prompts;
+  } finally {
+    await session.close();
+  }
+}
+
 test(
   "resumed Pi prompts retain client IDs and can be rewound after explicit runtime close",
   async () => {
@@ -678,6 +695,10 @@ test(
         await client.sendMessage(agent.id, secondPrompt, { messageId: secondMessageId });
         const secondFinish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
         expect(secondFinish.status).toBe("idle");
+        const persistence = secondFinish.final?.persistence;
+        if (!persistence?.nativeHandle) {
+          throw new Error("Real Pi run did not return a native session file");
+        }
 
         const userMessages = (await fetchCanonicalTimeline(client, agent.id)).filter(
           (item): item is Extract<AgentTimelineItem, { type: "user_message" }> =>
@@ -690,12 +711,14 @@ test(
 
         // Rewind resolves each public message ID to the corresponding entry in Pi's session.
         await client.rewindAgent(agent.id, secondMessageId, "conversation");
+        expect(await readPersistedPiPrompts(persistence)).toEqual([firstPrompt]);
         const afterSecondRewind = await fetchCanonicalTimeline(client, agent.id);
         expect(
           afterSecondRewind.filter((item) => item.type === "user_message").map((item) => item.text),
         ).toEqual([firstPrompt]);
 
         await client.rewindAgent(agent.id, firstMessageId, "conversation");
+        expect(await readPersistedPiPrompts(persistence)).toEqual([]);
         const afterFirstRewind = await fetchCanonicalTimeline(client, agent.id);
         expect(afterFirstRewind.filter((item) => item.type === "user_message")).toEqual([]);
       });
