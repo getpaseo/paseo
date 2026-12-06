@@ -1381,6 +1381,7 @@ export class ACPAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     const history = new ACPImportHistoryCollector();
+    const processExit = new AbortController();
     const signal = options?.signal ?? new AbortController().signal;
     signal.throwIfAborted();
     const probe = await this.spawnProcess(PROBE_ENV, {
@@ -1388,9 +1389,23 @@ export class ACPAgentClient implements AgentClient {
       deferCleanupOnError: true,
       ownsProcessGroup: true,
       client: this.buildProbeClient((params) => history.accept(params)),
+      onSpawned: ({ child, stderrChunks }) => {
+        // The SDK can leave session/list pending after EOF. On close, stderr is fully drained.
+        child.once("close", () => {
+          const detail = stderrChunks?.join("").trim();
+          const message = describeACPDisconnect(child);
+          processExit.abort(new Error(detail ? [message, detail].join("\n") : message));
+        });
+      },
     });
     try {
-      return await this.listImportableSessionsFromProbe(probe, history, options, signal);
+      return await this.listImportableSessionsFromProbe(
+        probe,
+        history,
+        options,
+        signal,
+        processExit.signal,
+      );
     } finally {
       if (signal.aborted) {
         await this.closeProbe(probe);
@@ -1405,12 +1420,14 @@ export class ACPAgentClient implements AgentClient {
     history: ACPImportHistoryCollector,
     options: ListImportableSessionsOptions | undefined,
     signal: AbortSignal,
+    processExit: AbortSignal,
   ): Promise<ImportableProviderSession[]> {
     signal.throwIfAborted();
     if (!probe.initialize.agentCapabilities?.sessionCapabilities?.list) {
       return [];
     }
 
+    const requestSignal = AbortSignal.any([signal, processExit]);
     const sessions: ImportableProviderSession[] = [];
     const resultLimit = options?.limit ?? Number.POSITIVE_INFINITY;
     const scanLimit = Math.min(options?.scanLimit ?? 500, 500);
@@ -1421,7 +1438,7 @@ export class ACPAgentClient implements AgentClient {
     for (;;) {
       signal.throwIfAborted();
       const page: ListSessionsResponse = await raceProviderRefreshAbort(
-        signal,
+        requestSignal,
         this.runACPRequest(() =>
           probe.connection.listSessions(acpSessionListRequest(cursor, options?.cwd)),
         ),
@@ -1437,12 +1454,19 @@ export class ACPAgentClient implements AgentClient {
           canLoadHistory,
           historyDeadline,
           signal,
+          requestSignal,
         );
         if (descriptor) sessions.push(descriptor);
       }
       cursor = page.nextCursor ?? null;
-      if (!cursor) break;
-      if (scanned >= scanLimit || sessions.length >= resultLimit) break;
+      if (!cursor || scanned >= scanLimit || sessions.length >= resultLimit) break;
+      if (processExit.aborted) {
+        signal.throwIfAborted();
+        throw new Error(
+          `ACP session listing is incomplete. Could not read the next page: ${toDiagnosticErrorMessage(processExit.reason)}`,
+          { cause: processExit.reason },
+        );
+      }
     }
 
     signal.throwIfAborted();
@@ -1456,9 +1480,17 @@ export class ACPAgentClient implements AgentClient {
     canLoadHistory: boolean,
     historyDeadline: number,
     signal: AbortSignal,
+    requestSignal: AbortSignal,
   ): Promise<ImportableProviderSession | null> {
     const loadedPreviews = canLoadHistory
-      ? await this.loadImportPromptPreviews(probe, history, session, historyDeadline, signal)
+      ? await this.loadImportPromptPreviews(
+          probe,
+          history,
+          session,
+          historyDeadline,
+          signal,
+          requestSignal,
+        )
       : null;
     if (loadedPreviews?.hasConversation === false) return null;
     return {
@@ -1477,6 +1509,7 @@ export class ACPAgentClient implements AgentClient {
     session: ListSessionsResponse["sessions"][number],
     historyDeadline: number,
     signal: AbortSignal,
+    requestSignal: AbortSignal,
   ): Promise<ACPImportPromptPreviews | null> {
     signal.throwIfAborted();
     const updatedAt = session.updatedAt ?? null;
@@ -1490,14 +1523,14 @@ export class ACPAgentClient implements AgentClient {
     }
 
     const remainingMs = historyDeadline - this.now();
-    if (remainingMs <= 0) return null;
+    if (remainingMs <= 0 || requestSignal.aborted) return null;
     const loadTimeoutMs = Math.min(ACP_IMPORT_HISTORY_LOAD_TIMEOUT_MS, remainingMs);
 
     history.begin(session.sessionId);
     try {
       await withTimeout(
         raceProviderRefreshAbort(
-          signal,
+          requestSignal,
           this.runACPRequest(() =>
             probe.connection.loadSession({
               sessionId: session.sessionId,
@@ -1523,8 +1556,8 @@ export class ACPAgentClient implements AgentClient {
       );
       return null;
     } finally {
-      if (!signal.aborted) {
-        await this.closeLoadedSession(probe, session.sessionId, historyDeadline, signal);
+      if (!requestSignal.aborted) {
+        await this.closeLoadedSession(probe, session.sessionId, historyDeadline, requestSignal);
       }
     }
   }
@@ -1546,7 +1579,6 @@ export class ACPAgentClient implements AgentClient {
         `ACP loaded session/close timed out after ${closeTimeoutMs}ms`,
       );
     } catch (error) {
-      signal.throwIfAborted();
       this.logger.debug({ err: error, sessionId }, "ACP loaded session close failed");
     }
   }
