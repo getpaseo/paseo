@@ -64,7 +64,7 @@ export interface PluginHostNavigationActions {
   }) => void;
 }
 
-interface PluginNavigableHostProps extends PluginHostProps {
+export interface PluginNavigableHostProps extends PluginHostProps {
   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
   readonly navigation?: PluginHostNavigationActions & {
     /** This client supports the focusHost option on agent/workspace navigation. */
@@ -99,7 +99,7 @@ export interface PluginScreenProps extends PluginSurfaceProps {
   openScreen(input: PluginOpenScreenInput): void;
 }
 
-export interface PluginPopoverProps extends PluginHostProps {
+export interface PluginPopoverProps extends PluginNavigableHostProps {
   close(): void;
   openScreen(input: PluginOpenScreenInput): void;
 }
@@ -132,7 +132,7 @@ export interface PluginComposerPillItemContribution<Text extends PluginText = st
   Component: ComponentType<PluginComposerPillItemProps>;
 }
 
-export interface PluginSidebarItemProps extends PluginHostProps {
+export interface PluginSidebarItemProps extends PluginNavigableHostProps {
   /** This plugin's screen open on this item's host, with its params, else null. */
   currentScreen: PluginScreenLocation | null;
   openScreen(input: PluginOpenScreenInput): void;
@@ -534,7 +534,7 @@ export type PluginTimelineTransformerContribution<
     }
   : never;
 
-export interface PluginTimelineItemProps<Data = unknown> extends PluginHostProps {
+export interface PluginTimelineItemProps<Data = unknown> extends PluginNavigableHostProps {
   agentId: string;
   item: {
     type: "plugin";
