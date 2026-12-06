@@ -137,3 +137,36 @@ test("applies the content font size to an already-open chat", async ({ page }) =
     await agent.cleanup();
   }
 });
+
+test("keeps agent tab menu labels whole at the largest interface font size", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiBaseFontSize: 21 }));
+  });
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "tab-menu-font-size-",
+    title: "Tab menu",
+  });
+  try {
+    await openAgentRoute(page, agent);
+    const tab = page.getByTestId(`workspace-tab-agent_${agent.agentId}`).first();
+    await expect(tab).toBeVisible({ timeout: 30_000 });
+    await tab.click({ button: "right" });
+
+    const menu = page.getByTestId(`workspace-tab-context-agent_${agent.agentId}`);
+    const item = page.getByTestId(
+      `workspace-tab-context-agent_${agent.agentId}-copy-resume-command`,
+    );
+    const label = item.getByText("Copy resume command", { exact: true });
+    await expect(label).toHaveCSS("font-size", "21px");
+    await menu.screenshot({ path: testInfo.outputPath("agent-tab-menu-21px.png") });
+
+    // A single-line label that ellipsizes has a scrollWidth wider than its clientWidth.
+    const overflow = await label.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  } finally {
+    await agent.cleanup();
+  }
+});

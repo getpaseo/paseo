@@ -1,5 +1,4 @@
 import {
-  discoverOmp,
   opencodeStorePaths,
   piAuthPath,
   readHarness,
@@ -137,10 +136,7 @@ function globalRoutes(
     }
   }
   candidates.push(...opencodeRoutes(env, home, lookup));
-  candidates.push(
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
+  candidates.push({ route: { store: "pi", path: piAuthPath(lookup) } });
   return candidates;
 }
 
@@ -179,7 +175,6 @@ function sessionRoutes(
   }
   if (!scope.model?.startsWith("openai/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
-  if (scope.provider === "omp") return discoverOmp(lookup).map((route) => ({ route }));
   if (scope.provider === "opencode")
     return opencodeRoutes(scope.env, lookup.home ?? homedir(), lookup);
   return [];
@@ -243,7 +238,7 @@ export async function readAuth(
       : null;
   }
   if (route.store !== "codex") {
-    const oauth = await readHarness(route, lookup);
+    const oauth = await readHarness(route);
     return oauth
       ? { token: oauth.access, accountId: oauth.accountId, expires: oauth.expires }
       : null;
@@ -471,7 +466,6 @@ function harnessLabel(input: CodexUsageInput): string {
     opencode: "OpenCode",
     "opencode-db": "OpenCode",
     pi: "Pi",
-    omp: "OMP",
   };
   return labels[input.route.store];
 }

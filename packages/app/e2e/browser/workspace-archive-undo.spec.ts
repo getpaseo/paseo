@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { decodeWsTextFrame } from "../support/helpers/ws-frames";
 import {
   archiveLocalWorkspaceFromDaemon,
   archiveWorkspaceFromDaemon,
@@ -64,7 +65,8 @@ async function delayRefreshAgentRequests(page: Page, delayMs: number): Promise<v
   await page.routeWebSocket(/\/ws/, (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((message) => {
-      if (typeof message === "string" && isRefreshAgentRequestMessage(message)) {
+      const text = decodeWsTextFrame(message);
+      if (text !== null && isRefreshAgentRequestMessage(text)) {
         setTimeout(() => {
           server.send(message);
         }, delayMs);

@@ -11,6 +11,7 @@ import type {
   PluginAgentPanelParams,
   PluginAgentPanelProps,
   PluginFilePanelContribution as SDKPluginFilePanelContribution,
+  PluginCommandCenterActionItem,
   PluginCommandCenterItemContribution as SDKPluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution as SDKPluginClientSlashCommandContribution,
   PluginComposerItemContribution,
@@ -28,6 +29,7 @@ import type {
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
   PluginIcon,
+  PluginActionContribution,
   PluginPanelLocation,
   PluginPanelParamsSchema,
   PluginPanelTargetParams,
@@ -38,7 +40,9 @@ import type { ComponentType } from "react";
 type PluginFilePanelContribution = SDKPluginFilePanelContribution<PluginText>;
 type PluginAttachmentSourceContribution = SDKPluginAttachmentSourceContribution<PluginText>;
 type PluginThemeContribution = SDKPluginThemeContribution<PluginText>;
-type PluginCommandCenterItemContribution = SDKPluginCommandCenterItemContribution<PluginText>;
+type PluginCommandCenterItemContribution =
+  | SDKPluginCommandCenterItemContribution<PluginText>
+  | PluginCommandCenterActionItem;
 type PluginClientSlashCommandContribution = SDKPluginClientSlashCommandContribution<PluginText>;
 type PluginComposerPillContribution = SDKPluginComposerPillContribution<PluginText>;
 type PluginComposerPillItemContribution = SDKPluginComposerPillItemContribution<PluginText>;
@@ -55,6 +59,7 @@ export type PluginWorkspacePanelContribution =
       icon: PluginIcon;
       context: "workspace";
       locations?: readonly PluginPanelLocation[];
+      minWidth?: number;
       paramsSchema?: PluginPanelParamsSchema;
       identity?: (params: PluginPanelTargetParams) => string;
       Component: ComponentType<PluginWorkspacePanelProps<PluginPanelTargetParams>>;
@@ -65,6 +70,7 @@ export type PluginWorkspacePanelContribution =
       icon: PluginIcon;
       context: "agent";
       locations?: readonly PluginPanelLocation[];
+      minWidth?: number;
       paramsSchema?: PluginPanelParamsSchema;
       identity?: (params: PluginAgentPanelParams & PluginPanelTargetParams) => string;
       Component: ComponentType<PluginAgentPanelProps<PluginPanelTargetParams>>;
@@ -75,6 +81,18 @@ export type PluginSidebarSection = "header" | "footer";
 export type EvaluatedPluginWorkspacePanelContribution = PluginWorkspacePanelContribution & {
   locations: readonly PluginPanelLocation[];
 };
+
+/** An `addAction` registration, with a bare id and a validated icon. */
+export type PluginActionEntry = PluginActionContribution<PluginText>;
+
+/** An `addKeybinding` registration, with bare ids and its default id filled in. */
+export interface PluginKeybindingEntry {
+  id: string;
+  action: string;
+  combo: string;
+  /** A bare scope name from `when: { scope }`. */
+  scope?: string;
+}
 
 export interface EvaluatedPlugin {
   id: string;
@@ -93,6 +111,8 @@ export interface EvaluatedPlugin {
   composerPillItems: PluginComposerPillItemContribution[];
   newWorkspaceItems: PluginNewWorkspaceItemContribution[];
   workspacePanels: EvaluatedPluginWorkspacePanelContribution[];
+  actions: PluginActionEntry[];
+  keybindings: PluginKeybindingEntry[];
   commandCenterItems: PluginCommandCenterItemContribution[];
   clientSlashCommands: PluginClientSlashCommandContribution[];
   attachmentSources: PluginAttachmentSourceContribution[];

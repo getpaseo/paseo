@@ -1,6 +1,7 @@
 import React, { act, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { Text } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -87,32 +88,34 @@ it("preserves circular explorer chrome and closes a portaled menu when actions b
   async function renderActions(active: boolean) {
     await act(async () =>
       root.render(
-        <PortalProvider>
-          <WindowLayoutContext.Provider value={geometry}>
-            <WindowLayoutActionsHost />
-            <WindowLayoutActions active={active}>
-              <HeaderToggleButton
-                onPress={noop}
-                accessibilityRole="button"
-                accessibilityLabel="Explorer"
-                tooltipLabel="Explorer"
-                tooltipSide="left"
-                tooltipKeys={noKeys}
-                accessibilityState={explorerState}
-              >
-                <Text>Explorer</Text>
-              </HeaderToggleButton>
-              <DropdownMenu>
-                <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
-                  <Text>Menu</Text>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent>
-                  <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </WindowLayoutActions>
-          </WindowLayoutContext.Provider>
-        </PortalProvider>,
+        <CoreRegistriesProvider>
+          <PortalProvider>
+            <WindowLayoutContext.Provider value={geometry}>
+              <WindowLayoutActionsHost />
+              <WindowLayoutActions active={active}>
+                <HeaderToggleButton
+                  onPress={noop}
+                  accessibilityRole="button"
+                  accessibilityLabel="Explorer"
+                  tooltipLabel="Explorer"
+                  tooltipSide="left"
+                  tooltipKeys={noKeys}
+                  accessibilityState={explorerState}
+                >
+                  <Text>Explorer</Text>
+                </HeaderToggleButton>
+                <DropdownMenu>
+                  <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
+                    <Text>Menu</Text>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </WindowLayoutActions>
+            </WindowLayoutContext.Provider>
+          </PortalProvider>
+        </CoreRegistriesProvider>,
       ),
     );
   }

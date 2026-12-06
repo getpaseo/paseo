@@ -15,7 +15,10 @@ import { startWatchdog } from "./src/watchdog";
 import { RootApp } from "./src/root-app";
 
 import { sweepOrphanedWorkspaceDrafts } from "./src/workspace-tabs/sweep-orphaned-drafts";
+import { hydrateLastWorkspaceSelection } from "./src/stores/navigation-active-workspace-store";
 
 startWatchdog();
 void sweepOrphanedWorkspaceDrafts();
+// Startup routing waits for the remembered workspace; start reading it before the first render.
+void hydrateLastWorkspaceSelection();
 renderRootComponent(RootApp);

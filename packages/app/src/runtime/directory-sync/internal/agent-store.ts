@@ -219,6 +219,7 @@ export class AgentStoreProjection {
     useSessionStore.getState().setAgentDetails(this.serverId, withoutAgent(agentId));
     useDraftStore.getState().clearDraftInput({
       draftKey: buildDraftStoreKey({ serverId: this.serverId, agentId }),
+      lifecycle: "abandoned",
     });
     // Leaving the active list does not release the transcript: an archived chat open in
     // History stays readable. The viewed timeline owner releases it once nobody shows it.

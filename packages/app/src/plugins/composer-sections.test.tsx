@@ -58,6 +58,8 @@ function installation(serverId: string): InstalledPlugin {
     newWorkspaceItems: [],
     workspacePanels: [],
     workspaceRowBadgeItems: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
