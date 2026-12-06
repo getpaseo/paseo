@@ -579,7 +579,9 @@ describe("createGiteaService", () => {
     expect(calls[0]).toContain("--fields");
     expect(calls[0]).toContain("-o");
     expect(calls[0]).toContain("json");
-    expect(calls[1]).toEqual(["pr", "5", "-o", "json"]);
+    expect(calls[0]).toContain("--repo");
+    expect(argValue(calls[0], "--repo")).toBe("example-user/sample-repo");
+    expect(calls[1]).toEqual(["pr", "5", "-o", "json", "--repo", "example-user/sample-repo"]);
     expect(calls[2]).toEqual([
       "api",
       "repos/example-user/sample-repo/commits/3333333333333333333333333333333333333333/status",
@@ -1720,8 +1722,10 @@ describe("createGiteaService", () => {
         "50",
         "--page",
         "1",
+        "--repo",
+        "example-user/sample-repo",
       ],
-      ["pr", "5", "-o", "json"],
+      ["pr", "5", "-o", "json", "--repo", "example-user/sample-repo"],
       ["api", `repos/example-user/sample-repo/commits/${STATUS_PR_VIEW.headSha}/status`],
     ]);
   });
@@ -1758,7 +1762,7 @@ describe("createGiteaService", () => {
 
     expect(details).toMatchObject({ checkRunId: 2, name: "ci/lint", status: "pending" });
     expect(calls).toEqual([
-      ["pr", "8", "-o", "json"],
+      ["pr", "8", "-o", "json", "--repo", "example-user/sample-repo"],
       ["api", `repos/example-user/sample-repo/commits/${headSha}/status`],
     ]);
   });
@@ -2508,6 +2512,8 @@ describe("createGiteaService", () => {
       "open",
       "-o",
       "json",
+      "--repo",
+      "example-user/sample-repo",
     ]);
   });
 
@@ -2532,7 +2538,7 @@ describe("createGiteaService", () => {
     expect(pr.number).toBe(6);
     expect(pr.headRefName).toBe("feat/conflict");
     // Fetched by number directly, not by scanning the recent-PR list.
-    expect(calls).toContainEqual(["pr", "6", "-o", "json"]);
+    expect(calls).toContainEqual(["pr", "6", "-o", "json", "--repo", "example-user/sample-repo"]);
   });
 
   it("maps a same-repo pull request to a checkout target", async () => {
@@ -2834,7 +2840,15 @@ describe("createGiteaService", () => {
     });
 
     expect(result).toEqual({ success: true });
-    expect(calls[0]).toEqual(["pr", "merge", "5", "--style", "squash"]);
+    expect(calls[0]).toEqual([
+      "pr",
+      "merge",
+      "5",
+      "--style",
+      "squash",
+      "--repo",
+      "example-user/sample-repo",
+    ]);
   });
 
   it("refuses to merge a pull request Gitea does not report as mergeable", async () => {
@@ -2878,7 +2892,7 @@ describe("createGiteaService", () => {
     });
 
     expect(calls).toEqual([
-      ["pr", "1", "-o", "json"],
+      ["pr", "1", "-o", "json", "--repo", "example-user/sample-repo"],
       ["api", "repos/example-user/sample-repo/issues/1/comments?page=1&limit=50"],
       ["api", "repos/example-user/sample-repo/pulls/1/reviews?page=1&limit=50"],
       ["api", "repos/example-user/sample-repo/pulls/1/reviews/2002/comments?page=1&limit=50"],
@@ -3333,6 +3347,8 @@ describe("createGiteaService", () => {
       "json",
       "--limit",
       "10",
+      "--repo",
+      "example-user/sample-repo",
     ]);
     expect(calls.find((args) => args[0] === "pr")).toEqual([
       "pr",
@@ -3345,6 +3361,8 @@ describe("createGiteaService", () => {
       "json",
       "--limit",
       "10",
+      "--repo",
+      "example-user/sample-repo",
     ]);
   });
 
@@ -3416,6 +3434,8 @@ describe("createGiteaService", () => {
         "open",
         "-o",
         "json",
+        "--repo",
+        "example-user/sample-repo",
       ],
     ]);
   });
@@ -3453,6 +3473,94 @@ describe("createGiteaService", () => {
     await expect(service.searchIssuesAndPrs({ cwd: "/repo", query: "sample" })).rejects.toThrow(
       TeaCommandError,
     );
+  });
+
+  it("passes explicit --repo to tea pr list and pr view when remote URL has embedded token credentials", async () => {
+    const customPr = {
+      ...OPEN_PR,
+      index: "156",
+      url: "https://git.example.com/example-org/sample-repo/pulls/156",
+      head: "feat/sample-branch",
+    };
+    const customView = {
+      ...STATUS_PR_VIEW,
+      number: 156,
+      headSha: "60d3c50baeb4b78c9d4b1a43a6d482591605ec10",
+      headRef: "feat/sample-branch",
+    };
+    const { service, calls } = makeService(
+      (args) => {
+        if (args[0] === "pr" && args[1] === "list") return ok(JSON.stringify([customPr]));
+        if (args[0] === "pr" && args[1] === "156") return ok(JSON.stringify(customView));
+        if (args[0] === "api" && args[1].includes("/commits/")) {
+          return ok(JSON.stringify(SAMPLE_COMBINED_STATUS));
+        }
+        throw new Error(`unexpected call: ${args.join(" ")}`);
+      },
+      {
+        resolveRemoteUrl: async () =>
+          "https://example-user:example-token-placeholder@git.example.com/example-org/sample-repo.git",
+      },
+    );
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/sample-branch",
+    });
+
+    expect(status).toMatchObject({
+      number: 156,
+      repoOwner: "example-org",
+      repoName: "sample-repo",
+      projectPath: "example-org/sample-repo",
+      headRefName: "feat/sample-branch",
+    });
+    expect(calls[0]).toContain("--repo");
+    expect(argValue(calls[0], "--repo")).toBe("example-org/sample-repo");
+    expect(calls[1]).toEqual(["pr", "156", "-o", "json", "--repo", "example-org/sample-repo"]);
+  });
+
+  it("omits --repo flag when origin remote URL cannot be resolved", async () => {
+    const { service, calls } = makeService(
+      (args) => {
+        if (args[0] === "pr" && args[1] === "list") return ok(JSON.stringify([OPEN_PR]));
+        if (args[0] === "pr" && args[1] === "5") return ok(JSON.stringify(STATUS_PR_VIEW));
+        if (args[0] === "api" && args[1].includes("/commits/")) {
+          return ok(JSON.stringify(SAMPLE_COMBINED_STATUS));
+        }
+        throw new Error(`unexpected call: ${args.join(" ")}`);
+      },
+      { resolveRemoteUrl: async () => null },
+    );
+
+    await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/sample-change",
+    });
+
+    expect(calls[0]).not.toContain("--repo");
+    expect(calls[1]).toEqual(["pr", "5", "-o", "json", "--repo", "example-user/sample-repo"]);
+  });
+
+  it("passes --repo when creating a pull request", async () => {
+    const { service, calls } = makeService(() =>
+      ok("https://gitea.com/example-user/sample-repo/pulls/10"),
+    );
+
+    const result = await service.createPullRequest({
+      cwd: "/repo",
+      title: "New feature",
+      head: "feat/new",
+      base: "main",
+      body: "Body",
+    });
+
+    expect(result).toEqual({
+      url: "https://gitea.com/example-user/sample-repo/pulls/10",
+      number: 10,
+    });
+    expect(calls[0]).toContain("--repo");
+    expect(argValue(calls[0], "--repo")).toBe("example-user/sample-repo");
   });
 });
 
