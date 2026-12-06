@@ -21,6 +21,7 @@ import {
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { isWeb } from "@/constants/platform";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -366,7 +367,12 @@ function AgentProfileDrawerContent({
   const drawerPanel = (
     <WindowChromeRegion corners="top-right">
       <OverlayLayerProvider layer={drawerLayer}>
-        <View ref={overlayHandle.ref} style={drawerStyle} testID="agent-profile-drawer">
+        <View
+          ref={overlayHandle.ref}
+          tabIndex={isWeb ? -1 : undefined}
+          style={drawerStyle}
+          testID="agent-profile-drawer"
+        >
           <DrawerHeader
             serverId={serverId}
             mode={mode}

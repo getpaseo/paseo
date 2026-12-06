@@ -297,6 +297,7 @@ export function SelectField<TValue>({
           disabled={disabled}
           accessibilityRole="button"
           accessibilityLabel={`${label} (${displayLabel})`}
+          style={styles.pressable}
           testID={triggerTestID}
         >
           {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
@@ -345,6 +346,10 @@ const styles = StyleSheet.create((theme) => {
   const geometry = createControlGeometry(theme);
 
   return {
+    pressable: {
+      outlineWidth: 0,
+      outlineColor: "transparent",
+    },
     trigger: {
       flexDirection: "row",
       alignItems: "center",
