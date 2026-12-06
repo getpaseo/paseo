@@ -113,6 +113,143 @@ async function olderHost() {
   return { client, socket };
 }
 
+function makeCompatAgentRecord(
+  overrides: Partial<{
+    id: string;
+    cwd: string;
+    workspaceId: string;
+    title: string;
+  }> = {},
+) {
+  return {
+    id: overrides.id ?? "ag_compat_1",
+    provider: "claude",
+    cwd: overrides.cwd ?? "/repo/older",
+    workspaceId: overrides.workspaceId ?? "workspace_older",
+    model: "claude-sonnet-4-6",
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-05-01T00:00:00.000Z",
+    updatedAt: "2026-05-01T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    activeTurn: null,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: false,
+      supportsSessionListing: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+      supportsNewProviderCapability: false,
+    },
+    currentModeId: "default",
+    availableModes: [],
+    controls: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: overrides.title ?? "Compat Agent",
+    archivedAt: null,
+    requiresAttention: false,
+    attentionReason: null,
+    attentionTimestamp: null,
+    background: false,
+  };
+}
+
+async function connectCompatDiscoveryHost(options: {
+  serverId?: string;
+  features?: Record<string, boolean>;
+  workspaces?: Array<Record<string, unknown>>;
+  agents?: Array<ReturnType<typeof makeCompatAgentRecord>>;
+}) {
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const serverId = options.serverId ?? "srv_older";
+  const features = options.features ?? {
+    providerUsageList: true,
+    providersSnapshotCwd: true,
+    ownedSubscriptions: true,
+    backgroundWorkspaces: true,
+  };
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "hello") {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: { status: "server_info", serverId, hostname: null, version: null, features },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_workspaces_request") {
+      socket.requests.push(frame.message);
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_workspaces_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: options.workspaces ?? [workspace],
+              pageInfo: emptyPage,
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_agents_request") {
+      socket.requests.push(frame.message);
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "session",
+          message: {
+            type: "fetch_agents_response",
+            payload: {
+              requestId: frame.message.requestId,
+              entries: (options.agents ?? []).map((agent) => ({
+                agent,
+                project: {
+                  projectKey: "proj_compat",
+                  projectName: "Compat",
+                  workspaceName: "compat-ws",
+                  checkout: {
+                    cwd: agent.cwd,
+                    isGit: false,
+                    currentBranch: null,
+                    remoteUrl: null,
+                    worktreeRoot: null,
+                    isPaseoOwnedWorktree: false,
+                    mainRepoRoot: null,
+                  },
+                },
+              })),
+              pageInfo: emptyPage,
+            },
+          },
+        }),
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: `ws://${serverId}.test`,
+    clientId: `${serverId}-client`,
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+  return { client, socket };
+}
+
 interface Caller {
   background: boolean;
   provider: string;
@@ -909,42 +1046,14 @@ test("older remote daemon fallback finds background workspace on exact ID query 
 });
 
 test("older remote host without backgroundWorkspaces succeeds on query searches without includeBackground", async () => {
-  const socket = new OlderHostSocket();
-  const baseSend = socket.send.bind(socket);
-  socket.send = (data: string) => {
-    const frame = JSON.parse(data);
-    if (frame.type === "hello") {
-      socket.onmessage?.({
-        data: JSON.stringify({
-          type: "session",
-          message: {
-            type: "status",
-            payload: {
-              status: "server_info",
-              serverId: "srv_very_old",
-              hostname: null,
-              version: null,
-              features: {
-                providerUsageList: true,
-                providersSnapshotCwd: true,
-                ownedSubscriptions: true,
-              },
-            },
-          },
-        }),
-      });
-      return;
-    }
-    baseSend(data);
-  };
-  const client = new DaemonClient({
-    url: "ws://very-old.test",
-    clientId: "very-old-test",
-    webSocketFactory: () => socket,
-    reconnect: { enabled: false },
+  const { client, socket } = await connectCompatDiscoveryHost({
+    serverId: "srv_very_old",
+    features: {
+      providerUsageList: true,
+      providersSnapshotCwd: true,
+      ownedSubscriptions: true,
+    },
   });
-  clients.push(client);
-  await client.connect();
 
   const result = await resolverFor(client, null).use("srv_very_old", (host) =>
     host.listWorkspaces({ query: "older" }, {} as never),
@@ -964,113 +1073,26 @@ test("older remote host without backgroundWorkspaces succeeds on query searches 
 });
 
 test("older remote Windows daemon matches directory paths case-insensitively in compat cwd filter", async () => {
-  const socket = new OlderHostSocket();
-  const baseSend = socket.send.bind(socket);
-  const winWorkspace = {
-    ...workspace,
-    id: "wks_win_1",
-    projectId: "proj_win",
-    projectRootPath: "c:\\dev\\repo",
-    workspaceDirectory: "c:\\dev\\repo",
-    name: "win-repo",
-  };
-  const winAgent = {
-    id: "ag_win_1",
-    provider: "claude",
-    cwd: "c:\\dev\\repo",
-    workspaceId: "wks_win_1",
-    model: "claude-sonnet-4-6",
-    thinkingOptionId: null,
-    effectiveThinkingOptionId: null,
-    createdAt: "2026-05-01T00:00:00.000Z",
-    updatedAt: "2026-05-01T00:00:00.000Z",
-    lastUserMessageAt: null,
-    status: "idle",
-    activeTurn: null,
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: false,
-      supportsSessionListing: false,
-      supportsDynamicModes: false,
-      supportsMcpServers: false,
-      supportsReasoningStream: false,
-      supportsToolInvocations: false,
-      supportsNewProviderCapability: false,
-    },
-    currentModeId: "default",
-    availableModes: [],
-    controls: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: "Windows Agent",
-    archivedAt: null,
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
-    background: false,
-  };
-  socket.send = (data: string) => {
-    const frame = JSON.parse(data);
-    if (frame.type === "session" && frame.message.type === "fetch_workspaces_request") {
-      socket.onmessage?.({
-        data: JSON.stringify({
-          type: "session",
-          message: {
-            type: "fetch_workspaces_response",
-            payload: {
-              requestId: frame.message.requestId,
-              entries: [winWorkspace],
-              pageInfo: emptyPage,
-            },
-          },
-        }),
-      });
-      return;
-    }
-    if (frame.type === "session" && frame.message.type === "fetch_agents_request") {
-      socket.onmessage?.({
-        data: JSON.stringify({
-          type: "session",
-          message: {
-            type: "fetch_agents_response",
-            payload: {
-              requestId: frame.message.requestId,
-              entries: [
-                {
-                  agent: winAgent,
-                  project: {
-                    projectKey: "proj_win",
-                    projectName: "WinRepo",
-                    workspaceName: "win-repo",
-                    checkout: {
-                      cwd: winAgent.cwd,
-                      isGit: false,
-                      currentBranch: null,
-                      remoteUrl: null,
-                      worktreeRoot: null,
-                      isPaseoOwnedWorktree: false,
-                      mainRepoRoot: null,
-                    },
-                  },
-                },
-              ],
-              pageInfo: emptyPage,
-            },
-          },
-        }),
-      });
-      return;
-    }
-    baseSend(data);
-  };
-  const client = new DaemonClient({
-    url: "ws://older-win.test",
-    clientId: "older-win-test",
-    webSocketFactory: () => socket,
-    reconnect: { enabled: false },
+  const { client } = await connectCompatDiscoveryHost({
+    workspaces: [
+      {
+        ...workspace,
+        id: "wks_win_1",
+        projectId: "proj_win",
+        projectRootPath: "c:\\dev\\repo",
+        workspaceDirectory: "c:\\dev\\repo",
+        name: "win-repo",
+      },
+    ],
+    agents: [
+      makeCompatAgentRecord({
+        id: "ag_win_1",
+        cwd: "c:\\dev\\repo",
+        workspaceId: "wks_win_1",
+        title: "Windows Agent",
+      }),
+    ],
   });
-  clients.push(client);
-  await client.connect();
 
   const wsResult = await resolverFor(client, null).use("srv_older", (host) =>
     host.listWorkspaces({ cwd: "C:\\Dev" }, {} as never),
