@@ -128,6 +128,8 @@ jobs:
           app_path="$repo_root/.artifacts/gpui/macos/dist/Paseo GPUI.app"
           test -d "$app_path"
 
+          node scripts/gpui.mjs apply-macos-icon "$app_path"
+
           keychain_path="$RUNNER_TEMP/gpui-signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
           cert_path="$RUNNER_TEMP/apple-cert.p12"
@@ -160,6 +162,7 @@ jobs:
             --entitlements packages/app/gpui/desktop/entitlements.mac.plist \
             "$app_path"
 
+          node --test packages/app/gpui/verify-macos-package.test.mjs
           node packages/app/gpui/verify-macos-package.mjs "$app_path"
           codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
 
@@ -182,16 +185,10 @@ jobs:
           spctl --assess --type execute -v "$app_path"
 
           out_dir="$RUNNER_TEMP/gpui-nightly-macos-arm64"
-          dmg_stage="$RUNNER_TEMP/dmg-stage"
-          rm -rf "$out_dir" "$dmg_stage"
-          mkdir -p "$out_dir" "$dmg_stage"
-          cp -R "$app_path" "$dmg_stage/"
-          ln -s /Applications "$dmg_stage/Applications"
+          rm -rf "$out_dir"
+          node scripts/gpui.mjs package-macos-dmg "$app_path" "$out_dir"
 
           dmg_path="$out_dir/Paseo-GPUI-nightly-macos-arm64.dmg"
-          zip_path="$out_dir/Paseo-GPUI-nightly-macos-arm64.zip"
-          hdiutil create -volname "Paseo GPUI" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_path"
-          rm -rf "$dmg_stage"
           codesign --force --sign "$sign_identity" --timestamp "$dmg_path"
           xcrun notarytool submit "$dmg_path" \
             --apple-id "$APPLE_ID" \
@@ -200,7 +197,6 @@ jobs:
             --wait
           xcrun stapler staple "$dmg_path"
           xcrun stapler validate "$dmg_path"
-          ditto -c -k --keepParent "$app_path" "$zip_path"
 
       - name: Verify and package unsigned macOS DMG (fork fallback)
         if: steps.signing_secrets.outputs.enabled != 'true'
@@ -209,21 +205,14 @@ jobs:
           repo_root="$PWD"
           app_path="$repo_root/.artifacts/gpui/macos/dist/Paseo GPUI.app"
           test -d "$app_path"
+          node scripts/gpui.mjs apply-macos-icon "$app_path" --adhoc-resign
+          node --test packages/app/gpui/verify-macos-package.test.mjs
           node packages/app/gpui/verify-macos-package.mjs "$app_path"
           codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
 
           out_dir="$RUNNER_TEMP/gpui-nightly-macos-arm64"
-          dmg_stage="$RUNNER_TEMP/dmg-stage"
-          rm -rf "$out_dir" "$dmg_stage"
-          mkdir -p "$out_dir" "$dmg_stage"
-          cp -R "$app_path" "$dmg_stage/"
-          ln -s /Applications "$dmg_stage/Applications"
-
-          dmg_path="$out_dir/Paseo-GPUI-nightly-macos-arm64.dmg"
-          zip_path="$out_dir/Paseo-GPUI-nightly-macos-arm64.zip"
-          hdiutil create -volname "Paseo GPUI" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_path"
-          rm -rf "$dmg_stage"
-          ditto -c -k --keepParent "$app_path" "$zip_path"
+          rm -rf "$out_dir"
+          node scripts/gpui.mjs package-macos-dmg "$app_path" "$out_dir"
 
       - name: Clean up temporary Apple signing keychain
         if: always()
@@ -306,6 +295,9 @@ jobs:
         run: |
           npm run gpui:install
           node packages/app/gpui/node_modules/@react-native-gpui/v8/scripts/fetch-binaries.mjs --verify
+
+      - name: Verify icon packaging helpers
+        run: node --test packages/app/gpui/verify-macos-package.test.mjs
 
       - name: Build, package, and smoke-check Linux x64 GPUI archive
         env:

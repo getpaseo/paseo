@@ -5530,6 +5530,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "image",
  "react-native-gpui",
  "rn-gpui-autolink",
  "rn-gpui-enriched-markdown",

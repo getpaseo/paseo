@@ -1,4 +1,5 @@
 {
+  "icon": "../../../desktop/assets/icon.icns",
   "bundle": {
     "macos": {
       "entitlements": "desktop/entitlements.mac.adhoc.plist"
