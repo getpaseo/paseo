@@ -1,15 +1,17 @@
-import type {
-  AgentMetric,
-  AgentOptionControl,
-  AgentOptionSelectControl,
-  AgentOptionToggleControl,
-  AgentProviderNotice,
-  AgentTaskItem,
-  JsonValue,
-  ProviderOptions,
-  ProviderSwitchContextSummary,
-  ProviderSwitchTimelineItem,
-  ToolPolicy,
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentMetric,
+  type AgentModePermissionTier,
+  type AgentOptionControl,
+  type AgentOptionSelectControl,
+  type AgentOptionToggleControl,
+  type AgentProviderNotice,
+  type AgentTaskItem,
+  type JsonValue,
+  type ProviderOptions,
+  type ProviderSwitchContextSummary,
+  type ProviderSwitchTimelineItem,
+  type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -22,8 +24,10 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
+export { AGENT_MODE_PERMISSION_TIERS };
 export type {
   AgentMetric,
+  AgentModePermissionTier,
   AgentOptionControl,
   AgentOptionSelectControl,
   AgentOptionToggleControl,
@@ -95,6 +99,7 @@ export interface AgentMode {
   description?: string;
   icon?: string;
   colorTier?: string;
+  permissionTier?: AgentModePermissionTier;
   isUnattended?: boolean;
 }
 
@@ -532,7 +537,6 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       /** The usage source whose report the windows belong to. */
       sourceId: string;
-      /** Empty when the provider saw usage move but not by how much: the report is refetched. */
       windows: import("@getpaseo/plugin/server/usage").UsageWindow[];
       balances?: import("@getpaseo/plugin/server/usage").UsageBalance[];
       planLabel?: string;
@@ -768,6 +772,11 @@ export interface AgentLaunchContext {
   env?: Record<string, string>;
   /** Spawn the harness as `[...wrap, command, ...args]`. Selected by a plugin hook; never persisted. */
   wrap?: readonly [string, ...string[]];
+  /**
+   * Runtime-only permission for project-controlled Pi resources. This must be
+   * derived from the owning workspace, never persisted in AgentSessionConfig.
+   */
+  approveProjectResources?: boolean;
   /**
    * Runtime-only internal Paseo tools. This must never be persisted into
    * AgentSessionConfig; providers may adapt it to their native tool surface.

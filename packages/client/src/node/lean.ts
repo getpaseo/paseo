@@ -1,3 +1,4 @@
+import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { DaemonClientCore, type DaemonClientConfig } from "../daemon-client-core.js";
 import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
@@ -7,7 +8,9 @@ import { createHostTransportFactory, type HostTransportOptions } from "./transpo
 export { parseHostTarget };
 export { HostTransportBudget } from "./buffering.js";
 export { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
-export type { SshTunnel } from "./ssh-tunnel.js";
+export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
+export type { DaemonTransport } from "../daemon-client-transport-types.js";
+export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
 export { DaemonClientCore };
 export {
@@ -23,17 +26,19 @@ export {
  */
 export function createLeanHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url"> & HostTransportOptions,
+  config: Omit<DaemonClientConfig, "url"> & Pick<HostTransportOptions, "webSocketAgent" | "sshEnv">,
   budget?: HostTransportBudget,
 ): DaemonClientCore {
   const target = parseHostTarget(connection);
-  const { webSocketAgent, transportFactory, ...clientConfig } = config;
+  const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
   return new DaemonClientCore({
     ...clientConfig,
+    frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
     protocolCodec: clientConfig.protocolCodec ?? leanProtocolCodec,
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
     transportFactory:
-      transportFactory ?? createHostTransportFactory(connection, budget, { webSocketAgent }),
+      transportFactory ??
+      createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),
   });
 }

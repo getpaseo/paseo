@@ -1,13 +1,11 @@
 import { withUnistyles } from "react-native-unistyles";
-import {
-  Archive,
-  ArrowDownUp,
-  Download,
-  GitCommitHorizontal,
-  GitMerge,
-  RefreshCcw,
-  Upload,
-} from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
+import ArrowDownUp from "lucide-react-native/icons/arrow-down-up";
+import Download from "lucide-react-native/icons/download";
+import GitCommitHorizontal from "lucide-react-native/icons/git-commit-horizontal";
+import GitMerge from "lucide-react-native/icons/git-merge";
+import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Upload from "lucide-react-native/icons/upload";
 import type { Theme } from "@/styles/theme";
 
 const ThemedGitCommitHorizontal = withUnistyles(GitCommitHorizontal);
