@@ -830,26 +830,30 @@ export class PluginService {
     try {
       for (const source of metadata) {
         const isBuiltinProviderSource =
+          source.provider !== undefined && BUILTIN_PROVIDER_ID_SET.has(source.provider);
+        const pluginRegistersProvider =
           source.provider !== undefined &&
-          this.builtinPluginIds.has(pluginId) &&
-          BUILTIN_PROVIDER_ID_SET.has(source.provider);
-        if (
-          source.provider &&
-          !isBuiltinProviderSource &&
-          !this.runtime
-            .getProviderRegistrations?.(pluginId)
-            .some((provider) => provider.id === source.provider)
-        ) {
+          Boolean(
+            this.runtime
+              .getProviderRegistrations?.(pluginId)
+              .some((provider) => provider.id === source.provider),
+          );
+        if (source.provider && !isBuiltinProviderSource && !pluginRegistersProvider) {
           throw new Error(
             `Usage source ${source.id} references a provider outside plugin ${pluginId}`,
           );
         }
+        // Only built-in plugins or plugins that register the provider themselves own its
+        // configured host launch (which may carry provider secrets such as broker tokens).
+        const ownsProviderLaunch =
+          source.provider !== undefined &&
+          (pluginRegistersProvider || this.builtinPluginIds.has(pluginId));
         this.usageSources.register({
           id: source.id,
           label: source.label,
           icon: source.icon,
           refresh: source.refresh,
-          provider: source.provider,
+          provider: ownsProviderLaunch ? source.provider : undefined,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
             const launch =

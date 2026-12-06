@@ -172,9 +172,70 @@ function unreportedIdentityParts(account: OmpAccountWithoutUsage): AccountIdenti
   };
 }
 
+function extractCliProfile(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--profile") return nonEmptyString(args[i + 1]);
+    if (arg.startsWith("--profile=")) return nonEmptyString(arg.slice("--profile=".length));
+  }
+  return undefined;
+}
+
+function resolveOmpProfile(launch: ProviderLaunch): string | undefined {
+  const cliProfile = extractCliProfile(launch.args);
+  if (cliProfile !== undefined) return cliProfile;
+  if (launch.env.OMP_PROFILE !== undefined) return nonEmptyString(launch.env.OMP_PROFILE);
+  return nonEmptyString(launch.env.PI_PROFILE);
+}
+
+function normalizeBrokerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+/**
+ * Stable identity for the OMP credential store targeted by a launch, ignoring unrelated env
+ * overrides (such as `TZ` or `PATH`) so stored credentials without OAuth identity deduplicate
+ * cleanly across custom OMP providers pointing at the same store.
+ */
+function ompStoreIdentity(launch: ProviderLaunch): string {
+  const profile = resolveOmpProfile(launch);
+  const brokerUrl = nonEmptyString(launch.env.OMP_AUTH_BROKER_URL);
+  if (brokerUrl) {
+    return JSON.stringify({
+      kind: "broker",
+      url: normalizeBrokerUrl(brokerUrl),
+      ...(profile ? { profile } : {}),
+    });
+  }
+  const dirKeys = [
+    "PI_CODING_AGENT_DIR",
+    "PI_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "HOME",
+    "USERPROFILE",
+  ] as const;
+  const dirs: Record<string, string> = {};
+  for (const key of dirKeys) {
+    const value = nonEmptyString(launch.env[key]);
+    if (value !== undefined) dirs[key] = value;
+  }
+  return JSON.stringify({
+    kind: "local",
+    ...(profile ? { profile } : {}),
+    dirs,
+  });
+}
+
 function baseIdentitySeed(
   parts: AccountIdentityParts,
-  locator: string,
+  storeIdentity: string,
   providerOrdinal: number,
 ): string {
   const durable = {
@@ -192,7 +253,7 @@ function baseIdentitySeed(
   if (hasDurable) return JSON.stringify(durable);
   return JSON.stringify({
     provider: parts.provider,
-    locator,
+    store: storeIdentity,
     ...(parts.credentialId ? { credentialId: parts.credentialId } : { slot: providerOrdinal }),
   });
 }
@@ -456,7 +517,7 @@ function mapUnreportedAccount(
 
 function mapPayload(
   payload: OmpUsagePayload,
-  locator: string,
+  storeIdentity: string,
   nowMs: number,
 ): Map<string, MappedAccount> {
   const referenceNowMs = payload.generatedAt ?? nowMs;
@@ -492,7 +553,7 @@ function mapPayload(
     const ordinal = providerOrdinals.get(item.parts.provider) ?? 0;
     providerOrdinals.set(item.parts.provider, ordinal + 1);
 
-    const baseSeed = baseIdentitySeed(item.parts, locator, ordinal);
+    const baseSeed = baseIdentitySeed(item.parts, storeIdentity, ordinal);
     const seen = seedCounts.get(baseSeed) ?? 0;
     seedCounts.set(baseSeed, seen + 1);
     const uniqueSeed =
@@ -619,7 +680,7 @@ export class OmpUsageSource {
       if (result.status === "unavailable") return { status: "unavailable" };
       if (result.status === "malformed") return { status: "malformed", error: result.error };
       if (result.status !== "ok") return { status: "error", error: result.error };
-      const entries = mapPayload(result.payload, locator, this.now());
+      const entries = mapPayload(result.payload, ompStoreIdentity(launch), this.now());
       return { status: "ok", entries };
     })();
 

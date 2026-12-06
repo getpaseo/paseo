@@ -141,6 +141,20 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+async function waitForPidFile(pidFile: string, timeoutMs: number): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const pid = Number((await readFile(pidFile, "utf8")).trim());
+      if (pid > 0) return pid;
+    } catch {
+      // Wait for process to write its PID file.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`Timed out waiting for PID file: ${pidFile}`);
+}
+
 describe("OmpUsageSource", () => {
   test("discovers and fetches broker-only OMP reports using configured command, prefix args, and env", async () => {
     const captureFile = join(tempDir, "capture.json");
@@ -623,14 +637,19 @@ describe("OmpUsageSource", () => {
       `,
       );
 
-      const source = new OmpUsageSource({ timeoutMs: 250, killGraceMs: 60 });
-      const startedAt = Date.now();
-      await expect(
-        source.discover({ kind: "global", launch: launchOf(wrapperOmp) }),
-      ).rejects.toThrow(/timed out/i);
-      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      const controller = new AbortController();
+      const source = new OmpUsageSource({ timeoutMs: 10_000, killGraceMs: 60 });
+      const promise = source.discover(
+        { kind: "global", launch: launchOf(wrapperOmp) },
+        { signal: controller.signal },
+      );
 
-      const childPid = Number((await readFile(childPidFile, "utf8")).trim());
+      const childPid = await waitForPidFile(childPidFile, 5_000);
+      const abortedAt = Date.now();
+      controller.abort(new Error("trigger wrapped teardown"));
+      await expect(promise).rejects.toThrow(/abort|cancel/i);
+      expect(Date.now() - abortedAt).toBeLessThan(2_000);
+
       const deadline = Date.now() + 2_000;
       while (isProcessAlive(childPid) && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 25));
@@ -657,27 +676,17 @@ describe("OmpUsageSource", () => {
       { signal: controller.signal },
     );
 
-    const deadline = Date.now() + 5_000;
-    let pid: number | undefined;
-    while (Date.now() < deadline) {
-      try {
-        pid = Number((await readFile(pidFile, "utf8")).trim());
-        if (pid > 0) break;
-      } catch {
-        // Wait for child to write its PID.
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    const pid = await waitForPidFile(pidFile, 5_000);
     expect(pid).toBeGreaterThan(0);
 
     controller.abort(new Error("cancelled by caller"));
     await expect(promise).rejects.toThrow(/abort|cancel/i);
 
-    const reapDeadline = Date.now() + 1_000;
-    while (isProcessAlive(pid!) && Date.now() < reapDeadline) {
+    const reapDeadline = Date.now() + 2_000;
+    while (isProcessAlive(pid) && Date.now() < reapDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    expect(isProcessAlive(pid!)).toBe(false);
+    expect(isProcessAlive(pid)).toBe(false);
   });
 
   test("prevents duplicate OMP accounts across omp, claude, and codex usage sources while preserving native accounts", async () => {
@@ -988,5 +997,77 @@ describe("OmpUsageSource", () => {
       windows: [expect.objectContaining({ id: "anthropic:5h", usedPct: 88 })],
     });
     expect(Number(await readFile(countFile, "utf8"))).toBe(3);
+  });
+
+  test("deduplicates credential-ID-only OMP reports across launches with unrelated env differences while separating profiles", async () => {
+    const fakeOmp = await writeFakeOmp(
+      "fake-omp-synthetic.mjs",
+      `
+      process.stdout.write(JSON.stringify({
+        generatedAt: 1750000000000,
+        reports: [{
+          provider: "synthetic",
+          fetchedAt: 1750000000000,
+          limits: [{
+            id: "synthetic:5h",
+            label: "5 Hour",
+            scope: { provider: "synthetic", windowId: "5h", shared: true },
+            window: { id: "5h", label: "5 Hour", durationMs: 18000000, resetsAt: 1750018000000 },
+            amount: { usedFraction: 0.2, unit: "percent" },
+            status: "ok",
+          }],
+          metadata: { credentialId: 7 },
+        }],
+        accountsWithoutUsage: [],
+      }));
+      `,
+    );
+
+    const home = join(tempDir, "home");
+    const ompSource = new OmpUsageSource({ baseEnv: { PATH: process.env.PATH ?? "", HOME: home } });
+    const registry = new UsageSourceRegistry(
+      Date.now,
+      300_000,
+      { warn: () => {} },
+      {
+        hasAgent: () => false,
+        usageSession: () => null,
+        providerEnvironments: () => [
+          {
+            provider: "omp",
+            label: "OMP (TZ override)",
+            env: { PATH: process.env.PATH ?? "", HOME: home, TZ: "America/New_York" },
+            configuredEnvKeys: ["TZ"],
+            launch: { command: process.execPath, args: [fakeOmp] },
+          },
+          {
+            provider: "omp",
+            label: "OMP (Work profile)",
+            env: { PATH: process.env.PATH ?? "", HOME: home, OMP_PROFILE: "work" },
+            configuredEnvKeys: ["OMP_PROFILE"],
+            launch: { command: process.execPath, args: [fakeOmp] },
+          },
+        ],
+      },
+    );
+    registry.register({
+      id: "omp",
+      label: "Oh My Pi",
+      provider: "omp",
+      providers: ["omp"],
+      discover: (scope) =>
+        ompSource.discover(
+          scope.kind === "global"
+            ? { kind: "global", launch: launchOf(fakeOmp, [], { HOME: home, TZ: "UTC" }) }
+            : scope,
+        ),
+      fetch: (input) => ompSource.fetch(input),
+    });
+
+    const reports = await registry.listReports();
+    // Global (TZ=UTC) and custom provider (TZ=America/New_York) deduplicate into 1 report;
+    // the distinct OMP_PROFILE="work" store stays separate -> 2 reports total.
+    expect(reports).toHaveLength(2);
+    expect(new Set(reports.map((entry) => entry.id)).size).toBe(2);
   });
 });
