@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -47,6 +48,16 @@ export function renderLinuxDesktopEntry() {
     "Categories=Development;",
     `StartupWMClass=${LINUX_APP_ID}`,
   ].join("\n")}\n`;
+}
+
+export function renderLinuxLauncher(binaryName = "react-native-gpui-paseo-gpui") {
+  return [
+    "#!/bin/sh",
+    "set -eu",
+    'launcher="$(readlink -f -- "$0")"',
+    `exec "$(dirname -- "$launcher")/${binaryName}" "$@"`,
+    "",
+  ].join("\n");
 }
 
 export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
@@ -111,38 +122,26 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
   }
 }
 
-function desktopOsName(platform) {
-  if (platform === "darwin") return "macos";
-  if (platform === "win32") return "windows";
-  return platform;
-}
-
-export function resolveConfiguredAppIcon(
-  projectRoot = project,
-  platform = process.platform,
-  repoRoot = root,
-) {
-  const desktopDir = path.join(projectRoot, "desktop");
-  const osName = desktopOsName(platform);
-  let iconRelative;
-  for (const fileName of ["desktop.json", `desktop.${osName}.json`]) {
-    const filePath = path.join(desktopDir, fileName);
-    if (!existsSync(filePath)) continue;
-    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
-    if (typeof parsed.icon === "string" && parsed.icon.trim().length > 0) {
-      iconRelative = parsed.icon.trim();
-    }
-  }
-  if (iconRelative) {
-    const resolved = path.resolve(desktopDir, iconRelative);
-    if (existsSync(resolved)) return resolved;
-  }
-  const fallback = path.join(
-    repoRoot,
-    "packages/desktop/assets",
-    platform === "darwin" ? "icon.icns" : "icon.png",
+export async function resolveConfiguredAppIcon(projectRoot = project, platform = process.platform) {
+  const cliConfigPath = path.join(
+    projectRoot,
+    "node_modules/@react-native-gpui/cli/src/desktop-config.js",
   );
-  return existsSync(fallback) ? fallback : undefined;
+  if (!existsSync(cliConfigPath)) {
+    throw new Error(
+      `Missing @react-native-gpui/cli desktop-config loader at ${cliConfigPath}; run npm run gpui:install first`,
+    );
+  }
+  const { loadDesktopConfig } = await import(pathToFileURL(cliConfigPath).href);
+  const { icon } = loadDesktopConfig(projectRoot, platform);
+  if (!icon) {
+    throw new Error(`desktop.json does not configure an icon for ${platform}`);
+  }
+  const resolved = path.resolve(projectRoot, "desktop", icon);
+  if (!existsSync(resolved)) {
+    throw new Error(`desktop.json names an icon that does not exist: ${resolved}`);
+  }
+  return resolved;
 }
 
 function parseActoolMajorVersion(output) {
@@ -525,11 +524,11 @@ function bundleApp(artifacts, sourceBundle, extra) {
   compileBundle(artifacts, sourceBundle, extra);
 }
 
-function buildOrRunApp(action, artifacts, sourceBundle, extra) {
+async function buildOrRunApp(action, artifacts, sourceBundle, extra) {
   ensureV8Binaries();
   run(process.execPath, [fileURLToPath(import.meta.url), "bundle", "--dev", "false"]);
   const appIcon =
-    action === "run" ? resolveConfiguredAppIcon(project, process.platform) : undefined;
+    action === "run" ? await resolveConfiguredAppIcon(project, process.platform) : undefined;
   run("cargo", [action, "--manifest-path", "desktop/Cargo.toml", ...extra], {
     RN_GPUI_AUTOLINK_MANIFEST: path.join(project, "desktop/autolink/autolink.json"),
     RN_GPUI_AUTOLINK_CMAKE: path.join(project, "desktop/autolink/autolink.cmake"),
@@ -562,6 +561,7 @@ function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binar
   const extractedBinary = path.join(extracted, "bin", binaryName);
   for (const required of [
     path.join(extracted, "paseo-gpui"),
+    path.join(extracted, "bin/paseo-gpui"),
     extractedBinary,
     path.join(extracted, "lib/libv8.so"),
     path.join(extracted, "lib", binaryName, "index.bundle"),
@@ -571,6 +571,24 @@ function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binar
     }
   }
   verifyLinuxDesktopAssets(extracted, binaryName);
+
+  // Verify symlinked PATH invocation (e.g. ~/.local/bin/paseo-gpui -> <extracted>/paseo-gpui).
+  const symlinkBinDir = path.join(verifyRoot, "path-bin");
+  mkdirSync(symlinkBinDir, { recursive: true });
+  const symlinkLauncher = path.join(symlinkBinDir, "paseo-gpui");
+  symlinkSync(path.join(extracted, "paseo-gpui"), symlinkLauncher);
+  const resolvedLauncher = execFileSync("readlink", ["-f", "--", symlinkLauncher], {
+    encoding: "utf8",
+  }).trim();
+  if (
+    realpathSync(path.join(path.dirname(resolvedLauncher), binaryName)) !==
+    realpathSync(extractedBinary)
+  ) {
+    throw new Error(
+      `Symlinked launcher ${symlinkLauncher} resolved to ${resolvedLauncher}, missing ${binaryName}`,
+    );
+  }
+
   const lddOut = execFileSync("ldd", [extractedBinary], { encoding: "utf8" });
   const missing = lddOut.split("\n").filter((line) => line.includes("not found"));
   if (missing.length > 0) {
@@ -659,17 +677,10 @@ async function packageLinux(artifacts, sourceBundle, extra) {
 
     stageLinuxDesktopAssets(pkgDir, resourceDir);
 
-    writeFileSync(
-      path.join(pkgDir, "paseo-gpui"),
-      [
-        "#!/bin/sh",
-        "set -eu",
-        'HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"',
-        `exec "$HERE/bin/${binaryName}" "$@"`,
-        "",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
+    writeFileSync(path.join(binDir, "paseo-gpui"), renderLinuxLauncher(binaryName), {
+      mode: 0o755,
+    });
+    symlinkSync("bin/paseo-gpui", path.join(pkgDir, "paseo-gpui"));
 
     mkdirSync(outDir, { recursive: true });
     const archivePath = path.join(outDir, archiveName);
@@ -702,7 +713,7 @@ async function main() {
   } else if (action === "bundle") {
     bundleApp(artifacts, sourceBundle, extra);
   } else if (action === "build" || action === "run") {
-    buildOrRunApp(action, artifacts, sourceBundle, extra);
+    await buildOrRunApp(action, artifacts, sourceBundle, extra);
   } else if (action === "package-linux") {
     await packageLinux(artifacts, sourceBundle, extra);
   } else if (action === "apply-macos-icon") {

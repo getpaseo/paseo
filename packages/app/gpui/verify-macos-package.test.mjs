@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  renderLinuxLauncher,
   resolveConfiguredAppIcon,
   stageLinuxDesktopAssets,
   verifyLinuxDesktopAssets,
@@ -13,6 +23,7 @@ import {
 import {
   DEFAULT_CANONICAL_ICNS_PATH,
   DEFAULT_CLI_ICON_PNG_PATH,
+  readBundleInfoPlist,
   verifyMacosAppIcon,
 } from "./verify-macos-package.mjs";
 
@@ -46,6 +57,14 @@ function createFakeMacosApp(
   const contentsDir = path.join(appPath, "Contents");
   const resourcesDir = path.join(contentsDir, "Resources");
   mkdirSync(resourcesDir, { recursive: true });
+
+  const info = {
+    CFBundleExecutable: "react-native-gpui-paseo-gpui",
+    CFBundleIdentifier: "sh.paseo.gpui",
+    LSMinimumSystemVersion: "15.0",
+    ...(plistIconFile !== null ? { CFBundleIconFile: plistIconFile } : {}),
+    ...(iconName !== null ? { CFBundleIconName: iconName } : {}),
+  };
 
   const plistEntries = [
     "  <key>CFBundleExecutable</key>",
@@ -81,116 +100,177 @@ function createFakeMacosApp(
   if (assetsCarBytes !== null) {
     writeFileSync(path.join(resourcesDir, "Assets.car"), assetsCarBytes);
   }
-  return appPath;
+  return { appPath, info };
 }
 
-test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux", async () => {
-  assert.equal(
-    resolveConfiguredAppIcon(gpuiDir, "darwin", repoRoot),
-    path.join(repoRoot, "packages/desktop/assets/icon.icns"),
-  );
-  assert.equal(
-    resolveConfiguredAppIcon(gpuiDir, "linux", repoRoot),
-    path.join(repoRoot, "packages/desktop/assets/icon.png"),
-  );
-
+test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via CLI loader", async () => {
   const cliConfigModule = path.join(
     gpuiDir,
     "node_modules/@react-native-gpui/cli/src/desktop-config.js",
   );
-  if (existsSync(cliConfigModule)) {
-    const { loadDesktopConfig } = await import(pathToFileURL(cliConfigModule).href);
-    const macConfig = loadDesktopConfig(gpuiDir, "darwin");
-    const linuxConfig = loadDesktopConfig(gpuiDir, "linux");
-    assert.equal(
-      path.resolve(gpuiDir, "desktop", macConfig.icon),
-      path.join(repoRoot, "packages/desktop/assets/icon.icns"),
+  assert.ok(
+    existsSync(cliConfigModule),
+    `Missing ${cliConfigModule}; run npm run gpui:install before running GPUI packaging tests`,
+  );
+
+  const { loadDesktopConfig } = await import(pathToFileURL(cliConfigModule).href);
+  const macConfig = loadDesktopConfig(gpuiDir, "darwin");
+  const linuxConfig = loadDesktopConfig(gpuiDir, "linux");
+  assert.equal(
+    path.resolve(gpuiDir, "desktop", macConfig.icon),
+    path.join(repoRoot, "packages/desktop/assets/icon.icns"),
+  );
+  assert.equal(
+    path.resolve(gpuiDir, "desktop", linuxConfig.icon),
+    path.join(repoRoot, "packages/desktop/assets/icon.png"),
+  );
+
+  assert.equal(
+    await resolveConfiguredAppIcon(gpuiDir, "darwin"),
+    path.join(repoRoot, "packages/desktop/assets/icon.icns"),
+  );
+  assert.equal(
+    await resolveConfiguredAppIcon(gpuiDir, "linux"),
+    path.join(repoRoot, "packages/desktop/assets/icon.png"),
+  );
+
+  // Missing configured icon files must surface an error rather than falling back silently.
+  const brokenProject = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-bad-icon-"));
+  try {
+    mkdirSync(path.join(brokenProject, "desktop"), { recursive: true });
+    symlinkSync(path.join(gpuiDir, "node_modules"), path.join(brokenProject, "node_modules"));
+    writeFileSync(path.join(brokenProject, "app.json"), '{"name":"Paseo"}\n');
+    writeFileSync(path.join(brokenProject, "package.json"), '{"name":"paseo-gpui"}\n');
+    writeFileSync(
+      path.join(brokenProject, "desktop/desktop.json"),
+      JSON.stringify({ identifier: "sh.paseo.gpui", icon: "missing-icon.png" }),
     );
-    assert.equal(
-      path.resolve(gpuiDir, "desktop", linuxConfig.icon),
-      path.join(repoRoot, "packages/desktop/assets/icon.png"),
-    );
+    await assert.rejects(() => resolveConfiguredAppIcon(brokenProject, "linux"), /does not exist/);
+  } finally {
+    rmSync(brokenProject, { recursive: true, force: true });
   }
 });
 
 test("verifyMacosAppIcon accepts canonical Paseo .icns (with and without Assets.car)", () => {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-mac-icon-ok-"));
   try {
-    const legacyApp = createFakeMacosApp(tempDir, { bundleName: "Legacy.app" });
-    const legacyResult = verifyMacosAppIcon(legacyApp);
+    const legacy = createFakeMacosApp(tempDir, { bundleName: "Legacy.app" });
+    const legacyResult = verifyMacosAppIcon(legacy.appPath, { info: legacy.info });
     assert.equal(legacyResult.hasAssetsCar, false);
 
-    const stemOnlyApp = createFakeMacosApp(tempDir, {
+    const stemOnly = createFakeMacosApp(tempDir, {
       bundleName: "StemOnly.app",
       iconFileName: "icon@2x.icns",
       plistIconFile: "icon@2x",
     });
-    verifyMacosAppIcon(stemOnlyApp);
+    verifyMacosAppIcon(stemOnly.appPath, { info: stemOnly.info });
 
-    const glassApp = createFakeMacosApp(tempDir, {
+    const glass = createFakeMacosApp(tempDir, {
       bundleName: "Glass.app",
       iconName: "Icon",
-      assetsCarBytes: Buffer.from("BOMStore-mock-car"),
+      assetsCarBytes: JSON.stringify([{ Name: "Icon", AssetType: "Icon Image" }]),
     });
-    const glassResult = verifyMacosAppIcon(glassApp, { requireAssetCatalog: true });
+    const glassResult = verifyMacosAppIcon(glass.appPath, {
+      info: glass.info,
+      requireAssetCatalog: true,
+      inspectAssetCatalog: (carPath) => JSON.parse(readFileSync(carPath, "utf8")),
+    });
     assert.equal(glassResult.hasAssetsCar, true);
+
+    if (process.platform === "darwin") {
+      const parsedFromPlutil = readBundleInfoPlist(glass.appPath);
+      assert.equal(parsedFromPlutil.CFBundleIconName, "Icon");
+      assert.equal(parsedFromPlutil.CFBundleIconFile, "icon@2x.icns");
+    }
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
-test("verifyMacosAppIcon rejects missing icons, mismatched icons, and default-icon fallback", () => {
+test("verifyMacosAppIcon rejects missing icons, mismatched icons, wrong catalog names, and default-icon fallback", () => {
+  assert.ok(
+    existsSync(DEFAULT_CLI_ICON_PNG_PATH),
+    `Missing ${DEFAULT_CLI_ICON_PNG_PATH}; run npm run gpui:install before running GPUI packaging tests`,
+  );
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-mac-icon-bad-"));
   try {
-    const missingKeyApp = createFakeMacosApp(tempDir, {
+    const missingKey = createFakeMacosApp(tempDir, {
       bundleName: "MissingKey.app",
       plistIconFile: null,
     });
-    assert.throws(() => verifyMacosAppIcon(missingKeyApp), /CFBundleIconFile/);
+    assert.throws(
+      () => verifyMacosAppIcon(missingKey.appPath, { info: missingKey.info }),
+      /CFBundleIconFile/,
+    );
 
-    const missingFileApp = createFakeMacosApp(tempDir, {
+    const missingFile = createFakeMacosApp(tempDir, {
       bundleName: "MissingFile.app",
       icnsBytes: null,
     });
-    assert.throws(() => verifyMacosAppIcon(missingFileApp), /missing CFBundleIconFile/);
+    assert.throws(
+      () => verifyMacosAppIcon(missingFile.appPath, { info: missingFile.info }),
+      /missing CFBundleIconFile/,
+    );
 
-    const defaultIconFixture = existsSync(DEFAULT_CLI_ICON_PNG_PATH)
-      ? DEFAULT_CLI_ICON_PNG_PATH
-      : path.join(tempDir, "fallback-default-icon.png");
-    if (!existsSync(defaultIconFixture)) {
-      writeFileSync(defaultIconFixture, Buffer.from("synthetic-default-icon-png"));
-    }
-    const defaultIcns = buildIcnsWithChunk("ic10", readFileSync(defaultIconFixture));
-    const fallbackApp = createFakeMacosApp(tempDir, {
+    const defaultIcns = buildIcnsWithChunk("ic10", readFileSync(DEFAULT_CLI_ICON_PNG_PATH));
+    const fallback = createFakeMacosApp(tempDir, {
       bundleName: "Fallback.app",
       icnsBytes: defaultIcns,
     });
     assert.throws(
-      () => verifyMacosAppIcon(fallbackApp, { defaultIconPngPath: defaultIconFixture }),
+      () => verifyMacosAppIcon(fallback.appPath, { info: fallback.info }),
       /default-icon\.png/,
     );
 
-    const wrongIcnsApp = createFakeMacosApp(tempDir, {
+    const wrongIcns = createFakeMacosApp(tempDir, {
       bundleName: "WrongIcon.app",
       icnsBytes: buildIcnsWithChunk("ic10", Buffer.from("not-paseo-icon")),
     });
-    assert.throws(() => verifyMacosAppIcon(wrongIcnsApp), /does not match canonical/);
+    assert.throws(
+      () => verifyMacosAppIcon(wrongIcns.appPath, { info: wrongIcns.info }),
+      /does not match canonical/,
+    );
 
-    const danglingCatalogNameApp = createFakeMacosApp(tempDir, {
+    const danglingCatalogName = createFakeMacosApp(tempDir, {
       bundleName: "DanglingName.app",
       iconName: "Icon",
     });
-    assert.throws(() => verifyMacosAppIcon(danglingCatalogNameApp), /Assets\.car is missing/);
-
-    const missingCatalogNameApp = createFakeMacosApp(tempDir, {
-      bundleName: "MissingName.app",
-      assetsCarBytes: Buffer.from("CAR"),
-    });
-    assert.throws(() => verifyMacosAppIcon(missingCatalogNameApp), /missing CFBundleIconName/);
-
-    const noCatalogApp = createFakeMacosApp(tempDir, { bundleName: "NoCatalog.app" });
     assert.throws(
-      () => verifyMacosAppIcon(noCatalogApp, { requireAssetCatalog: true }),
+      () => verifyMacosAppIcon(danglingCatalogName.appPath, { info: danglingCatalogName.info }),
+      /Assets\.car is missing/,
+    );
+
+    const missingCatalogName = createFakeMacosApp(tempDir, {
+      bundleName: "MissingName.app",
+      assetsCarBytes: JSON.stringify([{ Name: "Icon" }]),
+    });
+    assert.throws(
+      () => verifyMacosAppIcon(missingCatalogName.appPath, { info: missingCatalogName.info }),
+      /missing CFBundleIconName/,
+    );
+
+    const wrongCatalogName = createFakeMacosApp(tempDir, {
+      bundleName: "WrongCatalogName.app",
+      iconName: "WrongIcon",
+      assetsCarBytes: JSON.stringify([{ Name: "Icon", AssetType: "Icon Image" }]),
+    });
+    assert.throws(
+      () =>
+        verifyMacosAppIcon(wrongCatalogName.appPath, {
+          info: wrongCatalogName.info,
+          requireAssetCatalog: true,
+          inspectAssetCatalog: (carPath) => JSON.parse(readFileSync(carPath, "utf8")),
+        }),
+      /does not contain CFBundleIconName "WrongIcon"/,
+    );
+
+    const noCatalog = createFakeMacosApp(tempDir, { bundleName: "NoCatalog.app" });
+    assert.throws(
+      () =>
+        verifyMacosAppIcon(noCatalog.appPath, {
+          info: noCatalog.info,
+          requireAssetCatalog: true,
+        }),
       /Asset Catalog/,
     );
   } finally {
@@ -198,16 +278,37 @@ test("verifyMacosAppIcon rejects missing icons, mismatched icons, and default-ic
   }
 });
 
-test("stageLinuxDesktopAssets and verifyLinuxDesktopAssets enforce Linux icon and desktop parity", () => {
+test("stageLinuxDesktopAssets, verifyLinuxDesktopAssets, and symlinked Linux launcher work as installed", () => {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-linux-icon-"));
   try {
     const pkgDir = path.join(tempDir, "paseo-gpui-linux-x64");
     const binaryName = "react-native-gpui-paseo-gpui";
+    const binDir = path.join(pkgDir, "bin");
     const resourceDir = path.join(pkgDir, "lib", binaryName);
+    mkdirSync(binDir, { recursive: true });
     mkdirSync(resourceDir, { recursive: true });
 
     stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot);
     verifyLinuxDesktopAssets(pkgDir, binaryName, repoRoot);
+
+    // Simulate extracting the archive and symlinking ~/.local/bin/paseo-gpui -> <pkg>/paseo-gpui.
+    writeFileSync(path.join(binDir, "paseo-gpui"), renderLinuxLauncher(binaryName), {
+      mode: 0o755,
+    });
+    symlinkSync("bin/paseo-gpui", path.join(pkgDir, "paseo-gpui"));
+    writeFileSync(path.join(binDir, binaryName), '#!/bin/sh\nprintf "launched:%s\\n" "$*"\n', {
+      mode: 0o755,
+    });
+
+    const pathBinDir = path.join(tempDir, "local-bin");
+    mkdirSync(pathBinDir, { recursive: true });
+    symlinkSync(path.join(pkgDir, "paseo-gpui"), path.join(pathBinDir, "paseo-gpui"));
+
+    const output = execFileSync("paseo-gpui", ["--probe-arg"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${pathBinDir}:${process.env.PATH}` },
+    });
+    assert.equal(output.trim(), "launched:--probe-arg");
 
     writeFileSync(
       path.join(pkgDir, "share/icons/hicolor/512x512/apps/sh.paseo.gpui.png"),

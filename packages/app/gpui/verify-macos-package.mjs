@@ -11,45 +11,16 @@ export const DEFAULT_CLI_ICON_PNG_PATH = path.join(
   "node_modules/@react-native-gpui/cli/assets/default-icon.png",
 );
 
-function decodeXmlEntities(value) {
-  return value
-    .replaceAll("&amp;", "&")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'");
-}
-
-function parseXmlPlist(xmlText) {
-  const result = {};
-  const dictMatch = xmlText.match(/<dict>([\s\S]*)<\/dict>/);
-  if (!dictMatch) {
-    throw new Error("Invalid XML Info.plist: missing top-level <dict>");
-  }
-  const entryPattern =
-    /<key>([^<]+)<\/key>\s*(?:<string>([^<]*)<\/string>|<(true|false)\/>|<integer>([^<]+)<\/integer>|<real>([^<]+)<\/real>)/g;
-  for (const match of dictMatch[1].matchAll(entryPattern)) {
-    const key = decodeXmlEntities(match[1]);
-    if (match[2] !== undefined) {
-      result[key] = decodeXmlEntities(match[2]);
-    } else if (match[3] !== undefined) {
-      result[key] = match[3] === "true";
-    } else if (match[4] !== undefined) {
-      result[key] = Number.parseInt(match[4], 10);
-    } else if (match[5] !== undefined) {
-      result[key] = Number.parseFloat(match[5]);
-    }
-  }
-  return result;
-}
-
 export function readBundleInfoPlist(appPath) {
   const plistPath = path.join(appPath, "Contents", "Info.plist");
   assert.ok(existsSync(plistPath), `Missing Info.plist in bundle: ${plistPath}`);
-  if (process.platform === "darwin") {
-    return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", plistPath]));
-  }
-  return parseXmlPlist(readFileSync(plistPath, "utf8"));
+  return JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", plistPath]));
+}
+
+export function readAssetCatalogEntries(assetsCarPath) {
+  const output = execFileSync("assetutil", ["--info", assetsCarPath], { encoding: "utf8" });
+  const parsed = JSON.parse(output);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 export function parseIcnsChunks(buffer) {
@@ -98,6 +69,7 @@ export function verifyMacosAppIcon(
     canonicalIcnsPath = DEFAULT_CANONICAL_ICNS_PATH,
     defaultIconPngPath = DEFAULT_CLI_ICON_PNG_PATH,
     requireAssetCatalog = false,
+    inspectAssetCatalog = readAssetCatalogEntries,
   } = {},
 ) {
   const resourcesDir = path.join(appPath, "Contents", "Resources");
@@ -113,13 +85,15 @@ export function verifyMacosAppIcon(
 
   const actualIcns = readFileSync(bundledIconPath);
   const chunks = parseIcnsChunks(actualIcns);
-  if (defaultIconPngPath && existsSync(defaultIconPngPath)) {
-    const defaultIconPng = readFileSync(defaultIconPngPath);
-    assert.ok(
-      !chunks.some((chunk) => chunk.data.equals(defaultIconPng)),
-      `Packaged macOS app icon fell back to @react-native-gpui/cli default-icon.png (${bundledIconPath})`,
-    );
-  }
+  assert.ok(
+    existsSync(defaultIconPngPath),
+    `Missing CLI fallback icon reference at ${defaultIconPngPath}; run npm run gpui:install first`,
+  );
+  const defaultIconPng = readFileSync(defaultIconPngPath);
+  assert.ok(
+    !chunks.some((chunk) => chunk.data.equals(defaultIconPng)),
+    `Packaged macOS app icon fell back to @react-native-gpui/cli default-icon.png (${bundledIconPath})`,
+  );
 
   assert.ok(existsSync(canonicalIcnsPath), `Missing canonical Paseo .icns: ${canonicalIcnsPath}`);
   const canonicalIcns = readFileSync(canonicalIcnsPath);
@@ -130,17 +104,22 @@ export function verifyMacosAppIcon(
 
   const assetsCarPath = path.join(resourcesDir, "Assets.car");
   const hasAssetsCar = existsSync(assetsCarPath);
-  const hasIconName =
-    typeof info.CFBundleIconName === "string" && info.CFBundleIconName.trim().length > 0;
+  const iconName = typeof info.CFBundleIconName === "string" ? info.CFBundleIconName.trim() : "";
+  const hasIconName = iconName.length > 0;
   if (hasIconName) {
     assert.ok(
       hasAssetsCar,
-      `Info.plist sets CFBundleIconName=${info.CFBundleIconName} but ${assetsCarPath} is missing`,
+      `Info.plist sets CFBundleIconName=${iconName} but ${assetsCarPath} is missing`,
     );
   }
   if (hasAssetsCar) {
     assert.ok(hasIconName, `${assetsCarPath} exists but Info.plist is missing CFBundleIconName`);
     assert.ok(statSync(assetsCarPath).size > 0, `${assetsCarPath} must not be empty`);
+    const catalogEntries = inspectAssetCatalog(assetsCarPath);
+    assert.ok(
+      catalogEntries.some((entry) => entry && typeof entry === "object" && entry.Name === iconName),
+      `Compiled ${assetsCarPath} does not contain CFBundleIconName "${iconName}"`,
+    );
   }
   if (requireAssetCatalog) {
     assert.ok(
