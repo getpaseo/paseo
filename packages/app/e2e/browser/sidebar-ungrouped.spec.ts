@@ -203,16 +203,23 @@ test.describe("Sidebar group: none", () => {
     const rowId = (workspace: MockAgentWorkspace) =>
       `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`;
     const countId = `sidebar-workspace-waiting-count-${getServerId()}:${waiting.workspaceId}`;
+    // The time label's text changes width as it ages ("now", then "1m"), so the count is placed
+    // against the label, and the label against the row edge, rather than the count against the edge.
     const readCount = async () => {
       await expect(page.getByTestId(countId)).toBeVisible({ timeout: 30_000 });
       const row = await page.getByTestId(rowId(waiting)).boundingBox();
       const other = await page.getByTestId(rowId(finished)).boundingBox();
       const count = await page.getByTestId(countId).boundingBox();
-      if (!row || !other || !count) throw new Error("rows are not laid out");
+      const time = await page
+        .getByTestId(rowId(waiting))
+        .getByTestId("sidebar-workspace-timestamp")
+        .boundingBox();
+      if (!row || !other || !count || !time) throw new Error("rows are not laid out");
       return {
         rowHeight: row.height,
         otherRowHeight: other.height,
-        rightGap: row.x + row.width - (count.x + count.width),
+        countToTimeGap: time.x - (count.x + count.width),
+        timeToRowEdgeGap: row.x + row.width - (time.x + time.width),
         topInRow: count.y - row.y,
       };
     };
