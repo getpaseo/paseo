@@ -592,4 +592,33 @@ describe("live agent settings sheet (browser geometry & races)", () => {
     expect(sheetScroller.scrollTop).toBeGreaterThan(0);
     expect(modeCard.getBoundingClientRect().top).toBeLessThan(modeTopBefore);
   });
+
+  it("styles compact mode rows by isUnattended rather than colorTier", async () => {
+    setupSession();
+    pushServerUpdate({
+      currentModeId: "default",
+      availableModes: [
+        { id: "default", label: "Default", colorTier: "safe" },
+        { id: "auto", label: "Auto", colorTier: "dangerous", isUnattended: false },
+        { id: "full-access", label: "Full access", colorTier: "moderate", isUnattended: true },
+      ],
+    });
+    renderSheet();
+
+    const defaultRow = await screen.findByTestId("mode-option-default");
+    const autoRow = screen.getByTestId("mode-option-auto");
+    const fullAccessRow = screen.getByTestId("mode-option-full-access");
+    await nextPaint();
+
+    const labelColor = (row: HTMLElement) => {
+      const label = Array.from(row.querySelectorAll<HTMLElement>("*")).find(
+        (el) => el.children.length === 0 && el.textContent?.trim().length,
+      );
+      if (!label) throw new Error(`Missing label element inside ${row.dataset.testid}`);
+      return getComputedStyle(label).color;
+    };
+
+    expect(labelColor(autoRow)).toBe(labelColor(defaultRow));
+    expect(labelColor(fullAccessRow)).not.toBe(labelColor(defaultRow));
+  });
 });

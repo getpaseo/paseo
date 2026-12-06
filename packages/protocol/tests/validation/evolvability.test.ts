@@ -404,3 +404,52 @@ describe("evolvable hello.rejected refusals", () => {
     }
   });
 });
+
+describe("AgentMode isUnattended wire field", () => {
+  function listModesResponse(modes: unknown[]) {
+    return session({
+      type: "list_provider_modes_response",
+      payload: {
+        provider: "antigravity",
+        modes,
+        error: null,
+        fetchedAt: "2026-12-06T00:00:00.000Z",
+        requestId: "request-1",
+      },
+    });
+  }
+
+  it("preserves optional boolean isUnattended and accepts omitted values from older daemons", () => {
+    const envelope = listModesResponse([
+      { id: "plan", label: "Plan", colorTier: "planning" },
+      { id: "auto", label: "Auto", colorTier: "moderate", isUnattended: false },
+      { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true },
+    ]);
+
+    const zodResult = WSOutboundMessageSchema.safeParse(envelope);
+    const aotResult = validateWSOutboundMessage(envelope);
+
+    expect(zodResult.success).toBe(true);
+    expect(aotResult.success).toBe(true);
+    if (
+      zodResult.success &&
+      zodResult.data.type === "session" &&
+      zodResult.data.message.type === "list_provider_modes_response"
+    ) {
+      expect(zodResult.data.message.payload.modes).toEqual([
+        { id: "plan", label: "Plan", colorTier: "planning" },
+        { id: "auto", label: "Auto", colorTier: "moderate", isUnattended: false },
+        { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true },
+      ]);
+    }
+  });
+
+  it("rejects non-boolean isUnattended values in Zod and AOT", () => {
+    const envelope = listModesResponse([
+      { id: "full-access", label: "Full access", isUnattended: "yes" },
+    ]);
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
+  });
+});
