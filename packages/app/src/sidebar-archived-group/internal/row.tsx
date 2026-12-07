@@ -177,11 +177,13 @@ export function ArchivedRow({
   project,
   hostBadge,
   selected,
+  onNavigate,
 }: {
   workspace: ArchivedWorkspace;
   project: RowProject | undefined;
   hostBadge: HostBadgeModel | null;
   selected: boolean;
+  onNavigate?: () => void;
 }) {
   const { t } = useTranslation();
   const {
@@ -195,7 +197,10 @@ export function ArchivedRow({
 
   const handlePointerEnter = useCallback(() => setPointerInside(true), []);
   const handlePointerLeave = useCallback(() => setPointerInside(false), []);
-  const handlePress = useCallback(() => openArchivedWorkspace(workspace), [workspace]);
+  const handlePress = useCallback(() => {
+    onNavigate?.();
+    openArchivedWorkspace(workspace);
+  }, [onNavigate, workspace]);
 
   const subject = useMemo(
     () => toRowSubject(workspace, project?.viewKey ?? `archived:${workspace.key}`),

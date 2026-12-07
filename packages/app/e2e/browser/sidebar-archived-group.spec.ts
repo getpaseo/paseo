@@ -12,7 +12,13 @@ import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
-import { archiveWorkspaceFromSidebar, selectSidebarGrouping } from "../support/helpers/sidebar";
+import {
+  archiveWorkspaceFromSidebar,
+  expectMobileAgentSidebarHidden,
+  expectMobileAgentSidebarVisible,
+  openMobileAgentSidebar,
+  selectSidebarGrouping,
+} from "../support/helpers/sidebar";
 import {
   archivedHeader,
   archivedRow,
@@ -211,6 +217,33 @@ test.describe("Sidebar Archived group", () => {
         "Error: Test archive search failure.",
         { timeout: 30_000 },
       );
+    });
+  });
+
+  test("a phone closes the sidebar to show the archived workspace that was tapped", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const repo = await seedCleanRepo("Still working");
+    const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
+    const receipts = await repo.addWorkspace("Receipt export");
+    await archiveInOrder(repo.client, [billing, receipts]);
+    await gotoAppShell(page);
+    await openMobileAgentSidebar(page);
+    await toggleArchivedGroup(page);
+
+    await test.step("one with a chat", async () => {
+      await archivedRow(page, billing).click();
+      await expectMobileAgentSidebarHidden(page);
+      await expect(archivedWorkspaceName(page)).toHaveText("Billing cleanup", { timeout: 30_000 });
+    });
+
+    await test.step("one without", async () => {
+      await openMobileAgentSidebar(page);
+      await expectMobileAgentSidebarVisible(page);
+      await archivedRow(page, receipts).click();
+      await expectMobileAgentSidebarHidden(page);
+      await expect(archivedWorkspaceName(page)).toHaveText("Receipt export", { timeout: 30_000 });
     });
   });
 

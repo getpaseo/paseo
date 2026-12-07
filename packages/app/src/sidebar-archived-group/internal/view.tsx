@@ -83,6 +83,7 @@ export function SidebarArchivedGroup({
             selection?.serverId === workspace.serverId &&
             selection.workspaceId === workspace.workspaceId
           }
+          onNavigate={onNavigate}
         />
       ))}
       {group.showMore ? (
