@@ -88,7 +88,7 @@ MCP 不提供解除 Agent 父子关系的工具。解除关系是用户在应用
 | 工具                 | 功能                                                                                                                                                                                                                                                                        |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `create_agent`       | 创建 Agent，可用 `workspaceId` 把它放到已有的工作区。用 `initialPrompt` 开始工作；不等待完成就返回。`background: true` 会把它从标签页、默认列表、你的子 Agent 列表和通知中隐藏；你仍会收到它的完成通知。省略时继承你自己的设置。                                            |
-| `send_agent_prompt`  | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回。由 Agent 发送时，除非 `activeTurnBehavior` 是 `steer` 或 `interrupt`，提示词会等到正在进行的轮次结束。                                                                                                               |
+| `send_agent_prompt`  | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回。设置 `activeTurnBehavior: "queue"` 可等到正在进行的轮次结束。                                                                                                                                                        |
 | `get_agent_status`   | 返回 Agent 的最新快照。                                                                                                                                                                                                                                                     |
 | `list_agents`        | 以紧凑行形式跨主机列出 Agent（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`workspaceId`、`cwd`、`statuses`、`labels`、`includeArchived` 或 `includeBackground: true` 过滤。省略 `cwd` 时搜索整台主机，且已移除 `sinceHours`。 |
 | `cancel_agent`       | 中止 Agent 当前的运行，但保留该 Agent。                                                                                                                                                                                                                                     |
@@ -98,7 +98,7 @@ MCP 不提供解除 Agent 父子关系的工具。解除关系是用户在应用
 | `get_agent_activity` | 以整理后的摘要返回 Agent 最近的时间线条目。                                                                                                                                                                                                                                 |
 | `set_agent_mode`     | 切换 Agent 的会话模式。                                                                                                                                                                                                                                                     |
 
-Paseo Agent 默认会收到完成、错误和权限通知；设置 `notifyOnFinish: false` 可以关闭它们。外部 MCP 客户端使用 `get_agent_status` 和 `get_agent_activity` 查看结果。
+由 Agent 发送的提示词使用接收方守护进程的 `daemon.agentMessages.defaultBehavior` 作为默认行为。发送方守护进程通过 `daemon.agentMessages.defaultNotifyOnFinish` 控制完成、错误和权限通知。未配置时会发送这些通知。可用 `notifyOnFinish` 覆盖默认设置。外部 MCP 客户端使用 `get_agent_status` 和 `get_agent_activity` 查看结果。
 
 ### 工作区 {#workspaces}
 

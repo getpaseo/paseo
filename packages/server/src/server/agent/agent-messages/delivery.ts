@@ -49,6 +49,7 @@ interface Message {
   activeTurnBehavior?: AgentMessageBehavior;
   /** The sender's identity for retries of `messageId`. Another value under that id conflicts. */
   fingerprint?: string;
+  legacyFingerprint?: string;
   beforeDispatch?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
 }
@@ -1329,7 +1330,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const id = message.messageId ?? randomUUID();
     const queued = inboxes.get(recipientId)?.messages.find((entry) => entry.id === id);
     if (queued) {
-      if (queued.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
+      if (
+        queued.fingerprint !== fingerprint &&
+        (!message.legacyFingerprint || queued.fingerprint !== message.legacyFingerprint)
+      ) {
+        throw new Error("agent_request_key_conflict");
+      }
       await queued.saved;
       return queued.receipt;
     }

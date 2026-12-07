@@ -286,6 +286,11 @@ const MutableRelayConfigSchema = z
   })
   .passthrough();
 
+export const DaemonAgentMessagesConfigSchema = z.object({
+  defaultBehavior: z.enum(["queue", "steer"]).optional(),
+  defaultNotifyOnFinish: z.boolean().optional(),
+});
+
 export const MutableDaemonConfigSchema = z
   .object({
     // COMPAT(relayConfig): added in v0.2.6, remove after 2027-01-31 when old daemons are unsupported.
@@ -299,6 +304,7 @@ export const MutableDaemonConfigSchema = z
       .passthrough(),
     // COMPAT(daemonToolsConfig): added in v0.18.2, optional while older daemons omit it.
     tools: MutableDaemonToolsConfigSchema.optional(),
+    agentMessages: DaemonAgentMessagesConfigSchema.optional(),
     hostnames: z.union([z.literal(true), z.array(z.string())]).optional(),
     cors: z
       .object({

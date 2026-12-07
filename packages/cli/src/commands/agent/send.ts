@@ -50,7 +50,7 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "From an agent (PASEO_AGENT_ID set): steer (default) joins the running turn or waits until it ends if the provider cannot steer, queue waits for the running turn to end, interrupt replaces it. From a person: interrupt (default), steer, or queue",
+        "From an agent (PASEO_AGENT_ID set), the daemon chooses the default. Steer joins the running turn or queues if the provider cannot steer; queue waits for the turn to end; interrupt replaces it. From a person, the default is interrupt",
       ).choices(["queue", "steer", "interrupt"]),
     )
     .option("--no-wait", "Return immediately without waiting for completion");

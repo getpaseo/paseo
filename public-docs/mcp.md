@@ -106,7 +106,7 @@ MCP does not expose an agent-detach tool. Detaching is a manual user action in t
 | `get_agent_activity` | Return recent agent timeline entries as a curated summary.                                                                                                                                                                                                                                                                           |
 | `set_agent_mode`     | Switch an agent's session mode.                                                                                                                                                                                                                                                                                                      |
 
-Paseo agents receive finish, error, and permission notifications by default; set `notifyOnFinish: false` to disable them. External MCP clients use `get_agent_status` and `get_agent_activity` to check results.
+For agent-sourced prompts, the recipient daemon chooses the default behavior through `daemon.agentMessages.defaultBehavior`. The caller daemon controls finish, error, and permission notifications through `daemon.agentMessages.defaultNotifyOnFinish`. It sends these notifications when the setting is unset. Pass `notifyOnFinish` to override that default. External MCP clients use `get_agent_status` and `get_agent_activity` to check results.
 
 ### Workspaces
 

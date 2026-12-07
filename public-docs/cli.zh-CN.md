@@ -302,9 +302,9 @@ paseo send <id> --no-wait "run this task"
 paseo send <id> --behavior interrupt "stop and do this instead"
 ```
 
-除非消息不能等待，否则不要设置 `--behavior`。默认行为取决于发送方：
+如果消息必须等到当前轮次结束，请使用 `--behavior queue`。默认行为取决于发送方。
 
-- 由 Agent 发送（设置了 `PASEO_AGENT_ID`）时，默认是 `queue`。消息会等到接收方正在进行的轮次结束。`--behavior steer` 把消息加入正在进行的轮次，`--behavior interrupt` 停止该轮次，并用这条消息开始新的一轮。steer 或 interrupt 也会按顺序送达你在它之前排队的消息。
+- 由 Agent 发送（设置了 `PASEO_AGENT_ID`）时，接收方守护进程通过 `daemon.agentMessages.defaultBehavior` 选择默认行为。未配置时默认为 `steer`。不支持 Agent 行为选项的客户端使用 queue，除非明确指定 interrupt。`--behavior steer` 把消息加入正在进行的轮次，`--behavior interrupt` 停止该轮次，并用这条消息开始新的一轮。steer 或 interrupt 也会按顺序送达你在它之前排队的消息。
 - 由人发送时，默认是 `interrupt`。`--behavior steer` 则把消息加入正在进行的轮次。
 
 如果接收方的 Provider 无法引导，`steer` 会改为中断正在进行的轮次。使用 `--no-wait` 时，输出会说明 Agent 发送的消息发生了什么，以及如何立即送达排队中的消息。

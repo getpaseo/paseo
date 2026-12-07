@@ -426,6 +426,7 @@ export interface PaseoDaemonConfig {
   dictationFinalTimeoutMs?: number;
   downloadTokenTtlMs?: number;
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
+  agentMessages?: NonNullable<PersistedConfig["daemon"]>["agentMessages"];
   idleRuntimeCleanup?: boolean;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
@@ -564,6 +565,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
 
   const initialConfig: MutableDaemonConfig = {
     relay: createInitialRelayConfig(config),
+    ...(config.agentMessages ? { agentMessages: config.agentMessages } : {}),
     tools: {
       enabled: tools.enabled,
       groups: { ...tools.groups },

@@ -477,7 +477,7 @@ export function createHostResolver(input: {
                       // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
                       // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
                       receipt.guidance ?? "Queued for delivery after the current turn ends."
-                    } You will get notified when the prompted agent finishes, errors, or needs permission unless notifyOnFinish is false.`
+                    }`
                   : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
             });
           },

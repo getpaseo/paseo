@@ -606,6 +606,7 @@ export type ResolvedDaemonSettings = Pick<
   | "hostnames"
   | "trustedProxies"
   | "tools"
+  | "agentMessages"
   | "mcpEnabled"
   | "mcpInjectIntoAgents"
   | "usageEnabled"
@@ -703,6 +704,7 @@ export function resolveReloadableConfig(
   });
   return {
     ...resolveStaticLoadConfigSettings(env, cli, persisted),
+    agentMessages: persisted.daemon?.agentMessages,
     corsAllowedOrigins: resolveCorsAllowedOrigins(env, persisted),
     git: resolveGitProcessConfig(env, persisted),
     enableTerminalAgentHooks: persisted.daemon?.enableTerminalAgentHooks ?? false,
