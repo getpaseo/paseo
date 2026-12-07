@@ -10,7 +10,6 @@ import { z } from "zod";
 import {
   isGitHubHost,
   parseGitHubRemoteIdentity,
-  parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import { findExecutable } from "../executable-resolution/executable-resolution.js";
@@ -996,6 +995,10 @@ export interface GitHubCommandRunnerOptions {
   executablePath?: string;
 }
 
+interface GitHubRunOptions extends GitHubCommandRunnerOptions {
+  useDefaultRepository?: boolean;
+}
+
 export interface GitHubCommandResult {
   stdout: string;
   stderr: string;
@@ -1367,31 +1370,40 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
 
   async function run(
     args: string[],
-    runOptions: GitHubCommandRunnerOptions,
+    runOptions: GitHubRunOptions,
     explicitHost?: string,
   ): Promise<string> {
     const initialGhPath = await deps.resolveGhPath();
     if (!initialGhPath) {
       throw new GitHubCliMissingError();
     }
-    // Route every gh invocation to the workspace's host. `gh api`/`graphql`
-    // otherwise default to github.com regardless of the resolved repository,
-    // which silently queries the wrong server on GitHub Enterprise. GH_HOST is
-    // safe even for auto-routing subcommands because it matches the repo's host.
+    // Git may rewrite the transport URL to a proxy host. Preserve the original
+    // Enterprise host and repository when invoking gh instead of asking gh to
+    // infer them from the rewritten URL.
     const host = explicitHost ?? (await resolveRepoHostCached(runOptions.cwd));
-    const baseOptions: GitHubCommandRunnerOptions = host
-      ? { ...runOptions, envOverlay: { ...runOptions.envOverlay, GH_HOST: host } }
-      : runOptions;
+    let slug =
+      host && ["pr", "issue", "repo"].includes(args[0] ?? "")
+        ? await resolveRepoSlugCached(runOptions.cwd)
+        : null;
+    if (host && slug && runOptions.useDefaultRepository) {
+      slug = (await resolveGitHubDefaultRepoSlug(runOptions.cwd, host)) ?? slug;
+    }
+    const effectiveArgs = selectGitHubCommandRepository(args, host, slug);
+    const { useDefaultRepository: _useDefaultRepository, ...runnerOptions } = runOptions;
+    const effectiveOptions: GitHubCommandRunnerOptions = host
+      ? { ...runnerOptions, envOverlay: { ...runnerOptions.envOverlay, GH_HOST: host } }
+      : runnerOptions;
     try {
       const result = await runWithResolvedCliPath({
         resolvePath: deps.resolveGhPath,
         createMissingError: () => new GitHubCliMissingError(),
-        run: (ghPath) => deps.runner(args, { ...baseOptions, executablePath: ghPath }),
+        run: (ghPath) =>
+          deps.runner(effectiveArgs, { ...effectiveOptions, executablePath: ghPath }),
       });
       return result.stdout.trim();
     } catch (error) {
       throw githubCliRunner.normalizeError(error, {
-        args,
+        args: effectiveArgs,
         cwd: runOptions.cwd,
       });
     }
@@ -1399,7 +1411,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
 
   async function runGhJson<T>(
     args: string[],
-    runOptions: GitHubCommandRunnerOptions,
+    runOptions: GitHubRunOptions,
     schema: z.ZodType<T>,
     emptyFallback: string,
   ): Promise<T> {
@@ -1409,6 +1421,28 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       cwd: runOptions.cwd,
       emptyFallback,
     });
+  }
+
+  async function runPullRequestMerge(
+    args: string[],
+    input: { cwd: string; prNumber: number; status?: PullRequestCommandStatus | null },
+  ): Promise<void> {
+    const host = await resolveRepoHostCached(input.cwd);
+    let effectiveArgs = args;
+    if (host) {
+      const url = input.status?.url;
+      const repo = url ? parseGitHubPullRequestRepo(url) : null;
+      if (
+        !url ||
+        !repo ||
+        new URL(url).hostname !== host ||
+        !url.endsWith(`/pull/${input.prNumber}`)
+      ) {
+        throw new Error("Cannot identify the GitHub repository for this pull request");
+      }
+      effectiveArgs = [...args, "--repo", `${host}/${repo.owner}/${repo.name}`];
+    }
+    await run(effectiveArgs, { cwd: input.cwd, envOverlay: { GH_PROMPT_DISABLED: "1" } });
   }
 
   function getPollTargetKey(target: CurrentPullRequestLookup): string {
@@ -2028,7 +2062,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
       const frozenKey =
         node.state !== "OPEN" && node.headRefOid.length > 0
-          ? `${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
+          ? `${entry.host}/${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
           : null;
       const cachedRollup = frozenKey ? frozenPullRequestChecksCache.get(frozenKey) : undefined;
       if (frozenKey && cachedRollup) {
@@ -2329,7 +2363,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               "--limit",
               String(input.limit ?? 20),
             ],
-            { cwd: input.cwd },
+            { cwd: input.cwd, useDefaultRepository: true },
             z.array(GitHubPullRequestSummarySchema),
             "[]",
           );
@@ -2356,7 +2390,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               "--limit",
               String(input.limit ?? 20),
             ],
-            { cwd: input.cwd },
+            { cwd: input.cwd, useDefaultRepository: true },
             z.array(GitHubIssueSummarySchema),
             "[]",
           );
@@ -2380,7 +2414,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               "--json",
               "number,title,url,state,body,labels,baseRefName,headRefName,updatedAt",
             ],
-            { cwd: input.cwd },
+            { cwd: input.cwd, useDefaultRepository: true },
             GitHubPullRequestSummarySchema,
             "{}",
           );
@@ -2411,11 +2445,23 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args: { number: input.number },
         readOptions: input,
         load: async () => {
-          const repo = await getGitHubRepoView({ cwd: input.cwd, run });
+          const repo = await getGitHubRepoView({ cwd: input.cwd, run, useDefaultRepository: true });
           const owner = repo?.owner?.login;
           const name = repo?.name;
           if (!owner || !name) {
             throw new Error("Unable to resolve GitHub repository for pull request checkout");
+          }
+          const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
+          const remoteNames = await resolveGitHubCheckoutRemotes(
+            input.cwd,
+            host,
+            `${owner}/${name}`,
+            run,
+          );
+          if (remoteNames.length === 0) {
+            throw new Error(
+              `No Git remote matches ${host}/${owner}/${name}; add a remote for the selected GitHub repository before checking out this pull request`,
+            );
           }
 
           const parsed = await runGhJson(
@@ -2435,7 +2481,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             PullRequestCheckoutTargetSchema,
             "{}",
           );
-          const remoteNames = await listRemotesForRepository(input.cwd, `${owner}/${name}`);
           return toPullRequestCheckoutTarget(parsed, remoteNames);
         },
       });
@@ -2458,6 +2503,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             headRef: input.headRef,
             headSha: input.headSha,
             headRepositoryOwner: input.headRepositoryOwner,
+            explicitRepo: (await resolveRepoHostCached(input.cwd)) !== null,
             currentBranch: input.currentBranch,
             resolveOriginRepo: () => resolveRepoSlugCached(input.cwd),
             run,
@@ -2822,28 +2868,25 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
 
     async mergePullRequest(input) {
       assertDirectPullRequestMergeReady(input);
-      await run(["pr", "merge", String(input.prNumber), `--${input.mergeMethod}`], {
-        cwd: input.cwd,
-        envOverlay: { GH_PROMPT_DISABLED: "1" },
-      });
+      await runPullRequestMerge(
+        ["pr", "merge", String(input.prNumber), `--${input.mergeMethod}`],
+        input,
+      );
       return { success: true };
     },
 
     async enablePullRequestAutoMerge(input) {
       assertPullRequestAutoMergeEnableReady(input);
-      await run(["pr", "merge", String(input.prNumber), "--auto", `--${input.mergeMethod}`], {
-        cwd: input.cwd,
-        envOverlay: { GH_PROMPT_DISABLED: "1" },
-      });
+      await runPullRequestMerge(
+        ["pr", "merge", String(input.prNumber), "--auto", `--${input.mergeMethod}`],
+        input,
+      );
       return { success: true };
     },
 
     async disablePullRequestAutoMerge(input) {
       assertPullRequestAutoMergeDisableReady(input);
-      await run(["pr", "merge", String(input.prNumber), "--disable-auto"], {
-        cwd: input.cwd,
-        envOverlay: { GH_PROMPT_DISABLED: "1" },
-      });
+      await runPullRequestMerge(["pr", "merge", String(input.prNumber), "--disable-auto"], input);
       return { success: true };
     },
 
@@ -3017,6 +3060,29 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   };
 
   return api;
+}
+
+function selectGitHubCommandRepository(
+  args: string[],
+  host: string | null,
+  slug: string | null,
+): string[] {
+  if (args[0] === "auth" && args[1] === "status" && !args.includes("--hostname")) {
+    return [...args, "--hostname", host ?? "github.com"];
+  }
+  if (!host || !slug) return args;
+  if (args[0] === "repo" && args[1] === "view" && args[2]?.startsWith("-")) {
+    return [args[0], args[1], `${host}/${slug}`, ...args.slice(2)];
+  }
+  if (
+    (args[0] === "pr" || args[0] === "issue") &&
+    args[1] !== "merge" &&
+    !args.includes("--repo") &&
+    !args.includes("-R")
+  ) {
+    return [...args, "--repo", `${host}/${slug}`];
+  }
+  return args;
 }
 
 function getGithubStatusFacts(
@@ -3315,13 +3381,17 @@ function isGitHubRateLimitError(error: unknown): boolean {
 
 async function loadCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
+    explicitRepo?: boolean;
     resolveOriginRepo(): Promise<string | null>;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
   let repoRead: ReturnType<typeof getGitHubRepoView> | undefined;
-  const readRepo = () => (repoRead ??= getGitHubRepoView(options));
-  const status = await resolveCurrentPullRequestView({ ...options, readRepo });
+  const readRepo = () =>
+    (repoRead ??= options.explicitRepo ? readGitHubRepoView(options) : getGitHubRepoView(options));
+  const status = options.explicitRepo
+    ? await resolveEnterprisePullRequestView({ ...options, readRepo })
+    : await resolveCurrentPullRequestView({ ...options, readRepo });
   if (!status || status.state === "open") {
     return status;
   }
@@ -3334,6 +3404,42 @@ async function loadCurrentPullRequestView(
       ? await getGitHubRepoView({ ...options, repo: originRepo })
       : await readRepo();
   return isOnDefaultBranch(options, origin?.defaultBranchRef?.name) ? null : status;
+}
+
+// An explicit --repo loses gh's branch-tracking selector. Resolve the head
+// owner before querying so a same-named branch in the base repo cannot win,
+// including when local commits have not been pushed or the branch is numeric.
+async function resolveEnterprisePullRequestView(
+  options: CurrentPullRequestLookup & {
+    readRepo(): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
+    run: GitHubRepoViewOptions["run"];
+  },
+): Promise<CurrentPullRequestStatus | null> {
+  const origin = await options.readRepo();
+  if (!origin?.owner?.login || !origin.name) return null;
+  const headRepositoryOwner = options.headRepositoryOwner ?? origin.owner.login;
+  const candidate = await tryCurrentPullRequestView({
+    ...options,
+    args: ["pr", "view", `${headRepositoryOwner}:${options.headRef}`],
+  });
+  const viewMatch = candidate
+    ? pickPullRequestCandidate({ ...options, headRepositoryOwner, candidates: [candidate] })
+    : null;
+  if (viewMatch?.status.state === "open") return viewMatch.status;
+
+  const base = origin.parent;
+  let repository = `${origin.owner.login}/${origin.name}`;
+  if (viewMatch && hasResolvedRepoIdentity(viewMatch.status)) {
+    repository = `${viewMatch.status.repoOwner}/${viewMatch.status.repoName}`;
+  } else if (base?.owner?.login && base.name) {
+    repository = `${base.owner.login}/${base.name}`;
+  }
+  return resolveForkPullRequestView({
+    ...options,
+    forkOwner: headRepositoryOwner,
+    repo: repository,
+    viewMatch,
+  });
 }
 
 async function resolveCurrentPullRequestView(
@@ -3589,6 +3695,127 @@ async function runCurrentPullRequestStatusCommand(options: {
   }
 }
 
+async function resolveGitHubCheckoutRemotes(
+  cwd: string,
+  host: string,
+  repository: string,
+  run: GitHubRepoViewOptions["run"],
+): Promise<string[]> {
+  const { stdout } = await runGitCommand(
+    ["config", "--null", "--get-regexp", "^remote\\..*\\.url$"],
+    {
+      cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+      acceptExitCodes: [0, 1],
+    },
+  );
+  const matches: string[] = [];
+  const candidates: Array<{ name: string; repository: string }> = [];
+  const seen = new Set<string>();
+  for (const entry of stdout.split("\0")) {
+    const separator = entry.indexOf("\n");
+    if (separator < 0) continue;
+    const name = /^remote\.(.+)\.url$/u.exec(entry.slice(0, separator))?.[1];
+    if (!name || seen.has(name)) continue;
+    // Git fetch uses the first configured URL for a remote.
+    seen.add(name);
+    const location = parseGitRemoteLocation(entry.slice(separator + 1));
+    if (!location) continue;
+    const remoteHost =
+      location.transport === "scp" || location.transport === "ssh"
+        ? ((await resolveSshHostname(location.host)) ?? location.host)
+        : location.host;
+    const sameHost =
+      remoteHost.toLowerCase() === host.toLowerCase() ||
+      (isGitHubHost(remoteHost) && isGitHubHost(host));
+    const remoteRepository = parseGitHubRemoteIdentity(location.path)?.repo;
+    if (!sameHost || !remoteRepository) continue;
+    if (remoteRepository.toLowerCase() === repository.toLowerCase()) {
+      matches.push(name);
+    } else {
+      candidates.push({ name, repository: remoteRepository });
+    }
+  }
+  if (matches.length > 0) return matches;
+  return resolveRenamedGitHubCheckoutRemotes({ cwd, host, repository, candidates, run });
+}
+
+async function resolveRenamedGitHubCheckoutRemotes(input: {
+  cwd: string;
+  host: string;
+  repository: string;
+  candidates: Array<{ name: string; repository: string }>;
+  run: GitHubRepoViewOptions["run"];
+}): Promise<string[]> {
+  // GitHub redirects old repository names after a rename or transfer. Resolve
+  // candidates before fetching so an unrelated remote with the same PR number
+  // cannot be mistaken for the selected repository.
+  const matches: string[] = [];
+  for (const candidate of input.candidates) {
+    const repo = await getGitHubRepoView({
+      cwd: input.cwd,
+      run: input.run,
+      repo: `${input.host}/${candidate.repository}`,
+    });
+    if (
+      repo?.owner?.login &&
+      repo.name &&
+      `${repo.owner.login}/${repo.name}`.toLowerCase() === input.repository.toLowerCase()
+    ) {
+      matches.push(candidate.name);
+    }
+  }
+  return matches;
+}
+
+async function resolveGitHubDefaultRepoSlug(cwd: string, host: string): Promise<string | null> {
+  // `gh repo set-default` stores either "base" or an owner/name in the remote's
+  // gh-resolved config. Read the raw URLs because `git remote` applies rewrites.
+  const { stdout } = await runGitCommand(
+    ["config", "--null", "--get-regexp", "^remote\\..*\\.(gh-resolved|url)$"],
+    {
+      cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+    },
+  );
+  const config = new Map<string, string>();
+  for (const entry of stdout.split("\0")) {
+    const separator = entry.indexOf("\n");
+    if (separator < 0) continue;
+    const key = entry.slice(0, separator);
+    // Git fetch and gh use the first URL when a remote has multiple URLs.
+    if (key.endsWith(".url") && config.has(key)) continue;
+    config.set(key, entry.slice(separator + 1));
+  }
+  const priorities: Record<string, number> = { upstream: 3, github: 2, origin: 1 };
+  const remotes = [...config.keys()]
+    .map((key) => /^remote\.(.+)\.url$/u.exec(key)?.[1])
+    .filter((name): name is string => name !== undefined)
+    .sort(
+      (a, b) =>
+        (priorities[b.toLowerCase()] ?? 0) - (priorities[a.toLowerCase()] ?? 0) ||
+        a.localeCompare(b),
+    );
+  const candidates: Array<{ path: string; selected?: string }> = [];
+  for (const name of remotes) {
+    const location = parseGitRemoteLocation(config.get(`remote.${name}.url`) ?? "");
+    if (!location) continue;
+    const remoteHost =
+      location.transport === "scp" || location.transport === "ssh"
+        ? ((await resolveSshHostname(location.host)) ?? location.host)
+        : location.host;
+    if (remoteHost.toLowerCase() !== host.toLowerCase()) continue;
+    candidates.push({ path: location.path, selected: config.get(`remote.${name}.gh-resolved`) });
+  }
+  const candidate = candidates.find((remote) => remote.selected) ?? candidates[0];
+  if (!candidate) return null;
+  const path =
+    !candidate.selected || candidate.selected === "base" ? candidate.path : candidate.selected;
+  return parseGitHubRemoteIdentity(path)?.repo ?? null;
+}
+
 async function resolveGitHubSlugFromOrigin(cwd: string): Promise<string | null> {
   let stdout: string;
   try {
@@ -3600,7 +3827,8 @@ async function resolveGitHubSlugFromOrigin(cwd: string): Promise<string | null> 
   } catch {
     return null;
   }
-  return parseGitHubRemoteUrl(stdout.trim())?.repo ?? null;
+  const location = parseGitRemoteLocation(stdout.trim());
+  return location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
 }
 
 async function resolveOriginRepositoryPath(cwd: string): Promise<string | null> {
@@ -3618,37 +3846,12 @@ async function resolveOriginRepositoryPath(cwd: string): Promise<string | null> 
   return location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
 }
 
-async function listRemotesForRepository(cwd: string, repo: string): Promise<string[]> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitCommand(["config", "--get-regexp", "^remote\\..+\\.url$"], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
-      acceptExitCodes: [0, 1],
-    }));
-  } catch {
-    return [];
-  }
-  const wanted = repo.toLowerCase();
-  const remoteNames: string[] = [];
-  for (const line of stdout.split("\n")) {
-    const [key, url] = line.trim().split(/\s+/u);
-    if (!key || !url) continue;
-    const location = parseGitRemoteLocation(url);
-    const remoteRepo = location ? parseGitHubRemoteIdentity(location.path)?.repo : undefined;
-    if (remoteRepo?.toLowerCase() === wanted) {
-      remoteNames.push(key.slice("remote.".length, -".url".length));
-    }
-  }
-  return remoteNames;
-}
-
 interface GitHubRepoViewOptions {
   cwd: string;
   /** owner/name to ask about; `gh` picks the default repository for the directory when absent. */
   repo?: string;
-  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+  useDefaultRepository?: boolean;
+  run: (args: string[], options: GitHubRunOptions) => Promise<string>;
 }
 
 async function readGitHubRepoView(
@@ -3663,6 +3866,7 @@ async function readGitHubRepoView(
   ];
   const stdout = await options.run(args, {
     cwd: options.cwd,
+    useDefaultRepository: options.useDefaultRepository,
   });
   return parseGitHubJsonOutput(stdout, GitHubRepoViewSchema, {
     args,
@@ -3946,19 +4150,15 @@ function normalizeRepositorySummary(repository: {
   };
 }
 
-// A fork has its own pull request numbers, so the pull request ref is fetched only from the
-// remotes that point at the repository it was looked up in. Without such a remote, origin
-// and then upstream are tried.
+// Fetch the pull ref only from remotes that identify the selected repository.
 function toPullRequestCheckoutTarget(
   parsed: z.infer<typeof PullRequestCheckoutTargetSchema>,
-  repositoryRemoteNames: string[],
+  remoteNames: string[],
 ): PullRequestCheckoutTarget {
   const pullRequest = parsed.data.repository.pullRequest;
   if (!pullRequest) {
     throw new Error("Pull request not found");
   }
-  const remoteNames =
-    repositoryRemoteNames.length > 0 ? repositoryRemoteNames : ["origin", "upstream"];
   return {
     number: pullRequest.number,
     baseRefName: pullRequest.baseRefName,
