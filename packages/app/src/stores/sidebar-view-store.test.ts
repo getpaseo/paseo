@@ -188,14 +188,19 @@ describe("sidebar view store", () => {
 
   it("toggles multiple projects into and out of the filter", () => {
     const store = useSidebarViewStore.getState();
-    store.toggleProjectFilter("project-a");
-    store.toggleProjectFilter("project-b");
+    const alpha = {
+      viewKey: "project-a",
+      hosts: [{ serverId: "host-a", projectId: "project-a " }],
+    };
+    const beta = { viewKey: "project-b", hosts: [{ serverId: "host-b", projectId: "project-b" }] };
+    store.toggleProjectFilter(alpha);
+    store.toggleProjectFilter(beta);
 
-    expect(useSidebarViewStore.getState().projectFilters).toEqual(["project-a", "project-b"]);
+    expect(useSidebarViewStore.getState().projectFilters).toEqual([...alpha.hosts, ...beta.hosts]);
 
-    store.toggleProjectFilter("project-a");
+    store.toggleProjectFilter(alpha);
 
-    expect(useSidebarViewStore.getState().projectFilters).toEqual(["project-b"]);
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(beta.hosts);
 
     store.clearProjectFilters();
 
@@ -237,6 +242,11 @@ describe("sidebar view store", () => {
       projectFilters: ["project-a", "project-b"],
       labelFilter: { labels: [] },
     });
+  });
+
+  it("retains opaque placement IDs alongside unmatched older project keys", () => {
+    const projectFilters = [{ serverId: "host-a", projectId: "project-a " }, "project-b"];
+    expect(migrateSidebarViewState({ projectFilters }).projectFilters).toEqual(projectFilters);
   });
 
   it("never keeps project filters from state the schema rejects", () => {

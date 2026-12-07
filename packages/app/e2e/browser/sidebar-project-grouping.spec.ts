@@ -22,12 +22,20 @@ import {
   startIsolatedHostDaemon,
 } from "../support/helpers/isolated-host-daemon";
 import { waitForConnectedHost } from "../support/helpers/hosts";
-import { connectSeedClient, type SeedDaemonClient } from "../support/helpers/seed-client";
+import {
+  connectSeedClient,
+  seedWorkspace,
+  type SeedDaemonClient,
+  type SeededWorkspace,
+} from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { selectSettingsHost } from "../support/helpers/settings";
 import {
+  closeSidebarDisplayPreferences,
   expectMobileAgentSidebarVisible,
   openMobileAgentSidebar,
+  openSidebarProjectFilter,
+  toggleProjectFilter,
 } from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
@@ -57,6 +65,7 @@ interface ProjectDirectoryScenario {
 interface CrossHostProjectScenario extends ProjectDirectoryScenario {
   hosts: [secondary: HostConnection];
   primaryProjectId: string;
+  primaryProjectKey: string;
   primaryProjectPath: string;
   secondaryProjectId: string;
   secondaryProjectPath: string;
@@ -106,6 +115,7 @@ async function removePersistedProjectKeys(host: IsolatedHostDaemon): Promise<voi
 const test = base.extend<{
   crossHostSecondaryRemote: string;
   crossHostProject: CrossHostProjectScenario;
+  unrelatedProject: SeededWorkspace;
   reconciledCrossHostProject: ProjectDirectoryScenario;
   rootAndSubdirectoryProjects: ProjectDirectoryScenario;
   crossHostSubdirectoryProject: ProjectDirectoryScenario;
@@ -138,9 +148,16 @@ const test = base.extend<{
         workspaceName: "Secondary workspace",
         projectName: GROUPED_PROJECT_NAME,
       });
+      const primaryProjectId = primary.projectId;
+      const { projects } = await primaryClient.listProjects();
+      const primaryProjectKey = projects.find(
+        (project) => project.projectId === primaryProjectId,
+      )?.projectKey;
+      if (!primaryProjectKey) throw new Error("Expected a project key for the primary project");
       await provide({
         primaryLabel: PRIMARY_HOST_LABEL,
-        primaryProjectId: primary.projectId,
+        primaryProjectId,
+        primaryProjectKey,
         primaryProjectPath: primaryRepo.path,
         secondaryProjectId: secondary.projectId,
         secondaryProjectPath: secondaryRepo.path,
@@ -161,6 +178,15 @@ const test = base.extend<{
       await primaryRepo.cleanup().catch(() => undefined);
       await secondaryRepo.cleanup().catch(() => undefined);
       await secondaryHost.close().catch(() => undefined);
+    }
+  },
+
+  unrelatedProject: async ({ page: _page }, provide) => {
+    const workspace = await seedWorkspace({ repoPrefix: "other-filtered-project-" });
+    try {
+      await provide(workspace);
+    } finally {
+      await workspace.cleanup();
     }
   },
 
@@ -432,10 +458,25 @@ test.describe("Sidebar project grouping", () => {
     test("links from the desktop context menu and manages the link from the compact menu", async ({
       page,
       crossHostProject,
+      unrelatedProject,
     }) => {
       await openScenario(page, crossHostProject);
       await openGroupedProjectWorkspace(page, GROUPED_PROJECT_NAME, "Primary workspace");
       const workspaceUrl = page.url();
+      const unrelatedRow = page.getByTestId(
+        `sidebar-workspace-row-${getServerId()}:${unrelatedProject.workspaceId}`,
+      );
+      const secondaryGroup = page
+        .getByRole("group", { name: GROUPED_PROJECT_NAME, exact: true })
+        .filter({ hasText: "Secondary workspace" });
+      await expect(secondaryGroup).toBeVisible();
+      await openSidebarProjectFilter(page);
+      await toggleProjectFilter(page, crossHostProject.primaryProjectKey);
+      await toggleProjectFilter(page, unrelatedProject.projectKey);
+      await closeSidebarDisplayPreferences(page);
+      await expect(unrelatedRow).toBeVisible();
+      await expect(secondaryGroup).toHaveCount(0);
+
       const primaryGroup = page
         .getByRole("group", { name: GROUPED_PROJECT_NAME, exact: true })
         .filter({ hasText: "Primary workspace" });
@@ -453,6 +494,7 @@ test.describe("Sidebar project grouping", () => {
         projectName: GROUPED_PROJECT_NAME,
         workspaceNames: ["Primary workspace", "Secondary workspace"],
       });
+      await expect(unrelatedRow).toBeVisible();
 
       await page.setViewportSize({ width: 390, height: 844 });
       await openMobileAgentSidebar(page);
@@ -469,6 +511,9 @@ test.describe("Sidebar project grouping", () => {
       await backdrop.press("Enter");
       await expect(sheet).toBeHidden();
       await expect(backdrop).toHaveCount(0);
+      await expect(primaryGroup).toBeVisible();
+      await expect(secondaryGroup).toHaveCount(0);
+      await expect(unrelatedRow).toBeVisible();
       await expect(page).toHaveURL(workspaceUrl);
     });
   });
