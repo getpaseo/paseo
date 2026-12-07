@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -8,6 +10,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
   decodeNetworkTunnelFrame,
@@ -283,7 +286,21 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
   expect((await readFile(paths[0]!)).equals(firstBytes)).toBe(true);
   expect((await readFile(paths[1]!)).equals(secondBytes)).toBe(true);
 
-  const binary = wire.frames.filter((frame) => frame.binary);
+  const unwrapped = wire.frames.map((frame) => {
+    if (
+      frame.binary &&
+      frame.bytes.length > 4 &&
+      frame.bytes[0] === 0x31 &&
+      (frame.bytes[3]! & 0x07) === 0x07
+    ) {
+      return {
+        binary: frame.bytes[2] === 1,
+        bytes: inflateRawSync(frame.bytes.subarray(4)),
+      };
+    }
+    return frame;
+  });
+  const binary = unwrapped.filter((frame) => frame.binary);
   expect(binary.length).toBeGreaterThan(0);
   expect(binary.every((frame) => decodeHostRouteFrame(frame.bytes) !== null)).toBe(true);
   expect(
@@ -298,7 +315,7 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
       );
     }),
   ).toBe(true);
-  const json = wire.frames
+  const json = unwrapped
     .filter((frame) => !frame.binary)
     .map((frame) => JSON.parse(frame.bytes.toString()));
   expect(json.filter((frame) => frame.type === "hello")).toHaveLength(1);
@@ -551,6 +568,8 @@ test("server plugins use ordinary remote SDK operations and retain qualified sou
     join(directory, "index.server.ts"),
     `
 import { defineRpc } from "@getpaseo/plugin";
+import { randomBytes } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 const operate = defineRpc({ name: "operate", input: z.object({ serverId: z.string(), path: z.string() }), output: z.object({ workspaceId: z.string(), registrationId: z.string(), sourceId: z.string() }) });
 export default function contribute(server) {
@@ -2214,6 +2233,86 @@ test(
 );
 
 test(
+  "a constrained caller cannot use its own host's catalog to rank a remote agent's mode",
+  { timeout: 30000 },
+  async () => {
+    const withCarefulMode = (permissionTier?: "safe") => {
+      const clients = createTestAgentClients();
+      const catalog = clients.codex!.fetchCatalog.bind(clients.codex);
+      clients.codex!.fetchCatalog = async (options) => {
+        const listed = await catalog(options);
+        return {
+          ...listed,
+          modes: [...listed.modes, { id: "careful", label: "Careful", permissionTier }],
+        };
+      };
+      return clients;
+    };
+    // Only the caller's host gives "careful" a tier, and nothing has loaded that catalog yet.
+    const a = await daemon({ mcpEnabled: true, agentClients: withCarefulMode("safe") });
+    const b = await daemon({ agentClients: withCarefulMode() });
+    const origin = await api(a);
+    const destination = await api(b);
+    await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+    const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
+    const workspace = await origin.paseo.workspaces.create({
+      source: { kind: "directory", path: a.staticDir },
+    });
+    const remoteWorkspace = await destination.paseo.workspaces.create({
+      source: { kind: "directory", path: b.staticDir },
+    });
+    const parent = await workspace.agents.create({
+      config: { provider: "claude/claude-test", modeId: "default" },
+      title: "Constrained parent",
+    });
+    const mcp = new Client({ name: "constrained-parent", version: "1" });
+    cleanup.push(() => mcp.close());
+    await mcp.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
+      ),
+    );
+    const refusal = {
+      isError: true,
+      content: [
+        expect.objectContaining({
+          text: expect.stringContaining("unclassified mode 'careful' (codex)"),
+        }),
+      ],
+    };
+    const createRemote = (provider: string, modeId: string) =>
+      mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          serverId,
+          workspaceId: remoteWorkspace.id,
+          provider,
+          title: "Remote child",
+          initialPrompt: "Reply with OK",
+          settings: { modeId },
+        },
+      });
+
+    expect(await createRemote("codex/gpt-5.4", "careful")).toMatchObject(refusal);
+
+    const codexChild = await remoteWorkspace.agents.create({
+      config: { provider: "codex/gpt-5.4", modeId: "auto" },
+      title: "Remote codex",
+      labels: parentAddressLabels({
+        agentId: parent.id,
+        serverId: origin.client.getLastServerInfoMessage()!.serverId,
+      }),
+    });
+    expect(
+      await mcp.callTool({
+        name: "send_agent_prompt",
+        arguments: { serverId, agentId: codexChild.id, prompt: "Go", sessionMode: "careful" },
+      }),
+    ).toMatchObject(refusal);
+  },
+);
+
+test(
   "remote finish observation survives a permission checkpoint until resumed completion",
   { timeout: 30000 },
   async () => {
@@ -2681,7 +2780,7 @@ test("a pre-write host budget rejection leaves sibling routes connected", async 
     await peer.connect();
   }
   await expect(async () =>
-    origin.sendHostFrame(routeIds[0]!, new Uint8Array(2 * 1024 * 1024)),
+    origin.sendHostFrame(routeIds[0]!, new Uint8Array(randomBytes(2 * 1024 * 1024))),
   ).rejects.toMatchObject({ code: "resource_limit" });
   await peers[1]!.ping({ timeoutMs: 2000 });
   expect([origin.isConnected, ...peers.map((peer) => peer.isConnected)]).toEqual([

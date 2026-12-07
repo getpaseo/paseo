@@ -2,7 +2,7 @@ import type { Theme } from "@/styles/theme";
 import { StatusIcon } from "@/components/status-icon";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
@@ -197,7 +197,7 @@ export function WorkspaceTabOptionRow({
                 <WorkspaceTabIcon
                   presentation={presentation}
                   active={selected || active}
-                  backdrop={optionActive ? "surface1" : "surface0"}
+                  backdrop={optionActive ? "surfaceSelected" : "surface0"}
                 />
               </View>
               <View style={styles.optionContent}>
@@ -254,7 +254,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   optionRowActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   optionLeadingSlot: {
     width: 16,

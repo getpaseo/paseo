@@ -679,6 +679,7 @@ export class WorkspaceDirectory {
       .filter(
         (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
       )
+      .sort(compareWorkspaceObservationPriority)
       .map((workspace) => ({
         id: workspace.workspaceId,
         workspaceDirectory: workspace.cwd,
@@ -866,13 +867,68 @@ export function resolveWorkspaceRootAgent(
       return null;
     }
     const parent = activeAgentsById.get(parentAgentId);
-    if (!parent) {
-      return null;
-    }
-    if (parent.workspaceId !== current.workspaceId) {
+    // A parent this daemon does not have, such as one on another host, leaves `current` as the root.
+    if (!parent || parent.workspaceId !== current.workspaceId) {
       return current;
     }
     seen.add(parentAgentId);
     current = parent;
   }
+}
+
+export interface WorkspaceObservationPriorityInput {
+  background?: boolean;
+  pinnedAt?: string | null;
+  status?: WorkspaceStateBucket;
+  lastUserMessageAt?: string | null;
+  activityAt?: string | null;
+  statusEnteredAt?: string | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
+}
+
+const DONE_BUCKET_PRIORITY = getWorkspaceStateBucketPriority("done");
+
+function parseTimestampMs(value: string | null | undefined): number {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function latestWorkspaceActivityMs(workspace: WorkspaceObservationPriorityInput): number {
+  return Math.max(
+    parseTimestampMs(workspace.lastUserMessageAt),
+    parseTimestampMs(workspace.activityAt),
+    parseTimestampMs(workspace.statusEnteredAt),
+    parseTimestampMs(workspace.updatedAt),
+    parseTimestampMs(workspace.createdAt),
+  );
+}
+
+/**
+ * Orders workspace observation targets so visible, pinned, active, and most
+ * recently active workspaces hydrate first instead of oldest-first creation order.
+ */
+export function compareWorkspaceObservationPriority(
+  left: WorkspaceObservationPriorityInput,
+  right: WorkspaceObservationPriorityInput,
+): number {
+  const backgroundOrder = Number(Boolean(left.background)) - Number(Boolean(right.background));
+  if (backgroundOrder !== 0) return backgroundOrder;
+
+  const pinnedOrder = Number(!left.pinnedAt) - Number(!right.pinnedAt);
+  if (pinnedOrder !== 0) return pinnedOrder;
+
+  const leftBucket = left.status
+    ? getWorkspaceStateBucketPriority(left.status)
+    : DONE_BUCKET_PRIORITY;
+  const rightBucket = right.status
+    ? getWorkspaceStateBucketPriority(right.status)
+    : DONE_BUCKET_PRIORITY;
+  if (leftBucket !== rightBucket) return leftBucket - rightBucket;
+
+  const leftActivity = latestWorkspaceActivityMs(left);
+  const rightActivity = latestWorkspaceActivityMs(right);
+  if (leftActivity !== rightActivity) return rightActivity - leftActivity;
+  return 0;
 }

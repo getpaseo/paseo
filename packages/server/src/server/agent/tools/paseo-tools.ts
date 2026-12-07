@@ -17,6 +17,8 @@ import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { ensureValidJson } from "../../json-utils.js";
+import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
+import type { TargetUsageReport } from "../../plugins/usage-sources/index.js";
 import { applyRecordPatch } from "../../record-patch.js";
 import type { Logger } from "pino";
 
@@ -140,6 +142,9 @@ import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
+  resolveTargetUsageReports?: (
+    targets: { provider: string; model?: string }[],
+  ) => Promise<TargetUsageReport[][]>;
   agentMessages?: () => AgentMessageDelivery;
   changeRequestWatches?: ChangeRequestWatches;
   finishSubscriptions?: () => FinishSubscriptions;
@@ -1632,7 +1637,14 @@ function createToolCatalog(
           .min(1)
           .optional()
           .describe("New branch name for branch-off mode."),
-        baseBranch: z.string().trim().min(1).optional().describe("Base ref for branch-off mode."),
+        baseBranch: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            "Base ref for branch-off mode. Defaults to the repository default branch. A bare branch name resolves remote-first (origin/<name>); pass refs/heads/<name> to branch from local commits.",
+          ),
         branch: z
           .string()
           .trim()
@@ -2140,7 +2152,7 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
       }
       return {
-        cwd: workspace.cwd,
+        cwd: resolveScopedCwd(workspace.cwd),
         workspaceId: callerAgent.workspaceId,
       };
     }
@@ -3536,17 +3548,44 @@ function createToolCatalog(
         "delegating, then copy its `provider`, `model`, `modeId`, `thinkingOptionId`, " +
         "`systemPrompt` (as `settings.systemPrompt`), and `options` (as `settings.features`) " +
         "into create_agent (there is no `profile` parameter). " +
-        "Returns an empty list if none are configured.",
+        "Returns an empty list if none are configured. When host usage reporting is enabled, " +
+        "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
+        "Factor usage, exhaustion, reset times and staleness into profile choice alongside notes.",
       inputSchema: {},
       outputSchema: {
-        profiles: z.array(AgentProfileSchema),
+        usage: z.record(z.string(), CompactUsageReportSchema).optional(),
+        profiles: z.array(
+          AgentProfileSchema.extend({ usageReportIds: z.array(z.string()).optional() }),
+        ),
       },
     },
     async () => {
       const profiles = daemonConfigStore?.get().agentProfiles ?? [];
+      let output: {
+        usage?: Record<string, z.infer<typeof CompactUsageReportSchema>>;
+        profiles: typeof profiles;
+      } = { profiles };
+      if (options.resolveTargetUsageReports && profiles.length) {
+        try {
+          const reports = await options.resolveTargetUsageReports(
+            profiles.map(({ provider, model }) => ({ provider, model })),
+          );
+          const usage: Record<string, z.infer<typeof CompactUsageReportSchema>> = {};
+          const matched = profiles.map((profile, index) => {
+            const entries = reports[index] ?? [];
+            for (const entry of entries) usage[entry.id] = projectCompactUsageReport(entry);
+            return entries.length
+              ? Object.assign({}, profile, { usageReportIds: entries.map((entry) => entry.id) })
+              : profile;
+          });
+          if (Object.keys(usage).length) output = { usage, profiles: matched };
+        } catch (error) {
+          childLogger.warn({ err: error }, "Failed to resolve profile usage");
+        }
+      }
       return {
         content: [],
-        structuredContent: ensureValidJson({ profiles }),
+        structuredContent: ensureValidJson(JSON.parse(JSON.stringify(output))),
       };
     },
   );

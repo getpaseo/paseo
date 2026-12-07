@@ -8,7 +8,8 @@ import React, {
   type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient } from "@tanstack/react-query";
@@ -18,6 +19,7 @@ import { page } from "vitest/browser";
 import {
   useWorkspace,
   type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
   type PluginPopoverProps,
 } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
@@ -41,6 +43,11 @@ const explodeSync = () => {
 const rowStyle: ViewStyle = { flexDirection: "row" };
 const popoverContainerStyle: ViewStyle = { gap: 8 };
 const anchoredWrapperStyle: ViewStyle = { position: "absolute", top: 700, left: 40 };
+const rawPopoverRootStyle: ViewStyle = { flex: 1, minHeight: 0 };
+const rawPopoverHeaderStyle: ViewStyle = { height: 44, justifyContent: "center" };
+const rawPopoverScrollStyle: ViewStyle = { flex: 1 };
+const rawPopoverFooterStyle: ViewStyle = { height: 44, justifyContent: "center" };
+const rawPopoverRowStyle: ViewStyle = { height: 40, justifyContent: "center" };
 
 interface Mounted {
   root: Root;
@@ -53,7 +60,13 @@ function mount(node: ReactNode, toast: ToastApi): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(<ToastApiProvider api={toast}>{node}</ToastApiProvider>));
+  act(() =>
+    root.render(
+      <CoreRegistriesProvider>
+        <ToastApiProvider api={toast}>{node}</ToastApiProvider>
+      </CoreRegistriesProvider>,
+    ),
+  );
   mounted.push({ root, container });
   return container;
 }
@@ -93,6 +106,8 @@ function makePlugin(
     composerPillItems,
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
@@ -377,6 +392,40 @@ describe("PluginComposerPillItems & ComposerPill", () => {
     await expect.poll(() => document.querySelector('[data-testid="popover-title"]')).toBeNull();
   });
 
+  it("hands the pill's workspaceId and agentId to its popover without a wrapper component", async () => {
+    vi.spyOn(connectedPluginHosts, "getSnapshot").mockReturnValue(["host-a"]);
+
+    function ScopedBody({ workspaceId, agentId }: PluginComposerPillPopoverProps) {
+      return <Text testID="scoped-popover">{`${workspaceId}:${agentId}`}</Text>;
+    }
+
+    const plugin = makePlugin([
+      {
+        id: "scoped",
+        title: "Scoped",
+        Component({ openPopover }: PluginComposerPillItemProps) {
+          const handleOpen = useCallback(() => openPopover(ScopedBody), [openPopover]);
+          return <ComposerPill icon="Inbox" label="Scoped" onPress={handleOpen} />;
+        },
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+    const { toast } = makeToast();
+
+    const container = mount(
+      <PluginComposerPillItems serverId="host-a" workspaceId="ws-1" agentId="agent-1" />,
+      toast,
+    );
+    const pill = container.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-scoped"]',
+    ) as HTMLElement;
+    act(() => pill.click());
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="scoped-popover"]')?.textContent)
+      .toBe("ws-1:agent-1");
+  });
+
   it("ignores presses when disabled and reports synchronous throws in toast", () => {
     let pressed = 0;
     const plugin = makePlugin([
@@ -468,5 +517,77 @@ describe("PluginComposerPillItems & ComposerPill", () => {
           popoverSurface.getBoundingClientRect().bottom <= anchor.getBoundingClientRect().top + 1,
       )
       .toBe(true);
+  });
+
+  it("renders openPopover on a raw bounded canvas with 0px outer padding, pinning header/footer while ScrollView scrolls", async () => {
+    function TallRawPopover() {
+      return (
+        <View style={rawPopoverRootStyle}>
+          <View testID="raw-popover-header" style={rawPopoverHeaderStyle}>
+            <Text>Header</Text>
+          </View>
+          <ScrollView testID="raw-popover-scroll" style={rawPopoverScrollStyle}>
+            {Array.from({ length: 30 }, (_, index) => (
+              <View key={index} testID={`raw-popover-row-${index}`} style={rawPopoverRowStyle}>
+                <Text>{`Decision ${index}`}</Text>
+              </View>
+            ))}
+          </ScrollView>
+          <View testID="raw-popover-footer" style={rawPopoverFooterStyle}>
+            <Text>Submit</Text>
+          </View>
+        </View>
+      );
+    }
+
+    const plugin = makePlugin([
+      {
+        id: "tall",
+        title: "Tall",
+        Component({ openPopover }: PluginComposerPillItemProps) {
+          const handleOpen = useCallback(() => openPopover(TallRawPopover), [openPopover]);
+          return <ComposerPill icon="Inbox" label="Tall popover" onPress={handleOpen} />;
+        },
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+    const { toast } = makeToast();
+
+    const container = mount(
+      <View style={anchoredWrapperStyle}>
+        <PluginComposerPillItems serverId="host-a" workspaceId="ws-1" agentId="agent-1" />
+      </View>,
+      toast,
+    );
+
+    const pill = container.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-tall"]',
+    ) as HTMLElement;
+    act(() => pill.click());
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="raw-popover-header"]'))
+      .not.toBeNull();
+
+    const surface = document.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-tall-popover"]',
+    ) as HTMLElement;
+    const header = document.querySelector('[data-testid="raw-popover-header"]') as HTMLElement;
+    const footer = document.querySelector('[data-testid="raw-popover-footer"]') as HTMLElement;
+    const scroller = document.querySelector('[data-testid="raw-popover-scroll"]') as HTMLElement;
+
+    await expect.poll(() => surface.getBoundingClientRect().top > 0).toBe(true);
+
+    const surfaceRect = surface.getBoundingClientRect();
+    const headerRect = header.getBoundingClientRect();
+    const footerRect = footer.getBoundingClientRect();
+
+    expect(surfaceRect.height).toBeLessThanOrEqual(441);
+    expect(Math.abs(headerRect.top - surfaceRect.top - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(surfaceRect.bottom - footerRect.bottom - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(headerRect.left - surfaceRect.left - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(surfaceRect.right - headerRect.right - 1)).toBeLessThanOrEqual(1);
+
+    expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight + 1);
   });
 });

@@ -1,15 +1,13 @@
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpToLine,
-  Globe,
-  Monitor,
-  Pencil,
-  Plus,
-  RotateCw,
-  SquareTerminal,
-  Trash2,
-} from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ArrowUpToLine from "lucide-react-native/icons/arrow-up-to-line";
+import Globe from "lucide-react-native/icons/globe";
+import Monitor from "lucide-react-native/icons/monitor";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,7 +24,7 @@ import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PageLayout } from "@/components/page-layout";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -931,10 +929,12 @@ function AppendSystemPromptRow({ serverId }: { serverId: string }) {
           testID="host-page-append-system-prompt-sheet"
           desktopMaxWidth={560}
         >
-          <SettingsTextAreaCard
+          <FormTextInput
+            multiline
+            numberOfLines={4}
             testID="host-page-append-system-prompt-input"
             accessibilityLabel={t("settings.host.orchestration.systemPrompt.accessibilityLabel")}
-            value={draft}
+            initialValue={draft}
             onChangeText={setDraft}
             placeholder={t("settings.host.orchestration.systemPrompt.placeholder")}
           />

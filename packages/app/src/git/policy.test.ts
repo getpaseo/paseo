@@ -5,8 +5,7 @@ import { i18n } from "@/i18n/i18next";
 import {
   actionsWithoutPrimary,
   buildGitActions,
-  isCurrentBranchBase,
-  canMergeIntoLocalBase,
+  readBaseBranchRelation,
   readSyncRemotes,
   readUpstreamState,
   type BuildGitActionsInput,
@@ -229,23 +228,106 @@ describe("git-actions-policy", () => {
     ]);
   });
 
-  it("distinguishes exact local and remote base refs and retains legacy names", () => {
-    expect(isCurrentBranchBase("release", "refs/heads/release")).toBe(true);
-    expect(isCurrentBranchBase("release", "refs/remotes/origin/release")).toBe(false);
-    expect(isCurrentBranchBase("release", "release")).toBe(true);
-    expect(isCurrentBranchBase("release", "origin/release")).toBe(true);
-    expect(isCurrentBranchBase(null, "refs/heads/release")).toBe(false);
-    expect(canMergeIntoLocalBase("release", "refs/heads/release")).toBe(false);
-    expect(canMergeIntoLocalBase("feature", "refs/remotes/origin/release")).toBe(true);
-    expect(canMergeIntoLocalBase("release", "refs/remotes/upstream/release")).toBe(false);
+  it("reads whether the checkout is on its base from the branch the daemon resolves", () => {
+    // A worktree checked out on main, whose base is the origin/main it tracks.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "main",
+        baseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+      }),
+    ).toEqual({ isOnBaseBranch: true, canMergeLocally: false });
+    // A fork's main tracking upstream/main.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "main",
+        baseRef: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: true },
+      }),
+    ).toEqual({ isOnBaseBranch: true, canMergeLocally: false });
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "feature",
+        baseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: true });
+    // The daemon merges locally only into a local base or origin's branch.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "feature",
+        baseRef: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: false },
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: false });
+    // A release branch with no upstream only shares its name with the remote base.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "release",
+        baseRef: "refs/remotes/origin/release",
+        baseRefBranch: { branch: "release", remote: "origin", isCurrent: false },
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: false });
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "feature",
+        baseRef: "refs/tags/v1",
+        baseRefBranch: null,
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: false });
+  });
+
+  it("reads exact local and remote base refs from daemons that predate the base branch", () => {
+    function legacy(currentBranch: string | null, baseRef: string) {
+      return readBaseBranchRelation({ currentBranch, baseRef });
+    }
+    expect(legacy("release", "refs/heads/release")).toEqual({
+      isOnBaseBranch: true,
+      canMergeLocally: false,
+    });
+    expect(legacy("release", "refs/remotes/origin/release").isOnBaseBranch).toBe(false);
+    expect(legacy("release", "release").isOnBaseBranch).toBe(true);
+    expect(legacy("release", "origin/release").isOnBaseBranch).toBe(true);
+    expect(legacy(null, "refs/heads/release").isOnBaseBranch).toBe(false);
+    expect(legacy("feature", "refs/remotes/origin/release").canMergeLocally).toBe(true);
+    expect(legacy("release", "refs/remotes/upstream/release").canMergeLocally).toBe(false);
+  });
+
+  it("offers no feature actions on a worktree checked out on its default branch", () => {
+    const actions = buildGitActions(
+      createInput({
+        isPaseoOwnedWorktree: true,
+        hasRemote: true,
+        ...readBaseBranchRelation({
+          currentBranch: "main",
+          baseRef: "refs/remotes/origin/main",
+          baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+        }),
+        baseRefLabel: "main",
+        aheadCount: 1,
+        behindBaseCount: 2,
+        aheadOfOrigin: 1,
+        behindOfOrigin: 2,
+        shipDefault: "merge",
+      }),
+    );
+    expect(actions.primary?.id).toBe("pull");
+    expect(actionsWithoutPrimary(actions).map((action) => action.id)).toEqual([
+      "push",
+      "pull-and-push",
+      "archive-workspace",
+    ]);
   });
 
   it("offers local merge when the selected local base starts with origin slash", () => {
     const actions = buildGitActions(
       createInput({
         isPaseoOwnedWorktree: true,
-        isOnBaseBranch: isCurrentBranchBase("release", "refs/heads/origin/release"),
-        canMergeLocally: canMergeIntoLocalBase("release", "refs/heads/origin/release"),
+        ...readBaseBranchRelation({
+          currentBranch: "release",
+          baseRef: "refs/heads/origin/release",
+          baseRefBranch: { branch: "origin/release", remote: null, isCurrent: false },
+        }),
         baseRefLabel: "origin/release",
         aheadCount: 1,
         shipDefault: "merge",
@@ -259,7 +341,11 @@ describe("git-actions-policy", () => {
       createInput({
         isPaseoOwnedWorktree: true,
         isOnBaseBranch: false,
-        canMergeLocally: canMergeIntoLocalBase("feature", "refs/remotes/upstream/release"),
+        canMergeLocally: readBaseBranchRelation({
+          currentBranch: "feature",
+          baseRef: "refs/remotes/upstream/release",
+          baseRefBranch: { branch: "release", remote: "upstream", isCurrent: false },
+        }).canMergeLocally,
         baseRefLabel: "upstream/release",
         aheadCount: 1,
         behindBaseCount: 1,
@@ -277,7 +363,11 @@ describe("git-actions-policy", () => {
       createInput({
         isPaseoOwnedWorktree: true,
         isOnBaseBranch: false,
-        canMergeLocally: canMergeIntoLocalBase("release", "refs/remotes/origin/release"),
+        canMergeLocally: readBaseBranchRelation({
+          currentBranch: "release",
+          baseRef: "refs/remotes/origin/release",
+          baseRefBranch: { branch: "release", remote: "origin", isCurrent: false },
+        }).canMergeLocally,
         baseRefLabel: "release",
         aheadCount: 1,
         behindBaseCount: 1,
@@ -294,7 +384,11 @@ describe("git-actions-policy", () => {
     const actions = buildGitActions(
       createInput({
         isPaseoOwnedWorktree: true,
-        isOnBaseBranch: isCurrentBranchBase("release", "refs/remotes/origin/release"),
+        isOnBaseBranch: readBaseBranchRelation({
+          currentBranch: "release",
+          baseRef: "refs/remotes/origin/release",
+          baseRefBranch: { branch: "release", remote: "origin", isCurrent: false },
+        }).isOnBaseBranch,
         baseRefLabel: "release",
         behindBaseCount: 1,
         aheadOfOrigin: null,

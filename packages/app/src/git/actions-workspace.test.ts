@@ -77,4 +77,16 @@ describe("selectGitActionsWorkspace", () => {
 
     expect(workspace?.id).toBe("ws-b");
   });
+
+  it("falls back to the workspace when Windows checkout paths differ in spelling", () => {
+    seed([createWorkspace("ws-win", "F:/repo")]);
+
+    const workspace = selectGitActionsWorkspace(useSessionStore.getState(), {
+      serverId: SERVER_ID,
+      workspaceId: null,
+      workspaceDirectory: "f:\\repo\\",
+    });
+
+    expect(workspace?.id).toBe("ws-win");
+  });
 });
