@@ -1,4 +1,6 @@
 import { transformSync } from "@babel/core";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
@@ -173,6 +175,56 @@ describe("GPUI release babel config", () => {
     expect(code).toContain("__resolveStyle");
     expect(code).toMatch(/__useStyleSubscription\)\(.*headerIconSlotStyle/);
     expect(code).toMatch(/__resolveStyle\)\(.*headerIconSlotStyle\.slot\)/);
+  });
+
+  test("invalidates re-exported stylesheet cache in the same process when the underlying stylesheet changes", () => {
+    const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-babel-reexport-"));
+    try {
+      const baseFile = path.join(tmpRoot, "base.ts");
+      const reexportFile = path.join(tmpRoot, "reexport.ts");
+      const consumerFile = path.join(tmpRoot, "consumer.tsx");
+      const consumerSource = `
+        import React from "react";
+        import { View } from "react-native";
+        import { cardStyles } from "./reexport";
+        export function CardView() {
+          return <View style={cardStyles.box} />;
+        }
+      `;
+
+      writeFileSync(
+        baseFile,
+        `import { StyleSheet } from "react-native";\nexport const cardStyles = StyleSheet.create({ box: { flex: 1 } });\n`,
+      );
+      writeFileSync(reexportFile, `export { cardStyles } from "./base";\n`);
+      writeFileSync(consumerFile, consumerSource);
+
+      const pluginPath = path.join(GPUI_DIR, "babel-unistyles-plugin.js");
+      const runTransform = () =>
+        transformSync(consumerSource, {
+          filename: consumerFile,
+          babelrc: false,
+          configFile: false,
+          presets: [[require.resolve("babel-preset-expo"), { unstable_transformImportMeta: true }]],
+          plugins: [[pluginPath, { root: tmpRoot }]],
+        })?.code ?? "";
+
+      const first = runTransform();
+      expect(first).not.toContain("__useStyleSubscription");
+
+      writeFileSync(
+        baseFile,
+        `import { StyleSheet } from "react-native-unistyles";\nexport const cardStyles = StyleSheet.create((t) => ({ box: { backgroundColor: t.colors.bg } }));\n`,
+      );
+      const future = new Date(Date.now() + 5_000);
+      utimesSync(baseFile, future, future);
+
+      const second = runTransform();
+      expect(second).toContain("__useStyleSubscription");
+      expect(second).toMatch(/__useStyleSubscription\)\(.*cardStyles/);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   test("leaves plain non-unistyles files untouched", () => {

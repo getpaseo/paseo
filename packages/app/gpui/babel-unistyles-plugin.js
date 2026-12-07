@@ -170,12 +170,12 @@ function collectAstDeclarationStyles(body, styleSheetLocalNames, localStyleBindi
   }
 }
 
-function addExportedReExports(stmt, filePath, appRoot, visited, exportedKinds) {
+function addExportedReExports(stmt, filePath, appRoot, visited, depsOut, exportedKinds) {
   const source = stmt.source?.value;
   if (!source || !isLocalImport(source)) return;
   const resolved = resolveLocalModulePath(source, filePath, appRoot);
   if (!resolved) return;
-  const targetExports = collectFileUnistylesExports(resolved, appRoot, visited);
+  const targetExports = collectFileUnistylesExports(resolved, appRoot, visited, depsOut);
   if (t.isExportAllDeclaration(stmt)) {
     for (const [name, kind] of targetExports) exportedKinds.set(name, kind);
     return;
@@ -216,12 +216,13 @@ function addStatementExports(
   filePath,
   appRoot,
   visited,
+  depsOut,
   styleSheetLocalNames,
   localStyleBindings,
   exportedKinds,
 ) {
   if (t.isExportAllDeclaration(stmt) || (t.isExportNamedDeclaration(stmt) && stmt.source)) {
-    addExportedReExports(stmt, filePath, appRoot, visited, exportedKinds);
+    addExportedReExports(stmt, filePath, appRoot, visited, depsOut, exportedKinds);
     return;
   }
   if (t.isExportDefaultDeclaration(stmt)) {
@@ -258,6 +259,7 @@ function collectAstImports(
   filePath,
   appRoot,
   visited,
+  depsOut,
   styleSheetLocalNames,
   localStyleBindings,
 ) {
@@ -273,29 +275,50 @@ function collectAstImports(
     if (!target) continue;
     copyMatchingSpecifiers(
       stmt.specifiers,
-      collectFileUnistylesExports(target, appRoot, visited),
+      collectFileUnistylesExports(target, appRoot, visited, depsOut),
       localStyleBindings,
     );
   }
 }
 
-function collectFileUnistylesExports(filePath, appRoot, visited = new Set()) {
-  let stat;
+function getMtimeMs(filePath) {
   try {
-    stat = fs.statSync(filePath);
+    return fs.statSync(filePath).mtimeMs;
   } catch {
-    return new Map();
+    return -1;
   }
+}
+
+function isCacheEntryFresh(entry) {
+  for (const [depPath, depMtime] of entry.deps) {
+    if (getMtimeMs(depPath) !== depMtime) return false;
+  }
+  return true;
+}
+
+function mergeDeps(targetMap, sourceMap) {
+  if (!targetMap) return;
+  for (const [k, v] of sourceMap) targetMap.set(k, v);
+}
+
+function collectFileUnistylesExports(filePath, appRoot, visited = new Set(), parentDeps = null) {
+  const mtimeMs = getMtimeMs(filePath);
+  if (mtimeMs < 0) return new Map();
 
   const cached = moduleExportCache.get(filePath);
-  if (cached && cached.mtimeMs === stat.mtimeMs) return cached.exports;
+  if (cached && cached.mtimeMs === mtimeMs && isCacheEntryFresh(cached)) {
+    mergeDeps(parentDeps, cached.deps);
+    return cached.exports;
+  }
   if (visited.has(filePath)) return new Map();
   visited.add(filePath);
 
+  const ownDeps = new Map([[filePath, mtimeMs]]);
   const code = fs.readFileSync(filePath, "utf8");
   if (!code.includes("StyleSheet") && !/\bfrom\s+["'](?:\.|@\/)/.test(code)) {
     const empty = new Map();
-    moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: empty });
+    moduleExportCache.set(filePath, { mtimeMs, deps: ownDeps, exports: empty });
+    mergeDeps(parentDeps, ownDeps);
     return empty;
   }
 
@@ -309,6 +332,7 @@ function collectFileUnistylesExports(filePath, appRoot, visited = new Set()) {
     filePath,
     appRoot,
     visited,
+    ownDeps,
     styleSheetLocalNames,
     localStyleBindings,
   );
@@ -319,13 +343,15 @@ function collectFileUnistylesExports(filePath, appRoot, visited = new Set()) {
       filePath,
       appRoot,
       visited,
+      ownDeps,
       styleSheetLocalNames,
       localStyleBindings,
       exportedKinds,
     );
   }
 
-  moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: exportedKinds });
+  moduleExportCache.set(filePath, { mtimeMs, deps: ownDeps, exports: exportedKinds });
+  mergeDeps(parentDeps, ownDeps);
   return exportedKinds;
 }
 
