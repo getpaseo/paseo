@@ -1616,6 +1616,31 @@ describe("stream reducer canonical tool calls", () => {
     );
   });
 
+  it("settles an unconfirmed compaction without adding a second row", () => {
+    const state = hydrateStreamState([
+      {
+        event: compactionTimeline("loading", "auto"),
+        timestamp: new Date("2025-01-01T10:50:00Z"),
+      },
+      {
+        event: {
+          type: "timeline",
+          provider: "codex",
+          item: { type: "compaction", status: "completed", confirmed: false },
+        },
+        timestamp: new Date("2025-01-01T10:50:01Z"),
+      },
+      {
+        event: { type: "turn_failed", provider: "codex", error: "Compaction failed" },
+        timestamp: new Date("2025-01-01T10:50:02Z"),
+      },
+    ]);
+
+    expect(state.filter((item) => item.kind === "compaction")).toEqual([
+      expect.objectContaining({ status: "completed", confirmed: false, trigger: "auto" }),
+    ]);
+  });
+
   it("renders Claude TodoWrite as todo_list and suppresses tool call badge", () => {
     const state = hydrateStreamState([
       {

@@ -483,6 +483,7 @@ export const ko: TranslationResources = {
       reasonCharBudget: "문자 수 제한",
     },
     compaction: {
+      unconfirmed: "컨텍스트 압축 여부 미확인",
       loading: "압축하는 중...",
       auto: "컨텍스트가 자동으로 압축되었습니다",
       manual: "컨텍스트가 수동으로 압축되었습니다",

@@ -486,6 +486,7 @@ export const ru: TranslationResources = {
       reasonCharBudget: "лимит символов",
     },
     compaction: {
+      unconfirmed: "Сжатие контекста не подтверждено",
       loading: "Сжатие контекста...",
       auto: "Контекст сжат автоматически",
       manual: "Контекст сжат вручную",

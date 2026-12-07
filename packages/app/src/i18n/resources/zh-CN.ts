@@ -482,6 +482,7 @@ export const zhCN: TranslationResources = {
       reasonCharBudget: "字符预算限制",
     },
     compaction: {
+      unconfirmed: "尚未确认上下文压缩",
       loading: "正在压缩...",
       auto: "上下文已自动压缩",
       manual: "上下文已手动压缩",

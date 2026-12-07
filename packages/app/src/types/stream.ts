@@ -572,6 +572,7 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
       ...advanceTimelinePosition(existing.timelineCursor, retained.timelineCursor),
       status: "completed",
       trigger: retained.trigger ?? existing.trigger,
+      confirmed: retained.confirmed,
       preTokens: retained.preTokens ?? existing.preTokens,
     };
     return next;
@@ -964,6 +965,7 @@ export interface CompactionItem {
   turnId?: string;
   timestamp: Date;
   status: "loading" | "completed";
+  confirmed?: boolean;
   trigger?: "auto" | "manual";
   preTokens?: number;
 }
@@ -1690,6 +1692,7 @@ function reduceTimelineCompaction(
         ...advanceTimelinePosition(existing.timelineCursor, timelineCursor),
         status: "completed",
         trigger: item.trigger ?? existing.trigger,
+        confirmed: item.confirmed,
         preTokens: item.preTokens ?? existing.preTokens,
       };
       return [...state.slice(0, loadingIdx), updated, ...state.slice(loadingIdx + 1)];
@@ -1705,6 +1708,7 @@ function reduceTimelineCompaction(
     timestamp,
     status: item.status,
     trigger: item.trigger,
+    confirmed: item.confirmed,
     preTokens: item.preTokens,
   };
   return [...state, compaction];

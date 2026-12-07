@@ -487,6 +487,7 @@ export const fr: TranslationResources = {
       reasonCharBudget: "limite de caractères",
     },
     compaction: {
+      unconfirmed: "Compression du contexte non confirmée",
       loading: "Compaction…",
       auto: "Contexte compacté automatiquement",
       manual: "Contexte compacté manuellement",

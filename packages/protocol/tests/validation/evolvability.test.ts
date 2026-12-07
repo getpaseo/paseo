@@ -54,6 +54,14 @@ function timelinePage(entries: unknown[]) {
   });
 }
 
+it("preserves an unconfirmed compaction without requiring the field from older daemons", () => {
+  const legacyItem = { type: "compaction", status: "completed" };
+  const unconfirmedItem = { ...legacyItem, confirmed: false };
+  const entries = [timelineEntry(1, legacyItem), timelineEntry(2, unconfirmedItem)];
+
+  expect(entriesOf(validateWSOutboundMessage(timelinePage(entries)))).toEqual(entries);
+});
+
 const assistantEntry = timelineEntry(1, { type: "assistant_message", text: "Before" });
 const futureEntry = timelineEntry(2, { type: "hologram", frames: 3 });
 const laterEntry = timelineEntry(3, { type: "assistant_message", text: "After" });

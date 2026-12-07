@@ -481,6 +481,7 @@ export const en = {
       reasonCharBudget: "character budget",
     },
     compaction: {
+      unconfirmed: "Compaction not confirmed",
       loading: "Compacting...",
       auto: "Context automatically compacted",
       manual: "Context manually compacted",
