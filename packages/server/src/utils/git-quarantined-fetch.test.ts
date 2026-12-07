@@ -252,6 +252,46 @@ describe("runQuarantinedGitFetch: ordinary updates", () => {
     await expectIntact(fx);
   });
 
+  test("handles branch names with a no-break space", async () => {
+    const fx = await createFixture();
+    const name = "topic\u00a0one";
+    await fx.git(fx.work, ["branch", name]);
+    await fx.commit(fx.work, "main2.txt", "main2\n");
+    await fx.pushWork("main", name);
+
+    await runQuarantinedGitFetch(fetchOptions(fx));
+
+    const refs = await remoteTrackingRefs(fx);
+    expect(refs[`refs/remotes/origin/${name}`]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", name]),
+    );
+    expect(refs["refs/remotes/origin/main"]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "main"]),
+    );
+  });
+
+  test("ignores the FETCH_HEAD row for an upstream the refspec does not map", async () => {
+    const fx = await createFixture();
+    await fx.git(fx.work, ["branch", "topic"]);
+    await fx.pushWork("main", "topic");
+    await fx.git(fx.clone, [
+      "config",
+      "remote.origin.fetch",
+      "+refs/heads/topic:refs/remotes/origin/topic",
+    ]);
+    await fx.git(fx.clone, ["config", "branch.main.remote", "origin"]);
+    await fx.git(fx.clone, ["config", "branch.main.merge", "refs/heads/main"]);
+    await fx.git(fx.work, ["checkout", "-q", "topic"]);
+    await fx.commit(fx.work, "topic2.txt", "topic2\n");
+    await fx.pushWork("main", "topic");
+
+    await runQuarantinedGitFetch(fetchOptions(fx));
+
+    expect((await remoteTrackingRefs(fx))["refs/remotes/origin/topic"]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "topic"]),
+    );
+  });
+
   test("handles Unicode branch names", async () => {
     const fx = await createFixture();
     await fx.git(fx.work, ["branch", "feature/日本語-ü"]);

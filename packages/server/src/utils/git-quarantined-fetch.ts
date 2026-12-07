@@ -44,7 +44,7 @@ const QUIET_CONFIG = [
   "-c",
   "fetch.writeCommitGraph=false",
 ];
-const PORCELAIN_ROW = /^([ +\-*t!=]) ([0-9a-f]+) ([0-9a-f]+) (\S+)$/;
+const PORCELAIN_ROW = /^([ +\-*t!=]) ([0-9a-f]+) ([0-9a-f]+) ([^ ]+)$/;
 const PROMOTION_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const PROMOTION_RETRIES = 5;
 const PROMOTION_RETRY_DELAY_MS = 100;
@@ -264,7 +264,8 @@ function parseFetchPorcelain(stdout: string): FetchPlan {
       string,
       string,
     ];
-    if (flag === "=") continue;
+    // Git also reports what it wrote to FETCH_HEAD, such as an upstream no refspec maps.
+    if (flag === "=" || ref === "FETCH_HEAD") continue;
     if (flag === "!") {
       rejected.push(ref);
     } else if (flag === "-") {
