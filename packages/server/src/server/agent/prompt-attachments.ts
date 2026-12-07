@@ -1,11 +1,15 @@
 import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type {
   AgentAttachment,
+  FirstAgentContext,
   UploadedFileAttachment,
   UploadedImage,
 } from "@getpaseo/protocol/messages";
+import type { Logger } from "pino";
 import { readUploadedImageFile } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import { sniffRasterMimeType } from "./image-dimensions.js";
+import { preprocessImages } from "./preprocess-image.js";
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 
@@ -62,8 +66,9 @@ export async function resolveAgentPrompt(input: {
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
+  logger?: Logger;
 }): Promise<ResolvedAgentPrompt> {
-  const resolvedImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
+  const inlineImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
   const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];
   const remainingAttachments: AgentAttachment[] = [];
@@ -75,6 +80,7 @@ export async function resolveAgentPrompt(input: {
     }
   }
 
+  const uploadedPayloads: Array<{ data: string; mimeType: string }> = [];
   if (uploadedImageAttachments.length > 0) {
     if (!input.paseoHome) {
       throw new Error("paseoHome is required to resolve uploaded image attachments.");
@@ -91,19 +97,28 @@ export async function resolveAgentPrompt(input: {
         paseoHome: input.paseoHome,
         uploadedImage,
       });
-      resolvedImages.push({
+      const storedMimeType = sniffRasterMimeType(file.bytes) ?? attachment.mimeType;
+      uploadedPayloads.push({
         data: file.bytes.toString("base64"),
-        mimeType: attachment.mimeType,
+        mimeType: storedMimeType,
       });
       uploadedImages.push({
         ...uploadedImage,
+        mimeType: storedMimeType,
         size: file.size,
         path: file.resolvedPath,
       });
     }
   }
+
+  const combinedImages = [...inlineImages, ...uploadedPayloads];
+  const processedImages =
+    combinedImages.length > 0
+      ? ((await preprocessImages({ images: combinedImages, logger: input.logger })) ?? [])
+      : [];
+
   return {
-    prompt: buildAgentPrompt(input.text, resolvedImages, remainingAttachments),
+    prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
     uploadedImages,
   };
 }
@@ -269,8 +284,12 @@ function padLineNumber(lineNumber: number | null): string {
   return (lineNumber?.toString() ?? "-").padStart(2);
 }
 
+export type WorkspaceNamingContext = FirstAgentContext & { imageCount?: number };
+
 export function buildAgentBranchNameSeed(
-  firstAgentContext: { prompt?: string; attachments?: readonly AgentAttachment[] } | undefined,
+  firstAgentContext:
+    | { prompt?: string; imageCount?: number; attachments?: readonly AgentAttachment[] }
+    | undefined,
 ): string | undefined {
   if (!firstAgentContext) {
     return undefined;
@@ -281,6 +300,12 @@ export function buildAgentBranchNameSeed(
     parts.push(["<user-prompt>", prompt, "</user-prompt>"].join("\n"));
   }
   const renderedAttachments: string[] = [];
+  const { imageCount } = firstAgentContext;
+  if (imageCount) {
+    renderedAttachments.push(
+      imageCount === 1 ? "1 image attachment" : String(imageCount) + " image attachments",
+    );
+  }
   for (const attachment of firstAgentContext.attachments ?? []) {
     const rendered = renderPromptAttachmentAsText(attachment).trim();
     if (rendered) {

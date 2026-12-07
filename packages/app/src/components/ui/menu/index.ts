@@ -17,7 +17,7 @@ export {
   type MenuPageDefinition,
   type MenuSurfaceProps,
 } from "./menu-surface";
-export { MenuSubTrigger } from "./menu-sub";
+export { MenuSubTrigger, useMenuSubTrigger, type MenuSubTriggerBinding } from "./menu-sub";
 export {
   MenuCheckboxItem,
   MenuHint,

@@ -18,6 +18,13 @@ async function main() {
     return path.join(release, matches[0]);
   };
   try {
+    if (installedOnly) {
+      const rpmFiles = execFileSync("rpm", ["-qpl", findArtifact(".rpm")], { encoding: "utf8" });
+      if (/^\/usr\/lib\/\.build-id\//m.test(rpmFiles)) {
+        throw new Error("The Paseo RPM claims build-ID paths shared by other Electron packages");
+      }
+    }
+
     process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "installed");
     const helper = fs.statSync("/opt/Paseo/chrome-sandbox");
     if (helper.uid !== 0 || (helper.mode & 0o7777) !== 0o4755) {

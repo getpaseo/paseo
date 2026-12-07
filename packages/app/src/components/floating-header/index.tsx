@@ -2,6 +2,7 @@ import { createContext, useContext, useCallback, useState, useId, type ReactNode
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, PortalHost } from "@gorhom/portal";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { EdgeFade } from "@/components/ui/edge-fade";
 
@@ -74,7 +75,11 @@ export function FloatingHeaderLayout({ header, floating, children }: FloatingHea
           </View>
         </View>
       ) : null}
-      <View style={styles.statusOverlay} pointerEvents="box-none">
+      <View
+        style={styles.statusOverlay}
+        dataSet={WINDOW_OVERLAY_HOST_DATASET}
+        pointerEvents="box-none"
+      >
         <PortalHost name={overlayHostName} />
       </View>
     </View>

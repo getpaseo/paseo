@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect } from "../fixtures";
 import type { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { getServerId } from "./server-id";
 import { expectWorkspaceAbsentFromSidebar } from "./sidebar";
 
@@ -135,12 +136,8 @@ interface SessionRequest {
 }
 
 function parseSessionRequest(message: string | Buffer): SessionRequest | null {
-  try {
-    const envelope = JSON.parse(typeof message === "string" ? message : message.toString("utf8"));
-    return envelope?.type === "session" ? envelope.message : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: SessionRequest }>(message);
+  return envelope?.type === "session" ? (envelope.message ?? null) : null;
 }
 
 export interface GatedTeardown {
@@ -204,25 +201,25 @@ export async function readSidebarListLayout(page: Page): Promise<SidebarListLayo
   });
 }
 
-/**
- * Starts recording the bottom edge of the sidebar list's last row once per painted frame.
- * Resolves with one value per frame after `frameCount` frames.
- */
-export function recordLastRowBottomPerFrame(page: Page, frameCount: number): Promise<number[]> {
+/** Records the last row's positions until the archive toast finishes fading out. */
+export function recordLastRowDuringToastExpiry(page: Page): Promise<number[]> {
   return page.getByTestId(SIDEBAR_LIST).evaluate(
-    (element, count) =>
+    (element) =>
       new Promise<number[]>((resolve) => {
         const bottoms: number[] = [];
         const sample = () => {
           const rows = element.querySelectorAll<HTMLElement>(
             '[data-testid^="sidebar-workspace-row-"],[data-testid^="sidebar-project-row-"]',
           );
-          bottoms.push(Math.max(...Array.from(rows, (row) => row.getBoundingClientRect().bottom)));
-          if (bottoms.length >= count) resolve(bottoms);
-          else requestAnimationFrame(sample);
+          const bottom = Math.max(...Array.from(rows, (row) => row.getBoundingClientRect().bottom));
+          if (bottom !== bottoms.at(-1)) bottoms.push(bottom);
+          if (document.querySelector('[data-testid="workspace-archived-toast"]')) {
+            requestAnimationFrame(sample);
+          } else {
+            resolve(bottoms);
+          }
         };
-        requestAnimationFrame(sample);
+        sample();
       }),
-    frameCount,
   );
 }

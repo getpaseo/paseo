@@ -45,9 +45,14 @@ function summarizeTurn(
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): OverviewSummary {
   const calls: (ToolCallItem | ThoughtItem)[] = [];
+  const countedSources = new Set<string>();
   for (const item of items) {
-    if ((item.kind === "tool_call" || item.kind === "thought") && !isTurnTrigger(item))
-      calls.push(...(getGroupedCalls(item.id) ?? [item]));
+    const source = item.kind === "plugin" ? item.source : item;
+    if (!source || (source.kind !== "tool_call" && source.kind !== "thought")) continue;
+    if (isTurnTrigger(source) || countedSources.has(source.id)) continue;
+    // One source tool call can render as several plugin cards.
+    countedSources.add(source.id);
+    calls.push(...(getGroupedCalls(source.id) ?? [source]));
   }
   return summarizeToolCalls(calls);
 }
@@ -101,7 +106,7 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction";
+  return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {

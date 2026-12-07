@@ -153,71 +153,90 @@ describe("daemon relay config", () => {
     expect(config.relayUseTls).toBe(false);
     expect(config.relayPublicUseTls).toBe(true);
   });
+
+  test("defaults requireProtectedSecurity to true when omitted and honors explicit false opt-out", async () => {
+    const omittedHome = await createPaseoHome({ version: 1 });
+    expect(loadConfig(omittedHome, { env: {} }).relayRequireProtectedSecurity).toBe(true);
+
+    const emptyRelayHome = await createPaseoHome({ version: 1, daemon: { relay: {} } });
+    expect(loadConfig(emptyRelayHome, { env: {} }).relayRequireProtectedSecurity).toBe(true);
+
+    const optOutHome = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { requireProtectedSecurity: false } },
+    });
+    expect(loadConfig(optOutHome, { env: {} }).relayRequireProtectedSecurity).toBe(false);
+
+    const explicitTrueHome = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { requireProtectedSecurity: true } },
+    });
+    expect(loadConfig(explicitTrueHome, { env: {} }).relayRequireProtectedSecurity).toBe(true);
+  });
+
+  test("reloading config returns requireProtectedSecurity to true when removed", async () => {
+    const home = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { requireProtectedSecurity: false } },
+    });
+    const startup = loadConfig(home, { env: {} });
+    expect(startup.relayRequireProtectedSecurity).toBe(false);
+
+    const reloaded = resolveConfigFromPersisted(
+      home,
+      { version: 1, daemon: { relay: {} } },
+      {
+        env: startup.configReload?.env,
+        relayEnabledFallback: startup.configReload?.relayEnabledFallback,
+      },
+    );
+    expect(reloaded.relayRequireProtectedSecurity).toBe(true);
+  });
 });
 
-describe("daemon service proxy config", () => {
+describe("deprecated daemon serviceProxy config", () => {
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  test("loads public base URL from env before persisted config", async () => {
+  test("parses legacy daemon.serviceProxy without crashing and emits a deprecation warning", async () => {
     const home = await createPaseoHome({
       version: 1,
       daemon: {
         serviceProxy: {
-          publicBaseUrl: "https://persisted.example.com",
-        },
-      },
-    });
-
-    const config = loadConfig(home, {
-      env: { PASEO_SERVICE_PROXY_PUBLIC_BASE_URL: "https://env.example.com/" },
-    });
-
-    expect(config.serviceProxy).toEqual({
-      publicBaseUrl: "https://env.example.com",
-      standaloneListen: null,
-    });
-  });
-
-  test("does not synthesize a standalone service listener from enabled true", async () => {
-    const home = await createPaseoHome({
-      version: 1,
-      daemon: { serviceProxy: { enabled: true } },
-    });
-
-    expect(loadConfig(home, { env: {} }).serviceProxy).toEqual({
-      publicBaseUrl: null,
-      standaloneListen: null,
-    });
-  });
-
-  test("enabled false suppresses optional service proxy layers only", async () => {
-    const home = await createPaseoHome({
-      version: 1,
-      daemon: {
-        serviceProxy: {
-          enabled: false,
+          enabled: true,
           listen: "127.0.0.1:9999",
           publicBaseUrl: "https://persisted.example.com",
         },
       },
     });
 
-    expect(loadConfig(home, { env: {} }).serviceProxy).toEqual({
-      publicBaseUrl: null,
-      standaloneListen: null,
-    });
+    const config = loadConfig(home, { env: {} });
+
+    expect(config.deprecatedConfigWarnings).toEqual([
+      "`daemon.serviceProxy` was removed in favor of tunnel providers and is now ignored.",
+    ]);
   });
 
-  test("rejects invalid PASEO_SERVICE_PROXY_PUBLIC_BASE_URL values", async () => {
+  test("ignores legacy PASEO_SERVICE_PROXY_* env vars and records a deprecation warning", async () => {
     const home = await createPaseoHome({ version: 1 });
 
-    expect(() =>
-      loadConfig(home, {
-        env: { PASEO_SERVICE_PROXY_PUBLIC_BASE_URL: "not-a-url" },
-      }),
-    ).toThrow("Invalid PASEO_SERVICE_PROXY_PUBLIC_BASE_URL: not-a-url");
+    const config = loadConfig(home, {
+      env: {
+        PASEO_SERVICE_PROXY_ENABLED: "false",
+        PASEO_SERVICE_PROXY_PUBLIC_BASE_URL: "not-even-a-url",
+      },
+    });
+
+    expect(config.deprecatedConfigWarnings).toEqual([
+      "PASEO_SERVICE_PROXY_ENABLED, PASEO_SERVICE_PROXY_PUBLIC_BASE_URL were removed in favor of tunnel providers and are now ignored.",
+    ]);
+  });
+
+  test("emits no deprecation warnings when serviceProxy config and env vars are absent", async () => {
+    const home = await createPaseoHome({ version: 1 });
+
+    expect(loadConfig(home, { env: {} }).deprecatedConfigWarnings).toEqual([]);
   });
 });
 

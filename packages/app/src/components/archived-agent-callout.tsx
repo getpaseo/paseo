@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { View, Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { ArchiveRestore } from "lucide-react-native";
+import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { FOOTER_HEIGHT } from "@/constants/layout";
@@ -81,6 +81,7 @@ export function ArchivedAgentCallout({
   agentId,
   isWorkspaceRestoring = false,
 }: ArchivedAgentCalloutProps) {
+  const { t } = useTranslation();
   const targetKey = `${serverId}:${agentId}`;
   const toast = useToast();
   const { unarchive, isUnarchiving, canUnarchive } = useUnarchiveAgent({ serverId, agentId });
@@ -110,7 +111,15 @@ export function ArchivedAgentCallout({
     const attemptKey = targetKey;
     setUnarchiveErrorState(null);
     try {
-      await unarchive();
+      await unarchive({
+        onRefreshed: (refreshed) => {
+          if (refreshed.historyDiverged) {
+            toast.show(t("workspace.tabs.toasts.reloadedAgentHistoryDiverged"), {
+              variant: "warning",
+            });
+          }
+        },
+      });
     } catch (error) {
       deliverUnarchiveError({
         error,
@@ -121,7 +130,7 @@ export function ArchivedAgentCallout({
         onToastError: toast.error,
       });
     }
-  }, [canUnarchive, targetKey, toast, unarchive]);
+  }, [canUnarchive, t, targetKey, toast, unarchive]);
 
   return (
     <KeyboardTranslateView style={styles.container}>
