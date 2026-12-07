@@ -669,12 +669,16 @@ export class WorkspaceDirectory {
   }
 
   async listObservationTargets(): Promise<
-    Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">[]
+    Pick<
+      WorkspaceDescriptorPayload,
+      "id" | "workspaceDirectory" | "workspaceKind" | "projectRootPath"
+    >[]
   > {
     const [workspaces, projects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    const projectRoots = new Map(projects.map((project) => [project.projectId, project.rootPath]));
     return activeWorkspaceRecords(workspaces, projects)
       .filter(
         (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
@@ -683,6 +687,7 @@ export class WorkspaceDirectory {
         id: workspace.workspaceId,
         workspaceDirectory: workspace.cwd,
         workspaceKind: workspace.kind,
+        projectRootPath: projectRoots.get(workspace.projectId) ?? workspace.cwd,
       }));
   }
 
