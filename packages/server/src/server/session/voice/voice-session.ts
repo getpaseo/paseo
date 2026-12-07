@@ -377,6 +377,8 @@ export class VoiceSession {
       try {
         await this.host.loadAgent(id);
         const context = await this.host.readGptVoiceContext?.(id);
+        controller.signal.throwIfAborted();
+        if (this.liveController !== controller) throw new Error("Voice call was superseded");
         const callbacks: GptLiveCallbacks = {
           delegate: async (text, reportProgress) => {
             if (controller.signal.aborted || !this.host.runVoiceRequest)
@@ -423,7 +425,7 @@ export class VoiceSession {
           : undefined;
         const call = direct ?? (await openGptLive(callbacks, controller.signal, context));
         sdpAnswer = direct?.answer;
-        if (controller.signal.aborted || this.closed) {
+        if (this.liveController !== controller || controller.signal.aborted || this.closed) {
           call.close();
           throw new Error("Voice call ended");
         }

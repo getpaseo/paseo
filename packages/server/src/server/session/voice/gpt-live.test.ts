@@ -31,3 +31,21 @@ test("serializes distinct delegations and ignores repeats", async () => {
       .map((message) => message.delegation_item_id),
   ).toEqual(["1", "2"]);
 });
+
+test("does not dispatch queued work after the call is aborted", async () => {
+  let finishFirst!: (text: string) => void;
+  const firstResult = new Promise<string>((resolve) => {
+    finishFirst = resolve;
+  });
+  const delegate = vi.fn().mockReturnValue(firstResult);
+  const controller = new AbortController();
+  const receive = createGptVoiceDelegationHandler(delegate, vi.fn(), controller.signal);
+  const first = receive(delegation("1", "first request"));
+  const second = receive(delegation("2", "second request"));
+  await Promise.resolve();
+  expect(delegate).toHaveBeenCalledTimes(1);
+  controller.abort();
+  finishFirst("done");
+  await Promise.all([first, second]);
+  expect(delegate).toHaveBeenCalledTimes(1);
+});

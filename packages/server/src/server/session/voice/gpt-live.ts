@@ -83,11 +83,13 @@ async function createVoiceCall(
 export function createGptVoiceDelegationHandler(
   delegate: GptLiveCallbacks["delegate"],
   send: (event: string) => void,
+  signal?: AbortSignal,
 ) {
   const seen = new Set<string>();
   let pending = 0;
   let tail = Promise.resolve();
   return (event: unknown) => {
+    if (signal?.aborted) return;
     const request = delegation.safeParse(event);
     if (!request.success) return;
     const { id, content } = request.data.item;
@@ -110,6 +112,10 @@ export function createGptVoiceDelegationHandler(
     if (pending++)
       append("commentary", "The agent will handle this request after its current work.");
     const run = async () => {
+      if (signal?.aborted) {
+        pending--;
+        return;
+      }
       let lastProgress = 0;
       const reportProgress = () => {
         if (Date.now() - lastProgress < 15000) return;
@@ -117,6 +123,8 @@ export function createGptVoiceDelegationHandler(
         append("commentary", "The agent is working. Keep listening for follow-up requests.");
       };
       const heartbeat = setInterval(reportProgress, 20000);
+      const stopHeartbeat = () => clearInterval(heartbeat);
+      signal?.addEventListener("abort", stopHeartbeat, { once: true });
       try {
         const text = await delegate(prompt, reportProgress);
         append(
@@ -129,7 +137,8 @@ export function createGptVoiceDelegationHandler(
           "The agent could not complete that request. Check the conversation in Paseo.",
         );
       } finally {
-        clearInterval(heartbeat);
+        stopHeartbeat();
+        signal?.removeEventListener("abort", stopHeartbeat);
         pending--;
       }
     };
@@ -173,9 +182,13 @@ export async function openDirectGptLive(
     socket.close();
   };
   signal.addEventListener("abort", close, { once: true });
-  const handle = createGptVoiceDelegationHandler(callbacks.delegate, (event) => {
-    if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
-  });
+  const handle = createGptVoiceDelegationHandler(
+    callbacks.delegate,
+    (event) => {
+      if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
+    },
+    signal,
+  );
   socket.on("message", (data) => {
     if (closing) return;
     const event = parseVoiceEvent(data.toString());
@@ -278,9 +291,13 @@ export async function openGptLive(
       ready.reject(new Error("GPT voice disconnected."));
       if (!closed) callbacks.disconnected();
     });
-    const handle = createGptVoiceDelegationHandler(callbacks.delegate, (event) => {
-      if (!closed && channel.readyState === "open") channel.send(event);
-    });
+    const handle = createGptVoiceDelegationHandler(
+      callbacks.delegate,
+      (event) => {
+        if (!closed && channel.readyState === "open") channel.send(event);
+      },
+      signal,
+    );
     channel.addEventListener("message", ({ data }) => {
       if (closed || typeof data !== "string") return;
       const event = parseVoiceEvent(data);
