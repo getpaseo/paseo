@@ -828,6 +828,49 @@ async function startStatusNoticeTurnTest(): Promise<{
   return { appServer, session, events, terminalEvent };
 }
 
+function hooksListResponse(
+  trustStatuses: string[],
+  options: { disabled?: string[] } = {},
+): Record<string, unknown> {
+  const hook = (trustStatus: string, enabled: boolean, index: number) => ({
+    key: `project:/workspace/project/.codex/hooks.json:session_start:0:${index}`,
+    eventName: "sessionStart",
+    handlerType: "command",
+    command: "echo hook",
+    async: false,
+    source: trustStatus === "managed" ? "system" : "project",
+    enabled,
+    isManaged: trustStatus === "managed",
+    currentHash: `sha256:${index}`,
+    trustStatus,
+  });
+  return {
+    data: [
+      {
+        cwd: "/workspace/project",
+        hooks: [
+          ...trustStatuses.map((status, index) => hook(status, true, index)),
+          ...(options.disabled ?? []).map((status, index) =>
+            hook(status, false, trustStatuses.length + index),
+          ),
+        ],
+        warnings: [],
+        errors: [],
+      },
+    ],
+  };
+}
+
+function collectNotices(session: AgentSession): string[] {
+  const notices: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "timeline" && event.item.type === "notification") {
+      notices.push(describeStatusNotice(event));
+    }
+  });
+  return notices;
+}
+
 function describeStatusNotice(event: AgentStreamEvent): string {
   if (event.type !== "timeline") {
     return event.type;
@@ -7745,6 +7788,139 @@ describe("Codex app-server provider", () => {
         "warning: Falling back from WebSockets to HTTPS transport.",
         "turn_completed",
       ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("warns once when a new Codex thread skips hooks that need review", async () => {
+    const appServer = createFakeCodexAppServer({
+      "hooks/list": () => hooksListResponse(["untrusted", "modified", "trusted", "managed"]),
+      "thread/loaded/list": () => ({ data: ["thread-1"] }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }));
+    // The agent manager reads runtime info, which starts the thread, before it subscribes.
+    await session.getRuntimeInfo();
+    const notices = collectNotices(session);
+    const firstTurnCompleted = new Promise<void>((resolve) => {
+      session.subscribe((event) => {
+        if (event.type === "turn_completed") resolve();
+      });
+    });
+
+    try {
+      await session.startTurn("first");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "codex-turn-1" });
+      appServer.completeTurn();
+      await firstTurnCompleted;
+      await session.startTurn("second");
+
+      expect(notices).toEqual([
+        "warning: 2 Codex hooks are new or changed and were skipped. Codex runs them only after you trust them: run `codex` in a terminal in this project and use /hooks to review them.",
+      ]);
+      expect(
+        appServer
+          .requests()
+          .filter((request) => request.method === "hooks/list")
+          .map((request) => request.params),
+      ).toEqual([{ threadId: "thread-1" }]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keeps Codex warnings sent while a new thread starts before anyone subscribes", async () => {
+    const configWarning = "Codex is ignoring 1 unrecognized configuration setting.";
+    const appServer = createFakeCodexAppServer({
+      "thread/start": () => {
+        appServer.warns({ threadId: "thread-1", message: configWarning });
+        return { thread: { id: "thread-1" } };
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }));
+
+    try {
+      await session.getRuntimeInfo();
+      const notices = collectNotices(session);
+
+      expect(notices).toEqual([`warning: ${configWarning}`]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("warns when a resumed Codex thread skips a hook that needs review", async () => {
+    const appServer = createFakeCodexAppServer({
+      "hooks/list": () => hooksListResponse(["modified"]),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+
+    const session = await provider.resumeSession({ sessionId: "saved-thread" });
+    const notices = collectNotices(session);
+
+    try {
+      expect(notices).toEqual([
+        "warning: 1 Codex hook is new or changed and was skipped. Codex runs them only after you trust them: run `codex` in a terminal in this project and use /hooks to review them.",
+      ]);
+      expect(
+        appServer
+          .requests()
+          .filter((request) => request.method === "hooks/list")
+          .map((request) => request.params),
+      ).toEqual([{ threadId: "saved-thread" }]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("ignores disabled hooks when warning about hooks that need review", async () => {
+    const appServer = createFakeCodexAppServer({
+      "hooks/list": () => hooksListResponse(["trusted"], { disabled: ["untrusted", "modified"] }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    const notices = collectNotices(session);
+
+    try {
+      await session.startTurn("first");
+
+      expect(notices).toEqual([]);
+      expect(appServer.requests().some((request) => request.method === "hooks/list")).toBe(true);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("starts the turn without a warning when Codex cannot list hooks", async () => {
+    const appServer = createFakeCodexAppServer({
+      "hooks/list": () => ({
+        __jsonRpcError: { code: -32601, message: "Method not found: hooks/list" },
+      }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    const notices = collectNotices(session);
+
+    try {
+      await session.startTurn("first");
+
+      expect(notices).toEqual([]);
+      expect(appServer.requests().map((request) => request.method)).toContain("turn/start");
       appServer.assertNoErrors();
     } finally {
       await session.close();
