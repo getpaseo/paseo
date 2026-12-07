@@ -12,6 +12,9 @@ import {
   KIMI_ACCOUNTS,
   KIMI_BASE_MODELS,
   parseModelId,
+  resolveKimiAccounts,
+  type KimiAccount,
+  type ResolvedKimiAccount,
 } from "./accounts.js";
 
 /**
@@ -37,7 +40,7 @@ const MISSING_LAUNCH =
  * daemon reused its cached native-model catalog. Bump this version when the
  * catalog shape changes to force a fresh cache.
  */
-export const CACHE_KEY_NAMESPACE = "kimi-code-multi:v1";
+export const CACHE_KEY_NAMESPACE = "kimi-code-multi:v2";
 
 /** Native base model this plugin knows how to split into A/B accounts. */
 const CONTROLLED_BASE_IDS = new Set(KIMI_BASE_MODELS.map((base) => base.id));
@@ -50,14 +53,17 @@ const CONTROLLED_BASE_IDS = new Set(KIMI_BASE_MODELS.map((base) => base.id));
  * offers an unmarked model with no account home. Modes and global catalog
  * settings are kept.
  */
-export function buildKimiCatalog(peer: ProviderCatalog): ProviderCatalog {
+export function buildKimiCatalog(
+  peer: ProviderCatalog,
+  accounts: readonly KimiAccount[] = KIMI_ACCOUNTS,
+): ProviderCatalog {
   const peerById = new Map(peer.models.map((model) => [model.id, model]));
   const models: ProviderModel[] = [];
   let first = true;
 
   for (const base of KIMI_BASE_MODELS) {
     const peerModel = peerById.get(base.id);
-    for (const account of KIMI_ACCOUNTS) {
+    for (const account of accounts) {
       models.push({
         id: `${base.id}@${account.key}`,
         label: peerModel?.label ?? base.label,
@@ -77,8 +83,8 @@ export function buildKimiCatalog(peer: ProviderCatalog): ProviderCatalog {
   // Default model: remap a controlled peer default onto its A row; an
   // uncontrolled peer default falls back to the first A row instead.
   let defaultModel: string | undefined = models[0]?.id;
-  if (peer.defaultModel && CONTROLLED_BASE_IDS.has(peer.defaultModel)) {
-    defaultModel = `${peer.defaultModel}@${KIMI_ACCOUNTS[0].key}`;
+  if (peer.defaultModel && CONTROLLED_BASE_IDS.has(peer.defaultModel) && accounts[0]) {
+    defaultModel = `${peer.defaultModel}@${accounts[0].key}`;
   }
 
   return {
@@ -91,11 +97,23 @@ export function buildKimiCatalog(peer: ProviderCatalog): ProviderCatalog {
   };
 }
 
-const catalogTransformer: AcpTransformer = {
-  discover(catalog) {
-    return buildKimiCatalog(catalog);
-  },
-};
+export interface KimiCatalogDiscovery {
+  catalog: ProviderCatalog;
+  accounts: ResolvedKimiAccount[];
+}
+
+export interface DiscoverKimiCatalogOptions {
+  env?: NodeJS.ProcessEnv;
+  fetchApi?: typeof fetch;
+}
+
+export async function discoverKimiCatalog(
+  peer: ProviderCatalog,
+  { env = process.env, fetchApi = fetch }: DiscoverKimiCatalogOptions = {},
+): Promise<KimiCatalogDiscovery> {
+  const accounts = await resolveKimiAccounts({ env, fetchApi });
+  return { catalog: buildKimiCatalog(peer, accounts), accounts };
+}
 
 export interface ManagedKimiProvider extends ProviderRegistration {
   dispose(): Promise<void>;
@@ -115,7 +133,10 @@ export interface ManagedKimiProvider extends ProviderRegistration {
  *  - `close()` releases the per-session child; `dispose()` closes every tracked
  *    connection on plugin shutdown.
  */
-export function wrapKimiProvider(delegate: ProviderRegistration): ManagedKimiProvider {
+export function wrapKimiProvider(
+  delegate: ProviderRegistration,
+  getAccounts: () => readonly KimiAccount[] = () => KIMI_ACCOUNTS,
+): ManagedKimiProvider {
   const tracked = new Set<ProviderConnection>();
 
   const wrapConnection = (base: ProviderConnection): ProviderConnection => {
@@ -126,7 +147,7 @@ export function wrapKimiProvider(delegate: ProviderRegistration): ManagedKimiPro
       onEvent: (listener) => base.onEvent(listener),
       async send(input: ProviderInput) {
         if (input.type === "session.open") {
-          const { base: nativeModel, account } = parseModelId(input.config.model);
+          const { base: nativeModel, account } = parseModelId(input.config.model, getAccounts());
           const env = {
             ...input.config.env,
             KIMI_CODE_HOME: account.home,
@@ -173,6 +194,14 @@ export function wrapKimiProvider(delegate: ProviderRegistration): ManagedKimiPro
 
 /** Build the registered Kimi Code provider. */
 export function createKimiCodeProvider(): ManagedKimiProvider {
+  let accounts: readonly KimiAccount[] = KIMI_ACCOUNTS;
+  const catalogTransformer: AcpTransformer = {
+    async discover(peer) {
+      const discovered = await discoverKimiCatalog(peer);
+      accounts = discovered.accounts;
+      return discovered.catalog;
+    },
+  };
   const delegate = runAcpProvider({
     id: KIMI_PROVIDER_ID,
     label: KIMI_PROVIDER_LABEL,
@@ -182,5 +211,5 @@ export function createKimiCodeProvider(): ManagedKimiProvider {
     transformers: [catalogTransformer],
     acpOptions: { perModelThinkingOptions: true },
   });
-  return wrapKimiProvider(delegate);
+  return wrapKimiProvider(delegate, () => accounts);
 }

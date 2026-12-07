@@ -22,10 +22,10 @@ The same plugin also registers a **Kimi Code** provider (`id: kimi`, label `Kimi
 as `kimi acp`), so both CLI homes appear as model rows inside one selector entry instead of one
 provider per home:
 
-| Account key | Label  | Home                 |
-| ----------- | ------ | -------------------- |
-| `a`         | Kimi A | `$HOME/.kimi-code`   |
-| `b`         | Kimi B | `$HOME/.kimi-code-b` |
+| Account key | Fallback label | Home                 |
+| ----------- | -------------- | -------------------- |
+| `a`         | Kimi A         | `$HOME/.kimi-code`   |
+| `b`         | Kimi B         | `$HOME/.kimi-code-b` |
 
 - Each base model — `kimi-code/k3`, `kimi-code/k3.1-pro`, `kimi-code/k3.1-pro-highspeed` — is
   listed once per account as `<baseModelId>@<accountKey>`. Thinking options, default thinking
@@ -35,13 +35,12 @@ provider per home:
 - On `session.open` the `@<accountKey>` suffix is stripped before the CLI sees the model id, and
   `KIMI_CODE_HOME` is set to that account's home. Every other variable in the session env is
   preserved.
-- The catalog cache key is namespaced (`kimi-code-multi:v1`), so the daemon does not reuse the
+- The catalog cache key is namespaced (`kimi-code-multi:v2`), so the daemon does not reuse the
   native `kimi` catalog.
 
-The usage cards and the provider share the same homes, but not the same lookup: the cards come
-from discovery, while the provider's home table is fixed. Remove any `agents.providers.kimi` or
-`agents.providers.kimi-b` override from `config.json`; a config provider with the same id shadows
-this one.
+The usage cards and the provider share the same discovered homes and display names. Remove any
+`agents.providers.kimi` or `agents.providers.kimi-b` override from `config.json`; a config provider
+with the same id shadows this one.
 
 ## Multiple accounts
 
@@ -62,9 +61,10 @@ Accounts are identified by home, not by token:
   `default` stays reserved for `KIMI_TOKEN`/`KIMI_API_KEY`.
 - Two homes holding the same access token are merged into one card, so a copied home does not
   produce a duplicate.
-- The default home has no label. Sibling homes use a readable label (`~/.kimi-code-b` becomes
-  `Kimi B`); other custom homes use their directory name. A numeric suffix is added when two
-  labels collide.
+- Display names prefer an explicit `displayName` in the existing account table, then the `/me`
+  response's `nickname`, `username`, and `user_id`, then the original home label. Sibling homes use
+  a readable label (`~/.kimi-code-b` becomes `Kimi B`); other custom homes use their directory name.
+  Duplicate names append the last four characters of `user_id`, or `(2)` when no ID is available.
 
 ## Setup: add a second Kimi login
 
@@ -77,41 +77,20 @@ KIMI_CODE_HOME=$HOME/.kimi-code-b kimi login
 Keep it on one line: `KIMI_CODE_HOME` only applies to that command, so the login lands in
 `$HOME/.kimi-code-b/credentials/` and your existing login is untouched.
 
-### 2. Give Paseo a provider for that login
+### 2. Start and verify
 
-Add an alias to `$HOME/.paseo/config.json` (or `$PASEO_HOME/config.json`):
-
-```json
-{
-  "agents": {
-    "providers": {
-      "kimi-b": {
-        "extends": "acp",
-        "label": "Kimi Code (B)",
-        "command": ["kimi", "acp"],
-        "env": {
-          "KIMI_CODE_HOME": "$HOME/.kimi-code-b"
-        },
-        "shownModels": ["kimi-code/k3", "kimi-code/k3.1-pro", "kimi-code/kimi-for-coding"]
-      }
-    }
-  }
-}
-```
-
-`env` values are passed to the CLI verbatim, so replace `$HOME` with the output of `echo $HOME`
-before saving. `shownModels` is optional; drop it to show every model the CLI advertises.
-
-### 3. Reload and verify
+Start Paseo with this plugin version. The default sibling scan finds both homes; no provider alias
+is needed. Do not add `agents.providers.kimi` or `agents.providers.kimi-b` overrides because they
+shadow the plugin provider.
 
 ```bash
-paseo reload
-paseo usage --refresh
-paseo usage ls
+paseo provider models kimi
+paseo usage ls --refresh
 ```
 
-The first command reloads `config.json` without restarting the daemon. The last two should list
-one row per login, with `Kimi B` visible as its own card.
+The first command lists each base model once per account with `@a`/`@b` suffixes. Provider rows and
+usage cards show the same profile names from `/me`, falling back to `Kimi A`/`Kimi B` when no
+profile name is available.
 
 ## Keeping tokens fresh
 

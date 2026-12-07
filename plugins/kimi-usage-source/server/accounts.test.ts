@@ -1,11 +1,8 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, test } from "vitest";
-import {
-  KIMI_ACCOUNTS,
-  parseModelId,
-  resolveSessionEnv,
-} from "./accounts.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { KIMI_ACCOUNTS, parseModelId, resolveKimiAccounts, resolveSessionEnv } from "./accounts.js";
 
 const HOME = homedir();
 const HOME_A = join(HOME, ".kimi-code");
@@ -62,5 +59,109 @@ describe("session env resolution", () => {
   test("does not require an existing env object", () => {
     const env = resolveSessionEnv({ model: undefined });
     expect(env.KIMI_CODE_HOME).toBe(HOME_A);
+  });
+});
+
+describe("account profile names", () => {
+  let root: string;
+  let homes: string[];
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "kimi-accounts-"));
+    homes = [];
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function addHome(name: string, accessToken: string): string {
+    const home = join(root, name);
+    mkdirSync(join(home, "credentials"), { recursive: true });
+    writeFileSync(
+      join(home, "credentials", "kimi-code.json"),
+      JSON.stringify({ access_token: accessToken }),
+    );
+    homes.push(home);
+    return home;
+  }
+
+  function resolve(fetchApi: typeof fetch) {
+    return resolveKimiAccounts({
+      env: { KIMI_CODE_HOMES: homes.join(delimiter) },
+      home: root,
+      fetchApi,
+    });
+  }
+
+  test("prefers the existing account's explicit displayName", async () => {
+    const home = addHome("account", "fake-explicit-token");
+    const fetchApi = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        nickname: "Nickname Fake",
+        username: "Username Fake",
+        user_id: "fake-user-1234",
+      }),
+    );
+
+    const accounts = await resolveKimiAccounts({
+      env: { KIMI_CODE_HOMES: home },
+      home: root,
+      fetchApi,
+      configuredAccounts: [{ key: "a", home, displayName: "Explicit Fake" }],
+    });
+
+    expect(accounts.map((account) => account.label)).toEqual(["Explicit Fake"]);
+  });
+
+  test.each([
+    {
+      profile: {
+        nickname: "Nickname Fake",
+        username: "Username Fake",
+        user_id: "fake-user-1234",
+      },
+      expected: "Nickname Fake",
+    },
+    {
+      profile: { nickname: " ", username: "Username Fake", user_id: "fake-user-1234" },
+      expected: "Username Fake",
+    },
+    {
+      profile: { nickname: null, username: "", user_id: "fake-user-1234" },
+      expected: "fake-user-1234",
+    },
+  ])("resolves the display name from $profile", async ({ profile, expected }) => {
+    addHome("account", `fake-token-${expected}`);
+    const fetchApi = vi.fn<typeof fetch>(async () => Response.json(profile));
+
+    expect((await resolve(fetchApi)).map((account) => account.label)).toEqual([expected]);
+  });
+
+  test("falls back to the original home label when /me fails", async () => {
+    addHome(".kimi-code-b", "fake-failed-profile-token");
+    const fetchApi = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));
+
+    expect((await resolve(fetchApi)).map((account) => account.label)).toEqual(["Kimi B"]);
+  });
+
+  test.each([
+    { secondUserId: "fake-user-5678", expected: "Same Fake (5678)" },
+    { secondUserId: undefined, expected: "Same Fake (2)" },
+  ])("disambiguates duplicate names: $expected", async ({ secondUserId, expected }) => {
+    addHome("first/.kimi-code-b", "fake-first-token");
+    addHome("second/.kimi-code-b", "fake-second-token");
+    const profiles = new Map<string, unknown>([
+      ["Bearer fake-first-token", { nickname: "Same Fake", user_id: "fake-user-1234" }],
+      ["Bearer fake-second-token", { nickname: "Same Fake", user_id: secondUserId }],
+    ]);
+    const fetchApi = vi.fn<typeof fetch>(async (_url, init) =>
+      Response.json(profiles.get(new Headers(init?.headers).get("Authorization") ?? "")),
+    );
+
+    expect((await resolve(fetchApi)).map((account) => account.label)).toEqual([
+      "Same Fake",
+      expected,
+    ]);
   });
 });

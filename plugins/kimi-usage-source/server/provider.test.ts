@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type {
@@ -6,7 +7,13 @@ import type {
   ProviderConnection,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
-import { buildKimiCatalog, CACHE_KEY_NAMESPACE, wrapKimiProvider } from "./provider.js";
+import {
+  buildKimiCatalog,
+  CACHE_KEY_NAMESPACE,
+  discoverKimiCatalog,
+  wrapKimiProvider,
+} from "./provider.js";
+import { discover } from "./usage.js";
 
 const HOME = homedir();
 const HOME_A = join(HOME, ".kimi-code");
@@ -202,6 +209,63 @@ describe("catalog expansion transformer", () => {
   test("uncontrolled peer default model falls back to the first A row", () => {
     const out = buildKimiCatalog({ ...peerCatalog, defaultModel: "kimi-code/k2.8" });
     expect(out.defaultModel).toBe("kimi-code/k3@a");
+  });
+
+  test("shares one /me request and display name with usage discovery", async () => {
+    const root = mkdtempSync(join(tmpdir(), "kimi-provider-profile-"));
+    const accountHome = join(root, ".kimi-code-b");
+    mkdirSync(join(accountHome, "credentials"), { recursive: true });
+    writeFileSync(
+      join(accountHome, "credentials", "kimi-code.json"),
+      JSON.stringify({ access_token: "fake-panel-token" }),
+    );
+    const previous = {
+      KIMI_CODE_HOMES: process.env.KIMI_CODE_HOMES,
+      KIMI_TOKEN: process.env.KIMI_TOKEN,
+      KIMI_API_KEY: process.env.KIMI_API_KEY,
+    };
+    process.env.KIMI_CODE_HOMES = accountHome;
+    delete process.env.KIMI_TOKEN;
+    delete process.env.KIMI_API_KEY;
+    let profileRequests = 0;
+    const fetchApi = vi.fn<typeof fetch>(async (url, init) => {
+      profileRequests += 1;
+      expect(url.toString()).toBe("https://api.kimi.com/coding/v1/me");
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fake-panel-token");
+      return Response.json({ nickname: "Panel Fake", user_id: "fake-panel-user" });
+    });
+
+    try {
+      const usageAccounts = await discover(fetchApi);
+      const discovered = await discoverKimiCatalog(peerCatalog, {
+        env: process.env,
+        fetchApi,
+      });
+
+      expect(usageAccounts.map((account) => account.label)).toEqual(["Panel Fake"]);
+      expect(discovered.catalog.models.map((model) => model.description)).toEqual([
+        "Panel Fake",
+        "Panel Fake",
+        "Panel Fake",
+      ]);
+      expect(discovered.catalog.models.map((model) => model.label)).toEqual([
+        "K3",
+        "K3.1 Pro",
+        "K3.1 Pro Highspeed",
+      ]);
+      expect(discovered.catalog.models.map((model) => model.id)).toEqual([
+        "kimi-code/k3@a",
+        "kimi-code/k3.1-pro@a",
+        "kimi-code/k3.1-pro-highspeed@a",
+      ]);
+      expect(profileRequests).toBe(1);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

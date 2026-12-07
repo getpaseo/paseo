@@ -187,6 +187,31 @@ describe("kimi usage source", () => {
     });
   });
 
+  it("keeps quota available and uses the home label when /me fails", async () => {
+    const selectedHome = join(homeDir, "fake-home");
+    process.env.KIMI_CODE_HOMES = selectedHome;
+    writeKimiCredentials(selectedHome, "fake_profile_failure_token");
+    const requests: string[] = [];
+    fetchApi = vi.fn<typeof fetch>(async (url) => {
+      const endpoint = url.toString();
+      requests.push(endpoint);
+      if (endpoint.endsWith("/me")) return new Response(null, { status: 503 });
+      return jsonResponse({ usage: { limit: "100", remaining: "75" } });
+    });
+
+    const accounts = await discover(fetchApi);
+    const account = accounts[0];
+    if (!account) throw new Error("No configured Kimi account");
+    const report = await fetchUsage(account.input as Parameters<typeof fetchUsage>[0], fetchApi);
+
+    expect(account.label).toBe("fake-home");
+    expect(report).toMatchObject({ status: "available", windows: [{ usedPct: 25 }] });
+    expect(requests).toEqual([
+      "https://api.kimi.com/coding/v1/me",
+      "https://api.kimi.com/coding/v1/usages",
+    ]);
+  });
+
   it("fetches usage from the global deployment for a kimi.ai login", async () => {
     writeKimiCredentials(join(homeDir, ".kimi-code"), "kimi_global_token", {}, GLOBAL_SLOT);
     let requestedUrl: string | null = null;
@@ -209,7 +234,7 @@ describe("kimi usage source", () => {
     writeKimiCredentials(kimiHome, "kimi_stale_token", { expires_at: 1_791_426_752 });
     writeKimiCredentials(kimiHome, "kimi_live_token", { expires_at: 1_793_292_337 }, GLOBAL_SLOT);
 
-    expect(await discover()).toEqual([
+    expect(await discover(fetchApi)).toEqual([
       {
         key: homeKey(kimiHome),
         input: {
@@ -225,7 +250,7 @@ describe("kimi usage source", () => {
     const kimiHome = join(homeDir, ".kimi-code");
     writeKimiCredentials(kimiHome, "expired_default", { expires_at: 1_700_000_000 });
     writeKimiCredentials(kimiHome, "live_global", { expires_at: 2_000_000_000 }, GLOBAL_SLOT);
-    const [account] = await discover();
+    const [account] = await discover(fetchApi);
     if (!account) throw new Error("No configured Kimi account");
     const requests: string[] = [];
 
@@ -253,7 +278,7 @@ describe("kimi usage source", () => {
     );
     writeKimiCredentials(join(homeDir, ".kimi"), "legacy_token", { expires_at: 2_000_000_100 });
 
-    const accounts = await discover();
+    const accounts = await discover(fetchApi);
 
     expect(accounts).toEqual([
       {
@@ -282,7 +307,7 @@ describe("kimi usage source", () => {
     writeKimiCredentials(defaultHome, "default_home_token");
     writeKimiCredentials(secondHome, "second_home_token");
 
-    expect(await discover()).toEqual([
+    expect(await discover(fetchApi)).toEqual([
       {
         key: homeKey(defaultHome),
         input: {
@@ -312,7 +337,7 @@ describe("kimi usage source", () => {
     writeKimiCredentials(altB, "alt_b_token");
     process.env.KIMI_CODE_HOMES = [altA, altB].join(delimiter);
 
-    expect(await discover()).toEqual([
+    expect(await discover(fetchApi)).toEqual([
       {
         key: homeKey(altA),
         label: "alt-a",
@@ -341,10 +366,10 @@ describe("kimi usage source", () => {
     writeKimiCredentials(second, "second_b_token");
     process.env.KIMI_CODE_HOMES = [first, second].join(delimiter);
 
-    const accounts = await discover();
+    const accounts = await discover(fetchApi);
 
     expect(accounts).toHaveLength(2);
-    expect(accounts.map((account) => account.label)).toEqual(["Kimi B", "Kimi B 2"]);
+    expect(accounts.map((account) => account.label)).toEqual(["Kimi B", "Kimi B (2)"]);
   });
 
   it("skips homes without a token and merges duplicate tokens", async () => {
@@ -352,11 +377,13 @@ describe("kimi usage source", () => {
     writeKimiCredentials(defaultHome, "shared_token");
     mkdirSync(join(homeDir, ".kimi-code-empty", "credentials"), { recursive: true });
     writeKimiCredentials(join(homeDir, ".kimi-code-copy"), "shared_token");
+    fetchApi = vi.fn<typeof fetch>(async () => Response.json({ nickname: "Shared Fake" }));
 
-    const accounts = await discover();
+    const accounts = await discover(fetchApi);
 
     expect(accounts).toHaveLength(1);
     expect(accounts[0]?.key).toBe(homeKey(defaultHome));
+    expect(fetchApi).toHaveBeenCalledTimes(1);
   });
 
   it("asks the user to run kimi when the CLI token has expired", async () => {
@@ -438,7 +465,7 @@ describe("kimi usage source", () => {
     const result = await service({ kimiHomeDir: homeDir }).listUsage();
 
     expect(findProvider(result, "kimi").status).toBe("unavailable");
-    expect(usageFetch).toHaveBeenCalledTimes(1);
+    expect(usageFetch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -630,7 +657,7 @@ it("discovery returns a locator when fetch finds kimi credentials", async () => 
       return new Response(null, { status: 401 });
     });
     expect(requested).toBe(true);
-    expect(await discover()).toEqual([
+    expect(await discover(async () => new Response(null, { status: 500 }))).toEqual([
       { key: "default", input: { store: "env", locator: "KIMI_TOKEN" } },
     ]);
   } finally {
@@ -654,7 +681,7 @@ describe("account discovery", () => {
       process.env.HOME = directory;
       process.env.USERPROFILE = directory;
       if (scenario === "unrelated files") await writeFile(join(directory, "unrelated.json"), "{}");
-      expect(await discover()).toEqual([]);
+      expect(await discover(async () => new Response(null, { status: 500 }))).toEqual([]);
     } finally {
       for (const key of Object.keys(process.env)) delete process.env[key];
       Object.assign(process.env, original);
@@ -664,7 +691,7 @@ describe("account discovery", () => {
 });
 
 async function fetchFirst(fetchApi: typeof fetch) {
-  const accounts = await discover();
+  const accounts = await discover(fetchApi);
   const account = accounts[0];
   if (!account) throw new Error("No configured account");
   return fetchUsage(account.input as Parameters<typeof fetchUsage>[0], fetchApi);
