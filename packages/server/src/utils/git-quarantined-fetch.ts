@@ -136,13 +136,12 @@ async function resolveObjectsDir({ options, run }: GitInvocation): Promise<strin
   return resolve(options.cwd, stdout.trim());
 }
 
-function fetchArgs({
-  options,
-  mode,
-}: {
+interface FetchArgsInput {
   options: QuarantinedGitFetchOptions;
   mode: readonly string[];
-}): string[] {
+}
+
+function fetchArgs({ options, mode }: FetchArgsInput): string[] {
   return [
     ...QUIET_CONFIG,
     "fetch",
@@ -289,13 +288,12 @@ interface FileMove {
 
 // ---- promotion (mirrors Git's tmp_objdir_migrate order) ----
 
-async function promoteStagedObjects({
-  stageDir,
-  objectsDir,
-}: {
+interface StageLocation {
   stageDir: string;
   objectsDir: string;
-}): Promise<void> {
+}
+
+async function promoteStagedObjects({ stageDir, objectsDir }: StageLocation): Promise<void> {
   const entries = await readdir(stageDir, { withFileTypes: true });
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^[0-9a-f]{2}$/.test(entry.name)) continue;
@@ -431,13 +429,12 @@ async function filterUntouchedRefs({ options, run, changes }: RefChanges): Promi
  * Removes stage directories this namespace left behind. Only names with our own prefix and
  * shape are considered, and a PID from another host or PID namespace is never probed.
  */
-async function sweepAbandonedStageDirs({
-  objectsDir,
-  nsId,
-}: {
+interface SweepInput {
   objectsDir: string;
   nsId: string;
-}): Promise<void> {
+}
+
+async function sweepAbandonedStageDirs({ objectsDir, nsId }: SweepInput): Promise<void> {
   let names: string[];
   try {
     names = await readdir(objectsDir);
@@ -456,15 +453,13 @@ async function sweepAbandonedStageDirs({
   }
 }
 
-async function isAbandoned({
-  path,
-  pid,
-  instanceId,
-}: {
+interface StageOwner {
   path: string;
   pid: number;
   instanceId: string;
-}): Promise<boolean> {
+}
+
+async function isAbandoned({ path, pid, instanceId }: StageOwner): Promise<boolean> {
   if (instanceId === INSTANCE_ID) return !activeStageDirs.has(path);
   if (pid === process.pid) return true;
   if (isProcessAlive(pid)) return false;
