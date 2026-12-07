@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { expandUserPath, isSameOrDescendantFilterPath, resolvePathFromBase } from "./path-utils.js";
 
 test("expandUserPath and resolvePathFromBase expand ~/ everywhere and ~\\ only on win32", () => {
@@ -28,5 +28,16 @@ test("isSameOrDescendantFilterPath matches Windows drive and UNC paths case-inse
   if (process.platform !== "win32") {
     expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo\\archive")).toBe(false);
     expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo/archive")).toBe(true);
+  }
+});
+
+test("isSameOrDescendantFilterPath preserves POSIX case and separators on Windows hosts", () => {
+  const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    expect(isSameOrDescendantFilterPath("/home/Alice/repo", "/home/alice/repo")).toBe(false);
+    expect(isSameOrDescendantFilterPath("/home/Alice/repo", "/home/Alice/repo/sub")).toBe(true);
+    expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo\\archive")).toBe(false);
+  } finally {
+    platformSpy.mockRestore();
   }
 });
