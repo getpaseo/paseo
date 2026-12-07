@@ -8,10 +8,16 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { Check, Plus, Server } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import Plus from "lucide-react-native/icons/plus";
+import Server from "lucide-react-native/icons/server";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HostStatusDot } from "@/components/host-status-dot";
-import { Combobox, type ComboboxProps } from "@/components/ui/combobox";
+import {
+  Combobox,
+  useComboboxOptionRowAccessibilityProps,
+  type ComboboxProps,
+} from "@/components/ui/combobox";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { defaultHostAppearance, resolveHostIcon, type HostAppearance } from "@/hosts/appearance";
@@ -82,6 +88,7 @@ export function HostPickerOption({
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const isOffline = status === "offline" || status === "error";
+  const rowAccessibility = useComboboxOptionRowAccessibilityProps(selected);
 
   return (
     <View
@@ -90,11 +97,12 @@ export function HostPickerOption({
       onPointerLeave={handlePointerLeave}
     >
       <PressHighlight
+        {...rowAccessibility}
         testID={testID}
         onPress={onPress}
         highlightStyle={styles.rowHighlighted}
         style={[styles.hostRow, (hovered || active) && styles.rowHighlighted]}
-        accessibilityRole="button"
+        accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={label}
       >
         <View style={styles.leadingRailSlot}>
@@ -139,6 +147,7 @@ function AllHostsOption({
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const label = t("sidebar.display.hostFilter.all");
+  const rowAccessibility = useComboboxOptionRowAccessibilityProps(selected);
 
   return (
     <View
@@ -147,11 +156,12 @@ function AllHostsOption({
       onPointerLeave={handlePointerLeave}
     >
       <PressHighlight
+        {...rowAccessibility}
         testID={testID}
         onPress={onPress}
         highlightStyle={styles.rowHighlighted}
         style={[styles.actionRow, (hovered || active) && styles.rowHighlighted]}
-        accessibilityRole="button"
+        accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={label}
       >
         <View style={styles.leadingRailSlot}>
@@ -184,6 +194,7 @@ function ActionOptionRow({
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const label = kind === "add" ? t("settings.addHost") : t("settings.enableBuiltInDaemon");
+  const rowAccessibility = useComboboxOptionRowAccessibilityProps(false);
 
   return (
     <View>
@@ -194,11 +205,12 @@ function ActionOptionRow({
         onPointerLeave={handlePointerLeave}
       >
         <PressHighlight
+          {...rowAccessibility}
           testID={testID}
           onPress={onPress}
           highlightStyle={styles.rowHighlighted}
           style={[styles.actionRow, (hovered || active) && styles.rowHighlighted]}
-          accessibilityRole="button"
+          accessibilityRole={rowAccessibility ? undefined : "button"}
           accessibilityLabel={label}
         >
           <View style={styles.leadingRailSlot}>
@@ -429,7 +441,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
   },
   rowHighlighted: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   hostBody: {
     flex: 1,

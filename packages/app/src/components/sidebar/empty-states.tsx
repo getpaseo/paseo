@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback } from "react";
-import { Import, Plus } from "lucide-react-native";
+import Import from "lucide-react-native/icons/import";
+import Plus from "lucide-react-native/icons/plus";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";

@@ -89,6 +89,21 @@ export function stripAppImageRuntimeEnv(
   }
 }
 
+/** Keep Linux launcher metadata in the desktop process that owns it. */
+export function stripLinuxDesktopRuntimeEnv(
+  env: ProcessEnvRecord,
+  options?: { platform?: NodeJS.Platform },
+): void {
+  const platform = options?.platform ?? process.platform;
+  if (platform !== "linux") return;
+
+  if (env.CHROME_DESKTOP === "Paseo.desktop" || env.CHROME_DESKTOP === "paseo-desktop.desktop") {
+    delete env.CHROME_DESKTOP;
+  }
+  delete env.PASEO_DESKTOP_SANDBOX_REASON;
+  stripAppImageRuntimeEnv(env, { platform });
+}
+
 function buildInternalProcessEnv<T extends ProcessEnvRecord>(baseEnv: T): T {
   return { ...baseEnv };
 }
@@ -101,7 +116,7 @@ function buildExternalProcessEnv(
   for (const key of RUNTIME_CONTROL_ENV_KEYS) {
     delete sanitized[key];
   }
-  stripAppImageRuntimeEnv(sanitized);
+  stripLinuxDesktopRuntimeEnv(sanitized);
   for (const [key, value] of Object.entries(sanitized)) {
     if (value === undefined) {
       delete sanitized[key];

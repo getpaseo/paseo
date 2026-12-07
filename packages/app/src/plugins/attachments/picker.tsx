@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ReactElement, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -14,6 +15,7 @@ import { PluginIconView } from "../icons";
 import { useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { createPluginResourceAttachment, togglePluginResourceAttachment } from "./model";
+import { attachmentSearchEmptyText, attachmentSourceMenuLabel } from "./presentation";
 
 const SEARCH_STALE_TIME_MS = 30_000;
 const EMPTY_ATTACHMENT_ITEMS: PluginAttachmentItem[] = [];
@@ -45,12 +47,6 @@ interface PluginAttachmentPickerBinding {
   picker: ReactElement | null;
 }
 
-function searchEmptyText(error: unknown, isFetching: boolean): string {
-  if (error instanceof Error) return error.message;
-  if (error) return String(error);
-  return isFetching ? "Searching..." : "No results";
-}
-
 function installedAttachmentSources(
   plugins: InstalledPlugin[],
   serverId: string,
@@ -77,6 +73,7 @@ function attachmentOptions(items: PluginAttachmentItem[]): ComboboxOption[] {
 export function usePluginAttachmentPicker(
   input: PluginAttachmentPickerInput,
 ): PluginAttachmentPickerBinding {
+  const { t } = useTranslation();
   const plugins = useInstalledPlugins();
   const sources = useMemo(
     () => installedAttachmentSources(plugins, input.serverId),
@@ -147,11 +144,11 @@ export function usePluginAttachmentPicker(
     () =>
       sources.map(({ key, source, plugin }) => ({
         id: `plugin:${key}`,
-        label: `Attach ${plugin.i18n.resolve(source.title, plugin.locale)}`,
+        label: attachmentSourceMenuLabel(t, plugin.i18n.resolve(source.title, plugin.locale)),
         icon: <ThemedSourceIcon icon={source.icon} uniProps={iconColorMapping} />,
         onSelect: () => setActiveKey(key),
       })),
-    [sources],
+    [sources, t],
   );
   if (!active) return { menuItems, picker: null };
   return {
@@ -172,7 +169,7 @@ export function usePluginAttachmentPicker(
         onSearchQueryChange={setQuery}
         desktopPlacement="top-start"
         anchorRef={input.anchorRef}
-        emptyText={searchEmptyText(search.error, search.isFetching)}
+        emptyText={attachmentSearchEmptyText(t, search)}
       />
     ),
   };

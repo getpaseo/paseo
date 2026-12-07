@@ -1,10 +1,15 @@
 import { AgentStorage } from "../agent/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import {
+  agentMessageQueueSchema,
+  createSqliteAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
+import { openDaemonDatabase } from "../database/index.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
 
@@ -70,7 +75,7 @@ describe("daemon restart resume", () => {
 // These run in separate OS processes so SIGKILL cannot invoke daemon shutdown hooks.
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { readFile, mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -372,12 +377,17 @@ async function readSavedQueue(
   paseoHome: string,
   agentId: string,
 ): Promise<Array<{ text: string; held: boolean; attachments: unknown[] }>> {
+  const dbPath = path.join(paseoHome, "paseo.db");
+  if (!existsSync(dbPath)) return [];
+  const database = openDaemonDatabase({
+    path: dbPath,
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
   try {
-    const file = path.join(paseoHome, "agent-queues", `${agentId}.json`);
-    return JSON.parse(await readFile(file, "utf8")).items;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
+    return await createSqliteAgentMessageQueueStore(database).listByRecipient(agentId);
+  } finally {
+    database.close();
   }
 }
 async function readAllPrompts(root: string): Promise<string[]> {
@@ -600,31 +610,30 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
     await client.close();
     await stopFixture(first.child, false);
     // What a daemon leaves when it dies after the provider took a queued message.
-    const queuesDir = path.join(first.paseoHome, "agent-queues");
-    await mkdir(queuesDir, { recursive: true });
-    await writeFile(
-      path.join(queuesDir, `${agent.id}.json`),
-      JSON.stringify({
-        version: 1,
-        nextSeq: 2,
-        items: [
-          {
-            id: "crashed-delivery",
-            recipientId: agent.id,
-            seq: 1,
-            enqueuedAt: new Date().toISOString(),
-            text,
-            attachments: [],
-            source: null,
-            unarchive: true,
-            clearPendingPermissions: false,
-            urgency: null,
-            held: false,
-            state: "dispatching",
-          },
-        ],
-      }),
-    );
+    expect(existsSync(path.join(first.paseoHome, "agent-queues"))).toBe(false);
+    const database = openDaemonDatabase({
+      path: path.join(first.paseoHome, "paseo.db"),
+      modules: [agentMessageQueueSchema],
+      logger: createTestLogger(),
+    });
+    try {
+      const store = createSqliteAgentMessageQueueStore(database);
+      await store.enqueue({
+        id: "crashed-delivery",
+        recipientId: agent.id,
+        enqueuedAt: new Date().toISOString(),
+        text,
+        attachments: [],
+        source: null,
+        unarchive: true,
+        clearPendingPermissions: false,
+        urgency: null,
+        held: false,
+      });
+      await store.markDispatching(agent.id, ["crashed-delivery"], new Date().toISOString());
+    } finally {
+      database.close();
+    }
 
     const second = await start();
     const restarted = await connect(second.port);

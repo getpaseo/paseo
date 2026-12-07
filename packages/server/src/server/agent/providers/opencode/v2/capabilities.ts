@@ -8,6 +8,6 @@ export const V2_CAPABILITIES: AgentCapabilityFlags = {
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindBoth: true,
-  supportsRewindConversation: false,
+  supportsRewindConversation: true,
   supportsRewindFiles: false,
 };

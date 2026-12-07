@@ -4,6 +4,7 @@ import {
   type WorkspaceFileLocation,
   type OpenFileDisposition,
 } from "@/workspace/file-open";
+import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { isAbsolutePath } from "@/utils/path";
 import { resolveMissingNestedRelativeFile, type GetDirectorySuggestions } from "./resolver";
 
@@ -26,27 +27,30 @@ function isOutsideWorkspacePath(pathValue: string): boolean {
   return isAbsolutePath(pathValue) || pathValue === "~" || pathValue.startsWith("~/");
 }
 
-/** Resolve workspace folders from filesystem facts, including names that contain dots. */
+/** Resolve folders from filesystem facts, including names that contain dots. */
 export async function resolveInlinePathOpen(input: PathOpenInput): Promise<PathOpenTarget> {
   if (!input.file) {
     return isOutsideWorkspacePath(input.directory)
       ? { kind: "outsideDirectory", directoryPath: input.directory }
       : { kind: "directory", directoryPath: input.directory };
   }
-  if (
-    input.lineStart !== undefined ||
-    isAbsolutePath(input.file) ||
-    !input.workspaceRoot.trim() ||
-    !input.client
-  ) {
+  if (input.lineStart !== undefined || !input.workspaceRoot.trim() || !input.client) {
     return { kind: "file" };
   }
+  const outside = isOutsideWorkspacePath(input.file);
+  const probe = outside
+    ? resolveFilePreviewReadTarget({ path: input.file, workspaceRoot: input.workspaceRoot })
+    : { cwd: input.workspaceRoot, path: input.file };
+  if (!probe) return { kind: "file" };
   try {
-    await input.client.listDirectory(input.workspaceRoot, input.file);
+    await input.client.listDirectory(probe.cwd, probe.path);
   } catch {
     return { kind: "file" };
   }
-  return { kind: "directory", directoryPath: input.file };
+  return {
+    kind: outside ? "outsideDirectory" : "directory",
+    directoryPath: input.file,
+  };
 }
 
 export type InlinePathDestination =

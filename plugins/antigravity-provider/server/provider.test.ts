@@ -1522,3 +1522,121 @@ it.each([
     await connection.close();
   }
 });
+
+const childCallId = "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906";
+
+// Replays agy 1.5.21: a subagent's approval-gated run_command is relayed onto the parent session
+// while the parent streams Markdown, splitting a link and a code span.
+const relayingAgent = `
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-parent", update } });
+    const child = ${JSON.stringify(childCallId)};
+    let promptId = null;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({ id: message.id, result: { protocolVersion: 1 } });
+      } else if (message.method === "session/new") {
+        send({ id: message.id, result: { sessionId: "agy-parent", modes: {
+          currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+        } } });
+        update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+      } else if (message.method === "session/prompt") {
+        promptId = message.id;
+        update({ sessionUpdate: "tool_call", toolCallId: "call_14389259621460517779", name: "invoke_subagent",
+          title: "Invoke subagent", kind: "other", status: "in_progress", rawInput: { Prompt: "check host" } });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compare against [local.txt](file:///tmp/agy-probe-1" } });
+        update({ sessionUpdate: "tool_call", toolCallId: child, name: "run_command", title: "Run cat /etc/hostname",
+          kind: "execute", status: "pending", rawInput: { CommandLine: "cat /etc/hostname" } });
+        send({ id: "permission-1", method: "session/request_permission", params: {
+          sessionId: "agy-parent",
+          toolCall: { toolCallId: child },
+          options: [
+            { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+            { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+          ],
+        } });
+      } else if (message.id === "permission-1") {
+        update({ sessionUpdate: "tool_call_update", toolCallId: child, status: "in_progress" });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "1541/local.txt) after \`SIG" } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: child, status: "completed",
+          rawOutput: { output: "host\\n", exit_code: 0 } });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "INT\`." } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "call_14389259621460517779", status: "completed" });
+        send({ id: promptId, result: { stopReason: "end_turn" } });
+      } else if (message.method === "session/set_mode" || message.method === "session/close") {
+        send({ id: message.id, result: {} });
+      }
+    });
+  `;
+
+it.each([
+  { mode: "full-access", asks: false },
+  { mode: "default", asks: true },
+])(
+  "keeps relayed subagent tool calls off the parent timeline in $mode mode",
+  async ({ mode, asks }) => {
+    const { directory, launch } = await launchAgent(relayingAgent);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open",
+        sessionId: "parent",
+        history: "skip",
+        config: { cwd: directory, mode, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "parent",
+        prompt: {
+          clientMessageId: "turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Delegate and explain" }] },
+        },
+      });
+      if (asks) {
+        await expect
+          .poll(() => events.find((event) => event.type === "session.permission"))
+          .toMatchObject({
+            request: { detail: { type: "shell", command: "cat /etc/hostname" } },
+          });
+        const permission = events.find((event) => event.type === "session.permission");
+        if (permission?.type !== "session.permission") throw new Error("Expected permission");
+        await connection.send({
+          type: "session.permission",
+          sessionId: "parent",
+          permissionId: permission.request.id,
+          response: { behavior: "allow" },
+        });
+      }
+      await expect
+        .poll(() =>
+          events.find((event) => event.type === "session.turn" && event.state !== "started"),
+        )
+        .toMatchObject({ state: "completed" });
+
+      expect(events.some((event) => event.type === "session.permission")).toBe(asks);
+      const items = events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+      const messages = new Map<string, string>();
+      for (const item of items)
+        if (item.type === "assistant_message") messages.set(item.id, item.text);
+      expect([...messages.values()]).toEqual([
+        "Compare against [local.txt](file:///tmp/agy-probe-11541/local.txt) after `SIGINT`.",
+      ]);
+      expect(
+        new Set(items.flatMap((item) => (item.type === "tool_call" ? [item.callId] : []))),
+      ).toEqual(new Set(["call_14389259621460517779"]));
+    } finally {
+      await connection.close();
+    }
+  },
+);

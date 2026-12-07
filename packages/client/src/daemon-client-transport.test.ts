@@ -195,6 +195,23 @@ test("native drain capability survives WebSocket and encryption wrappers", async
   expect(encrypted.supportsDrain).toBe(false);
 });
 
+test("WebSocket transports report whether their bytes stay on this machine", () => {
+  const factory = createWebSocketTransportFactory(() => ({ readyState: 1, send() {}, close() {} }));
+  const local = (url: string) => factory({ url }).local;
+  expect(local("ws://127.0.0.1:6767/ws")).toBe(true);
+  expect(local("ws://localhost:6767/ws")).toBe(true);
+  expect(local("ws://[::1]:6767/ws")).toBe(true);
+  expect(local("ws+unix:///tmp/paseo.sock:/ws")).toBe(true);
+  expect(local("ws://192.168.1.12:6767/ws")).toBe(false);
+  expect(local("wss://relay.paseo.sh/ws?serverId=srv")).toBe(false);
+  // A relay forwards to a daemon that may be anywhere, even when the relay itself is local.
+  const encrypted = createEncryptedTransport(factory({ url: "ws://127.0.0.1:8787/ws" }), {
+    daemonPublicKeyB64: "unused-key",
+    logger: { warn() {} },
+  });
+  expect(encrypted.local).not.toBe(true);
+});
+
 interface ObservedSocket {
   closeFrame: { code: number; reason: string } | null;
 }

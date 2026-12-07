@@ -1,6 +1,6 @@
 import { PendingOpenProjectStore } from "../pending-open-project-store.js";
 
-export interface OwnedDesktopWindow<TAgentTarget> {
+export interface OwnedDesktopWindow<TNavigationTarget> {
   webContentsId: number;
   isDestroyed(): boolean;
   isVisible(): boolean;
@@ -8,38 +8,41 @@ export interface OwnedDesktopWindow<TAgentTarget> {
   restore(): void;
   show(): void;
   focus(): void;
-  sendAgent(target: TAgentTarget): void;
+  sendNavigation(target: TNavigationTarget): void;
 }
 
-interface DesktopWindowOwnerPort<TAgentTarget> {
+interface DesktopWindowOwnerPort<TNavigationTarget> {
   create(input: {
     initialRoute: string | null;
     restoreWindowState: boolean;
     onCreated(webContentsId: number): void;
     onClosed(webContentsId: number): void;
-  }): Promise<OwnedDesktopWindow<TAgentTarget>>;
-  windows(): OwnedDesktopWindow<TAgentTarget>[];
-  focusedWindow(): OwnedDesktopWindow<TAgentTarget> | null;
-  agentRoute(target: TAgentTarget): string;
-  deliverAgent(webContentsId: number, target: TAgentTarget): TAgentTarget | null;
+  }): Promise<OwnedDesktopWindow<TNavigationTarget>>;
+  windows(): OwnedDesktopWindow<TNavigationTarget>[];
+  focusedWindow(): OwnedDesktopWindow<TNavigationTarget> | null;
+  navigationRoute(target: TNavigationTarget): string;
+  deliverNavigation(webContentsId: number, target: TNavigationTarget): TNavigationTarget | null;
 }
 
-export interface DesktopWindowOwner<TAgentTarget> {
+export interface DesktopWindowOwner<TNavigationTarget> {
   openPrimary(input?: {
     initialRoute?: string | null;
     pendingProjectPath?: string | null;
   }): Promise<void>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
-  openOrFocusAgent(target: TAgentTarget): Promise<void>;
+  openOrFocusNavigation(
+    target: TNavigationTarget,
+    options?: { preferredWindow?: OwnedDesktopWindow<TNavigationTarget> | null },
+  ): Promise<void>;
   restoreWhenActivated(): Promise<void>;
   takePendingProject(webContentsId: number): string | null;
 }
 
-export function createDesktopWindowOwner<TAgentTarget>(
-  port: DesktopWindowOwnerPort<TAgentTarget>,
-): DesktopWindowOwner<TAgentTarget> {
+export function createDesktopWindowOwner<TNavigationTarget>(
+  port: DesktopWindowOwnerPort<TNavigationTarget>,
+): DesktopWindowOwner<TNavigationTarget> {
   const pendingProjects = new PendingOpenProjectStore();
-  let agentWindowCreation: Promise<void> | null = null;
+  let navigationWindowCreation: Promise<void> | null = null;
 
   const open = async (input: {
     initialRoute: string | null;
@@ -54,7 +57,7 @@ export function createDesktopWindowOwner<TAgentTarget>(
     });
   };
 
-  const owner: DesktopWindowOwner<TAgentTarget> = {
+  const owner: DesktopWindowOwner<TNavigationTarget> = {
     openPrimary: (input = {}) =>
       open({
         initialRoute: input.initialRoute ?? null,
@@ -67,29 +70,33 @@ export function createDesktopWindowOwner<TAgentTarget>(
         pendingProjectPath: input.pendingProjectPath ?? null,
         restoreWindowState: false,
       }),
-    async openOrFocusAgent(target) {
+    async openOrFocusNavigation(target, options) {
+      const preferred = options?.preferredWindow;
       const windows = port.windows();
       const window =
-        port.focusedWindow() ?? windows.find((candidate) => candidate.isVisible()) ?? windows[0];
+        (preferred && !preferred.isDestroyed() ? preferred : null) ??
+        port.focusedWindow() ??
+        windows.find((candidate) => candidate.isVisible()) ??
+        windows[0];
       if (!window || window.isDestroyed()) {
-        if (!agentWindowCreation) {
-          agentWindowCreation = owner
-            .openPrimary({ initialRoute: port.agentRoute(target) })
+        if (!navigationWindowCreation) {
+          navigationWindowCreation = owner
+            .openPrimary({ initialRoute: port.navigationRoute(target) })
             .finally(() => {
-              agentWindowCreation = null;
+              navigationWindowCreation = null;
             });
-          await agentWindowCreation;
+          await navigationWindowCreation;
           return;
         }
-        await agentWindowCreation;
-        await owner.openOrFocusAgent(target);
+        await navigationWindowCreation;
+        await owner.openOrFocusNavigation(target, options);
         return;
       }
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
-      const deliverable = port.deliverAgent(window.webContentsId, target);
-      if (deliverable) window.sendAgent(deliverable);
+      const deliverable = port.deliverNavigation(window.webContentsId, target);
+      if (deliverable) window.sendNavigation(deliverable);
     },
     async restoreWhenActivated() {
       if (port.windows().length === 0) await owner.openPrimary();
