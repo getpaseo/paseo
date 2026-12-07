@@ -6,6 +6,7 @@ import {
   type MarkdownClipboardContent,
 } from "@/utils/rich-clipboard";
 import {
+  KATEX_MATHML_SELECTOR,
   MARKDOWN_ADMONITION_TITLE_ATTRIBUTE,
   MARKDOWN_ADMONITION_TYPE_ATTRIBUTE,
   MARKDOWN_COPY_IMAGE_SOURCES_ATTRIBUTE,
@@ -20,6 +21,8 @@ import {
   MARKDOWN_COPY_TAG_ATTRIBUTE,
   MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE,
   MARKDOWN_COPY_UNWRAP_ATTRIBUTE,
+  MARKDOWN_MATH_DISPLAY_ATTRIBUTE,
+  MARKDOWN_MATH_SOURCE_ATTRIBUTE,
   TRAILING_CODE_LINE_BREAKS,
 } from "./markup";
 
@@ -69,12 +72,13 @@ function createTurndown(flavor: "markdown" | "plain"): TurndownService {
   });
   turndown.use(gfm);
   // text/plain still carries tables as GFM syntax, so a cell's pipe stays escaped there.
+  // A row is one line, so a cell's line break goes back to `<br>`.
   turndown.addRule("escapedGfmTableCell", {
     filter: ["th", "td"],
     replacement: (content, node) => {
       const index = node.parentNode ? Array.from(node.parentNode.childNodes).indexOf(node) : 0;
       const prefix = index === 0 ? "| " : " ";
-      return `${prefix}${content.replace(/\|/g, "\\|")} |`;
+      return `${prefix}${content.replace(/\|/g, "\\|").replace(/ *\n/g, "<br>")} |`;
     },
   });
   // A link Paseo recognized pastes as the text the reply showed. Rich paste keeps it as a
@@ -103,6 +107,17 @@ function createTurndown(flavor: "markdown" | "plain"): TurndownService {
         .toUpperCase();
       const body = content.replace(/^\n+|\n+$/g, "");
       return `\n\n${`[!${type}]\n${body}`.replace(/^/gm, "> ")}\n\n`;
+    },
+  });
+  // Rendered math copies back as `$tex$` (inline) or `$$\ntex\n$$` (block).
+  turndown.addRule("mathSource", {
+    filter: (node) => node.hasAttribute(MARKDOWN_MATH_SOURCE_ATTRIBUTE),
+    replacement: (_content, node) => {
+      const element = node as Element;
+      const source = element.getAttribute(MARKDOWN_MATH_SOURCE_ATTRIBUTE) ?? "";
+      const isBlock = element.getAttribute(MARKDOWN_MATH_DISPLAY_ATTRIBUTE) === "block";
+      const formatted = flavor === "markdown" ? turndown.escape(source) : source;
+      return isBlock ? `\n\n${formatted}\n\n` : formatted;
     },
   });
   turndown.addRule("gfmStrikethrough", {
@@ -410,12 +425,19 @@ function nodeAtPath(root: Node, path: number[]): Node {
 }
 
 function removeUnselectedSemantics(range: Range, source: Element, clone: Element): void {
-  const selector = `[${MARKDOWN_COPY_TAG_ATTRIBUTE}], a, ${SEMANTIC_TAGS}`;
+  const selector = `[${MARKDOWN_COPY_TAG_ATTRIBUTE}], [${MARKDOWN_MATH_SOURCE_ATTRIBUTE}], a, ${SEMANTIC_TAGS}`;
   const originals = Array.from(source.querySelectorAll(selector));
   const copies = Array.from(clone.querySelectorAll(selector));
 
   originals.forEach((original, index) => {
     const copy = copies[index];
+    if (original.hasAttribute(MARKDOWN_MATH_SOURCE_ATTRIBUTE)) {
+      if (copy && (!range.intersectsNode(original) || !hasSelectedAllContents(range, original))) {
+        copy.removeAttribute(MARKDOWN_MATH_SOURCE_ATTRIBUTE);
+        copy.removeAttribute(MARKDOWN_MATH_DISPLAY_ATTRIBUTE);
+      }
+      return;
+    }
     if (copy) copySemanticAttributes(original, copy);
     if (!copy || shouldPreserveSemanticElement(range, original)) {
       if (copy) {
@@ -438,6 +460,9 @@ function removeUnselectedSemantics(range: Range, source: Element, clone: Element
 function shouldPreserveSemanticElement(range: Range, element: Element): boolean {
   if (!range.intersectsNode(element)) {
     return false;
+  }
+  if (element.hasAttribute(MARKDOWN_MATH_SOURCE_ATTRIBUTE)) {
+    return hasSelectedAllContents(range, element);
   }
   const tag = semanticTag(element);
   // An image has no part to select, so touching it selects all of it.
@@ -589,7 +614,9 @@ function selectsNothingOutside(range: Range, element: Element): boolean {
 
 function hasMarkdownContent(fragment: DocumentFragment, includeIgnored: boolean): boolean {
   if (!includeIgnored) {
-    for (const ignored of fragment.querySelectorAll(`[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}]`)) {
+    for (const ignored of fragment.querySelectorAll(
+      `[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}], ${KATEX_MATHML_SELECTOR}`,
+    )) {
       ignored.remove();
     }
   }
@@ -680,8 +707,19 @@ function selectedMessageParts(range: Range): SelectedMessagePart[] | null {
   });
 }
 
+function restoreMathSources(container: HTMLElement): void {
+  for (const math of container.querySelectorAll(`[${MARKDOWN_MATH_SOURCE_ATTRIBUTE}]`)) {
+    const source = math.getAttribute(MARKDOWN_MATH_SOURCE_ATTRIBUTE);
+    if (source !== null) {
+      math.textContent = source;
+    }
+  }
+}
+
 function restoreMarkdownElements(container: HTMLElement): void {
-  for (const ignored of container.querySelectorAll(`[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}]`)) {
+  for (const ignored of container.querySelectorAll(
+    `[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}], ${KATEX_MATHML_SELECTOR}`,
+  )) {
     ignored.remove();
   }
 
@@ -731,7 +769,11 @@ function restoreMarkdownElements(container: HTMLElement): void {
     element.replaceWith(...element.childNodes);
   }
 
-  const presentational = Array.from(container.querySelectorAll("div, span"));
+  restoreMathSources(container);
+
+  const presentational = Array.from(
+    container.querySelectorAll(`div, span:not([${MARKDOWN_MATH_SOURCE_ATTRIBUTE}])`),
+  );
   for (const element of presentational.toReversed()) {
     element.replaceWith(...element.childNodes);
   }

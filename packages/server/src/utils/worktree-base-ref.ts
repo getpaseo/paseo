@@ -1,0 +1,366 @@
+import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import { buildBackgroundFetchEnvOverlay } from "../server/workspace-git-fetch.js";
+import { branchNameFromRef } from "./worktree-metadata.js";
+
+const conventional = ["main", "master", "trunk", "develop"];
+interface Snapshot {
+  refs: Set<string>;
+  upstreams: Map<string, string>;
+  heads: Map<string, string>;
+  remotes: string[];
+}
+
+// Longest names first, so `team/company` claims `refs/remotes/team/company/main` before `team`.
+async function readRemotes(cwd: string, git: RunGitCommand): Promise<string[]> {
+  const { stdout } = await git(["remote"], { cwd });
+  return stdout
+    .split("\n")
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+}
+
+async function readRefs(cwd: string, git: RunGitCommand): Promise<Snapshot> {
+  const [refsResult, remotes] = await Promise.all([
+    git(
+      [
+        "for-each-ref",
+        "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)",
+        "refs/heads/",
+        "refs/remotes/",
+      ],
+      { cwd },
+    ),
+    readRemotes(cwd, git),
+  ]);
+  const refs = new Set<string>();
+  const upstreams = new Map<string, string>();
+  const symrefs = new Map<string, string>();
+  for (const line of refsResult.stdout.split("\n")) {
+    if (!line) continue;
+    const [ref, symref, upstream, upstreamSource] = line.split("\0");
+    refs.add(ref);
+    if (symref) symrefs.set(ref, symref);
+    // A branch stands for its upstream only when the remote branch carries the same name. Git
+    // also tracks the start point (`git switch -c feature origin/main`), which says nothing about
+    // which branch the user means.
+    if (upstream && upstreamSource === ref) upstreams.set(ref, upstream);
+  }
+  const heads = new Map<string, string>();
+  for (const [ref, target] of symrefs) {
+    if (!ref.startsWith("refs/remotes/") || !ref.endsWith("/HEAD")) continue;
+    if (target.startsWith("refs/remotes/") && refs.has(target)) {
+      heads.set(ref.slice("refs/remotes/".length, -"/HEAD".length), target);
+    }
+  }
+  return { refs, upstreams, heads, remotes };
+}
+function tracked(s: Snapshot, branch: string): string | undefined {
+  const upstream = s.upstreams.get(`refs/heads/${branch}`);
+  return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
+}
+function remoteForBranch(s: Snapshot, branch: string): string | undefined {
+  const cached = (remote: string) => {
+    const ref = `refs/remotes/${remote}/${branch}`;
+    return s.refs.has(ref) ? ref : undefined;
+  };
+  const origin = cached("origin");
+  if (origin) return origin;
+  const matches = s.remotes.map(cached).filter((ref): ref is string => !!ref);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+async function currentBranch(cwd: string, git: RunGitCommand): Promise<string | null> {
+  const result = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], {
+    cwd,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+async function defaultRef(cwd: string, s: Snapshot, git: RunGitCommand): Promise<string | null> {
+  const origin = s.heads.get("origin");
+  if (origin) return tracked(s, origin.slice("refs/remotes/origin/".length)) ?? origin;
+  if (s.heads.size === 1) return [...s.heads.values()][0];
+  if (s.heads.size > 1) {
+    const current = await currentBranch(cwd, git);
+    const preferred = new Set(
+      [...conventional, ...(current ? [current] : [])]
+        .map((branch) => tracked(s, branch))
+        .map(
+          (ref) =>
+            [...s.heads.entries()].find(([remote]) =>
+              ref?.startsWith(`refs/remotes/${remote}/`),
+            )?.[1],
+        )
+        .filter((ref): ref is string => !!ref),
+    );
+    if (preferred.size === 1) return [...preferred][0];
+    return (
+      s.heads.get("upstream") ?? [...s.heads.entries()].sort(([a], [b]) => a.localeCompare(b))[0][1]
+    );
+  }
+  for (const branch of conventional) {
+    const ref = tracked(s, branch) ?? remoteForBranch(s, branch);
+    if (ref) return ref;
+  }
+  const locals = [...s.refs].filter((ref) => ref.startsWith("refs/heads/"));
+  const conventionalLocal = conventional.find((branch) => s.refs.has(`refs/heads/${branch}`));
+  let selected: string | null = null;
+  if (conventionalLocal) selected = `refs/heads/${conventionalLocal}`;
+  else if (locals.length === 1) selected = locals[0];
+  else {
+    const current = await currentBranch(cwd, git);
+    if (current && s.refs.has(`refs/heads/${current}`)) selected = `refs/heads/${current}`;
+  }
+  return selected ? (tracked(s, selected.slice("refs/heads/".length)) ?? selected) : null;
+}
+/** `git` runs the reads, so a caller in a background lane keeps them there. */
+export async function resolveRepositoryDefaultBaseRef(
+  cwd: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string | null> {
+  return defaultRef(cwd, await readRefs(cwd, git), git);
+}
+function isInvalidBaseInput(input: string): boolean {
+  return (
+    input === "HEAD" || input.endsWith("/HEAD") || input.includes("..") || input.includes("@{")
+  );
+}
+
+function baseNotFound(requested: string): Error {
+  return new Error(`Base branch not found: ${requested}`);
+}
+
+/**
+ * Resolves a requested base to the exact ref a worktree is cut from and compared against. A bare
+ * branch name resolves remote-first; `refs/heads/<name>` selects the local branch. Tags and commit
+ * IDs are accepted after branch lookup misses. Other ref expressions (`@`, `origin`, `main~1`) are
+ * refused, so a base is never frozen to whatever commit an expression happened to name.
+ */
+export async function resolveBaseRefInput(
+  cwd: string,
+  input: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string> {
+  const requested = input.trim();
+  if (!requested) throw new Error("Base branch is required");
+  if (isInvalidBaseInput(requested)) throw baseNotFound(requested);
+  const s = await readRefs(cwd, git);
+  if (requested.startsWith("refs/heads/") || requested.startsWith("refs/remotes/")) {
+    if (s.refs.has(requested)) return requested;
+    throw baseNotFound(requested);
+  }
+  if (requested.startsWith("refs/tags/")) {
+    if (await isCommit(cwd, requested, git)) return requested;
+    throw baseNotFound(requested);
+  }
+  if (requested.startsWith("refs/")) throw baseNotFound(requested);
+
+  for (const remote of s.remotes) {
+    const ref = `refs/remotes/${requested}`;
+    if (requested.startsWith(`${remote}/`) && s.refs.has(ref)) return ref;
+  }
+  const ref =
+    tracked(s, requested) ??
+    remoteForBranch(s, requested) ??
+    (s.refs.has(`refs/heads/${requested}`) ? `refs/heads/${requested}` : undefined);
+  if (ref) return ref;
+  const tag = `refs/tags/${requested}`;
+  if (await isCommit(cwd, tag, git)) return tag;
+  if (/^[0-9a-f]{4,64}$/i.test(requested)) {
+    const commit = await readCommit(cwd, requested, git);
+    if (commit) return commit;
+  }
+  throw baseNotFound(requested);
+}
+
+async function readCommit(cwd: string, ref: string, git: RunGitCommand): Promise<string | null> {
+  const result = await git(
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`],
+    { cwd, acceptExitCodes: [0, 1, 128] },
+  );
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+async function isCommit(cwd: string, ref: string, git: RunGitCommand): Promise<boolean> {
+  return (await readCommit(cwd, ref, git)) !== null;
+}
+
+export interface RemoteBranch {
+  remote: string;
+  branch: string;
+}
+
+/** The branch a base ref stands for. A local branch has no remote; tags and commits have no branch. */
+export interface BaseBranch {
+  remote: string | null;
+  branch: string;
+}
+
+// `remotes` is sorted longest first, so `team/company` claims its refs before `team`.
+function branchOfQualifiedRef(remotes: string[], baseRef: string): BaseBranch | null {
+  if (baseRef.startsWith("refs/heads/")) {
+    return { remote: null, branch: baseRef.slice("refs/heads/".length) };
+  }
+  if (!baseRef.startsWith("refs/remotes/")) return null;
+  const remote = remotes.find((name) => baseRef.startsWith(`refs/remotes/${name}/`));
+  return remote ? { remote, branch: baseRef.slice(`refs/remotes/${remote}/`.length) } : null;
+}
+
+/**
+ * Reads the branch a base ref stands for from its conventional spelling: `refs/heads/<branch>`, or
+ * `refs/remotes/<remote>/<branch>` for the longest configured remote name. Returns null for tags,
+ * commits, and tracking refs of remotes that are no longer configured.
+ */
+export async function resolveBaseRefBranch(
+  cwd: string,
+  baseRef: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<BaseBranch | null> {
+  if (!baseRef.startsWith("refs/remotes/")) return branchOfQualifiedRef([], baseRef);
+  return branchOfQualifiedRef(await readRemotes(cwd, git), baseRef);
+}
+
+// A cached tracking ref whose remote is no longer configured still names its branch after the
+// remote's segment.
+function defaultBranchName(s: Snapshot, defaultBaseRef: string): string {
+  return (
+    branchOfQualifiedRef(s.remotes, defaultBaseRef)?.branch ?? branchNameFromRef(defaultBaseRef)
+  );
+}
+
+/** The name of the branch the repository's default base ref stands for. */
+export async function resolveRepositoryDefaultBranch(
+  cwd: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string | null> {
+  const s = await readRefs(cwd, git);
+  const ref = await defaultRef(cwd, s, git);
+  return ref ? defaultBranchName(s, ref) : null;
+}
+
+/** The branch a checkout's base stands for, and whether the checkout is on it. */
+export interface CheckoutBaseBranch extends BaseBranch {
+  /**
+   * The current branch is the base: the local branch the base names, or a branch whose upstream is
+   * the remote base. A branch that only shares the remote base's name is not on it.
+   */
+  isCurrent: boolean;
+}
+
+export interface CheckoutBase {
+  /** What a worktree created from this repository starts from when no base is named. */
+  defaultBaseRef: string | null;
+  /**
+   * What the checkout compares against: its stored base, else the default branch by name, so a
+   * checkout on that branch is on its base whichever remote it tracks.
+   */
+  baseRef: string | null;
+  /** Null for a tag or commit base, and for a tracking ref of a remote that is gone. */
+  baseRefBranch: CheckoutBaseBranch | null;
+}
+
+function isCommitBaseRef(ref: string): boolean {
+  return ref.startsWith("refs/tags/") || /^[0-9a-f]{40,64}$/i.test(ref);
+}
+
+function checkoutBaseBranch(
+  s: Snapshot,
+  baseRef: string,
+  checkedOut: string | null,
+): CheckoutBaseBranch | null {
+  if (isCommitBaseRef(baseRef)) return null;
+  // Legacy metadata and the default name a bare branch, which stands for the local branch.
+  const branch = baseRef.startsWith("refs/")
+    ? branchOfQualifiedRef(s.remotes, baseRef)
+    : { remote: null, branch: baseRef };
+  if (!branch) return null;
+  const isCurrent =
+    checkedOut !== null &&
+    (branch.remote === null ? branch.branch === checkedOut : tracked(s, checkedOut) === baseRef);
+  return { ...branch, isCurrent };
+}
+
+/**
+ * Resolves the base a checkout reports in one read of the refs: the repository default and the
+ * branch the checkout's base stands for. `git` runs the reads, so a background refresh keeps them in
+ * its lane.
+ */
+export async function resolveCheckoutBase(
+  cwd: string,
+  checkout: { storedBaseRef: string | null; currentBranch: string | null },
+  git: RunGitCommand = runGitCommand,
+): Promise<CheckoutBase> {
+  const s = await readRefs(cwd, git);
+  const defaultBaseRef = await defaultRef(cwd, s, git);
+  const baseRef =
+    checkout.storedBaseRef ?? (defaultBaseRef ? defaultBranchName(s, defaultBaseRef) : null);
+  return {
+    defaultBaseRef,
+    baseRef,
+    baseRefBranch: baseRef ? checkoutBaseBranch(s, baseRef, checkout.currentBranch) : null,
+  };
+}
+
+/**
+ * The remote branch a local branch stands for: its upstream when the upstream carries the same
+ * branch name. Reads only that branch's config, not its ahead/behind counts; the caller confirms
+ * the tracking ref exists.
+ */
+export async function resolveTrackedBaseRef(
+  cwd: string,
+  branch: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<string | null> {
+  const local = `refs/heads/${branch}`;
+  const { stdout } = await git(
+    ["for-each-ref", "--format=%(refname)%00%(upstream)%00%(upstream:remoteref)", local],
+    { cwd },
+  );
+  for (const line of stdout.split("\n")) {
+    const [ref, upstream, upstreamSource] = line.split("\0");
+    if (ref === local && upstreamSource === local && upstream?.startsWith("refs/remotes/")) {
+      return upstream;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fetches a remote branch into `refs/remotes/<remote>/<branch>` and returns that ref. Returns null
+ * when neither the fetch nor the cache provides it.
+ */
+export async function resolveRemoteBranchBaseRef(
+  cwd: string,
+  { remote, branch }: RemoteBranch,
+): Promise<string | null> {
+  if (isInvalidBaseInput(branch)) return null;
+  const ref = `refs/remotes/${remote}/${branch}`;
+  await fetchRemoteRef(cwd, { remote, branch }, ref);
+  const result = await runGitCommand(["show-ref", "--verify", "--quiet", ref], {
+    cwd,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0 ? ref : null;
+}
+
+async function fetchRemoteRef(
+  cwd: string,
+  { remote, branch }: RemoteBranch,
+  destination: string,
+): Promise<void> {
+  try {
+    await runGitCommand(["fetch", remote, `+refs/heads/${branch}:${destination}`], {
+      cwd,
+      envOverlay: await buildBackgroundFetchEnvOverlay(),
+      timeout: 15_000,
+    });
+  } catch {
+    // Offline and authentication failures leave the cached ref usable.
+  }
+}
+
+/** Fetches a remote tracking base ref from its remote. Local branches, tags, and commits are left alone. */
+export async function refreshRemoteBaseRef(cwd: string, baseRef: string): Promise<void> {
+  const target = await resolveBaseRefBranch(cwd, baseRef);
+  if (!target?.remote) return;
+  await fetchRemoteRef(cwd, { remote: target.remote, branch: target.branch }, baseRef);
+}

@@ -1,6 +1,6 @@
 import { useMemo, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
-import { CircleAlert } from "lucide-react-native";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -102,6 +102,8 @@ const styles = StyleSheet.create((theme) => ({
   surface0: { borderColor: theme.colors.surface0 },
   surface1: { borderColor: theme.colors.surface1 },
   surface2: { borderColor: theme.colors.surface2 },
+  surfaceHover: { borderColor: theme.colors.surfaceHover },
+  surfaceSelected: { borderColor: theme.colors.surfaceSelected },
   surfaceSidebar: { borderColor: theme.colors.surfaceSidebar },
   surfaceSidebarHover: { borderColor: theme.colors.surfaceSidebarHover },
   surfaceSidebarSelected: { borderColor: theme.colors.surfaceSidebarSelected },

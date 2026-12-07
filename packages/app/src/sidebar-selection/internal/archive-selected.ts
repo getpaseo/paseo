@@ -100,12 +100,14 @@ export async function archiveSelectedWorkspaces(input: {
   }
 
   const riskyWorkspaces: WorktreeArchiveConfirmationInput[] = [];
+  const dirtyWorktrees = new Set<SidebarWorkspaceEntry>();
   const worktrees = resolved.filter((item) => item.entry.workspaceKind === "worktree");
   if (worktrees.length > 0) {
     try {
       const risks = await Promise.all(
         worktrees.map(async ({ entry, client }) => {
           const risk = await deps.readWorktreeRisk(client, entry.workspaceDirectory);
+          if (risk.isDirty) dirtyWorktrees.add(entry);
           return {
             workspaceName: entry.name,
             diffStat: entry.diffStat,
@@ -162,6 +164,7 @@ export async function archiveSelectedWorkspaces(input: {
               return {
                 client,
                 workspace,
+                force: dirtyWorktrees.has(entry) || undefined,
                 onArchiveCommitted: () => deps.purgeWorkspaceState(workspace),
               };
             }),
@@ -175,7 +178,11 @@ export async function archiveSelectedWorkspaces(input: {
     ...legacy.map(async ({ entry, client }) => {
       const workspace = { serverId: entry.serverId, workspaceId: entry.workspaceId };
       try {
-        await deps.archiveWithoutUndo({ client, workspace });
+        await deps.archiveWithoutUndo({
+          client,
+          workspace,
+          force: dirtyWorktrees.has(entry) || undefined,
+        });
         deps.purgeWorkspaceState(workspace);
       } catch (error) {
         failures.push({ error });

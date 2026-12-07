@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discover, fetchUsage } from "./usage.js";
+import { discover, discoverSession, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
@@ -172,6 +172,31 @@ describe("zai usage source", () => {
     expect(zai).toMatchObject({ status: "available" });
   });
 
+  it.each([401, 403])(
+    "reports a rejected login from a successful HTTP response with code %i",
+    async (code) => {
+      process.env["ZAI_API_KEY"] = "fixture-rejected-login";
+      const report = await fetchFirst(async () =>
+        jsonResponse({ success: false, code, msg: "token expired or incorrect" }),
+      );
+      expect(report).toEqual({
+        status: "unavailable",
+        problem: { kind: "rejected", status: code },
+      });
+    },
+  );
+
+  it("reports no quota for a successful response with an empty subscription list", async () => {
+    process.env["ZAI_API_KEY"] = "fixture-empty-plan";
+    const report = await fetchFirst(async () =>
+      jsonResponse({ success: true, code: 200, data: [] }),
+    );
+    expect(report).toEqual({
+      status: "unavailable",
+      problem: { kind: "no_quota", detail: "No active coding plan" },
+    });
+  });
+
   it("discovery returns a locator when fetch finds zai credentials", async () => {
     process.env["ZAI_API_KEY"] = "fixture-token";
     let requested = false;
@@ -225,4 +250,39 @@ it.each([401, 403])("reports an existing login rejected with HTTP %i", async (st
     if (previous === undefined) delete process.env["ZAI_API_KEY"];
     else process.env["ZAI_API_KEY"] = previous;
   }
+});
+
+describe("session discovery", () => {
+  it.each([
+    "zai/glm-4.7",
+    "zai-coding-plan/glm-4.7",
+    "zhipuai/glm-4.7",
+    "zhipuai-coding-plan/glm-4.7",
+  ])("discovers Z.ai accounts for OpenCode model %s", async (model) => {
+    const dir = mkdtempSync(join(tmpdir(), "zai-session-"));
+    const previous = process.env["ZAI_API_KEY"];
+    try {
+      process.env["ZAI_API_KEY"] = "session-zai-key";
+      expect(
+        await discoverSession({
+          kind: "session",
+          provider: "opencode",
+          model,
+          env: { HOME: dir, ZAI_API_KEY: "session-zai-key" },
+        }),
+      ).toEqual([{ key: "default", input: { store: "env", locator: "ZAI_API_KEY" } }]);
+      expect(
+        await discoverSession({
+          kind: "session",
+          provider: "opencode",
+          model: "openai/gpt-5.4",
+          env: { HOME: dir, ZAI_API_KEY: "session-zai-key" },
+        }),
+      ).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env["ZAI_API_KEY"];
+      else process.env["ZAI_API_KEY"] = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

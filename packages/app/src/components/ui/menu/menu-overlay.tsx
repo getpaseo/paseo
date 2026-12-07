@@ -1,3 +1,4 @@
+import { ActionScope } from "@/actions";
 import { navigateMenuKeyboard } from "./keyboard-navigation";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
@@ -7,6 +8,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactElement,
   type RefObject,
@@ -14,9 +16,9 @@ import {
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
-  Dimensions,
   Platform,
   Pressable,
+  useWindowDimensions,
   View,
   type PointerEvent,
   type StyleProp,
@@ -26,7 +28,7 @@ import { Keyframe, runOnJS } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingScrollView, FloatingSurface } from "@/components/ui/floating";
 import { isWeb } from "@/constants/platform";
-import type { KeyboardFocusScope } from "@/keyboard/actions";
+import type { KeyboardFocusScope } from "@/keyboard";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import {
   computePosition,
@@ -101,6 +103,7 @@ export function useAnchoredPosition({
   offset,
   scrollable,
   maxHeight,
+  flipHorizontal = false,
 }: {
   open: boolean;
   anchorRect: Rect | null;
@@ -110,32 +113,40 @@ export function useAnchoredPosition({
   offset: number;
   scrollable: boolean;
   maxHeight?: number;
+  /**
+   * Lets a side placement open on the other side when its own side has no room. The side is
+   * chosen at the first placement and held while the surface is open, so content that grows
+   * later never moves the surface out from under a pointer travelling toward it.
+   */
+  flipHorizontal?: boolean;
 }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<Size | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
   const [actualPlacement, setActualPlacement] = useState<Placement>(side);
+  const heldSideRef = useRef<Placement | null>(null);
+
+  const viewportMaxHeight = Math.max(screenHeight - 16, 0);
+  const resolvedMaxHeight =
+    typeof maxHeight === "number" ? Math.min(maxHeight, viewportMaxHeight) : viewportMaxHeight;
 
   const visibleContentSize = useMemo(() => {
     if (!contentSize) return null;
-    if (!scrollable) return contentSize;
-
-    const { height: screenHeight } = Dimensions.get("window");
-    const viewportMaxHeight = Math.max(screenHeight - 16, 0);
-    const resolvedMaxHeight =
-      typeof maxHeight === "number" ? Math.min(maxHeight, viewportMaxHeight) : viewportMaxHeight;
+    if (!scrollable && typeof maxHeight !== "number") return contentSize;
 
     return {
       width: contentSize.width,
       height: Math.min(contentSize.height, resolvedMaxHeight),
     };
-  }, [contentSize, scrollable, maxHeight]);
+  }, [contentSize, scrollable, maxHeight, resolvedMaxHeight]);
 
   useEffect(() => {
     if (!open) {
       setTriggerRect(null);
       setContentSize(null);
       setPosition(null);
+      heldSideRef.current = null;
       return undefined;
     }
 
@@ -162,25 +173,37 @@ export function useAnchoredPosition({
     return () => {
       cancelled = true;
     };
-  }, [anchorRect, anchorRef, open]);
+    // A resize moves the anchor and changes the display area, so both measurements repeat.
+  }, [anchorRect, anchorRef, open, screenWidth, screenHeight]);
 
   useEffect(() => {
     if (!triggerRect || !visibleContentSize) return;
 
-    const { width: screenWidth, height: screenHeight } = Dimensions.get("window");
     // measureInWindow and Modal both use full-screen coordinates, so the display area starts at 0.
+    const heldSide = heldSideRef.current;
     const result = computePosition({
       triggerRect,
       contentSize: visibleContentSize,
       displayArea: { x: 0, y: 0, width: screenWidth, height: screenHeight },
-      placement: side,
+      placement: heldSide ?? side,
       alignment: align,
       offset,
+      flipHorizontal: flipHorizontal && heldSide === null,
     });
+    if (flipHorizontal) heldSideRef.current = result.actualPlacement;
 
     setPosition(holdSurfaceEdge(result, visibleContentSize.height));
     setActualPlacement(result.actualPlacement);
-  }, [triggerRect, visibleContentSize, side, align, offset]);
+  }, [
+    triggerRect,
+    visibleContentSize,
+    screenWidth,
+    screenHeight,
+    side,
+    align,
+    offset,
+    flipHorizontal,
+  ]);
 
   const onContentLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -193,7 +216,15 @@ export function useAnchoredPosition({
     [],
   );
 
-  return { position, actualPlacement, contentSize, visibleContentSize, onContentLayout };
+  return {
+    position,
+    actualPlacement,
+    contentSize,
+    visibleContentSize,
+    resolvedMaxHeight,
+    onContentLayout,
+    screenWidth,
+  };
 }
 
 export interface AnchoredSurfaceProps {
@@ -214,6 +245,8 @@ export interface AnchoredSurfaceProps {
   scrollable?: boolean;
   /** A submenu sits inside its parent's overlay and must not paint a second backdrop. */
   backdrop?: boolean;
+  /** See `useAnchoredPosition`. Submenus set it so a flyout near the edge opens on the far side. */
+  flipHorizontal?: boolean;
   /**
    * Hover tracking for the surface box, per docs/hover.md: plain View, pointer events, never
    * a Pressable. Web-only by nature, which is all a flyout needs.
@@ -223,6 +256,76 @@ export interface AnchoredSurfaceProps {
   testID?: string;
   keyboardFocusScope?: KeyboardFocusScope;
   children: ReactElement;
+}
+
+function buildAnchoredFrameStyle({
+  fullWidth,
+  horizontalPadding,
+  width,
+  minWidth,
+  maxWidth,
+  screenWidth,
+  hasBoundedHeight,
+  resolvedMaxHeight,
+  surfacePositionStyle,
+  actualPlacement,
+  align,
+}: {
+  fullWidth: boolean;
+  horizontalPadding: number;
+  width?: number;
+  minWidth: number;
+  maxWidth?: number;
+  screenWidth: number;
+  hasBoundedHeight: boolean;
+  resolvedMaxHeight: number | undefined;
+  surfacePositionStyle: ViewStyle;
+  actualPlacement: Placement;
+  align: Alignment;
+}): StyleProp<ViewStyle> {
+  const resolvedWidthStyle: ViewStyle = fullWidth
+    ? { width: screenWidth - horizontalPadding * 2 }
+    : fitSurfaceWidth({ width, minWidth, maxWidth }, screenWidth);
+  return [
+    resolvedWidthStyle,
+    hasBoundedHeight ? { maxHeight: resolvedMaxHeight } : null,
+    surfacePositionStyle,
+    {
+      ...(fullWidth ? { left: horizontalPadding } : null),
+      transformOrigin: getTransformOrigin(actualPlacement, align),
+    },
+  ];
+}
+
+function buildSurfaceExiting(placed: boolean, onExited?: () => void) {
+  if (!placed || isWeb || !onExited) return undefined;
+  return contentExiting.withCallback((finished) => {
+    "worklet";
+    if (finished) {
+      runOnJS(onExited)();
+    }
+  });
+}
+
+function useFocusFirstMenuItemOnPlace({
+  open,
+  placed,
+  surfaceNativeID,
+}: {
+  open: boolean;
+  placed: boolean;
+  surfaceNativeID: string;
+}): void {
+  useEffect(() => {
+    if (!isWeb || !open || !placed || typeof document === "undefined") return undefined;
+    const frame = requestAnimationFrame(() => {
+      document
+        .getElementById(surfaceNativeID)
+        ?.querySelector<HTMLElement>('[data-menu-item="true"]:not([data-menu-disabled="true"])')
+        ?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, placed, surfaceNativeID]);
 }
 
 /**
@@ -246,6 +349,7 @@ export function AnchoredSurface({
   horizontalPadding = 16,
   scrollable = false,
   backdrop = true,
+  flipHorizontal = false,
   onPointerEnter,
   onPointerLeave,
   testID,
@@ -254,7 +358,14 @@ export function AnchoredSurface({
 }: AnchoredSurfaceProps): ReactElement | null {
   const { t } = useTranslation();
   const surfaceNativeID = useId();
-  const { position, actualPlacement, visibleContentSize, onContentLayout } = useAnchoredPosition({
+  const {
+    position,
+    actualPlacement,
+    visibleContentSize,
+    resolvedMaxHeight,
+    onContentLayout,
+    screenWidth,
+  } = useAnchoredPosition({
     open,
     anchorRect,
     anchorRef,
@@ -263,51 +374,52 @@ export function AnchoredSurface({
     offset,
     scrollable,
     maxHeight,
+    flipHorizontal,
   });
+  const hasBoundedHeight = !scrollable && typeof maxHeight === "number";
 
   // The surface is placed once both measurements land. Until then it sits off-screen so it can
   // be measured, and it must not animate: an entering animation that ran there would be over
-  // before anyone saw the menu. Remounting on placement starts the native animation from the
-  // final position; web starts its own animation on placement.
+  // before anyone saw the menu. Native remounts the surface on placement so Reanimated's
+  // `entering` starts from the final position. Web keeps it mounted and starts its own animation
+  // on placement: a remount would mount the content twice per open, running its effects and
+  // requests again and dropping its first state.
   const placed = position !== null;
+  const surfaceKey = isWeb || placed ? "placed" : "measuring";
 
   useWebContentEntering({ placed, surfaceNativeID });
-
-  useEffect(() => {
-    if (!isWeb || !open || !placed || typeof document === "undefined") return undefined;
-    const frame = requestAnimationFrame(() => {
-      document
-        .getElementById(surfaceNativeID)
-        ?.querySelector<HTMLElement>('[data-menu-item="true"]:not([data-menu-disabled="true"])')
-        ?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open, placed, surfaceNativeID]);
+  useFocusFirstMenuItemOnPlace({ open, placed, surfaceNativeID });
 
   const frame = useMemo(() => surfaceFrameStyles(position), [position]);
-  const frameStyle = useMemo<StyleProp<ViewStyle>>(() => {
-    const { width: screenWidth } = Dimensions.get("window");
-    const resolvedWidthStyle: ViewStyle = fullWidth
-      ? { width: screenWidth - horizontalPadding * 2 }
-      : fitSurfaceWidth({ width, minWidth, maxWidth }, screenWidth);
-    return [
-      resolvedWidthStyle,
+  const frameStyle = useMemo(
+    () =>
+      buildAnchoredFrameStyle({
+        fullWidth,
+        horizontalPadding,
+        width,
+        minWidth,
+        maxWidth,
+        screenWidth,
+        hasBoundedHeight,
+        resolvedMaxHeight,
+        surfacePositionStyle: frame.surface,
+        actualPlacement,
+        align,
+      }),
+    [
+      fullWidth,
+      horizontalPadding,
+      width,
+      minWidth,
+      maxWidth,
+      screenWidth,
+      hasBoundedHeight,
+      resolvedMaxHeight,
       frame.surface,
-      {
-        ...(fullWidth ? { left: horizontalPadding } : null),
-        transformOrigin: getTransformOrigin(actualPlacement, align),
-      },
-    ];
-  }, [
-    fullWidth,
-    horizontalPadding,
-    width,
-    minWidth,
-    maxWidth,
-    frame.surface,
-    actualPlacement,
-    align,
-  ]);
+      actualPlacement,
+      align,
+    ],
+  );
 
   const scrollViewportStyle = useMemo(
     () => [visibleContentSize ? { height: visibleContentSize.height } : null],
@@ -329,6 +441,7 @@ export function AnchoredSurface({
       onLayout={onContentLayout}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
+      style={hasBoundedHeight ? styles.boundedContent : undefined}
     >
       {children}
     </View>
@@ -348,7 +461,7 @@ export function AnchoredSurface({
       ) : null}
       <View pointerEvents="box-none" style={frame.holder}>
         <FloatingSurface
-          key={placed ? "placed" : "measuring"}
+          key={surfaceKey}
           collapsable={false}
           tabIndex={-1}
           nativeID={surfaceNativeID}
@@ -357,16 +470,7 @@ export function AnchoredSurface({
           style={styles.content}
           frameStyle={frameStyle}
           entering={placed ? nativeContentEntering : undefined}
-          exiting={
-            !placed || isWeb || !onExited
-              ? undefined
-              : contentExiting.withCallback((finished) => {
-                  "worklet";
-                  if (finished) {
-                    runOnJS(onExited)();
-                  }
-                })
-          }
+          exiting={buildSurfaceExiting(placed, onExited)}
         >
           {scrollable ? (
             <FloatingScrollView
@@ -417,7 +521,8 @@ export function MenuOverlay({
     },
     [onClose],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
+    name: "paseo/menu",
     keys: ["Escape"],
     active: visible,
     layer: floatingLayer,
@@ -433,7 +538,7 @@ export function MenuOverlay({
         {...{
           onContextMenu: (event: { preventDefault?: () => void }) => event.preventDefault?.(),
         }}
-        ref={setOverlayScope}
+        ref={overlayHandle.ref}
         collapsable={false}
         style={[
           styles.overlay,
@@ -441,7 +546,7 @@ export function MenuOverlay({
           isWeb ? { zIndex: floatingLayer } : null,
         ]}
       >
-        {children}
+        <ActionScope activation={overlayHandle.actionScope}>{children}</ActionScope>
       </View>
     </OverlayLayerProvider>
   );
@@ -485,5 +590,10 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
     ...theme.shadow.md,
+  },
+  boundedContent: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
   },
 }));
