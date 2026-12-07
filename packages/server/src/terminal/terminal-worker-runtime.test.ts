@@ -77,6 +77,17 @@ function recordNaming(runtime: string | null, pid = 4242): TerminalWorkerRecord 
   };
 }
 
+// Gives back the write access a test took from a copy. Prune can have renamed the copy, so this
+// walks every directory under the terminal-worker root.
+function restoreWriteAccess(directory: string): void {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const child = path.join(directory, entry.name);
+    chmodSync(child, 0o755);
+    restoreWriteAccess(child);
+  }
+}
+
 // Inside the 3 s delete retry window, and well past one delete attempt on a small copy.
 const DELETABLE_AGAIN_AFTER_MS = 300;
 
@@ -196,6 +207,53 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(copy.scriptPath)).toBe(true);
   });
 
+  // A delete can fail partway: rm removes the marker in the copy root, then stops at a file it
+  // cannot delete deeper down (node-pty's .node held open on Windows). A read-only directory
+  // stands in for that file here. chmod cannot stop root, and Windows has no read-only directories.
+  it.skipIf(isPlatform("win32") || process.getuid?.() === 0)(
+    "removes a copy on the next prune after its delete failed partway",
+    async () => {
+      const home = makeDir("tw-runtime-home-");
+      const used = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...makeSources(),
+      });
+      const unused = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "0.9.0",
+        ...makeSources(),
+      });
+      writeTerminalWorkerRecord(home, recordNaming(used.runtime));
+      const root = terminalWorkerDirectory(home);
+      const locked = path.join(
+        path.dirname(unused.scriptPath),
+        "node_modules",
+        "node-pty",
+        "prebuilds",
+        `${process.platform}-${process.arch}`,
+      );
+      chmodSync(locked, 0o555);
+      let first: Awaited<ReturnType<typeof pruneTerminalWorkerRuntimes>>;
+      try {
+        first = await pruneTerminalWorkerRuntimes(home);
+      } finally {
+        restoreWriteAccess(root);
+      }
+
+      expect(first.removed).toEqual([]);
+      expect(first.failed).toHaveLength(1);
+      expect(first.failed[0]?.error).toMatch(/EACCES/);
+
+      const second = await pruneTerminalWorkerRuntimes(home);
+
+      expect(second.failed).toEqual([]);
+      expect(second.removed).toHaveLength(1);
+      expect(readdirSync(root).sort()).toEqual([used.runtime!, "4242.json"].sort());
+      expect(existsSync(used.scriptPath)).toBe(true);
+    },
+  );
+
   // On Linux and macOS, EACCES on a copy means the daemon user cannot delete it (a copy left by a
   // daemon that ran under sudo, say), so the delete fails at once. This copy turns deletable again
   // after a moment: a delete that waited for it would remove it. chmod cannot stop root from
@@ -209,9 +267,10 @@ describe("terminal worker runtime copy", () => {
         paseoVersion: "1.0.0",
         ...makeSources(),
       });
+      const root = terminalWorkerDirectory(home);
       const directory = path.dirname(copy.scriptPath);
       chmodSync(directory, 0o555);
-      const restore = setTimeout(() => chmodSync(directory, 0o755), DELETABLE_AGAIN_AFTER_MS);
+      const restore = setTimeout(() => restoreWriteAccess(root), DELETABLE_AGAIN_AFTER_MS);
       try {
         const result = await pruneTerminalWorkerRuntimes(home);
 
@@ -220,7 +279,7 @@ describe("terminal worker runtime copy", () => {
         expect(result.failed[0]?.error).toMatch(/EACCES/);
       } finally {
         clearTimeout(restore);
-        if (existsSync(directory)) chmodSync(directory, 0o755);
+        restoreWriteAccess(root);
       }
     },
   );
