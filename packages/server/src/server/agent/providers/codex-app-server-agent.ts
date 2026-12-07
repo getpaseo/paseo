@@ -8968,24 +8968,27 @@ function buildCodexModelDefinition(
   const defaultReasoningEffort = normalizeCodexThinkingOptionId(
     typeof model.defaultReasoningEffort === "string" ? model.defaultReasoningEffort : null,
   );
-  const resolvedDefaultReasoningEffort =
-    ctx.configuredDefaultThinkingOptionId ?? defaultReasoningEffort;
-
+  const { supportedReasoningEfforts } = model;
+  const configuredDefault = ctx.configuredDefaultThinkingOptionId;
   const thinkingById = buildCodexThinkingOptionMap(
-    model.supportedReasoningEfforts,
-    resolvedDefaultReasoningEffort,
-    ctx.configuredDefaultThinkingOptionId,
+    supportedReasoningEfforts,
+    supportedReasoningEfforts === undefined
+      ? (configuredDefault ?? defaultReasoningEffort)
+      : undefined,
+    configuredDefault,
   );
+  // Global config is a preference, not evidence that every model supports the effort.
+  // Older app servers can omit the list; an explicit empty list is not the same thing.
+  const defaultThinkingOptionId =
+    [configuredDefault, defaultReasoningEffort].find(
+      (effort) => effort !== undefined && thinkingById.has(effort),
+    ) ?? thinkingById.keys().next().value;
 
   const thinkingOptions = Array.from(thinkingById.values()).map((option) =>
     Object.assign({}, option, {
-      isDefault: option.id === resolvedDefaultReasoningEffort,
+      isDefault: option.id === defaultThinkingOptionId,
     }),
   );
-  const defaultThinkingOptionId =
-    resolvedDefaultReasoningEffort ??
-    thinkingOptions.find((option) => option.isDefault)?.id ??
-    thinkingOptions[0]?.id;
   const isDefaultModel = ctx.hasConfiguredDefaultModel
     ? model.id === ctx.configuredDefaultModelId
     : model.isDefault;
