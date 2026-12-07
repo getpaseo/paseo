@@ -333,29 +333,57 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Cmd+Shift+\\",
     when: { mac: true, commandCenter: false },
   },
+  // Keep the original pane-focus ids so saved user overrides survive the
+  // desktop defaults moving from Cmd+Shift+Arrow to Cmd+Option+Arrow.
   {
     id: "workspace-pane-focus-left-cmd-shift-left",
     actionId: "paseo/workspace.pane.focus.left",
-    combo: "Cmd+Shift+ArrowLeft",
-    when: { mac: true, commandCenter: false, editable: false },
+    combo: "Cmd+Alt+ArrowLeft",
+    when: { mac: true, desktop: true, commandCenter: false },
   },
   {
     id: "workspace-pane-focus-right-cmd-shift-right",
     actionId: "paseo/workspace.pane.focus.right",
-    combo: "Cmd+Shift+ArrowRight",
-    when: { mac: true, commandCenter: false, editable: false },
+    combo: "Cmd+Alt+ArrowRight",
+    when: { mac: true, desktop: true, commandCenter: false },
   },
   {
     id: "workspace-pane-focus-up-cmd-shift-up",
     actionId: "paseo/workspace.pane.focus.up",
-    combo: "Cmd+Shift+ArrowUp",
-    when: { mac: true, commandCenter: false, editable: false },
+    combo: "Cmd+Alt+ArrowUp",
+    when: { mac: true, desktop: true, commandCenter: false },
   },
   {
     id: "workspace-pane-focus-down-cmd-shift-down",
     actionId: "paseo/workspace.pane.focus.down",
+    combo: "Cmd+Alt+ArrowDown",
+    when: { mac: true, desktop: true, commandCenter: false },
+  },
+  // Browsers use Cmd+Option+Left/Right for tab navigation. Keep the web
+  // defaults and leave Cmd+Shift+Arrow to text selection inside inputs.
+  {
+    id: "workspace-pane-focus-left-cmd-shift-left-mac-web",
+    actionId: "paseo/workspace.pane.focus.left",
+    combo: "Cmd+Shift+ArrowLeft",
+    when: { mac: true, desktop: false, commandCenter: false, editable: false },
+  },
+  {
+    id: "workspace-pane-focus-right-cmd-shift-right-mac-web",
+    actionId: "paseo/workspace.pane.focus.right",
+    combo: "Cmd+Shift+ArrowRight",
+    when: { mac: true, desktop: false, commandCenter: false, editable: false },
+  },
+  {
+    id: "workspace-pane-focus-up-cmd-shift-up-mac-web",
+    actionId: "paseo/workspace.pane.focus.up",
+    combo: "Cmd+Shift+ArrowUp",
+    when: { mac: true, desktop: false, commandCenter: false, editable: false },
+  },
+  {
+    id: "workspace-pane-focus-down-cmd-shift-down-mac-web",
+    actionId: "paseo/workspace.pane.focus.down",
     combo: "Cmd+Shift+ArrowDown",
-    when: { mac: true, commandCenter: false, editable: false },
+    when: { mac: true, desktop: false, commandCenter: false, editable: false },
   },
   {
     id: "workspace-pane-move-tab-left-cmd-shift-alt-left",
