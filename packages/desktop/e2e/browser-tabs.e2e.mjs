@@ -25,6 +25,7 @@ import {
   runBrowserFocusIsolationRegression,
 } from "./browser-focus.electron.mjs";
 import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
+import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -1728,6 +1729,32 @@ async function main() {
         targetUrl: target.url,
         browserWorkspaceId: workspaceIds[0],
       });
+    const checkTabDrag = async () => {
+      const workspaceId = workspaceIds[2];
+      const agentId = await createCallerAgent(daemonPort, workspaceId);
+      const dragClient = await connectBrowserToolClient(daemonPort, agentId);
+      try {
+        return await runBrowserTabDragRegression({
+          page,
+          call: (name, args) => callBrowserTool(dragClient, name, args),
+          evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+          resizeWindow: (size) => resizeDesktopWindow(inspectorPort, size),
+          serverId: status.serverId,
+          workspaceId,
+          agentId,
+          targetUrl: target.url,
+          artifactDir,
+        });
+      } finally {
+        await dragClient.close();
+      }
+    };
+    if (process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1") {
+      const tabDrag = await checkTabDrag();
+      writeJson(path.join(artifactDir, "result.json"), { tabDrag });
+      console.log("Tab drag over a browser pane regression passed.");
+      return;
+    }
     if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
       const callerAgentId = await createCallerAgent(daemonPort);
       client = await connectBrowserToolClient(daemonPort, callerAgentId);
@@ -1822,6 +1849,7 @@ async function main() {
     });
     const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
+    const tabDrag = await checkTabDrag();
     const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
     try {
       await verifyBrowserHostRouting({
@@ -1845,6 +1873,7 @@ async function main() {
       pluginLinks,
       adaptiveTheme,
       browserHostRouting: "passed",
+      tabDrag,
       profiles,
     });
     console.log(
