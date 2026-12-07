@@ -9,6 +9,7 @@ import {
   createMemoryAgentMessageQueueStore,
   parseAgentMessages,
 } from "../agent-messages/index.js";
+import { fingerprintRequest, MessageReceipts } from "../../message-receipts/index.js";
 import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import type {
   ChangeRequestSnapshot,
@@ -51,8 +52,14 @@ function createHarness(
   const turns: { recipientId: string; prompt: string }[] = [];
   const listeners = new Set<(id: string) => void>();
   const resolveCalls: string[] = [];
+  const receipts = new MessageReceipts(join(home, "agent-requests"));
   const messages = createAgentMessageDelivery({
     store: messageStore,
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (fingerprint) {
+        await receipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+      }
+    },
     isRunning: (id) => busy.has(id),
     subscribe(listener) {
       listeners.add(listener);
@@ -116,6 +123,7 @@ function createHarness(
     logger: pino({ enabled: false }),
     isActive,
     messages: () => messages,
+    receipts: () => receipts,
     backgroundWork,
   });
   return {
@@ -515,6 +523,11 @@ test("deduplicates a recovered digest when a crash happened after enqueue and be
   await messageStore.enqueue({
     recipientId: "first",
     id: "change-request-digest:digest-1:first",
+    fingerprint: fingerprintRequest({
+      kind: "change-request-update",
+      url,
+      text: digestText,
+    }),
     enqueuedAt: new Date().toISOString(),
     text: digestText,
     attachments: [],
@@ -555,6 +568,74 @@ test("deduplicates a recovered digest when a crash happened after enqueue and be
       await readFile(join(home, "change-request-watches.json"), "utf8"),
     ) as Array<{ pendingDigest?: unknown }>;
     expect(saved[0]?.pendingDigest).toBeUndefined();
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not repeat a digest after restart when dispatch completed before clearing pendingDigest on disk", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    await h.observations.get(url)!.snapshot({ ...initial, checksState: "passed" });
+    // Capture the watch file while pendingDigest is still on disk (before handoff clears it).
+    const beforeHandoff = await readFile(join(home, "change-request-watches.json"), "utf8");
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([
+      { recipientId: "first", prompt: expect.stringContaining("Checks passed on aaa.") },
+    ]);
+    await h.close();
+    // Simulate a crash or failed atomic rewrite that left the pre-handoff file on disk.
+    await writeFile(join(home, "change-request-watches.json"), beforeHandoff, "utf8");
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    const saved = JSON.parse(
+      await readFile(join(home, "change-request-watches.json"), "utf8"),
+    ) as Array<{ pendingDigest?: unknown }>;
+    expect(saved[0]?.pendingDigest).toBeUndefined();
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("preserves a prior subscriber's close update when the PR reopens and a later subscriber unsubscribes before flush", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("agent-a", url);
+    await h.observations.get(url)!.snapshot({ ...initial, state: "closed" });
+    expect(h.observations.has(url)).toBe(false);
+
+    // Within the same 30s window, the PR reopens, agent B subscribes, a check passes, and B unsubscribes.
+    await h.watches.subscribe("agent-b", url);
+    await h.observations.get(url)!.snapshot({ ...initial, checksState: "passed" });
+    await h.watches.unsubscribe("agent-b", url);
+
+    // Simulate crash/restart before the 30s window flushes.
+    vi.clearAllTimers();
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.turns).toEqual([
+      { recipientId: "agent-a", prompt: expect.stringContaining("Change request closed.") },
+    ]);
   } finally {
     await h.close();
     await rm(home, { recursive: true, force: true });
@@ -616,6 +697,66 @@ test("retains pending digests on disk if message enqueue fails during close and 
     expect(h.turns).toEqual([
       { recipientId: "first", prompt: expect.stringContaining("Checks passed on aaa.") },
     ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("retries a failed pending digest for an unsupported forge once the message queue accepts it", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const messageStore = createMemoryAgentMessageQueueStore();
+  const unknownUrl = "https://future.example.com/team/repo/cr/5";
+  const { activity: _activity, ...snapshot } = initial;
+  await writeFile(
+    file,
+    JSON.stringify([
+      {
+        forge: "futureforge",
+        url: unknownUrl,
+        snapshot,
+        seenActivity: [],
+        watchers: [{ agentId: "future-agent" }],
+        pendingDigest: {
+          id: "future-digest-1",
+          recipients: [{ agentId: "future-agent", events: ["Checks passed on aaa."] }],
+        },
+      },
+    ]),
+    "utf8",
+  );
+
+  let failFirst = true;
+  const h = createHarness(home, { messageStore });
+  const originalEnqueue = h.messages.enqueue.bind(h.messages);
+  h.messages.enqueue = (message) => {
+    if (failFirst) {
+      failFirst = false;
+      return Promise.reject(new Error("Transient queue full"));
+    }
+    return originalEnqueue(message);
+  };
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    expect(h.turns).toEqual([]);
+
+    // Retry fires after the 30s window and delivers while keeping the unknown forge watch intact.
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([
+      { recipientId: "future-agent", prompt: expect.stringContaining("Checks passed on aaa.") },
+    ]);
+    await vi.waitFor(async () => {
+      const saved = JSON.parse(await readFile(file, "utf8")) as Array<{
+        forge?: string;
+        url: string;
+        pendingDigest?: unknown;
+      }>;
+      expect(saved).toEqual([expect.objectContaining({ forge: "futureforge", url: unknownUrl })]);
+      expect(saved[0]?.pendingDigest).toBeUndefined();
+    });
   } finally {
     await h.close();
     await rm(home, { recursive: true, force: true });
