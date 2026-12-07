@@ -447,6 +447,7 @@ function executeGitCommand<Output>(
           gracefulTimeoutMs: 0,
           forceTimeoutMs: 5_000,
           ownsProcessGroup: process.platform !== "win32",
+          processGroupOnly: process.platform !== "win32",
         }));
       };
 

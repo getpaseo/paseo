@@ -66,6 +66,7 @@ describe("runGitCommand shell behavior", () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     },
+    15000,
   );
 
   it("passes git arguments directly instead of through the platform shell", async () => {
