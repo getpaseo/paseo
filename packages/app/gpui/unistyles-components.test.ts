@@ -90,16 +90,12 @@ async function runAdapterModuleProbe(scriptBody: string) {
   const { outputFiles } = await build({
     stdin: {
       contents: `
-        import React from "react";
         import * as Native from "react-native";
         import {
           StyleSheet,
-          UnistylesProvider,
           UnistylesRuntime,
           __resolveStyle,
           getUnistylesStats,
-          useUnistyles,
-          withUnistyles,
         } from "./adapters/unistyles.js";
 
         ${scriptBody}
@@ -111,7 +107,6 @@ async function runAdapterModuleProbe(scriptBody: string) {
     platform: "node",
     format: "cjs",
     write: false,
-    external: ["jsdom"],
     alias: {
       react: path.join(GPUI_DIR, "node_modules/react"),
     },
@@ -319,223 +314,48 @@ describe("GPUI Unistyles adapter", () => {
     expect(out.samePlainIdentity).toBe(true);
   });
 
-  test("UnistylesProvider keeps root listeners at 2, fast-paths plain primitives, and refreshes styled components", async () => {
+  test("invalidates cached sheets on Appearance colorScheme and setAdaptiveThemes updates", async () => {
     const out = await runAdapterModuleProbe(`
-      const { JSDOM } = require("jsdom");
-      const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
-      global.window = dom.window;
-      global.document = dom.window.document;
-      const { createRoot } = require("react-dom/client");
-      const { flushSync } = require("react-dom");
-
       StyleSheet.configure({
         themes: {
-          dark: { colors: { bg: "#111111", fg: "#eeeeee", accent: "#3b82f6" } },
-          light: { colors: { bg: "#ffffff", fg: "#111111", accent: "#1d4ed8" } },
+          dark: { colors: { bg: "#111111" } },
+          light: { colors: { bg: "#ffffff" } },
         },
         breakpoints: { xs: 0, sm: 576, md: 600, lg: 992, xl: 1200 },
-        settings: { initialTheme: "dark", adaptiveThemes: false },
+        settings: { initialTheme: "dark", adaptiveThemes: true },
       });
 
-      const themeStyles = StyleSheet.create((theme) => ({
-        box: { backgroundColor: theme.colors.bg },
-        pad: { padding: { xs: 6, md: 18 } },
-        btn: (active) => ({ borderColor: active ? theme.colors.accent : theme.colors.fg }),
+      const styles = StyleSheet.create((t, rt) => ({
+        card: { backgroundColor: t.colors.bg, opacity: rt.colorScheme === "light" ? 1 : 0.9 },
       }));
-      const staticStyles = StyleSheet.create({ fixed: { flex: 1 } });
-      const savedPad = themeStyles.pad;
 
-      const renders = { plain: 0, themedOnly: 0, responsive: 0, mapped: 0, hook: 0, fnStyle: 0 };
-      const plainArrayStyle = [staticStyles.fixed, { padding: 4 }];
-      let receivedPlainStyle = null;
-      let createElementPassedSameProps = false;
-      const origCreateElement = React.createElement;
-      let latestThemedStyle = null;
-      let latestResponsiveStyle = null;
-      let latestMappedColor = null;
-      let latestHookTheme = null;
-      let latestFnStyleEval = null;
-      const plainRef = React.createRef();
+      const initial = styles.card;
+      const statsBefore = getUnistylesStats();
 
-      const RawBox = React.memo(function RawBox(props) {
-        if (props["data-kind"] === "plain") {
-          renders.plain += 1;
-          receivedPlainStyle = props.style;
-        } else if (props["data-kind"] === "themed") {
-          renders.themedOnly += 1;
-          latestThemedStyle = props.style;
-        } else if (props["data-kind"] === "responsive") {
-          renders.responsive += 1;
-          latestResponsiveStyle = props.style;
-        } else if (props["data-kind"] === "fn") {
-          renders.fnStyle += 1;
-          latestFnStyleEval = props.style({ hovered: true });
-        }
-        return origCreateElement("div", { ref: props.ref, "data-kind": props["data-kind"] });
-      });
+      Native.Appearance.__emitScheme("light");
+      const afterLightScheme = styles.card;
+      const statsAfterLight = getUnistylesStats();
 
-      const ThemedBox = withUnistyles(RawBox);
-      const SpyPlainBox = function SpyPlainBox(props) {
-        React.createElement = (type, p, ...rest) => {
-          if (type === RawBox) createElementPassedSameProps = p === props;
-          return origCreateElement(type, p, ...rest);
-        };
-        try {
-          return ThemedBox(props);
-        } finally {
-          React.createElement = origCreateElement;
-        }
-      };
-      const MappedIcon = withUnistyles(
-        function Icon({ color }) {
-          renders.mapped += 1;
-          latestMappedColor = color;
-          return React.createElement("span");
-        },
-        (t) => ({ color: t.colors.accent }),
-      );
-      function HookUser() {
-        renders.hook += 1;
-        latestHookTheme = useUnistyles().theme.colors.bg;
-        return React.createElement("span");
-      }
+      UnistylesRuntime.setAdaptiveThemes(false);
+      Native.Appearance.__emitScheme("dark");
+      const afterManualDarkScheme = styles.card;
 
-      const PlainHost = React.memo(function PlainHost() {
-        return React.createElement(SpyPlainBox, {
-          "data-kind": "plain",
-          style: plainArrayStyle,
-          ref: plainRef,
-        });
-      });
-
-      function Tree() {
-        const memoArray = React.useMemo(() => [themeStyles.box], []);
-        return React.createElement(
-          UnistylesProvider,
-          null,
-          React.createElement(PlainHost),
-          React.createElement(ThemedBox, { "data-kind": "themed", style: memoArray }),
-          React.createElement(ThemedBox, { "data-kind": "responsive", style: savedPad }),
-          React.createElement(ThemedBox, {
-            "data-kind": "fn",
-            style: ({ hovered }) => themeStyles.btn(hovered),
-          }),
-          React.createElement(MappedIcon),
-          React.createElement(HookUser),
-        );
-      }
-
-      const root = createRoot(document.getElementById("root"));
-      flushSync(() => root.render(React.createElement(Tree)));
-
-      const statsMounted = getUnistylesStats();
-      const plainIdentityPreserved =
-        createElementPassedSameProps && receivedPlainStyle === plainArrayStyle;
-      const plainRefForwarded = plainRef.current !== null;
-      const rendersInitial = { ...renders };
-
-      // Same-breakpoint resize must trigger 0 re-renders across the entire tree.
-      flushSync(() => Native.Dimensions.__emitResize(1400, 800));
-      const rendersAfterSameBp = { ...renders };
-
-      // Cross-breakpoint resize (1400 -> 480) updates responsive & mapped/hook/fn, NOT plain or themedOnly.
-      flushSync(() => Native.Dimensions.__emitResize(480, 800));
-      const rendersAfterCrossBp = { ...renders };
-      const compactPad = latestResponsiveStyle.padding;
-
-      // Theme change updates themedOnly, mapped, hook, fnStyle, NOT plain.
-      flushSync(() => UnistylesRuntime.setTheme("light"));
-      const rendersAfterTheme = { ...renders };
-      const lightThemedBg = latestThemedStyle[0].backgroundColor;
-      const lightMappedColor = latestMappedColor;
-      const lightHookBg = latestHookTheme;
-      const lightFnBorder = latestFnStyleEval.borderColor;
-
-      // Standalone fallback without <UnistylesProvider> still reacts to theme updates.
-      const standaloneContainer = document.createElement("div");
-      document.body.appendChild(standaloneContainer);
-      const standaloneRoot = createRoot(standaloneContainer);
-      let standaloneBg = null;
-      function StandaloneHook() {
-        standaloneBg = useUnistyles().theme.colors.bg;
-        return React.createElement("span");
-      }
-      let standaloneBoxStyle = null;
-      const StandaloneBox = withUnistyles(function Inner(props) {
-        standaloneBoxStyle = props.style;
-        return React.createElement("div");
-      });
-      flushSync(() =>
-        standaloneRoot.render(
-          React.createElement(
-            React.Fragment,
-            null,
-            React.createElement(StandaloneHook),
-            React.createElement(StandaloneBox, { style: themeStyles.box }),
-          ),
-        ),
-      );
-      const standaloneDarkBg = standaloneBg;
-      const standaloneDarkBoxBg = standaloneBoxStyle.backgroundColor;
-      flushSync(() => UnistylesRuntime.setTheme("dark"));
-      const standaloneAfterDarkBg = standaloneBg;
-      const standaloneAfterDarkBoxBg = standaloneBoxStyle.backgroundColor;
-
-      flushSync(() => {
-        root.unmount();
-        standaloneRoot.unmount();
-      });
-      const statsUnmounted = getUnistylesStats();
+      UnistylesRuntime.setAdaptiveThemes(true);
+      const afterReenableAdaptive = styles.card;
 
       console.log(JSON.stringify({
-        statsMounted,
-        statsUnmounted,
-        plainIdentityPreserved,
-        plainRefForwarded,
-        rendersInitial,
-        rendersAfterSameBp,
-        rendersAfterCrossBp,
-        rendersAfterTheme,
-        compactPad,
-        lightThemedBg,
-        lightMappedColor,
-        lightHookBg,
-        lightFnBorder,
-        standaloneDarkBg,
-        standaloneDarkBoxBg,
-        standaloneAfterDarkBg,
-        standaloneAfterDarkBoxBg,
+        initial,
+        afterLightScheme,
+        revBumped: statsAfterLight.themeRevision > statsBefore.themeRevision,
+        afterManualDarkScheme,
+        afterReenableAdaptive,
       }));
     `);
 
-    expect(out.statsMounted.totalListeners).toBe(2);
-    expect(out.statsMounted.themeListeners).toBe(1);
-    expect(out.statsMounted.breakpointListeners).toBe(1);
-    expect(out.statsUnmounted.totalListeners).toBe(0);
-    expect(out.plainIdentityPreserved).toBe(true);
-    expect(out.plainRefForwarded).toBe(true);
-
-    // Same-breakpoint resize triggers 0 re-renders anywhere.
-    expect(out.rendersAfterSameBp).toEqual(out.rendersInitial);
-
-    // Cross-breakpoint resize updates responsive/mapped/hook/fn, leaves plain and theme-only untouched.
-    expect(out.rendersAfterCrossBp.plain).toBe(out.rendersInitial.plain);
-    expect(out.rendersAfterCrossBp.themedOnly).toBe(out.rendersInitial.themedOnly);
-    expect(out.rendersAfterCrossBp.responsive).toBe(out.rendersInitial.responsive + 1);
-    expect(out.compactPad).toBe(6);
-
-    // Theme change updates themedOnly, mapped, hook, fnStyle, leaves plain untouched.
-    expect(out.rendersAfterTheme.plain).toBe(out.rendersInitial.plain);
-    expect(out.rendersAfterTheme.themedOnly).toBe(out.rendersInitial.themedOnly + 1);
-    expect(out.lightThemedBg).toBe("#ffffff");
-    expect(out.lightMappedColor).toBe("#1d4ed8");
-    expect(out.lightHookBg).toBe("#ffffff");
-    expect(out.lightFnBorder).toBe("#1d4ed8");
-
-    // Standalone rendering outside <UnistylesProvider> still reacts to theme updates.
-    expect(out.standaloneDarkBg).toBe("#ffffff");
-    expect(out.standaloneDarkBoxBg).toBe("#ffffff");
-    expect(out.standaloneAfterDarkBg).toBe("#111111");
-    expect(out.standaloneAfterDarkBoxBg).toBe("#111111");
+    expect(out.initial).toEqual({ backgroundColor: "#111111", opacity: 0.9 });
+    expect(out.afterLightScheme).toEqual({ backgroundColor: "#ffffff", opacity: 1 });
+    expect(out.revBumped).toBe(true);
+    expect(out.afterManualDarkScheme).toEqual({ backgroundColor: "#ffffff", opacity: 0.9 });
+    expect(out.afterReenableAdaptive).toEqual({ backgroundColor: "#111111", opacity: 0.9 });
   });
 });

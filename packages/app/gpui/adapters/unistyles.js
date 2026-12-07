@@ -34,22 +34,17 @@ function resolveBreakpoint(width) {
   return undefined;
 }
 
-function emitTheme() {
+const emitTheme = () => {
   themeRevision += 1;
   for (const listener of themeListeners) listener();
-}
-
-function emitBreakpoint() {
+};
+const emitBreakpoint = () => {
   breakpointRevision += 1;
   for (const listener of breakpointListeners) listener();
-}
-
-const subscribeTheme = (listener) => (
-  themeListeners.add(listener), () => themeListeners.delete(listener)
-);
-const subscribeBreakpoint = (listener) => (
-  breakpointListeners.add(listener), () => breakpointListeners.delete(listener)
-);
+};
+const subscribeSet = (set) => (listener) => (set.add(listener), () => set.delete(listener));
+const subscribeTheme = subscribeSet(themeListeners);
+const subscribeBreakpoint = subscribeSet(breakpointListeners);
 const subscribeAll = (listener) => {
   themeListeners.add(listener);
   breakpointListeners.add(listener);
@@ -109,10 +104,7 @@ function resolveResponsive(value, width, depState) {
     let next = null;
     for (let i = 0; i < value.length; i += 1) {
       const resolved = resolveResponsive(value[i], width, depState);
-      if (resolved !== value[i]) {
-        if (!next) next = value.slice();
-        next[i] = resolved;
-      }
+      if (resolved !== value[i]) (next ??= value.slice())[i] = resolved;
     }
     return next ?? value;
   }
@@ -124,23 +116,19 @@ function resolveResponsive(value, width, depState) {
     if (depState) depState.usesBreakpoint = true;
     let bestKey;
     let bestMin = -Infinity;
-    for (let i = 0; i < keys.length; i += 1) {
-      const min = breakpoints[keys[i]];
+    for (const key of keys) {
+      const min = breakpoints[key];
       if (min <= width && min >= bestMin) {
         bestMin = min;
-        bestKey = keys[i];
+        bestKey = key;
       }
     }
     return bestKey === undefined ? undefined : resolveResponsive(value[bestKey], width, depState);
   }
   let next = null;
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
+  for (const key of keys) {
     const resolved = resolveResponsive(value[key], width, depState);
-    if (resolved !== value[key]) {
-      if (!next) next = { ...value };
-      next[key] = resolved;
-    }
+    if (resolved !== value[key]) (next ??= { ...value })[key] = resolved;
   }
   return next ?? value;
 }
@@ -157,15 +145,9 @@ function tagResolvedStyle(styleObj, resolveLatest, sheetDeps) {
 function cacheKeyForArgs(args) {
   if (args.length === 0) return "__0";
   if (args.length > 2) return null;
-  for (let i = 0; i < args.length; i += 1) {
-    const t = typeof args[i];
-    if (
-      args[i] !== null &&
-      t !== "string" &&
-      t !== "number" &&
-      t !== "boolean" &&
-      t !== "undefined"
-    ) {
+  for (const arg of args) {
+    const t = typeof arg;
+    if (arg !== null && t !== "string" && t !== "number" && t !== "boolean" && t !== "undefined") {
       return null;
     }
   }
@@ -177,28 +159,21 @@ function cacheKeyForArgs(args) {
 function wrapDynamicStyleFn(fn, width, depState, resolveKeyFn, sheetDeps) {
   const callCache = new Map();
   return (...args) => {
-    const resolveLatest = () => resolveKeyFn()(...args);
-    const cacheKey = cacheKeyForArgs(args);
-    if (cacheKey !== null && callCache.has(cacheKey)) return callCache.get(cacheKey);
+    const key = cacheKeyForArgs(args);
+    if (key !== null && callCache.has(key)) return callCache.get(key);
     const resolved = tagResolvedStyle(
       resolveResponsive(fn(...args), width, depState),
-      resolveLatest,
+      () => resolveKeyFn()(...args),
       sheetDeps,
     );
-    if (cacheKey !== null && callCache.size < MAX_DYNAMIC_STYLE_CACHE) {
-      callCache.set(cacheKey, resolved);
-    }
+    if (key !== null && callCache.size < MAX_DYNAMIC_STYLE_CACHE) callCache.set(key, resolved);
     return resolved;
   };
 }
 
 function inspectStyle(value, flags) {
   if (!value) return false;
-  if (typeof value === "function") {
-    flags.theme = true;
-    flags.breakpoint = true;
-    return true;
-  }
+  if (typeof value === "function") return (flags.theme = flags.breakpoint = true);
   if (typeof value !== "object") return false;
   const deps = value[SHEET_DEPS];
   if (deps) {
@@ -220,12 +195,8 @@ export function resolveStyle(value) {
   if (!Array.isArray(value)) return value;
   let next = null;
   for (let i = 0; i < value.length; i += 1) {
-    const item = value[i];
-    const resolved = resolveStyle(item);
-    if (resolved !== item) {
-      if (!next) next = value.slice();
-      next[i] = resolved;
-    }
+    const resolved = resolveStyle(value[i]);
+    if (resolved !== value[i]) (next ??= value.slice())[i] = resolved;
   }
   return next ?? value;
 }
@@ -299,9 +270,7 @@ export const StyleSheet = {
   ...Native.StyleSheet,
   configure(config) {
     themes = config.themes;
-    for (const name of Object.keys(themes)) {
-      themeVersions[name] = (themeVersions[name] ?? 0) + 1;
-    }
+    for (const name of Object.keys(themes)) themeVersions[name] = (themeVersions[name] ?? 0) + 1;
     breakpoints = config.breakpoints ?? {};
     sortedBreakpoints = Object.entries(breakpoints).sort((a, b) => a[1] - b[1]);
     activeBreakpoint = resolveBreakpoint(Native.Dimensions.get("window").width);
@@ -356,10 +325,7 @@ export const StyleSheet = {
       const rtTracker = readsRuntime
         ? {
             set usesBreakpoint(v) {
-              if (v) {
-                depState.rtUsesBreakpoint = true;
-                depState.usesBreakpoint = true;
-              }
+              if (v) depState.rtUsesBreakpoint = depState.usesBreakpoint = true;
             },
           }
         : null;
@@ -375,10 +341,13 @@ export const StyleSheet = {
           const entryTracker = { usesBreakpoint: false };
           const item = resolveResponsive(value, width, entryTracker);
           if (entryTracker.usesBreakpoint) depState.usesBreakpoint = true;
-          const deps = entryTracker.usesBreakpoint ? sheetDeps : keyStaticDeps;
           resolved[key] =
             usesTheme || entryTracker.usesBreakpoint || !configured
-              ? tagResolvedStyle(item, resolveKeyFn, deps)
+              ? tagResolvedStyle(
+                  item,
+                  resolveKeyFn,
+                  entryTracker.usesBreakpoint ? sheetDeps : keyStaticDeps,
+                )
               : item;
         }
       }
@@ -394,12 +363,7 @@ export const StyleSheet = {
     const initial = evaluate();
     const sheet = {};
     for (const key of Object.keys(initial)) {
-      Object.defineProperty(sheet, key, {
-        enumerable: true,
-        get() {
-          return evaluate()[key];
-        },
-      });
+      Object.defineProperty(sheet, key, { enumerable: true, get: () => evaluate()[key] });
     }
     return sheet;
   },
@@ -410,7 +374,7 @@ export function useUnistyles() {
   const themeRev = use(ThemeRevisionContext);
   const bpRev = use(BreakpointRevisionContext);
   if (themeRev === null || bpRev === null) {
-    // Fallback for standalone unit tests rendered outside <UnistylesProvider>.
+    // Fallback for standalone renders outside <UnistylesProvider>.
     // oxlint-disable-next-line react-hooks/rules-of-hooks
     useSyncExternalStore(subscribeAll, getAllSnapshot, getAllSnapshot);
   }
@@ -467,6 +431,7 @@ export function withUnistyles(Component, mappings) {
       }
       return React.createElement(Component, nextProps);
     }
+
     const themeRev = use(ThemeRevisionContext);
     const bpRev = use(BreakpointRevisionContext);
     if (themeRev === null || bpRev === null) {
