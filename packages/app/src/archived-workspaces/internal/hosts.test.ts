@@ -39,6 +39,14 @@ describe("mergeHostArchives", () => {
     expect(merged.workspaces[0].archivedAt).toEqual(new Date(at(30)));
   });
 
+  it("keeps one order for equal archive times, whichever host answers first", () => {
+    const a = { serverId: "a", workspaces: [payload("one", at(1))], hasMore: false };
+    const b = { serverId: "b", workspaces: [payload("two", at(1))], hasMore: false };
+
+    expect(ids(mergeHostArchives({ hosts: [a, b], limit: 10 }))).toEqual(["a:one", "b:two"]);
+    expect(ids(mergeHostArchives({ hosts: [b, a], limit: 10 }))).toEqual(["a:one", "b:two"]);
+  });
+
   it("says there is more when the hosts together exceed the limit", () => {
     const merged = mergeHostArchives({
       hosts: [

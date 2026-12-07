@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
 import { createDaemonTestContext, type DaemonTestContext } from "./test-utils/index.js";
@@ -16,6 +16,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await ctx.cleanup();
   for (const tempRoot of tempRoots.splice(0)) {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -49,10 +50,17 @@ async function addAgent(workspace: { id: string; directory: string }, title: str
   return agent.id;
 }
 
-async function archive(workspaceId: string): Promise<string> {
+async function archiveNow(workspaceId: string): Promise<string> {
   const result = await ctx.client.archiveWorkspace(workspaceId);
   if (!result.archivedAt) throw new Error(result.error ?? "Failed to archive workspace");
   return result.archivedAt;
+}
+
+/** Returns once the clock has passed the archive time, so the next archive is a later one. */
+async function archive(workspaceId: string): Promise<string> {
+  const archivedAt = await archiveNow(workspaceId);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(Date.parse(archivedAt)));
+  return archivedAt;
 }
 
 async function listedNames(options: { limit?: number; query?: string } = {}) {
@@ -90,6 +98,22 @@ test("lists archived workspaces, latest archive first, with the time each was ar
       },
     ],
   });
+});
+
+test("orders workspaces archived in the same millisecond by ID, so every load agrees", async () => {
+  const ids: string[] = [];
+  for (const title of ["First", "Second", "Third", "Fourth"]) {
+    ids.push((await createWorkspace(title)).id);
+  }
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T10:00:00.000Z") });
+
+  for (const id of ids) await archiveNow(id);
+
+  const { workspaces } = await ctx.client.listArchivedWorkspaces({ limit: 20 });
+  expect(new Set(workspaces.map((workspace) => workspace.archivedAt)).size).toBe(1);
+  expect(workspaces.map((workspace) => workspace.workspaceId)).toEqual(
+    ids.toSorted((left, right) => left.localeCompare(right)),
+  );
 });
 
 test("cuts the list at the limit and says there is more", async () => {

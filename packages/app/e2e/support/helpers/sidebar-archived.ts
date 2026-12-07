@@ -116,13 +116,18 @@ export async function failFirstUnarchive(page: Page): Promise<void> {
   );
 }
 
+/**
+ * Archives one at a time, each at a later millisecond than the one before. A host can archive
+ * two within a millisecond, and the list then orders them by ID, not by which came last.
+ */
 export async function archiveInOrder(
   client: SeedDaemonClient,
   workspaceIds: readonly string[],
 ): Promise<void> {
   for (const workspaceId of workspaceIds) {
     const result = await client.archiveWorkspace(workspaceId);
-    if (result.error) throw new Error(result.error);
+    if (!result.archivedAt) throw new Error(result.error ?? "Failed to archive workspace");
+    await expect.poll(() => Date.now()).toBeGreaterThan(Date.parse(result.archivedAt));
   }
 }
 
