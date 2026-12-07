@@ -239,7 +239,7 @@ describe("desktop-settings", () => {
     expect(persisted.settings.daemon.manageBuiltInDaemon).toBe(false);
   });
 
-  it("does not rewrite existing settings while reading them", async () => {
+  it("does not rewrite migrated settings while reading them", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);
     const raw = JSON.stringify({
@@ -253,6 +253,7 @@ describe("desktop-settings", () => {
       },
       migrations: {
         legacyRendererSettingsImported: false,
+        daemonStopOnQuitDefaultApplied: true,
       },
     });
     await writeFile(settingsFilePath(userDataPath), raw);
@@ -265,7 +266,7 @@ describe("desktop-settings", () => {
     expect(persisted).toBe(raw);
   });
 
-  it("resets the pre-existing keep-running default so the daemon stops with the app", async () => {
+  it("persists the stop-on-quit migration on the first read", async () => {
     const userDataPath = await createTempUserDataDir();
     directories.add(userDataPath);
     await writeFile(
@@ -276,7 +277,7 @@ describe("desktop-settings", () => {
           releaseChannel: "stable",
           daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: true },
         },
-        migrations: { legacyRendererSettingsImported: true },
+        futureSetting: { value: 7 },
       }),
     );
     const store = createDesktopSettingsStore({ userDataPath });
@@ -284,6 +285,12 @@ describe("desktop-settings", () => {
     const settings = await store.get();
 
     expect(settings.daemon.keepRunningAfterQuit).toBe(false);
+    const persisted = JSON.parse(await readFile(settingsFilePath(userDataPath), "utf8"));
+    expect(persisted).toMatchObject({
+      settings: { daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false } },
+      migrations: { daemonStopOnQuitDefaultApplied: true },
+      futureSetting: { value: 7 },
+    });
   });
 
   it("keeps an explicit keep-running choice across restarts", async () => {

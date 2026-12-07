@@ -37,7 +37,7 @@ export type { SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
-export { MenuSettingsRows } from "./row-density";
+export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -49,6 +49,7 @@ interface AppRowExtras {
   leading?: ReactNode;
   /** A page outside the app that helps with this row, drawn under the hint as "Label ↗". */
   link?: Pick<ExternalLinkProps, "href" | "label" | "accessibilityLabel">;
+  errorTestID?: string;
 }
 
 interface AppSettingsRowProps extends Omit<SettingsRowProps, "hint">, AppRowExtras {
@@ -77,6 +78,7 @@ export function SettingsRow({
   hint,
   link,
   error,
+  errorTestID,
   children,
   testID,
 }: AppSettingsRowProps) {
@@ -95,7 +97,7 @@ export function SettingsRow({
           </View>
         ) : null}
         {error ? (
-          <Text accessibilityRole="alert" style={settingsStyles.rowError}>
+          <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
             {error}
           </Text>
         ) : null}

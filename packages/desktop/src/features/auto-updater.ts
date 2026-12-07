@@ -19,18 +19,14 @@ import {
   type RuntimeUpdateCheckResult,
   type RuntimeUpdateInfo,
 } from "./app-update-service.js";
+import { createAppUpdatePacing } from "./app-update-pacing.js";
 import {
-  bucketFromStagingUserId,
-  rolloutManifestSchema,
-  shouldAdmitAppUpdate,
+  rolloutBucket,
   type AppReleaseChannel,
   type AppUpdateCheckIntent,
 } from "./app-update-rollout.js";
 
 export {
-  bucketFromStagingUserId,
-  rolloutManifestSchema,
-  shouldAdmitAppUpdate,
   type AppReleaseChannel,
   type AppUpdateCheckIntent,
   type AppUpdateCheckResult,
@@ -93,16 +89,6 @@ function isUpdateChannelNotPublished(error: unknown): boolean {
   );
 }
 
-export function shouldAdmitToRollout(args: {
-  channel: AppReleaseChannel;
-  rolloutHours: number | undefined;
-  releaseDate: string | undefined;
-  now: number;
-  bucket: number;
-}): boolean {
-  return shouldAdmitAppUpdate({ ...args, intent: "automatic" });
-}
-
 export async function resolveStagingUserId(filePath: string): Promise<string> {
   try {
     const id = (await readFile(filePath, "utf8")).trim();
@@ -146,6 +132,14 @@ export function shouldInstallAppUpdateOnQuit(input: {
 }
 
 const APP_UPDATE_DOWNLOAD_PROGRESS_EVENT = "paseo:event:app-update-download-progress";
+const activeProgressBarWindows = new WeakSet<BrowserWindow>();
+
+// macOS 26 Intel under Electron 44 wedges the main process and leaks gigabytes of
+// IOSurfaces in VizCompositorThread when BrowserWindow.setProgressBar() touches the
+// Dock tile. In-app download progress still updates via APP_UPDATE_DOWNLOAD_PROGRESS_EVENT.
+export function shouldUseWindowProgressBar(platform: NodeJS.Platform): boolean {
+  return platform !== "darwin";
+}
 
 function resolveProgressBarValue(progress: AppUpdateDownloadProgress | null): number {
   if (progress === null) return -1;
@@ -155,12 +149,22 @@ function resolveProgressBarValue(progress: AppUpdateDownloadProgress | null): nu
 
 function broadcastDownloadProgress(progress: AppUpdateDownloadProgress | null): void {
   const normalizedBar = resolveProgressBarValue(progress);
+  const useWindowProgressBar = shouldUseWindowProgressBar(process.platform);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
-    try {
-      win.setProgressBar(normalizedBar);
-    } catch {
-      // Progress bar support is optional across desktop environments.
+    const shouldUpdateProgressBar =
+      useWindowProgressBar && (progress !== null || activeProgressBarWindows.has(win));
+    if (shouldUpdateProgressBar) {
+      try {
+        win.setProgressBar(normalizedBar);
+        if (progress === null) {
+          activeProgressBarWindows.delete(win);
+        } else {
+          activeProgressBarWindows.add(win);
+        }
+      } catch {
+        // Progress bar support is optional across desktop environments.
+      }
     }
     try {
       win.webContents.send(APP_UPDATE_DOWNLOAD_PROGRESS_EVENT, progress);
@@ -377,11 +381,21 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
   }
 }
 
+const appUpdatePacing = createAppUpdatePacing({
+  filePath: () => path.join(app.getPath("userData"), "app-update-pacing.json"),
+  currentVersion: () => app.getVersion(),
+  now: () => Date.now(),
+  reportError: (error) => {
+    console.warn("[auto-updater] Update pacing state is unavailable, not pacing updates:", error);
+  },
+});
+
 const appUpdateService = createAppUpdateService({
   runtime: new ElectronAppUpdateRuntime(),
   isPackaged: () => app.isPackaged,
   now: () => Date.now(),
-  bucket: async () => bucketFromStagingUserId(await getStagingUserId()),
+  bucket: async (version) => rolloutBucket(await getStagingUserId(), version),
+  pacing: appUpdatePacing,
   updateMode: async () => (await getDesktopSettingsStore().get()).updates.mode,
   onDownloadProgress: broadcastDownloadProgress,
   reportSettingsError: (error) => {
@@ -392,6 +406,9 @@ const appUpdateService = createAppUpdateService({
   },
   reportCheckError: (error) => {
     console.error("[auto-updater] Failed to check for updates:", error);
+  },
+  reportAdmissionError: (error) => {
+    console.warn("[auto-updater] Failed to place this install in the rollout, admitting:", error);
   },
   reportRuntimeError: (error) => {
     console.error("[auto-updater] Updater event failed:", error);
@@ -404,6 +421,15 @@ const appUpdateService = createAppUpdateService({
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+/**
+ * Notes the running version, so the launch that follows an update starts the
+ * update cooldown. Call once when the app is ready. Never rejects.
+ */
+export function startAppUpdatePacing(): Promise<void> {
+  if (!app.isPackaged) return Promise.resolve();
+  return appUpdatePacing.start();
+}
 
 export async function checkForAppUpdate({
   currentVersion,

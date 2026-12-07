@@ -1496,11 +1496,16 @@ test.each([false, true])(
         path: cwd,
         branch: "plugin-branch",
         sourceCheckout: await realpath(repository),
+        untrusted: false,
       });
       expect((await client.fetchWorkspaces()).entries.map((workspace) => workspace.id)).toContain(
         created.workspace!.id,
       );
-      await client.archiveWorkspace(created.workspace!.id);
+      // The hook creates an untracked fixture. This flow needs to restore after disk removal.
+      const archived = await client.archiveWorkspace(created.workspace!.id, undefined, {
+        force: true,
+      });
+      expect(archived.removedDirectory).toBe(true);
       await expect(stat(cwd)).rejects.toMatchObject({ code: "ENOENT" });
       const hookRecordsBeforeRestore = await readFile(orderFile, "utf8");
       await client.close();

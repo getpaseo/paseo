@@ -47,6 +47,7 @@ const { autoUpdaterMock, getAllWindowsMock, desktopSettingsMock } = vi.hoisted((
 
 vi.mock("electron", () => ({
   app: {
+    // No userData path: update pacing has no state file here, so it paces nothing.
     getPath: vi.fn(),
     isPackaged: true,
   },
@@ -77,15 +78,13 @@ vi.mock("electron-updater", () => ({
 }));
 
 import {
-  bucketFromStagingUserId,
   checkForAppUpdate,
   createAppUpdateLifecycleLogger,
   downloadAndInstallUpdate,
   resolveStagingUserId,
-  rolloutManifestSchema,
   runElectronQuitAndInstall,
-  shouldAdmitToRollout,
   shouldInstallAppUpdateOnQuit,
+  shouldUseWindowProgressBar,
 } from "./auto-updater";
 
 describe("checkForAppUpdate", () => {
@@ -162,43 +161,109 @@ describe("checkForAppUpdate", () => {
     });
   });
 
-  it("forwards download-progress to window progress bars and renderer events", async () => {
+  it("forwards download-progress to window progress bars on non-darwin platforms and avoids idle clears", async () => {
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const setProgressBar = vi.fn();
     const send = vi.fn();
-    getAllWindowsMock.mockReturnValue([
-      { isDestroyed: () => false, setProgressBar, webContents: { send } },
-    ]);
-    autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
-      isUpdateAvailable: true,
-      updateInfo: { version: "1.2.6" },
-    });
+    try {
+      getAllWindowsMock.mockReturnValue([
+        { isDestroyed: () => false, setProgressBar, webContents: { send } },
+      ]);
+      autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+        isUpdateAvailable: true,
+        updateInfo: { version: "1.2.6" },
+      });
 
-    await checkForAppUpdate({
-      currentVersion: "1.2.3",
-      releaseChannel: "stable",
-      intent: "automatic",
-      autoDownload: true,
-    });
-    autoUpdaterMock.handlers.get("download-progress")?.({
-      percent: 42,
-      transferred: 420,
-      total: 1000,
-      bytesPerSecond: 100,
-    });
+      await checkForAppUpdate({
+        currentVersion: "1.2.3",
+        releaseChannel: "stable",
+        intent: "automatic",
+        autoDownload: true,
+      });
+      expect(setProgressBar).not.toHaveBeenCalled();
 
-    expect(setProgressBar).toHaveBeenCalledWith(0.42);
-    expect(send).toHaveBeenCalledWith("paseo:event:app-update-download-progress", {
-      version: "1.2.6",
-      percent: 42,
-      transferred: 420,
-      total: 1000,
-      bytesPerSecond: 100,
-    });
+      autoUpdaterMock.handlers.get("download-progress")?.({
+        percent: 42,
+        transferred: 420,
+        total: 1000,
+        bytesPerSecond: 100,
+      });
 
-    autoUpdaterMock.handlers.get("update-downloaded")?.({ version: "1.2.6" });
-    expect(setProgressBar).toHaveBeenLastCalledWith(-1);
-    expect(send).toHaveBeenLastCalledWith("paseo:event:app-update-download-progress", null);
-    getAllWindowsMock.mockReturnValue([]);
+      expect(setProgressBar).toHaveBeenCalledWith(0.42);
+      expect(send).toHaveBeenCalledWith("paseo:event:app-update-download-progress", {
+        version: "1.2.6",
+        percent: 42,
+        transferred: 420,
+        total: 1000,
+        bytesPerSecond: 100,
+      });
+
+      autoUpdaterMock.handlers.get("update-downloaded")?.({ version: "1.2.6" });
+      expect(setProgressBar).toHaveBeenLastCalledWith(-1);
+      expect(setProgressBar).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenLastCalledWith("paseo:event:app-update-download-progress", null);
+
+      // A subsequent idle clear (e.g., switching channels) must not call setProgressBar(-1) again.
+      autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+        isUpdateAvailable: false,
+        updateInfo: { version: "1.2.3" },
+      });
+      await checkForAppUpdate({
+        currentVersion: "1.2.3",
+        releaseChannel: "beta",
+        intent: "manual",
+      });
+      expect(setProgressBar).toHaveBeenCalledTimes(2);
+    } finally {
+      getAllWindowsMock.mockReturnValue([]);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it("skips window progress bars on darwin while still forwarding renderer events", async () => {
+    expect(shouldUseWindowProgressBar("darwin")).toBe(false);
+    expect(shouldUseWindowProgressBar("win32")).toBe(true);
+    expect(shouldUseWindowProgressBar("linux")).toBe(true);
+
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const setProgressBar = vi.fn();
+    const send = vi.fn();
+    try {
+      getAllWindowsMock.mockReturnValue([
+        { isDestroyed: () => false, setProgressBar, webContents: { send } },
+      ]);
+      autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+        isUpdateAvailable: true,
+        updateInfo: { version: "1.2.11" },
+      });
+
+      await checkForAppUpdate({
+        currentVersion: "1.2.3",
+        releaseChannel: "stable",
+        intent: "automatic",
+        autoDownload: true,
+      });
+      autoUpdaterMock.handlers.get("download-progress")?.({
+        percent: 55,
+        transferred: 550,
+        total: 1000,
+        bytesPerSecond: 100,
+      });
+      autoUpdaterMock.handlers.get("update-downloaded")?.({ version: "1.2.11" });
+
+      expect(setProgressBar).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledWith("paseo:event:app-update-download-progress", {
+        version: "1.2.11",
+        percent: 55,
+        transferred: 550,
+        total: 1000,
+        bytesPerSecond: 100,
+      });
+      expect(send).toHaveBeenLastCalledWith("paseo:event:app-update-download-progress", null);
+    } finally {
+      getAllWindowsMock.mockReturnValue([]);
+      platformSpy.mockRestore();
+    }
   });
 
   it("gates automatic checks and autoDownload from desktop settings and falls back to automatic on read failure", async () => {
@@ -255,40 +320,45 @@ describe("checkForAppUpdate", () => {
   });
 
   it("does not fail update events when setProgressBar throws", async () => {
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const send = vi.fn();
-    getAllWindowsMock.mockReturnValue([
-      {
-        isDestroyed: () => false,
-        setProgressBar: () => {
-          throw new Error("unsupported desktop environment");
+    try {
+      getAllWindowsMock.mockReturnValue([
+        {
+          isDestroyed: () => false,
+          setProgressBar: () => {
+            throw new Error("unsupported desktop environment");
+          },
+          webContents: { send },
         },
-        webContents: { send },
-      },
-    ]);
-    autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
-      isUpdateAvailable: true,
-      updateInfo: { version: "1.2.7" },
-    });
-
-    await checkForAppUpdate({
-      currentVersion: "1.2.3",
-      releaseChannel: "stable",
-      intent: "automatic",
-      autoDownload: true,
-    });
-    expect(() => {
-      autoUpdaterMock.handlers.get("download-progress")?.({
-        percent: 50,
-        transferred: 50,
-        total: 100,
-        bytesPerSecond: 10,
+      ]);
+      autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+        isUpdateAvailable: true,
+        updateInfo: { version: "1.2.7" },
       });
-    }).not.toThrow();
-    expect(send).toHaveBeenCalledWith(
-      "paseo:event:app-update-download-progress",
-      expect.objectContaining({ version: "1.2.7", percent: 50 }),
-    );
-    getAllWindowsMock.mockReturnValue([]);
+
+      await checkForAppUpdate({
+        currentVersion: "1.2.3",
+        releaseChannel: "stable",
+        intent: "automatic",
+        autoDownload: true,
+      });
+      expect(() => {
+        autoUpdaterMock.handlers.get("download-progress")?.({
+          percent: 50,
+          transferred: 50,
+          total: 100,
+          bytesPerSecond: 10,
+        });
+      }).not.toThrow();
+      expect(send).toHaveBeenCalledWith(
+        "paseo:event:app-update-download-progress",
+        expect.objectContaining({ version: "1.2.7", percent: 50 }),
+      );
+    } finally {
+      getAllWindowsMock.mockReturnValue([]);
+      platformSpy.mockRestore();
+    }
   });
 
   it("reports a failure when quitAndInstall emits an installer error and returns normally", async () => {
@@ -436,156 +506,7 @@ describe("shouldInstallAppUpdateOnQuit", () => {
   });
 });
 
-describe("shouldAdmitToRollout", () => {
-  it("admits beta, missing rollout hours, zero-hour rollout, and missing release date", () => {
-    expect(
-      shouldAdmitToRollout({
-        channel: "beta",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T01:00:00.000Z"),
-        bucket: 0.99,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: undefined,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T01:00:00.000Z"),
-        bucket: 0.99,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 0,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T01:00:00.000Z"),
-        bucket: 0.99,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: undefined,
-        now: Date.parse("2026-04-28T01:00:00.000Z"),
-        bucket: 0.99,
-      }),
-    ).toBe(true);
-  });
-
-  it("blocks future releases and respects the linear threshold mid-rollout", () => {
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T02:00:00.000Z",
-        now: Date.parse("2026-04-28T01:00:00.000Z"),
-        bucket: 0,
-      }),
-    ).toBe(false);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T12:00:00.000Z"),
-        bucket: 0.49,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T12:00:00.000Z"),
-        bucket: 0.51,
-      }),
-    ).toBe(false);
-  });
-
-  it("blocks the bucket-zero client at exact release time, admits as soon as time advances", () => {
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T00:00:00.000Z"),
-        bucket: 0,
-      }),
-    ).toBe(false);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-28T00:00:00.001Z"),
-        bucket: 0,
-      }),
-    ).toBe(true);
-  });
-
-  it("admits the highest-bucket client at and past the rollout end", () => {
-    const maxBucket = (0x100000000 - 1) / 0x100000000;
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2026-04-29T00:00:00.000Z"),
-        bucket: maxBucket,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "2026-04-28T00:00:00.000Z",
-        now: Date.parse("2027-04-28T00:00:00.000Z"),
-        bucket: maxBucket,
-      }),
-    ).toBe(true);
-  });
-
-  it("admits when releaseDate is unparseable", () => {
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: 24,
-        releaseDate: "not a date",
-        now: Date.parse("2026-04-28T12:00:00.000Z"),
-        bucket: 0.99,
-      }),
-    ).toBe(true);
-  });
-
-  it("treats garbage manifest rollout fields as missing and admits", () => {
-    const parsed = rolloutManifestSchema.parse({
-      rolloutHours: "not a number",
-      releaseDate: 12345,
-    });
-
-    expect(
-      shouldAdmitToRollout({
-        channel: "stable",
-        rolloutHours: parsed.rolloutHours,
-        releaseDate: parsed.releaseDate,
-        now: Date.parse("2026-04-28T12:00:00.000Z"),
-        bucket: 0.99,
-      }),
-    ).toBe(true);
-  });
-
-  it("maps the maximum 32-bit slot to a bucket strictly less than 1", () => {
-    const allOnes = "ffffffff-ffff-ffff-ffff-ffffffffffff";
-    const allZeros = "00000000-0000-0000-0000-000000000000";
-    expect(bucketFromStagingUserId(allOnes)).toBeLessThan(1);
-    expect(bucketFromStagingUserId(allOnes)).toBeGreaterThan(0.999);
-    expect(bucketFromStagingUserId(allZeros)).toBe(0);
-  });
-
+describe("resolveStagingUserId", () => {
   it("creates and then reuses the on-disk staging user id", async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "paseo-updater-id-"));
     const filePath = path.join(tempDir, ".updaterId");

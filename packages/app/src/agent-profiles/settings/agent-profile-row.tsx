@@ -1,17 +1,15 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpToLine,
-  ChevronRight,
-  Copy,
-  GripVertical,
-  MoreVertical,
-  Pencil,
-  Trash2,
-} from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ArrowUpToLine from "lucide-react-native/icons/arrow-up-to-line";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Copy from "lucide-react-native/icons/copy";
+import GripVertical from "lucide-react-native/icons/grip-vertical";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Pencil from "lucide-react-native/icons/pencil";
+import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
@@ -349,9 +347,17 @@ export function AgentProfileRow({
     [t],
   );
 
+  const systemPromptLabel = t("settings.host.agentProfiles.systemPromptLabel");
+
   const rosterSummary = useMemo(
-    () => buildAgentProfileRosterSummary({ profile, entries, formatFeatureCount }),
-    [entries, formatFeatureCount, profile],
+    () =>
+      buildAgentProfileRosterSummary({
+        profile,
+        entries,
+        formatFeatureCount,
+        systemPromptLabel,
+      }),
+    [entries, formatFeatureCount, profile, systemPromptLabel],
   );
   const fullSummary = useMemo(
     () => rosterSummary.allTags.map((tag) => tag.label).join(" · "),

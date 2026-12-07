@@ -12,15 +12,53 @@ export function normalizeWorkspaceOpaqueId(value: string | null | undefined): st
   return trimNonEmpty(value);
 }
 
+function isWindowsPath(value: string): boolean {
+  return (
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    /^[\\/]{2}\?[\\/]/.test(value) ||
+    /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(value)
+  );
+}
+
+function unwrapWindowsExtendedPath(value: string): string {
+  const extendedUncMatch = /^\/\/\?\/UNC\/([^/]+)\/([^/]+)(?:\/(.*))?$/i.exec(value);
+  if (extendedUncMatch) {
+    const [, host, share, rest] = extendedUncMatch;
+    return rest !== undefined ? `//${host}/${share}/${rest}` : `//${host}/${share}`;
+  }
+  if (/^\/\/\?\/([A-Za-z]:\/.*)$/.test(value)) {
+    return value.slice(4);
+  }
+  return value;
+}
+
 export function normalizeWorkspacePath(value: string | null | undefined): string | null {
   if (typeof value !== "string" || value.trim().length === 0) {
     return null;
   }
-  const withUnixSeparators = value.replace(/\\/g, "/");
-  if (withUnixSeparators === "/") {
-    return withUnixSeparators;
+
+  if (isWindowsPath(value)) {
+    const unwrapped = unwrapWindowsExtendedPath(value.replace(/\\/g, "/"));
+
+    const driveMatch = /^([A-Za-z]):\/(.*)$/.exec(unwrapped);
+    if (driveMatch) {
+      const drive = driveMatch[1].toUpperCase();
+      const rest = driveMatch[2].replace(/\/+$/, "");
+      return rest.length > 0 ? `${drive}:/${rest}` : `${drive}:/`;
+    }
+
+    const uncMatch = /^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/.exec(unwrapped);
+    if (uncMatch) {
+      const [, host, share, rawRest = ""] = uncMatch;
+      const rest = rawRest.replace(/\/+$/, "");
+      return rest.length > 0 ? `//${host}/${share}/${rest}` : `//${host}/${share}`;
+    }
   }
-  const withoutTrailingSlash = withUnixSeparators.replace(/\/+$/, "");
+
+  if (value === "/") {
+    return value;
+  }
+  const withoutTrailingSlash = value.replace(/\/+$/, "");
   return withoutTrailingSlash.length > 0 ? withoutTrailingSlash : "/";
 }
 

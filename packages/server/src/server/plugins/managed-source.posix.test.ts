@@ -615,6 +615,36 @@ describe("managed Git plugin sources", () => {
     }
   }, 30_000);
 
+  it("rejects updating to a reviewed commit after the remote amends it away", async () => {
+    const repository = await createRepository();
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
+    roots.push(home);
+    const remote = pathToFileURL(repository).href;
+    const sources = new ManagedPluginSources(home);
+
+    let candidate = await sources.prepareInstall({ source: `git:${remote}` });
+    candidate = await sources.place("managed-example", candidate);
+    sources.commit("managed-example", candidate.record);
+
+    await writeFile(path.join(repository, "index.server.ts"), "export default () => 'v2';\n");
+    await commitAll(repository, "update v2");
+    const preview = await sources.preview("managed-example", candidate.directory);
+    expect(preview.outcome).toBe("update");
+
+    // Rewriting the commit without running gc leaves the unreferenced commit in the remote's
+    // object store; revision resolution must not lazily fetch commits absent from remote refs.
+    await writeFile(
+      path.join(repository, "index.server.ts"),
+      "export default () => 'v2-amended';\n",
+    );
+    await runGitCommand(["add", "-A"], { cwd: repository });
+    await runGitCommand(["commit", "--amend", "-m", "update v2 amended"], { cwd: repository });
+
+    await expect(sources.prepareUpdate(preview.proposal!, candidate.directory)).rejects.toThrow(
+      /Git command failed/,
+    );
+  }, 30_000);
+
   it("offers current default HEAD after installing a tag", async () => {
     const repository = await createRepository();
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
@@ -1177,12 +1207,13 @@ it("reports a misconfigured registry instead of asking the user to retry", async
   );
 });
 
-it("installs and updates only the npm artifacts pinned by the plugin registry", async () => {
+it("installs and updates only pinned npm artifacts when npm is configured to omit registry URLs", async () => {
   const { startNpmRegistry, npmPluginPackages } =
     await import("../../../../../scripts/test-support/npm-registry.mjs");
   const { resolveNpm } = await import("./managed-source/npm.js");
   const npm = await startNpmRegistry(npmPluginPackages());
   const previous = process.env.npm_config_userconfig;
+  await writeFile(npm.userconfig, "omit-lockfile-registry-resolved=true\n", { flag: "a" });
   process.env.npm_config_userconfig = npm.userconfig;
   const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-npm-"));
   roots.push(home);
