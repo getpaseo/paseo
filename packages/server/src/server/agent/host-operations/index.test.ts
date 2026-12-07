@@ -1,5 +1,5 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test } from "vitest";
 
 import { createHostResolver, type HostOperations } from "./index.js";
 
@@ -1141,7 +1141,7 @@ test("older remote Windows daemon matches drive and UNC paths regardless of call
   });
 });
 
-test("older remote POSIX daemon preserves case and backslashes even when queried from Windows", async () => {
+test("older remote POSIX daemon preserves case and backslashes regardless of caller platform", async () => {
   const { client } = await connectCompatDiscoveryHost({
     workspaces: [
       {
@@ -1171,44 +1171,39 @@ test("older remote POSIX daemon preserves case and backslashes even when queried
     ],
   });
 
-  const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  try {
-    const wrongCaseWs = await resolverFor(client, null).use("srv_older", (host) =>
-      host.listWorkspaces({ cwd: "/home/Alice/repo" }, {} as never),
-    );
-    expect(wrongCaseWs.structuredContent).toEqual({
-      totalCount: 0,
-      hasMore: false,
-      workspaces: [],
-    });
+  const wrongCaseWs = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listWorkspaces({ cwd: "/home/Alice/repo" }, {} as never),
+  );
+  expect(wrongCaseWs.structuredContent).toEqual({
+    totalCount: 0,
+    hasMore: false,
+    workspaces: [],
+  });
 
-    const backslashSiblingWs = await resolverFor(client, null).use("srv_older", (host) =>
-      host.listWorkspaces({ cwd: "/projects/repo" }, {} as never),
-    );
-    expect(backslashSiblingWs.structuredContent).toEqual({
-      totalCount: 0,
-      hasMore: false,
-      workspaces: [],
-    });
+  const backslashSiblingWs = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listWorkspaces({ cwd: "/projects/repo" }, {} as never),
+  );
+  expect(backslashSiblingWs.structuredContent).toEqual({
+    totalCount: 0,
+    hasMore: false,
+    workspaces: [],
+  });
 
-    const wrongCaseAg = await resolverFor(client, null).use("srv_older", (host) =>
-      host.listAgents({ cwd: "/home/Alice/repo" }, {} as never),
-    );
-    expect(wrongCaseAg.structuredContent).toEqual({
-      totalCount: 0,
-      hasMore: false,
-      agents: [],
-    });
+  const wrongCaseAg = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listAgents({ cwd: "/home/Alice/repo" }, {} as never),
+  );
+  expect(wrongCaseAg.structuredContent).toEqual({
+    totalCount: 0,
+    hasMore: false,
+    agents: [],
+  });
 
-    const exactAg = await resolverFor(client, null).use("srv_older", (host) =>
-      host.listAgents({ cwd: "/home/alice/repo" }, {} as never),
-    );
-    expect(exactAg.structuredContent).toEqual({
-      totalCount: 1,
-      hasMore: false,
-      agents: [expect.objectContaining({ agentId: "ag_lower" })],
-    });
-  } finally {
-    platformSpy.mockRestore();
-  }
+  const exactAg = await resolverFor(client, null).use("srv_older", (host) =>
+    host.listAgents({ cwd: "/home/alice/repo" }, {} as never),
+  );
+  expect(exactAg.structuredContent).toEqual({
+    totalCount: 1,
+    hasMore: false,
+    agents: [expect.objectContaining({ agentId: "ag_lower" })],
+  });
 });
