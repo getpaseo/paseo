@@ -35,8 +35,9 @@ Accounts are identified by home, not by token:
   `default` stays reserved for `KIMI_TOKEN`/`KIMI_API_KEY`.
 - Two homes holding the same access token are merged into one card, so a copied home does not
   produce a duplicate.
-- The default home has no label. Other homes are labelled with the directory name
-  (`kimi-code-b`), and a numeric suffix is added when two labels collide.
+- The default home has no label. Sibling homes use a readable label (`~/.kimi-code-b` becomes
+  `Kimi B`); other custom homes use their directory name. A numeric suffix is added when two
+  labels collide.
 
 ## Setup: add a second Kimi login
 
@@ -83,7 +84,7 @@ paseo usage ls
 ```
 
 The first command reloads `config.json` without restarting the daemon. The last two should list
-one row per login, with `kimi-code-b` visible as its own card.
+one row per login, with `Kimi B` visible as its own card.
 
 ## Keeping tokens fresh
 

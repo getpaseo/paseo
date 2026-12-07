@@ -293,7 +293,7 @@ describe("kimi usage source", () => {
       },
       {
         key: homeKey(secondHome),
-        label: "kimi-code-b",
+        label: "Kimi B",
         input: {
           store: "file",
           locator: kimiCredentialPath(secondHome),
@@ -332,6 +332,19 @@ describe("kimi usage source", () => {
         },
       },
     ]);
+  });
+
+  it("keeps friendly sibling labels unique across explicit homes", async () => {
+    const first = join(homeDir, "first", ".kimi-code-b");
+    const second = join(homeDir, "second", ".kimi-code-b");
+    writeKimiCredentials(first, "first_b_token");
+    writeKimiCredentials(second, "second_b_token");
+    process.env.KIMI_CODE_HOMES = [first, second].join(delimiter);
+
+    const accounts = await discover();
+
+    expect(accounts).toHaveLength(2);
+    expect(accounts.map((account) => account.label)).toEqual(["Kimi B", "Kimi B 2"]);
   });
 
   it("skips homes without a token and merges duplicate tokens", async () => {

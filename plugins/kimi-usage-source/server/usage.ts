@@ -432,9 +432,13 @@ function homeLabel(
 ): string | undefined {
   if (home === defaultHome) return undefined;
   const name = basename(home).replace(/^\./, "");
-  const seen = (usedLabels.get(name) ?? 0) + 1;
-  usedLabels.set(name, seen);
-  return seen === 1 ? name : `${name} ${seen}`;
+  const siblingSuffix = name.match(/^kimi-code-(.+)$/)?.[1];
+  const label = siblingSuffix
+    ? `Kimi ${siblingSuffix.length === 1 ? siblingSuffix.toUpperCase() : siblingSuffix}`
+    : name;
+  const seen = (usedLabels.get(label) ?? 0) + 1;
+  usedLabels.set(label, seen);
+  return seen === 1 ? label : `${label} ${seen}`;
 }
 
 async function homeAccounts(
