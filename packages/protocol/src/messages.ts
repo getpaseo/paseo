@@ -4469,7 +4469,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceRecovery: z.boolean().optional(),
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: z.boolean().optional(),
-        // COMPAT(workspaceArchiveList): added in v0.19.4, remove gate after 2027-06-07.
+        // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
         workspaceArchiveList: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),

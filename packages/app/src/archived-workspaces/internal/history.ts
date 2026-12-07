@@ -1,7 +1,7 @@
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { latestArchiveFirst, type ArchivedWorkspace } from "./hosts";
 
-// COMPAT(workspaceArchiveList): added in v0.19.4, remove after 2027-06-07. A host without the
+// COMPAT(workspaceArchiveList): added in v0.21.0, remove after 2027-06-07. A host without the
 // capability cannot list archived workspaces, so search infers them from its agent history.
 
 /** Which workspaces each host still lists as active. */

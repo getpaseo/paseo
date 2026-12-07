@@ -57,7 +57,7 @@ export function useArchiveListingServerIds(): string[] {
     useShallow((state) =>
       hosts
         .map((host) => host.serverId)
-        // COMPAT(workspaceArchiveList): added in v0.19.4, remove gate after 2027-06-07.
+        // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
         .filter((id) => state.sessions[id]?.serverInfo?.features?.workspaceArchiveList === true),
     ),
   );

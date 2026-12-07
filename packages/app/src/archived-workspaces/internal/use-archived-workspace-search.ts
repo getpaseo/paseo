@@ -57,7 +57,7 @@ function useActiveWorkspaceIds(enabled: boolean): ActiveWorkspaceIdsByServer {
   );
 }
 
-// COMPAT(workspaceArchiveList): added in v0.19.4, remove after 2027-06-07.
+// COMPAT(workspaceArchiveList): added in v0.21.0, remove after 2027-06-07.
 function useArchivedWorkspacesFromHistory(
   query: string,
   options: { enabled: boolean },
