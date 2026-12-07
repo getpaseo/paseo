@@ -1,13 +1,21 @@
 import { Command } from "commander";
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import {
   readDaemonInstance,
   daemonLogPath,
   isSameDaemonInstance,
   DaemonInstanceError,
 } from "@getpaseo/server/daemon-control";
-import { readPersistedConfig, resolveConfigFromPersisted } from "@getpaseo/server/configuration";
-import { connectToDaemon, buildDaemonConnectionCommandError } from "../../utils/client.js";
+import {
+  readPersistedConfig,
+  resolveConfigFromPersisted,
+  getMainListenAddress,
+} from "@getpaseo/server/configuration";
+import {
+  connectToDaemon,
+  defaultConnectTimeout,
+  buildDaemonConnectionCommandError,
+} from "../../utils/client.js";
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
@@ -53,12 +61,17 @@ async function probeDaemonStatus(
   instance: Awaited<ReturnType<typeof readDaemonInstance>>,
   local: Record<string, unknown>,
 ) {
+  const timeout = defaultConnectTimeout(target, 1_500);
   let connectedDaemon = "unreachable";
   let note: string | undefined;
   let live: Record<string, unknown> = {};
   let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
   try {
-    client = await connectToDaemon({ target, instance: instance ?? undefined, timeout: 1_500 });
+    client = await connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout,
+    });
   } catch (error) {
     const failure = buildDaemonConnectionCommandError({ target, error });
     if (target.kind === "endpoint") throw failure;
@@ -70,7 +83,7 @@ async function probeDaemonStatus(
   if (!client) return { connectedDaemon, note };
   try {
     let requestError: unknown;
-    const status = await client.getDaemonStatus({ timeout: 1_500 }).catch((error: unknown) => {
+    const status = await client.getDaemonStatus({ timeout }).catch((error: unknown) => {
       requestError = error;
       return null;
     });
@@ -103,7 +116,10 @@ async function probeDaemonStatus(
         daemonNode: status.nodePath,
         providers: status.providers,
         relay: status.relay,
+        tailscale: status.tailscale,
+        extraListeners: status.extraListeners,
         ...(status.terminalsUnavailable ? { terminals: status.terminalsUnavailable } : {}),
+        terminalCleanupUnconfirmed: status.terminalCleanupUnconfirmed,
       };
     }
   } finally {
@@ -127,7 +143,7 @@ function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemo
     listen: instance?.listen ?? null,
     serverId: instance?.serverId ?? undefined,
     hostname: instance?.hostname ?? null,
-    configuredListen: config.listen,
+    configuredListen: getMainListenAddress(config.listen),
     localDaemon,
     desktopManaged: instance?.desktopManaged === true,
     logPath: daemonLogPath(home),

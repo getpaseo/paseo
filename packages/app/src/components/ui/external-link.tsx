@@ -1,9 +1,8 @@
 import { useCallback, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { ArrowUpRight } from "lucide-react-native";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { OUTER_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 
@@ -42,7 +41,6 @@ export function ExternalLink({
       accessibilityRole="link"
       accessibilityLabel={accessibilityLabel ?? label}
       testID={testID}
-      dataSet={OUTER_FOCUS_RING_DATASET}
     >
       {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
         <ExternalLinkLabel hovered={hovered}>{children ?? label}</ExternalLinkLabel>

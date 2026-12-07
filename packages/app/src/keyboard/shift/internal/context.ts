@@ -13,10 +13,17 @@ export interface KeyboardShiftContextValue {
 
 export const KeyboardShiftContext = createContext<KeyboardShiftContextValue | null>(null);
 
+/**
+ * The shift the keyboard is at, or is moving to. React state, where the shared values
+ * above are not: it changes when a keyboard motion starts and ends, never per frame.
+ */
+export const KeyboardTargetShiftContext = createContext(0);
+
 /** How the nearest KeyboardTranslateView moves its descendants with the keyboard. */
 export interface KeyboardTranslation {
   enabled: boolean;
   bottomClearance: number;
+  keyboardGap: number;
 }
 
 export interface WindowRect {
@@ -38,7 +45,7 @@ export interface KeyboardTranslationScope {
 
 /** Views outside a KeyboardTranslateView stay put. */
 export const KeyboardTranslationContext = createContext<KeyboardTranslationScope>({
-  translation: { enabled: false, bottomClearance: 0 },
+  translation: { enabled: false, bottomClearance: 0, keyboardGap: 0 },
   measureAtRest: measureInWindow,
 });
 

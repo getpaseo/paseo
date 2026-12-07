@@ -4,14 +4,12 @@ import { useTranslation } from "react-i18next";
 import { Pressable, Text, View, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import {
-  QrCode,
-  Link2,
-  ClipboardPaste,
-  ExternalLink,
-  Settings,
-  Terminal,
-} from "lucide-react-native";
+import QrCode from "lucide-react-native/icons/qr-code";
+import Link2 from "lucide-react-native/icons/link-2";
+import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Settings from "lucide-react-native/icons/settings";
+import Terminal from "lucide-react-native/icons/terminal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getHostRuntimeStore, isHostRuntimeConnected, useHosts } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
@@ -23,7 +21,6 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { isFdroidBuild } from "@/constants/build-profile";
 import { isWeb, isNative } from "@/constants/platform";
 import { isElectronRuntime } from "@/desktop/host";
-import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 
 interface WelcomeAction {
   key: "scan-qr" | "direct-connection" | "remote-ssh" | "paste-pairing-link";
@@ -314,12 +311,7 @@ function WelcomeActionButton({ action }: WelcomeActionButtonProps) {
     [action.primary],
   );
   return (
-    <Pressable
-      style={buttonStyle}
-      onPress={action.onPress}
-      testID={action.testID}
-      dataSet={action.primary ? FILLED_FOCUS_RING_DATASET : undefined}
-    >
+    <Pressable style={buttonStyle} onPress={action.onPress} testID={action.testID}>
       <Icon
         size={18}
         color={action.primary ? theme.colors.accentForeground : theme.colors.foreground}

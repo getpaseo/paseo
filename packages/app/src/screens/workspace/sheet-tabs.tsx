@@ -1,5 +1,5 @@
 import { useIsFocused } from "expo-router/react-navigation";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FULL_SHEET_SNAP_POINTS,
   SheetBackground,
@@ -76,15 +76,31 @@ function WorkspaceSheetTabs({
   );
 }
 
-function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
-  const { tab } = sheet;
-  const sheetRef = useRef<IsolatedBottomSheetModalRef>(null);
+/**
+ * Hidden workspaces stay mounted in the deck and under Settings, and the sheet stack is app-wide.
+ * So a sheet waits until its workspace has been on screen, and stays presented from then on.
+ */
+function SheetTabSheet(props: SheetTabSheetProps) {
   const isScreenFocused = useIsFocused();
   const { isWorkspaceFocused } = useSheetPaneHost();
+  const isOnScreen = isWorkspaceFocused && isScreenFocused;
+  const [hasBeenOnScreen, setHasBeenOnScreen] = useState(isOnScreen);
+  if (isOnScreen && !hasBeenOnScreen) setHasBeenOnScreen(true);
+  return hasBeenOnScreen ? <PresentedSheetTab {...props} isOnScreen={isOnScreen} /> : null;
+}
+
+function PresentedSheetTab({
+  sheet,
+  isTop,
+  isOnScreen,
+  onClose,
+}: SheetTabSheetProps & { isOnScreen: boolean }) {
+  const { tab } = sheet;
+  const sheetRef = useRef<IsolatedBottomSheetModalRef>(null);
   const contextBridge = useSheetPaneBridge();
 
-  // The sheet lives as long as its store entry: it presents on mount, and unmounting takes it off
-  // the stack, which uncovers the sheet below. Gorhom slides an unmounting sheet down and still
+  // It presents on mount and lives as long as its store entry: unmounting takes it off the
+  // stack, which uncovers the sheet below. Gorhom slides an unmounting sheet down and still
   // reports that as `onChange(-1)`, which must not read as the user closing it: the store already
   // moved on, and the same tab id may now be a pane tab (Open as tab).
   const unmounted = useRef(false);
@@ -95,22 +111,38 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
     };
   }, []);
 
-  // Every close path (drag, backdrop, Close, Back) slides the sheet down first; `onChange(-1)` then
-  // runs the one guarded close. The sheet keeps its content through the close, so a declined
+  // Every close path (drag, backdrop, Close, Back) slides the sheet down first; the owner then runs
+  // the one guarded close. The sheet keeps its content through the close, so a declined
   // unsaved-changes prompt only has to bring it back up.
-  const close = useCallback(() => sheetRef.current?.close(), []);
+  //
+  // Both signals feed that one attempt. `onChange(-1)` covers the ordinary case; `onClosed` covers
+  // a close whose end index Gorhom's bookkeeping already held, which it therefore never reports as
+  // a change (an interrupted mount animation leaves it at -1).
+  const closeRequested = useRef(false);
+  const requestClose = useCallback(() => {
+    if (unmounted.current || closeRequested.current) return;
+    closeRequested.current = true;
+    void onClose(tab.tabId).then((stillOpen) => {
+      if (stillOpen) {
+        closeRequested.current = false;
+        sheetRef.current?.snapToIndex(0);
+      }
+      return stillOpen;
+    });
+  }, [onClose, tab.tabId]);
   const handleChange = useCallback(
     (index: number) => {
-      if (index !== -1 || unmounted.current) return;
-      void onClose(tab.tabId).then((stillOpen) => {
-        if (stillOpen) sheetRef.current?.snapToIndex(0);
-        return stillOpen;
-      });
+      if (index !== -1) {
+        closeRequested.current = false;
+        return;
+      }
+      requestClose();
     },
-    [onClose, tab.tabId],
+    [requestClose],
   );
-  // Hidden workspaces stay mounted in the deck and under Settings; only the visible one owns Back.
-  const ownsBackPress = isTop && isWorkspaceFocused && isScreenFocused;
+  const close = useCallback(() => sheetRef.current?.close(), []);
+  // Only the workspace on screen owns Back.
+  const ownsBackPress = isTop && isOnScreen;
   useEffect(() => {
     if (!ownsBackPress) return;
     return systemBackPress.subscribe(() => {
@@ -133,6 +165,7 @@ function SheetTabSheet({ sheet, isTop, onClose }: SheetTabSheetProps) {
       handleComponent={SheetHandle}
       backdropOpacity={0.45}
       onChange={handleChange}
+      onClosed={requestClose}
       accessible={false}
     >
       <SheetPane sheet={sheet} onClose={close} isTop={isTop} />

@@ -1,9 +1,22 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { composerLocator } from "./composer";
 
 // How far on each side of a control's edge to look for its focus ring, in CSS pixels.
 const EDGE_BAND_PX = 6;
 
-export interface FocusRingSides {
+export async function expectComposerToolbarFocusRings(page: Page): Promise<void> {
+  await composerLocator(page).click();
+  for (const name of [/^Select model/, /^Select agent mode/]) {
+    const control = page.getByRole("button", { name });
+    await tabUntilFocused(page, control);
+    const sides = await focusRingSideCoverage(page, control);
+    expect
+      .soft(Math.min(...Object.values(sides)), `${name} focus ring: ${JSON.stringify(sides)}`)
+      .toBeGreaterThanOrEqual(0.9);
+  }
+}
+
+interface FocusRingSides {
   top: number;
   right: number;
   bottom: number;
@@ -11,7 +24,7 @@ export interface FocusRingSides {
 }
 
 /** Presses Tab until `target` holds keyboard focus, the way a keyboard user reaches it. */
-export async function tabUntilFocused(page: Page, target: Locator, maxPresses = 12): Promise<void> {
+async function tabUntilFocused(page: Page, target: Locator, maxPresses = 12): Promise<void> {
   for (let press = 0; press < maxPresses; press += 1) {
     if (await target.evaluate((node) => node === document.activeElement)) break;
     await page.keyboard.press("Tab");
@@ -38,7 +51,7 @@ async function edgeRegion(page: Page, target: Locator) {
  * ring colour reaches the screen within EDGE_BAND_PX of the edge. Reads the rendered pixels,
  * so a side that an ancestor clips scores 0.
  */
-export async function focusRingSideCoverage(page: Page, target: Locator): Promise<FocusRingSides> {
+async function focusRingSideCoverage(page: Page, target: Locator): Promise<FocusRingSides> {
   const ringColor = await target.evaluate((node) => getComputedStyle(node).outlineColor);
   const { clip, png } = await edgeRegion(page, target);
   return page.evaluate(
@@ -82,44 +95,4 @@ export async function focusRingSideCoverage(page: Page, target: Locator): Promis
     },
     { screenshot: png, color: ringColor, region: clip, band: EDGE_BAND_PX },
   );
-}
-
-/**
- * How many pixels in and around `target` visibly change when `focus` moves keyboard focus onto
- * it. Reads the rendered pixels, so a ring painted in the control's own fill colour counts as no
- * change.
- */
-export async function focusedPixelChange(
-  page: Page,
-  target: Locator,
-  focus: () => Promise<void>,
-): Promise<{ changed: number; perimeter: number }> {
-  const before = await edgeRegion(page, target);
-  await focus();
-  const after = await page.screenshot({ clip: before.clip });
-  const box = await target.boundingBox();
-  if (!box) throw new Error("Focus ring target has no layout box");
-  const changed = await page.evaluate(
-    async ({ beforePng, afterPng }) => {
-      const read = async (png: string) => {
-        const image = await createImageBitmap(
-          await (await fetch(`data:image/png;base64,${png}`)).blob(),
-        );
-        const canvas = new OffscreenCanvas(image.width, image.height);
-        const context = canvas.getContext("2d")!;
-        context.drawImage(image, 0, 0);
-        return context.getImageData(0, 0, image.width, image.height).data;
-      };
-      const [a, b] = await Promise.all([read(beforePng), read(afterPng)]);
-      let count = 0;
-      for (let i = 0; i < a.length; i += 4) {
-        const distance =
-          Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
-        if (distance > 100) count += 1;
-      }
-      return count;
-    },
-    { beforePng: before.png, afterPng: after.toString("base64") },
-  );
-  return { changed, perimeter: Math.round(2 * (box.width + box.height)) };
 }

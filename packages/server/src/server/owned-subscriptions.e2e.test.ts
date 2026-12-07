@@ -1,7 +1,14 @@
-import { MockLoadTestAgentClient } from "./agent/providers/mock-load-test-agent.js";
+import {
+  MockLoadTestAgentClient,
+  MockLoadTestAgentSession,
+} from "./agent/providers/mock-load-test-agent.js";
 import { createPaseoApi } from "@getpaseo/client";
 import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentStreamEvent } from "./agent/agent-sdk-types.js";
+import { AgentStorage } from "./agent/agent-storage.js";
+import { createTestLogger } from "../test-utils/test-logger.js";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -15,7 +22,9 @@ import {
   TerminalStreamOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonClient } from "./test-utils/daemon-client.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { withTimeout } from "../utils/promise-timeout.js";
 import {
   SessionInboundMessageSchema,
   type SessionInboundMessage,
@@ -154,6 +163,52 @@ test("a pure list reply belongs only to its source socket in a shared logical se
   }
 });
 
+test("another client receives metadata updates after the agent runtime closes", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const actor = new DaemonClient({ url });
+  const observer = new DaemonClient({ url });
+  try {
+    await Promise.all([actor.connect(), observer.connect()]);
+    await Promise.all([
+      actor.fetchAgents({ subscribe: {} }),
+      observer.fetchAgents({ subscribe: {} }),
+    ]);
+    const updates: SessionOutboundMessage[] = [];
+    observer.subscribeRawMessages((message) => updates.push(message));
+    const agent = await actor.createAgent({ provider: "codex", cwd: daemon.staticDir });
+
+    const received = (title: string, sample: string) =>
+      updates.some(
+        (message) =>
+          message.type === "agent_update" &&
+          message.payload.kind === "upsert" &&
+          message.payload.agent.id === agent.id &&
+          message.payload.agent.title === title &&
+          message.payload.agent.labels.sample === sample,
+      );
+
+    await actor.updateAgent(agent.id, { name: "While live", labels: { sample: "live" } });
+    await expect.poll(() => received("While live", "live")).toBe(true);
+
+    const manager = daemon.daemon.agentManager;
+    await manager.closeAgent(agent.id);
+    expect(manager.getAgent(agent.id)).toBeNull();
+
+    await actor.updateAgent(agent.id, { name: "While closed", labels: { sample: "closed" } });
+    const fetched = await actor.fetchAgents();
+    expect(fetched.entries.find((entry) => entry.agent.id === agent.id)?.agent).toMatchObject({
+      title: "While closed",
+      labels: { sample: "closed" },
+    });
+    expect(manager.getAgent(agent.id)).toBeNull();
+    await expect.poll(() => received("While closed", "closed")).toBe(true);
+  } finally {
+    await Promise.all([actor.close(), observer.close()]);
+    await daemon.close();
+  }
+});
+
 test("combined filtered agent lists create independent server-owned observations", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
@@ -164,6 +219,7 @@ test("combined filtered agent lists create independent server-owned observations
       provider: "codex",
       cwd: daemon.staticDir,
       title: "Before",
+      labels: { role: "orchestrator" },
     });
     peer = await SubscriptionPeer.connect(daemon.port, "independent-agent-views");
     await peer.request({ type: "fetch_agents_request", requestId: "all", subscribe: {} });
@@ -183,7 +239,7 @@ test("combined filtered agent lists create independent server-owned observations
     expect(typeof all.subscriptionId).toBe("string");
     expect(typeof filtered.subscriptionId).toBe("string");
     expect(all.subscriptionId).not.toBe(filtered.subscriptionId);
-    await admin.updateAgent(agent.id, { name: "After" });
+    await admin.updateAgent(agent.id, { name: "After", labels: { role: "worker" } });
     await expect
       .poll(
         () =>
@@ -985,6 +1041,45 @@ test("config changes require their own event demand and cannot escape to an idle
   }
 });
 
+test("a config change push carries profiles with the legacy featureValues the unchanged app reads", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
+  let observer: SubscriptionPeer | undefined;
+  try {
+    await admin.connect();
+    await admin.patchDaemonConfig({
+      agentProfiles: [
+        { id: "p", name: "P", provider: "codex", options: {}, featureValues: { plan_mode: true } },
+      ],
+    });
+    observer = await SubscriptionPeer.connect(daemon.port, "config-push-session");
+    await observer.request({
+      type: "session.events.set_subscription.request",
+      requestId: "config-feed",
+      events: ["status.daemon_config_changed"],
+    });
+
+    await admin.patchDaemonConfig({ autoArchiveAfterMerge: true });
+
+    const peer = observer;
+    await expect
+      .poll(() =>
+        peer.frames.flatMap((frame) =>
+          frame.type === "session" &&
+          frame.message.type === "status" &&
+          frame.message.payload.status === "daemon_config_changed"
+            ? [frame.message.payload.config?.agentProfiles?.[0]?.featureValues]
+            : [],
+        ),
+      )
+      .toEqual([{ plan_mode: true }]);
+  } finally {
+    observer?.close();
+    await admin.close();
+    await daemon.close();
+  }
+});
+
 test("status-shaped operation replies use actual source request provenance", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const peers: SubscriptionPeer[] = [];
@@ -1295,6 +1390,124 @@ test("dictation failure belongs only to its requesting source and releases speec
   }
 });
 
+test("a tool-only turn uses the generic finish notification", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: daemon.staticDir,
+      modeId: "bypassPermissions",
+    });
+
+    await client.sendMessage(agent.id, "Respond with exactly: Previous report is ready.");
+    await expect.poll(() => bodies).toEqual(["Previous report is ready."]);
+    await client.clearAgentAttention(agent.id);
+
+    await client.sendMessage(agent.id, "Run echo hello without replying");
+    await expect.poll(() => bodies.length).toBe(2);
+    expect(bodies[1]).toBe("Finished working.");
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+});
+
+test("background finish notifications preview only the completed turn", async () => {
+  class BackgroundSession extends MockLoadTestAgentSession {
+    private readonly subscribers = new Set<Parameters<MockLoadTestAgentSession["subscribe"]>[0]>();
+    model: string | undefined;
+
+    override subscribe(callback: Parameters<MockLoadTestAgentSession["subscribe"]>[0]) {
+      const unsubscribe = super.subscribe(callback);
+      this.subscribers.add(callback);
+      return () => {
+        this.subscribers.delete(callback);
+        unsubscribe();
+      };
+    }
+
+    override async getRuntimeInfo() {
+      const info = await super.getRuntimeInfo();
+      return { ...info, model: this.model ?? info.model };
+    }
+
+    publish(event: AgentStreamEvent) {
+      for (const subscriber of this.subscribers) subscriber(event);
+    }
+  }
+
+  class BackgroundClient extends MockLoadTestAgentClient {
+    session!: BackgroundSession;
+
+    override async createSession(config: Parameters<MockLoadTestAgentClient["createSession"]>[0]) {
+      this.session = new BackgroundSession({ config, sessionId: "background-notifications" });
+      return this.session;
+    }
+  }
+
+  const provider = new BackgroundClient();
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: provider },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+
+    for (const [turnId, reply, model, expectedBody] of [
+      ["first", "Previous report is ready.", undefined, "Previous report is ready."],
+      ["silent", undefined, undefined, "Finished working."],
+      ["latest", "The new report is ready.", "changed-model", "The new report is ready."],
+    ] as const) {
+      const index = bodies.length;
+      const session = provider.session;
+      session.publish({ type: "turn_started", provider: "mock", turnId });
+      await expect
+        .poll(async () => (await client.fetchAgent(agent.id))?.agent.status)
+        .toBe("running");
+      if (reply) {
+        session.publish({
+          type: "timeline",
+          provider: "mock",
+          turnId,
+          item: { type: "assistant_message", text: reply },
+        });
+      }
+      session.model = model;
+      session.publish({
+        type: "turn_completed",
+        provider: "mock",
+        turnId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+      await expect.poll(() => bodies.length).toBe(index + 1);
+      expect(bodies[index]).toBe(expectedBody);
+      await client.clearAgentAttention(agent.id);
+    }
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+});
+
 test("a legacy socket cannot borrow a modern sibling's directory observation", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
@@ -1377,6 +1590,42 @@ test("archive and delete replies retain their historical names and reach only th
     expect(sibling.frames).toEqual([]);
   } finally {
     for (const peer of peers) peer.close();
+    await admin.close();
+    await daemon.close();
+  }
+});
+
+test("a delete that cannot remove the agent's history fails and leaves the agent usable", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  // A second connection to the daemon's database makes the history delete fail.
+  const database = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"));
+  try {
+    await admin.connect();
+    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.staticDir });
+    database.exec(`CREATE TRIGGER refuse_history_delete BEFORE DELETE ON timeline_scopes
+      BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+
+    await expect(admin.deleteAgent(agent.id)).rejects.toThrow("disk I/O error");
+    const afterFailure = await admin.fetchAgents();
+    expect(afterFailure.entries.map((entry) => entry.agent.id)).toEqual([agent.id]);
+
+    await admin.updateAgent(agent.id, { name: "After the failed delete" });
+    // A fresh reader of the agent directory sees only what reached disk.
+    const stored = await new AgentStorage(
+      path.join(daemon.paseoHome, "agents"),
+      createTestLogger(),
+    ).get(agent.id);
+    expect(stored?.title).toBe("After the failed delete");
+
+    database.exec("DROP TRIGGER refuse_history_delete");
+    await admin.deleteAgent(agent.id);
+    expect((await admin.fetchAgents()).entries).toEqual([]);
+    expect(
+      database.prepare("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?").all(agent.id),
+    ).toEqual([]);
+  } finally {
+    database.close();
     await admin.close();
     await daemon.close();
   }
@@ -1602,6 +1851,69 @@ test("request outcomes for import and attention reach only their requesting sock
     requester.close();
     sibling.close();
     await admin.close();
+    await daemon.close();
+  }
+});
+
+test("clearing a closed agent's attention does not resume its provider session", async () => {
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: new MockLoadTestAgentClient() },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+    await daemon.daemon.agentManager.closeAgent(agent.id);
+    await daemon.daemon.agentManager.markAgentUnread(agent.id);
+    await client.clearAgentAttention(agent.id);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+    const snapshot = await client.fetchAgent(agent.id);
+    expect(snapshot?.agent.requiresAttention).toBe(false);
+    expect(snapshot?.agent.status).toBe("closed");
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+});
+
+class SessionGoneAgentClient extends MockLoadTestAgentClient {
+  resumeCalls = 0;
+
+  override async resumeSession(): Promise<never> {
+    this.resumeCalls += 1;
+    throw new Error("Session not found");
+  }
+}
+
+test("clearing a closed agent's attention succeeds when its provider session is gone", async () => {
+  const agentClient = new SessionGoneAgentClient();
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: agentClient },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+    await daemon.daemon.agentManager.closeAgent(agent.id);
+    await client.markWorkspaceUnread(agent.workspaceId!);
+    expect((await client.fetchAgent(agent.id))?.agent.requiresAttention).toBe(true);
+
+    await withTimeout(
+      client.clearAgentAttention(agent.id),
+      5_000,
+      "clear_agent_attention got no response",
+    );
+
+    const snapshot = await client.fetchAgent(agent.id);
+    expect(snapshot?.agent.requiresAttention).toBe(false);
+    expect(snapshot?.agent.status).toBe("closed");
+    expect(agentClient.resumeCalls).toBe(0);
+  } finally {
+    await client.close();
     await daemon.close();
   }
 });
@@ -1873,3 +2185,186 @@ test("public project subscriptions request updates and release their producer de
     await daemon.close();
   }
 });
+
+test("another session lists and receives the archiving timestamp during agent teardown", async () => {
+  const teardownStarted = Promise.withResolvers<void>();
+  const teardownReleased = Promise.withResolvers<void>();
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      closeSession: async () => {
+        teardownStarted.resolve();
+        await teardownReleased.promise;
+      },
+    }),
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const initiator = new DaemonClient({ url });
+  const observer = new DaemonClient({ url });
+  const paseo = createPaseoApi(observer);
+
+  try {
+    await Promise.all([initiator.connect(), observer.connect()]);
+    const created = await initiator.createWorkspace({
+      source: { kind: "directory", path: daemon.staticDir },
+    });
+    if (!created.workspace) throw new Error(created.error ?? "Failed to create workspace");
+    const workspaceId = created.workspace.id;
+    await initiator.createAgent({ provider: "codex", cwd: daemon.staticDir, workspaceId });
+
+    const initial = await paseo.workspaces.list({ subscribe: {} });
+    expect(initial.entries.find((entry) => entry.id === workspaceId)?.archivingAt).toBeNull();
+    const timestamps: Array<string | null> = [];
+    initial.subscription.subscribe({
+      snapshot: () => {},
+      update: ({ type, payload }) => {
+        if (
+          type === "workspace_update" &&
+          payload.kind === "upsert" &&
+          payload.workspace.id === workspaceId
+        ) {
+          timestamps.push(payload.workspace.archivingAt);
+        }
+      },
+    });
+
+    const archive = initiator.archiveWorkspace(workspaceId);
+    try {
+      await Promise.race([
+        teardownStarted.promise,
+        archive.then(() => {
+          throw new Error("Archive completed before agent teardown started");
+        }),
+      ]);
+
+      const initiating = await initiator.fetchWorkspaces();
+      const archivingAt = initiating.entries.find((entry) => entry.id === workspaceId)?.archivingAt;
+      expect(archivingAt).toEqual(expect.any(String));
+
+      const observed = await paseo.workspaces.list();
+      expect(observed.entries.find((entry) => entry.id === workspaceId)?.archivingAt).toBe(
+        archivingAt,
+      );
+      expect(timestamps).toContain(archivingAt);
+    } finally {
+      teardownReleased.resolve();
+      await archive;
+    }
+  } finally {
+    teardownReleased.resolve();
+    await paseo.dispose();
+    await Promise.all([initiator.close(), observer.close()]);
+    await daemon.close();
+  }
+});
+
+test.each([
+  { closed: false, batch: false },
+  { closed: true, batch: false },
+  { closed: false, batch: true },
+  { closed: true, batch: true },
+])(
+  "clearing workspace attention reaches independent subscribers (closed=$closed, batch=$batch)",
+  async ({ closed, batch }) => {
+    const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+    const clients = Array.from(
+      { length: 4 },
+      () => new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` }),
+    );
+    const [actor, observer, unreadObserver, quiet] = clients;
+    const updates: SessionOutboundMessage[] = [];
+    const unreadUpdates: SessionOutboundMessage[] = [];
+    const quietUpdates: SessionOutboundMessage[] = [];
+    const responses: SessionOutboundMessage[] = [];
+    try {
+      await Promise.all(clients.map((client) => client.connect()));
+      const agentIds: string[] = [];
+      for (let index = 0; index < (batch ? 2 : 1); index += 1) {
+        const cwd = path.join(daemon.staticDir, `workspace-${index}`);
+        await mkdir(cwd);
+        const agent = await actor.createAgent({ provider: "codex", cwd });
+        await actor.sendMessage(agent.id, "Reply with OK.");
+        await actor.waitForFinish(agent.id, 5000);
+        await daemon.daemon.agentManager.clearAgentAttention(agent.id);
+        if (closed) await daemon.daemon.agentManager.closeAgent(agent.id);
+        agentIds.push(agent.id);
+      }
+      const snapshot = await observer.fetchAgents({
+        filter: { includeArchived: true },
+        subscribe: {},
+      });
+      const workspaceIds = agentIds.map(
+        (id) => snapshot.entries.find((entry) => entry.agent.id === id)!.agent.workspaceId!,
+      );
+      expect(new Set(workspaceIds).size).toBe(agentIds.length);
+      await unreadObserver.fetchAgents({ filter: { requiresAttention: true }, subscribe: {} });
+      actor.subscribeRawMessages((message) => responses.push(message));
+      observer.subscribeRawMessages((message) => updates.push(message));
+      unreadObserver.subscribeRawMessages((message) => unreadUpdates.push(message));
+      quiet.subscribeRawMessages((message) => quietUpdates.push(message));
+      const attention = (id: string) =>
+        updates
+          .flatMap((message) =>
+            message.type === "agent_update" &&
+            message.payload.kind === "upsert" &&
+            message.payload.agent.id === id
+              ? [message.payload.agent.requiresAttention]
+              : [],
+          )
+          .at(-1);
+      for (const [index, id] of agentIds.entries()) {
+        await actor.markWorkspaceUnread(workspaceIds[index]);
+        await expect.poll(() => attention(id)).toBe(true);
+        await expect
+          .poll(() =>
+            unreadUpdates.some(
+              (message) =>
+                message.type === "agent_update" &&
+                message.payload.kind === "upsert" &&
+                message.payload.agent.id === id,
+            ),
+          )
+          .toBe(true);
+      }
+      updates.length = unreadUpdates.length = quietUpdates.length = 0;
+      await actor.clearWorkspaceAttention(batch ? workspaceIds : workspaceIds[0]);
+      const response = responses.findLast(
+        (message) => message.type === "workspace.clear_attention.response",
+      );
+      expect(response?.payload).toEqual({
+        requestId: expect.any(String),
+        workspaceId: batch ? workspaceIds : workspaceIds[0],
+        clearedAgentIds: agentIds,
+        results: workspaceIds.map((workspaceId, index) => ({
+          workspaceId,
+          clearedAgentIds: [agentIds[index]],
+          success: true,
+          error: null,
+        })),
+        success: true,
+        error: null,
+      });
+      const fresh = await actor.fetchAgents();
+      for (const id of agentIds) {
+        expect(fresh.entries.find((entry) => entry.agent.id === id)?.agent.requiresAttention).toBe(
+          false,
+        );
+        expect(Boolean(daemon.daemon.agentManager.getAgent(id))).toBe(!closed);
+        await expect.poll(() => attention(id)).toBe(false);
+        await expect
+          .poll(() =>
+            unreadUpdates.some(
+              (message) =>
+                message.type === "agent_update" &&
+                message.payload.kind === "remove" &&
+                message.payload.agentId === id,
+            ),
+          )
+          .toBe(true);
+      }
+      expect(quietUpdates.filter((message) => message.type === "agent_update")).toEqual([]);
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      await daemon.close();
+    }
+  },
+);

@@ -5,19 +5,23 @@ import {
   type PropsWithChildren,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Pressable,
   Text,
   View,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, CheckCircle } from "lucide-react-native";
-import { AdaptiveTextInput } from "@/components/adaptive-modal-sheet";
+import Check from "lucide-react-native/icons/check";
+import CheckCircle from "lucide-react-native/icons/circle-check-big";
+import { EditingTextInput } from "@/components/ui/text-input";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { MenuDepthProvider, useMenuContext } from "./menu-context";
 import { MENU_ITEM_HEIGHT } from "./menu-geometry";
@@ -71,10 +75,36 @@ export type ActionStatus = "idle" | "pending" | "success";
  *
  * It also carries the page's depth, so the two presentations cannot disagree about what a page is.
  */
-export function MenuPage({ depth, children }: PropsWithChildren<{ depth: number }>): ReactElement {
+function resolveMenuPageStyle(raw: boolean | "fill") {
+  if (raw === "fill") return styles.rawFillPage;
+  return raw ? styles.rawPage : styles.page;
+}
+
+export function MenuPage({
+  depth,
+  raw = false,
+  onContentEndLayout,
+  contentEndRef,
+  children,
+}: PropsWithChildren<{
+  depth: number;
+  raw?: boolean | "fill";
+  onContentEndLayout?: (event: LayoutChangeEvent) => void;
+  contentEndRef?: RefObject<View | null>;
+}>): ReactElement {
   return (
     <MenuDepthProvider value={depth}>
-      <View style={styles.page}>{children}</View>
+      <View style={resolveMenuPageStyle(raw)}>
+        {children}
+        {onContentEndLayout ? (
+          <View
+            ref={contentEndRef}
+            pointerEvents="none"
+            style={styles.rawEndMarker}
+            onLayout={onContentEndLayout}
+          />
+        ) : null}
+      </View>
     </MenuDepthProvider>
   );
 }
@@ -143,7 +173,7 @@ export function menuRowContentInset(theme: Theme): number {
  * (12pt padding, 32pt tall) and lands its text 4pt inside the labels above it, which is exactly
  * the misalignment a menu makes obvious.
  *
- * `AdaptiveTextInput` underneath, so a compact sheet gets `BottomSheetTextInput` and the keyboard
+ * `EditingTextInput` underneath, so a compact sheet gets `BottomSheetTextInput` and the keyboard
  * moves the sheet rather than covering it. That also means the compact presentation has to be a
  * sheet: `BottomSheetTextInput` outside a sheet has no context to read.
  */
@@ -173,7 +203,7 @@ export function MenuTextField({
   const fieldStyle = useMemo(() => [styles.field, focused ? styles.fieldFocused : null], [focused]);
   return (
     <View style={fieldStyle}>
-      <AdaptiveTextInput
+      <EditingTextInput
         initialValue={initialValue}
         onChangeText={onChangeText}
         onFocus={handleFocus}
@@ -221,6 +251,36 @@ function resolveItemLabel(input: {
   return children;
 }
 
+function resolveTrailingContent(input: {
+  trailing: ReactElement | null | undefined;
+  showSelectedCheck: boolean;
+  selected: boolean | undefined;
+}): ReactElement | null {
+  if (input.trailing !== undefined) return input.trailing;
+  if (!input.showSelectedCheck && input.selected) {
+    return <ThemedCheck size={16} uniProps={mutedMapping} />;
+  }
+  return null;
+}
+
+function useSheetSpaceKeyProps(
+  enabled: boolean,
+  onPress: () => void,
+): { onKeyDown?: (event: { key?: string; preventDefault?: () => void }) => void } {
+  return useMemo(() => {
+    if (!isWeb || !enabled) return {};
+    return {
+      // React Native Web's Pressable activates Space only for role="button", not menuitem/checkbox.
+      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
+        if (event.key === " " || event.key === "Spacebar") {
+          event.preventDefault?.();
+          onPress();
+        }
+      },
+    };
+  }, [enabled, onPress]);
+}
+
 export interface MenuItemProps {
   description?: string;
   onSelect?: () => void;
@@ -253,7 +313,37 @@ export interface MenuItemProps {
   tooltip?: string;
 }
 
-export function MenuItem({
+export function MenuItem(props: PropsWithChildren<MenuItemProps>): ReactElement {
+  return <MenuRow {...props} accessibilityRole="menuitem" />;
+}
+
+export interface MenuCheckboxItemProps extends Omit<MenuItemProps, "selected" | "onSelect"> {
+  checked: boolean;
+  onToggle: () => void;
+}
+
+/**
+ * A toggleable menu row that stays open on press by default and exposes `checkbox` semantics so
+ * screen readers announce its checked state.
+ */
+export function MenuCheckboxItem({
+  checked,
+  onToggle,
+  closeOnSelect = false,
+  ...rest
+}: PropsWithChildren<MenuCheckboxItemProps>): ReactElement {
+  return (
+    <MenuRow
+      {...rest}
+      selected={checked}
+      onSelect={onToggle}
+      closeOnSelect={closeOnSelect}
+      accessibilityRole="checkbox"
+    />
+  );
+}
+
+function MenuRow({
   children,
   description,
   onSelect,
@@ -272,8 +362,11 @@ export function MenuItem({
   closeOnSelect = true,
   testID,
   tooltip,
-}: PropsWithChildren<MenuItemProps>): ReactElement {
-  const { selectItem } = useMenuContext("MenuItem");
+  accessibilityRole,
+}: PropsWithChildren<
+  MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
+>): ReactElement {
+  const { selectItem, presentation } = useMenuContext("MenuItem");
   const isPending = status === "pending" || loading;
   const isSuccess = status === "success";
   const isDisabled = disabled || isPending || isSuccess;
@@ -286,14 +379,14 @@ export function MenuItem({
 
   const label = resolveItemLabel({ children, isPending, isSuccess, pendingLabel, successLabel });
 
-  const trailingContent =
-    trailing ??
-    (!showSelectedCheck && selected ? <ThemedCheck size={16} uniProps={mutedMapping} /> : null);
+  const trailingContent = resolveTrailingContent({ trailing, showSelectedCheck, selected });
 
   const handleItemPress = useCallback(() => {
     if (isDisabled) return;
     selectItem(onSelect, closeOnSelect);
   }, [isDisabled, selectItem, onSelect, closeOnSelect]);
+  const isSheet = presentation === "sheet";
+  const sheetKeyProps = useSheetSpaceKeyProps(isSheet, handleItemPress);
 
   // A row that draws a check has to say so as well: a multi-select page is a list of things that
   // are on or off, and the check is the only thing telling a sighted user which. Rows that answer
@@ -336,11 +429,13 @@ export function MenuItem({
 
   const content = (
     <Pressable
+      {...sheetKeyProps}
       testID={testID}
-      accessibilityRole="menuitem"
+      accessibilityRole={accessibilityRole}
       accessibilityState={accessibilityState}
       aria-checked={selected}
-      tabIndex={-1}
+      // Popovers manage focus via arrow keys; compact sheets rely on the browser's Tab order.
+      tabIndex={isSheet ? 0 : -1}
       dataSet={itemDataSet}
       disabled={isDisabled}
       onPress={handleItemPress}
@@ -384,6 +479,19 @@ const styles = StyleSheet.create((theme) => ({
   page: {
     paddingVertical: theme.spacing[1],
     gap: MENU_ROW_GAP,
+  },
+  rawPage: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  rawFillPage: {
+    flex: 1,
+    minHeight: 0,
+  },
+  rawEndMarker: {
+    height: 0,
+    flexShrink: 0,
   },
   labelContainer: {
     paddingHorizontal: theme.spacing[3],
@@ -467,7 +575,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   fieldFocused: {
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.borderFocus,
   },
   fieldInput: {
     flex: 1,
@@ -476,6 +584,8 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: MENU_ITEM_LINE_HEIGHT,
     paddingVertical: 0,
     paddingHorizontal: 0,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   itemHovered: {
     backgroundColor: theme.colors.surface2,

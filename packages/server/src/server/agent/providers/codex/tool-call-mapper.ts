@@ -108,12 +108,13 @@ function toToolCallTimelineItem(envelope: CodexResolvedToolCall): ToolCallTimeli
       : parsedDetail;
 
   if (envelope.status === "failed") {
+    const exitMessage = detail.type === "shell" ? commandExitMessage(detail.exitCode) : null;
     return {
       type: "tool_call",
       callId: envelope.callId,
       name,
       status: "failed",
-      error: envelope.error ?? { message: "Tool call failed" },
+      error: envelope.error ?? { message: exitMessage ?? "Tool call failed" },
       detail,
       ...(envelope.metadata ? { metadata: envelope.metadata } : {}),
     };
@@ -187,7 +188,7 @@ const CodexCollabAgentToolCallItemSchema = z
     id: z.string().min(1),
     status: z.string().optional(),
     error: z.unknown().optional(),
-    prompt: z.string().optional(),
+    prompt: z.string().nullish(),
     tool: z.string().optional(),
     receiverThreadIds: z.array(z.string()).optional(),
     agentsStates: z.record(z.string(), z.unknown()).optional(),
@@ -546,12 +547,18 @@ function readStatus(value: unknown): string | undefined {
   return typeof value.status === "string" ? value.status : undefined;
 }
 
-function normalizeCollabAgentChildStatus(status: string): ToolCallTimelineItem["status"] {
+export function normalizeCollabAgentChildStatus(
+  status: string,
+  tool?: string,
+): ToolCallTimelineItem["status"] {
   const normalized = status.trim().toLowerCase();
   switch (normalized) {
     case "error":
     case "errored":
-      return "running";
+      return tool === "wait" || tool === "closeAgent" ? "failed" : "running";
+    case "running":
+    case "pendinginit":
+      return tool === "closeAgent" ? "canceled" : "running";
     case "shutdown":
       return "canceled";
     case "notfound":
@@ -573,10 +580,15 @@ function resolveCollabAgentStatus(
     return "failed";
   }
 
+  // Sending input completes the submission, not the child's new turn.
+  if (item.tool === "sendInput") {
+    return parentStatus;
+  }
+
   const childStatuses = Object.values(item.agentsStates ?? {})
     .map(readStatus)
     .filter((status): status is string => typeof status === "string" && status.trim().length > 0)
-    .map(normalizeCollabAgentChildStatus);
+    .map((status) => normalizeCollabAgentChildStatus(status, item.tool));
 
   if (childStatuses.some((status) => status === "failed")) {
     return "failed";
@@ -1145,6 +1157,13 @@ function mapThreadItemToNormalizedEnvelope(
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+export function commandExitMessage(exitCode: number | null | undefined): string | null {
+  if (typeof exitCode === "number" && exitCode >= 0) {
+    return `Command exited with code ${exitCode}`;
+  }
+  return null;
+}
 
 export function mapCodexToolCallFromThreadItem(
   item: unknown,

@@ -1,0 +1,185 @@
+import { afterEach, describe, expect, test } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
+import path from "node:path";
+import type { Command } from "commander";
+import { readPersistedConfig } from "@getpaseo/server/configuration";
+import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
+import {
+  persistDaemonPasswordHash,
+  runSetPasswordCommand,
+  type PromptPassword,
+} from "./set-password.js";
+
+function promptSequence(values: string[]): PromptPassword {
+  return async () => {
+    const value = values.shift();
+    if (value === undefined) {
+      throw new Error("prompt called too many times");
+    }
+    return value;
+  };
+}
+
+describe("daemon set-password command", () => {
+  const homes: string[] = [];
+
+  afterEach(async () => {
+    while (homes.length > 0) {
+      await rm(homes.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  test("sets and removes password offline when daemon is stopped without telling user to restart", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-"));
+    homes.push(home);
+
+    const setRes = await runSetPasswordCommand(
+      {
+        home,
+        daemonTarget: { kind: "instance", home },
+        promptPassword: promptSequence(["offline-secret", "offline-secret"]),
+      },
+      {} as Command,
+    );
+    expect(setRes.data.action).toBe("password_set");
+    expect(setRes.data.appliedLive).toBe(false);
+    expect(setRes.data.message).not.toMatch(/Restart the daemon/i);
+    const hash = readPersistedConfig(home).daemon?.auth?.password;
+    expect(hash).toBeTruthy();
+    expect(await isBearerTokenValidAsync({ password: hash, token: "offline-secret" })).toBe(true);
+
+    const removeRes = await runSetPasswordCommand(
+      {
+        home,
+        remove: true,
+        daemonTarget: { kind: "instance", home },
+      },
+      {} as Command,
+    );
+    expect(removeRes.data.action).toBe("password_removed");
+    expect(removeRes.data.appliedLive).toBe(false);
+    expect(removeRes.data.message).not.toMatch(/Restart the daemon/i);
+    expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
+  });
+
+  test("rejects passwords over 72 UTF-8 bytes", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-len-"));
+    homes.push(home);
+
+    const tooLong = "🔐".repeat(19);
+    await expect(
+      runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence([tooLong, tooLong]),
+        },
+        {} as Command,
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_PASSWORD" });
+  });
+
+  test("applies live via RPC when a daemon client is reachable", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-live-"));
+    homes.push(home);
+    const calls: Array<{ password: string | null }> = [];
+    let closed = false;
+
+    const fakeClient = {
+      getLastServerInfoMessage: () => ({
+        features: { daemonPasswordManagement: true },
+      }),
+      setDaemonPassword: async (input: { password: string | null }) => {
+        calls.push(input);
+        return {
+          requestId: "req-1",
+          passwordConfigured: input.password !== null,
+          disconnectedSessionCount: input.password !== null ? 2 : 0,
+        };
+      },
+      close: async () => {
+        closed = true;
+      },
+    };
+
+    const setRes = await runSetPasswordCommand(
+      {
+        home,
+        daemonTarget: { kind: "instance", home },
+        promptPassword: promptSequence(["live-secret", "live-secret"]),
+        connectLiveClient: async () => fakeClient,
+      },
+      {} as Command,
+    );
+    expect(setRes.data.action).toBe("password_set");
+    expect(setRes.data.appliedLive).toBe(true);
+    expect(setRes.data.disconnectedSessionCount).toBe(2);
+    expect(setRes.data.message).toContain("Disconnected 2 other remote sessions.");
+    expect(closed).toBe(true);
+
+    const removeRes = await runSetPasswordCommand(
+      {
+        home,
+        remove: true,
+        daemonTarget: { kind: "instance", home },
+        connectLiveClient: async () => fakeClient,
+      },
+      {} as Command,
+    );
+    expect(removeRes.data.action).toBe("password_removed");
+    expect(removeRes.data.appliedLive).toBe(true);
+    expect(calls).toEqual([{ password: "live-secret" }, { password: null }]);
+  });
+
+  test("persistDaemonPasswordHash removes empty auth object cleanly", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-persist-"));
+    homes.push(home);
+
+    const validHash = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
+    persistDaemonPasswordHash(home, validHash);
+    expect(readPersistedConfig(home).daemon?.auth?.password).toBe(validHash);
+
+    persistDaemonPasswordHash(home, null);
+    expect(readPersistedConfig(home).daemon?.auth).toBeUndefined();
+  });
+
+  test("does not silently write offline config when a daemon process is running but unreachable", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-running-fail-"));
+    homes.push(home);
+
+    // Write a valid live PID lock (current process PID) pointing to an unreachable loopback port.
+    await writeFile(
+      path.join(home, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: hostname(),
+        uid: typeof process.getuid === "function" ? process.getuid() : 0,
+        listen: "127.0.0.1:1",
+      }),
+    );
+    expect(await readDaemonInstance(home)).toMatchObject({
+      pid: process.pid,
+      listen: "127.0.0.1:1",
+    });
+
+    await expect(
+      runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence(["never-written", "never-written"]),
+        },
+        {} as Command,
+      ),
+    ).rejects.toMatchObject({
+      code: "DAEMON_UNREACHABLE",
+      message: expect.stringContaining("Cannot connect to daemon"),
+    });
+
+    // Persisted config must NOT have been silently mutated on connection failure.
+    expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
+  });
+});

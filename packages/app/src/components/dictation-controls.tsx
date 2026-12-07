@@ -2,12 +2,16 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useMemo } from "react";
 import { View, Text, Pressable } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { X, ArrowUp, RefreshCcw, Check, Mic, Pencil } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Check from "lucide-react-native/icons/check";
+import Mic from "lucide-react-native/icons/mic";
+import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { VolumeMeter } from "./volume-meter";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import type { DictationStatus } from "@/hooks/use-dictation";
-import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 
 interface DictationControlsProps {
   volume: number;
@@ -191,7 +195,7 @@ export function DictationOverlay({
   }
 
   return (
-    <View style={containerStyle} dataSet={FILLED_FOCUS_RING_DATASET}>
+    <View style={containerStyle}>
       <Pressable
         onPress={handleCancel}
         disabled={actionsDisabled && !isFailed}

@@ -1,3 +1,4 @@
+import { AppearanceText as Text } from "@/appearance/text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useContainedControlSize } from "@/components/ui/control-size";
 import {
@@ -10,7 +11,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import type {
   PressableProps,
   PressableStateCallbackType,
@@ -24,7 +25,7 @@ import {
   createControlGeometry,
   type ControlSize,
 } from "@/components/ui/control-geometry";
-import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
+import { ShortcutToneProvider, type ShortcutTone } from "@/components/ui/shortcut";
 import type { Theme } from "@/styles/theme";
 
 type ButtonVariant = "default" | "secondary" | "outline" | "ghost" | "destructive";
@@ -156,6 +157,12 @@ const styles = StyleSheet.create((theme) => {
   };
 });
 
+function shortcutToneFor(variant: ButtonVariant): ShortcutTone {
+  if (variant === "default") return "accent";
+  if (variant === "destructive") return "destructive";
+  return "neutral";
+}
+
 export function Button({
   children,
   variant = "secondary",
@@ -240,6 +247,8 @@ export function Button({
     [accessibilityStateProp, isDisabled, loading],
   );
 
+  const shortcutTone = shortcutToneFor(variant);
+
   function resolveIconMapping() {
     if (variant === "default") {
       return accentForegroundIconMapping;
@@ -255,9 +264,6 @@ export function Button({
 
   return (
     <Pressable
-      dataSet={
-        variant === "default" || variant === "destructive" ? FILLED_FOCUS_RING_DATASET : undefined
-      }
       {...props}
       accessibilityRole={accessibilityRole ?? "button"}
       accessibilityState={accessibilityState}
@@ -266,18 +272,20 @@ export function Button({
       onHoverOut={handleHoverOut}
       style={pressableStyle}
     >
-      <ThemedButtonIcon
-        loading={loading}
-        leftIcon={leftIcon}
-        iconSize={controlIconSize[size]}
-        uniProps={resolveIconMapping()}
-      />
-      {children != null ? (
-        <Text numberOfLines={numberOfLines} style={resolvedTextStyle}>
-          {children}
-        </Text>
-      ) : null}
-      {trailing}
+      <ShortcutToneProvider tone={shortcutTone}>
+        <ThemedButtonIcon
+          loading={loading}
+          leftIcon={leftIcon}
+          iconSize={controlIconSize[size]}
+          uniProps={resolveIconMapping()}
+        />
+        {children != null ? (
+          <Text numberOfLines={numberOfLines} style={resolvedTextStyle}>
+            {children}
+          </Text>
+        ) : null}
+        {trailing}
+      </ShortcutToneProvider>
     </Pressable>
   );
 }
