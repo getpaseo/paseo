@@ -207,6 +207,24 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(copy.scriptPath)).toBe(true);
   });
 
+  it("allows overlapping prunes of the same unused copy", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const copy = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources(),
+    });
+
+    const results = await Promise.all([
+      pruneTerminalWorkerRuntimes(home),
+      pruneTerminalWorkerRuntimes(home),
+    ]);
+
+    expect(results.flatMap((result) => result.failed)).toEqual([]);
+    expect(readdirSync(terminalWorkerDirectory(home))).toEqual([]);
+    expect(existsSync(copy.scriptPath)).toBe(false);
+  });
+
   // A delete can fail partway: rm removes the marker in the copy root, then stops at a file it
   // cannot delete deeper down (node-pty's .node held open on Windows). A read-only directory
   // stands in for that file here. chmod cannot stop root, and Windows has no read-only directories.
