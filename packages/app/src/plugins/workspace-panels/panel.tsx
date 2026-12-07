@@ -28,7 +28,7 @@ import { usePluginHostNavigation } from "../host-navigation";
 import { usePluginOpenScreen } from "../navigation";
 import { toPluginTheme } from "../theme";
 import { pluginIconComponent } from "../icons";
-import { useInstalledPlugin } from "../registry";
+import { useInstalledPlugin, usePluginCatalogEntry } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { PluginSurfaceScope } from "../shortcuts";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
@@ -188,6 +188,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const navigation = usePluginHostNavigation(serverId);
   const openScreen = usePluginOpenScreen(plugin);
   const decision = usePluginExecutionDecision(serverId, target.pluginId);
+  const catalogEntryExists = usePluginCatalogEntry(serverId, target.pluginId);
   const allowPlugin = useCallback(() => {
     pluginExecutionApprovals.setDecision(serverId, target.pluginId, "approved");
   }, [serverId, target.pluginId]);
@@ -195,7 +196,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   if (!workspaceExists || (target.context === "agent" && !agentExists)) {
     return <PluginPanelUnavailable />;
   }
-  if (decision === "declined") {
+  if (decision === "declined" && catalogEntryExists) {
     return (
       <View style={styles.unavailable}>
         <Text style={styles.unavailableText}>

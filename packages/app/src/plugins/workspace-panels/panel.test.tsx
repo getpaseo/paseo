@@ -391,6 +391,38 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     );
   });
 
+  it("keeps the generic unavailable message when a blocked plugin leaves the catalog", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "Blocked panel"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
+      pluginRegistry.installCatalog(SERVER_ID, [], {
+        client: fakeDaemon,
+        audio: { play: async () => 0 },
+      });
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+
+    expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
+  });
+
   it("validates and applies schema defaults when rendering a restored tab target", async () => {
     const plugin = installPluginWithBundle(`(function(require) {
       const React = require("react");

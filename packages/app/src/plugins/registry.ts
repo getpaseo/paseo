@@ -23,6 +23,8 @@ export class PluginRegistry {
   private readonly disposed = new WeakSet<InstalledPlugin>();
   private readonly evaluationErrors = new Map<string, string>();
   private readonly catalogStatuses = new Map<string, PluginCatalogStatus>();
+  /** The plugin ids in each host's current daemon catalog, including entries whose client code is not approved. */
+  private readonly catalogIdsByHost = new Map<string, Set<string>>();
   /** The client each host's installations were bound to; their Paseo API and RPCs call it. */
   private readonly clientByHost = new Map<string, DaemonClient>();
 
@@ -61,6 +63,11 @@ export class PluginRegistry {
   };
 
   getSnapshot = (): InstalledPlugin[] => this.snapshot;
+
+  /** Whether the host's current daemon catalog still serves this plugin (disabled plugins are absent). */
+  hasCatalogEntry(serverId: string, pluginId: string): boolean {
+    return this.catalogIdsByHost.get(serverId)?.has(pluginId) ?? false;
+  }
 
   getEvaluationError(serverId: string, pluginId: string): string | undefined {
     return this.evaluationErrors.get(`${serverId}/${pluginId}`);
@@ -122,6 +129,12 @@ export class PluginRegistry {
       }),
     );
     const configuredIds = new Set(catalog.map((entry) => entry.id));
+    const previousCatalogIds = this.catalogIdsByHost.get(serverId);
+    const catalogIdsChanged =
+      !previousCatalogIds ||
+      previousCatalogIds.size !== configuredIds.size ||
+      [...configuredIds].some((id) => !previousCatalogIds.has(id));
+    this.catalogIdsByHost.set(serverId, configuredIds);
     for (const key of this.evaluationErrors.keys()) {
       if (key.startsWith(`${serverId}/`) && !configuredIds.has(key.slice(serverId.length + 1))) {
         this.evaluationErrors.delete(key);
@@ -134,7 +147,7 @@ export class PluginRegistry {
       installed.length === previous.length &&
       installed.every((plugin, index) => plugin === previous[index]) &&
       this.hostEvaluationErrors(serverId) === previousErrors;
-    if (!unchanged) this.publish();
+    if (!unchanged || catalogIdsChanged) this.publish();
     const installedTimelineBundles = installed
       .filter((plugin) => plugin.timelineTransformers.length > 0)
       .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
@@ -161,9 +174,10 @@ export class PluginRegistry {
 
   removeHost(serverId: string): void {
     const hadCatalog = this.catalogStatuses.delete(serverId);
+    const hadCatalogIds = this.catalogIdsByHost.delete(serverId);
     const installed = this.byHost.get(serverId);
     if (!installed) {
-      if (hadCatalog) {
+      if (hadCatalog || hadCatalogIds) {
         for (const listener of this.listeners) listener();
       }
       return;
@@ -354,6 +368,15 @@ export function usePluginCatalogStatus(serverId: string): PluginCatalogStatus {
     pluginRegistry.subscribe,
     () => pluginRegistry.getCatalogStatus(serverId),
     () => pluginRegistry.getCatalogStatus(serverId),
+  );
+}
+
+/** Whether the host's current daemon catalog still serves this plugin; a disabled plugin is absent. */
+export function usePluginCatalogEntry(serverId: string, pluginId: string): boolean {
+  return useSyncExternalStore(
+    pluginRegistry.subscribe,
+    () => pluginRegistry.hasCatalogEntry(serverId, pluginId),
+    () => pluginRegistry.hasCatalogEntry(serverId, pluginId),
   );
 }
 
