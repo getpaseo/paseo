@@ -1,6 +1,8 @@
 import type { ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
-import { SquareDot, SquareMinus, SquarePlus } from "lucide-react-native";
+import SquareDot from "lucide-react-native/icons/square-dot";
+import SquareMinus from "lucide-react-native/icons/square-minus";
+import SquarePlus from "lucide-react-native/icons/square-plus";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 

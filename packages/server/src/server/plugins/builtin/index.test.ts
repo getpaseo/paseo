@@ -117,7 +117,7 @@ export default function contribute() { void payload; return () => {}; }`,
   }
 }, 60_000);
 
-test("directory, Git, and npm installs reject a built-in ID", async () => {
+test("directory, Git, and npm installs reject a reserved ID", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-install-"));
   roots.push(root);
   const directory = await fixture(root, "reserved");
@@ -165,6 +165,13 @@ test("directory, Git, and npm installs reject a built-in ID", async () => {
     await expect(
       client.installPluginSource({ source: "npm:unused-fixture", id: "reserved" }),
     ).rejects.toThrow(/reserved for a built-in/);
+    // "paseo/<panel>" names Paseo's own panels, so no plugin can take the id.
+    await expect(client.installDirectoryPlugin(gitDirectory, "paseo")).rejects.toThrow(
+      /reserved for Paseo/,
+    );
+    await expect(
+      client.installPluginSource({ source: "npm:unused-fixture", id: "paseo" }),
+    ).rejects.toThrow(/reserved for Paseo/);
     expect(await client.listPlugins()).toEqual([]);
   } finally {
     await client.close();

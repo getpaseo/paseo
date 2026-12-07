@@ -344,8 +344,7 @@ class ClientSecureChannel implements SecureChannel {
 
   private fail(code: number, reason: string): void {
     if (this.state === "closed") return;
-    this.state = "closed";
-    this.handshake = null;
+    this.notifyClosed();
     try {
       this.transport.close(code, reason);
     } catch {
@@ -364,13 +363,12 @@ class ClientSecureChannel implements SecureChannel {
   }
 
   close(code = 1000, reason = "Normal closure"): void {
+    this.notifyClosed();
     if (this.inner) {
       this.inner.close(code, reason);
     } else {
       this.transport.close(code, reason);
     }
-    this.state = "closed";
-    this.handshake = null;
   }
 
   isOpen(): boolean {
@@ -655,7 +653,7 @@ class ProtectedChannel implements InnerChannel {
       this.fail(this.role.failureCloseCode, err.message);
       throw err;
     }
-    if (this.params.binaryCiphertext && kind === "binary") {
+    if (this.params.binaryCiphertext) {
       await this.transport.send(toArrayBuffer(wire));
       return;
     }
@@ -665,7 +663,7 @@ class ProtectedChannel implements InnerChannel {
   outboundWireByteLength(data: string | ArrayBuffer): number {
     const plaintextBytes = typeof data === "string" ? utf8ByteLength(data) : data.byteLength;
     const wireBytes = protectedRecordByteLength(plaintextBytes);
-    if (this.params.binaryCiphertext && typeof data !== "string") return wireBytes;
+    if (this.params.binaryCiphertext) return wireBytes;
     return 4 * Math.ceil(wireBytes / 3);
   }
 

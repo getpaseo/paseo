@@ -13,11 +13,12 @@ export interface ForegroundTurnWaiter {
 type ForegroundRunStart =
   | { status: "pending" }
   | { status: "started"; turnId: string }
-  | { status: "failed"; error: string };
+  | { status: "failed"; error: string; stale?: true };
 
 export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
+  notificationOnly: boolean;
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
@@ -44,13 +45,64 @@ export interface ForegroundRunAgentState {
   finalizedForegroundTurnIds: Set<string>;
 }
 
+const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
+const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
+
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
+  private readonly notificationOnlyTurnIds = new Map<string, Set<string>>();
 
-  createPendingRun(agentId: string): PendingForegroundRun {
-    const pendingRun = createPendingForegroundRun();
+  createPendingRun(
+    agentId: string,
+    options?: { notificationOnly?: boolean },
+  ): PendingForegroundRun {
+    const pendingRun = createPendingForegroundRun(options?.notificationOnly ?? false);
     this.runs.set(agentId, pendingRun);
     return pendingRun;
+  }
+
+  markHasRealWork(agentId: string): void {
+    const run = this.runs.get(agentId);
+    if (run?.kind === "foreground") {
+      run.notificationOnly = false;
+    }
+  }
+
+  isNotificationOnlyRun(agentId: string): boolean {
+    const run = this.runs.get(agentId);
+    return run?.kind === "foreground" && run.notificationOnly;
+  }
+
+  wasTurnNotificationOnly(agentId: string, turnId: string): boolean {
+    return this.notificationOnlyTurnIds.get(agentId)?.has(turnId) ?? false;
+  }
+
+  discardAgentHistory(agentId: string): void {
+    this.notificationOnlyTurnIds.delete(agentId);
+  }
+
+  private rememberNotificationOnlyTurn(agentId: string, turnId: string): void {
+    let turns = this.notificationOnlyTurnIds.get(agentId);
+    if (turns) {
+      // Refresh LRU position while updating this agent's entry.
+      this.notificationOnlyTurnIds.delete(agentId);
+    } else {
+      turns = new Set();
+    }
+    this.notificationOnlyTurnIds.set(agentId, turns);
+    turns.add(turnId);
+    if (turns.size > MAX_RETAINED_NOTIFICATION_TURN_IDS) {
+      const oldestTurn = turns.values().next().value;
+      if (oldestTurn) {
+        turns.delete(oldestTurn);
+      }
+    }
+    if (this.notificationOnlyTurnIds.size > MAX_RETAINED_NOTIFICATION_AGENTS) {
+      const oldestAgent = this.notificationOnlyTurnIds.keys().next().value;
+      if (oldestAgent) {
+        this.notificationOnlyTurnIds.delete(oldestAgent);
+      }
+    }
   }
 
   getPendingRun(agentId: string): PendingForegroundRun | null {
@@ -74,7 +126,7 @@ export class AgentRunState {
    */
   async waitForForegroundStart(agentId: string): Promise<void> {
     const run = this.getPendingRun(agentId);
-    if (run?.start.status !== "pending") {
+    if (!run || run.start.status === "started") {
       return;
     }
     await Promise.race([run.turnStartedPromise, run.settledPromise]);
@@ -135,6 +187,10 @@ export class AgentRunState {
       return;
     }
 
+    if (run.kind === "foreground" && run.notificationOnly && turnId) {
+      this.rememberNotificationOnlyTurn(agentId, turnId);
+    }
+
     this.clearRun(agentId, run);
   }
 
@@ -142,6 +198,11 @@ export class AgentRunState {
     const run = this.runs.get(agentId);
     if (run?.kind !== "foreground" || run.token !== token) {
       return;
+    }
+
+    const turnId = run.start.status === "started" ? run.start.turnId : undefined;
+    if (run.notificationOnly && turnId) {
+      this.rememberNotificationOnlyTurn(agentId, turnId);
     }
 
     this.clearRun(agentId, run);
@@ -302,7 +363,7 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(): PendingForegroundRun {
+function createPendingForegroundRun(notificationOnly: boolean): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -310,6 +371,7 @@ function createPendingForegroundRun(): PendingForegroundRun {
   return {
     ...createTrackedRunState(),
     kind: "foreground",
+    notificationOnly,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,
@@ -342,4 +404,64 @@ function settleTrackedRun(run: TrackedAgentRun): void {
 
   run.settled = true;
   run.resolveSettled();
+}
+
+/**
+ * Follows one sender's prompt to the foreground run that starts it. Each run created for the
+ * prompt, including a stale-session retry, is bound here, so `started` settles for this
+ * sender's prompt and never for another run the agent tracks.
+ */
+export class ForegroundPromptStart {
+  readonly started: Promise<void>;
+  private resolveStarted!: () => void;
+  private rejectStarted!: (error: Error) => void;
+  private run: PendingForegroundRun | null = null;
+  private done = false;
+
+  constructor(
+    private readonly agentId: string,
+    readonly admit?: () => boolean,
+    readonly switchReservationToken?: string,
+  ) {
+    this.started = new Promise<void>((resolve, reject) => {
+      this.resolveStarted = resolve;
+      this.rejectStarted = reject;
+    });
+    // Steered and fire-and-forget dispatches never wait on the start.
+    this.started.catch(() => undefined);
+  }
+
+  /** A run was created for this prompt. */
+  bind(run: PendingForegroundRun): void {
+    this.run = run;
+    void Promise.race([run.turnStartedPromise, run.settledPromise]).then(() =>
+      this.settle(run, { ended: false }),
+    );
+  }
+
+  /** The prompt's dispatch is over; no further run will be created for it. */
+  end(): void {
+    this.settle(this.run, { ended: true });
+  }
+
+  private settle(run: PendingForegroundRun | null, { ended }: { ended: boolean }): void {
+    if (this.done || run !== this.run) return;
+    if (run?.start.status === "started") {
+      this.done = true;
+      this.resolveStarted();
+      return;
+    }
+    // A stale-session failure is retried with a new run; wait for it unless dispatch ended.
+    if (run?.start.status === "failed" && run.start.stale && !ended) return;
+    this.done = true;
+    this.rejectStarted(new Error(this.describeUnstarted(run)));
+  }
+
+  private describeUnstarted(run: PendingForegroundRun | null): string {
+    if (run?.start.status === "failed") return run.start.error;
+    if (run?.settled) {
+      return `Agent ${this.agentId} run was canceled before its turn started; its prompt was not delivered`;
+    }
+    return `Agent ${this.agentId} run finished before starting`;
+  }
 }

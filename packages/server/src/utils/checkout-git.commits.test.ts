@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { listCheckoutCommits } from "./checkout-git.js";
+import {
+  getCommitFileDiff,
+  listCheckoutCommits,
+  getCheckoutStatus,
+  getCheckoutDiff,
+} from "./checkout-git.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 
 const tempDirs: string[] = [];
@@ -318,6 +323,80 @@ describe("listCheckoutCommits", () => {
     ]);
   });
 
+  it("preserves literal rename arrows in commit file paths", async () => {
+    const { repoDir } = initRepoOnMain();
+    const file = "one => two.txt";
+    const nestedFile = "{old => new}.txt";
+    const paths = [file, `reports/${nestedFile}`];
+    const gitOutput = (args: string[], input?: string): string =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", input }).trim();
+
+    // Write tree objects directly because Windows cannot check out these names.
+    const blob = gitOutput(["rev-parse", "HEAD:README.md"]);
+    const reportsTree = gitOutput(["mktree"], `100644 blob ${blob}\t${nestedFile}\n`);
+    const tree = gitOutput(
+      ["mktree"],
+      [
+        `100644 blob ${blob}\tREADME.md`,
+        `100644 blob ${blob}\t${file}`,
+        `040000 tree ${reportsTree}\treports`,
+        "",
+      ].join("\n"),
+    );
+    const sha = gitOutput([
+      "-c",
+      "commit.gpgsign=false",
+      "commit-tree",
+      tree,
+      "-p",
+      "HEAD",
+      "-m",
+      "Add reports",
+    ]);
+    git(["update-ref", "HEAD", sha], repoDir);
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir });
+    expect(commits[0]?.files).toEqual(
+      paths.map((path) => ({ path, status: "added", additions: 1, deletions: 0 })),
+    );
+  });
+
+  it("lists signed commits when Git is configured to show signatures", async () => {
+    const { repoDir } = initRepoOnMain();
+    git(["config", "log.showSignature", "true"], repoDir);
+    git(
+      ["config", "gpg.ssh.allowedSignersFile", join(repoDir, "missing-allowed-signers")],
+      repoDir,
+    );
+    writeFileSync(join(repoDir, "signed.txt"), "signed change\n");
+    git(["add", "signed.txt"], repoDir);
+    const gitOutput = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", input }).trim();
+    const tree = gitOutput(["write-tree"]);
+    const parent = gitOutput(["rev-parse", "HEAD"]);
+    // The signature header triggers a Git diagnostic without needing a signing key.
+    const commitObject = [
+      `tree ${tree}`,
+      `parent ${parent}`,
+      "author Test User <test@test.com> 1700000000 +0000",
+      "committer Test User <test@test.com> 1700000000 +0000",
+      "gpgsig -----BEGIN SSH SIGNATURE-----",
+      " AA==",
+      " -----END SSH SIGNATURE-----",
+      "",
+      "Signed fixture",
+      "",
+    ].join("\n");
+    const sha = gitOutput(["hash-object", "-t", "commit", "-w", "--stdin"], commitObject);
+    git(["update-ref", "HEAD", sha], repoDir);
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir });
+    expect(commits.map((entry) => entry.sha)).toEqual([sha, parent]);
+    expect(commits[0]?.files).toEqual([
+      { path: "signed.txt", status: "added", additions: 1, deletions: 0 },
+    ]);
+  });
+
   it("classifies renamed files with status renamed and correct destination path", async () => {
     const { repoDir } = initRepoOnMain();
     git(["checkout", "-b", "feature"], repoDir);
@@ -331,6 +410,50 @@ describe("listCheckoutCommits", () => {
       { path: "renamed.txt", additions: 0, deletions: 0, status: "renamed" },
     ]);
   });
+
+  it.each([
+    {
+      label: "without edits",
+      content: "one\ntwo\nthree\nfour\nfive\n",
+      additions: 0,
+      deletions: 0,
+    },
+    { label: "with edits", content: "one\nTWO\nthree\nfour\nfive\n", additions: 1, deletions: 1 },
+  ])(
+    "opens a file moved up out of a directory $label",
+    async ({ content, additions, deletions }) => {
+      const { repoDir } = initRepoOnMain();
+      git(["checkout", "-b", "feature"], repoDir);
+      mkdirSync(join(repoDir, "src", "nested"), { recursive: true });
+      commitFile(repoDir, "src/nested/a.txt", "one\ntwo\nthree\nfour\nfive\n", "Add nested file");
+      git(["mv", "src/nested/a.txt", "src/a.txt"], repoDir);
+      writeFileSync(join(repoDir, "src/a.txt"), content);
+      git(["add", "src/a.txt"], repoDir);
+      commit(repoDir, "Move file up");
+
+      const { commits } = await listCheckoutCommits({ cwd: repoDir });
+
+      const movedCommit = commits[0]!;
+      const movedFile = movedCommit.files[0]!;
+      expect(movedCommit.files).toEqual([
+        {
+          path: "src/a.txt",
+          additions,
+          deletions,
+          status: "renamed",
+        },
+      ]);
+      expect(
+        await getCommitFileDiff({ cwd: repoDir, sha: movedCommit.sha, path: movedFile.path }),
+      ).toMatchObject({
+        path: "src/a.txt",
+        isNew: false,
+        isDeleted: false,
+        additions,
+        deletions,
+      });
+    },
+  );
 
   it("derives status for modified and deleted files", async () => {
     const { repoDir } = initRepoOnMain();
@@ -348,4 +471,46 @@ describe("listCheckoutCommits", () => {
       { path: "README.md", additions: 1, deletions: 0, status: "modified" },
     ]);
   });
+});
+
+it("compares tag-based worktrees in status, history and legacy diff modes", async () => {
+  const { repoDir: mainRepoDir, tempDir } = initRepoOnMain();
+  const worktreesRoot = join(tempDir, "worktrees");
+  const repoDir = join(worktreesRoot, "repo-hash", "tag-feature");
+  mkdirSync(join(worktreesRoot, "repo-hash"), { recursive: true });
+  const context = { worktreesRoot };
+  git(["tag", "v1"], mainRepoDir);
+  git(["worktree", "add", "-b", "tag-feature", repoDir, "v1"], mainRepoDir);
+  await writePaseoWorktreeMetadata(repoDir, { baseRefName: "refs/tags/v1" });
+  commitFile(repoDir, "tag.txt", "committed\n", "tag feature");
+  writeFileSync(join(repoDir, "tag.txt"), "edited\n");
+  const status = await getCheckoutStatus(repoDir, context);
+  expect(status).toMatchObject({
+    isGit: true,
+    comparisonBaseRef: "refs/tags/v1",
+    aheadBehind: { ahead: 1, behind: 0 },
+  });
+  const history = await listCheckoutCommits({ cwd: repoDir, context });
+  expect(history.baseRef).toBe("refs/tags/v1");
+  expect(history.commits[0].subject).toBe("tag feature");
+  const committed = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "refs/tags/v1" });
+  expect(committed.diff).toContain("+committed");
+  const all = await getCheckoutDiff(repoDir, { mode: "all", baseRef: "refs/tags/v1" });
+  expect(all.diff).toContain("+edited");
+});
+
+it("announces a usable comparison base while checked out on the base branch", async () => {
+  const cwd = makeTempDir();
+  git(["init", "-b", "main"], cwd);
+  git(["config", "user.name", "Test"], cwd);
+  git(["config", "user.email", "test@example.com"], cwd);
+  writeFileSync(join(cwd, "a.txt"), "before\n");
+  git(["add", "."], cwd);
+  commit(cwd, "base");
+  writeFileSync(join(cwd, "a.txt"), "after\n");
+  const status = await getCheckoutStatus(cwd);
+  expect(status).toMatchObject({ isGit: true, comparisonBaseRef: "refs/heads/main" });
+  if (!status.isGit || !status.comparisonBaseRef) throw new Error("Missing comparison base");
+  const all = await getCheckoutDiff(cwd, { mode: "all", baseRef: status.comparisonBaseRef });
+  expect(all.diff).toContain("+after");
 });

@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { initializeEnvironmentProxy } from "./network/index.js";
 import { createPaseoDaemon, formatListenTarget } from "./bootstrap.js";
 import { loadConfig } from "./config.js";
 import { resolvePaseoHome } from "./paseo-home.js";
@@ -110,11 +111,13 @@ function applyCliFlagOverrides(config: ReturnType<typeof loadConfig>): void {
   }
   if (process.argv.includes("--no-mcp")) {
     config.mcpEnabled = false;
+    if (config.tools) config.tools = { ...config.tools, enabled: false };
     cli.mcpEnabled = false;
     override("daemon.mcp.enabled");
   }
   if (process.argv.includes("--no-inject-mcp")) {
     config.mcpInjectIntoAgents = false;
+    if (config.tools) config.tools = { ...config.tools, enabled: false };
     cli.mcpInjectIntoAgents = false;
     override("daemon.mcp.injectIntoAgents");
   }
@@ -132,6 +135,11 @@ function applyCliFlagOverrides(config: ReturnType<typeof loadConfig>): void {
 
 async function main() {
   const { paseoHome, logger, config } = bootstrapFromEnvironment();
+  for (const variable of initializeEnvironmentProxy()) {
+    writeWorkerLifecycleLog(paseoHome, "Ignoring invalid or unsupported HTTP proxy variable", {
+      variable,
+    });
+  }
   let daemon: Awaited<ReturnType<typeof createPaseoDaemon>> | null = null;
   let shutdownPromise: Promise<number> | null = null;
   let exitHookInstalled = false;

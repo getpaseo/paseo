@@ -1,8 +1,10 @@
+import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,17 +16,12 @@ import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "rea
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal } from "@gorhom/portal";
-import {
-  OverlayLayerProvider,
-  useOverlayLayer,
-  useWebOverlayRegistration,
-} from "@/lib/overlay-root";
+import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { FloatingSurface } from "@/components/ui/floating";
-import {
-  measureFloatingPanelPortalHost,
-  useFloatingPanelPortalHostName,
-} from "@/components/ui/floating-panel-portal";
+import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
   computePosition,
@@ -37,6 +34,10 @@ import {
 
 const CLOSE_GRACE_MS = 100;
 
+// One card per layer: moving onto a sibling trigger replaces the open card instead of stacking
+// a second one beside it for the grace period. Nested cards open on a higher layer.
+const openCardCloseByLayer = new Map<number, () => void>();
+
 interface HoverCardContextValue {
   open: boolean;
   layer: number;
@@ -45,14 +46,16 @@ interface HoverCardContextValue {
   contentRef: RefObject<View | null>;
   openNow: () => void;
   scheduleClose: () => void;
+  /** Keeps the card open while the pointer is on it, where no DOM safe zone tracks the pointer. */
+  contentPointerHandlers: { onPointerEnter: () => void; onPointerLeave: () => void } | null;
 }
 
 const HoverCardContext = createContext<HoverCardContextValue | null>(null);
 
 /**
  * A card that opens while the pointer is on its trigger and stays open while the pointer crosses
- * onto it, so its content can be pressed. Hover only exists on web; elsewhere the trigger renders
- * alone and the content never mounts. See docs/hover.md.
+ * onto it, so its content can be pressed. Only a mouse-like pointer hovers; on a touch screen the
+ * trigger renders alone and the content never mounts. See docs/hover.md.
  *
  * ```tsx
  * <HoverCard>
@@ -69,11 +72,15 @@ export function HoverCard({
   disabled?: boolean;
   children: ReactNode;
 }): ReactNode {
-  if (!isWeb) return children;
-  return <WebHoverCard disabled={disabled}>{children}</WebHoverCard>;
+  const { finePointer } = usePointerCapabilities();
+  if (!finePointer) return children;
+  return <PointerHoverCard disabled={disabled}>{children}</PointerHoverCard>;
 }
 
-function WebHoverCard({
+// The focus tracking, keyboard opening, scroll detaching and safe zone below read the DOM, so they
+// run on the web only. The GPUI desktop client opens and closes the card from pointer events and
+// closes it with Escape.
+function PointerHoverCard({
   disabled,
   children,
 }: {
@@ -119,27 +126,42 @@ function WebHoverCard({
     }, CLOSE_GRACE_MS);
   }, [keyboardFocusInside]);
 
+  const closeNow = useCallback(() => {
+    clearGraceTimer();
+    setOpen(false);
+  }, [clearGraceTimer]);
+
   const openNow = useCallback(() => {
     clearGraceTimer();
-    if (!disabled) {
-      setOpen(true);
-    }
-  }, [clearGraceTimer, disabled]);
+    if (disabled) return;
+    const openSibling = openCardCloseByLayer.get(layer);
+    if (openSibling && openSibling !== closeNow) openSibling();
+    openCardCloseByLayer.set(layer, closeNow);
+    setOpen(true);
+  }, [clearGraceTimer, closeNow, disabled, layer]);
+
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      if (openCardCloseByLayer.get(layer) === closeNow) openCardCloseByLayer.delete(layer);
+    };
+  }, [closeNow, layer, open]);
 
   const keyPressed = useCallback(
-    (event: KeyboardEvent): boolean => {
-      if (!isWeb) return false;
-      const trigger = triggerRef.current as unknown as HTMLElement | null;
-      if (!trigger) return false;
+    (event: KeyboardInputEvent): boolean => {
       if (event.key === "Escape" && open) {
         event.preventDefault();
-        if (focusInside()) trigger.focus();
+        if (focusInside()) (triggerRef.current as unknown as HTMLElement | null)?.focus();
         clearGraceTimer();
         setOpen(false);
         return true;
-      } else if (
+      }
+      if (!isWeb) return false;
+      const trigger = triggerRef.current as unknown as HTMLElement | null;
+      if (!trigger) return false;
+      if (
         focusInside() &&
-        event.target === trigger &&
+        document.activeElement === trigger &&
         ["ArrowDown", "Enter", " "].includes(event.key)
       ) {
         event.preventDefault();
@@ -158,7 +180,8 @@ function WebHoverCard({
     [clearGraceTimer, focusInside, open, openNow],
   );
 
-  const setOverlayScope = useWebOverlayRegistration({
+  const { ref: setOverlayScope } = useOverlayRegistration({
+    keys: ["Escape"],
     active: !disabled && open,
     layer,
     onKeyDown: keyPressed,
@@ -210,9 +233,9 @@ function WebHoverCard({
       )
         keyPressed(event);
     };
+    // Only a scroll that moves the trigger detaches the card. A streaming chat beside it does not.
     const scrolled = (event: Event) => {
-      if (!(contentRef.current as unknown as HTMLElement | null)?.contains(event.target as Node))
-        close();
+      if ((event.target as Node).contains(trigger)) close();
     };
     document.addEventListener("focusin", focusEntered);
     document.addEventListener("focusout", focusLeft);
@@ -248,9 +271,23 @@ function WebHoverCard({
 
   useEffect(() => clearGraceTimer, [clearGraceTimer]);
 
+  const contentPointerHandlers = useMemo(
+    () => (isWeb ? null : { onPointerEnter: clearGraceTimer, onPointerLeave: scheduleClose }),
+    [clearGraceTimer, scheduleClose],
+  );
+
   const value = useMemo<HoverCardContextValue>(
-    () => ({ open, layer, setTriggerRef, triggerRef, contentRef, openNow, scheduleClose }),
-    [open, layer, setTriggerRef, openNow, scheduleClose],
+    () => ({
+      open,
+      layer,
+      setTriggerRef,
+      triggerRef,
+      contentRef,
+      openNow,
+      scheduleClose,
+      contentPointerHandlers,
+    }),
+    [open, layer, setTriggerRef, openNow, scheduleClose, contentPointerHandlers],
   );
 
   return (
@@ -258,6 +295,11 @@ function WebHoverCard({
       <HoverCardContext.Provider value={value}>{children}</HoverCardContext.Provider>
     </OverlayLayerProvider>
   );
+}
+
+/** Whether the enclosing card is open, so its trigger can look active while it is. */
+export function useHoverCardOpen(): boolean {
+  return useContext(HoverCardContext)?.open ?? false;
 }
 
 export function HoverCardTrigger({
@@ -301,17 +343,83 @@ interface HoverCardContentProps {
 
 export function HoverCardContent(props: HoverCardContentProps): ReactElement | null {
   const ctx = useContext(HoverCardContext);
+  const portalHostName = useFloatingPanelPortalHostName();
   if (!ctx?.open) return null;
   return (
-    <HoverCardSurface
-      {...props}
-      layer={ctx.layer}
-      triggerRef={ctx.triggerRef}
-      contentRef={ctx.contentRef}
-    />
+    <Portal hostName={portalHostName}>
+      <HoverCardSurface
+        {...props}
+        layer={ctx.layer}
+        triggerRef={ctx.triggerRef}
+        contentRef={ctx.contentRef}
+        pointerHandlers={ctx.contentPointerHandlers}
+      />
+    </Portal>
   );
 }
 
+// A card above its trigger holds its bottom edge, so content that loads while it is open grows it
+// upward without a correction. Anchored by its top, it would paint over the trigger until placed.
+type CardPosition = { left: number; top: number } | { left: number; bottom: number };
+
+function isSamePosition(current: CardPosition | null, next: CardPosition): boolean {
+  if (!current || current.left !== next.left) return false;
+  return "top" in current
+    ? "top" in next && current.top === next.top
+    : "bottom" in next && current.bottom === next.bottom;
+}
+
+interface CardLayout {
+  trigger: Rect;
+  overlay: Rect;
+  content: Size;
+}
+
+function readDomRect(view: View): Rect {
+  const { x, y, width, height } = (view as unknown as HTMLElement).getBoundingClientRect();
+  return { x, y, width, height };
+}
+
+// The web reads the DOM synchronously, so the card is placed in the commit that mounts it.
+// Elsewhere the runtime measures asynchronously and the card waits off-screen until it lands.
+function measureCardLayout(
+  trigger: View,
+  overlay: View,
+  content: View,
+  measured: (layout: CardLayout) => void,
+): void {
+  if (isWeb) {
+    const element = content as unknown as HTMLElement;
+    measured({
+      trigger: readDomRect(trigger),
+      overlay: readDomRect(overlay),
+      content: { width: element.offsetWidth, height: element.offsetHeight },
+    });
+    return;
+  }
+  void Promise.all([
+    measureElement(trigger),
+    measureElement(overlay),
+    measureElement(content),
+  ]).then(([triggerRect, overlayRect, contentRect]) => {
+    measured({ trigger: triggerRect, overlay: overlayRect, content: contentRect });
+    return undefined;
+  });
+}
+
+function isSameBridge(current: RectLike | null, next: RectLike | null): boolean {
+  if (current === next) return true;
+  if (!current || !next) return false;
+  return (
+    current.left === next.left &&
+    current.right === next.right &&
+    current.top === next.top &&
+    current.bottom === next.bottom
+  );
+}
+
+// Rendered inside the portal so the card is placed in the commit that mounts it: on the web the
+// first painted frame already sits beside the trigger.
 function HoverCardSurface({
   layer,
   triggerRef,
@@ -323,84 +431,110 @@ function HoverCardSurface({
   role,
   accessibilityLabel,
   testID,
+  pointerHandlers,
   children,
 }: HoverCardContentProps & {
   layer: number;
   triggerRef: RefObject<View | null>;
   contentRef: RefObject<View | null>;
+  pointerHandlers: HoverCardContextValue["contentPointerHandlers"];
 }): ReactElement {
-  const portalHostName = useFloatingPanelPortalHostName();
-  const [anchor, setAnchor] = useState<{ triggerRect: Rect; hostRect: Rect } | null>(null);
-  const [contentSize, setContentSize] = useState<Size | null>(null);
-  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const overlayRef = useRef<View>(null);
+  const [position, setPosition] = useState<CardPosition | null>(null);
+  const [bridge, setBridge] = useState<RectLike | null>(null);
 
-  useEffect(() => {
-    if (!triggerRef.current) return;
-    let cancelled = false;
-    void Promise.all([
-      measureElement(triggerRef.current),
-      measureFloatingPanelPortalHost(portalHostName),
-    ]).then(([triggerRect, hostRect]) => {
-      if (!cancelled && hostRect) setAnchor({ triggerRect, hostRect });
-      return undefined;
+  const place = useCallback(() => {
+    const trigger = triggerRef.current;
+    const overlay = overlayRef.current;
+    const content = contentRef.current;
+    if (!trigger || !overlay || !content) return;
+    measureCardLayout(trigger, overlay, content, (layout) => {
+      const { width, height } = Dimensions.get("window");
+      const { x, y, actualPlacement } = computePosition({
+        triggerRect: layout.trigger,
+        contentSize: layout.content,
+        displayArea: { x: 0, y: 0, width, height },
+        placement,
+        flipHorizontal: true,
+        alignment,
+        offset,
+      });
+      const left = x - layout.overlay.x;
+      const next: CardPosition =
+        actualPlacement === "top"
+          ? {
+              left,
+              bottom: layout.overlay.height - (y + layout.content.height - layout.overlay.y),
+            }
+          : { left, top: y - layout.overlay.y };
+      setPosition((current) => (isSamePosition(current, next) ? current : next));
+      if (pointerHandlers) {
+        const triggerLeft = layout.trigger.x - layout.overlay.x;
+        const triggerTop = layout.trigger.y - layout.overlay.y;
+        const contentTop = y - layout.overlay.y;
+        const nextBridge = computeHoverBridgeRect(
+          {
+            left: triggerLeft,
+            right: triggerLeft + layout.trigger.width,
+            top: triggerTop,
+            bottom: triggerTop + layout.trigger.height,
+          },
+          {
+            left,
+            right: left + layout.content.width,
+            top: contentTop,
+            bottom: contentTop + layout.content.height,
+          },
+        );
+        setBridge((current) => (isSameBridge(current, nextBridge) ? current : nextBridge));
+      }
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [portalHostName, triggerRef]);
+  }, [alignment, contentRef, offset, placement, pointerHandlers, triggerRef]);
 
-  useEffect(() => {
-    if (!anchor || !contentSize) return;
-    const { width, height } = Dimensions.get("window");
-    const { x, y } = computePosition({
-      triggerRect: anchor.triggerRect,
-      contentSize,
-      displayArea: { x: 0, y: 0, width, height },
-      placement,
-      flipHorizontal: true,
-      alignment,
-      offset,
-    });
-    setPosition({ x: x - anchor.hostRect.x, y: y - anchor.hostRect.y });
-  }, [alignment, anchor, contentSize, offset, placement]);
-
-  const handleLayout = useCallback(
-    (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
-      const { width, height } = event.nativeEvent.layout;
-      setContentSize({ width, height });
-    },
-    [],
-  );
+  useLayoutEffect(place, [place]);
 
   const frameStyle = useMemo(
-    () => ({
-      position: "absolute" as const,
-      top: position?.y ?? -9999,
-      left: position?.x ?? -9999,
-    }),
-    [position?.x, position?.y],
+    () => ({ position: "absolute" as const, ...(position ?? { top: -9999, left: -9999 }) }),
+    [position],
+  );
+  const bridgeStyle = useMemo(
+    () =>
+      bridge
+        ? {
+            position: "absolute" as const,
+            left: bridge.left,
+            top: bridge.top,
+            width: bridge.right - bridge.left,
+            height: bridge.bottom - bridge.top,
+          }
+        : null,
+    [bridge],
   );
   const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
 
   return (
-    <Portal hostName={portalHostName}>
-      <View pointerEvents="box-none" style={[styles.portalOverlay, { zIndex: layer }]}>
-        <FloatingSurface
-          ref={contentRef}
-          entering={FadeIn.duration(80)}
-          exiting={FadeOut.duration(80)}
-          collapsable={false}
-          onLayout={handleLayout}
-          role={role}
-          accessibilityLabel={accessibilityLabel}
-          testID={testID}
-          style={surfaceStyle}
-          frameStyle={frameStyle}
-        >
-          {children}
-        </FloatingSurface>
-      </View>
-    </Portal>
+    <View
+      ref={overlayRef}
+      pointerEvents="box-none"
+      style={[styles.portalOverlay, { zIndex: layer }]}
+    >
+      {pointerHandlers && bridgeStyle ? <View style={bridgeStyle} {...pointerHandlers} /> : null}
+      <FloatingSurface
+        ref={contentRef}
+        entering={FadeIn.duration(80)}
+        exiting={FadeOut.duration(80)}
+        collapsable={false}
+        onLayout={place}
+        role={role}
+        accessibilityLabel={accessibilityLabel}
+        testID={testID}
+        style={surfaceStyle}
+        frameStyle={frameStyle}
+        {...pointerHandlers}
+      >
+        {children}
+      </FloatingSurface>
+    </View>
   );
 }
 

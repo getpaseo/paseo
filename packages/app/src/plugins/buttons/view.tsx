@@ -1,6 +1,7 @@
-import type {
-  ResolvedPluginButtonBehavior as PluginButtonBehavior,
-  ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
+import {
+  buttonPageId,
+  type ResolvedPluginButtonBehavior as PluginButtonBehavior,
+  type ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
 } from "./validation";
 import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -13,7 +14,10 @@ import {
 } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { AlertCircle, ChevronDown, MoreHorizontal } from "lucide-react-native";
+import AlertCircle from "lucide-react-native/icons/circle-alert";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import { useTranslation } from "react-i18next";
 import {
   MenuRoot,
@@ -210,11 +214,6 @@ function ButtonSurfaceBody({
   );
 }
 
-// Prefixed so plugin pages can share a surface with the host's own pages.
-function buttonPageId(key: number, path: readonly string[]): string {
-  return ["plugin-button", key, ...path].join("/");
-}
-
 type RenderButtonPage = (behavior: PluginButtonBehavior, path: readonly string[]) => ReactNode;
 
 /** A page for every menu and popover item below `behavior`, depth first. */
@@ -234,6 +233,7 @@ function buttonPages(
         id: buttonPageId(key, itemPath),
         title: item.title,
         hoverIntent: item.behavior.kind === "menu",
+        scrollable: item.behavior.kind === "menu",
         content: render(item.behavior, itemPath),
       },
       ...buttonPages(key, item.behavior, itemPath, render),
@@ -247,7 +247,11 @@ function ButtonControl({ view }: { view: ButtonView }) {
   const composer = entry.placement === "composer";
   const disabled = button.disabled || entry.pending;
   const expanded = button.behavior.kind !== "action";
-  const chevron = !composer && !props.layout.compact && expanded;
+  // A chevron marks a button that opens something. Composer pills keep their label on compact and
+  // open their surface above, so theirs points up and shows at every width; compact headers drop
+  // the label and the chevron with it.
+  const chevron = expanded && (composer || !props.layout.compact);
+  const Chevron = composer ? ChevronUp : ChevronDown;
   let label = button.label;
   if (composer) label = button.label ?? button.title;
   else if (props.layout.compact) label = undefined;
@@ -284,7 +288,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
       ) : null}
       {chevron ? (
         <View testID="plugin-button-chevron">
-          <ChevronDown size={12} color={props.theme.colors.foregroundMuted} />
+          <Chevron size={12} color={props.theme.colors.foregroundMuted} />
         </View>
       ) : null}
     </>
@@ -336,6 +340,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
           side={composer ? "top" : "bottom"}
           align={composer ? "start" : "end"}
           offset={composer ? 12 : 4}
+          scrollable={button.behavior.kind === "menu"}
           pages={pages}
         >
           <ButtonSurfaceBody view={view} behavior={button.behavior} path={ROOT_PATH} />
@@ -525,6 +530,7 @@ function buttonsMenu(entries: readonly RegisteredPluginButton[]): PluginButtonsM
         id: buttonPageId(entry.key, ROOT_PATH),
         title: entry.button.title,
         hoverIntent: false,
+        scrollable: behavior.kind === "menu",
         content: render(behavior, ROOT_PATH),
       },
       ...buttonPages(entry.key, behavior, ROOT_PATH, render),
@@ -540,6 +546,7 @@ function OverflowSurface({ entries }: { entries: readonly RegisteredPluginButton
     <PluginPopoverSurface
       sheetTitle={t("workspace.git.actions.moreActions")}
       align="end"
+      scrollable
       pages={menu.pages}
     >
       {menu.rows}
@@ -557,14 +564,6 @@ function useButtons(serverId: string, workspaceId: string, agentId: string | nul
     () => entries.filter((entry) => buttonMatches(entry, serverId, workspaceId, agentId)),
     [entries, serverId, workspaceId, agentId],
   );
-}
-
-export function useHasPluginComposerPills(
-  serverId: string,
-  workspaceId: string,
-  agentId: string,
-): boolean {
-  return useButtons(serverId, workspaceId, agentId).length > 0;
 }
 
 export function PluginComposerPills({
@@ -660,8 +659,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: { xs: theme.spacing[1], md: theme.spacing[2] },
   },
   headerButton: {
-    height: { xs: 32, md: HEADER_CONTROL_HEIGHT },
-    minWidth: { xs: 32, md: HEADER_CONTROL_HEIGHT },
+    height: HEADER_CONTROL_HEIGHT,
+    minWidth: HEADER_CONTROL_HEIGHT,
     paddingHorizontal: theme.spacing[2],
     flexDirection: "row",
     alignItems: "center",

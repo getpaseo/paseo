@@ -10,7 +10,10 @@ import { Text, View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, Download, Languages, Trash2 } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import Download from "lucide-react-native/icons/download";
+import Languages from "lucide-react-native/icons/languages";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { LocalSpeechModel, SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import {
@@ -21,7 +24,7 @@ import {
   SettingsSelect,
 } from "@/components/settings";
 import { Button } from "@/components/ui/button";
-import { buttonControlHeight } from "@/components/ui/control-geometry";
+import { controlHeightForLayout } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -487,10 +490,7 @@ function LocalModelRow({
   }
 
   const rowStyle = useCallback(
-    ({ hovered, pressed }: HoverState) => [
-      !selectionLocked && hovered && styles.rowHovered,
-      !selectionLocked && pressed && styles.rowPressed,
-    ],
+    ({ hovered }: HoverState) => [!selectionLocked && hovered && styles.rowHovered],
     [selectionLocked],
   );
   const accessibilityState = useMemo(
@@ -532,8 +532,12 @@ function LocalModelRow({
 // Every catalog row is as tall as one holding a button, so a row does not shrink when its
 // download finishes and the button goes away.
 function TrailingControls({ children }: { children: ReactNode }) {
-  const size = useContainedControlSize() ?? "sm";
-  const style = useMemo(() => [styles.trailing, { minHeight: buttonControlHeight[size] }], [size]);
+  const size = useContainedControlSize() ?? "md";
+  const isCompact = useIsCompactFormFactor();
+  const style = useMemo(
+    () => [styles.trailing, { minHeight: controlHeightForLayout(size, isCompact) }],
+    [size, isCompact],
+  );
   return <View style={style}>{children}</View>;
 }
 
