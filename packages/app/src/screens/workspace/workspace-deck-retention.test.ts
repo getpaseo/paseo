@@ -5,6 +5,7 @@ import {
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
   resolveWorkspaceDeckEntries,
+  resolveWorkspaceDeckRetentionLimit,
   shouldKeepWorkspaceDeckEntryMounted,
   WORKSPACE_DECK_INACTIVE_TTL_MS,
   WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
