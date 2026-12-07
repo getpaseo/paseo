@@ -13,7 +13,9 @@ import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
-import { ScheduleStore } from "./store.js";
+import { InvalidScheduleIdError, ScheduleStore } from "./store.js";
+
+export { InvalidScheduleIdError };
 import { computeNextRunAt, validateScheduleCadence } from "./cron.js";
 import { foldFeatureValues } from "../agent/option-controls.js";
 import type {
@@ -88,7 +90,7 @@ function normalizePrompt(prompt: string): string {
   return trimmed;
 }
 
-function applyNewAgentConfig(
+export function applyNewAgentConfig(
   target: Extract<ScheduleTarget, { type: "new-agent" }>,
   patch: UpdateScheduleNewAgentConfig,
 ): Extract<ScheduleTarget, { type: "new-agent" }> {
@@ -206,6 +208,23 @@ function mergeScheduleCadenceTimezone(
   return next;
 }
 
+// A repeated create that omits Archive on finish keeps the value saved on the
+// schedule, so re-registering it does not undo a choice made in the app.
+function mergeArchiveOnFinish(current: ScheduleTarget, next: ScheduleTarget): ScheduleTarget {
+  if (
+    current.type === "new-agent" &&
+    next.type === "new-agent" &&
+    next.config.archiveOnFinish === undefined &&
+    current.config.archiveOnFinish !== undefined
+  ) {
+    return {
+      ...next,
+      config: { ...next.config, archiveOnFinish: current.config.archiveOnFinish },
+    };
+  }
+  return next;
+}
+
 function buildRunOutput(params: {
   output: string | null;
   timelineText: string;
@@ -238,7 +257,6 @@ type ScheduleAgentManager = Pick<
     AgentManager,
     | "createAgentFromRecord"
     | "getRegisteredProviderIds"
-    | "hydrateTimelineFromProvider"
     | "resumeAgentFromPersistence"
     | "runAgent"
     | "waitForAgentEvent"
@@ -406,7 +424,7 @@ export class ScheduleService {
           name,
           prompt,
           cadence,
-          target: inputTarget,
+          target: mergeArchiveOnFinish(current.target, inputTarget),
           status: "active",
           pausedAt: null,
           nextRunAt: nextRunAt.toISOString(),
