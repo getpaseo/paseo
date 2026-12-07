@@ -2204,6 +2204,12 @@ function createToolCatalog(
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
     "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
 
+  async function assertQueueRecipientExists(agentId: string): Promise<void> {
+    if (!agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
+      throw new PaseoToolInputError(`Agent ${agentId} not found`);
+    }
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -2232,9 +2238,7 @@ function createToolCatalog(
     }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
-      if (useQueue && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
-        throw new PaseoToolInputError(`Agent ${agentId} not found`);
-      }
+      if (useQueue) await assertQueueRecipientExists(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
         await callerPolicy.assertWithinCeiling({ agentId, modeId: sessionMode });
