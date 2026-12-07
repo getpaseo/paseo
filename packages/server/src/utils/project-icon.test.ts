@@ -231,42 +231,6 @@ describe("findProjectIcon", () => {
     expect(result).toBe(join(tempDir, "favicon.ico"));
   });
 
-  it("prioritizes the directory over the file name", async () => {
-    mkdirSync(join(tempDir, "docs"));
-    writeFileSync(join(tempDir, "docs", "logo.png"), "docs logo");
-    mkdirSync(join(tempDir, "public"));
-    writeFileSync(join(tempDir, "public", "favicon.svg"), "public favicon");
-
-    const result = await findProjectIcon(tempDir);
-    expect(result).toBe(join(tempDir, "docs", "logo.png"));
-  });
-
-  it.each(["res", ".github"])("finds icon in %s directory", async (dir) => {
-    mkdirSync(join(tempDir, dir));
-    writeFileSync(join(tempDir, dir, "logo.svg"), "<svg></svg>");
-
-    const result = await findProjectIcon(tempDir);
-    expect(result).toBe(join(tempDir, dir, "logo.svg"));
-  });
-
-  it("prioritizes logo over icon in the same directory", async () => {
-    writeFileSync(join(tempDir, "icon.svg"), "icon");
-    writeFileSync(join(tempDir, "logo.png"), "logo");
-
-    const result = await findProjectIcon(tempDir);
-    expect(result).toBe(join(tempDir, "logo.png"));
-  });
-
-  it("finds WebP and JPEG icons, after SVG and PNG", async () => {
-    writeFileSync(join(tempDir, "favicon.jpg"), "jpg");
-    writeFileSync(join(tempDir, "favicon.webp"), "webp");
-
-    expect(await findProjectIcon(tempDir)).toBe(join(tempDir, "favicon.webp"));
-
-    writeFileSync(join(tempDir, "favicon.png"), "png");
-    expect(await findProjectIcon(tempDir)).toBe(join(tempDir, "favicon.png"));
-  });
-
   describe("monorepo package directories", () => {
     it("finds icon in packages/*/public directory", async () => {
       mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
@@ -567,21 +531,16 @@ describe("getProjectIcon", () => {
     2000,
   );
 
-  it("returns a square extended-format (VP8X) WebP icon", async () => {
-    // RIFF header + VP8X chunk: flags, reserved, then 24-bit canvas width-1 and height-1.
-    const webp = Buffer.alloc(30);
-    webp.write("RIFF", 0, "ascii");
-    webp.writeUInt32LE(22, 4);
-    webp.write("WEBP", 8, "ascii");
-    webp.write("VP8X", 12, "ascii");
-    webp.writeUInt32LE(10, 16);
-    webp.writeUIntLE(63, 24, 3);
-    webp.writeUIntLE(63, 27, 3);
-    writeFileSync(join(tempDir, "favicon.webp"), webp);
+  it("uses the root SVG when a priority directory icon exceeds 32KB", async () => {
+    mkdirSync(join(tempDir, "assets"));
+    writeFileSync(join(tempDir, "assets", "icon.png"), Buffer.alloc(33 * 1024));
+    const svg = '<svg viewBox="0 0 24 24"></svg>';
+    writeFileSync(join(tempDir, "icon.svg"), svg);
 
-    const result = await getProjectIcon(tempDir);
-    expect(result?.mimeType).toBe("image/webp");
-    expect(result?.data).toBe(webp.toString("base64"));
+    expect(await getProjectIcon(tempDir)).toEqual({
+      data: Buffer.from(svg).toString("base64"),
+      mimeType: "image/svg+xml",
+    });
   });
 
   it("returns null when no icon is found", async () => {

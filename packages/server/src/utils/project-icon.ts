@@ -12,23 +12,12 @@ import { extname, join } from "path";
 export const ICON_PATTERNS = [
   "favicon.svg",
   "favicon.png",
-  "favicon.webp",
-  "favicon.jpg",
-  "favicon.jpeg",
   "favicon-*.svg",
   "favicon-*.png",
   "favico.svg",
   "favico.png",
-  "logo.svg",
-  "logo.png",
-  "logo.webp",
-  "logo.jpg",
-  "logo.jpeg",
   "icon.svg",
   "icon.png",
-  "icon.webp",
-  "icon.jpg",
-  "icon.jpeg",
   "app-icon.svg",
   "app-icon.png",
   "apple-touch-icon.png",
@@ -37,6 +26,8 @@ export const ICON_PATTERNS = [
   "android-chrome-*.png",
   "safari-pinned-tab.svg",
   "mstile-*.png",
+  "logo.svg",
+  "logo.png",
   "favicon.ico",
   "favico.ico",
 ];
@@ -44,17 +35,7 @@ export const ICON_PATTERNS = [
 /**
  * Directories or directory paths to search first (in priority order).
  */
-export const PRIORITY_DIRS = [
-  "docs",
-  "public",
-  "static",
-  "priv/static",
-  "res",
-  ".github",
-  "assets",
-  "images",
-  "img",
-];
+export const PRIORITY_DIRS = ["public", "static", "priv/static", "assets", "images", "img"];
 
 /**
  * Monorepo package directory patterns to scan (e.g., packages/app, apps/web).
@@ -160,11 +141,6 @@ function getWebpDimensions(buffer: Buffer): ImageDimensions | null {
     const bits = buffer.readUInt32LE(21);
     const width = (bits & 0x3fff) + 1;
     const height = ((bits >> 14) & 0x3fff) + 1;
-    return { width, height };
-  } else if (chunkType === "VP8X") {
-    // Extended format (alpha, metadata) - 24-bit canvas width-1 and height-1
-    const width = buffer.readUIntLE(24, 3) + 1;
-    const height = buffer.readUIntLE(27, 3) + 1;
     return { width, height };
   }
   return null;
@@ -339,18 +315,14 @@ async function findIconInDir<T>({
     return null;
   }
 
-  // Collect candidate paths in priority order (pattern, then entry)
-  const candidatePaths: string[] = [];
   for (const pattern of patterns) {
     for (const entry of entries) {
-      if (matchesPattern(entry, pattern)) {
-        candidatePaths.push(join(dir, entry));
-      }
+      if (!matchesPattern(entry, pattern)) continue;
+      const result = await check(join(dir, entry));
+      if (result !== null) return result;
     }
   }
-
-  const results = await Promise.all(candidatePaths.map((p) => check(p)));
-  return results.find((result): result is Awaited<T> => result !== null) ?? null;
+  return null;
 }
 
 async function searchPriorityDirs<T>(
