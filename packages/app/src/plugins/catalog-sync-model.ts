@@ -1,9 +1,13 @@
+import { CancelledError } from "@tanstack/react-query";
 import type { AudioEngine } from "@/audio";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
+import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
 
 type PluginCatalog = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>;
+type CatalogPlugin = PluginCatalog[number];
 
 export interface CachedPluginCatalogStore {
   read(serverId: string): Promise<PluginCatalog | null>;
@@ -17,10 +21,18 @@ interface CatalogSyncInput {
   connected: boolean;
   /** `null` while `server_info` has not yet arrived for this host. */
   supported: boolean | null;
+  supportsProviderSnapshots?: boolean;
+  pluginManagementSupported?: boolean;
   registry: Pick<
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
-  >;
+  > &
+    Partial<Pick<PluginRegistry, "isCompatible" | "pruneDisallowed">>;
+  approvals?: Pick<
+    PluginExecutionApprovals,
+    "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
+  > &
+    Partial<Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins">>;
   onCatalogChanged?: () => void;
   cachedCatalog?: CachedPluginCatalogStore;
   // Runs once before the first catalog request. Timeline paint restores a cached
@@ -36,7 +48,10 @@ export function syncPluginCatalog({
   audio,
   connected,
   supported,
+  supportsProviderSnapshots = false,
+  pluginManagementSupported = false,
   registry,
+  approvals,
   onCatalogChanged,
   cachedCatalog,
   prepare,
@@ -49,18 +64,89 @@ export function syncPluginCatalog({
     return () => {};
   }
   if (!supported || !audio) {
+    approvals?.clearHostPending(serverId);
     registry.removeHost(serverId);
     registry.setCatalogStatus(serverId, "ready");
     return () => {};
   }
   // A dropped socket reconnects on the same client, so installations keep rendering offline.
-  if (!connected) return () => {};
+  // Keep enforcing local block decisions immediately while disconnected.
+  if (!connected) {
+    approvals?.clearHostPending(serverId);
+    return (
+      approvals?.subscribe(() => {
+        registry.pruneDisallowed?.(serverId);
+      }) ?? (() => {})
+    );
+  }
   registry.setCatalogStatus(serverId, "loading");
   const installationOptions = { client, audio };
   let cancelled = false;
   let prepared = false;
   let fullRefreshPending = false;
+  const abortController = new AbortController();
+  let latestCatalog: CatalogPlugin[] | null = null;
+  let applying = false;
   let refreshQueue = Promise.resolve();
+  async function prepareProviderIcons() {
+    if (!supportsProviderSnapshots) return;
+    try {
+      await fetchProvidersSnapshot({
+        client,
+        serverId,
+        cwd: null,
+        signal: abortController.signal,
+      });
+    } catch (error) {
+      if (!cancelled && !(error instanceof CancelledError)) {
+        console.warn(`[Plugins] Failed to load provider icons for ${serverId}`, error);
+      }
+    }
+  }
+  function applyCatalog(replacePluginId?: string) {
+    if (cancelled || !latestCatalog || applying) return;
+    applying = true;
+    try {
+      if (approvals) {
+        const promptableIds = latestCatalog
+          .filter(
+            (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
+          )
+          .map((entry) => entry.id);
+        approvals.reconcileHostPlugins(serverId, promptableIds);
+      }
+      registry.installCatalog(serverId, latestCatalog, { ...installationOptions, replacePluginId });
+    } finally {
+      applying = false;
+    }
+  }
+  async function restoreCachedCatalog(): Promise<void> {
+    const hasInstallation = registry.getSnapshot().some((plugin) => plugin.serverId === serverId);
+    if (hasInstallation || !cachedCatalog) return;
+    const [cached] = await Promise.all([cachedCatalog.read(serverId), approvals?.load()]);
+    if (cancelled || !cached) return;
+    // installCatalog rechecks compatibility and client execution approvals, so an app upgrade
+    // or local decline never evaluates an unapproved/incompatible cached bundle. An identical
+    // network catalog then preserves this installation instead of evaluating it again.
+    latestCatalog = cached;
+    applyCatalog();
+  }
+  async function pruneRemovedApprovalDecisions(catalog: PluginCatalog): Promise<void> {
+    if (
+      !approvals?.getDecidedPluginIds ||
+      !approvals.pruneHostPlugins ||
+      !pluginManagementSupported
+    )
+      return;
+    const catalogIds = new Set(catalog.map((entry) => entry.id));
+    if (!approvals.getDecidedPluginIds(serverId).some((id) => !catalogIds.has(id))) return;
+    const installed = await client.listPlugins().catch(() => null);
+    if (cancelled || installed === null) return;
+    approvals.pruneHostPlugins(
+      serverId,
+      installed.map((item) => item.id),
+    );
+  }
   function refresh(replacePluginId?: string) {
     // The subscription snapshot and the eager first fetch are the same catalog read.
     // Coalesce them so a sync snapshot does not download the bundle twice.
@@ -71,26 +157,21 @@ export function syncPluginCatalog({
       try {
         if (!prepared) {
           prepared = true;
-          const hasInstallation = registry
-            .getSnapshot()
-            .some((plugin) => plugin.serverId === serverId);
-          if (!hasInstallation && cachedCatalog) {
-            const cached = await cachedCatalog.read(serverId);
-            if (cancelled) return undefined;
-            // installCatalog rechecks compatibility, so an app upgrade does not skip a bundle
-            // that the new host can no longer evaluate. An identical network catalog then
-            // preserves this installation instead of evaluating it again.
-            if (cached) registry.installCatalog(serverId, cached, installationOptions);
-          }
+          await restoreCachedCatalog();
           if (cancelled) return undefined;
           await prepare?.();
         }
         if (cancelled) return undefined;
         registry.setCatalogStatus(serverId, "loading");
+        await prepareProviderIcons();
+        if (cancelled) return undefined;
         try {
-          const catalog = await client.getPluginCatalog();
+          const [catalog] = await Promise.all([client.getPluginCatalog(), approvals?.load()]);
           if (cancelled) return undefined;
-          registry.installCatalog(serverId, catalog, { ...installationOptions, replacePluginId });
+          await pruneRemovedApprovalDecisions(catalog);
+          if (cancelled) return undefined;
+          latestCatalog = catalog;
+          applyCatalog(replacePluginId);
           registry.setCatalogStatus(serverId, "ready");
           void cachedCatalog?.write(serverId, catalog);
           onCatalogInstalled?.(catalog);
@@ -108,6 +189,14 @@ export function syncPluginCatalog({
     });
     return refreshQueue;
   }
+  const unsubscribeApprovals = approvals?.subscribe(() => {
+    if (cancelled) return;
+    if (latestCatalog) {
+      applyCatalog();
+      return;
+    }
+    registry.pruneDisallowed?.(serverId);
+  });
   const observation = client.observeEvents([
     "status.plugin_catalog_changed",
     "status.plugin_settings_changed",
@@ -150,6 +239,9 @@ export function syncPluginCatalog({
   void refresh();
   return () => {
     cancelled = true;
+    abortController.abort();
+    unsubscribeApprovals?.();
+    approvals?.clearHostPending(serverId);
     void observation
       .release()
       .catch((error) => console.warn("[Plugins] Failed to release catalog", error));

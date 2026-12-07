@@ -16,7 +16,7 @@ import {
   applyCommandCenterAgentControls,
   chooseCommandCenterAgentControl,
   openCommandCenterForAgent,
-  searchAgentControls,
+  searchAgentModeControls,
   expectCommandCenterAgentControlSelected,
   expectFocusedAgentControls,
   expectWorkspaceAgentConfiguration,
@@ -122,10 +122,9 @@ test.describe("Command Center agent controls", () => {
     }
   });
 
-  test("activates the best-matching row, not the highest-ranked group", async ({ page }) => {
-    // "Mode › Load Test" matches "load" at offset 0; every "Model › Mock Load Test › …" row
-    // matches at offset 5. Models used to outrank modes by fixed group rank, so Enter picked a
-    // model. Asserting both model and mode catches either row winning.
+  test("activates the best-matching mode without models competing in top-level search", async ({
+    page,
+  }) => {
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "command-center-relevance-",
       title: "Command Center relevance",
@@ -134,7 +133,7 @@ test.describe("Command Center agent controls", () => {
     try {
       await workspace.client.setAgentMode(workspace.agentId, "approval-test");
       await openCommandCenterForAgent(page, workspace);
-      await searchAgentControls(page, "load");
+      await searchAgentModeControls(page, "load");
       await page.keyboard.press("Enter");
 
       await expectWorkspaceAgentConfiguration(workspace, {
@@ -206,8 +205,8 @@ test.describe("Command Center agent controls", () => {
     try {
       await workspace.client.setAgentMode(workspace.agentId, "approval-test");
       const input = await openCommandCenterForAgent(page, workspace);
-      await searchAgentControls(page, "loa");
-      // Moves the highlight onto a model row, which still matches after the next keystroke.
+      await searchAgentModeControls(page, "loa");
+      // Moves the highlight onto the next row, which still matches after the next keystroke.
       await page.keyboard.press("ArrowDown");
       await input.fill("load");
       await page.keyboard.press("Enter");
@@ -333,7 +332,11 @@ test.describe("Command Center agent controls", () => {
 });
 
 const DRAFT_AGENT_CONTROL_CHOICES = [
-  { query: "ten second stream", choice: "Model › Mock Load Test › Ten second stream" },
+  {
+    sublist: "Switch model" as const,
+    query: "ten second stream",
+    choice: "Mock Load Test › Ten second stream",
+  },
   { query: "load test", choice: "Mode › Load test" },
 ] as const;
 

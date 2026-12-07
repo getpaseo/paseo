@@ -8,7 +8,8 @@ import {
 } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
-import { CalendarClock, Plus } from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { ExternalLink } from "@/components/ui/external-link";
