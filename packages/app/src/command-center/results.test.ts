@@ -628,6 +628,31 @@ describe("Command Center query tokenization", () => {
       ).toEqual(["label:design", "schedules"]);
     }
   });
+
+  it("matches hidden keywords by contiguous substring and rejects scattered invisible subsequences", () => {
+    const rows = [
+      choice({
+        id: "pi-haiku",
+        group: "models",
+        groupRank: 0,
+        path: ["Pi", "Claude Haiku Latest"],
+        keywords: ["litellm/anthropic/claude-haiku-latest"],
+      }),
+      choice({
+        id: "mock-ten",
+        group: "models",
+        groupRank: 0,
+        path: ["Mock Load Test", "Ten second stream"],
+        keywords: ["ten-second-stream"],
+      }),
+    ];
+
+    // "ten" should NOT match hidden keyword "litellm/anthropic/claude-haiku-latest" via scattered letters.
+    expect(sectionResultIds(buildContributionSections(rows, "ten"))).toEqual(["mock-ten"]);
+
+    // Contiguous substrings in hidden keywords (like "anthropic" or "litellm") still match.
+    expect(sectionResultIds(buildContributionSections(rows, "anthropic"))).toEqual(["pi-haiku"]);
+  });
 });
 
 describe("workspace ranking", () => {

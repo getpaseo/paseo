@@ -1,7 +1,7 @@
 # Plugins
 
 Local plugins contribute daemon RPCs, native app surfaces, workspace panels, Command Center items,
-client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
+keyboard shortcuts, client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
 Paseo executes `index.server.ts` in a subprocess and `index.client.tsx` in every connected app.
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugins are unsandboxed: server code and preparation commands run with the daemon user's access on the daemon host, and client contributions run inside Paseo. The repository's dependencies and future updates are part of that trust decision. With `--host`, preparation runs on that remote daemon host.
@@ -257,15 +257,23 @@ Do not put any other code modules in the plugin root.
 
 Shared files import contract helpers and types from `@getpaseo/plugin`. Server handler files import
 `PluginHandlerContext` from `@getpaseo/plugin/server`. Client files import Paseo UI from
-`@getpaseo/plugin/client/ui`. Its `Icon` draws a Lucide name from the client's installed
-icon set, or any `PluginIcon` through its `icon` prop; an unknown name or unsafe SVG renders nothing
-so it cannot break the plugin surface.
+`@getpaseo/plugin/client/ui`. The module provides host-rendered `Icon` and `ProviderIcon`
+components. `Icon` draws a Lucide name from the client's installed icon set, or any `PluginIcon`
+through its `icon` prop; an unknown name or unsafe SVG renders nothing so it cannot break the
+plugin surface. `ProviderIcon` resolves a built-in, catalog, or host-scoped plugin provider icon,
+defaulting to the installation's host when `hostId` is omitted; unknown providers render the
+standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
+installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
 `<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
 [host UI contract](../public-docs/plugins/reference.md#host-ui).
 Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
 `theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
 See `public-docs/plugins/reference.md`.
+
+A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
+`packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
+so add behavior to those owners and keep layout mechanics out of the SDK types.
 
 ### SDK import boundaries
 
@@ -423,9 +431,11 @@ When the same plugin contribution exists on multiple hosts, Paseo shows it once 
 adds a host picker to the screen header. The selected host supplies the bundle, RPC transport, and
 query cache. Explicit SDK targets follow the [host API contract](../public-docs/plugins/reference.md#discover-hosts-and-target-another-host).
 
-Workspace panels, Command Center items, and client slash commands are client contributions. The
+Workspace panels, Command Center items, actions, keybindings, and client slash commands are client contributions. The
 daemon transports their compiled bundle without interpreting placement or callbacks. Panel props
-contain workspace and agent IDs. Required-selector hooks read normalized client state synchronously
+carry `workspaceId`, validated read-only `params` (with host-enforced `agentId` on agent panels),
+`revision`, and `tab`; optional `identity(params)` sets the coalescing key on the persisted
+`plugin` target. Required-selector hooks read normalized client state synchronously
 and use shallow equality, so a panel does not subscribe to fields it does not render. Command
 callbacks materialize their snapshots only when invoked. Contribution discovery and panel opening
 never fetch active context through plugin RPC. Snapshot DTOs are deeply readonly and frozen at
@@ -434,8 +444,18 @@ runtime so plugin code cannot mutate normalized app state or a memoized selectio
 current installed-plugin catalog. A missing contribution renders unavailable inside the tab.
 Panels declare `locations: ["workspace", "explorer"]` to opt into Explorer hosting; omission means
 workspace only. Location controls hosting, not context. An agent panel target keeps its `agentId`
-when moved between hosts. Explorer configuration can create workspace-context panels and remove
-existing agent-context instances, but it cannot create an agent panel without an agent-aware command.
+and `params` when moved between hosts. UI launchers only offer workspace-context panels whose
+`params` schema accepts `{}`.
+
+`AgentChat` renders the agent tab's own chain (`AgentPanelContent` in
+`packages/app/src/panels/agent-panel.tsx`) through `packages/app/src/agent-embed`. The chain takes
+a `ConversationSurface` instead of reading the pane: a pane has a tab to retarget and a pill track,
+an embed has neither, so its composer handles `/clear` by opening the agent's workspace and the
+track is never mounted. The embed publishes itself as a viewer with `useViewedAgent`, the hook the
+workspace sheet uses, so the tab and every embed of one agent share the sync's single observation.
+`controls: "none"` is the composer's `message` input mode (`composer/input-mode.ts`). Key focus
+follows the pane rule: the embed the user last pressed owns Escape and send, while its pane or
+screen is in front.
 
 Command Center callbacks use the selected host's existing `PaseoApi` for normal Paseo operations.
 They use typed plugin RPC only for plugin-specific backend work. Surface and panel navigation
@@ -443,6 +463,10 @@ belongs to the app; plugins do not receive Expo Router or workspace-layout store
 See the public [navigation fields](../public-docs/plugins/reference.md#screens-and-sidebar-items)
 and [external links and workspace browsers](../public-docs/plugins/reference.md#external-links-and-workspace-browsers)
 for the author-facing contract.
+
+Plugin actions and keybindings join the app's action and keybinding registries. Namespacing, which
+host runs an action, and the Settings sections are in
+[Plugin actions](keyboard-shortcuts.md#plugin-actions).
 
 ### Plugin icons
 
@@ -474,7 +498,9 @@ configuration; `agent.open.before` contributes launch-only `env`, `tools`, `mcpS
 `packages/server/src/server/plugins/session-attachments.ts` records what each plugin contributed to
 each live session. A plugin start, stop, or reload reruns only that plugin's callback per session,
 swaps its tools in place, and reopens a session only when its launch would differ. A reopen closes
-the provider process, so a reload must not reopen agents the plugin does not change.
+the provider process, so a reload must not reopen agents the plugin does not change, and a changed
+launch waits until the agent's provider subagents and background work end. If the provider cannot
+confirm that its runtime is safe to stop, the session stays open for the prompt.
 
 ### Launch wrap
 
@@ -782,6 +808,20 @@ read. See the [public file panel reference](../public-docs/plugins/reference.md#
 the author API, selection, `DocumentFrame`, and the version requirement. The examples live in
 `plugin-examples/pdf-panel` and `plugin-examples/markdown-panel`.
 
+## HtmlFrame
+
+`HtmlFrame` (`packages/app/src/html-frame`) runs HTML in a sandboxed frame for plugins; the
+[public reference](../public-docs/plugins/reference.md#htmlframe) owns the author API. It reuses the
+file preview hardening: `file-panels/html-preview-csp.ts` builds the policy,
+`html-preview-navigation.ts` guards the native WebView. Web uses a `sandbox="allow-scripts"`
+`srcdoc` iframe verified with a per-mount bootstrap token before flushing queued host messages,
+native wraps the WebView in a sized `View` so inline auto-height frames work inside scrolling lists,
+and one bootstrap script (`bootstrap.ts`) gives the page the same `window.parent.postMessage`
+contract on both. A `srcdoc` iframe inherits its embedder's CSP. Neither the daemon's web UI
+(`web-ui.ts`), nor the desktop `paseo://` protocol handler, nor `index.html` sets one, so allowed
+CDN scripts load; a reverse proxy that adds a `Content-Security-Policy` header to the app page would
+also bind the frame and block them.
+
 ## Contribute buttons
 
 Header buttons and composer pills share the client-only descriptor and registration lifecycle in
@@ -879,9 +919,9 @@ implementations and `toPluginComposer`; never branch on `context` in the host.
 `useComposers` and `composers()` reach an agent's model by reference (`plugins/composer-items/source.ts`):
 `PluginInstallationProvider` provides the plugin's source to every surface, and
 `createPluginCapabilities` puts `composers` on every command context. `{ focused: true }` is the
-agent Command Center registration hands to agent items, published through `plugins/focused-agent.ts`
-(null outside a workspace route). The source reads that module, not the navigation or layout
-stores, so the plugin runtime does not import them. The remembered workspace selection is
+agent Command Center registration hands to agent items, published with the active host and
+workspace through `plugins/location.ts` (null when no host is active). The source and plugin actions
+read that module, not the navigation or layout stores, so the plugin runtime does not import them. The remembered workspace selection is
 navigation restore state and is not the focused agent. The query-cache subscriptions react to
 `updated` events only: a `useQuery` in another component's render announces `added`, and a
 subscriber that updates then triggers React's "update a component while rendering a different one"
@@ -1018,8 +1058,8 @@ payload that cannot be rendered intact. The daemon advertises this RPC through
 
 `addSlashCommand` registers an agent- or workspace-context command in the composer. The
 callback runs in the app, receives the trimmed text after the command name as `args`, and receives
-the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `openPanel` capabilities as the matching
-Command Center callback.
+the same `paseo`, `rpc`, `openScreen`, workspace, agent, and `workspaceLayout` capabilities as the
+matching Command Center callback.
 
 ```ts
 client.addSlashCommand({

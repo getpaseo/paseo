@@ -1,4 +1,4 @@
-import { Archive } from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { StatusBadge } from "@/components/ui/status-badge";

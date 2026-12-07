@@ -1,9 +1,21 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { SeededWorkspace } from "./seed-client";
-import { openCommandCenter } from "./command-center";
+import {
+  enterCommandCenterSublist,
+  exitCommandCenterSublist,
+  openCommandCenter,
+} from "./command-center";
 import { openAgentRoute, type MockAgentWorkspace } from "./mock-agent";
 
+export type CommandCenterAgentSublist = "Switch model" | "Apply profile";
+
+const SUBLIST_PLACEHOLDERS: Record<CommandCenterAgentSublist, string> = {
+  "Switch model": "Search models...",
+  "Apply profile": "Search profiles...",
+};
+
 export interface CommandCenterAgentControlChoice {
+  sublist?: CommandCenterAgentSublist;
   query: string;
   choice: string;
 }
@@ -26,27 +38,26 @@ export async function openCommandCenterForAgent(
 }
 
 /**
- * Types a query that matches both the agent's modes and its models, and waits until rows from both
- * groups are listed. The agent's controls register after the panel opens; a key pressed before
- * then lands on whatever else matched, such as file search.
+ * Types a query that matches the agent's modes and waits until mode rows are listed.
  */
-export async function searchAgentControls(page: Page, query: string): Promise<void> {
+export async function searchAgentModeControls(page: Page, query: string): Promise<void> {
   const panel = page.getByTestId("command-center-panel");
   await panel.getByTestId("command-center-input").fill(query);
   await expect(panel.getByRole("button", { name: /^Mode › / }).first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await expect(panel.getByRole("button", { name: /^Model › / }).first()).toBeVisible({
     timeout: 30_000,
   });
 }
 
 export async function chooseCommandCenterAgentControl(input: {
   page: Page;
+  sublist?: CommandCenterAgentSublist;
   query: string;
   choice: string;
 }): Promise<void> {
   const panel = input.page.getByTestId("command-center-panel");
+  if (input.sublist) {
+    await enterCommandCenterSublist(panel, input.sublist, SUBLIST_PLACEHOLDERS[input.sublist]);
+  }
   await panel.getByRole("textbox").fill(input.query);
   const choice = panel.getByRole("button", { name: input.choice });
   await expect(choice).toBeVisible({ timeout: 30_000 });
@@ -55,14 +66,21 @@ export async function chooseCommandCenterAgentControl(input: {
 
 export async function expectCommandCenterAgentControlSelected(input: {
   page: Page;
+  sublist?: CommandCenterAgentSublist;
   query: string;
   choice: string;
 }): Promise<void> {
   const panel = input.page.getByTestId("command-center-panel");
+  if (input.sublist) {
+    await enterCommandCenterSublist(panel, input.sublist, SUBLIST_PLACEHOLDERS[input.sublist]);
+  }
   await panel.getByRole("textbox").fill(input.query);
   const choice = panel.getByRole("button", { name: input.choice });
   await expect(choice).toHaveRole("button");
   await expect(choice).toHaveAttribute("aria-pressed", "true");
+  if (input.sublist) {
+    await exitCommandCenterSublist(panel, input.sublist);
+  }
 }
 
 export async function applyCommandCenterAgentControls(

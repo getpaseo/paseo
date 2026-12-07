@@ -4,6 +4,12 @@ import { scrollChatAwayFromBottom } from "../support/helpers/agent-bottom-anchor
 import { gateSecondToolCall } from "../support/helpers/tool-call-gate";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  createWsFrameAssembler,
+  decodeWsTextFrame,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   readReactRenders,
@@ -16,15 +22,11 @@ type WebSocketMessage = string | Buffer;
 const COMPACT_VIEWPORT = { width: 390, height: 520 };
 
 function parseSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { type?: unknown; message?: unknown };
-    return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
-      ? (envelope.message as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: unknown }>(message);
+  if (!envelope) return null;
+  return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
+    ? (envelope.message as Record<string, unknown>)
+    : null;
 }
 
 function getToolCallStatus(
@@ -54,7 +56,10 @@ function cloneToolCallWithId(
   callId: string,
   sequenceOffset: number,
 ): string {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
+  const raw = decodeWsTextFrame(message);
+  if (raw === null) {
+    throw new Error("Expected a text tool-call session message");
+  }
   const envelope = JSON.parse(raw) as {
     message?: { payload?: { seq?: number; event?: { item?: { callId?: string } } } };
   };
@@ -75,18 +80,13 @@ function shiftTimelineSequence(
   if (sequenceOffset === 0) {
     return message;
   }
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { message?: { payload?: { seq?: number } } };
-    const payload = envelope.message?.payload;
-    if (typeof payload?.seq !== "number") {
-      return message;
-    }
-    payload.seq += sequenceOffset;
-    return JSON.stringify(envelope);
-  } catch {
+  const envelope = parseWsJsonFrame<{ message?: { payload?: { seq?: number } } }>(message);
+  const payload = envelope?.message?.payload;
+  if (!envelope || typeof payload?.seq !== "number") {
     return message;
   }
+  payload.seq += sequenceOffset;
+  return JSON.stringify(envelope);
 }
 
 async function holdStreamAfterFirstCompletedToolCall(page: Page, agentId: string) {
@@ -429,13 +429,36 @@ function provideLongReasoningDetail(item: Record<string, unknown> | undefined) {
 async function provideLongToolDetails(page: Page, transformItem = provideLongReadDetail) {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const raw = typeof message === "string" ? message : message.toString("utf8");
-      const envelope = JSON.parse(raw);
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      if (assembled.text === null) {
+        sendWsFrames(ws, assembled.frames);
+        return;
+      }
+      let envelope: {
+        message?: {
+          type?: unknown;
+          payload?: {
+            event?: { item?: Record<string, unknown> };
+            entries?: Array<{ item?: Record<string, unknown> }>;
+          };
+        };
+      };
+      try {
+        envelope = JSON.parse(assembled.text);
+      } catch {
+        sendWsFrames(ws, assembled.frames);
+        return;
+      }
       const item = envelope.message?.payload?.event?.item;
       transformItem(item);
-      if (envelope.message?.type === "fetch_agent_timeline_response") {
+      if (
+        envelope.message?.type === "fetch_agent_timeline_response" &&
+        envelope.message.payload?.entries
+      ) {
         for (const entry of envelope.message.payload.entries) transformItem(entry.item);
       }
       ws.send(JSON.stringify(envelope));

@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Image, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -73,6 +73,8 @@ export interface PluginRowProps {
   /** The row's control: a switch, or the install or update button. The chevron follows it. */
   children?: ReactNode;
   onPress(): void;
+  /** Called on hover-in and press-in so detail data can warm before navigation. */
+  onPrepareOpen?: () => void;
   accessibilityLabel: string;
   testID?: string;
 }
@@ -91,6 +93,7 @@ export function PluginRow({
   error,
   children,
   onPress,
+  onPrepareOpen,
   accessibilityLabel,
   testID,
 }: PluginRowProps) {
@@ -103,6 +106,8 @@ export function PluginRow({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
+      onHoverIn={onPrepareOpen}
+      onPressIn={onPrepareOpen}
       style={rowStyle}
       highlightStyle={styles.pressed}
       testID={testID}

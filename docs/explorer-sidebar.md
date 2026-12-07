@@ -36,6 +36,10 @@ ordinary `WorkspaceTab` (`SheetTab` in the store) and is an `IsolatedBottomSheet
 other sheet in the app, so it sits on the one app-wide stack: a sheet opened from any sheet lands on
 top of it, and closing the top sheet (drag, Close, backdrop, or Android Back) uncovers the one below.
 
+Because that stack is app-wide and hidden workspace screens stay mounted, a sheet is not presented
+until its workspace has been on screen. A target opened in a workspace before the user gets there
+waits in the store and appears on arrival.
+
 A subagent chosen from the subagents list is the exception. It opens as a page of the list's own
 sheet and replaces the list in place: Back returns to the list, Close ends both, and Open parent
 closes the list, landing on the pane the list was opened from. The store's `selectSheetTab` describes

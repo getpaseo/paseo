@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
@@ -141,6 +145,29 @@ async function createRootAlias(directory: string): Promise<string> {
 }
 
 describe("plugin runtime entries", () => {
+  it("builds the same server bundle from unrelated launch directories", async () => {
+    const { directory, server } = await createSplitPlugin();
+    const launchDirectory = path.join(directory, "unrelated", "cli");
+    await mkdir(launchDirectory, { recursive: true });
+
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const compiler = new URL("./compiler.ts", import.meta.url).href;
+    const script = `
+      const { compilePlugin } = await import(${JSON.stringify(compiler)});
+      const { serverBundle } = await compilePlugin({ client: null, server: process.argv[1] });
+      process.stdout.write(serverBundle);
+    `;
+    const args = ["--import", tsx, "--input-type=module", "--eval", script, server];
+    const run = promisify(execFile);
+    const [fromPlugin, fromUnrelated] = await Promise.all([
+      run(process.execPath, args, { cwd: directory }),
+      run(process.execPath, args, { cwd: launchDirectory }),
+    ]);
+
+    expect(fromPlugin.stdout).toContain("Server contribution");
+    expect(fromUnrelated.stdout).toBe(fromPlugin.stdout);
+  }, 15_000);
+
   it.each([
     'import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types"; export type Detail = ToolCallDetail; export type Item = AgentTimelineItem;',
     'import { type AgentTimelineItem } from "@getpaseo/protocol/agent-types"; export type Item = AgentTimelineItem;',

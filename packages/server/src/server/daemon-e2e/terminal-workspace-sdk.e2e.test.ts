@@ -25,7 +25,9 @@ afterEach(async () => {
   await client.close();
   await sdk.close();
   await daemon.close();
-  await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  // Windows releases a stopped script's working directory after the process exits; rm's
+  // retries wait up to about 5 s for it.
+  await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test("SDK and workspace handles preserve ownership and actual process directories", async () => {
@@ -420,3 +422,49 @@ function isFixtureProcessRunning(pid: number): boolean {
     throw error;
   }
 }
+
+async function observeWorkspaceScriptNames(
+  daemonClient: DaemonClient,
+): Promise<Map<string, string[]>> {
+  const scriptNames = new Map<string, string[]>();
+  daemonClient.subscribe((event) => {
+    if (event.type !== "workspace_update" || event.payload.kind !== "upsert") return;
+    const names = event.payload.workspace.scripts.map((script) => script.scriptName);
+    scriptNames.set(event.workspaceId, names);
+  });
+  await daemonClient.fetchWorkspaces({ subscribe: {} });
+  return scriptNames;
+}
+
+test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
+  const first = await createWorkspace("First workspace");
+  const second = await createWorkspace("Second workspace");
+  const registry = path.join(daemon.paseoHome, "projects", "workspaces.json");
+  const originalRegistry = await readFile(registry, "utf8");
+  const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  await observer.connect();
+  try {
+    const seen = await Promise.all([client, observer].map(observeWorkspaceScriptNames));
+    const expectScripts = (names: string[]) =>
+      expect
+        .poll(() => seen.map((scriptNames) => [scriptNames.get(first), scriptNames.get(second)]), {
+          timeout: 10_000,
+        })
+        .toEqual([
+          [names, names],
+          [names, names],
+        ]);
+
+    await writeFile(
+      path.join(cwd, "paseo.json"),
+      JSON.stringify({ scripts: { build: { command: "npm run build" } } }),
+    );
+    await expectScripts(["build"]);
+    await rm(path.join(cwd, "paseo.json"));
+    await expectScripts([]);
+    expect(await readFile(registry, "utf8")).toBe(originalRegistry);
+    expect((await client.listTerminals()).terminals).toEqual([]);
+  } finally {
+    await observer.close();
+  }
+});

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relative as relativePath } from "node:path";
@@ -19,9 +27,10 @@ const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoR
 const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
 
 const gatedCiJobs = new Map([
-  ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk"] }],
+  ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
   ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
   ["typecheck", { name: "typecheck", contract: "quality" }],
+  ["website-tests", { name: "website-tests", contract: "website" }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
   [
@@ -164,14 +173,8 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
 test("published npm packages declare and ship the repository license", () => {
   const rootManifest = JSON.parse(readFileSync(new URL("package.json", repoRoot), "utf8"));
   assert.match(rootManifest.scripts["release:publish"], /scripts\/publish-release-packages\.mjs/);
-  assert.match(
-    rootManifest.scripts["release:ship"],
-    /^npm run release:push && npm run release:publish$/,
-  );
-  assert.match(
-    rootManifest.scripts["release:ship:beta"],
-    /^npm run release:push && npm run release:publish:beta$/,
-  );
+  assert.match(rootManifest.scripts["release:ship"], /^npm run release:push$/);
+  assert.match(rootManifest.scripts["release:ship:beta"], /^npm run release:push$/);
   const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
   const packed = JSON.parse(
     execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
@@ -289,6 +292,13 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/protocol/**",
       "packages/workflows/**",
     ],
+    nix_hash: [
+      "package-lock.json",
+      "nix/**",
+      "flake.lock",
+      "scripts/fix-lockfile.mjs",
+      "scripts/update-nix.sh",
+    ],
     browser: [
       "packages/server/src/server/agent/provider-snapshot-manager.ts",
       "packages/server/src/server/session/provider/provider-catalog-session.ts",
@@ -299,7 +309,7 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/server/src/server/agent/providers/codex-app-server-agent.ts",
       "packages/server/src/server/agent/providers/claude/agent.ts",
       "packages/server/src/server/agent/plugin-provider.ts",
-      "packages/server/src/server/plugins/{index,plugin-process,plugin-process-protocol,runtime}.ts",
+      "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts",
       "packages/server/src/executable-resolution/**",
       "packages/plugin/src/server/provider.ts",
       "packages/app/src/!(desktop)/**",
@@ -313,7 +323,17 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/react-native-enriched-markdown/**",
     ],
     relay: ["packages/relay/**"],
-    cli: ["packages/cli/**", "packages/server/**", "plugins/**"],
+    website: [
+      "packages/website/**",
+      "packages/protocol/**",
+      "public-docs/**",
+      "CHANGELOG.md",
+      "CHANGELOG.zh-CN.md",
+      "README*.md",
+      "assets/brand/**",
+      "packages/app/assets/images/editor-apps/finder.png",
+    ],
+    cli: ["packages/cli/**", "packages/server/**", "packages/plugin/**", "plugins/**"],
   });
 });
 
@@ -379,7 +399,7 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
     "packages/server/src/server/agent/providers/codex-app-server-agent.ts",
     "packages/server/src/server/agent/providers/claude/agent.ts",
     "packages/server/src/server/agent/plugin-provider.ts",
-    "packages/server/src/server/plugins/{index,plugin-process,plugin-process-protocol,runtime}.ts",
+    "packages/server/src/server/plugins/{index,managed-source,plugin-process,plugin-process-protocol,runtime}.ts",
     "packages/server/src/executable-resolution/**",
     "packages/plugin/src/server/provider.ts",
     "packages/app/src/!(desktop)/**",
@@ -426,9 +446,13 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
   assert.match(nixTrigger, /pull_request:\s*\n\s+paths:/);
   for (const expectedPath of [
     "nix/**",
+    "package.json",
+    "package-lock.json",
+    "patches/**",
     "packages/server/**",
     "packages/cli/**",
     "packages/desktop/**",
+    "scripts/postinstall-patches.mjs",
     "scripts/trace-daemon.mjs",
     "scripts/is-main-module.mjs",
     ".github/workflows/nix.yml",
@@ -553,10 +577,26 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
   assert.equal(unitTests.status, 0, `${unitTests.stdout}\n${unitTests.stderr}`);
 });
 
+test("website tests run in their own website-gated job without blocking typecheck", () => {
+  const jobs = jobBlocks(readFileSync(ciWorkflowPath, "utf8"));
+  const typecheck = jobs.get("typecheck").join("\n");
+  const website = jobs.get("website-tests").join("\n");
+
+  assert.match(typecheck, /^    runs-on: ubuntu-latest$/m);
+  assert.doesNotMatch(typecheck, /playwright|website-browser-debs|packages\/website/);
+
+  assert.match(website, /^    runs-on: ubuntu-24\.04$/m);
+  assert.match(website, /run: npm run build:protocol$/m);
+  assert.match(website, /run: npx vitest run packages\/website\/src --bail=1$/m);
+  assert.match(website, /npx playwright install --with-deps chromium webkit/);
+  assert.match(website, /run: npm run test:e2e --workspace=@getpaseo\/website$/m);
+  assert.match(website, /name: website-playwright-results/);
+});
+
 test("eight Playwright shards share two-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 22);
+  assert.equal(jobs.size, 23);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));
@@ -585,7 +625,7 @@ test("quality preserves commands and routes each domain independently after fail
   const commands = {
     format: ["npm run format:check"],
     quality: [
-      "npx --yes lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
+      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
     ],
@@ -601,6 +641,7 @@ test("quality preserves commands and routes each domain independently after fail
       "npm run test --workspace=@getpaseo/workflows",
       "npm run typecheck:examples --workspace=@getpaseo/client",
     ],
+    nix_hash: ["./scripts/update-nix.sh --check"],
   };
   const checks = [...quality.matchAll(/        if: \$\{\{ (.+) \}\}\n        run: (.+)/g)];
   assert.deepEqual(
@@ -696,7 +737,7 @@ test("Windows units and integration run independently with complete routed cover
   assert.doesNotMatch(invocations[0], / -t /);
   assert.equal(
     invocations[1],
-    'vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap"',
+    'vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
   );
   const serverConfig = readFileSync(new URL("packages/server/vitest.config.ts", repoRoot), "utf8");
   assert.doesNotMatch(serverConfig, /maxWorkers:\s*1\b/);
@@ -1114,4 +1155,597 @@ test("Nix desktop packaging resolves the workspace-local builder", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("GitHub Actions are pinned to full commit SHAs", () => {
+  for (const path of filesUnder(".github/workflows", (candidate) => candidate.endsWith(".yml"))) {
+    const source = readFileSync(new URL(path, repoRoot), "utf8");
+    for (const match of source.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm)) {
+      if (match[1].startsWith("./")) continue;
+      assert.match(match[1], /@[0-9a-f]{40}$/, `${path}: ${match[1]}`);
+    }
+  }
+});
+
+test("npm release uses pinned actions and OIDC without credentials or cache", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /tags:\s*\n\s*- ["']v\*["']/);
+  assert.match(workflow, /contents: read/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /runs-on: ubuntu-latest/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN|registry-url:|cache: ["']npm/);
+  assert.match(workflow, /npm@11\.21\.0/);
+  assert.match(workflow, /publish-release-packages\.mjs --tag "\$GITHUB_REF_NAME"/);
+  for (const line of workflow.match(/^\s*-?\s*uses:.*$/gm))
+    assert.match(line, /@[a-f0-9]{40}\s+# /);
+});
+
+test("release workflows attest binaries and publish separate checksums", () => {
+  for (const [file, checksum] of [
+    ["desktop-release.yml", "SHA256SUMS-desktop"],
+    ["android-apk-release.yml", "SHA256SUMS-android.txt"],
+  ]) {
+    const workflow = readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8");
+    assert.match(workflow, /attestations: write/);
+    assert.match(workflow, /id-token: write/);
+    assert.match(workflow, /actions\/attest-build-provenance@[a-f0-9]{40}\s+# /);
+    assert.ok(workflow.includes(checksum));
+    assert.match(workflow, /sha256/i);
+  }
+});
+
+test("each desktop release job attests and checksums its uploaded assets", () => {
+  const workflow = readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8");
+  const jobs = jobBlocks(workflow);
+  for (const [job, suffix] of [
+    ["publish-macos", "macos-"],
+    ["publish-linux", "linux"],
+    ["publish-windows", "windows"],
+  ]) {
+    const source = jobs.get(job).join("\n");
+    assert.match(source, /id-token: write/);
+    assert.match(source, /attestations: write/);
+    assert.match(source, /actions\/attest-build-provenance@[a-f0-9]{40}/);
+    assert.ok(source.includes(`SHA256SUMS-desktop-${suffix}`));
+    assert.match(source, /release-checksums\.mjs/);
+    assert.match(source, /upload-release-assets\.mjs/);
+  }
+  for (const extension of ["dmg", "zip", "exe", "AppImage", "deb", "rpm", "tar.gz"]) {
+    assert.ok(workflow.includes(`release/*.${extension}`));
+  }
+});
+
+test("release attestation jobs require checkout to match the workflow commit", () => {
+  for (const [file, names] of [
+    ["desktop-release.yml", ["publish-macos", "publish-linux", "publish-windows"]],
+    ["android-apk-release.yml", ["publish-android-apk"]],
+  ]) {
+    const jobs = jobBlocks(readFileSync(new URL(`.github/workflows/${file}`, repoRoot), "utf8"));
+    for (const name of names) {
+      const job = jobs.get(name).join("\n");
+      assert.match(job, /git rev-parse HEAD/);
+      assert.match(job, /GITHUB_SHA/);
+      assert.ok(job.indexOf("git rev-parse HEAD") < job.indexOf("attest-build-provenance"));
+    }
+  }
+});
+
+test("npm publication serializes releases and runs checksum tests in CI", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /concurrency:\s*\n\s*group: npm-release\s*\n\s*queue: max/);
+  const ci = readFileSync(ciWorkflowPath, "utf8");
+  assert.match(ci, /Validate CI contracts\n\s*run:.*scripts\/release-checksums\.test\.mjs/);
+});
+
+test("desktop rollout validates the release tag before changing manifests", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["publish-macos", "publish-linux", "publish-windows", "finalize-rollout"]) {
+    const source = jobs.get(name).join("\n");
+    assert.match(source, /git rev-parse.*SOURCE_TAG/);
+    assert.ok(
+      source.indexOf("git rev-parse") <
+        (name === "finalize-rollout"
+          ? source.indexOf("gh release delete-asset")
+          : source.indexOf("attest-build-provenance")),
+    );
+  }
+});
+
+test("desktop attestation runs after release asset upload", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/desktop-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["publish-macos", "publish-linux", "publish-windows"]) {
+    const source = jobs.get(name).join("\n");
+    assert.ok(
+      source.indexOf("upload-release-assets.mjs") < source.indexOf("attest-build-provenance"),
+    );
+    assert.match(source, /SOURCE_TAG#refs\/tags\//);
+  }
+});
+
+test("npm release offers a main-only canary with trusted publishing", () => {
+  const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(
+    workflow,
+    /if: github\.event_name == 'workflow_dispatch'[\s\S]*?REF: \${{ github\.ref }}[\s\S]*?run: test "\$REF" = refs\/heads\/main/,
+  );
+  assert.match(workflow, /default: "@getpaseo\/highlight"/);
+  assert.match(workflow, /dry_run:[\s\S]*?default: false/);
+  assert.match(workflow, /--tag canary/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /contents: read/);
+  assert.match(workflow, /package-manager-cache: false/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN/);
+  const actions = [...workflow.matchAll(/uses:\s*([^\s#]+)/g)];
+  assert.ok(actions.length > 0);
+  for (const [, action] of actions) assert.match(action, /@[a-f0-9]{40}$/);
+});
+
+test("no Nix workflow can write to the repository or self-heal the hash", () => {
+  assert.equal(
+    existsSync(new URL(".github/workflows/nix-update-hash.yml", repoRoot)),
+    false,
+    ".github/workflows/nix-update-hash.yml must not exist",
+  );
+
+  const nixWorkflows = [];
+  for (const path of filesUnder(".github/workflows", (candidate) => /\.ya?ml$/.test(candidate))) {
+    const source = readFileSync(new URL(path, repoRoot), "utf8");
+    if (!/\bnix build\b/.test(source)) continue;
+    nixWorkflows.push(path);
+
+    const topLevel = source.split(/\njobs:\r?\n/, 1)[0];
+    const permBlock = topLevel.match(/^permissions:\s*\n((?:[ \t]+[^\n]+\n?)*)/m);
+    assert.ok(permBlock, `${path} must declare top-level permissions`);
+    const permLines = permBlock[1]
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    assert.deepEqual(permLines, ["contents: read"], `${path} must have contents: read only`);
+    assert.doesNotMatch(source, /^[ \t]+permissions:/m, `${path} must not override permissions`);
+    assert.doesNotMatch(source, /actions\/create-github-app-token/, path);
+    assert.doesNotMatch(source, /\bgit\s+push\b/, path);
+  }
+  assert.ok(nixWorkflows.length > 0, "expected at least one Nix build workflow");
+
+  const nixWorkflow = readFileSync(nixWorkflowPath, "utf8");
+  assert.doesNotMatch(nixWorkflow, /update-nix\.sh|fix-lockfile\.mjs|actions\/setup-node/);
+});
+
+test("ci.yml verifies nix/npm-deps.hash when Nix inputs change", () => {
+  const ci = readFileSync(ciWorkflowPath, "utf8");
+  const quality = jobBlocks(ci).get("quality").join("\n");
+  assert.match(quality, /uses: cachix\/install-nix-action@[0-9a-f]{40}/);
+  assert.match(quality, /run: \.\/scripts\/update-nix\.sh --check$/m);
+  const nixInstallStep = quality.match(
+    /- name: Install Nix\n\s+if: \$\{\{ (.+) \}\}\n\s+uses: cachix\/install-nix-action/,
+  );
+  assert.ok(nixInstallStep, "quality installs Nix for nix_hash");
+  assert.match(nixInstallStep[1], /needs\.changes\.outputs\.nix_hash != 'false'/);
+});
+
+test("every installable lockfile entry can be fetched by Nix", () => {
+  const lockfile = JSON.parse(readFileSync(new URL("package-lock.json", repoRoot), "utf8"));
+  const incomplete = [];
+  for (const [key, entry] of Object.entries(lockfile.packages ?? {})) {
+    if (!key.includes("node_modules/") || entry.link || entry.inBundle) continue;
+    const hasHttpUrl = typeof entry.resolved === "string" && /^https?:\/\//.test(entry.resolved);
+    const hasIntegrity = typeof entry.integrity === "string" && entry.integrity.length > 0;
+    if (!hasHttpUrl || !hasIntegrity) {
+      incomplete.push(key);
+    }
+  }
+  assert.equal(
+    incomplete.length,
+    0,
+    `package-lock.json entries cannot be fetched by Nix (${incomplete.join(", ")}). Run: node scripts/fix-lockfile.mjs`,
+  );
+});
+
+test("update-nix.sh --check reports the exact expected hash when stale without mutating the lockfile", () => {
+  const scriptSource = readFileSync(new URL("scripts/update-nix.sh", repoRoot), "utf8");
+  const directory = mkdtempSync(join(tmpdir(), "update-nix-check-"));
+  try {
+    mkdirSync(join(directory, "scripts"), { recursive: true });
+    mkdirSync(join(directory, "nix"), { recursive: true });
+    mkdirSync(join(directory, "bin"), { recursive: true });
+
+    writeFileSync(join(directory, "scripts/update-nix.sh"), scriptSource, { mode: 0o755 });
+    writeFileSync(
+      join(directory, "scripts/fix-lockfile.mjs"),
+      'throw new Error("fix-lockfile.mjs must not run in --check mode");\n',
+    );
+    writeFileSync(
+      join(directory, "flake.lock"),
+      JSON.stringify({
+        nodes: { nixpkgs: { locked: { owner: "NixOS", repo: "nixpkgs", rev: "abc" } } },
+      }),
+    );
+    const lockContent = JSON.stringify({ lockfileVersion: 3, packages: {} }) + "\n";
+    writeFileSync(join(directory, "package-lock.json"), lockContent);
+    writeFileSync(join(directory, "bin/nix"), '#!/bin/sh\nprintf "sha256-expectedHash123=\\n"\n', {
+      mode: 0o755,
+    });
+
+    const env = { ...process.env, PATH: `${join(directory, "bin")}:${process.env.PATH}` };
+    const scriptPath = join(directory, "scripts/update-nix.sh");
+
+    writeFileSync(join(directory, "nix/npm-deps.hash"), "sha256-staleHash000=\n");
+    const stale = spawnSync("bash", [scriptPath, "--check"], { encoding: "utf8", env });
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stdout + stale.stderr, /sha256-staleHash000=/);
+    assert.match(stale.stdout + stale.stderr, /sha256-expectedHash123=/);
+    assert.match(stale.stdout + stale.stderr, /\.\/scripts\/update-nix\.sh/);
+    assert.equal(readFileSync(join(directory, "package-lock.json"), "utf8"), lockContent);
+
+    writeFileSync(join(directory, "nix/npm-deps.hash"), "sha256-expectedHash123=\n");
+    const fresh = spawnSync("bash", [scriptPath, "--check"], { encoding: "utf8", env });
+    assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+    assert.equal(readFileSync(join(directory, "package-lock.json"), "utf8"), lockContent);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("gpui-experimental is manual-only and publishes timestamped prereleases via draft staging", async (t) => {
+  const parsed = JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        'data = YAML.safe_load_file(".github/workflows/gpui-nightly.yml"); puts JSON.generate(data)',
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    ),
+  );
+  assert.equal(parsed.name, "GPUI Experimental");
+  const trigger = parsed.true ?? parsed.on;
+  assert.equal(trigger.schedule, undefined, "must not run on a cron schedule");
+  assert.ok(trigger.workflow_dispatch, "must support manual workflow_dispatch");
+  assert.deepEqual(parsed.permissions, { contents: "read" });
+  const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
+    (step) => step.name === "Install Linux GPUI build dependencies",
+  );
+  assert.ok(linuxDepsStep, "linux deps step exists");
+  assert.match(linuxDepsStep.run, /\blibfontconfig-dev\b/);
+  assert.match(linuxDepsStep.run, /\blibfreetype-dev\b/);
+
+  for (const [jobName, platformDir, buildStepName] of [
+    ["build-macos", "macos", "Build macOS GPUI app bundle"],
+    ["build-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
+  ]) {
+    const steps = parsed.jobs[jobName].steps;
+    const cacheStep = steps.find((step) => step.name === "Cache Cargo and GPUI target");
+    assert.ok(cacheStep, `${jobName} cache step exists`);
+    assert.match(cacheStep.with.path, new RegExp(`\\.artifacts/gpui/${platformDir}/native-deps`));
+    const clearCmakeStep = steps.find(
+      (step) => step.name === "Clear restored CMake cache before configure",
+    );
+    assert.ok(clearCmakeStep, `${jobName} clears restored CMakeCache.txt`);
+    const buildStep = steps.find((step) => step.name === buildStepName);
+    assert.equal(
+      buildStep?.env?.RN_GPUI_NATIVE_DEPS_CACHE,
+      `\${{ github.workspace }}/.artifacts/gpui/${platformDir}/native-deps`,
+    );
+  }
+
+  const publishJob = parsed.jobs.publish;
+  assert.deepEqual(publishJob.permissions, { contents: "write" });
+  assert.deepEqual(publishJob.concurrency, {
+    group: "gpui-experimental-release",
+    "cancel-in-progress": false,
+  });
+
+  const publishStep = publishJob.steps.find(
+    (step) => step.name === "Publish gpui-experimental prerelease",
+  );
+  assert.ok(publishStep, "publish step exists");
+
+  const script = publishStep.run.replaceAll("${{ github.repository }}", "getpaseo/paseo");
+
+  const runPublishScript = (initialState) => {
+    const directory = mkdtempSync(join(tmpdir(), "gpui-experimental-test-"));
+    try {
+      const binDir = join(directory, "bin");
+      const runnerTemp = join(directory, "runner-temp");
+      const assetsDir = join(runnerTemp, "experimental-assets");
+      const scriptsDir = join(directory, "scripts");
+      const statePath = join(directory, "state.json");
+
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(assetsDir, { recursive: true });
+      mkdirSync(scriptsDir, { recursive: true });
+
+      writeFileSync(
+        join(scriptsDir, "upload-release-assets.mjs"),
+        readFileSync(new URL("scripts/upload-release-assets.mjs", repoRoot), "utf8"),
+      );
+      writeFileSync(
+        join(scriptsDir, "is-main-module.mjs"),
+        readFileSync(new URL("scripts/is-main-module.mjs", repoRoot), "utf8"),
+      );
+
+      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.dmg"), "dmg");
+      writeFileSync(join(assetsDir, "Paseo-GPUI-experimental-macos-arm64.zip"), "zip");
+      writeFileSync(join(assetsDir, "paseo-gpui-experimental-linux-x64.tar.gz"), "tgz");
+      writeFileSync(
+        join(assetsDir, "SHA256SUMS-gpui-experimental-macos-arm64.txt"),
+        "aaa  Paseo-GPUI-experimental-macos-arm64.dmg\nbbb  Paseo-GPUI-experimental-macos-arm64.zip\n",
+      );
+      writeFileSync(
+        join(assetsDir, "SHA256SUMS-gpui-experimental-linux-x64.txt"),
+        "ccc  paseo-gpui-experimental-linux-x64.tar.gz\n",
+      );
+
+      writeFileSync(statePath, JSON.stringify({ ...initialState, calls: [] }));
+
+      writeFileSync(
+        join(binDir, "gh"),
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+
+const statePath = process.env.GH_TEST_STATE;
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+const args = process.argv.slice(2);
+
+const record = { args };
+for (let i = 0; i < args.length; i += 1) {
+  if ((args[i] === "-F" || args[i] === "--notes-file") && args[i + 1]) {
+    const val = args[i + 1];
+    if (args[i] === "--notes-file" && fs.existsSync(val)) {
+      record.notesFileContent = fs.readFileSync(val, "utf8");
+    } else if (val.startsWith("body=@")) {
+      const p = val.slice("body=@".length);
+      if (fs.existsSync(p)) record.bodyFileContent = fs.readFileSync(p, "utf8");
+    }
+  }
+}
+state.calls.push(record);
+
+const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
+
+if (args[0] === "api") {
+  let method = "GET";
+  let endpoint = "";
+  let jq = "";
+  const fields = {};
+  for (let i = 1; i < args.length; i += 1) {
+    if (args[i] === "-X") {
+      method = args[++i];
+    } else if (args[i] === "-f" || args[i] === "-F") {
+      const kv = args[++i];
+      const eq = kv.indexOf("=");
+      if (eq !== -1) fields[kv.slice(0, eq)] = kv.slice(eq + 1);
+    } else if (args[i] === "--jq") {
+      jq = args[++i];
+    } else if (args[i] === "--paginate") {
+      // ignore
+    } else if (!args[i].startsWith("-")) {
+      endpoint = args[i];
+    }
+  }
+
+  if (method === "GET" && endpoint.startsWith("repos/getpaseo/paseo/releases/") && endpoint.includes("/assets")) {
+    const id = Number(endpoint.split("/")[4]);
+    const rel = state.releases?.[id];
+    const assets = rel?.assets ?? [];
+    save();
+    if (jq === ".[].name") {
+      for (const a of assets) process.stdout.write(a.name + "\\n");
+    } else {
+      process.stdout.write(JSON.stringify(assets) + "\\n");
+    }
+    process.exit(0);
+  }
+
+  if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/git/refs/tags/")) {
+    delete state.tagSha;
+    save();
+    process.exit(0);
+  }
+
+  if (method === "DELETE" && endpoint.startsWith("repos/getpaseo/paseo/releases/")) {
+    const id = Number(endpoint.split("/").pop());
+    delete state.releases[id];
+    save();
+    process.exit(0);
+  }
+
+  if (method === "POST" && endpoint === "repos/getpaseo/paseo/git/refs") {
+    state.tagSha = fields.sha;
+    save();
+    process.stdout.write(JSON.stringify({ ref: fields.ref, object: { sha: state.tagSha } }) + "\\n");
+    process.exit(0);
+  }
+
+  if (method === "PATCH" && endpoint.startsWith("repos/getpaseo/paseo/releases/")) {
+    if (state.failPromote) {
+      save();
+      process.stderr.write("gh: promote failed (HTTP 500)\\n");
+      process.exit(1);
+    }
+    const id = Number(endpoint.split("/").pop());
+    const rel = state.releases[id];
+    if (fields.name !== undefined) rel.name = fields.name;
+    if (fields.draft !== undefined) rel.draft = fields.draft === "true";
+    if (fields.prerelease !== undefined) rel.prerelease = fields.prerelease === "true";
+    if (fields.make_latest !== undefined) rel.make_latest = fields.make_latest;
+    if (fields.tag_name !== undefined) rel.tag_name = fields.tag_name;
+    if (fields.target_commitish !== undefined) rel.target_commitish = fields.target_commitish;
+    if (record.bodyFileContent !== undefined) rel.body = record.bodyFileContent;
+    save();
+    if (jq === ".draft") {
+      process.stdout.write(String(rel.draft) + "\\n");
+    } else if (jq === ".id") {
+      process.stdout.write(String(rel.id) + "\\n");
+    } else {
+      process.stdout.write(JSON.stringify(rel) + "\\n");
+    }
+    process.exit(0);
+  }
+}
+
+if (args[0] === "release" && args[1] === "create") {
+  const tag = args[2];
+  const id = state.nextReleaseId ?? 500;
+  state.nextReleaseId = id + 1;
+  const titleIdx = args.indexOf("--title");
+  state.releases = state.releases ?? {};
+  state.releases[id] = {
+    id,
+    tag_name: tag,
+    name: titleIdx !== -1 ? args[titleIdx + 1] : "",
+    draft: args.includes("--draft"),
+    prerelease: args.includes("--prerelease"),
+    body: record.notesFileContent ?? "",
+    assets: [],
+  };
+  save();
+  process.exit(0);
+}
+
+if (args[0] === "release" && args[1] === "view") {
+  const tag = args[2];
+  const rel = Object.values(state.releases ?? {}).find((r) => r.tag_name === tag);
+  save();
+  if (!rel) {
+    process.stderr.write("release not found\\n");
+    process.exit(1);
+  }
+  if (args.includes("--jq") && args[args.indexOf("--jq") + 1] === ".databaseId") {
+    process.stdout.write(String(rel.id) + "\\n");
+  } else if (args.includes("--jq") && args[args.indexOf("--jq") + 1] === ".assets[].name") {
+    for (const a of rel.assets) {
+      process.stdout.write(a.name + "\\n");
+    }
+  } else {
+    process.stdout.write(JSON.stringify({ databaseId: rel.id, assets: rel.assets }) + "\\n");
+  }
+  process.exit(0);
+}
+
+if (args[0] === "release" && args[1] === "upload") {
+  const tag = args[2];
+  const file = args[3];
+  const rel = Object.values(state.releases ?? {}).find((r) => r.tag_name === tag);
+  if (!rel) process.exit(1);
+  const name = path.basename(file);
+  rel.assets = (rel.assets ?? []).filter((a) => a.name !== name);
+  if (!state.omitAsset || name !== state.omitAsset) {
+    const assetId = state.nextAssetId ?? 1000;
+    state.nextAssetId = assetId + 1;
+    rel.assets.push({ id: assetId, name, content: fs.readFileSync(file, "utf8") });
+  }
+  save();
+  process.exit(0);
+}
+
+save();
+process.stderr.write("Unexpected gh call: " + args.join(" ") + "\\n");
+process.exit(1);
+`,
+        { mode: 0o755 },
+      );
+
+      const sha = "1234567890abcdef1234567890abcdef12345678";
+      const result = spawnSync("bash", ["-c", script], {
+        cwd: directory,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_SHA: sha,
+          GITHUB_RUN_ID: "42",
+          GITHUB_RUN_ATTEMPT: "1",
+          GH_TOKEN: "test-token",
+          GH_TEST_STATE: statePath,
+        },
+        timeout: 10000,
+      });
+
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        state: JSON.parse(readFileSync(statePath, "utf8")),
+      };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  const expectedBodyPattern = new RegExp(
+    [
+      "^This build is the native desktop app for Paseo\\. It runs on GPUI instead of Electron\\.",
+      "",
+      "It is under heavy development and is not ready for daily use\\. It is not a Paseo beta\\.",
+      "",
+      "If you want to use Paseo normally, download the \\[latest release\\]\\(https://github\\.com/getpaseo/paseo/releases/latest\\)\\.",
+      "",
+      "This app connects to a running Paseo daemon\\. It does not bundle the daemon\\.",
+      "",
+      "- Commit: `1234567890abcdef1234567890abcdef12345678` \\(`123456789`\\)",
+      "- Built: `\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC`",
+      "",
+      "### SHA-256 Checksums",
+      "",
+      "```",
+      "ccc  paseo-gpui-experimental-linux-x64\\.tar\\.gz",
+      "aaa  Paseo-GPUI-experimental-macos-arm64\\.dmg",
+      "bbb  Paseo-GPUI-experimental-macos-arm64\\.zip",
+      "```\\n$",
+    ].join("\\n"),
+  );
+
+  await t.test(
+    "stages draft, verifies assets, tags timestamped release, and promotes prerelease",
+    () => {
+      const res = runPublishScript({ releases: {} });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const created = res.state.releases[500];
+      assert.ok(created, "release created");
+      assert.match(created.tag_name, /^gpui-experimental-\d{2}-\d{2}-\d{4}-\d{4}$/);
+      assert.equal(created.draft, false);
+      assert.equal(created.prerelease, true);
+      assert.equal(created.make_latest, "false");
+      assert.match(created.name, /^Paseo GPUI Experimental \d{2}-\d{2}-\d{4} \d{2}:\d{2} UTC$/);
+      assert.match(created.body, expectedBodyPattern);
+      assert.equal(res.state.tagSha, "1234567890abcdef1234567890abcdef12345678");
+      assert.deepEqual(created.assets.map((a) => a.name).sort(), [
+        "Paseo-GPUI-experimental-macos-arm64.dmg",
+        "Paseo-GPUI-experimental-macos-arm64.zip",
+        "SHA256SUMS-gpui-experimental.txt",
+        "paseo-gpui-experimental-linux-x64.tar.gz",
+      ]);
+    },
+  );
+
+  await t.test("cleans up staging draft if asset verification fails", () => {
+    const res = runPublishScript({
+      releases: {},
+      omitAsset: "Paseo-GPUI-experimental-macos-arm64.dmg",
+    });
+    assert.notEqual(res.status, 0);
+    assert.deepEqual(res.state.releases, {});
+    assert.equal(res.state.tagSha, undefined);
+  });
+
+  await t.test("cleans up staging draft and newly created tag if promotion fails", () => {
+    const res = runPublishScript({
+      releases: {},
+      failPromote: true,
+    });
+    assert.notEqual(res.status, 0);
+    assert.deepEqual(res.state.releases, {});
+    assert.equal(res.state.tagSha, undefined);
+  });
 });

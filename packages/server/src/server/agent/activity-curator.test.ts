@@ -3,7 +3,7 @@ import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
-import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
+import { AgentTimeline } from "./timeline/index.js";
 
 function toolCallItem(params: {
   callId: string;
@@ -41,12 +41,15 @@ function row(seq: number, item: AgentTimelineItem): AgentTimelineRow {
 }
 
 /** Rows as the daemon hands them to a fork: projected by the timeline store. */
-function storeTimeline(items: readonly AgentTimelineItem[]) {
-  const store = new InMemoryAgentTimelineStore();
-  store.initialize("agent-1");
-  for (const item of items) store.append("agent-1", item);
-  const { epoch, rows } = store.fetch("agent-1", { limit: 0 });
-  return { epoch, rows };
+async function storeTimeline(items: readonly AgentTimelineItem[]) {
+  const store = new AgentTimeline();
+  const scope = { agentId: "agent-1" };
+  await store.create(scope);
+  await store.append(
+    scope,
+    items.map((item) => ({ item })),
+  );
+  return await store.fetch(scope, { limit: 0 });
 }
 
 function backgroundTaskItem(input: { status: "running" | "completed"; log: string }) {
@@ -373,6 +376,36 @@ second line'`,
     expect(result).toContain("[Compacted]");
   });
 
+  it("prints one [Compacted] marker per compaction instead of one per status", () => {
+    // The log from #10046: a loading item when it starts, a completed one when it ends.
+    const timeline: AgentTimelineItem[] = [
+      { type: "user_message", text: "/compact" },
+      { type: "compaction", status: "loading" },
+      { type: "user_message", text: "Reply exactly: SECOND_AFTER" },
+      { type: "compaction", status: "completed", trigger: "manual" },
+      { type: "assistant_message", text: "SECOND_AFTER" },
+    ];
+
+    const result = curateAgentActivity(timeline);
+
+    expect(result.split("\n").filter((line) => line === "[Compacted]")).toHaveLength(1);
+    expect(result.split("\n")).toEqual([
+      "[User] /compact",
+      "[User] Reply exactly: SECOND_AFTER",
+      "[Compacted]",
+      "SECOND_AFTER",
+    ]);
+  });
+
+  it("leaves out a compaction that never finished", () => {
+    const timeline: AgentTimelineItem[] = [
+      { type: "user_message", text: "/compact" },
+      { type: "compaction", status: "loading" },
+    ];
+
+    expect(curateAgentActivity(timeline)).toBe("[User] /compact");
+  });
+
   it("truncates to maxItems", () => {
     const timeline: AgentTimelineItem[] = [
       { type: "user_message", text: "Message 1" },
@@ -480,8 +513,8 @@ second line'`,
     expect(result.attachment.text).toContain("[Assistant] Done.");
   });
 
-  it("forks at a response that background work outlives, by message id", () => {
-    const { rows } = storeTimeline([
+  it("forks at a response that background work outlives, by message id", async () => {
+    const { rows } = await storeTimeline([
       { type: "user_message", text: "Audit in the background", messageId: "user-1" },
       backgroundTaskItem({ status: "running", log: "scanning" }),
       { type: "assistant_message", text: "Audit started.", messageId: "assistant-1" },
@@ -501,8 +534,8 @@ second line'`,
     expect(result.attachment.text).not.toContain("Any findings?");
   });
 
-  it("forks at a response that background work outlives, by timeline cursor", () => {
-    const { epoch, rows } = storeTimeline([
+  it("forks at a response that background work outlives, by timeline cursor", async () => {
+    const { epoch, rows } = await storeTimeline([
       { type: "user_message", text: "Audit in the background", messageId: "user-1" },
       backgroundTaskItem({ status: "running", log: "scanning" }),
       { type: "assistant_message", text: "Audit started." },
