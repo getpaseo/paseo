@@ -35,8 +35,12 @@ function latestArchiveFirst(left: ArchivedRecord, right: ArchivedRecord): number
   );
 }
 
-function activityTime(agent: StoredAgentRecord): string {
-  return agent.lastActivityAt ?? agent.updatedAt;
+/**
+ * When the user last used the chat. Not its activity time: archiving rewrites that, so it would
+ * order agents by which one happened to be archived last.
+ */
+function lastUsedAt(agent: StoredAgentRecord): string {
+  return agent.lastUserMessageAt ?? agent.createdAt;
 }
 
 async function listWorkspaceAgents(
@@ -49,7 +53,7 @@ async function listWorkspaceAgents(
   // Every agent of a background workspace is background; elsewhere those stay hidden.
   return records
     .filter((agent) => !agent.internal && (workspace.background || !agent.background))
-    .sort((left, right) => activityTime(right).localeCompare(activityTime(left)));
+    .sort((left, right) => lastUsedAt(right).localeCompare(lastUsedAt(left)));
 }
 
 /**
@@ -95,10 +99,13 @@ function toPayload(input: {
  * Archived workspaces, latest archive first. A workspace whose project was removed is left out:
  * the host can no longer restore it.
  */
-export async function listArchivedWorkspaces(
-  dependencies: WorkspaceArchiveListDependencies,
-  request: WorkspaceArchiveListQuery,
-): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
+export async function listArchivedWorkspaces({
+  dependencies,
+  request,
+}: {
+  dependencies: WorkspaceArchiveListDependencies;
+  request: WorkspaceArchiveListQuery;
+}): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
   const projectNames = new Map(
     (await dependencies.listProjects()).map((project) => [
       project.projectId,

@@ -2686,7 +2686,7 @@ export const ArchivedWorkspacePayloadSchema = z.object({
   name: z.string(),
   branch: z.string().nullable(),
   archivedAt: z.string(),
-  // The most recently active agent, then the agents whose title matched the query.
+  // The agent used last, then the agents whose title matched the query.
   agents: z.array(z.object({ id: z.string(), title: z.string().nullable(), provider: z.string() })),
 });
 

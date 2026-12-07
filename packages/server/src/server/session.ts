@@ -4847,14 +4847,14 @@ export class Session {
   private async handleWorkspaceArchiveListRequest(
     request: Extract<SessionInboundMessage, { type: "workspace.archive.list.request" }>,
   ): Promise<void> {
-    const listed = await listArchivedWorkspaces(
-      {
+    const listed = await listArchivedWorkspaces({
+      dependencies: {
         listWorkspaces: () => this.workspaceRegistry.listAll(),
         listProjects: () => this.projectRegistry.list(),
         agentStorage: this.agentStorage,
       },
       request,
-    );
+    });
     this.emit({
       type: "workspace.archive.list.response",
       payload: { requestId: request.requestId, ...listed },

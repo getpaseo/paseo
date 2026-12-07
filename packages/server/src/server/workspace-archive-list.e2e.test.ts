@@ -132,10 +132,23 @@ test("searches every archived workspace by name and agent title, naming the agen
   const byAgent = await ctx.client.listArchivedWorkspaces({ limit: 20, query: "audit" });
   expect(byAgent.workspaces.map((workspace) => workspace.name)).toEqual(["Billing cleanup"]);
   const agentIds = byAgent.workspaces[0].agents.map((agent) => agent.id);
-  // The most recently active agent leads, then the one the query matched.
+  // The latest agent leads, then the one the query matched.
   expect(agentIds).toEqual([totalsId, auditId]);
 
   expect(await listedNames({ query: "nothing like it" })).toEqual([]);
+});
+
+test("leads with the same chat whatever order its agents were archived in", async () => {
+  const workspace = await createWorkspace("Billing cleanup");
+  const olderId = await addAgent(workspace, "Audit invoices");
+  const newerId = await addAgent(workspace, "Fix totals");
+  await ctx.client.archiveAgent(newerId);
+  await ctx.client.archiveAgent(olderId);
+  await archive(workspace.id);
+
+  const { workspaces } = await ctx.client.listArchivedWorkspaces({ limit: 20 });
+
+  expect(workspaces[0].agents.map((agent) => agent.id)).toEqual([newerId]);
 });
 
 test("a restored workspace leaves the list", async () => {

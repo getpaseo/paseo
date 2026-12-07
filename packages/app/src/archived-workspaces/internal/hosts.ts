@@ -17,7 +17,7 @@ export interface ArchivedWorkspace {
   projectKey: string | null;
   branch: string | null;
   archivedAt: Date;
-  /** Most recently active first. Empty for a workspace that never had an agent. */
+  /** The chat used last comes first. Empty for a workspace that never had an agent. */
   agents: ArchivedWorkspaceAgent[];
 }
 
