@@ -5,10 +5,55 @@ import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
 const ATTACHMENTS_DIRNAME = "desktop-attachments";
 const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const EXTENSION_PATTERN = /^\.[A-Za-z0-9]{1,16}$/;
+const DEFAULT_WINDOW_ID = 0;
 
-interface AttachmentFileResult {
+export interface AttachmentFileResult {
   path: string;
   byteSize: number;
+}
+
+interface WindowAttachmentState {
+  /**
+   * Last complete set of referenced attachment IDs reported by this window.
+   * `null` means the window is open or reloading and has not reported yet, so
+   * pruning must wait rather than deleting attachments that window still needs.
+   */
+  reportedIds: Set<string> | null;
+  /**
+   * Monotonic sequence incremented on every read/write touch by this window.
+   * A queued GC report captures the sequence when it arrives so later reads or
+   * writes that occur while it waits behind another sweep are never cleared.
+   */
+  touchSeq: number;
+  /**
+   * Attachment IDs written or read by this window since its last report, mapped
+   * to the `touchSeq` of the most recent touch.
+   */
+  touchedAt: Map<string, number>;
+}
+
+export interface DesktopAttachmentManager {
+  registerWindow(windowId: number): void;
+  windowLoading(windowId: number): void;
+  unregisterWindow(windowId: number): void;
+  writeAttachmentBase64(
+    input: { attachmentId?: unknown; base64?: unknown; extension?: unknown },
+    windowId?: number,
+  ): Promise<AttachmentFileResult>;
+  writeAttachmentBytes(
+    input: { attachmentId?: unknown; bytes?: unknown; extension?: unknown },
+    windowId?: number,
+  ): Promise<AttachmentFileResult>;
+  copyAttachmentFileToManagedStorage(
+    input: { attachmentId?: unknown; sourcePath?: unknown; extension?: unknown },
+    windowId?: number,
+  ): Promise<AttachmentFileResult>;
+  readManagedFileBase64(input: { path?: unknown }, windowId?: number): Promise<string>;
+  deleteManagedAttachmentFile(input: { path?: unknown }, windowId?: number): Promise<boolean>;
+  garbageCollectManagedAttachmentFiles(
+    input: { referencedIds?: unknown },
+    windowId?: number,
+  ): Promise<number>;
 }
 
 function attachmentsDirPath(): string {
@@ -47,16 +92,6 @@ function normalizeExtension(value: unknown): string {
   return extension;
 }
 
-async function buildManagedAttachmentPath(input: {
-  attachmentId: unknown;
-  extension: unknown;
-}): Promise<string> {
-  const dirPath = await ensureAttachmentsDir();
-  const attachmentId = normalizeAttachmentId(input.attachmentId);
-  const extension = normalizeExtension(input.extension);
-  return path.join(dirPath, `${attachmentId}${extension}`);
-}
-
 function resolveManagedAttachmentPath(inputPath: unknown): string {
   if (typeof inputPath !== "string" || inputPath.trim().length === 0) {
     throw new Error("Attachment path is required.");
@@ -69,26 +104,9 @@ function resolveManagedAttachmentPath(inputPath: unknown): string {
   return resolvedPath;
 }
 
-export async function writeAttachmentBase64(input: {
-  attachmentId?: unknown;
-  base64?: unknown;
-  extension?: unknown;
-}): Promise<AttachmentFileResult> {
-  const base64 = typeof input.base64 === "string" ? input.base64.trim() : "";
-  if (base64.length === 0) {
-    throw new Error("Attachment base64 payload is required.");
-  }
-
-  const targetPath = await buildManagedAttachmentPath({
-    attachmentId: input.attachmentId,
-    extension: input.extension,
-  });
-  await writeFile(targetPath, Buffer.from(base64, "base64"));
-  const fileInfo = await stat(targetPath);
-  return {
-    path: targetPath,
-    byteSize: fileInfo.size,
-  };
+function parseAttachmentIdFromPath(filePath: string): string | null {
+  const stem = path.parse(filePath).name;
+  return ATTACHMENT_ID_PATTERN.test(stem) ? stem : null;
 }
 
 function normalizeBytes(value: unknown): Uint8Array {
@@ -104,81 +122,285 @@ function normalizeBytes(value: unknown): Uint8Array {
   throw new Error("Attachment byte payload is required.");
 }
 
-export async function writeAttachmentBytes(input: {
-  attachmentId?: unknown;
-  bytes?: unknown;
-  extension?: unknown;
-}): Promise<AttachmentFileResult> {
-  const bytes = normalizeBytes(input.bytes);
-  const targetPath = await buildManagedAttachmentPath({
-    attachmentId: input.attachmentId,
-    extension: input.extension,
-  });
-  await writeFile(targetPath, bytes);
-  const fileInfo = await stat(targetPath);
-  return {
-    path: targetPath,
-    byteSize: fileInfo.size,
-  };
-}
-
-export async function copyAttachmentFileToManagedStorage(input: {
-  attachmentId?: unknown;
-  sourcePath?: unknown;
-  extension?: unknown;
-}): Promise<AttachmentFileResult> {
-  if (typeof input.sourcePath !== "string" || input.sourcePath.trim().length === 0) {
-    throw new Error("Attachment source path is required.");
+function parseReferencedIds(value: unknown): Set<string> {
+  if (!Array.isArray(value)) {
+    return new Set();
   }
-
-  const sourcePath = path.resolve(input.sourcePath.trim());
-  const targetPath = await buildManagedAttachmentPath({
-    attachmentId: input.attachmentId,
-    extension: input.extension,
-  });
-
-  if (sourcePath !== targetPath) {
-    await copyFile(sourcePath, targetPath);
-  }
-
-  const fileInfo = await stat(targetPath);
-  return {
-    path: targetPath,
-    byteSize: fileInfo.size,
-  };
-}
-
-export async function readManagedFileBase64(input: { path?: unknown }): Promise<string> {
-  const filePath = resolveManagedAttachmentPath(input.path);
-  const bytes = await readFile(filePath);
-  return bytes.toString("base64");
-}
-
-export async function deleteManagedAttachmentFile(input: { path?: unknown }): Promise<boolean> {
-  const filePath = resolveManagedAttachmentPath(input.path);
-  await rm(filePath, { force: true });
-  return true;
-}
-
-export async function garbageCollectManagedAttachmentFiles(input: {
-  referencedIds?: unknown;
-}): Promise<number> {
-  const dirPath = await ensureAttachmentsDir();
-  const referencedIds = Array.isArray(input.referencedIds)
-    ? new Set(
-        input.referencedIds
-          .filter((value): value is string => typeof value === "string")
-          .map((value) => value.trim())
-          .filter((value) => ATTACHMENT_ID_PATTERN.test(value)),
-      )
-    : new Set<string>();
-
-  const entries = await readdir(dirPath, { withFileTypes: true });
-  const toDelete = entries.filter(
-    (entry) => entry.isFile() && !referencedIds.has(path.parse(entry.name).name),
+  return new Set(
+    value
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim())
+      .filter((entry) => ATTACHMENT_ID_PATTERN.test(entry)),
   );
+}
 
-  await Promise.all(toDelete.map((entry) => rm(path.join(dirPath, entry.name), { force: true })));
+/**
+ * Owns `~/.paseo/desktop-attachments/` across all Electron renderer windows.
+ * Each window reports only what lives in its own renderer memory; pruning deletes
+ * a file only when every live window has reported and none reference or touched it.
+ */
+export function createDesktopAttachmentManager(): DesktopAttachmentManager {
+  const windows = new Map<number, WindowAttachmentState>();
+  const inFlightWriteCounts = new Map<string, number>();
+  const pendingDeletes = new Map<string, Promise<void>>();
+  let gcTail: Promise<void> = Promise.resolve();
 
-  return toDelete.length;
+  function getOrCreateWindow(windowId: number): WindowAttachmentState {
+    let state = windows.get(windowId);
+    if (!state) {
+      state = { reportedIds: null, touchSeq: 0, touchedAt: new Map() };
+      windows.set(windowId, state);
+    }
+    return state;
+  }
+
+  function touchWindowAttachment(windowId: number, attachmentId: string): void {
+    const state = getOrCreateWindow(windowId);
+    state.touchSeq += 1;
+    state.touchedAt.set(attachmentId, state.touchSeq);
+  }
+
+  async function withInFlightWrite<T>(
+    windowId: number,
+    attachmentId: string,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    touchWindowAttachment(windowId, attachmentId);
+    inFlightWriteCounts.set(attachmentId, (inFlightWriteCounts.get(attachmentId) ?? 0) + 1);
+    try {
+      const deleting = pendingDeletes.get(attachmentId);
+      if (deleting) {
+        await deleting.catch(() => undefined);
+      }
+      return await write();
+    } finally {
+      const nextCount = (inFlightWriteCounts.get(attachmentId) ?? 1) - 1;
+      if (nextCount <= 0) {
+        inFlightWriteCounts.delete(attachmentId);
+      } else {
+        inFlightWriteCounts.set(attachmentId, nextCount);
+      }
+    }
+  }
+
+  function collectProtectedIds(): Set<string> {
+    const protectedIds = new Set<string>();
+    for (const state of windows.values()) {
+      if (state.reportedIds) {
+        for (const id of state.reportedIds) {
+          protectedIds.add(id);
+        }
+      }
+      for (const id of state.touchedAt.keys()) {
+        protectedIds.add(id);
+      }
+    }
+    for (const id of inFlightWriteCounts.keys()) {
+      protectedIds.add(id);
+    }
+    return protectedIds;
+  }
+
+  function hasUnreportedWindow(): boolean {
+    for (const state of windows.values()) {
+      if (state.reportedIds === null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return {
+    registerWindow(windowId) {
+      getOrCreateWindow(windowId);
+    },
+
+    windowLoading(windowId) {
+      const state = getOrCreateWindow(windowId);
+      state.reportedIds = null;
+    },
+
+    unregisterWindow(windowId) {
+      windows.delete(windowId);
+    },
+
+    async writeAttachmentBase64(input, windowId = DEFAULT_WINDOW_ID) {
+      const base64 = typeof input.base64 === "string" ? input.base64.trim() : "";
+      if (base64.length === 0) {
+        throw new Error("Attachment base64 payload is required.");
+      }
+      const attachmentId = normalizeAttachmentId(input.attachmentId);
+      const extension = normalizeExtension(input.extension);
+
+      return await withInFlightWrite(windowId, attachmentId, async () => {
+        const dirPath = await ensureAttachmentsDir();
+        const targetPath = path.join(dirPath, `${attachmentId}${extension}`);
+        await writeFile(targetPath, Buffer.from(base64, "base64"));
+        const fileInfo = await stat(targetPath);
+        return {
+          path: targetPath,
+          byteSize: fileInfo.size,
+        };
+      });
+    },
+
+    async writeAttachmentBytes(input, windowId = DEFAULT_WINDOW_ID) {
+      const bytes = normalizeBytes(input.bytes);
+      const attachmentId = normalizeAttachmentId(input.attachmentId);
+      const extension = normalizeExtension(input.extension);
+
+      return await withInFlightWrite(windowId, attachmentId, async () => {
+        const dirPath = await ensureAttachmentsDir();
+        const targetPath = path.join(dirPath, `${attachmentId}${extension}`);
+        await writeFile(targetPath, bytes);
+        const fileInfo = await stat(targetPath);
+        return {
+          path: targetPath,
+          byteSize: fileInfo.size,
+        };
+      });
+    },
+
+    async copyAttachmentFileToManagedStorage(input, windowId = DEFAULT_WINDOW_ID) {
+      if (typeof input.sourcePath !== "string" || input.sourcePath.trim().length === 0) {
+        throw new Error("Attachment source path is required.");
+      }
+      const sourcePath = path.resolve(input.sourcePath.trim());
+      const attachmentId = normalizeAttachmentId(input.attachmentId);
+      const extension = normalizeExtension(input.extension);
+
+      return await withInFlightWrite(windowId, attachmentId, async () => {
+        const dirPath = await ensureAttachmentsDir();
+        const targetPath = path.join(dirPath, `${attachmentId}${extension}`);
+        if (sourcePath !== targetPath) {
+          await copyFile(sourcePath, targetPath);
+        }
+        const fileInfo = await stat(targetPath);
+        return {
+          path: targetPath,
+          byteSize: fileInfo.size,
+        };
+      });
+    },
+
+    async readManagedFileBase64(input, windowId = DEFAULT_WINDOW_ID) {
+      const filePath = resolveManagedAttachmentPath(input.path);
+      const attachmentId = parseAttachmentIdFromPath(filePath);
+      if (attachmentId) {
+        touchWindowAttachment(windowId, attachmentId);
+      }
+      const bytes = await readFile(filePath);
+      return bytes.toString("base64");
+    },
+
+    async deleteManagedAttachmentFile(input, windowId = DEFAULT_WINDOW_ID) {
+      const filePath = resolveManagedAttachmentPath(input.path);
+      const attachmentId = parseAttachmentIdFromPath(filePath);
+      const windowState = windows.get(windowId);
+      if (attachmentId && windowState) {
+        windowState.touchedAt.delete(attachmentId);
+        windowState.reportedIds?.delete(attachmentId);
+      }
+      await rm(filePath, { force: true });
+      return true;
+    },
+
+    async garbageCollectManagedAttachmentFiles(input, windowId = DEFAULT_WINDOW_ID) {
+      const referencedIds = parseReferencedIds(input.referencedIds);
+      const windowState = getOrCreateWindow(windowId);
+      const snapshotTouchSeq = windowState.touchSeq;
+      const previous = gcTail;
+      let deletedCount = 0;
+
+      const current = (async () => {
+        await previous;
+        if (windows.get(windowId) !== windowState) {
+          return;
+        }
+        windowState.reportedIds = referencedIds;
+        for (const [id, touchedSeq] of windowState.touchedAt) {
+          if (touchedSeq <= snapshotTouchSeq && !inFlightWriteCounts.has(id)) {
+            windowState.touchedAt.delete(id);
+          }
+        }
+
+        if (hasUnreportedWindow()) {
+          return;
+        }
+
+        const dirPath = await ensureAttachmentsDir();
+        const entries = await readdir(dirPath, { withFileTypes: true });
+        // Re-check after async readdir in case another window opened, reloaded, or wrote.
+        if (hasUnreportedWindow()) {
+          return;
+        }
+        const protectedIds = collectProtectedIds();
+        const toDelete = entries.filter(
+          (entry) => entry.isFile() && !protectedIds.has(path.parse(entry.name).name),
+        );
+
+        await Promise.all(
+          toDelete.map((entry) => {
+            const id = path.parse(entry.name).name;
+            const deletion = rm(path.join(dirPath, entry.name), { force: true }).finally(() => {
+              if (pendingDeletes.get(id) === deletion) {
+                pendingDeletes.delete(id);
+              }
+            });
+            pendingDeletes.set(id, deletion);
+            return deletion;
+          }),
+        );
+        deletedCount = toDelete.length;
+      })();
+
+      gcTail = current.catch(() => undefined);
+      await current;
+      return deletedCount;
+    },
+  };
+}
+
+const defaultDesktopAttachmentManager = createDesktopAttachmentManager();
+
+export function writeAttachmentBase64(
+  input: { attachmentId?: unknown; base64?: unknown; extension?: unknown },
+  windowId?: number,
+): Promise<AttachmentFileResult> {
+  return defaultDesktopAttachmentManager.writeAttachmentBase64(input, windowId);
+}
+
+export function writeAttachmentBytes(
+  input: { attachmentId?: unknown; bytes?: unknown; extension?: unknown },
+  windowId?: number,
+): Promise<AttachmentFileResult> {
+  return defaultDesktopAttachmentManager.writeAttachmentBytes(input, windowId);
+}
+
+export function copyAttachmentFileToManagedStorage(
+  input: { attachmentId?: unknown; sourcePath?: unknown; extension?: unknown },
+  windowId?: number,
+): Promise<AttachmentFileResult> {
+  return defaultDesktopAttachmentManager.copyAttachmentFileToManagedStorage(input, windowId);
+}
+
+export function readManagedFileBase64(
+  input: { path?: unknown },
+  windowId?: number,
+): Promise<string> {
+  return defaultDesktopAttachmentManager.readManagedFileBase64(input, windowId);
+}
+
+export function deleteManagedAttachmentFile(
+  input: { path?: unknown },
+  windowId?: number,
+): Promise<boolean> {
+  return defaultDesktopAttachmentManager.deleteManagedAttachmentFile(input, windowId);
+}
+
+export function garbageCollectManagedAttachmentFiles(
+  input: { referencedIds?: unknown },
+  windowId?: number,
+): Promise<number> {
+  return defaultDesktopAttachmentManager.garbageCollectManagedAttachmentFiles(input, windowId);
 }

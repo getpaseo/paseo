@@ -9,6 +9,7 @@ import {
 } from "../../host-operations/index.js";
 import { buildStoredAgentPayload } from "../../agent-projections.js";
 import { openFinishObservation } from "./observation-stream.js";
+import { createReportTracker } from "./report-tracker.js";
 
 class Host implements HostObservation {
   handler?: Parameters<HostObservation["observe"]>[1];
@@ -246,3 +247,55 @@ test.each([
     expect(error).toMatchObject({ reason });
   },
 );
+
+test("snapshots reportedToCaller on turn completion and resets on subsequent tool work or a new turn", async () => {
+  const host = new Host();
+  const controller = new AbortController();
+  const tracker = createReportTracker({ remote: false });
+  const observation = await openFinishObservation(
+    { use: async (_server, action) => action(host) },
+    { id: "watch", callerAgentId: "parent", childAgentId: "child" },
+    controller.signal,
+    tracker,
+  );
+  const toolEvent = (
+    callId: string,
+    name: string,
+    status: "running" | "completed",
+  ): AgentStreamEvent => ({
+    type: "timeline",
+    provider: "codex",
+    item: {
+      type: "tool_call",
+      callId,
+      name,
+      status,
+      error: null,
+      detail: { type: "unknown", input: null, output: null },
+    },
+  });
+  try {
+    // Parallel Read + send_agent_prompt: Read finishing after markReported does not clear the mark.
+    host.handler!(null, toolEvent("read-1", "Read", "running"));
+    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "running"));
+    tracker.markReported();
+    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "completed"));
+    host.handler!(null, toolEvent("read-1", "Read", "completed"));
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+
+    // Even if turn 2 starts before the consumer reads turn 1, turn 1 retains reportedToCaller: true.
+    host.handler!(null, { type: "turn_started", provider: "codex" });
+    expect((await observation.next()).reportedToCaller).toBe(true);
+
+    // Turn 2 sends a progress update, then runs Bash before finishing: reportedToCaller becomes false.
+    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "running"));
+    tracker.markReported();
+    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "completed"));
+    host.handler!(null, toolEvent("bash-2", "Bash", "running"));
+    host.handler!(null, toolEvent("bash-2", "Bash", "completed"));
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect((await observation.next()).reportedToCaller).toBe(false);
+  } finally {
+    await observation.close();
+  }
+});

@@ -908,6 +908,109 @@ test("runInImportWorkspace leaves a reused workspace intact when import fails", 
   expect(await projectRegistry.get(workspace.projectId)).toEqual(project);
 });
 
+async function importIntoNewWorkspaceBeside(existing: PersistedWorkspaceRecord) {
+  const existingBeforeImport = await workspaceRegistry.get(existing.workspaceId);
+  const result = await provisioning.runInImportWorkspace(
+    { cwd: existing.cwd, newWorkspace: true },
+    async (target) => target.workspaceId,
+  );
+  expect(result.value).not.toBe(existing.workspaceId);
+  expect(result.createdWorkspace).toMatchObject({
+    workspaceId: result.value,
+    cwd: existing.cwd,
+    projectId: existing.projectId,
+    archivedAt: null,
+  });
+  expect(await workspaceRegistry.get(existing.workspaceId)).toEqual(existingBeforeImport);
+  expect(await workspaceRegistry.listAll()).toHaveLength(2);
+}
+
+test("runInImportWorkspace creates a new workspace beside an active workspace when asked", async () => {
+  const cwd = path.join(tmpDir, "new-beside-active");
+  mkdirSync(cwd);
+  const existing = await provisioning.createWorkspaceForDirectory(cwd);
+
+  await importIntoNewWorkspaceBeside(existing);
+});
+
+test("runInImportWorkspace creates a new workspace beside an archived workspace when asked", async () => {
+  const cwd = path.join(tmpDir, "new-beside-archived");
+  mkdirSync(cwd);
+  const existing = await provisioning.createWorkspaceForDirectory(cwd);
+  await workspaceRegistry.archive(existing.workspaceId, ARCHIVED_AT);
+
+  await importIntoNewWorkspaceBeside(existing);
+});
+
+test("runInImportWorkspace puts a new workspace in the project of the workspace at its directory", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const externalWorktree = path.join(tmpDir, "external-worktree");
+  mkdirSync(repo);
+  mkdirSync(externalWorktree);
+  gitRoots.add(repo);
+  gitRoots.add(externalWorktree);
+  const project = await provisioning.findOrCreateProjectForDirectory(repo);
+  const existing = await provisioning.createWorkspaceForDirectory(
+    externalWorktree,
+    null,
+    project.projectId,
+  );
+
+  await importIntoNewWorkspaceBeside(existing);
+  expect(await projectRegistry.list()).toEqual([
+    expect.objectContaining({ projectId: project.projectId }),
+  ]);
+});
+
+test("runInImportWorkspace removes the new workspace when the import fails", async () => {
+  const cwd = path.join(tmpDir, "failed-new-import");
+  mkdirSync(cwd);
+  const existing = await provisioning.createWorkspaceForDirectory(cwd);
+  const project = await projectRegistry.get(existing.projectId);
+
+  await expect(
+    provisioning.runInImportWorkspace({ cwd, newWorkspace: true }, async () => {
+      throw new Error("provider session is unavailable");
+    }),
+  ).rejects.toThrow("provider session is unavailable");
+
+  expect(await workspaceRegistry.listAll()).toEqual([existing]);
+  expect(await projectRegistry.get(existing.projectId)).toEqual(project);
+});
+
+test("runInImportWorkspace puts a new workspace for a managed worktree in its repository project", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const cwd = path.join(tmpDir, "worktree");
+  mkdirSync(path.join(cwd, ".git"), { recursive: true });
+  gitRoots.add(repo);
+  gitRoots.add(cwd);
+  const git = gitService();
+  const service = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: {
+      ...git,
+      getCheckout: async (directory) => ({
+        ...(await git.getCheckout(directory)),
+        isPaseoOwnedWorktree: directory === cwd,
+        mainRepoRoot: directory === cwd ? repo : null,
+      }),
+    },
+    isDirectory,
+    logger,
+  });
+  const project = await service.findOrCreateProjectForDirectory(repo);
+
+  const result = await service.runInImportWorkspace(
+    { cwd, newWorkspace: true },
+    async (target) => target.workspaceId,
+  );
+
+  expect(result.createdWorkspace).toMatchObject({ cwd, projectId: project.projectId });
+  expect(await projectRegistry.list()).toEqual([project]);
+});
+
 test.each(["missing", "archived"] as const)(
   "runInImportWorkspace rejects a %s requested workspace before importing",
   async (state) => {

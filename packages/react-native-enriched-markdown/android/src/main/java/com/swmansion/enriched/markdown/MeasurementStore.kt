@@ -931,7 +931,7 @@ object MeasurementStore {
       val method = mathMeasureHelperClass.getMethod("measure", Context::class.java, List::class.java)
       @Suppress("UNCHECKED_CAST")
       method.invoke(null, context, requests) as List<MathMetrics>
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
       requests.map { estimateMathFallback(it) }
     }
   }

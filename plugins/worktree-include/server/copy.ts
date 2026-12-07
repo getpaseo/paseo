@@ -1,10 +1,10 @@
 // Derived from cprecioso/paseo-worktreeinclude (MIT); see ./LICENSE in the plugin root.
 // Copyright (c) 2026 Carlos Precioso.
 import { execFile } from "node:child_process";
-import { constants, existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { constants, existsSync, type Stats } from "node:fs";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -47,29 +47,131 @@ const splitNul = (s: string) => s.split("\0").filter(Boolean);
 const isDirectory = (entry: string) => entry.endsWith("/");
 
 // Copy files that match .worktreeinclude (gitignore syntax)
-// AND are gitignored, so tracked files are never touched.
+// AND are gitignored and untracked in both source and destination,
+// rejecting symlinks in destination path components.
 export async function copyWorktreeIncludes(worktree: string, source: string): Promise<CopyResult> {
   if (!existsSync(join(source, INCLUDE_FILE))) return { kind: "no-include-file" };
 
   const matches = await findIncludedFiles(source);
   if (matches.length === 0) return { kind: "copied", copied: [], skipped: [] };
 
-  const ignored = await checkIgnore(source, [], matches);
+  const sourceIgnored = await checkIgnore(source, [], matches);
+  if (sourceIgnored.length === 0) return { kind: "copied", copied: [], skipped: [] };
+
+  const candidates = sourceIgnored.map((file) => ({
+    file,
+    segments: destinationSegments(worktree, file),
+  }));
+  // Reject symlinks in parent directories before git check-ignore traverses them;
+  // leaf symlinks are checked below only when the destination path is ignored/untracked.
+  for (const { file, segments } of candidates) {
+    await assertNoDestinationParentSymlinks(worktree, file, segments.slice(0, -1));
+  }
+
+  const destinationIgnored = new Set(await checkIgnore(worktree, [], sourceIgnored));
 
   const copied: string[] = [];
   const skipped: string[] = [];
-  for (const file of ignored) {
-    const dest = join(worktree, file);
-    if (existsSync(dest)) {
+  for (const { file, segments } of candidates) {
+    if (!destinationIgnored.has(file)) {
       skipped.push(file);
       continue;
     }
-    await mkdir(dirname(dest), { recursive: true });
+    const dest = join(worktree, ...segments);
+    await ensureDestinationDirectory(worktree, file, segments.slice(0, -1));
+    const destStats = await lstatOrNull(dest);
+    if (destStats !== null) {
+      if (destStats.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to copy "${file}": destination path component "${file}" is a symlink`,
+        );
+      }
+      skipped.push(file);
+      continue;
+    }
     // Clone (APFS/btrfs copy-on-write) when supported, else fall back to a regular copy.
-    await copyFile(join(source, file), dest, constants.COPYFILE_FICLONE);
+    // COPYFILE_EXCL uses O_CREAT | O_EXCL so a destination symlink is never followed.
+    await copyFile(join(source, file), dest, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
     copied.push(file);
   }
   return { kind: "copied", copied, skipped };
+}
+
+function destinationSegments(worktree: string, file: string): string[] {
+  if (!file || isAbsolute(file) || (process.platform === "win32" && file.includes("\\"))) {
+    throw new Error(`Refusing to copy "${file}": invalid relative destination path`);
+  }
+  const segments = file.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new Error(`Refusing to copy "${file}": invalid relative destination path`);
+  }
+  const dest = join(worktree, ...segments);
+  const rel = relative(worktree, dest);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`Refusing to copy "${file}": destination escapes worktree`);
+  }
+  return segments;
+}
+
+async function lstatOrNull(target: string): Promise<Stats | null> {
+  try {
+    return await lstat(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function assertNoDestinationParentSymlinks(
+  worktree: string,
+  file: string,
+  parentSegments: readonly string[],
+): Promise<void> {
+  let current = worktree;
+  for (let i = 0; i < parentSegments.length; i++) {
+    current = join(current, parentSegments[i]!);
+    const stats = await lstatOrNull(current);
+    if (stats === null) return;
+    if (stats.isSymbolicLink()) {
+      const component = parentSegments.slice(0, i + 1).join("/");
+      throw new Error(
+        `Refusing to copy "${file}": destination path component "${component}" is a symlink`,
+      );
+    }
+    if (!stats.isDirectory()) return;
+  }
+}
+
+async function ensureDestinationDirectory(
+  worktree: string,
+  file: string,
+  parentSegments: readonly string[],
+): Promise<void> {
+  let current = worktree;
+  for (let i = 0; i < parentSegments.length; i++) {
+    current = join(current, parentSegments[i]!);
+    const component = parentSegments.slice(0, i + 1).join("/");
+    let stats = await lstatOrNull(current);
+    if (stats === null) {
+      try {
+        await mkdir(current);
+        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        stats = await lstat(current);
+      }
+    }
+    if (stats.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to copy "${file}": destination path component "${component}" is a symlink`,
+      );
+    }
+    if (!stats.isDirectory()) {
+      throw new Error(
+        `Cannot copy "${file}": destination path component "${component}" is not a directory`,
+      );
+    }
+  }
 }
 
 // Git lists a directory it ignores as a whole, such as node_modules/, as one entry.

@@ -17,16 +17,15 @@ interface FakeSubAgentActivity {
   kind: "started" | "interacted" | "interrupted" | "completed";
   parentThreadId?: string;
 }
-interface FakeLegacyCommand {
+interface FakeCommand {
   threadId: string;
   callId: string;
   command: string;
+}
+interface FakeLegacyCommand extends FakeCommand {
   output: string;
 }
-interface FakeSilentCommand {
-  threadId: string;
-  callId: string;
-  command: string;
+interface FakeSilentCommand extends FakeCommand {
   cwd: string;
 }
 interface FakeTerminalCommand {
@@ -102,6 +101,7 @@ export interface FakeCodexAppServer {
   beginsSubAgentActivity(params: FakeSubAgentActivity): void;
   completesSubAgentActivity(params: FakeSubAgentActivity): void;
   completesCompaction(params: { threadId: string; itemId: string }): void;
+  startsLegacyCommand(params: FakeCommand): void;
   runsLegacyCommand(params: FakeLegacyCommand): void;
   startsFileChange(params: FakeFileChange): void;
   appliesLegacyPatch(params: FakeLegacyPatch): void;
@@ -371,6 +371,14 @@ export function createFakeCodexAppServer(
     writeNotification(method, { threadId, msg });
   }
 
+  function startsLegacyCommand(params: FakeCommand): void {
+    writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
+      type: "exec_command_begin",
+      call_id: params.callId,
+      command: params.command,
+    });
+  }
+
   return {
     child,
     recordedRollbacks,
@@ -485,12 +493,9 @@ export function createFakeCodexAppServer(
     completesCompaction(params) {
       completeItem(params.threadId, { type: "contextCompaction", id: params.itemId });
     },
+    startsLegacyCommand,
     runsLegacyCommand(params) {
-      writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
-        type: "exec_command_begin",
-        call_id: params.callId,
-        command: params.command,
-      });
+      startsLegacyCommand(params);
       writeLegacyEvent(params.threadId, "codex/event/exec_command_output_delta", {
         type: "exec_command_output_delta",
         call_id: params.callId,

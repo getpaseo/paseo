@@ -1760,6 +1760,47 @@ describe("PluginAgentClientRegistry", () => {
     },
   );
 
+  test("publishes reopened child sessions in replay order", async () => {
+    const harness = createProviderHarness({
+      openChildren(parentSessionId, emit) {
+        for (const title of ["First child run", "Latest child run"]) {
+          emit({
+            type: "session.opened",
+            sessionId: "reused-child",
+            parentSessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: "/workspace",
+            title,
+          });
+          emit({ type: "session.closed", sessionId: "reused-child" });
+        }
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    try {
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: "/workspace",
+      });
+      const titles: string[] = [];
+      for await (const event of session.streamHistory()) {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "reused-child" &&
+          event.event.title
+        ) {
+          titles.push(event.event.title);
+        }
+      }
+      expect(titles.at(-1)).toBe("Latest child run");
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("preserves nested provider child ownership during opening", async () => {
     const harness = createProviderHarness({ openChildren: openNestedChildren });
     const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -4413,6 +4454,65 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
         },
       ],
     });
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("surfaces inline session.runtime_failed before session.prompt_result without retrying as stale", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-inline-failure-"));
+  const logger = createTestLogger();
+  let promptAttempts = 0;
+
+  const harness = createProviderHarness({
+    capabilities: CAPABILITIES,
+    completeTurn: false,
+    async handleInput(input, emit) {
+      if (input.type !== "session.prompt") return false;
+      promptAttempts += 1;
+      emit({
+        type: "session.runtime_failed",
+        sessionId: input.sessionId,
+        error: {
+          message:
+            "Provider stdout line exceeds 67108864 bytes. Start a new thread or reduce the provider response size.",
+        },
+      });
+      emit({
+        type: "session.closed",
+        sessionId: input.sessionId,
+      });
+      return true;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...harness.registration,
+      id: "inline-failure-plugin",
+      label: "Inline Failure Plugin",
+    },
+  ]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: "inline-failure-plugin", cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    await expect(manager.runAgent(agent.id, "trigger-inline-failure")).rejects.toThrow(
+      /Start a new thread or reduce the provider response size/,
+    );
+    expect(promptAttempts).toBe(1);
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
