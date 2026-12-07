@@ -33,9 +33,18 @@ index ee9e898..1500886 100644
      if (activeOffsetX) {
        gesture = gesture.activeOffsetX(activeOffsetX);
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
-index ee51e76..5fe8f75 100644
+index ee51e76..0bf3883 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
 +++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
+@@ -195,7 +195,7 @@ function BottomSheetModalComponent(props, ref) {
+      * if the modal position is already in a closed position,
+      * then we unmount the node and early exit.
+      */
+-    if ([_constants.MODAL_STATUS.CLOSED, _constants.MODAL_STATUS.MINIMIZED].includes(statusRef.current) || statusRef.current === _constants.MODAL_STATUS.DISMISSING && currentIndexRef.current === -1) {
++    if ([_constants.MODAL_STATUS.INITIAL, _constants.MODAL_STATUS.CLOSED, _constants.MODAL_STATUS.MINIMIZED].includes(statusRef.current) || statusRef.current === _constants.MODAL_STATUS.DISMISSING && currentIndexRef.current === -1) {
+       statusRef.current = _constants.MODAL_STATUS.DISMISSED;
+       unmount();
+       return;
 @@ -272,6 +272,9 @@ function BottomSheetModalComponent(props, ref) {
        });
      }
@@ -139,9 +148,18 @@ index 3d1eafe..bf8e366 100644
      if (activeOffsetX) {
        gesture = gesture.activeOffsetX(activeOffsetX);
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
-index 94fabdb..d870aa7 100644
+index 94fabdb..e1e9526 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
 +++ b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetModal/BottomSheetModal.js
+@@ -188,7 +188,7 @@ function BottomSheetModalComponent(props, ref) {
+      * if the modal position is already in a closed position,
+      * then we unmount the node and early exit.
+      */
+-    if ([MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(statusRef.current) || statusRef.current === MODAL_STATUS.DISMISSING && currentIndexRef.current === -1) {
++    if ([MODAL_STATUS.INITIAL, MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(statusRef.current) || statusRef.current === MODAL_STATUS.DISMISSING && currentIndexRef.current === -1) {
+       statusRef.current = MODAL_STATUS.DISMISSED;
+       unmount();
+       return;
 @@ -265,6 +265,9 @@ function BottomSheetModalComponent(props, ref) {
        });
      }
@@ -274,9 +292,18 @@ index 0223843..4ca56e5 100644
      }
  
 diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
-index 2954b3f..936300b 100644
+index 2954b3f..980a378 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
 +++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheetModal/BottomSheetModal.tsx
+@@ -277,7 +277,7 @@ function BottomSheetModalComponent<T = never>(
+        * then we unmount the node and early exit.
+        */
+       if (
+-        [MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(
++        [MODAL_STATUS.INITIAL, MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(
+           statusRef.current
+         ) ||
+         (statusRef.current === MODAL_STATUS.DISMISSING &&
 @@ -373,7 +373,13 @@ function BottomSheetModalComponent<T = never>(
          });
        }

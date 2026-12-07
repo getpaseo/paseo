@@ -2,6 +2,7 @@ import type { Locator } from "@playwright/test";
 import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -68,15 +69,12 @@ async function rejectNextLabelAssignment(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      const raw = typeof message === "string" ? message : message.toString("utf8");
-      let request: { type?: string; requestId?: string } | null = null;
-      try {
-        const envelope = JSON.parse(raw) as {
-          type?: string;
-          message?: { type?: string; requestId?: string };
-        };
-        request = envelope.type === "session" ? (envelope.message ?? null) : null;
-      } catch {
+      const envelope = parseWsJsonFrame<{
+        type?: string;
+        message?: { type?: string; requestId?: string };
+      }>(message);
+      const request = envelope?.type === "session" ? (envelope.message ?? null) : null;
+      if (!request) {
         server.send(message);
         return;
       }

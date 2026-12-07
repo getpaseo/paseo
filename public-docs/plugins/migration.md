@@ -79,9 +79,11 @@ Use this table as the complete registration checklist.
 | `plugin.addWorkspacePanel(panel)` in the old root entry                                       | `client.addWorkspacePanel(panel)` in `index.client.tsx`                                                                                                       |
 | Agent panel with `context: "agent"`                                                           | `client.addAgentPanel(panel)` in `index.client.tsx`; omit `context`                                                                                           |
 | `plugin.addCommandCenterItem(item)` in the old root entry                                     | `client.addCommandCenterItem(item)` in `index.client.tsx`                                                                                                     |
+| New keyboard shortcut contribution                                                            | `client.addAction(action)` and `client.addKeybinding(binding)` in `index.client.tsx`; see [actions and keyboard shortcuts](reference#actions)                 |
 | `plugin.addClientSlashCommand(command)` in the old root entry                                 | `client.addSlashCommand(command)` in `index.client.tsx`                                                                                                       |
 | `plugin.addClientSide(fn)` in the old root entry                                              | Delete the wrapper and move the body of `fn` into the default client entry function                                                                           |
 | `client.addComposerPill(pill)` inside the old client callback                                 | `client.addComposerPill(pill)` inside `index.client.tsx` or an imported `client/` function                                                                    |
+| New declarative composer pill contribution                                                    | `client.addComposerPillItem({ id, title, Component })` in `index.client.tsx`; see [composer pills](reference#composer-pills)                                  |
 | New composer item contribution                                                                | `client.addComposerItem(item)` in `index.client.tsx`; see [composer items](reference#composer-items)                                                          |
 | New New workspace item contribution                                                           | `client.addNewWorkspaceItem(item)` in `index.client.tsx`; see [New workspace items](reference#new-workspace-items)                                            |
 | New header contribution                                                                       | `client.addHeaderButton({ id, workspaceId, button })`                                                                                                         |
@@ -228,7 +230,7 @@ Plugins built against an older SDK keep receiving `timeline: []` until removal a
 
 `openPanel` is deprecated and keeps working until removal after 2027-05-01. Open panels through the
 [workspace layout](./reference.md#workspace-layout) handle, and declare `requirements.paseo` as
-`>=0.18.3` when you do.
+`>=0.19.0` when you do.
 
 `openPanel` also shows the workspace. The handle only arranges it. From a screen or another place
 outside the workspace, call `navigation.openWorkspace` after `open`.

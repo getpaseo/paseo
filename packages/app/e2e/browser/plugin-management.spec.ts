@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import overviewCorpus from "../../../protocol/tests/fixtures/plugin-overview.json";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ import { buildOpenProjectRoute } from "@/utils/host-routes";
 import { expect, test as base, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { createWsTextFrameDecoder, parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
@@ -128,18 +130,22 @@ async function advertisePluginCapabilities(
     const server = browser.connectToServer();
     browser.onMessage((message) => server.send(message));
     server.onMessage((message) => {
-      if (typeof message !== "string") {
-        browser.send(message);
-        return;
-      }
-      const envelope = JSON.parse(message);
+      const envelope = parseWsJsonFrame<{
+        message?: {
+          type?: unknown;
+          payload?: { status?: unknown; features?: Record<string, unknown> };
+        };
+      }>(message);
       if (
-        envelope.message?.type === "status" &&
-        envelope.message.payload?.status === "server_info"
+        envelope?.message?.type === "status" &&
+        envelope.message.payload?.status === "server_info" &&
+        envelope.message.payload.features
       ) {
         Object.assign(envelope.message.payload.features, features);
+        browser.send(JSON.stringify(envelope));
+        return;
       }
-      browser.send(JSON.stringify(envelope));
+      browser.send(message);
     });
   });
 }
@@ -147,10 +153,12 @@ async function advertisePluginCapabilities(
 function observePluginCatalog(page: Page) {
   let responses = 0;
   page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
+      const text = decode(payload);
+      if (text === null) return;
       try {
-        const envelope = JSON.parse(payload) as {
+        const envelope = JSON.parse(text) as {
           type?: unknown;
           message?: { type?: unknown };
         };
@@ -500,6 +508,7 @@ async function installLocalPluginWithStatusExamples(
 
   const catalog = observePluginCatalog(page);
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["failed-preview-plugin"]);
   await openPluginSettings(page);
   await catalog.waitForInitialFetch();
   await expectPluginFailed(page, "failed-preview-plugin");
@@ -514,6 +523,7 @@ async function installLocalPluginWithStatusExamples(
   await openSourceInstall(page);
   await expectPluginSourceDocsOpen(page);
   await submitSourceInstall(page, directory);
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectSourceInstalled(page, "e2e-plugin");
   await expectPluginOn(page, "e2e-plugin");
   await expectPluginHealthy(page, "e2e-plugin");
@@ -605,6 +615,7 @@ async function toggleRemoveAndReinstallLocalPlugin(page: Page, directory: string
   await expectPluginRemoved(page, "e2e-plugin");
 
   await installFromSource(page, directory, "e2e-plugin");
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectPluginOn(page, "e2e-plugin");
   await gotoAppShell(page);
   await openContribution(page, "Plugin v3", "Plugin v3 cleanup 7");
@@ -659,6 +670,10 @@ async function retryGitInstallAndInspectRows(
   await capturePluginInstallForm(page, testInfo, "compact-error");
 
   await submitSourceInstall(page, pathToFileURL(repository).href);
+  await approveClientPluginsInUi(page, [
+    "compact-plugin-with-a-realistically-long-name",
+    "git-e2e-plugin",
+  ]);
   await expectSourceInstalled(page, "git-e2e-plugin");
   await expectPluginsOn(page);
   await expectPluginOn(page, "git-e2e-plugin");
@@ -682,16 +697,20 @@ async function updateGitPlugin(page: Page, repository: string) {
 async function failUpdateFromPluginPage(page: Page, repository: string) {
   await publishGitPluginChange(repository, "Git plugin v3");
   await page.reload();
-  const update = page.getByTestId("plugin-update").filter({ visible: true });
-  await expect(update).toHaveText("Update");
-  // Rewriting the commit the page checked leaves its update pointing at a commit the remote no
-  // longer serves. The next check offers the rewritten commit.
+  const update = page.getByRole("button", { name: "Update", exact: true });
+  await expect(update).toBeVisible();
+  // Remove the advertised commit from the fixture. A file:// remote can still serve an
+  // amended-away commit by SHA while its object remains in the repository.
   execFileSync("git", ["commit", "--amend", "-m", "Git plugin v3, amended"], {
     cwd: repository,
     stdio: "ignore",
   });
+  execFileSync("git", ["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"], {
+    cwd: repository,
+    stdio: "ignore",
+  });
   await update.click();
-  await expect(update).toHaveText("Retry");
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
   await expect(page.getByText(/Git command failed/)).toBeVisible();
 }
 
@@ -724,6 +743,7 @@ async function prepareLegacyPluginHost(
     pluginGitManagement: true,
   });
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["legacy-source-plugin"]);
   await openPluginSettings(page);
 
   return directory;
@@ -807,15 +827,11 @@ async function installPluginWithUntrustedDescription(
 function observePluginReload(page: Page) {
   const requests: number[] = [];
   const responses: number[] = [];
-  const isSessionMessage = (payload: unknown, type: string): boolean => {
-    if (typeof payload !== "string") return false;
-    try {
-      const envelope = JSON.parse(payload) as { type?: unknown; message?: { type?: unknown } };
-      const message = envelope.type === "session" ? envelope.message : envelope;
-      return message?.type === type;
-    } catch {
-      return false;
-    }
+  const isSessionMessage = (payload: string | Buffer, type: string): boolean => {
+    const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(payload);
+    if (!envelope) return false;
+    const message = envelope.type === "session" ? envelope.message : envelope;
+    return message?.type === type;
   };
   page.on("websocket", (socket) => {
     // The reload request travels client -> daemon (outbound); the answer comes back inbound.
@@ -906,6 +922,7 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
   // Plugins on is a precondition here, not the subject: set it through the daemon.
   await client.patchDaemonConfig({ pluginsEnabled: true });
   await client.installPluginSource({ source: pluginDirectory });
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   // Installed before Plugins opens, so it opens on the Installed tab.
   await openPluginSettings(page);
   await expectPluginOn(page, "e2e-plugin");
@@ -928,6 +945,7 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
     await capturePluginSurface(page, testInfo, "plugin-reload-past-deadline.png");
 
     await queue.release();
+    await approveClientPluginsInUi(page, ["gated-build-plugin"]);
     // The daemon's answer only arrives once the plugin really started again.
     await reload.waitForResponse();
     expect(reload.requestCount()).toBe(1);

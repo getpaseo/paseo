@@ -115,7 +115,8 @@ export interface CommandCenterContributionResult {
   contribution: CommandCenterContribution;
   /** How well this row matches the query. Absent when the query is empty. */
   score?: CommandCenterScore;
-  run(): void | Promise<void>;
+  /** Runs a leaf contribution; absent when `contribution.sublist` enters a sub-list instead. */
+  run?: () => void | Promise<void>;
 }
 
 export type CommandCenterResult =
@@ -163,28 +164,51 @@ export interface CommandCenterSearchFields {
   hidden: readonly string[];
 }
 
-function scoreTokenInField(token: string, field: string): number | null {
+function scoreTokenInField(
+  token: string,
+  field: string,
+  options?: { subsequence?: boolean },
+): number | null {
   // Check start-of-field first: `scoreMatch` prefers a later whole word (tier 1) over a leading
   // prefix (tier 2), which would otherwise demote a field starting with the token when the same
   // token also appears as a standalone word later in the field.
   if (field.toLowerCase().startsWith(token)) return FIELD_START_RANK;
-  const score = scoreMatch(token, field);
+  const score = scoreMatch(token, field, options);
   if (!score) return null;
   if (score.tier <= 3) return WORD_START_RANK;
   if (score.tier === 4) return INSIDE_WORD_RANK;
   return SCATTERED_RANK;
 }
 
-function scoreFieldsLeftEdge(tokens: readonly string[], fields: readonly string[]): number | null {
+function bestFieldRank(
+  token: string,
+  fields: readonly string[],
+  currentBest: number | null,
+  options?: { subsequence?: boolean },
+): number | null {
+  let best = currentBest;
+  for (const field of fields) {
+    const rank = scoreTokenInField(token, field, options);
+    if (rank !== null && (best === null || rank < best)) {
+      best = rank;
+      if (best === FIELD_START_RANK) return best;
+    }
+  }
+  return best;
+}
+
+function scoreFieldsLeftEdge(
+  tokens: readonly string[],
+  visibleFields: readonly string[],
+  hiddenFields: readonly string[] = [],
+): number | null {
   let total = 0;
   for (const token of tokens) {
-    let best: number | null = null;
-    for (const field of fields) {
-      const rank = scoreTokenInField(token, field);
-      if (rank !== null && (best === null || rank < best)) {
-        best = rank;
-        if (best === FIELD_START_RANK) break;
-      }
+    let best = bestFieldRank(token, visibleFields, null);
+    if (best !== FIELD_START_RANK && hiddenFields.length > 0) {
+      // Hidden keywords (such as raw model IDs or action synonyms) are invisible on the row, so
+      // require a contiguous substring match rather than scattered character coincidences.
+      best = bestFieldRank(token, hiddenFields, best, { subsequence: false });
     }
     if (best === null) return null;
     total += best;
@@ -202,8 +226,9 @@ function scoreFieldsLeftEdge(tokens: readonly string[], fields: readonly string[
  * only ever widen the result set: tokens hold no whitespace, so any token that was found in the
  * old space-joined haystack lies entirely within one field and is still found here.
  *
- * Subsequence matches stay within each word, so `lbl dsgn` finds "Label as Design"
- * while `labdes` cannot assemble a match across those words.
+ * Subsequence matches stay within each word on visible fields, so `lbl dsgn` finds "Label as
+ * Design" while `labdes` cannot assemble a match across those words. Hidden keywords require
+ * contiguous substring matches so invisible IDs never produce unexplained scattered hits.
  */
 export function scoreSearchFields(
   query: string,
@@ -213,7 +238,7 @@ export function scoreSearchFields(
   const visible = scoreFieldsLeftEdge(tokens, fields.visible);
   if (visible !== null) return { fieldRank: VISIBLE_FIELD_RANK, matchRank: visible };
   if (fields.hidden.length === 0) return null;
-  const matchRank = scoreFieldsLeftEdge(tokens, [...fields.visible, ...fields.hidden]);
+  const matchRank = scoreFieldsLeftEdge(tokens, fields.visible, fields.hidden);
   return matchRank !== null ? { fieldRank: KEYWORD_FIELD_RANK, matchRank } : null;
 }
 
@@ -297,7 +322,7 @@ export function compareByRecency(left: CommandCenterRecentRow, right: CommandCen
 export function buildContributionSections(
   contributions: readonly CommandCenterContribution[],
   query: string,
-  options: { includeQueryOnly?: boolean } = {},
+  options: { includeQueryOnly?: boolean; hideSectionTitle?: boolean } = {},
 ): CommandCenterResultSection[] {
   const groups = new Map<string, MutableCommandCenterResultSection>();
   const registryIndexById = new Map<string, number>();
@@ -314,7 +339,7 @@ export function buildContributionSections(
     }
     const existing = groups.get(contribution.group);
     const title =
-      contribution.presentation.kind === "action"
+      !options.hideSectionTitle && contribution.presentation.kind === "action"
         ? contribution.presentation.sectionTitle
         : undefined;
     const section = existing ?? {
