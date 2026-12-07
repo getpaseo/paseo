@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsInfoTip, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -144,10 +144,12 @@ function ResumePromptSheet({
       testID="host-page-restart-recovery-sheet"
       desktopMaxWidth={560}
     >
-      <SettingsTextAreaCard
+      <FormTextInput
+        multiline
+        numberOfLines={4}
         testID="host-page-restart-recovery-prompt-input"
         accessibilityLabel={t("settings.host.agents.resumeOnStartup.prompt")}
-        value={draft}
+        initialValue={draft}
         onChangeText={setDraft}
         placeholder={DEFAULT_RESUME_PROMPT}
       />

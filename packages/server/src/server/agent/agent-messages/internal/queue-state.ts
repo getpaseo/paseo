@@ -134,10 +134,19 @@ export function enqueueIntoQueue(
     };
   }
 
+  const insertIndex = input.insertBeforeId
+    ? current.items.findIndex((item) => item.id === input.insertBeforeId)
+    : -1;
+  const items = current.items.map(cloneQueuedMessage);
+  let seq = current.nextSeq;
+  if (insertIndex >= 0) {
+    seq = items[insertIndex]!.seq;
+  }
+
   const record: PersistedQueuedMessage = {
     id: input.id,
     recipientId: input.recipientId,
-    seq: current.nextSeq,
+    seq,
     enqueuedAt: input.enqueuedAt,
     text: input.text,
     attachments: structuredClone(input.attachments),
@@ -154,10 +163,26 @@ export function enqueueIntoQueue(
     ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
   };
 
+  if (insertIndex >= 0) {
+    items.splice(insertIndex, 0, record);
+    for (let index = insertIndex + 1; index < items.length; index += 1) {
+      items[index]!.seq = Math.max(items[index]!.seq, items[index - 1]!.seq + 1);
+    }
+    const maxSeq = items[items.length - 1]!.seq;
+    return {
+      nextState: {
+        nextSeq: Math.max(current.nextSeq + 1, maxSeq + 1),
+        items,
+      },
+      changed: true,
+      result: { status: "inserted", record: cloneQueuedMessage(record) },
+    };
+  }
+
   return {
     nextState: {
       nextSeq: current.nextSeq + 1,
-      items: sortQueuedMessages([...current.items.map(cloneQueuedMessage), record]),
+      items: sortQueuedMessages([...items, record]),
     },
     changed: true,
     result: { status: "inserted", record: cloneQueuedMessage(record) },
@@ -234,6 +259,36 @@ export function revertDispatchingInQueue(
   };
 }
 
+export function clearUrgencyInQueue(
+  current: RecipientQueueState,
+  ids: readonly string[],
+): TransitionOutcome<void> {
+  if (ids.length === 0 || current.items.length === 0) {
+    return { nextState: current, changed: false, result: undefined };
+  }
+
+  const targetIds = new Set(ids);
+  let changed = false;
+  const nextItems = current.items.map((item) => {
+    const copy = cloneQueuedMessage(item);
+    if (targetIds.has(copy.id) && copy.urgency !== null) {
+      copy.urgency = null;
+      changed = true;
+    }
+    return copy;
+  });
+
+  if (!changed) {
+    return { nextState: current, changed: false, result: undefined };
+  }
+
+  return {
+    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    changed: true,
+    result: undefined,
+  };
+}
+
 export function markHeldInQueue(
   current: RecipientQueueState,
 ): TransitionOutcome<PersistedQueuedMessage[]> {
@@ -264,6 +319,32 @@ export function markHeldInQueue(
     nextState: { nextSeq: current.nextSeq, items: nextItems },
     changed: true,
     result: nextItems.map(cloneQueuedMessage),
+  };
+}
+
+export function clearHeldInQueue(current: RecipientQueueState): TransitionOutcome<void> {
+  if (current.items.length === 0) {
+    return { nextState: current, changed: false, result: undefined };
+  }
+
+  let changed = false;
+  const nextItems = current.items.map((item) => {
+    const copy = cloneQueuedMessage(item);
+    if (copy.held) {
+      copy.held = false;
+      changed = true;
+    }
+    return copy;
+  });
+
+  if (!changed) {
+    return { nextState: current, changed: false, result: undefined };
+  }
+
+  return {
+    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    changed: true,
+    result: undefined,
   };
 }
 

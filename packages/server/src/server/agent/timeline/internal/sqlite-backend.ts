@@ -7,10 +7,10 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
+import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
 import {
   TimelineProjection,
   coalesceTimelineRetirements,
-  continuesAssistantMessage,
   foldTimelineRow,
   mergeAssistantEntries,
   selectProjectedEntriesAfter,
@@ -494,30 +494,33 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  lastAssistantMessage(scope: TimelineScope): string | null {
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       const last = sql.get<{ seq_start: number }>(
         `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ` +
-          "AND item_type = 'assistant_message' ORDER BY seq_start DESC LIMIT 1",
-        id,
+          "AND item_type = 'assistant_message' " +
+          (turnId === undefined ? "" : "AND turn_id = ? ") +
+          "ORDER BY seq_start DESC LIMIT 1",
+        ...(turnId === undefined ? [id] : [id, turnId]),
       );
       if (!last) return null;
-      let next = readRow(sql, id, last.seq_start);
-      const chunks = [itemText(next.item)];
-      for (const record of sql.iterate<RowRecord>(
-        `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-          "AND seq_start < ? ORDER BY seq_start DESC",
+      const records = sql.iterate<Pick<RowRecord, "item_type" | "row">>(
+        `SELECT item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+          "AND seq_start <= ? ORDER BY seq_start DESC",
         id,
         last.seq_start,
-      )) {
-        if (record.item_type !== "assistant_message") break;
-        const row = withText(sql, id, parseRow(record));
-        if (!continuesAssistantMessage(row, next)) break;
-        chunks.push(itemText(row.item));
-        next = row;
+      );
+      function* newestFirst() {
+        for (const record of records) {
+          if (record.item_type !== "assistant_message" && record.item_type !== "notification")
+            break;
+          yield parseRow(record);
+        }
       }
-      return chunks.toReversed().join("");
+      return readLastAssistantMessage(newestFirst(), (row) =>
+        itemText(withText(sql, id, row).item),
+      );
     });
   }
 

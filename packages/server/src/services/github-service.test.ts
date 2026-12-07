@@ -144,7 +144,7 @@ if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
 fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
+if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
     success)
       exit 0
@@ -162,6 +162,9 @@ if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
       exit 1
       ;;
   esac
+fi
+if [ "$1" = "repo" ] && [ "$2" = "set-default" ]; then
+  exit 0
 fi
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   echo '{"owner":{"login":"acme"},"name":"repo"}'
@@ -4924,6 +4927,89 @@ describe("ForgeService", () => {
     ]);
   });
 
+  it.each([
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: null,
+      expectedBase: "fork-owner/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "acme",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+  ])(
+    "creates a PR in $expectedBase from $originOwner/repo with selected base $selectedBase",
+    async ({ originOwner, currentOriginOwner, selectedBase, expectedBase, expectedHead }) => {
+      const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
+      try {
+        execFileSync("git", ["init", "-q"], { cwd });
+        execFileSync(
+          "git",
+          ["remote", "add", "origin", `https://github.com/${originOwner}/repo.git`],
+          {
+            cwd,
+          },
+        );
+        execFileSync("git", ["remote", "add", "upstream", "https://github.com/acme/repo.git"], {
+          cwd,
+        });
+        const calls: string[][] = [];
+        const service = createGitHubService({
+          resolveRepoHost: async () => null,
+          runner: async (args) => {
+            calls.push(args);
+            if (args[1] === "set-default") {
+              return { stdout: selectedBase ?? "", stderr: "" };
+            }
+            const result =
+              args[0] === "repo" && args[1] === "view" && args[2] === `${originOwner}/repo`
+                ? { owner: { login: currentOriginOwner }, name: "repo" }
+                : {
+                    number: 7,
+                    url: "https://api.github.com/repos/acme/repo/pulls/7",
+                    html_url: "https://github.com/acme/repo/pull/7",
+                  };
+            return { stdout: JSON.stringify(result), stderr: "" };
+          },
+        });
+        await service.createPullRequest({ cwd, title: "Update", base: "main", head: "feature" });
+        expect(calls.at(-1)).toEqual([
+          "api",
+          "-X",
+          "POST",
+          `repos/${expectedBase}/pulls`,
+          "-f",
+          "title=Update",
+          "-f",
+          `head=${expectedHead}`,
+          "-f",
+          "base=main",
+        ]);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
@@ -4986,8 +5072,8 @@ describe("ForgeService", () => {
 
         expect(readFakeGitHubCliLog(fixture.logPath)).toEqual(
           expect.arrayContaining([
-            "auth status --hostname github.acme.internal|",
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "api --hostname github.acme.internal --silent user|",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -5028,11 +5114,11 @@ describe("ForgeService", () => {
 
         const log = readFakeGitHubCliLog(fixture.logPath);
         expect(
-          log.filter((line) => line === "auth status --hostname github.acme.internal|"),
+          log.filter((line) => line === "api --hostname github.acme.internal --silent user|"),
         ).toHaveLength(2);
         expect(log).toEqual(
           expect.arrayContaining([
-            "repo view --json owner,name,parent,defaultBranchRef|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -5065,11 +5151,10 @@ describe("ForgeService", () => {
         ).rejects.toThrow(/authentication failed/i);
 
         const log = readFakeGitHubCliLog(fixture.logPath);
-        expect(log).toContain("auth status --hostname github.acme.internal|");
-        // It threw at host resolution, before running any api/graphql call.
-        expect(log.some((line) => line.startsWith("api ") || line.startsWith("graphql"))).toBe(
-          false,
-        );
+        // Only the host probe ran. No repository command reached GitHub.
+        expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "api --hostname github.acme.internal --silent user|",
+        ]);
       } finally {
         fixture.dispose();
       }
@@ -5095,8 +5180,24 @@ describe("ForgeService", () => {
       ).resolves.toEqual({ url: "https://github.acme.internal/acme/repo/pull/7", number: 7 });
 
       const log = readFakeGitHubCliLog(fixture.logPath);
-      expect(log.some((line) => line.startsWith("auth status --hostname "))).toBe(false);
+      expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
       expect(log.every((line) => line.endsWith("|"))).toBe(true);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it.skipIf(isPlatform("win32"))("checks only the active login for github.com", async () => {
+    vi.useRealTimers();
+    const fixture = createFakeGitHubCliFixture({
+      remoteUrl: "https://github.com/acme/repo.git",
+      authStatusSucceeds: true,
+    });
+    try {
+      await expect(createGitHubService().isAuthenticated({ cwd: fixture.cwd })).resolves.toBe(true);
+      expect(readFakeGitHubCliLog(fixture.logPath)).toContain(
+        "api --hostname github.com --silent user|",
+      );
     } finally {
       fixture.dispose();
     }

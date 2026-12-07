@@ -316,3 +316,45 @@ it("shows retained values with current failures and separates successful time fr
   expect(render(inspected)).toContain("Five hours: 12.5% used");
   expect(render(inspected)).toContain("Reason: Rate limited");
 });
+
+it("says when a failure that waits on its retry time is retried, in list and inspect", async () => {
+  const waiting: UsageReportEntry = {
+    ...reports[0]!,
+    report: {
+      status: "error",
+      error: "Rate limited by Claude.",
+      retryAt: "2026-10-09T12:11:00.000Z",
+    },
+  };
+  const daemon = host([waiting]);
+  const listed = await runUsageCommand(options, { kind: "list" }, daemon.connect);
+  expect(render(listed)).toContain("Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.");
+  const inspected = await runUsageCommand(
+    options,
+    { kind: "inspect", id: waiting.id },
+    daemon.connect,
+  );
+  expect(render(inspected)).toContain(
+    "Reason: Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.",
+  );
+});
+
+it("inspects and refreshes a target-only report absent from the host list", async () => {
+  const entry = reports[0]!;
+  const queries: Array<{ reportIds?: string[]; forceRefresh?: boolean } | undefined> = [];
+  const connect = async () => ({
+    getLastServerInfoMessage: () => ({ features: { usageSources: true } }),
+    listUsageReports: async (query?: (typeof queries)[number]) => {
+      queries.push(query);
+      return { requestId: "request", reports: query?.reportIds ? [entry] : [] };
+    },
+    close: async () => {},
+  });
+  const result = await runUsageCommand(
+    { ...options, refresh: true },
+    { kind: "inspect", id: entry.id },
+    connect,
+  );
+  expect(result.data).toEqual(entry);
+  expect(queries).toEqual([undefined, { reportIds: [entry.id], forceRefresh: true }]);
+});

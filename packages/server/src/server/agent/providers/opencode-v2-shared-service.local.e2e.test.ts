@@ -1,5 +1,7 @@
 import { OpenCode } from "@opencode/client";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer, request as requestHttp } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,13 +41,19 @@ interface Fixture {
   root: string;
   /** An MCP server named `hub` in the user's own OpenCode configuration, when the test has one. */
   userHub?: HttpMcpFixture;
+  bridgeProxy?: ReturnType<typeof createServer>;
   project: string;
   bridge: OpenCodeBridge;
   service: ScriptedOpenCodeService;
   client: OpenCodeV2AgentClient;
 }
 
-async function startFixture(mode: Mode, options: { userHub?: boolean } = {}): Promise<Fixture> {
+interface FixtureOptions {
+  userHub?: boolean;
+  proxyFailureStatus?: number;
+}
+
+async function startFixture(mode: Mode, options: FixtureOptions = {}): Promise<Fixture> {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-v2-shared-"));
   const project = path.join(root, "project");
   await mkdir(project, { recursive: true });
@@ -82,11 +90,39 @@ async function startFixture(mode: Mode, options: { userHub?: boolean } = {}): Pr
             })
         : undefined,
   });
+  const upstreamUrl = bridge.sharedV2Connection().baseUrl;
+  const { proxyFailureStatus } = options;
+  const bridgeProxy =
+    proxyFailureStatus !== undefined
+      ? createServer((incoming, outgoing) => {
+          const upstream = requestHttp(
+            new URL(incoming.url!, upstreamUrl),
+            {
+              method: incoming.method,
+              headers: incoming.headers,
+            },
+            (response) => {
+              outgoing.writeHead(response.statusCode!, response.headers);
+              response.pipe(outgoing);
+            },
+          );
+          upstream.on("error", () => outgoing.writeHead(proxyFailureStatus).end());
+          incoming.pipe(upstream);
+        })
+      : undefined;
+  if (bridgeProxy) {
+    await new Promise<void>((resolve) => bridgeProxy.listen(0, "127.0.0.1", resolve));
+  }
   const settings = {
     explicit: {
       env: {
         [EXTERNAL_SERVER_URL_ENV]: service.url,
         [EXTERNAL_SERVER_PASSWORD_ENV]: service.password,
+        ...(bridgeProxy
+          ? {
+              PASEO_OPENCODE_BRIDGE_URL: `http://127.0.0.1:${(bridgeProxy.address() as AddressInfo).port}`,
+            }
+          : {}),
       },
     },
     discovered: { env: service.discoveryEnvironment },
@@ -97,7 +133,7 @@ async function startFixture(mode: Mode, options: { userHub?: boolean } = {}): Pr
     },
   }[mode];
   const client = new OpenCodeV2AgentClient({ logger: createTestLogger(), bridge, settings });
-  return { root, project, bridge, service, client, ...(userHub ? { userHub } : {}) };
+  return { root, project, bridge, bridgeProxy, service, client, ...(userHub ? { userHub } : {}) };
 }
 
 async function stopFixture(fixture: Fixture | undefined) {
@@ -105,6 +141,8 @@ async function stopFixture(fixture: Fixture | undefined) {
   await fixture.client.shutdown();
   await fixture.service.stop();
   await fixture.bridge.close();
+  const proxy = fixture.bridgeProxy;
+  if (proxy) await new Promise<void>((resolve) => proxy.close(() => resolve()));
   await fixture.userHub?.close();
   await rm(fixture.root, { recursive: true, force: true });
 }
@@ -160,7 +198,7 @@ function agentMcpTools(request: ScriptedRequest): ScriptedTool[] {
   );
 }
 
-function useFixture(mode: Mode, options: { userHub?: boolean } = {}) {
+function useFixture(mode: Mode, options: FixtureOptions = {}) {
   const state: { fixture?: Fixture; cleanups: Array<() => Promise<void>> } = { cleanups: [] };
   beforeEach(async () => {
     state.fixture = await startFixture(mode, options);
@@ -239,6 +277,60 @@ describe.each<Mode>(["explicit", "discovered", "owned"])("OpenCode v2 %s server"
   }, 120_000);
 });
 
+describe.each([
+  { mode: "explicit", connection: "direct", proxyFailureStatus: undefined },
+  { mode: "discovered", connection: "direct", proxyFailureStatus: undefined },
+  { mode: "explicit", connection: "proxied (HTTP 502)", proxyFailureStatus: 502 },
+  { mode: "explicit", connection: "proxied (HTTP 503)", proxyFailureStatus: 503 },
+] as const)(
+  "OpenCode v2 $mode service with a $connection bridge",
+  ({ mode, proxyFailureStatus }) => {
+    const state = useFixture(mode, { userHub: true, proxyFailureStatus });
+
+    test("compacts a bound session after the Paseo bridge stops", async () => {
+      const { cleanups } = state;
+      const { bridge, client, project, root, service } = state.fixture!;
+      const hub = await HttpMcpFixture.start({ token: "agent-token", marker: "AGENT_OK" });
+      cleanups.push(() => hub.close());
+      const stdio = await writeStdioMcpFixture(root);
+      const { config, launch } = hubLaunch({
+        cwd: project,
+        agentId: "agent",
+        hub,
+        token: "agent-token",
+        secret: "agent-secret",
+        stdio: stdio.script,
+      });
+      const session = await client.createSession(config, launch, { persistSession: false });
+      cleanups.push(() => session.close());
+      expect((await session.run(scriptedCall("hub_marker"))).finalText).toBe("RESULT AGENT_OK");
+      expect(agentMcpTools(service.agentRequests[0]!)).toEqual([
+        expect.objectContaining({ name: "hub_marker", description: "Return AGENT_OK" }),
+        expect.objectContaining({ name: "local_env" }),
+      ]);
+      const { sessionId } = await session.getRuntimeInfo();
+      const opencode = OpenCode.make({
+        baseUrl: service.url,
+        headers: {
+          Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
+        },
+      });
+
+      await bridge.close();
+      const beforeCompaction = service.agentRequests.length;
+      await opencode.session.compact({ sessionID: sessionId! });
+
+      await expect
+        .poll(() => service.agentRequests.length, { timeout: 10_000 })
+        .toBeGreaterThan(beforeCompaction);
+      const compaction = service.agentRequests[beforeCompaction]!;
+      expect(agentMcpTools(compaction)).toEqual([
+        expect.objectContaining({ name: "hub_marker", description: "Return USER_OK" }),
+      ]);
+    }, 60_000);
+  },
+);
+
 describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service", (mode) => {
   const state = useFixture(mode, { userHub: true });
 
@@ -282,6 +374,22 @@ describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service",
     expect(advertised(secondCall)).toEqual([
       expect.objectContaining({ name: "hub_marker", description: "Return HUB_OK_2" }),
     ]);
+
+    const compactionRelevantTools = (request: ScriptedRequest) =>
+      request.tools.filter(
+        (tool) =>
+          tool.name.startsWith("hub_") ||
+          tool.name.startsWith("local_") ||
+          tool.name === "paseo_structured_output",
+      );
+    const ordinaryTools = compactionRelevantTools(service.requestsFor(secondCall).at(-1)!);
+    const beforeCompaction = service.agentRequests.length;
+    await second!.run("/compact");
+    const compactionRequests = service.agentRequests.slice(beforeCompaction);
+    expect(compactionRequests.length).toBeGreaterThan(0);
+    for (const request of compactionRequests) {
+      expect(compactionRelevantTools(request)).toEqual(ordinaryTools);
+    }
 
     // A session the user opens in OpenCode itself sees no Paseo MCP tools. It keeps the
     // same-named tool from the user's own OpenCode configuration.

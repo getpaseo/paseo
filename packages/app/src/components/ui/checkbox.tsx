@@ -1,4 +1,4 @@
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -16,6 +16,21 @@ export function Checkbox({ checked }: { checked: boolean }) {
       {checked ? <ThemedCheck size={14} uniProps={checkedIconMapping} /> : null}
     </View>
   );
+}
+
+/** React Native Web checkboxes need an explicit Space handler when built on Pressable. */
+export function useCheckboxSpaceKey(onToggle: () => void, disabled: boolean) {
+  return useMemo(() => {
+    if (!isWeb || disabled) return {};
+    return {
+      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
+        if (event.key === " " || event.key === "Spacebar") {
+          event.preventDefault?.();
+          onToggle();
+        }
+      },
+    };
+  }, [disabled, onToggle]);
 }
 
 interface HoverState {
@@ -48,18 +63,7 @@ export function CheckboxRow({
     ({ hovered }: HoverState) => [style, hovered && !disabled ? styles.hovered : null],
     [disabled, style],
   );
-  const keyProps = useMemo(() => {
-    if (!isWeb || disabled) return {};
-    return {
-      // React Native Web's Pressable activates Space only for role="button", not checkbox.
-      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
-        if (event.key === " " || event.key === "Spacebar") {
-          event.preventDefault?.();
-          onToggle();
-        }
-      },
-    };
-  }, [disabled, onToggle]);
+  const keyProps = useCheckboxSpaceKey(onToggle, disabled);
 
   return (
     <PressHighlight

@@ -31,13 +31,16 @@ export const PluginRegistryArtifactSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 /**
- * Listing text in other languages, keyed by language tag such as `zh-CN`. A missing field falls back
- * to the English `name` or `description`, which stay required so older clients keep working.
+ * Listing text and media in other languages, keyed by language tag such as `zh-CN`. Missing fields
+ * fall back to the English `name`, `description`, or `media`, which stay required so older clients
+ * keep working.
  */
-export const PluginListingTranslationsSchema = z.record(
-  z.string(),
-  z.object({ name: z.string().optional(), description: z.string().optional() }),
-);
+export const PluginListingTranslationSchema = z.object({
+  name: z.string().optional(),
+  description: z.string().optional(),
+  media: z.array(z.string().url()).optional(),
+});
+export const PluginListingTranslationsSchema = z.record(z.string(), PluginListingTranslationSchema);
 export const PluginActionLinkSchema = z.object({
   label: z.string().min(1),
   url: z.string().url(),
@@ -146,6 +149,118 @@ const VIDEO_EXTENSIONS = new Set(["mp4", "webm"]);
 export function pluginMediaKind(url: string): "image" | "video" {
   const extension = new URL(url).pathname.split(".").pop()?.toLowerCase() ?? "";
   return VIDEO_EXTENSIONS.has(extension) ? "video" : "image";
+}
+
+type PluginListingTranslation = z.infer<typeof PluginListingTranslationSchema>;
+
+function translationBaseTag(locale: string): string {
+  return locale.split("-")[0] ?? locale;
+}
+
+function isEnglishLocale(locale: string): boolean {
+  return translationBaseTag(locale).toLowerCase() === "en";
+}
+
+interface TranslationFieldLookup<T> {
+  plugin: Pick<PluginListing, "translations">;
+  locale: string;
+  pick: (entry: PluginListingTranslation) => T | undefined;
+}
+
+function resolveTranslationField<T>({
+  plugin,
+  locale,
+  pick,
+}: TranslationFieldLookup<T>): T | undefined {
+  if (isEnglishLocale(locale)) return undefined;
+  const translations = plugin.translations;
+  if (!translations) return undefined;
+  const exact = translations[locale];
+  if (exact) {
+    const value = pick(exact);
+    if (value !== undefined) return value;
+  }
+  const base = translationBaseTag(locale);
+  if (base !== locale) {
+    const baseEntry = translations[base];
+    if (baseEntry) {
+      const value = pick(baseEntry);
+      if (value !== undefined) return value;
+    }
+  }
+  return undefined;
+}
+
+function isAllowedImageUrl(url: string, isAllowedUrl?: (url: string) => boolean): boolean {
+  if (isAllowedUrl && !isAllowedUrl(url)) return false;
+  try {
+    return pluginMediaKind(url) === "image";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Listing name and description in `locale`: exact tag -> base tag -> default English.
+ * English locales (`en`, `en-*`) always resolve to the default listing fields.
+ */
+export function pluginLocalizedText(
+  plugin: Pick<PluginListing, "name" | "description" | "translations">,
+  locale: string,
+): { name: string; description: string } {
+  return {
+    name: resolveTranslationField({ plugin, locale, pick: (entry) => entry.name }) ?? plugin.name,
+    description:
+      resolveTranslationField({ plugin, locale, pick: (entry) => entry.description }) ??
+      plugin.description,
+  };
+}
+
+/**
+ * Listing media in `locale`: exact tag -> base tag -> default `media`.
+ * English locales (`en`, `en-*`) and empty localized arrays always return default `media`.
+ */
+export function pluginLocalizedMedia(
+  plugin: Pick<PluginListing, "media" | "translations">,
+  locale: string,
+): string[] {
+  const localized = resolveTranslationField({ plugin, locale, pick: (entry) => entry.media });
+  return localized && localized.length > 0 ? localized : plugin.media;
+}
+
+export interface PluginFirstMediaImageOptions {
+  plugin: Pick<PluginListing, "media" | "translations">;
+  locale: string;
+  isAllowedUrl?: (url: string) => boolean;
+}
+
+/**
+ * First image URL for card thumbnails and social previews in `locale`. Falls back to default
+ * `media`'s first image if localized `media` has no allowed image (such as a video-only entry).
+ */
+export function pluginFirstMediaImage({
+  plugin,
+  locale,
+  isAllowedUrl,
+}: PluginFirstMediaImageOptions): string | undefined {
+  const localized = pluginLocalizedMedia(plugin, locale);
+  const localizedImage = localized.find((url) => isAllowedImageUrl(url, isAllowedUrl));
+  if (localizedImage) return localizedImage;
+  if (localized === plugin.media) return undefined;
+  return plugin.media.find((url) => isAllowedImageUrl(url, isAllowedUrl));
+}
+
+/** Whether `url` appears in default `media` or any localized `translations[locale].media`. */
+export function pluginHasMediaUrl(
+  plugin: Pick<PluginListing, "media" | "translations">,
+  url: string,
+): boolean {
+  if (plugin.media.includes(url)) return true;
+  if (!plugin.translations) return false;
+  for (const translation of Object.values(plugin.translations)) {
+    if (translation.media?.includes(url)) return true;
+  }
+  return false;
 }
 export const PublishedPluginDetailSchema = PublishedPluginSchema.extend({
   readme: z.string(),
@@ -330,14 +445,139 @@ export function pluginSafeLinks(
   return links;
 }
 
-/** Every author-declared funding/sponsor link with a valid https:// URL. */
+export const KNOWN_PLUGIN_FUNDING_PLATFORMS = [
+  "github",
+  "kofi",
+  "buymeacoffee",
+  "opencollective",
+  "patreon",
+  "polar",
+  "liberapay",
+  "paypal",
+] as const;
+
+export type KnownPluginFundingPlatform = (typeof KNOWN_PLUGIN_FUNDING_PLATFORMS)[number];
+
+export interface ResolvedPluginFundingLink {
+  url: string;
+  platform?: KnownPluginFundingPlatform;
+  label?: string;
+}
+
+const FUNDING_PLATFORM_ALIASES = new Map<string, KnownPluginFundingPlatform>([
+  ["github", "github"],
+  ["githubsponsors", "github"],
+  ["gh", "github"],
+  ["ghsponsors", "github"],
+  ["kofi", "kofi"],
+  ["buymeacoffee", "buymeacoffee"],
+  ["bmc", "buymeacoffee"],
+  ["opencollective", "opencollective"],
+  ["oc", "opencollective"],
+  ["patreon", "patreon"],
+  ["polar", "polar"],
+  ["polarsh", "polar"],
+  ["liberapay", "liberapay"],
+  ["paypal", "paypal"],
+  ["paypalme", "paypal"],
+]);
+
+const CASE_INSENSITIVE_FUNDING_HOSTS = new Set([
+  "github.com",
+  "ko-fi.com",
+  "buymeacoffee.com",
+  "buymeacoff.ee",
+  "opencollective.com",
+  "patreon.com",
+  "polar.sh",
+  "liberapay.com",
+  "paypal.me",
+  "paypal.com",
+]);
+
+function inferPluginFundingPlatformFromUrl(url: string): KnownPluginFundingPlatform | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  if (host === "github.com") {
+    const segments = path.split("/").filter(Boolean);
+    return segments[0] === "sponsors" && segments.length >= 2 ? "github" : undefined;
+  }
+  if (host === "ko-fi.com") return "kofi";
+  if (host === "buymeacoffee.com" || host === "buymeacoff.ee") return "buymeacoffee";
+  if (host === "opencollective.com") return "opencollective";
+  if (host === "patreon.com") return "patreon";
+  if (host === "polar.sh") return "polar";
+  if (host === "liberapay.com") return "liberapay";
+  if (host === "paypal.me") return "paypal";
+  if (
+    host === "paypal.com" &&
+    (path.startsWith("/paypalme/") ||
+      path.startsWith("/donate") ||
+      path.startsWith("/cgi-bin/webscr"))
+  ) {
+    return "paypal";
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a funding platform identifier to a recognized platform key, falling back to URL host/path
+ * detection when the platform string is absent, generic, or from a custom/older registry.
+ */
+export function normalizePluginFundingPlatform(
+  platform: string | undefined,
+  url?: string,
+): KnownPluginFundingPlatform | undefined {
+  const key =
+    platform
+      ?.trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "") ?? "";
+  const aliased = key ? FUNDING_PLATFORM_ALIASES.get(key) : undefined;
+  if (aliased) return aliased;
+  if (url) return inferPluginFundingPlatformFromUrl(url);
+  return undefined;
+}
+
+function canonicalFundingUrlKey(url: string): string {
+  const parsed = new URL(url);
+  const hostname = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const host = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+  const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+  const path = CASE_INSENSITIVE_FUNDING_HOSTS.has(hostname)
+    ? trimmedPath.toLowerCase()
+    : trimmedPath;
+  return `${host}${path}${parsed.search}${parsed.hash}`;
+}
+
+/**
+ * Every valid https:// funding/sponsor link, normalized to known platform keys and deduplicated
+ * by canonical URL in first-seen order.
+ */
 export function pluginFundingLinks(
   plugin: Pick<PluginListing, "funding">,
-): Array<{ url: string; platform?: string; label?: string }> {
-  const links: Array<{ url: string; platform?: string; label?: string }> = [];
+): ResolvedPluginFundingLink[] {
+  const seen = new Set<string>();
+  const links: ResolvedPluginFundingLink[] = [];
   for (const entry of plugin.funding ?? []) {
     const safeUrl = pluginSafeHttpsUrl(entry.url);
-    if (safeUrl) links.push({ url: safeUrl, platform: entry.platform, label: entry.label });
+    if (!safeUrl) continue;
+    const dedupKey = canonicalFundingUrlKey(safeUrl);
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const platform = normalizePluginFundingPlatform(entry.platform, safeUrl);
+    const label = entry.label?.trim() || undefined;
+    links.push({
+      url: safeUrl,
+      ...(platform ? { platform } : {}),
+      ...(label ? { label } : {}),
+    });
   }
   return links;
 }

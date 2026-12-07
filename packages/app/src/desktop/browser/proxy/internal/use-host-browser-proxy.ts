@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getIsElectron } from "@/constants/platform";
-import { getDesktopHost, type DesktopBrowserProxyStatus } from "@/desktop/host";
+import type { DesktopBrowserProxyStatus } from "@/desktop/host";
+import { getBrowserProfilePartition } from "@/desktop/browser/profiles";
 import { resolveBrowserRoutingMode, type BrowserRoutingMode } from "@/desktop/browser/store";
-import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
+import { useHosts } from "@/runtime/host-runtime";
 import { normalizeHostLabel } from "@/types/host-connection";
 import {
   ensureHostBrowserProxy,
   getCachedBrowserProxyStatus,
+  getHostBrowserRoutingSnapshot,
   installBrowserProxyRendererBridge,
   subscribeBrowserProxyStatus,
+  subscribeHostBrowserRouting,
 } from "./bridge";
-import { classifyHostBrowserRouting, routedOriginServerId, toBrowserRoutingHost } from "./classify";
+import type { HostBrowserRouting } from "./classify";
 
 export type BrowserProxyPaneState =
   | {
@@ -50,32 +52,35 @@ export type BrowserProxyPaneState =
       retry: () => void;
     };
 
-function hasPreparedHostPartition(
+/** The profile's host partition, once main has bound its session to the host's SOCKS5 port. */
+function readPreparedHostPartition(
   snapshot: ReturnType<typeof getCachedBrowserProxyStatus>,
-): snapshot is NonNullable<ReturnType<typeof getCachedBrowserProxyStatus>> & {
-  partition: string;
-  socksPort: number;
-} {
-  return Boolean(snapshot?.partition && snapshot.socksPort !== null);
+  profileSlug: string,
+): string | null {
+  if (
+    !snapshot ||
+    snapshot.socksPort === null ||
+    !Object.hasOwn(snapshot.profilePartitions, profileSlug)
+  ) {
+    return null;
+  }
+  return snapshot.profilePartitions[profileSlug] ?? null;
 }
 
 function resolveRemoteUnavailablePaneState(
-  support: Exclude<
-    Extract<ReturnType<typeof classifyHostBrowserRouting>, { kind: "remote" }>["support"],
-    "supported"
-  >,
+  support: Exclude<Extract<HostBrowserRouting, { kind: "remote" }>["support"], "supported">,
   hostLabel: string,
-  proxyStatusSnapshot: ReturnType<typeof getCachedBrowserProxyStatus>,
+  preparedPartition: string | null,
 ): BrowserProxyPaneState {
-  // Once Electron main has verified and bound this host's fixed SOCKS5 partition,
-  // keep the webview mounted across transient host disconnects/reconnects so SPA
-  // state, forms, scroll, and DevTools survive. Requests still fail closed at the
-  // local SOCKS5 listener while the tunnel is down.
+  // Once Electron main has verified and bound this profile's session to the host's
+  // fixed SOCKS5 port, keep the webview mounted across transient host
+  // disconnects/reconnects so SPA state, forms, scroll, and DevTools survive.
+  // Requests still fail closed at the local SOCKS5 listener while the tunnel is down.
   const isTransientDisconnect = support === "host_connecting" || support === "host_offline";
-  if (isTransientDisconnect && hasPreparedHostPartition(proxyStatusSnapshot)) {
+  if (isTransientDisconnect && preparedPartition) {
     return {
       kind: "ready",
-      partition: proxyStatusSnapshot.partition,
+      partition: preparedPartition,
       isRemoteHost: true,
       effectiveRoutingMode: "host",
       hostLabel,
@@ -109,9 +114,9 @@ function resolvePreparedHostPaneStatus(
 }
 
 export function resolveBrowserProxyPaneState(input: {
-  routing: ReturnType<typeof classifyHostBrowserRouting>;
+  routing: HostBrowserRouting;
   effectiveRoutingMode: BrowserRoutingMode;
-  localPartition: string;
+  profileSlug: string;
   hostLabel: string;
   proxyStatusSnapshot: ReturnType<typeof getCachedBrowserProxyStatus>;
   ensureError: string | null;
@@ -120,7 +125,7 @@ export function resolveBrowserProxyPaneState(input: {
   const {
     routing,
     effectiveRoutingMode,
-    localPartition,
+    profileSlug,
     hostLabel,
     proxyStatusSnapshot,
     ensureError,
@@ -130,7 +135,7 @@ export function resolveBrowserProxyPaneState(input: {
   if (routing.kind === "local" || effectiveRoutingMode === "local") {
     return {
       kind: "ready",
-      partition: localPartition,
+      partition: getBrowserProfilePartition(profileSlug),
       isRemoteHost: routing.kind === "remote",
       effectiveRoutingMode: "local",
       hostLabel,
@@ -138,17 +143,18 @@ export function resolveBrowserProxyPaneState(input: {
     };
   }
 
+  const preparedPartition = readPreparedHostPartition(proxyStatusSnapshot, profileSlug);
   if (routing.support !== "supported") {
-    return resolveRemoteUnavailablePaneState(routing.support, hostLabel, proxyStatusSnapshot);
+    return resolveRemoteUnavailablePaneState(routing.support, hostLabel, preparedPartition);
   }
 
-  // Once the fixed-port SOCKS5 session partition is verified (socksPort !== null),
-  // keep the webview mounted even if a background poll (e.g. HMR) left the cached
-  // tunnel status in "error" or "reconnecting" while the host reconnects.
-  if (hasPreparedHostPartition(proxyStatusSnapshot)) {
+  // Once the profile's session is bound to the fixed-port SOCKS5 proxy, keep the
+  // webview mounted even if a background poll (e.g. HMR) left the cached tunnel
+  // status in "error" or "reconnecting" while the host reconnects.
+  if (proxyStatusSnapshot && preparedPartition) {
     return {
       kind: "ready",
-      partition: proxyStatusSnapshot.partition,
+      partition: preparedPartition,
       isRemoteHost: true,
       effectiveRoutingMode: "host",
       hostLabel,
@@ -181,27 +187,19 @@ export function resolveBrowserProxyPaneState(input: {
 export function useHostBrowserProxy(input: {
   serverId: string;
   routingMode?: BrowserRoutingMode;
+  profileSlug: string;
 }): BrowserProxyPaneState {
-  const { serverId, routingMode } = input;
+  const { serverId, routingMode, profileSlug } = input;
   const hosts = useHosts();
   const host = useMemo(
     () => hosts.find((entry) => entry.serverId === serverId) ?? null,
     [hosts, serverId],
   );
   const hostLabel = normalizeHostLabel(host?.label, serverId);
-  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  // A routed host's tunnel runs through its origin host, so the origin's connection
-  // and features gate it too.
-  const originServerId = routedOriginServerId(runtimeSnapshot?.activeConnection ?? null);
-  const originProfile = useMemo(
-    () =>
-      originServerId ? (hosts.find((entry) => entry.serverId === originServerId) ?? null) : null,
-    [hosts, originServerId],
-  );
-  const originSnapshot = useHostRuntimeSnapshot(originServerId ?? "");
-  const originServerInfo = useSessionStore((state) =>
-    originServerId ? (state.sessions[originServerId]?.serverInfo ?? null) : null,
+  const routing = useSyncExternalStore(
+    useCallback((onChange) => subscribeHostBrowserRouting(serverId, onChange), [serverId]),
+    () => getHostBrowserRoutingSnapshot(serverId),
+    () => getHostBrowserRoutingSnapshot(serverId),
   );
 
   const proxyStatusSnapshot = useSyncExternalStore(
@@ -211,32 +209,10 @@ export function useHostBrowserProxy(input: {
   );
 
   const [retryCounter, setRetryCounter] = useState(0);
+  // A retry replaces the host tunnel once. Later runs (another profile on the same host)
+  // reuse the tunnel that other tabs on this host share.
+  const reconnectedRetryRef = useRef(0);
   const [ensureError, setEnsureError] = useState<string | null>(null);
-
-  const routing = useMemo(
-    () =>
-      classifyHostBrowserRouting({
-        ...toBrowserRoutingHost({ serverId, profile: host, snapshot: runtimeSnapshot, serverInfo }),
-        origin: originServerId
-          ? toBrowserRoutingHost({
-              serverId: originServerId,
-              profile: originProfile,
-              snapshot: originSnapshot,
-              serverInfo: originServerInfo,
-            })
-          : null,
-      }),
-    [
-      host,
-      originProfile,
-      originServerId,
-      originServerInfo,
-      originSnapshot,
-      runtimeSnapshot,
-      serverId,
-      serverInfo,
-    ],
-  );
 
   const effectiveRoutingMode = resolveBrowserRoutingMode(
     { routingMode },
@@ -261,10 +237,13 @@ export function useHostBrowserProxy(input: {
     installBrowserProxyRendererBridge();
     setEnsureError(null);
 
+    const forceReconnect = retryCounter > reconnectedRetryRef.current;
+    reconnectedRetryRef.current = retryCounter;
     void ensureHostBrowserProxy({
       serverId,
       target: supportedTarget,
-      forceReconnect: retryCounter > 0,
+      profileSlug,
+      forceReconnect,
     })
       .then((snapshot) => {
         if (cancelled) return undefined;
@@ -285,13 +264,12 @@ export function useHostBrowserProxy(input: {
     };
     // targetKey serializes supportedTarget deterministically.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveRoutingMode, retryCounter, serverId, targetKey]);
+  }, [effectiveRoutingMode, profileSlug, retryCounter, serverId, targetKey]);
 
-  const localPartition = getDesktopHost()?.browser?.profilePartition ?? "persist:paseo-browser";
   return resolveBrowserProxyPaneState({
     routing,
     effectiveRoutingMode,
-    localPartition,
+    profileSlug,
     hostLabel,
     proxyStatusSnapshot,
     ensureError,

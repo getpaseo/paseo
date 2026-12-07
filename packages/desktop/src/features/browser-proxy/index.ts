@@ -2,17 +2,12 @@ import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
 import {
-  getHostBrowserProxyPartition,
-  isHostBrowserProxyPartition,
-  PASEO_BROWSER_HOST_PARTITION_PREFIX,
-} from "./partition.js";
-import {
   createBrowserProxyManager,
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
-import { parseBrowserProxyTarget, type BrowserProxyTarget } from "./internal/target.js";
+import { parseBrowserProxyTarget } from "./internal/target.js";
 import {
   openTunnelWireConnection,
   type LocalCredentialReader,
@@ -20,14 +15,10 @@ import {
 
 export {
   createBrowserProxyManager,
-  getHostBrowserProxyPartition,
-  isHostBrowserProxyPartition,
   parseBrowserProxyTarget,
-  PASEO_BROWSER_HOST_PARTITION_PREFIX,
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
-  type BrowserProxyTarget,
 };
 
 const TICKET_REQUEST_TIMEOUT_MS = 10_000;
@@ -126,9 +117,13 @@ export function createElectronBrowserProxyController(deps: {
       if (!target) {
         throw new Error("Invalid browser proxy target");
       }
+      if (rawInput.profileSlug !== undefined && typeof rawInput.profileSlug !== "string") {
+        throw new Error("Invalid browser proxy profile");
+      }
       return await manager.ensureHostProxy({
         serverId: rawInput.serverId,
         target,
+        ...(rawInput.profileSlug !== undefined ? { profileSlug: rawInput.profileSlug } : {}),
         forceReconnect: rawInput.forceReconnect === true,
       });
     });

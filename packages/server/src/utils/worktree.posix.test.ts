@@ -120,6 +120,64 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       rmSync(tempDir, { recursive: true, force: true });
     });
 
+    it("branches from the fresh remote tip for a bare base name", async () => {
+      const remote = join(tempDir, "remote.git");
+      execFileSync("git", ["clone", "--bare", repoDir, remote]);
+      execFileSync("git", ["remote", "add", "origin", remote], { cwd: repoDir });
+      execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+      const writer = join(tempDir, "writer");
+      execFileSync("git", ["clone", remote, writer]);
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: writer });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: writer });
+      writeFileSync(join(writer, "new.txt"), "fresh\n");
+      execFileSync("git", ["add", "new.txt"], { cwd: writer });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "remote tip"], {
+        cwd: writer,
+      });
+      execFileSync("git", ["push", "origin", "main"], { cwd: writer });
+
+      const result = await createLegacyWorktreeForTest({
+        branchName: "fresh-base",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "fresh-base",
+        paseoHome,
+      });
+      expect(existsSync(join(result.worktreePath, "new.txt"))).toBe(true);
+      expect(await readPaseoWorktreeMetadata(result.worktreePath)).toMatchObject({
+        baseRef: "refs/remotes/origin/main",
+      });
+    });
+
+    it.each(["tag", "commit"])("creates and compares a worktree from a %s base", async (kind) => {
+      execFileSync("git", ["tag", "-a", "v1", "-m", "version one"], { cwd: repoDir });
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      const requested = kind === "tag" ? "v1" : commit.slice(0, 12);
+      const expected = kind === "tag" ? "refs/tags/v1" : commit;
+      const result = await createWorktreePrimitive({
+        cwd: repoDir,
+        worktreeSlug: "ref-base",
+        paseoHome,
+        source: { kind: "branch-off", baseBranch: requested, branchName: "feature/ref-base" },
+      });
+      expect(await readPaseoWorktreeMetadata(result.worktreePath)).toMatchObject({
+        baseRef: expected,
+      });
+      writeFileSync(join(result.worktreePath, "change.txt"), "feature work\n");
+      execFileSync("git", ["add", "change.txt"], { cwd: result.worktreePath });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature"], {
+        cwd: result.worktreePath,
+      });
+      const diff = await getCheckoutDiff(result.worktreePath, { mode: "base" }, { paseoHome });
+      expect(diff.diff).toContain("+feature work");
+      await expect(mergeToBase(result.worktreePath, {}, { paseoHome })).rejects.toThrow(
+        "No local merge target is recorded",
+      );
+    });
+
     it("creates a worktree for the current branch (main)", async () => {
       const projectHash = await deriveWorktreeProjectHash(repoDir);
       const result = await createLegacyWorktreeForTest({
@@ -301,7 +359,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
           baseRef: "main",
           aheadBehind: { ahead: 1, behind: 0 },
         });
-        expect(result.comparisonBaseRef).toBe("main");
+        expect(result.comparisonBaseRef).toBe("refs/heads/main");
       },
     );
 
@@ -359,7 +417,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       });
       const diff = await getCheckoutDiff(created.worktreePath, { mode: "base" }, { paseoHome });
       expect(diff.diff).toContain("+feature change");
-      expect(created.comparisonBaseRef).toBe("master");
+      expect(created.comparisonBaseRef).toBe("refs/heads/master");
     });
 
     it("falls back to the currently checked out branch when no default branch can be resolved", async () => {
