@@ -348,6 +348,38 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
   });
 
+  it("offers to allow a plugin blocked on this device", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "Blocked panel"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+
+    const allow = mounted.container.querySelector('[data-testid="plugin-panel-execution-allow"]');
+    expect(allow).toBeInstanceOf(HTMLElement);
+    await act(async () => {
+      (allow as HTMLElement).click();
+    });
+    expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, "test-plugin")).toBe(
+      "approved",
+    );
+  });
+
   it("validates and applies schema defaults when rendering a restored tab target", async () => {
     const plugin = installPluginWithBundle(`(function(require) {
       const React = require("react");
