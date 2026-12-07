@@ -1,7 +1,9 @@
-import { spawnSync, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { runGradle } from "./gradlew.mjs";
+import { runCommand } from "./run-command.mjs";
 
 const target = process.argv[2] ?? "universal";
 const architectures = {
@@ -25,18 +27,12 @@ const env = {
       ? "-dirty"
       : ""),
 };
-function run(command, args, cwd) {
-  const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
-}
-run("npm", ["run", "build:app-deps"], root);
-run("npx", ["expo", "prebuild", "--platform", "android", "--no-install"], app);
+runCommand("npm", ["run", "build:app-deps"], { cwd: root, env });
+runCommand("npx", ["expo", "prebuild", "--platform", "android", "--no-install"], { cwd: app, env });
 // Gradle does not track Metro's environment flags. Always regenerate the JS artifact
 // so a previous ordinary release cannot silently bypass the profiling renderer.
 rmSync(path.join(app, "android/app/build/generated/assets"), { recursive: true, force: true });
-run(
-  "./gradlew",
+runGradle(
   [
     "assembleRelease",
     "--no-daemon",
@@ -44,7 +40,7 @@ run(
     "-Dorg.gradle.parallel=false",
     `-PreactNativeArchitectures=${architectures}`,
   ],
-  path.join(app, "android"),
+  { cwd: path.join(app, "android"), env },
 );
 const destination = path.join(root, `artifacts/paseo-dogfood-${target}.apk`);
 mkdirSync(path.dirname(destination), { recursive: true });
