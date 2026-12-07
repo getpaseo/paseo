@@ -4,6 +4,7 @@ export interface BuildProjectPickerOptionsInput {
   recommendedPaths: string[];
   serverPaths: string[];
   query: string;
+  exactMatchPath?: string;
 }
 
 export interface ProjectPickerPathOption {
@@ -44,5 +45,12 @@ export function buildProjectPickerOptions(
     return suggestions;
   }
 
+  const { exactMatchPath } = input;
+  if (exactMatchPath && suggestedPaths.includes(exactMatchPath)) {
+    return [
+      { kind: "suggestion", path: exactMatchPath },
+      ...suggestions.filter((option) => option.path !== exactMatchPath),
+    ];
+  }
   return [{ kind: "path", path: trimmedQuery }, ...suggestions];
 }

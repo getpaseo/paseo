@@ -138,6 +138,30 @@ const SourceSchema = z.object({
     expect(validateWSOutboundMessage({ type: "not_a_message" }).success).toBe(false);
   });
 
+  it("preserves an exact match on a directory suggestion entry", () => {
+    const envelope = {
+      type: "session",
+      message: {
+        type: "directory_suggestions_response",
+        payload: {
+          directories: ["/home/dev/project", "/home/dev/project-copy"],
+          entries: [
+            { path: "/home/dev/project", kind: "directory", exactMatch: true },
+            { path: "/home/dev/project-copy", kind: "directory" },
+          ],
+          error: null,
+          requestId: "directory-suggestions-request",
+        },
+      },
+    };
+
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: envelope,
+      skipped: [],
+    });
+  });
+
   it("accepts project config responses with and without setup commit status", () => {
     const payload = {
       requestId: "project-config-read",

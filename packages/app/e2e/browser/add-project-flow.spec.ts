@@ -238,6 +238,35 @@ test.describe("Add project sheet", () => {
     await expectProjectHasNoWorkspaces(projectId);
   });
 
+  test("a home-relative exact directory appears once and opens from the suggestion", async ({
+    page,
+    projectPickerFixture,
+  }) => {
+    const { projectPath, projectName } = projectPickerFixture;
+    const query = `~/${path.relative(homedir(), projectPath).split(path.sep).join("/")}`;
+    await gotoAppShell(page);
+    await openAddProjectFlow(page);
+    await addProjectFlowInput(page).fill(query);
+
+    const suggestion = page.getByTestId(
+      `add-project-flow-folder-${encodeURIComponent(projectPath)}`,
+    );
+    await expect(suggestion).toBeVisible({ timeout: 30_000 });
+    await expect(
+      page.getByTestId(`add-project-flow-folder-${encodeURIComponent(query)}`),
+    ).toHaveCount(0);
+    await page.keyboard.press("Enter");
+
+    const projectId = await expectOpenedProject(page, projectName);
+    projectPickerFixture.rememberProjectId(projectId);
+    await expectNewWorkspaceForAddedProject(page, {
+      serverId: getServerId(),
+      projectId,
+      projectName,
+      projectPath,
+    });
+  });
+
   test("keyboard navigation keeps the selected row inside the visible results", async ({
     page,
   }) => {

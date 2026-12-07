@@ -272,6 +272,68 @@ describe("searchDirectoryEntries", () => {
     );
   });
 
+  it("marks a resolved home-relative directory but leaves its prefix match unmarked", async () => {
+    const common = {
+      root: searchRoot,
+      pathFormat: "absolute" as const,
+      pathQueryPolicy: "rooted" as const,
+      rootAliases: ["~"],
+      limit: 1,
+    };
+    const directory = { path: path.join(searchRoot, "projects"), kind: "directory" };
+
+    await expect(searchDirectoryEntries({ ...common, query: "~/projects" })).resolves.toStrictEqual(
+      [{ ...directory, exactMatch: true }],
+    );
+    await expect(searchDirectoryEntries({ ...common, query: "~/project" })).resolves.toStrictEqual([
+      directory,
+    ]);
+  });
+
+  it.for(["~\\projects", "~/missing/../projects"])(
+    "suggests a normalized path without confirming %s",
+    async (query) => {
+      const entries = await searchDirectoryEntries({
+        root: searchRoot,
+        query,
+        pathFormat: "relative",
+        pathQueryPolicy: "rooted",
+        rootAliases: ["~"],
+        limit: 1,
+      });
+
+      expect(entries).toStrictEqual([{ path: "projects", kind: "directory" }]);
+    },
+  );
+
+  it.skipIf(!isWindows)("does not confirm a drive path after the tilde prefix", async () => {
+    const absolutePath = path.join(searchRoot, "projects").replaceAll("\\", "/");
+    const entries = await searchDirectoryEntries({
+      root: searchRoot,
+      query: `~/${absolutePath}`,
+      pathFormat: "relative",
+      pathQueryPolicy: "rooted",
+      rootAliases: ["~"],
+      limit: 1,
+    });
+
+    expect(entries).toStrictEqual([{ path: "projects", kind: "directory" }]);
+  });
+
+  it.skipIf(isWindows)("does not confirm a POSIX path with a literal backslash", async () => {
+    mkdirSync(path.join(searchRoot, "projects\\paseo-desktop"));
+    const entries = await searchDirectoryEntries({
+      root: searchRoot,
+      query: "~/projects\\paseo-desktop",
+      pathFormat: "relative",
+      pathQueryPolicy: "rooted",
+      rootAliases: ["~"],
+      limit: 1,
+    });
+
+    expect(entries).toStrictEqual([{ path: "projects/paseo-desktop", kind: "directory" }]);
+  });
+
   it("browses an absolute root and an absolute directory ending in a separator", async () => {
     const common = {
       root: configuredSearchRoot,
@@ -292,7 +354,7 @@ describe("searchDirectoryEntries", () => {
         { path: "src", kind: "directory" },
       ],
       projectEntries: [
-        { path: "projects", kind: "directory" },
+        { path: "projects", kind: "directory", exactMatch: true },
         { path: "projects/paseo-desktop", kind: "directory" },
       ],
     });
@@ -314,7 +376,7 @@ describe("searchDirectoryEntries", () => {
     await expect(searchDirectoryEntries({ ...common, query: incompletePath })).resolves.toEqual([]);
 
     const exactEntries = await searchDirectoryEntries({ ...common, query: exactPath });
-    expect(exactEntries[0]).toEqual({ path: exactPath, kind: "directory" });
+    expect(exactEntries[0]).toEqual({ path: exactPath, kind: "directory", exactMatch: true });
     expect(
       exactEntries.every(
         (entry) => entry.path === exactPath || entry.path.startsWith(`${exactPath}${path.sep}`),
@@ -916,7 +978,7 @@ describe("relative typed-entry configuration", () => {
       { path: "packages/app/src/file.ts", kind: "file" },
     ]);
     expect(suffixResults).toEqual([
-      { path: "src/file.ts", kind: "file" },
+      { path: "src/file.ts", kind: "file", exactMatch: true },
       { path: "packages/app/src/file.ts", kind: "file" },
     ]);
   });
@@ -940,9 +1002,26 @@ describe("relative typed-entry configuration", () => {
       {
         path: "plugins/usage-sources/providers/local.ts",
         kind: "file",
+        exactMatch: true,
       },
     ]);
   });
+
+  it.for(["src/components/chat-input.tsx/", "src/components/chat-input.tsx/."])(
+    "suggests the file without confirming the directory spelling %s",
+    async (query) => {
+      const results = await searchRelativeDirectoryEntries({
+        cwd: workspaceDir,
+        query,
+        limit: 1,
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+      });
+
+      expect(results).toStrictEqual([{ path: "src/components/chat-input.tsx", kind: "file" }]);
+    },
+  );
 
   it("suffix mode resolves explicit hidden file paths without broad hidden traversal", async () => {
     const targetPath = path.join(workspaceDir, ".dev", "paseo-home", "daemon.log");
@@ -959,7 +1038,9 @@ describe("relative typed-entry configuration", () => {
       maxEntriesScanned: 1,
     });
 
-    expect(results).toEqual([{ path: ".dev/paseo-home/daemon.log", kind: "file" }]);
+    expect(results).toEqual([
+      { path: ".dev/paseo-home/daemon.log", kind: "file", exactMatch: true },
+    ]);
   });
 
   it("resolves an exact gitignored path while keeping it out of discovery results", async () => {
@@ -986,7 +1067,7 @@ describe("relative typed-entry configuration", () => {
     });
 
     expect({ exactResults, fuzzyResults }).toEqual({
-      exactResults: [{ path: "generated/search-notes.md", kind: "file" }],
+      exactResults: [{ path: "generated/search-notes.md", kind: "file", exactMatch: true }],
       fuzzyResults: [{ path: "docs/search-notes.md", kind: "file" }],
     });
   });
@@ -1019,7 +1100,7 @@ describe("relative typed-entry configuration", () => {
 
       expect({ escaping, staysInside }).toEqual({
         escaping: [],
-        staysInside: [{ path: "inside-link/search-notes.md", kind: "file" }],
+        staysInside: [{ path: "inside-link/search-notes.md", kind: "file", exactMatch: true }],
       });
     },
   );
