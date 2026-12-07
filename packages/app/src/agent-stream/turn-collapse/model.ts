@@ -121,9 +121,11 @@ function findRowsKeptVisible(folded: readonly StreamItem[]): ReadonlySet<string>
   const keptMessageIds = new Set<string>();
   let awaitingAnswer = false;
   for (const item of folded) {
-    if (staysVisibleWhenCollapsed(item)) {
+    const source = item.kind === "plugin" ? item.source : item;
+    const isMidTurnMessage = source?.kind === "user_message";
+    if (isMidTurnMessage || staysVisibleWhenCollapsed(item)) {
       kept.add(item.id);
-      if (item.kind === "user_message") awaitingAnswer = true;
+      if (isMidTurnMessage) awaitingAnswer = true;
       continue;
     }
     if (!getAssistantReply(item)) continue;

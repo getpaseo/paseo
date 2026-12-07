@@ -321,6 +321,25 @@ describe("collapseTurns", () => {
     expect(collapse(tail).tail).toBe(tail);
   });
 
+  it("keeps a plugin-rendered mid-turn message and its answer outside the fold", () => {
+    const steerCard = { ...pluginReply("steer"), source: user("steer") };
+    const tail = [user("prompt"), shell("work"), steerCard, reply("answer"), reply("done")];
+    for (const item of tail) item.turnId = "same-turn";
+    const result = collapse(tail);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      steerCard.id,
+      "answer",
+      "done",
+    ]);
+    expect(result.hostIdByFoldedMessageId.has("steer")).toBe(false);
+    expect(result.hostIdByFoldedMessageId.has("answer")).toBe(false);
+
+    const expanded = collapse(tail, { expandedHostIds: new Set(["prompt"]) });
+    expect([...expanded.nestedItemIds]).toEqual(["work"]);
+  });
+
   it("keeps the answer when a lifecycle event comes between the message and the answer", () => {
     const compaction = {
       kind: "compaction",
