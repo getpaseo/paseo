@@ -1,6 +1,6 @@
 import { useWorkspace, useFileUrl } from "@getpaseo/plugin/client";
 import type { BuiltinFilePanelProps } from "./panels";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
@@ -8,6 +8,9 @@ import { useSessionStore } from "@/stores/session-store";
 import { FileHtmlPreview } from "./html-preview";
 import { FilePanelLoading } from "./loading";
 import { FileMarkdownPreview } from "./markdown-preview";
+import { MARKDOWN_PREVIEW_CHUNK_THRESHOLD, splitMarkdownPreview } from "./markdown-preview/chunks";
+import { parseMarkdownPreviewDocument } from "./markdown-preview/document";
+import { VirtualizedMarkdownPreview } from "./markdown-preview/virtualized";
 import { TextFilePanel, type TextFilePreviewProps } from "./source/panel";
 import type { RenderingFilePanel, SourceFilePanel } from "./catalog";
 
@@ -32,19 +35,36 @@ function MarkdownPreview({ text, params, workspaceId, host }: TextFilePreviewPro
   const workspaceRoot = useWorkspace(workspaceId, (workspace) => workspace.directory);
   const [rendered, setRendered] = useState(false);
   const handleLayout = useCallback(() => setRendered(true), []);
+  const virtualDocument = useMemo(() => {
+    if (text.length < MARKDOWN_PREVIEW_CHUNK_THRESHOLD) return null;
+    const document = parseMarkdownPreviewDocument(text);
+    const chunks = splitMarkdownPreview(document.body);
+    return chunks ? { chunks, frontMatter: document.frontMatter } : null;
+  }, [text]);
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.container} showsVerticalScrollIndicator>
-        <View onLayout={handleLayout}>
-          <FileMarkdownPreview
-            source={text}
-            filePath={params.path}
-            workspaceRoot={workspaceRoot ?? ""}
-            client={client}
-            serverId={host.id}
-          />
-        </View>
-      </ScrollView>
+      {virtualDocument ? (
+        <VirtualizedMarkdownPreview
+          {...virtualDocument}
+          filePath={params.path}
+          workspaceRoot={workspaceRoot ?? ""}
+          client={client}
+          serverId={host.id}
+          onReady={handleLayout}
+        />
+      ) : (
+        <ScrollView style={styles.container} showsVerticalScrollIndicator>
+          <View onLayout={handleLayout}>
+            <FileMarkdownPreview
+              source={text}
+              filePath={params.path}
+              workspaceRoot={workspaceRoot ?? ""}
+              client={client}
+              serverId={host.id}
+            />
+          </View>
+        </ScrollView>
+      )}
       {rendered ? null : <FilePanelLoading />}
     </View>
   );

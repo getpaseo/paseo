@@ -5,30 +5,44 @@ import {
   useAssistantFileLinkEnvironment,
 } from "@/assistant-file-links";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { parseMarkdownPreviewDocument } from "./document";
+import { parseMarkdownPreviewDocument, type MarkdownFrontMatterRow } from "./document";
+import { density } from "@/styles/density";
 
-export function FileMarkdownPreview({
+export const FileMarkdownPreview = memo(function FileMarkdownPreview({
   source,
   filePath,
   workspaceRoot,
   client,
   serverId,
+  partIndex,
+  frontMatter,
 }: {
   source: string;
   filePath: string;
   workspaceRoot?: string;
   client?: DaemonClient | null;
   serverId?: string;
+  partIndex?: number;
+  frontMatter?: MarkdownFrontMatterRow[];
 }) {
-  const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
+  const document = useMemo(
+    () => (frontMatter ? { body: source, frontMatter } : parseMarkdownPreviewDocument(source)),
+    [source, frontMatter],
+  );
   const environment = useAssistantFileLinkEnvironment();
   const relativePathBase = resolveMarkdownFileDirectory({ markdownPath: filePath, workspaceRoot });
 
   return (
-    <View style={styles.outerGutter}>
+    <View
+      style={[
+        styles.outerGutter,
+        partIndex !== undefined && styles.chunkGutter,
+        partIndex === 0 && styles.firstChunkGutter,
+      ]}
+    >
       <View style={styles.readingFrame} testID="markdown-preview-frame">
         {document.frontMatter.length > 0 ? (
           <View style={styles.frontMatterTable} testID="markdown-front-matter">
@@ -66,7 +80,7 @@ export function FileMarkdownPreview({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   outerGutter: {
@@ -77,6 +91,11 @@ const styles = StyleSheet.create((theme) => ({
     },
     paddingVertical: theme.spacing[4],
   },
+  chunkGutter: {
+    paddingTop: 0,
+    paddingBottom: density.blockGap,
+  },
+  firstChunkGutter: { paddingTop: theme.spacing[4] },
   readingFrame: {
     width: "100%",
     maxWidth: theme.contentMaxWidth,
