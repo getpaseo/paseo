@@ -1722,8 +1722,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
-          if (!response.rateLimit)
-            throw new Error("GitHub returned no rate limit for the polling request.");
           const data = { ...response.aliases };
           const errors = z
             .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
