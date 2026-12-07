@@ -72,6 +72,7 @@ import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-pr
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
+  commandExitMessage,
   fileChangesToPreview,
   mapCodexToolCallEnvelope,
   mapCodexToolCallFromThreadItem,
@@ -82,6 +83,7 @@ import {
 import { normalizeCodexFilePath } from "./codex/tool-call-detail-parser.js";
 import {
   buildProviderUsageLaunch,
+  defaultProviderExecutableError,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
@@ -639,7 +641,7 @@ export function codexMicrosoftStoreBinaryCandidates(
     .sort();
 }
 
-export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
+export async function findCodexMicrosoftStoreBinary(probe = true): Promise<string | null> {
   if (process.platform !== "win32") {
     return null;
   }
@@ -657,7 +659,7 @@ export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
   }
 
   for (const candidate of codexMicrosoftStoreBinaryCandidates(packageRoot, entries)) {
-    if (await probeExecutable(candidate)) {
+    if (probe ? await probeExecutable(candidate) : await findExecutable(candidate, { probe })) {
       return candidate;
     }
   }
@@ -677,8 +679,13 @@ async function resolveCodexLaunchPrefix(
   const launch = await resolveCodexLaunch(runtimeSettings);
   const availability = await checkCodexLaunchAvailable(launch);
   if (!availability.available) {
-    throw new Error(
+    if (launch.source === "override") {
+      throw new Error(`Codex command '${launch.command}' not found`);
+    }
+    throw await defaultProviderExecutableError(
+      launch.command,
       "Codex binary not found. Install the Codex CLI (https://github.com/openai/codex) and ensure it is available in your shell PATH.",
+      () => findCodexMicrosoftStoreBinary(false),
     );
   }
   return {
@@ -1777,6 +1784,8 @@ function mapCodexExecNotificationToToolCall(params: {
           ? { exitCode: params.exitCode }
           : {}),
       };
+  const failureMessage =
+    params.stderr?.trim() || commandExitMessage(params.exitCode) || "Command failed";
   const mapped = mapCodexToolCallEnvelope({
     callId: params.callId ?? null,
     name: "shell",
@@ -1785,7 +1794,7 @@ function mapCodexExecNotificationToToolCall(params: {
       ...(params.cwd ? { cwd: params.cwd } : {}),
     },
     output,
-    error: isFailure ? { message: params.stderr?.trim() || "Command failed" } : null,
+    error: isFailure ? { message: failureMessage } : null,
     cwd: params.cwd ?? null,
   });
   if (!mapped) {
@@ -3873,6 +3882,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
   private resolvedPermissionRequests = new Set<string>();
+  // Denial reasons by Codex item id, held until Codex settles the item.
+  private deniedItemErrors = new Map<string, { message: string }>();
   private pendingAgentMessages = new Map<string, string>();
   private pendingReasoning = new Map<string, string[]>();
   private pendingCommandOutputDeltas = new Map<string, string[]>();
@@ -5610,15 +5621,22 @@ export class CodexAppServerAgentSession implements AgentSession {
     } else {
       fallbackName = pendingRequest.name;
     }
+    const error = { message: response.message ?? "Permission denied" };
+    // Codex settles a declined command or patch under its own item id; denying on that id
+    // keeps one row instead of a second one for the permission.
+    const itemId = pendingRequest.metadata?.itemId;
+    if (typeof itemId === "string") {
+      this.deniedItemErrors.set(itemId, error);
+    }
     this.emitEvent({
       type: "timeline",
       provider: CODEX_PROVIDER,
       item: {
         type: "tool_call",
-        callId: requestId,
+        callId: typeof itemId === "string" ? itemId : requestId,
         name: fallbackName,
         status: "failed",
-        error: { message: response.message ?? "Permission denied" },
+        error,
         detail: pendingRequest.detail ?? {
           type: "unknown",
           input: pendingRequest.input ?? null,
@@ -7297,6 +7315,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingReasoning.clear();
     this.pendingCommandOutputDeltas.clear();
     this.pendingFileChangeOutputDeltas.clear();
+    this.deniedItemErrors.clear();
     this.pendingToolCallDetails.clear();
     this.pendingAssistantMessageBoundary = false;
     this.warnedIncompleteEditToolCallIds.clear();
@@ -7765,6 +7784,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
       }
       this.warnOnIncompleteEditToolCall(timelineItem, "item_completed", parsed.item);
+      this.keepDenialReason(timelineItem, itemId);
     }
     this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
     if (timelineItem.type === "assistant_message") {
@@ -7779,8 +7799,20 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emittedItemStartedIds.delete(itemId);
       this.pendingCommandOutputDeltas.delete(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
+      this.deniedItemErrors.delete(itemId);
     }
     await this.replayPendingSubAgentNotifications(registeredChildThreadIds);
+  }
+
+  // Codex settles a declined item without a reason; keep the one the user denied it with.
+  private keepDenialReason(
+    timelineItem: ToolCallTimelineItem,
+    itemId: string | null | undefined,
+  ): void {
+    const error = itemId ? this.deniedItemErrors.get(itemId) : undefined;
+    if (error && timelineItem.status === "failed") {
+      timelineItem.error = error;
+    }
   }
 
   private consumeStreamedTextCompletion(

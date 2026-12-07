@@ -80,6 +80,7 @@ import {
   activateSidebarHostSettingsWithKeyboard,
   bindCommandCenterToEnter,
 } from "../support/helpers/settings";
+import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/hosts";
 import { getServerId } from "../support/helpers/server-id";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
@@ -749,6 +750,18 @@ test.describe("Settings — compact master-detail", () => {
 
     await goBackInSettings(page);
     await expectAppRoute(page, workspaceRoute);
+
+    await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
+      await page.getByTestId("sidebar-hosts-trigger").click();
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page);
+
+      await goBackInSettings(page);
+      await expectCompactSettingsList(page);
+
+      await goBackInSettings(page);
+      await expectAppRoute(page, workspaceRoute);
+    });
   });
 
   test("switching the host picker on the settings list scopes host rows without navigating", async ({

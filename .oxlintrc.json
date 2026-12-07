@@ -184,15 +184,13 @@
               "server/session/daemon/install-origin.ts": ["existsSync", "readFileSync"],
               // TODO: npm self-update inspection probes the reported install path; move the probe into bounded async installation inspection.
               "server/session/daemon/npm-global-cli.ts": ["lstatSync"],
-              // Speech child process: model-file validation runs in the worker-backed local speech provider.
-              "server/speech/providers/local/sherpa/sherpa-offline-recognizer.ts": ["existsSync"],
               // Speech child process: native addon discovery and patchelf run outside the daemon.
               "server/speech/providers/local/sherpa/sherpa-onnx-node-loader.ts": [
                 "existsSync",
                 "spawnSync"
               ],
-              // Speech child process: model-file validation runs in the worker-backed local speech provider.
-              "server/speech/providers/local/sherpa/sherpa-tts.ts": ["existsSync"],
+              // Speech child process: modelsDir directory creation and model-file validation run outside the daemon.
+              "server/speech/providers/local/worker-paths.ts": ["existsSync", "mkdirSync"],
               // TODO: static request selection and index injection need bounded async serving with response/error ownership; keep this as a separate request-path conversion.
               "server/web-ui.ts": ["readFileSync", "statSync"],
               // Startup registry hydration: check persisted workspace directories before the runtime reconciliation service starts.
@@ -634,7 +632,7 @@
         "packages/app/src/components/combined-model-selector.tsx",
         "packages/app/src/components/compact-explorer-sidebar.tsx",
         "packages/app/src/components/context-window-meter.tsx",
-        "packages/app/src/components/desktop/window-controls.tsx",
+        "packages/app/src/components/desktop/caption-button.tsx",
         "packages/app/src/components/dictation-controls.tsx",
         "packages/app/src/components/download-toast.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",

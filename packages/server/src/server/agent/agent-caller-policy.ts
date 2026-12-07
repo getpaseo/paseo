@@ -50,6 +50,8 @@ export type CeilingTarget =
       inheritedProviderOptions?: ProviderOptions;
       providerOptions?: ProviderOptions;
       availableModes?: readonly AgentMode[];
+      /** The target runs on another host, so this host's catalog must not be loaded to rank it. */
+      isRemote?: boolean;
       /** When true, omitting modeId on the same provider inherits caller's mode. */
       inheritFromSameProvider?: boolean;
       /** When true, resolves the target config under `unattended: true` before checking ceiling. */
@@ -61,7 +63,10 @@ export interface CreateAgentCallerPolicyInput {
   serverId?: string;
   agentManager: Pick<AgentManager, "getAgent" | "effectiveOptionsFor">;
   agentStorage: Pick<AgentStorage, "get">;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode" | "resolveCreateConfig">;
+  providerSnapshotManager: Pick<
+    ProviderSnapshotManager,
+    "classifyMode" | "listModes" | "resolveCreateConfig"
+  >;
 }
 
 export interface AgentCallerPolicy {
@@ -274,6 +279,31 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
     if (!check.allowed) throw new PaseoToolInputError(check.reason);
   }
 
+  async function assertTargetWithinCeiling(
+    callerPrivilege: AgentModePrivilege,
+    targetConfig: Parameters<ProviderSnapshotManager["classifyMode"]>[0],
+    options: { isRemote?: boolean } = {},
+  ): Promise<void> {
+    let targetPrivilege = providerSnapshotManager.classifyMode(targetConfig);
+    // classifyMode reads only catalogs already loaded for this cwd, and plugin providers define no
+    // static modes, so load the catalog before refusing a mode as unclassified.
+    if (
+      !options.isRemote &&
+      targetPrivilege.rank === null &&
+      !checkModeCeiling(callerPrivilege, targetPrivilege).allowed
+    ) {
+      targetPrivilege = providerSnapshotManager.classifyMode({
+        ...targetConfig,
+        availableModes: await providerSnapshotManager.listModes({
+          provider: targetConfig.provider,
+          cwd: targetConfig.cwd,
+          wait: true,
+        }),
+      });
+    }
+    assertAllowed(callerPrivilege, targetPrivilege);
+  }
+
   async function assertExistingAgentCeiling(
     target: Extract<CeilingTarget, { agentId: string }>,
   ): Promise<void> {
@@ -290,10 +320,14 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
       target.featurePatch,
     );
     if (target.modeId !== undefined) {
-      assertAllowed(
-        callerPrivilege,
-        classifyAgent(existing, { modeId: target.modeId, providerOptions: mergedFeatures }),
-      );
+      await assertTargetWithinCeiling(callerPrivilege, {
+        provider: existing.provider,
+        cwd: existing.cwd,
+        modeId: target.modeId,
+        providerOptions: mergedFeatures,
+        controls: existing.controls,
+        availableModes: existing.availableModes,
+      });
       return;
     }
 
@@ -381,15 +415,16 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
         ? effectiveOptions(target.provider, providerOptions)
         : providerOptions;
 
-    assertAllowed(
+    await assertTargetWithinCeiling(
       callerPrivilege,
-      providerSnapshotManager.classifyMode({
+      {
         provider: target.provider,
         cwd,
         modeId: modeId ?? null,
         providerOptions: resolvedOptions,
         availableModes: target.availableModes,
-      }),
+      },
+      { isRemote: target.isRemote },
     );
   }
 

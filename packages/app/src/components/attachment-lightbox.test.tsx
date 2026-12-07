@@ -5,6 +5,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
 const { theme, imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
@@ -163,7 +164,7 @@ afterEach(() => {
 
 function render(element: React.ReactElement) {
   act(() => {
-    root?.render(element);
+    root?.render(<CoreRegistriesProvider>{element}</CoreRegistriesProvider>);
   });
 }
 

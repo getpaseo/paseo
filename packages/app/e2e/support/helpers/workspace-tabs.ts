@@ -233,9 +233,10 @@ export async function panWorkspaceTabsWithWheel(page: Page): Promise<void> {
   const overflow = () => strip.evaluate((element) => element.scrollWidth - element.clientWidth);
   const scrollLeft = () => strip.evaluate((element) => element.scrollLeft);
   await expect.poll(overflow).toBeGreaterThan(0);
-  expect(await scrollLeft()).toBe(0);
-
   await strip.hover();
+  await page.mouse.wheel(0, -(await strip.evaluate((element) => element.scrollWidth)));
+  await expect.poll(scrollLeft).toBe(0);
+
   await page.mouse.wheel(0, 200);
   await expect.poll(scrollLeft).toBeGreaterThan(0);
 

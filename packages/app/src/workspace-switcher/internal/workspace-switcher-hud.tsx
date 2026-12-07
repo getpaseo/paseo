@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -18,23 +19,20 @@ import { ProjectIconView } from "@/components/project-icon-view";
 import { StatusIcon } from "@/components/status-icon";
 import { isWeb } from "@/constants/platform";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { useAppSettings, type WorkspaceTitleSource } from "@/hooks/use-settings";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { HostBadge, HOST_BADGE_ICON_SIZE } from "@/hosts/host-badge";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import {
+  createChordMatcher,
+  getDisplayPlatform,
   useHardwareKeyboardPresent,
+  useKeybindings,
   useOverlayRegistration,
-  usesDesktopBindings,
   type KeyboardInputEvent,
 } from "@/keyboard";
-import {
-  buildEffectiveBindings,
-  getWorkspaceSwitcherCycleKey,
-  type ChordState,
-} from "@/keyboard/keyboard-shortcuts";
+import { getWorkspaceSwitcherCycleKey } from "@/core-actions";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { createProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
@@ -46,7 +44,7 @@ import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-disp
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SwitcherWorkspaceCandidate } from "./candidates";
-import { createEmptySwitcherChordState, resolveSwitcherHudKeyAction } from "./hud-key-action";
+import { resolveSwitcherHudKeyAction } from "./hud-key-action";
 import {
   getWorkspaceSwitcherSnapshot,
   subscribeWorkspaceSwitcher,
@@ -96,9 +94,7 @@ export function WorkspaceSwitcherHud() {
   const visible = snapshot.phase === "visible";
   const modalLayer = useGlobalOverlayLayer("modal", visible);
   const shortcutsAvailable = useHardwareKeyboardPresent();
-  const { overrides } = useKeyboardShortcutOverrides();
-  const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
-  const isMac = getShortcutOs() === "mac";
+  const bindings = useKeybindings();
 
   const openerElementRef = useRef<HTMLElement | null>(null);
   const wasVisibleRef = useRef(false);
@@ -119,14 +115,8 @@ export function WorkspaceSwitcherHud() {
     },
   });
 
-  const chordStateRef = useRef<ChordState>(createEmptySwitcherChordState());
-
-  const resetChordState = useCallback(() => {
-    if (chordStateRef.current.timeoutId !== null) {
-      clearTimeout(chordStateRef.current.timeoutId);
-    }
-    chordStateRef.current = createEmptySwitcherChordState();
-  }, []);
+  const [chord] = useState(createChordMatcher);
+  const resetChordState = chord.reset;
 
   useEffect(() => {
     if (!visible) {
@@ -157,12 +147,9 @@ export function WorkspaceSwitcherHud() {
       const action = resolveSwitcherHudKeyAction({
         event,
         bindings,
-        isMac,
-        usesDesktopBindings,
-        chordState: chordStateRef.current,
-        onChordReset: resetChordState,
+        platform: getDisplayPlatform(),
+        chord,
       });
-      chordStateRef.current = action.nextChordState;
       if (action.kind === "none") {
         return false;
       }
@@ -184,10 +171,10 @@ export function WorkspaceSwitcherHud() {
           return true;
       }
     },
-    [bindings, commitIndex, commitSelected, handleCancel, isMac, resetChordState],
+    [bindings, chord, commitIndex, commitSelected, handleCancel],
   );
 
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     active: visible,
     layer: modalLayer,
     keys: SWITCHER_OVERLAY_KEYS,
@@ -223,10 +210,15 @@ export function WorkspaceSwitcherHud() {
   const {
     settings: { workspaceTitleSource },
   } = useAppSettings();
+  const rowIdPrefix = useId();
 
   if (!visible) {
     return null;
   }
+
+  const activeRowId = snapshot.items[snapshot.selectedIndex]
+    ? `${rowIdPrefix}-row-${snapshot.selectedIndex}`
+    : undefined;
 
   const releaseLabel =
     snapshot.mode === "hold" && snapshot.releaseModifier
@@ -234,7 +226,7 @@ export function WorkspaceSwitcherHud() {
       : null;
   const cycleKey =
     snapshot.mode === "hold"
-      ? getWorkspaceSwitcherCycleKey({ isMac, usesDesktopBindings, bindings })
+      ? getWorkspaceSwitcherCycleKey({ platform: getDisplayPlatform(), bindings })
       : null;
   const cycleKeyLabel = cycleKey
     ? formatShortcut([cycleKey], getShortcutOs())
@@ -252,10 +244,12 @@ export function WorkspaceSwitcherHud() {
             testID="workspace-switcher-backdrop"
           />
           <View
-            ref={setOverlayScope}
+            ref={overlayHandle.ref}
             testID="workspace-switcher-hud"
             accessibilityRole="menu"
             accessibilityLabel={t("workspaceSwitcher.title")}
+            aria-activedescendant={activeRowId}
+            tabIndex={isWeb ? -1 : undefined}
             style={styles.card}
           >
             <View style={styles.header}>
@@ -273,6 +267,7 @@ export function WorkspaceSwitcherHud() {
                 {snapshot.items.map((item, index) => (
                   <WorkspaceSwitcherRow
                     key={item.workspaceKey}
+                    rowId={`${rowIdPrefix}-row-${index}`}
                     item={item}
                     index={index}
                     selected={index === snapshot.selectedIndex}
@@ -357,6 +352,7 @@ const RelativeActivityTime = memo(function RelativeActivityTime({ date }: { date
 });
 
 const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
+  rowId,
   item,
   index,
   selected,
@@ -366,6 +362,7 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
   hostBadge,
   onCommit,
 }: {
+  rowId: string;
   item: SwitcherWorkspaceCandidate;
   index: number;
   selected: boolean;
@@ -410,9 +407,11 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
       onPointerLeave={handlePointerLeave}
     >
       <PressHighlight
+        nativeID={rowId}
         accessibilityRole="menuitem"
         accessibilityState={accessibilityState}
         aria-selected={selected}
+        tabIndex={isWeb ? -1 : undefined}
         testID={`workspace-switcher-row-${item.workspaceKey}`}
         onPress={handlePress}
         style={[styles.row, rowStateStyle]}

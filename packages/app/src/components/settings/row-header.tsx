@@ -268,6 +268,7 @@ const styles = StyleSheet.create((theme) => ({
   // The button under the row's content; it fills the row, padding included.
   pressTarget: {
     ...StyleSheet.absoluteFill,
+    outlineOffset: -2,
   },
   passThrough: {
     pointerEvents: "none",

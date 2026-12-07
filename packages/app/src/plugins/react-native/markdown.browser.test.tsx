@@ -159,6 +159,8 @@ function createInstalledPlugin(serverId: string): InstalledPlugin {
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],

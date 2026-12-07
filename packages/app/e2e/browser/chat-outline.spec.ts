@@ -202,13 +202,6 @@ test.describe("desktop chat outline", () => {
       await expectNoChatOutlinePreviewWhileCrossingToSidebar(page);
     });
 
-    test("closes the preview when the pointer leaves after a jump", async ({ page }) => {
-      await clickChatOutlineRowEdge(page, 4);
-      await movePointerOffChatOutline(page);
-
-      await expectNoChatOutlinePreview(page);
-    });
-
     test("previews and jumps to the focused prompt from the keyboard", async ({ page }) => {
       await focusChatOutlinePrompt(page, 1);
       await expectChatOutlinePreview(page, agent.prompts[0]);
@@ -219,22 +212,21 @@ test.describe("desktop chat outline", () => {
       await expectActiveChatOutlinePrompt(page, 1);
     });
 
-    test("moves the active mark as the reader jumps and scrolls", async ({ page }) => {
+    test("tracks the active prompt as the reader jumps with the pointer and scrolls", async ({
+      page,
+    }) => {
       await expectOneActiveChatOutlinePrompt(page);
-
       await clickChatOutlineRowEdge(page, 4);
+      await expectChatOutlinePromptToRemainBare(page, 4);
+
+      await movePointerOffChatOutline(page);
+      await expectNoChatOutlinePreview(page);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[3]);
       await expectActiveChatOutlinePrompt(page, 4);
 
       await scrollTimelineToNewestLoadedEdge(page);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await expectActiveChatOutlinePromptMovedFrom(page, 4);
-    });
-
-    test("keeps a clicked prompt free of persistent selection chrome", async ({ page }) => {
-      await clickChatOutlineRowEdge(page, 4);
-
-      await expectChatOutlinePromptToRemainBare(page, 4);
     });
 
     test("clamps the newest prompt at maximum scroll while keeping it visible", async ({

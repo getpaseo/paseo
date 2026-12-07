@@ -1,10 +1,11 @@
+import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Text, View } from "react-native";
-import type { DimensionValue, StyleProp, ViewProps, ViewStyle } from "react-native";
+import type { DimensionValue, StyleProp, TextInputProps, ViewProps, ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "../lib/overlay-root";
@@ -59,6 +60,10 @@ export interface SheetHeaderSearch {
   placeholder?: string;
   autoFocus?: boolean;
   inputRef?: React.RefObject<EditingTextInputHandle | null>;
+  role?: TextInputProps["role"];
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+  ariaActiveDescendant?: string;
   testID?: string;
 }
 
@@ -564,6 +569,10 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             autoCapitalize="none"
             autoCorrect={false}
             autoFocus={header.search.autoFocus}
+            role={header.search.role}
+            aria-controls={header.search.ariaControls}
+            aria-expanded={header.search.ariaExpanded}
+            aria-activedescendant={header.search.ariaActiveDescendant}
             testID={header.search.testID}
           />
         </View>
@@ -828,7 +837,8 @@ function AdaptiveModalSheetPresentation({
     () => ["Escape", ...(keyboard?.keys ?? []).filter((key) => key !== "Escape")],
     [keyboard?.keys],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
+    name: "paseo/dialog",
     keys: overlayKeys,
     active: visible,
     layer: modalLayer,
@@ -872,18 +882,20 @@ function AdaptiveModalSheetPresentation({
         presentation={presentation}
       >
         <OverlayLayerProvider layer={modalLayer}>
-          <CompactSheetBody
-            header={header}
-            showCloseButton={showCloseButton}
-            onClose={onClose}
-            testID={testID}
-            footer={footerView}
-            scrollable={scrollable}
-            bodyStyle={bodyStyle}
-            contentStyle={contentStyle}
-          >
-            {children}
-          </CompactSheetBody>
+          <ActionScope activation={overlayHandle.actionScope}>
+            <CompactSheetBody
+              header={header}
+              showCloseButton={showCloseButton}
+              onClose={onClose}
+              testID={testID}
+              footer={footerView}
+              scrollable={scrollable}
+              bodyStyle={bodyStyle}
+              contentStyle={contentStyle}
+            >
+              {children}
+            </CompactSheetBody>
+          </ActionScope>
         </OverlayLayerProvider>
       </IsolatedBottomSheetModal>
     );
@@ -924,8 +936,8 @@ function AdaptiveModalSheetPresentation({
   const desktopContent = (
     <View style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
-      <View ref={setOverlayScope} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
-        {cardInner}
+      <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
+        <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
       </View>
     </View>
   );
