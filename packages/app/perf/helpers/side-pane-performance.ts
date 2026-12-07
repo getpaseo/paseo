@@ -75,7 +75,8 @@ export function resolveProfileTarget(): ProfileTarget {
   const requestedWorkspaceId = process.env.PASEO_PROFILE_WORKSPACE_ID?.trim();
   if (requestedWorkspaceId) return { serverId, workspaceId: requestedWorkspaceId };
 
-  const output = execFileSync("npm", ["run", "cli", "--", "workspace", "ls", "--json"], {
+  const devCli = resolve(repoRoot, "scripts/dev-cli.mjs");
+  const output = execFileSync(process.execPath, [devCli, "workspace", "ls", "--json"], {
     cwd: repoRoot,
     encoding: "utf8",
     env: { ...process.env, FORCE_COLOR: "0" },

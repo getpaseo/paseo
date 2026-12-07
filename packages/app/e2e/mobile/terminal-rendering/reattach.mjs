@@ -49,8 +49,10 @@ function ad(...args) {
 }
 
 function paseo(...args) {
-  return execFileSync("npm", ["run", "-s", "cli", "--", ...args, "--host", host], {
-    cwd: resolve(import.meta.dirname, "../../../../.."),
+  const repoRoot = resolve(import.meta.dirname, "../../../../..");
+  const devCli = resolve(repoRoot, "scripts/dev-cli.mjs");
+  return execFileSync(process.execPath, [devCli, ...args, "--host", host], {
+    cwd: repoRoot,
     encoding: "utf8",
   });
 }

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -17,9 +17,9 @@ function readManifest(): PackageManifest {
 
 function listPublishedFiles(): Set<string> {
   if (!existsSync(path.join(RELAY_PACKAGE_ROOT, "dist/index.js"))) {
-    execFileSync("npm", ["run", "build"], { cwd: RELAY_PACKAGE_ROOT, stdio: "inherit" });
+    execSync("npm run build", { cwd: RELAY_PACKAGE_ROOT, stdio: "inherit" });
   }
-  const output = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+  const output = execSync("npm pack --dry-run --json --ignore-scripts", {
     cwd: RELAY_PACKAGE_ROOT,
     encoding: "utf8",
   });
