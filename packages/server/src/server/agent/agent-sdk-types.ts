@@ -1121,7 +1121,11 @@ export interface AgentClient {
    * Rename a durable native session in the provider when no live AgentSession is loaded
    * (best-effort). Called when Paseo renames a stored/unloaded agent.
    */
-  renameNativeSession?(handle: AgentPersistenceHandle, title: string): Promise<void>;
+  renameNativeSession?(
+    handle: AgentPersistenceHandle,
+    title: string,
+    options?: { env?: Record<string, string> },
+  ): Promise<void>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon

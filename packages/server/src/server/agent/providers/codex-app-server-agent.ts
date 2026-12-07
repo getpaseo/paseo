@@ -210,6 +210,7 @@ function resolveCodexNativeTitleSyncEnabled(input: {
 interface CodexNativeTitleThreadState {
   pendingTitle: string | null;
   syncedTitle: string | null;
+  inFlight: boolean;
   lane: Promise<void>;
 }
 
@@ -5715,6 +5716,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const threadId = this.savedCurrentThreadId();
     if (!threadId) return null;
     const thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId) ?? null;
+    const explicitCodexHome = nonEmptyString(this.harnessEnvironment.CODEX_HOME);
     return {
       provider: CODEX_PROVIDER,
       sessionId: threadId,
@@ -5731,6 +5733,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         systemPrompt: this.config.systemPrompt,
         mcpServers: this.config.mcpServers,
         asyncQuestions: this.asyncQuestions.serialize(),
+        ...(explicitCodexHome ? { codexHome: explicitCodexHome } : {}),
         ...(this.instructionSnapshot.describe(threadId)
           ? { paseoInstructionReceipt: this.instructionSnapshot.describe(threadId) }
           : {}),
@@ -7282,6 +7285,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       state = {
         pendingTitle: null,
         syncedTitle: null,
+        inFlight: false,
         lane: Promise.resolve(),
       };
       this.nativeTitleByThreadId.set(threadId, state);
@@ -7294,7 +7298,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return Promise.resolve();
     }
     const state = this.getNativeTitleThreadState(threadId);
-    if (state.pendingTitle === null && state.syncedTitle === title) {
+    if (!state.inFlight && state.pendingTitle === null && state.syncedTitle === title) {
       return state.lane;
     }
     state.pendingTitle = title;
@@ -7315,6 +7319,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       state.pendingTitle = null;
       if (state.syncedTitle === nextTitle) continue;
       const client = this.client;
+      state.inFlight = true;
+      state.syncedTitle = null;
       try {
         await client.request(
           "thread/name/set",
@@ -7338,6 +7344,8 @@ export class CodexAppServerAgentSession implements AgentSession {
         if (!this.closed) {
           this.logger.warn({ err: error, threadId }, "Failed to sync Codex thread title");
         }
+      } finally {
+        state.inFlight = false;
       }
     }
   }
@@ -8744,9 +8752,9 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   private async startAppServer(
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; launchEnv?: Record<string, string> } = {},
   ): Promise<CodexAppServerClient> {
-    const environment = buildCodexAppServerEnv(this.runtimeSettings);
+    const environment = buildCodexAppServerEnv(this.runtimeSettings, options.launchEnv);
     const spawn = await this.prepareAppServerSpawn({ environment });
     const { client } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
@@ -9045,12 +9053,24 @@ export class CodexAppServerAgentClient implements AgentClient {
     await this.updateNativeThreadArchiveState(handle, "restore");
   }
 
-  async renameNativeSession(handle: AgentPersistenceHandle, title: string): Promise<void> {
+  async renameNativeSession(
+    handle: AgentPersistenceHandle,
+    title: string,
+    options?: { env?: Record<string, string> },
+  ): Promise<void> {
     const threadId = handle.nativeHandle ?? handle.sessionId;
     const normalizedTitle = normalizeCodexThreadName(title);
     if (!threadId || !normalizedTitle) return;
 
-    const client = await this.startAppServer();
+    const handleCodexHome = nonEmptyString(handle.metadata?.codexHome);
+    const launchEnv =
+      options?.env || handleCodexHome
+        ? {
+            ...(handleCodexHome ? { CODEX_HOME: handleCodexHome } : {}),
+            ...options?.env,
+          }
+        : undefined;
+    const client = await this.startAppServer({ launchEnv });
 
     try {
       await client.request(

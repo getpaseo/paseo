@@ -10116,6 +10116,154 @@ describe("Codex native thread title synchronization", () => {
     await session.close();
   });
 
+  test("does not drop reverting back to the previous title (A -> B -> A) while B is in flight", async () => {
+    const writes: string[] = [];
+    let enterB!: () => void;
+    const bEntered = new Promise<void>((resolve) => {
+      enterB = resolve;
+    });
+    let releaseB!: () => void;
+    const bBlocked = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+
+    const appServer = createFakeCodexAppServer({
+      "thread/name/set": async (params) => {
+        const name = String((params as { name?: unknown }).name);
+        writes.push(name);
+        if (name === "Title B") {
+          enterB();
+          await bBlocked;
+        }
+        return {};
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "Title A",
+    });
+
+    await session.startTurn("hello");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await appServer.waitForRequest("thread/name/set");
+    // Wait for initial Title A write to finish so syncedTitle === "Title A".
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(writes).toEqual(["Title A"]);
+
+    // Start writing B and hold it in flight, then immediately revert back to A.
+    const writeB = session.setTitle?.("Title B");
+    await bEntered;
+    const revertToA = session.setTitle?.("Title A");
+
+    // Revert to A must not be skipped and must wait for B to finish.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(writes).toEqual(["Title A", "Title B"]);
+
+    releaseB();
+    await Promise.all([writeB, revertToA]);
+    expect(writes).toEqual(["Title A", "Title B", "Title A"]);
+
+    // Repeating A once idle with no in-flight write is still deduplicated.
+    await session.setTitle?.("Title A");
+    expect(writes).toEqual(["Title A", "Title B", "Title A"]);
+
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("reuses the original session CODEX_HOME when renaming an unloaded thread", async () => {
+    const namesByCodexHome = new Map<string, Map<string, string>>();
+    const spawnedCodexHomes: Array<string | undefined> = [];
+    const defaultCodexHome = path.join(tmpdir(), "codex-default-home-test");
+    const isolatedCodexHome = path.join(tmpdir(), "codex-isolated-home-test");
+    const servers: FakeCodexAppServer[] = [];
+
+    const provider = new CodexAppServerAgentClient(
+      createTestLogger(),
+      { env: { CODEX_HOME: defaultCodexHome } },
+      {
+        appServerProcess: {
+          resolvePrefix: async () => ({ command: "codex", args: [] }),
+          spawn: ({ options }) => {
+            const codexHome = options.baseEnv?.CODEX_HOME;
+            spawnedCodexHomes.push(codexHome);
+            const storeKey = codexHome ?? "<missing>";
+            let store = namesByCodexHome.get(storeKey);
+            if (!store) {
+              store = new Map<string, string>();
+              namesByCodexHome.set(storeKey, store);
+            }
+            const server = createFakeCodexAppServer({
+              "thread/start": () => ({ thread: { id: "thread-isolated" } }),
+              "thread/name/set": (params) => {
+                const { threadId, name } = params as { threadId: string; name: string };
+                store.set(threadId, name);
+                return {};
+              },
+              "thread/read": (params) => {
+                const { threadId } = params as { threadId: string };
+                return {
+                  thread: {
+                    id: threadId,
+                    name: store.get(threadId) ?? null,
+                    turns: [],
+                  },
+                };
+              },
+            });
+            servers.push(server);
+            return server.child;
+          },
+        },
+      },
+    );
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(provider);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+
+    // 1. Create a session in an isolated CODEX_HOME that differs from the provider default.
+    const session = await provider.createSession(createConfig({ cwd: "/workspace/project" }), {
+      title: "Isolated initial title",
+      env: { CODEX_HOME: isolatedCodexHome },
+    });
+    await session.startTurn("hello isolated");
+    servers[0]!.startsTurn({ threadId: "thread-isolated", turnId: "turn-1" });
+    await servers[0]!.waitForRequest("thread/name/set");
+    const handle = session.describePersistence();
+    expect(handle).not.toBeNull();
+    expect(handle?.metadata?.codexHome).toBe(isolatedCodexHome);
+
+    // 2. Recycle/close the live session runtime.
+    await session.close();
+
+    // 3. Rename offline using only the persisted handle (metadata.codexHome) -> writes to isolated home.
+    await provider.renameNativeSession(handle!, "Renamed offline via handle");
+    expect(namesByCodexHome.get(isolatedCodexHome)?.get("thread-isolated")).toBe(
+      "Renamed offline via handle",
+    );
+    expect(namesByCodexHome.get(defaultCodexHome)?.size ?? 0).toBe(0);
+
+    // 4. Rename offline with a legacy handle lacking metadata.codexHome but passing options.env.
+    await provider.renameNativeSession(
+      { provider: "codex", sessionId: "thread-isolated" },
+      "Renamed offline via launchEnv",
+      { env: { CODEX_HOME: isolatedCodexHome } },
+    );
+    expect(namesByCodexHome.get(isolatedCodexHome)?.get("thread-isolated")).toBe(
+      "Renamed offline via launchEnv",
+    );
+    expect(namesByCodexHome.get(defaultCodexHome)?.size ?? 0).toBe(0);
+    expect(spawnedCodexHomes).toEqual([isolatedCodexHome, isolatedCodexHome, isolatedCodexHome]);
+
+    for (const server of servers) {
+      server.assertNoErrors();
+    }
+  });
+
   test("lets the first turn proceed on transient thread/name/set failure and still attempts later renames", async () => {
     const attempts: Array<unknown> = [];
     const appServer = createFakeCodexAppServer({

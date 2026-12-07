@@ -4447,7 +4447,12 @@ export class AgentManager {
       this.dispatchStoredAgentState(record);
       const normalizedTitle = updates.title?.trim();
       if (normalizedTitle) {
-        await this.syncNativeTitle(record.provider, record.persistence, normalizedTitle);
+        await this.syncNativeTitle(
+          record.provider,
+          record.persistence,
+          normalizedTitle,
+          record.launchEnv,
+        );
       }
     }
   }
@@ -8505,21 +8510,24 @@ export class AgentManager {
       }
       return;
     }
-    const persistence = agent.persistence ?? (await this.registry?.get(agent.id))?.persistence;
-    await this.syncNativeTitle(agent.provider, persistence, title);
+    const record = await this.registry?.get(agent.id);
+    const persistence = agent.persistence ?? record?.persistence;
+    const launchEnv = agent.launchEnv ?? record?.launchEnv;
+    await this.syncNativeTitle(agent.provider, persistence, title, launchEnv);
   }
 
   private async syncNativeTitle(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
     title: string,
+    launchEnv?: Record<string, string>,
   ): Promise<void> {
     if (!persistence) return;
     const client = this.clients.get(provider);
     const rename = client?.renameNativeSession;
     if (!rename) return;
     try {
-      await rename.call(client, persistence, title);
+      await rename.call(client, persistence, title, launchEnv ? { env: launchEnv } : undefined);
     } catch (error) {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },

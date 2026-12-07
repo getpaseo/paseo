@@ -57,7 +57,11 @@ const mockState = vi.hoisted(() => {
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
     codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
-    codexNativeRenameCalls: [] as Array<{ handle: unknown; title: string }>,
+    codexNativeRenameCalls: [] as Array<{
+      handle: unknown;
+      title: string;
+      options?: { env?: Record<string, string> };
+    }>,
     codexSessionSetTitleCalls: [] as string[],
     reset() {
       this.constructorArgs.claude = [];
@@ -201,8 +205,12 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
       mockState.codexNativeArchiveCalls.push({ state: "restore", handle });
     }
 
-    async renameNativeSession(handle: unknown, title: string): Promise<void> {
-      mockState.codexNativeRenameCalls.push({ handle, title });
+    async renameNativeSession(
+      handle: unknown,
+      title: string,
+      options?: { env?: Record<string, string> },
+    ): Promise<void> {
+      mockState.codexNativeRenameCalls.push({ handle, title, options });
     }
 
     async isAvailable(): Promise<boolean> {
@@ -682,11 +690,17 @@ test("new provider extending codex forwards session.setTitle and client.renameNa
 
   const session = await client.createSession({ provider: "my-codex", cwd: "/workspace" });
   await session.setTitle?.("Custom live title");
-  await client.renameNativeSession?.(handle, "Custom offline title");
+  await client.renameNativeSession?.(handle, "Custom offline title", {
+    env: { CODEX_HOME: "/custom/codex-home" },
+  });
 
   expect(mockState.codexSessionSetTitleCalls).toEqual(["Custom live title"]);
   expect(mockState.codexNativeRenameCalls).toEqual([
-    { handle: { ...handle, provider: "codex" }, title: "Custom offline title" },
+    {
+      handle: { ...handle, provider: "codex" },
+      title: "Custom offline title",
+      options: { env: { CODEX_HOME: "/custom/codex-home" } },
+    },
   ]);
 });
 

@@ -7032,7 +7032,11 @@ test("updateAgentMetadata renames an unloaded agent natively via client.renameNa
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
 
-  const renamedCalls: Array<{ handle: AgentPersistenceHandle; title: string }> = [];
+  const renamedCalls: Array<{
+    handle: AgentPersistenceHandle;
+    title: string;
+    options?: { env?: Record<string, string> };
+  }> = [];
   let failRename = false;
 
   class NativeRenameRecordingClient extends TestAgentClient {
@@ -7048,8 +7052,12 @@ test("updateAgentMetadata renames an unloaded agent natively via client.renameNa
       })(config);
     }
 
-    async renameNativeSession(handle: AgentPersistenceHandle, title: string): Promise<void> {
-      renamedCalls.push({ handle, title });
+    async renameNativeSession(
+      handle: AgentPersistenceHandle,
+      title: string,
+      options?: { env?: Record<string, string> },
+    ): Promise<void> {
+      renamedCalls.push({ handle, title, options });
       if (failRename) {
         throw new Error("offline rename failed");
       }
@@ -7063,9 +7071,11 @@ test("updateAgentMetadata renames an unloaded agent natively via client.renameNa
     idFactory: () => "00000000-0000-4000-8000-000000000139",
   });
 
+  const isolatedCodexHome = join(workdir, "isolated-codex-home");
   const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
     initialTitle: "Original tab title",
+    env: { CODEX_HOME: isolatedCodexHome },
   });
   await manager.closeAgent(snapshot.id);
   expect(manager.getAgent(snapshot.id)).toBeNull();
@@ -7079,6 +7089,7 @@ test("updateAgentMetadata renames an unloaded agent natively via client.renameNa
         nativeHandle: "codex-thread-offline",
       }),
       title: "Renamed while unloaded",
+      options: { env: { CODEX_HOME: isolatedCodexHome } },
     },
   ]);
 

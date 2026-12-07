@@ -675,8 +675,8 @@ function wrapClientProvider(
       ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
       : undefined,
     renameNativeSession: renameNativeSession
-      ? async (handle, title) =>
-          await renameNativeSession({ ...handle, provider: inner.provider }, title)
+      ? async (handle, title, options) =>
+          await renameNativeSession({ ...handle, provider: inner.provider }, title, options)
       : undefined,
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     installation: inner.installation,
