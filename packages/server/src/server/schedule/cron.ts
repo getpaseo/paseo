@@ -39,12 +39,17 @@ function createCronOffsetReader(timeZone: string): (time: number) => number {
   };
 }
 
-function findOffsetChange(
-  start: number,
-  end: number,
-  offset: number,
-  readOffset: (time: number) => number,
-): number {
+function findOffsetChange({
+  start,
+  end,
+  offset,
+  readOffset,
+}: {
+  start: number;
+  end: number;
+  offset: number;
+  readOffset: (time: number) => number;
+}): number {
   // The range starts before the change and ends at or after it.
   while (end - start > MINUTE_MS) {
     const middle = Math.floor((start + end) / (2 * MINUTE_MS)) * MINUTE_MS;
@@ -146,7 +151,7 @@ export function computeNextRunAt(cadence: ScheduleCadence, after: Date): Date {
     // IANA offset transitions are spaced more than a day apart.
     const change =
       readOffset && startOffset !== endOffset
-        ? findOffsetChange(start, end - MINUTE_MS, startOffset, readOffset)
+        ? findOffsetChange({ start, end: end - MINUTE_MS, offset: startOffset, readOffset })
         : end;
 
     const first = findMatch(start, change, startOffset);
