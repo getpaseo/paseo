@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { mergeCreateAgentSelectionPreferences } from "@/create-agent-preferences/preferences";
+import { applyLiveAgentConfig } from "@/composer/agent-mutations";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
@@ -23,7 +24,15 @@ export interface DraftAgentProfileControls {
 }
 
 export type AgentProfileApplyTarget =
-  | { kind: "agent"; agentId: string; availableModeIds: readonly string[] | null }
+  | {
+      kind: "agent";
+      agentId: string;
+      availableModeIds: readonly string[] | null;
+      currentProvider?: string | null;
+      isSwitchInFlight?: () => boolean;
+      onApplySameProvider?: () => void;
+      onStageProviderSwitch?: (profile: MaterializedAgentProfile) => void;
+    }
   | { kind: "draft"; controls: DraftAgentProfileControls };
 
 /** Everything the model picker renders for one profile. It never sees the profile itself. */
@@ -148,23 +157,37 @@ export function useAgentProfilePicker(
         return;
       }
 
+      if (
+        target.onStageProviderSwitch &&
+        (target.isSwitchInFlight?.() ||
+          (target.currentProvider && resolved.provider !== target.currentProvider))
+      ) {
+        target.onStageProviderSwitch(resolved);
+        return;
+      }
+
+      target.onApplySameProvider?.();
       const reconciled = reconcileMaterializedProfileMode(resolved, target.availableModeIds);
       if (!reconciled) {
         return;
       }
       persistSelection(reconciled);
-      if (!client) {
+      if (!client || !serverId) {
         return;
       }
-      void client
-        .applyAgentConfig(target.agentId, toAgentConfigApply(reconciled))
+      void applyLiveAgentConfig({
+        serverId,
+        agentId: target.agentId,
+        config: toAgentConfigApply(reconciled),
+        expectedProvider: target.currentProvider ?? undefined,
+      })
         .then((notice) => showProviderNoticeToast(toast, notice))
         .catch((error) => {
           console.warn("[useAgentProfilePicker] applyAgentConfig failed", error);
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, target, toast],
+    [applicableProfiles, client, persistSelection, serverId, target, toast],
   );
 
   return useMemo(

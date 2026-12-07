@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SessionInboundMessageSchema,
+  WSHelloRejectedMessageSchema,
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
@@ -109,6 +110,70 @@ describe("wire schemas never reject unknown keys", () => {
   });
 });
 
+describe("checkout status base fields", () => {
+  function checkoutStatus(fields: Record<string, unknown>) {
+    return session({
+      type: "checkout_status_response",
+      payload: {
+        cwd: "/repo/.paseo/worktrees/on-main",
+        error: null,
+        requestId: "request-1",
+        isGit: true,
+        isPaseoOwnedWorktree: true,
+        repoRoot: "/repo/.paseo/worktrees/on-main",
+        mainRepoRoot: "/repo",
+        currentBranch: "main",
+        isDirty: false,
+        baseRef: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        aheadBehind: null,
+        aheadOfOrigin: 0,
+        behindOfOrigin: 0,
+        hasRemote: true,
+        remoteUrl: "https://github.com/acme/repo.git",
+        ...fields,
+      },
+    });
+  }
+
+  function payloadOf(envelope: unknown): Record<string, unknown> {
+    const parsed = WSOutboundMessageSchema.parse(envelope);
+    if (parsed.type !== "session" || parsed.message.type !== "checkout_status_response") {
+      throw new Error("expected a checkout status response");
+    }
+    return parsed.message.payload;
+  }
+
+  it("reads the default base and base branch a newer daemon reports", () => {
+    const envelope = checkoutStatus({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(payloadOf(envelope)).toMatchObject({
+      defaultBaseRef: "refs/remotes/origin/main",
+      baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+    });
+  });
+
+  it("reads a status from a daemon that predates them", () => {
+    const envelope = checkoutStatus({});
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    const payload = payloadOf(envelope);
+    expect(payload.defaultBaseRef).toBeUndefined();
+    expect(payload.baseRefBranch).toBeUndefined();
+  });
+
+  it("reads a repository without a default and a tag base", () => {
+    const envelope = checkoutStatus({ defaultBaseRef: null, baseRefBranch: null });
+
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+    expect(payloadOf(envelope)).toMatchObject({ defaultBaseRef: null, baseRefBranch: null });
+  });
+});
+
 describe("unknown list variants degrade to one skipped element", () => {
   it("keeps a timeline page when one entry has an unknown item type", () => {
     const result = validateWSOutboundMessage(
@@ -198,6 +263,61 @@ describe("unknown list variants degrade to one skipped element", () => {
       },
     });
   });
+
+  it("skips a queued message item with an unknown sender variant and keeps the update", () => {
+    const knownItem = {
+      id: "msg-1",
+      seq: 1,
+      enqueuedAt: "2026-11-30T08:00:00.000Z",
+      text: "Check logs",
+      sender: { kind: "user" },
+      held: false,
+      state: "queued",
+    };
+    const futureItem = {
+      id: "msg-2",
+      seq: 2,
+      enqueuedAt: "2026-11-30T08:00:01.000Z",
+      text: "Future trigger",
+      sender: { kind: "future_trigger", source: "cron" },
+      held: false,
+      state: "queued",
+    };
+    const envelope = session({
+      type: "agent.queue.update",
+      payload: {
+        epoch: "epoch-1",
+        prevSeq: 1,
+        seq: 3,
+        event: {
+          upserts: [
+            { seq: 2, value: knownItem },
+            { seq: 3, value: futureItem },
+          ],
+          removals: [],
+        },
+      },
+    });
+
+    const generated = validateWSOutboundMessage(envelope);
+    const zod = safeParseSkippingUnknownVariants(WSOutboundMessageSchema, envelope);
+
+    expect(generated).toMatchObject({
+      success: true,
+      data: {
+        message: {
+          payload: {
+            epoch: "epoch-1",
+            prevSeq: 1,
+            seq: 3,
+            event: { upserts: [{ seq: 2, value: knownItem }], removals: [] },
+          },
+        },
+      },
+    });
+    expect(zod.success).toBe(true);
+    expect(zod.success && zod.data).toEqual(generated.success && generated.data);
+  });
 });
 
 describe("what still fails", () => {
@@ -234,5 +354,102 @@ describe("what still fails", () => {
       success: false,
       unknownVariant: false,
     });
+  });
+});
+
+describe("evolvable hello.rejected refusals", () => {
+  it("accepts known reasons, future reasons, future accepts, omitted accepts, and optional message in Zod and AOT", () => {
+    const validFrames = [
+      { type: "hello.rejected", reason: "password_required", accepts: ["password"] },
+      { type: "hello.rejected", reason: "incorrect_password", accepts: ["password"] },
+      { type: "hello.rejected", reason: "incompatible_protocol", accepts: [] },
+      {
+        type: "hello.rejected",
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair this device again.",
+      },
+      {
+        type: "hello.rejected",
+        reason: "credential_revoked",
+        accepts: ["password", "invite"],
+        message: "Device access was revoked.",
+      },
+      { type: "hello.rejected", reason: "maintenance", accepts: [], message: "Back in 5m" },
+      { type: "hello.rejected", reason: "rate_limited" },
+      { type: "hello.rejected", reason: "future_reason", extraField: true },
+    ];
+
+    for (const frame of validFrames) {
+      expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(true);
+      expect(WSOutboundMessageSchema.safeParse(frame).success).toBe(true);
+      expect(validateWSOutboundMessage(frame).success).toBe(true);
+    }
+  });
+
+  it("rejects malformed hello.rejected payloads", () => {
+    const invalidFrames = [
+      { type: "hello.rejected", reason: "" },
+      { type: "hello.rejected", reason: 42 },
+      { type: "hello.rejected" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: "invite" },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [""] },
+      { type: "hello.rejected", reason: "pairing_required", accepts: [123] },
+      { type: "hello.rejected", reason: "pairing_required", message: 123 },
+    ];
+
+    for (const frame of invalidFrames) {
+      expect(WSHelloRejectedMessageSchema.safeParse(frame).success).toBe(false);
+      expect(validateWSOutboundMessage(frame).success).toBe(false);
+    }
+  });
+});
+
+describe("AgentMode isUnattended wire field", () => {
+  function listModesResponse(modes: unknown[]) {
+    return session({
+      type: "list_provider_modes_response",
+      payload: {
+        provider: "antigravity",
+        modes,
+        error: null,
+        fetchedAt: "2026-12-06T00:00:00.000Z",
+        requestId: "request-1",
+      },
+    });
+  }
+
+  it("preserves optional boolean isUnattended and accepts omitted values from older daemons", () => {
+    const envelope = listModesResponse([
+      { id: "plan", label: "Plan", colorTier: "planning" },
+      { id: "auto", label: "Auto", colorTier: "moderate", isUnattended: false },
+      { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true },
+    ]);
+
+    const zodResult = WSOutboundMessageSchema.safeParse(envelope);
+    const aotResult = validateWSOutboundMessage(envelope);
+
+    expect(zodResult.success).toBe(true);
+    expect(aotResult.success).toBe(true);
+    if (
+      zodResult.success &&
+      zodResult.data.type === "session" &&
+      zodResult.data.message.type === "list_provider_modes_response"
+    ) {
+      expect(zodResult.data.message.payload.modes).toEqual([
+        { id: "plan", label: "Plan", colorTier: "planning" },
+        { id: "auto", label: "Auto", colorTier: "moderate", isUnattended: false },
+        { id: "full-access", label: "Full access", colorTier: "dangerous", isUnattended: true },
+      ]);
+    }
+  });
+
+  it("rejects non-boolean isUnattended values in Zod and AOT", () => {
+    const envelope = listModesResponse([
+      { id: "full-access", label: "Full access", isUnattended: "yes" },
+    ]);
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
   });
 });

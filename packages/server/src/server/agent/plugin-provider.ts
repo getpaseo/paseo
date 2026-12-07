@@ -71,7 +71,9 @@ import type {
   SteerActiveTurnOptions,
   SteerResult,
   AgentClientDiagnosticContext,
+  ConversationRewindCut,
 } from "./agent-sdk-types.js";
+import { RewindAppliedError, RewindNotAppliedError } from "./agent-sdk-types.js";
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
@@ -813,6 +815,7 @@ class ProviderRuntimeSession {
   >();
   private readonly activeTurnIds = new Set<string>();
   private terminal = false;
+  private runtimeFailure: Error | null = null;
   // The provider ended this session with session.closed, so it has nothing left to close.
   private closedByProvider = false;
   private closePromise: Promise<void> | null = null;
@@ -864,6 +867,7 @@ class ProviderRuntimeSession {
       });
       return (await pending.promise).result;
     } catch (error) {
+      if (this.runtimeFailure) throw this.runtimeFailure;
       if (this.terminal || this.runtime.isClosed) throw new StaleProviderSessionError(this.id);
       throw error;
     } finally {
@@ -1002,8 +1006,13 @@ class ProviderRuntimeSession {
       if (event.type === "session.closed") this.closedByProvider = true;
       if (this.terminal) return;
       this.terminal = true;
+      const runtimeError =
+        event.type === "session.runtime_failed" ? new Error(event.error.message) : null;
+      if (runtimeError) this.runtimeFailure = runtimeError;
       this.publish(event);
-      this.rejectPending(new Error(event.error?.message ?? `Provider session ${this.id} closed`));
+      this.rejectPending(
+        runtimeError ?? new Error(event.error?.message ?? `Provider session ${this.id} closed`),
+      );
       return;
     }
     this.publish(event);
@@ -1439,12 +1448,15 @@ class PluginAgentClient implements AgentClient {
     let attached = true;
     while (attached) {
       attached = false;
-      for (let index = this.pendingChildren.length - 1; index >= 0; index -= 1) {
+      for (let index = 0; index < this.pendingChildren.length; ) {
         const pending = this.pendingChildren[index];
         const root = pending.opened.parentSessionId
           ? this.rootsBySession.get(pending.opened.parentSessionId)
           : undefined;
-        if (!root) continue;
+        if (!root) {
+          index += 1;
+          continue;
+        }
         this.pendingChildren.splice(index, 1);
         root.attachChild(pending.session, pending.opened);
         this.rootsBySession.set(pending.session.id, root);
@@ -1753,16 +1765,20 @@ class PluginAgentSession implements AgentSession {
     return ended;
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
+  // Completing `session.revert` guarantees the plugin rewound to the supplied revert token. A
+  // failed request or replay throws so the manager leaves the rewind open to settle on reload.
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     await this.revert(input.messageId, "conversation");
+    return { kind: "at_target" };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
     await this.revert(input.messageId, "files");
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     await this.revert(input.messageId, "both");
+    return { kind: "at_target" };
   }
 
   timelineHistory(): ImportedProviderSession["timeline"] {
@@ -2186,7 +2202,9 @@ class PluginAgentSession implements AgentSession {
       throw new Error("Plugin conversation rewind requires session persistence for history replay");
     }
     const token = this.revertTokens.get(messageId);
-    if (token === undefined) throw new Error(`No provider revert token for message ${messageId}`);
+    if (token === undefined) {
+      throw new RewindNotAppliedError(`No provider revert token for message ${messageId}`);
+    }
     await this.bridge.revert({
       type: "session.revert",
       requestId: randomUUID(),
@@ -2195,10 +2213,17 @@ class PluginAgentSession implements AgentSession {
       scope,
     });
     if (scope !== "files") {
+      const cut: ConversationRewindCut = { kind: "at_target" };
       const persistence = this.bridge.persistence;
-      if (!persistence) throw new Error("Plugin rewind removed session persistence");
+      if (!persistence) {
+        throw RewindAppliedError.from(cut, new Error("Plugin rewind removed session persistence"));
+      }
       this.replay = { persistence, config: this.bridge.config, messageId, scope, closed: false };
-      await this.ensureReplay();
+      try {
+        await this.ensureReplay();
+      } catch (error) {
+        throw RewindAppliedError.from(cut, error);
+      }
     }
   }
 

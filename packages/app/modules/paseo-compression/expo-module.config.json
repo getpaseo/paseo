@@ -1,0 +1,5 @@
+{
+  "platforms": ["android", "ios"],
+  "android": { "modules": ["sh.paseo.compression.PaseoCompressionModule"] },
+  "ios": { "modules": ["PaseoCompressionModule"] }
+}

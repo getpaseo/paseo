@@ -1,13 +1,13 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import Svg, { Line, Rect } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
-  closeDesktopWindow,
-  minimizeDesktopWindow,
-  toggleDesktopMaximize,
-} from "@/desktop/electron/window";
+  DesktopCaptionButton,
+  type DesktopCaptionButtonProps,
+} from "@/components/desktop/caption-button";
+import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import {
   getDesktopWindowControlsPresentation,
   type DesktopWindowControlsPresentation,
@@ -80,18 +80,18 @@ const mutedGlyphMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const whiteGlyphMapping = () => ({ color: "#ffffff" });
 
 function WindowControl({
+  action,
   kind,
   label,
-  onPress,
   presentation,
 }: {
+  action: DesktopCaptionButtonProps["action"];
   kind: WindowControlKind;
   label: string;
-  onPress: () => void;
   presentation: DesktopWindowControlsPresentation;
 }) {
   const glyph = useCallback(
-    ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => {
+    ({ hovered, pressed }: { hovered: boolean; pressed: boolean }) => {
       const highlighted = hovered || pressed;
       const closeHighlighted = kind === "close" && highlighted;
       return (
@@ -121,49 +121,42 @@ function WindowControl({
     [presentation.controlWidth],
   );
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={controlStyle}
-    >
+    <DesktopCaptionButton action={action} label={label} style={controlStyle}>
       {glyph}
-    </Pressable>
+    </DesktopCaptionButton>
   );
 }
 
 export function DesktopWindowControls() {
   const { t } = useTranslation();
   const { visible, mode, isMaximized } = useCustomDesktopWindowControls();
-  const minimize = useCallback(() => void minimizeDesktopWindow(), []);
-  const toggleMaximize = useCallback(() => void toggleDesktopMaximize(), []);
-  const close = useCallback(() => void closeDesktopWindow(), []);
   if (!visible || !mode) return null;
   const presentation = getDesktopWindowControlsPresentation(mode);
 
   return (
     <View
+      dataSet={WINDOW_NO_DRAG_DATASET}
       style={[styles.controls, { height: presentation.controlHeight }]}
       testID="desktop-window-controls"
     >
       <WindowControl
+        action="minimize"
         kind="minimize"
         label={t("desktop.windowControls.minimize")}
-        onPress={minimize}
         presentation={presentation}
       />
       <WindowControl
+        action="maximize"
         kind={isMaximized ? "restore" : "maximize"}
         label={t(
           isMaximized ? "desktop.windowControls.restore" : "desktop.windowControls.maximize",
         )}
-        onPress={toggleMaximize}
         presentation={presentation}
       />
       <WindowControl
+        action="close"
         kind="close"
         label={t("desktop.windowControls.close")}
-        onPress={close}
         presentation={presentation}
       />
     </View>
