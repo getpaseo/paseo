@@ -784,9 +784,9 @@ function QueryHighlightedText({
 }
 
 /**
- * The subtitle line of a workspace or agent row. The timestamp is its own text so a long branch
- * truncates without pushing the time out of view, and so the time is never part of what the
- * query matches against. It keeps itself current while the command center stays open.
+ * The subtitle line of a workspace or agent row. The timestamp is its own text, which never
+ * shrinks: the project and branch truncate, the time does not. Being separate also keeps the
+ * time out of what the query matches. It keeps itself current while the command center is open.
  */
 function SubtitleWithTimestamp({
   query,
@@ -810,7 +810,11 @@ function SubtitleWithTimestamp({
         testID={testID}
       />
       {timeAgo ? (
-        <Text style={styles.subtitle} numberOfLines={1} testID="command-center-result-timestamp">
+        <Text
+          style={[styles.subtitle, styles.subtitleTime]}
+          numberOfLines={1}
+          testID="command-center-result-timestamp"
+        >
           {/* Non-breaking: web collapses a leading plain space in its own flex item. */}
           {subtitle ? `\u00a0· ${timeAgo}` : timeAgo}
         </Text>
@@ -1669,6 +1673,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   subtitleLine: { flexDirection: "row", minWidth: 0 },
   subtitleText: { flexShrink: 1, minWidth: 0 },
+  // Web text shrinks unless told not to.
+  subtitleTime: { flexShrink: 0 },
   agentLine: {
     flexDirection: "row",
     alignItems: "center",

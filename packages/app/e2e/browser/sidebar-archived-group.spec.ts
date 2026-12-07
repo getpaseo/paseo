@@ -26,6 +26,7 @@ import {
   expectArchivedGroup,
   expectArchivedList,
   expectArchivedMarkOnEveryRow,
+  expectResultTimesUncut,
   failArchiveLookup,
   failArchiveSearch,
   failFirstUnarchive,
@@ -236,7 +237,7 @@ test.describe("Sidebar Archived group", () => {
     await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
   });
 
-  test("a phone closes the sidebar to show the archived workspace that was tapped", async ({
+  test("a phone shows the tapped workspace, and search keeps its archive time whole", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -260,6 +261,15 @@ test.describe("Sidebar Archived group", () => {
       await archivedRow(page, receipts).click();
       await expectMobileAgentSidebarHidden(page);
       await expect(archivedWorkspaceName(page)).toHaveText("Receipt export", { timeout: 30_000 });
+    });
+
+    await test.step("search keeps each result's time whole beside the Archived mark", async () => {
+      await openMobileAgentSidebar(page);
+      await page.getByTestId("sidebar-search").filter({ visible: true }).click();
+      const panel = page.getByTestId("command-center-panel");
+      await panel.getByTestId("command-center-input").fill("Billing");
+      await expectArchivedList(panel, ["Billing cleanup"]);
+      await expectResultTimesUncut(panel, 1);
     });
   });
 

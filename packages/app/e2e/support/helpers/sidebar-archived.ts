@@ -188,3 +188,12 @@ export async function expectArchivedList(panel: Locator, titles: readonly string
     await expect(rows.nth(index)).toContainText(title);
   }
 }
+
+/** Each result's time reads in full. Text cut off by an ellipsis still has all of it in the DOM. */
+export async function expectResultTimesUncut(panel: Locator, count: number): Promise<void> {
+  const times = panel.getByTestId("command-center-result-timestamp");
+  await expect(times).toHaveCount(count, { timeout: 30_000 });
+  await expect
+    .poll(() => times.evaluateAll((nodes) => nodes.filter((n) => n.scrollWidth > n.clientWidth)))
+    .toHaveLength(0);
+}
