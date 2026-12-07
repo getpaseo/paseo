@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
+  Keyboard,
   type LayoutChangeEvent,
   ListRenderItemInfo,
   Pressable,
@@ -27,15 +28,13 @@ import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import {
-  ChevronDown,
-  Eye,
-  EyeOff,
-  FilePlus,
-  Folder,
-  FolderPlus,
-  RotateCw,
-} from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Eye from "lucide-react-native/icons/eye";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import FilePlus from "lucide-react-native/icons/file-plus";
+import Folder from "lucide-react-native/icons/folder";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
   TreeChevron,
@@ -65,6 +64,7 @@ import type {
   ExplorerEntry,
 } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeClient, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { FileActionsContextMenuContent } from "@/components/file-actions-menu";
 import { ContextMenu, ContextMenuTrigger, useContextMenu } from "@/components/ui/context-menu";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
@@ -255,7 +255,7 @@ function EntryNameInputRow({
   return (
     <View style={[workspaceTreeRowStyles.row, { paddingLeft: treeRowPaddingLeft(depth) }]}>
       <TreeIndentGuides depth={depth} />
-      <View style={styles.entryInfo}>
+      <View style={styles.entryInfo} testID="file-explorer-draft-row">
         <View style={styles.entryIcon}>
           {kind === "directory" ? (
             <TreeChevron expanded={false} />
@@ -275,9 +275,9 @@ function EntryNameInputRow({
               ? t("workspace.fileExplorer.draft.folderPlaceholder")
               : t("workspace.fileExplorer.draft.filePlaceholder")
           }
+          placeholderTone="extraMuted"
           autoCapitalize="none"
           autoCorrect={false}
-          placeholderTextColor={styles.draftPlaceholder.color}
           style={styles.draftInput}
           selectTextOnFocus={Boolean(initialName)}
           testID="file-explorer-name-input"
@@ -569,13 +569,33 @@ export function FileExplorerPane({
   const treeListRef = useRef<FlatList<ExplorerListRow>>(null);
   const scrollbar = useOverlayFlatListScrollbar(treeListRef, { enabled: !isCompact });
 
+  const client = useHostRuntimeClient(serverId);
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const canFetch = Boolean(client && connectionStatus === "online");
+  const isHostConnecting = connectionStatus === "connecting" || connectionStatus === "idle";
+  const isHostUnavailable = connectionStatus === "offline" || connectionStatus === "error";
+
   const hasInitializedRef = useRef(false);
+  const wasCanFetchRef = useRef(canFetch);
 
   useEffect(() => {
     hasInitializedRef.current = false;
+    wasCanFetchRef.current = false;
   }, [workspaceStateKey]);
 
   useEffect(() => {
+    const reconnected = !wasCanFetchRef.current && canFetch;
+    wasCanFetchRef.current = canFetch;
+    if (!canFetch) {
+      return;
+    }
+    if (
+      reconnected &&
+      workspaceStateKey &&
+      useSessionStore.getState().sessions[serverId]?.fileExplorer.get(workspaceStateKey)?.lastError
+    ) {
+      hasInitializedRef.current = false;
+    }
     void initializeExplorer({
       hasWorkspaceScope,
       hasInitializedRef,
@@ -586,9 +606,12 @@ export function FileExplorerPane({
       setExpandedPathsForWorkspace,
     });
   }, [
+    canFetch,
+    client,
     expandedPaths,
     hasWorkspaceScope,
     requestDirectoryListing,
+    serverId,
     setExpandedPathsForWorkspace,
     showHiddenFiles,
     workspaceStateKey,
@@ -629,6 +652,8 @@ export function FileExplorerPane({
       if (!hasWorkspaceScope) {
         return;
       }
+      // The preview opens over this pane, so the filter must give up the keyboard.
+      Keyboard.dismiss();
       onOpenFile?.(entry.path);
     },
     [hasWorkspaceScope, onOpenFile],
@@ -1004,12 +1029,16 @@ export function FileExplorerPane({
     onLayout: scrollbar.onLayout,
   });
 
+  const displayedError =
+    error ??
+    (!directories.has(".") && isHostUnavailable ? t("workspace.terminal.hostDisconnected") : null);
   const showInitialLoading = resolveShowInitialLoading({
     directories,
     isExplorerLoading,
     pendingRequest,
+    isHostConnecting,
   });
-  const showBackFromError = Boolean(error && selectedEntryPath);
+  const showBackFromError = Boolean(displayedError && selectedEntryPath);
   const errorRecoveryPath = useMemo(() => getErrorRecoveryPath(explorerState), [explorerState]);
 
   const rowActions = useMemo<EntryRowActions>(
@@ -1181,7 +1210,7 @@ export function FileExplorerPane({
       style={styles.container}
     >
       <FileExplorerPaneContent
-        error={error}
+        error={displayedError}
         isCompact={isCompact}
         serverId={serverId}
         workspaceRoot={normalizedWorkspaceRoot}
@@ -1548,13 +1577,18 @@ function resolveShowInitialLoading({
   directories,
   isExplorerLoading,
   pendingRequest,
+  isHostConnecting,
 }: {
   directories: Map<string, unknown>;
   isExplorerLoading: boolean;
   pendingRequest: AgentFileExplorerState["pendingRequest"] | null;
+  isHostConnecting: boolean;
 }): boolean {
   if (directories.has(".")) {
     return false;
+  }
+  if (isHostConnecting) {
+    return true;
   }
   return Boolean(
     isExplorerLoading && pendingRequest?.mode === "list" && pendingRequest?.path === ".",
@@ -1893,13 +1927,17 @@ const styles = StyleSheet.create((theme) => ({
   },
   draftInput: {
     flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
     fontSize: theme.fontSize.base,
     paddingVertical: 0,
-    paddingHorizontal: 0,
-  },
-  draftPlaceholder: {
-    color: theme.colors.foregroundExtraMuted,
+    paddingHorizontal: theme.spacing[1.5],
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   previewHeaderText: {
     flex: 1,

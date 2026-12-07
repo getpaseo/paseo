@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type WebSocket } from "@playwright/test";
 import { openSettingsSection } from "./settings";
 
 export interface RecordedBrowserNotification {
@@ -73,6 +73,32 @@ export async function installBrowserNotificationRecorder(page: Page): Promise<vo
       value: StubBrowserNotification,
     });
   });
+}
+
+/**
+ * Reloads the app and waits until it has told the daemon this device is present.
+ *
+ * The daemon shows an attention notification only on a client that has sent a
+ * heartbeat. Settings render from local storage before the reloaded app connects,
+ * so an agent that finishes right after the reload finds no present client and
+ * no notification is shown.
+ */
+export async function reloadAndWaitForDevicePresence(page: Page): Promise<void> {
+  let presenceReported = false;
+  const watchHeartbeats = (socket: WebSocket) => {
+    socket.on("framesent", (frame) => {
+      if (typeof frame.payload === "string" && frame.payload.includes('"client_heartbeat"')) {
+        presenceReported = true;
+      }
+    });
+  };
+  page.on("websocket", watchHeartbeats);
+  try {
+    await page.reload();
+    await expect.poll(() => presenceReported).toBe(true);
+  } finally {
+    page.off("websocket", watchHeartbeats);
+  }
 }
 
 export async function readRecordedBrowserNotifications(

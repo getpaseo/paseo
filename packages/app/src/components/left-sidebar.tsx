@@ -1,13 +1,11 @@
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
-import {
-  CircleGauge,
-  FolderPlus,
-  GitBranch,
-  Server,
-  Settings,
-  type LucideIcon,
-} from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import CircleGauge from "lucide-react-native/icons/circle-gauge";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Server from "lucide-react-native/icons/server";
+import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -37,10 +35,7 @@ import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-nativ
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import {
-  TitlebarDragRegion,
-  WINDOW_CONTENT_DATASET,
-} from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import {
   resolveDesktopSidebarInsetLeft,
@@ -85,7 +80,7 @@ import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout"
 import { isNative as platformIsNative } from "@/constants/platform";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import {
   type SidebarProjectEntry,
   type SidebarWorkspaceEntry,
@@ -456,8 +451,8 @@ function SidebarFooter({
   handleOpenHostSettings: (serverId: string) => void;
   onBeforeNavigate?: () => void;
 }) {
-  const newAgentKeys = useShortcutKeys("new-agent");
-  const settingsKeys = useShortcutKeys("toggle-settings");
+  const newAgentKeys = useShortcutKeys("paseo/project.open");
+  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
   const isCompactLayout = useIsCompactFormFactor();
   const [rowWidth, setRowWidth] = useState(0);
   const handleRowLayout = useCallback((event: LayoutChangeEvent) => {
@@ -698,15 +693,13 @@ function MobileSidebar({
 
 interface SidebarNavScrollProps {
   closeGestureRef: RefObject<GestureType | undefined>;
-  /** Web only: the viewport emits no window regions (see WINDOW_CONTENT_DATASET). */
-  windowContent?: boolean;
   children: ReactNode;
 }
 
 // The capped, scrolling nav block shared by the mobile and desktop sidebars, with the
 // divider below it. The divider is a sibling because Unistyles does not patch the
 // gesture-handler ScrollView.
-function SidebarNavScroll({ closeGestureRef, windowContent, children }: SidebarNavScrollProps) {
+function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
   return (
     <>
       {platformIsNative ? (
@@ -723,7 +716,6 @@ function SidebarNavScroll({ closeGestureRef, windowContent, children }: SidebarN
         </GHScrollView>
       ) : (
         <ScrollView
-          dataSet={windowContent ? WINDOW_CONTENT_DATASET : undefined}
           style={styles.navScroll}
           showsVerticalScrollIndicator={false}
           alwaysBounceVertical={false}
@@ -876,8 +868,7 @@ function DesktopSidebar({
         <View style={desktopSidebarBorderStyle}>
           <View style={styles.sidebarDragArea}>
             {showsChromeRow ? (
-              <View style={styles.desktopChromeRow}>
-                <TitlebarDragRegion />
+              <TitlebarDragSurface style={styles.desktopChromeRow}>
                 {DEV_BUILD_LABEL ? (
                   <View
                     pointerEvents="none"
@@ -891,19 +882,17 @@ function DesktopSidebar({
                     </Text>
                   </View>
                 ) : null}
-              </View>
+              </TitlebarDragSurface>
             ) : null}
             {showsDragStrip ? (
-              <View style={styles.desktopDragStrip} testID="sidebar-nav-drag-strip">
-                <TitlebarDragRegion />
-              </View>
+              <TitlebarDragSurface
+                style={styles.desktopDragStrip}
+                testID="sidebar-nav-drag-strip"
+              />
             ) : null}
           </View>
-          {/* The drag overlay stays above this viewport: Electron does not clip
-              app-region rects to scroll viewports, so a scrolled-out row would
-              still claim its no-drag rect. */}
           {hasNavRows ? (
-            <SidebarNavScroll closeGestureRef={closeGestureRef} windowContent>
+            <SidebarNavScroll closeGestureRef={closeGestureRef}>
               <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={closeSidebar} />
             </SidebarNavScroll>
           ) : null}

@@ -1,23 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { buildEffectiveBindings } from "./keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { createOverlayRegistry } from "./internal/overlays";
 describe("DOM source adapter", () => {
   it("runs DOM input through the same resolver, preserving cancellation and cleanup", async () => {
     const { attachDomKeyboardSource } = await import("./internal/sources/dom.web");
-    const actions: string[] = [];
+    const core = createRecordingCoreRegistries({ "command-center-toggle-cmd-k-mac": "Cmd+J" });
     const input = document.createElement("textarea");
     input.dataset.testid = "message-input";
     document.body.append(input);
     input.focus();
     const pipeline = createKeyboardPipeline({
       getContext: () => ({ isMac: true, usesDesktopBindings: false, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({ "command-center-toggle-cmd-k-mac": "Cmd+J" }),
+      keybindings: core.keybindings,
       isCapturing: () => false,
-      dispatch: (match) => {
-        actions.push(match.action);
-        return true;
-      },
       overlays: createOverlayRegistry(),
     });
     const detach = attachDomKeyboardSource({
@@ -26,6 +22,8 @@ describe("DOM source adapter", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
     const event = new KeyboardEvent("keydown", {
       key: "j",
@@ -35,13 +33,13 @@ describe("DOM source adapter", () => {
       cancelable: true,
     });
     input.dispatchEvent(event);
-    expect(actions).toEqual(["command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
     expect(event.defaultPrevented).toBe(true);
     detach();
     input.dispatchEvent(
       new KeyboardEvent("keydown", { key: "j", code: "KeyJ", metaKey: true, bubbles: true }),
     );
-    expect(actions).toHaveLength(1);
+    expect(core.ranIds()).toHaveLength(1);
     input.remove();
     pipeline.dispose();
   });
