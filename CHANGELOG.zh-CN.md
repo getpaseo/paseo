@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.1 - 2026-12-07
+
+### 修复
+
+- 修复 Docker 安装因已发布包之间的 `zod` 版本不一致而无法列出 Paseo MCP 工具的问题 ([#12399](https://github.com/getpaseo/paseo/pull/12399))
+
 ## 0.20.0 - 2026-12-07
 
 - **LaTeX 数学公式**：对话、计划、文件预览和 PR 现已默认渲染行内和块级 LaTeX 数学公式，覆盖桌面端、网页端和移动端。([#11966](https://github.com/getpaseo/paseo/pull/11966))
