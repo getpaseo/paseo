@@ -1849,4 +1849,49 @@ describe("fetchCatalog", () => {
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
   });
+
+  test("preserves OpenCode runtime hex colorTier while inheriting static permissionTier", async () => {
+    const injectedClient = {
+      provider: "opencode",
+      capabilities: {},
+      fetchCatalog: vi.fn(async () => ({
+        models: [{ provider: "opencode", id: "model-1", label: "Model 1" }],
+        modes: [
+          { id: "plan", label: "Plan", icon: "Bot", colorTier: "#ff6b6b" },
+          { id: "build", label: "Build", icon: "Bot", colorTier: "#4ecdc4" },
+          { id: "review", label: "Review", icon: "Bot", colorTier: "#ffd166" },
+        ],
+      })),
+      isAvailable: vi.fn(async () => true),
+    } satisfies Partial<AgentClient> as AgentClient;
+
+    const registry = buildProviderRegistry(logger);
+    const catalog = await registry.opencode.fetchCatalog(
+      { cwd: "/tmp/catalog", force: false },
+      injectedClient,
+    );
+
+    expect(catalog.modes).toEqual([
+      {
+        id: "plan",
+        label: "Plan",
+        icon: "Bot",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning",
+      },
+      {
+        id: "build",
+        label: "Build",
+        icon: "Bot",
+        colorTier: "#4ecdc4",
+        permissionTier: "moderate",
+      },
+      {
+        id: "review",
+        label: "Review",
+        icon: "Bot",
+        colorTier: "#ffd166",
+      },
+    ]);
+  });
 });

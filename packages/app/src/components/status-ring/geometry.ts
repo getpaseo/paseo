@@ -1,3 +1,4 @@
+import { getIndicatorSteps } from "@/components/indicator-motion/steps";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 
 // The running indicator is a status dot with a rotating ring around it, and the whole set of
@@ -26,16 +27,16 @@ export const STATUS_RING_FRAME_SIZE = STATUS_RING_SIZE + STATUS_RING_HALO_INSET 
 export const STATUS_RING_TRACK_OPACITY = 0.3;
 export const STATUS_RING_HEAD_OPACITY = 0.9;
 
-// One period for every ring in the app. Each platform owns one mount-independent timeline: web
-// animations share an absolute document-timeline start, while native publishes this wall-clock
-// phase from one UI-thread clock. A row that appears mid-flight therefore lands in step with the
-// rings already turning.
+// One period for every ring in the app. Each platform runs the rings off one clock that does not
+// depend on when a ring mounted, so a row that appears mid-flight lands in step with the rings
+// already turning.
 export const STATUS_RING_PERIOD_MS = 900;
 
-export function getStatusRingRotation(nowMs: number): number {
-  "worklet";
-  return ((nowMs % STATUS_RING_PERIOD_MS) / STATUS_RING_PERIOD_MS) * 360;
-}
+// The quarter takes thirty positions a second, not one per display refresh: 27 per turn, on the
+// indicators' step grid. A window is redrawn every time the ring moves, so a ring that moves with
+// the display holds the whole window at the display's rate for as long as an agent runs. Each
+// position is one the smooth turn passes through, 1.2 px further along a 12 px ring.
+export const STATUS_RING_STEPS = getIndicatorSteps(STATUS_RING_PERIOD_MS);
 
 /**
  * Re-anchors a corner status dot's offset for the ring that replaces it.

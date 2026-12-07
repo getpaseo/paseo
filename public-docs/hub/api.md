@@ -110,6 +110,15 @@ Each call replaces any previous secret immediately and shows the new secret only
 
 `POST /api/v1/manual-runs` (`runs:dispatch`) starts a configured `manual.run` trigger. `actor` must match that trigger's `filters.from_users` allowlist (or `*` when omitted).
 
+From a terminal or CI, use [`paseo hub run`](/docs/cli#hub) instead of calling the endpoint yourself:
+
+```bash
+paseo hub run manual-task "investigate the failed sync"
+paseo hub run deploy -i environment=staging "ship the hotfix"
+```
+
+The endpoint accepts this body:
+
 ```json
 {
   "projectSlug": "default",
@@ -137,21 +146,6 @@ On success, Hub returns `200`:
   "configuredTriggerName": "manual-task",
   "workflowStatus": "running"
 }
-```
-
-Example:
-
-```bash
-curl --fail-with-body -sS -X POST "$PASEO_HUB_URL/api/v1/manual-runs" \
-  -H "Authorization: Bearer $PASEO_HUB_API_KEY" \
-  -H "Content-Type: application/json" \
-  --data '{
-    "projectSlug": "default",
-    "trigger": "manual-task",
-    "actor": "automation",
-    "deliveryKey": "manual-task-2026-09-09-001",
-    "input": "investigate the failed sync"
-  }'
 ```
 
 ## Daemon enrollment

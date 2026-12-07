@@ -41,6 +41,7 @@ export interface TunnelSocketLike {
 export interface TunnelSessionOptions {
   ws: TunnelSocketLike;
   principalId: string;
+  sessionId?: string;
   logger: pino.Logger;
   maxConcurrentStreams?: number;
   maxFramePayloadBytes?: number;
@@ -133,6 +134,7 @@ function mapErrnoToCloseReason(error: unknown): NetworkTunnelCloseReason {
 
 export class TunnelSession {
   readonly principalId: string;
+  readonly sessionId: string | null;
   private readonly ws: TunnelSocketLike;
   private readonly logger: pino.Logger;
   private readonly maxConcurrentStreams: number;
@@ -157,6 +159,7 @@ export class TunnelSession {
   constructor(options: TunnelSessionOptions) {
     this.ws = options.ws;
     this.principalId = options.principalId;
+    this.sessionId = options.sessionId ?? null;
     this.logger = options.logger.child({ module: "network-tunnel-session" });
     this.maxConcurrentStreams =
       options.maxConcurrentStreams ?? NETWORK_TUNNEL_MAX_CONCURRENT_STREAMS;

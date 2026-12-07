@@ -2,27 +2,23 @@ import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
 import {
-  getHostBrowserProxyPartition,
-  isHostBrowserProxyPartition,
-  PASEO_BROWSER_HOST_PARTITION_PREFIX,
-} from "./partition.js";
-import {
   createBrowserProxyManager,
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
-import type { BrowserProxyTarget } from "./internal/tunnel-transport.js";
+import { parseBrowserProxyTarget } from "./internal/target.js";
+import {
+  openTunnelWireConnection,
+  type LocalCredentialReader,
+} from "./internal/tunnel-transport.js";
 
 export {
   createBrowserProxyManager,
-  getHostBrowserProxyPartition,
-  isHostBrowserProxyPartition,
-  PASEO_BROWSER_HOST_PARTITION_PREFIX,
+  parseBrowserProxyTarget,
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
-  type BrowserProxyTarget,
 };
 
 const TICKET_REQUEST_TIMEOUT_MS = 10_000;
@@ -43,59 +39,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readNonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function parseDirectTcpTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
-  const endpoint = readNonEmptyString(raw.endpoint);
-  if (!endpoint) return null;
-  return {
-    type: "directTcp",
-    endpoint,
-    ...(typeof raw.useTls === "boolean" ? { useTls: raw.useTls } : {}),
-  };
-}
-
-function parseRemoteSshTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
-  const host = readNonEmptyString(raw.host);
-  if (!host) return null;
-  return {
-    type: "remoteSsh",
-    host,
-    ...(typeof raw.sshPort === "number" ? { sshPort: raw.sshPort } : {}),
-    ...(typeof raw.daemonPort === "number" ? { daemonPort: raw.daemonPort } : {}),
-  };
-}
-
-function parseRelayTarget(raw: Record<string, unknown>): BrowserProxyTarget | null {
-  const serverId = readNonEmptyString(raw.serverId);
-  const relayEndpoint = readNonEmptyString(raw.relayEndpoint);
-  const daemonPublicKeyB64 = readNonEmptyString(raw.daemonPublicKeyB64);
-  if (!serverId || !relayEndpoint || !daemonPublicKeyB64) return null;
-  return {
-    type: "relay",
-    serverId,
-    relayEndpoint,
-    ...(typeof raw.useTls === "boolean" ? { useTls: raw.useTls } : {}),
-    daemonPublicKeyB64,
-    ...(raw.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {}),
-  };
-}
-
-export function parseBrowserProxyTarget(raw: unknown): BrowserProxyTarget | null {
-  if (!isRecord(raw) || typeof raw.type !== "string") {
-    return null;
-  }
-  if (raw.type === "directTcp") return parseDirectTcpTarget(raw);
-  if (raw.type === "remoteSsh") return parseRemoteSshTarget(raw);
-  if (raw.type === "relay") return parseRelayTarget(raw);
-  return null;
-}
-
-export function createElectronBrowserProxyController(): {
+export function createElectronBrowserProxyController(deps: {
+  /** Authenticates routed tunnels whose origin is the desktop-managed local daemon. */
+  readLocalCredential: LocalCredentialReader;
+}): {
   manager: BrowserProxyManager;
   registerIpc: () => void;
   dispose: () => Promise<void>;
@@ -151,6 +98,8 @@ export function createElectronBrowserProxyController(): {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
+    openTunnelWire: (input) =>
+      openTunnelWireConnection({ ...input, localCredential: deps.readLocalCredential }),
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {
@@ -168,9 +117,13 @@ export function createElectronBrowserProxyController(): {
       if (!target) {
         throw new Error("Invalid browser proxy target");
       }
+      if (rawInput.profileSlug !== undefined && typeof rawInput.profileSlug !== "string") {
+        throw new Error("Invalid browser proxy profile");
+      }
       return await manager.ensureHostProxy({
         serverId: rawInput.serverId,
         target,
+        ...(rawInput.profileSlug !== undefined ? { profileSlug: rawInput.profileSlug } : {}),
         forceReconnect: rawInput.forceReconnect === true,
       });
     });
