@@ -12,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
@@ -228,7 +227,7 @@ it("terminates Git without process listing tools on PATH", async () => {
   const bin = path.join(repo, "bin");
   mkdirSync(bin);
   symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), path.join(bin, "git"));
-  const runner = pathToFileURL(path.resolve("packages/server/src/utils/run-git-command.ts")).href;
+  const runner = new URL("./run-git-command.ts", import.meta.url).href;
   const script = path.join(repo, "check.mts");
   writeFileSync(
     script,
