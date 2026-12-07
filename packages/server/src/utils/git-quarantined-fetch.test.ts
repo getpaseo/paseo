@@ -10,9 +10,13 @@ import { createGunzip } from "node:zlib";
 import { afterEach, describe, expect, test } from "vitest";
 import { runQuarantinedGitFetch } from "./git-quarantined-fetch.js";
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
+import { isGitVersionAtLeast, readGitVersion } from "./git-version.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 
 const posixOnly = test.skipIf(process.platform === "win32");
+// Git 2.41 added `fetch --porcelain`. Older Git updates refs with a second, native fetch, so the
+// single transfer, our reflog message and our ref compare-and-swap exist only on newer Git.
+const porcelainOnly = test.runIf(isGitVersionAtLeast(await readGitVersion(), [2, 41]));
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -156,13 +160,41 @@ async function expectIntact(fx: Fixture, cwd = fx.clone): Promise<void> {
 
 /** A script that serves the real `git upload-pack` for 512 KiB, then stalls or hangs up. */
 async function writeCutUploadPack(fx: Fixture, mode: "stall" | "drop"): Promise<string> {
+  // Node forwards each chunk as it arrives. `head -c` buffers on some systems, which holds back
+  // the ref advertisement and deadlocks the transfer before it starts.
+  const cutter = join(fx.root, "cut.cjs");
+  await writeFile(
+    cutter,
+    `let sent = 0;
+process.stdin.on("data", (chunk) => {
+  const part = chunk.subarray(0, 524288 - sent);
+  sent += part.length;
+  process.stdout.write(part, () => {
+    if (sent === 524288) process.exit(0);
+  });
+});
+`,
+  );
   const script = join(fx.root, `upload-pack-${mode}.sh`);
   await writeFile(
     script,
-    `#!/bin/sh\ngit upload-pack "$@" | head -c 524288\n${mode === "stall" ? "sleep 30\n" : ""}`,
+    `#!/bin/sh\ngit upload-pack "$@" | "${process.execPath}" "${cutter}"\n${mode === "stall" ? "sleep 30\n" : ""}`,
   );
   await chmod(script, 0o755);
   return script;
+}
+
+/** Makes the remote send commits without their trees, so a fetched tip is not connected. */
+async function omitTreesFromRemotePacks(fx: Fixture): Promise<Record<string, string>> {
+  const hook = join(fx.root, "pack-objects-hook.sh");
+  await writeFile(hook, '#!/bin/sh\nshift 2\nexec git pack-objects --filter=tree:0 "$@"\n');
+  await chmod(hook, 0o755);
+  const hookedConfig = join(fx.root, "hooked-gitconfig");
+  await writeFile(
+    hookedConfig,
+    `${await readFile(fx.env.GIT_CONFIG_GLOBAL!, "utf8")}[uploadpack]\n\tpackObjectsHook = ${hook}\n`,
+  );
+  return { GIT_CONFIG_GLOBAL: hookedConfig };
 }
 
 async function publishLargeBranch(fx: Fixture): Promise<void> {
@@ -202,7 +234,7 @@ describe("runQuarantinedGitFetch: ordinary updates", () => {
     await fx.git(fx.clone, ["cat-file", "-e", refs["refs/tags/v1"]!]);
   });
 
-  test("writes reflog entries where the repository records them", async () => {
+  porcelainOnly("writes reflog entries where the repository records them", async () => {
     const fx = await createFixture();
     await fx.commit(fx.work, "b.txt", "two\n");
     await fx.pushWork("main");
@@ -329,7 +361,7 @@ describe("runQuarantinedGitFetch: ordinary updates", () => {
     expect(existsSync(join(fx.objects(), "tmp_objdir-incoming-abc123"))).toBe(true);
   });
 
-  test("does not fetch a second time when the remote advances mid-fetch", async () => {
+  porcelainOnly("does not fetch a second time when the remote advances mid-fetch", async () => {
     const fx = await createFixture();
     const fetches: string[][] = [];
     let advanced = false;
@@ -460,20 +492,10 @@ describe("runQuarantinedGitFetch: aborted transfers", () => {
     await fx.git(fx.work, ["push", "origin", "--delete", "gone"]);
     await fx.commit(fx.work, "b.txt", "two\n");
     await fx.pushWork("main");
-    // The remote sends commits but leaves out every tree, so the new tip is not connected.
-    const hook = join(fx.root, "pack-objects-hook.sh");
-    await writeFile(hook, '#!/bin/sh\nshift 2\nexec git pack-objects --filter=tree:0 "$@"\n');
-    await chmod(hook, 0o755);
-    const hookedConfig = join(fx.root, "hooked-gitconfig");
-    await writeFile(
-      hookedConfig,
-      `${await readFile(fx.env.GIT_CONFIG_GLOBAL!, "utf8")}[uploadpack]\n\tpackObjectsHook = ${hook}\n`,
-    );
+    const envOverlay = await omitTreesFromRemotePacks(fx);
     const before = await remoteTrackingRefs(fx);
 
-    await expect(
-      runQuarantinedGitFetch(fetchOptions(fx, { envOverlay: { GIT_CONFIG_GLOBAL: hookedConfig } })),
-    ).rejects.toThrow();
+    await expect(runQuarantinedGitFetch(fetchOptions(fx, { envOverlay }))).rejects.toThrow();
 
     expect(await remoteTrackingRefs(fx)).toEqual(before);
     await expectNoQuarantineResidue(fx.objects());
@@ -500,7 +522,8 @@ describe("runQuarantinedGitFetch: partial ref rejection", () => {
     await fx.git(fx.work, ["push", "origin", "--delete", "gone"]);
 
     await expect(runQuarantinedGitFetch(fetchOptions(fx))).rejects.toThrow(
-      "refs/remotes/origin/feat",
+      // Porcelain names the full ref; older Git prints the short one.
+      /origin\/feat/,
     );
 
     const refs = await remoteTrackingRefs(fx);
@@ -524,7 +547,7 @@ describe("runQuarantinedGitFetch: partial ref rejection", () => {
     await fx.pushWork("main", "+refs/tags/v1");
     const v1Before = (await remoteTrackingRefs(fx))["refs/tags/v1"];
 
-    await expect(runQuarantinedGitFetch(fetchOptions(fx))).rejects.toThrow("refs/tags/v1");
+    await expect(runQuarantinedGitFetch(fetchOptions(fx))).rejects.toThrow(/\bv1\b/);
 
     const refs = await remoteTrackingRefs(fx);
     expect(refs["refs/remotes/origin/main"]).toBe(
@@ -537,38 +560,41 @@ describe("runQuarantinedGitFetch: partial ref rejection", () => {
 });
 
 describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
-  test("does not overwrite a ref a user updated meanwhile, and still publishes the rest", async () => {
-    const fx = await createFixture();
-    await fx.git(fx.work, ["branch", "a"]);
-    await fx.git(fx.work, ["branch", "b"]);
-    await fx.pushWork("a", "b");
-    await runQuarantinedGitFetch(fetchOptions(fx));
-    await fx.git(fx.work, ["checkout", "-q", "a"]);
-    await fx.commit(fx.work, "a2.txt", "a2\n");
-    await fx.git(fx.work, ["checkout", "-q", "b"]);
-    await fx.commit(fx.work, "b2.txt", "b2\n");
-    await fx.pushWork("a", "b");
-    const tree = await fx.git(fx.clone, ["rev-parse", "refs/remotes/origin/a^{tree}"]);
-    const parent = await fx.git(fx.clone, ["rev-parse", "refs/remotes/origin/a"]);
-    const userOid = await fx.git(fx.clone, ["commit-tree", tree, "-p", parent, "-m", "user"]);
-    let raced = false;
-    const run: RunGitCommand = async (args, options) => {
-      if (args[0] === "update-ref" && !raced) {
-        raced = true;
-        await fx.git(fx.clone, ["update-ref", "refs/remotes/origin/a", userOid]);
-      }
-      return fx.run(args, options);
-    };
+  porcelainOnly(
+    "does not overwrite a ref a user updated meanwhile, and still publishes the rest",
+    async () => {
+      const fx = await createFixture();
+      await fx.git(fx.work, ["branch", "a"]);
+      await fx.git(fx.work, ["branch", "b"]);
+      await fx.pushWork("a", "b");
+      await runQuarantinedGitFetch(fetchOptions(fx));
+      await fx.git(fx.work, ["checkout", "-q", "a"]);
+      await fx.commit(fx.work, "a2.txt", "a2\n");
+      await fx.git(fx.work, ["checkout", "-q", "b"]);
+      await fx.commit(fx.work, "b2.txt", "b2\n");
+      await fx.pushWork("a", "b");
+      const tree = await fx.git(fx.clone, ["rev-parse", "refs/remotes/origin/a^{tree}"]);
+      const parent = await fx.git(fx.clone, ["rev-parse", "refs/remotes/origin/a"]);
+      const userOid = await fx.git(fx.clone, ["commit-tree", tree, "-p", parent, "-m", "user"]);
+      let raced = false;
+      const run: RunGitCommand = async (args, options) => {
+        if (args[0] === "update-ref" && !raced) {
+          raced = true;
+          await fx.git(fx.clone, ["update-ref", "refs/remotes/origin/a", userOid]);
+        }
+        return fx.run(args, options);
+      };
 
-    await runQuarantinedGitFetch(fetchOptions(fx, { run }));
+      await runQuarantinedGitFetch(fetchOptions(fx, { run }));
 
-    const refs = await remoteTrackingRefs(fx);
-    expect(refs["refs/remotes/origin/a"]).toBe(userOid);
-    expect(refs["refs/remotes/origin/b"]).toBe(
-      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "b"]),
-    );
-    await expectIntact(fx);
-  });
+      const refs = await remoteTrackingRefs(fx);
+      expect(refs["refs/remotes/origin/a"]).toBe(userOid);
+      expect(refs["refs/remotes/origin/b"]).toBe(
+        await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "b"]),
+      );
+      await expectIntact(fx);
+    },
+  );
 
   test("a locked prune fails the fetch but does not hold back updates", async () => {
     const fx = await createFixture();
@@ -895,6 +921,31 @@ describe("runQuarantinedGitFetch: Git older than 2.41", () => {
     expect(fetches[0]).not.toContain("--porcelain");
     expect(fetches[1]).not.toContain("--dry-run");
     await expectIntact(fx);
+    await expectNoQuarantineResidue(fx.objects());
+  });
+});
+
+describe("runQuarantinedGitFetch: Git older than 2.41 with a broken transfer", () => {
+  posixOnly("a connectivity failure prunes and promotes nothing", async () => {
+    const fx = await createFixture();
+    await fx.git(fx.work, ["branch", "gone"]);
+    await fx.pushWork("gone");
+    await runQuarantinedGitFetch(fetchOptions(fx));
+    await fx.git(fx.work, ["push", "origin", "--delete", "gone"]);
+    await fx.commit(fx.work, "b.txt", "two\n");
+    await fx.pushWork("main");
+    const envOverlay = await omitTreesFromRemotePacks(fx);
+    const before = await remoteTrackingRefs(fx);
+    const packsBefore = await readdir(join(fx.objects(), "pack"));
+
+    await expect(
+      runQuarantinedGitFetch(fetchOptions(fx, { envOverlay }), {
+        readGitVersion: async () => ({ major: 2, minor: 39, patch: 0 }),
+      }),
+    ).rejects.toThrow();
+
+    expect(await remoteTrackingRefs(fx)).toEqual(before);
+    expect(await readdir(join(fx.objects(), "pack"))).toEqual(packsBefore);
     await expectNoQuarantineResidue(fx.objects());
   });
 });

@@ -45,6 +45,8 @@ const QUIET_CONFIG = [
   "fetch.writeCommitGraph=false",
 ];
 const PORCELAIN_ROW = /^([ +\-*t!=]) ([0-9a-f]+) ([0-9a-f]+) ([^ ]+)$/;
+// A rejected ref in the human-readable fetch summary. The flag column is not translated.
+const REJECTED_REF_ROW = /^ ! /m;
 const PROMOTION_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const PROMOTION_RETRIES = 5;
 const PROMOTION_RETRY_DELAY_MS = 100;
@@ -205,14 +207,17 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<void> {
 // fetch update refs; it finds every object locally and downloads nothing.
 async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<void> {
   const { options, run, objectsDir, stageDir } = staged;
-  // Exit 1 is Git's partial success (some refs rejected, others accepted). Stage and promote
-  // as usual; the live fetch below repeats Git's own partial update and reports the failure.
-  await run(fetchArgs({ options, mode: ["--dry-run"] }), {
+  const result = await run(fetchArgs({ options, mode: ["--dry-run"] }), {
     cwd: options.cwd,
     timeout: options.timeout,
     acceptExitCodes: [0, 1],
     envOverlay: stageEnvOverlay(staged),
   });
+  // Exit 1 with a `!` row is a partial success: promote, and the live fetch below repeats Git's
+  // own partial update and reports it. Without one the transfer failed, so nothing is promoted.
+  if (result.exitCode === 1 && !REJECTED_REF_ROW.test(result.stderr)) {
+    throw fetchFailure(result);
+  }
   await promoteStagedObjects({ stageDir, objectsDir });
   await run(fetchArgs({ options, mode: [] }), {
     cwd: options.cwd,

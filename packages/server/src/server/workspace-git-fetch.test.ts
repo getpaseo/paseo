@@ -601,7 +601,7 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
 
       const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
 
-      expect(String(result.error)).toContain("refs/remotes/origin/feat");
+      expect(String(result.error)).toContain("origin/feat");
       expect(result.changes).toContainEqual(
         expect.objectContaining({ kind: "moved", ref: "origin/main" }),
       );
