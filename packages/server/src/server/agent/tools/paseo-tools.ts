@@ -828,6 +828,30 @@ function createToolCatalog(
       : (daemonConfigStore?.get().agentMessages?.defaultNotifyOnFinish ?? true);
   }
 
+  function annotateHostResponse(
+    response: PaseoToolResult,
+    destination: string | undefined,
+    notifyOnFinish: boolean,
+  ): PaseoToolResult {
+    const structured = response.structuredContent as { guidance?: unknown } | undefined;
+    const guidance =
+      notifyOnFinish && !response.isError && typeof structured?.guidance === "string"
+        ? `${structured.guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
+        : undefined;
+    return {
+      ...response,
+      structuredContent: {
+        ...structured,
+        ...(destination ? { serverId: destination } : {}),
+        ...(guidance ? { guidance } : {}),
+      },
+    };
+  }
+
+  function defaultPromptBehavior() {
+    return daemonConfigStore?.get().agentMessages?.defaultBehavior ?? "steer";
+  }
+
   async function prepareRemoteNotification(
     name: string,
     destination: string | undefined,
@@ -977,19 +1001,7 @@ function createToolCatalog(
           if (response.isError) await remoteNotification?.reject();
           else remoteNotification?.accept();
           await registerRemoteCreation(name, destination, input, response);
-          const structured = response.structuredContent as { guidance?: unknown } | undefined;
-          return {
-            ...response,
-            structuredContent: {
-              ...structured,
-              ...(destination ? { serverId: destination } : {}),
-              ...(remoteNotification &&
-              !response.isError &&
-              typeof structured?.guidance === "string"
-                ? { guidance: `${structured.guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}` }
-                : {}),
-            },
-          };
+          return annotateHostResponse(response, destination, Boolean(remoteNotification));
         } catch (error) {
           // A lost response does not establish whether the remote daemon admitted the prompt.
           // Reconcile the child rather than silently dropping notification intent.
@@ -2493,10 +2505,7 @@ function createToolCatalog(
                 }
               : undefined,
             sessionMode,
-            activeTurnBehavior:
-              activeTurnBehavior ??
-              daemonConfigStore?.get().agentMessages?.defaultBehavior ??
-              "steer",
+            activeTurnBehavior: activeTurnBehavior ?? defaultPromptBehavior(),
             onDispatch: confirmDispatch,
           })
           .catch((error) => {
