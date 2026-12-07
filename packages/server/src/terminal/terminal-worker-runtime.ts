@@ -231,7 +231,13 @@ async function removeCopy(directory: string): Promise<void> {
   let doomed = directory;
   if (!name.startsWith(TEMP_PREFIX)) {
     doomed = path.join(path.dirname(directory), `${TEMP_PREFIX}${name}-${randomUUID()}`);
-    await retryTransientRemoveError(deadline, () => rename(directory, doomed));
+    try {
+      await retryTransientRemoveError(deadline, () => rename(directory, doomed));
+    } catch (error) {
+      // Another prune can move the same copy after we read its marker.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
   }
   await retryTransientRemoveError(deadline, () => rm(doomed, { recursive: true, force: true }));
 }
