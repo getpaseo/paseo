@@ -779,6 +779,39 @@ describe("runQuarantinedGitFetch: Git older than 2.41", () => {
   });
 });
 
+describe("runQuarantinedGitFetch: Git older than 2.41 with a rejected ref", () => {
+  test("still applies the accepted updates and reports the rejection", async () => {
+    const fx = await createFixture();
+    await fx.git(fx.work, ["checkout", "-q", "-b", "feat"]);
+    await fx.commit(fx.work, "f1.txt", "f1\n");
+    await fx.git(fx.work, ["checkout", "-q", "main"]);
+    await fx.pushWork("feat");
+    await fx.git(fx.clone, ["config", "remote.origin.fetch", "refs/heads/*:refs/remotes/origin/*"]);
+    await runQuarantinedGitFetch(fetchOptions(fx));
+    const featBefore = (await remoteTrackingRefs(fx))["refs/remotes/origin/feat"];
+    await fx.commit(fx.work, "b.txt", "two\n");
+    await fx.git(fx.work, ["checkout", "-q", "feat"]);
+    await fx.git(fx.work, ["reset", "--hard", "HEAD~1"]);
+    await fx.commit(fx.work, "rewritten.txt", "rewritten\n");
+    await fx.git(fx.work, ["checkout", "-q", "main"]);
+    await fx.pushWork("main", "feat");
+
+    await expect(
+      runQuarantinedGitFetch(fetchOptions(fx), {
+        readGitVersion: async () => ({ major: 2, minor: 39, patch: 0 }),
+      }),
+    ).rejects.toThrow();
+
+    const refs = await remoteTrackingRefs(fx);
+    expect(refs["refs/remotes/origin/main"]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "main"]),
+    );
+    expect(refs["refs/remotes/origin/feat"]).toBe(featBefore);
+    await expectIntact(fx);
+    await expectNoQuarantineResidue(fx.objects());
+  });
+});
+
 // ---- helpers that need Git's own wire protocol or process table ----
 
 async function stageDirs(objectsDir: string): Promise<string[]> {

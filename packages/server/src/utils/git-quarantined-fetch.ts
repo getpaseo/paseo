@@ -190,9 +190,12 @@ async function fetchWithLiveRefUpdate(
   objectsDir: string,
   stageDir: string,
 ): Promise<void> {
+  // Exit 1 is Git's partial success (some refs rejected, others accepted). Stage and promote
+  // as usual; the live fetch below repeats Git's own partial update and reports the failure.
   await run(fetchArgs(options, ["--dry-run"]), {
     cwd: options.cwd,
     timeout: options.timeout,
+    acceptExitCodes: [0, 1],
     envOverlay: stageEnvOverlay(options, objectsDir, stageDir),
   });
   await promoteStagedObjects(stageDir, objectsDir);

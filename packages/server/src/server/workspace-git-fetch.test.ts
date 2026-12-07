@@ -563,6 +563,15 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
         expect(git(clone, ["rev-parse", "refs/remotes/origin/main"])).toBe(before);
         await new Promise((resolve) => setTimeout(resolve, 400));
         await expectObjectStoreClean(clone);
+
+        // The next refresh after the transfer recovers advances the tracked ref.
+        git(clone, ["config", "--unset", "remote.origin.uploadpack"]);
+        const recovered = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+        expect(recovered.error).toBeNull();
+        expect(recovered.changes).toContainEqual(
+          expect.objectContaining({ kind: "moved", ref: "origin/main", beforeOid: before }),
+        );
+        await expectObjectStoreClean(clone);
       });
     },
     30_000,
