@@ -15,6 +15,7 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedList,
+  failArchiveSearch,
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
   liveRow,
@@ -105,6 +106,7 @@ test.describe("Sidebar Archived group", () => {
     await archiveInOrder(repo.client, ids);
     const latestFirst = titles.toReversed();
 
+    await failArchiveSearch(page, "task 3");
     await gotoAppShell(page);
     await toggleArchivedGroup(page);
     await expectArchivedGroup(page, "open", latestFirst.slice(0, 7));
@@ -116,6 +118,13 @@ test.describe("Sidebar Archived group", () => {
 
     await panel.getByTestId("command-center-input").fill("task 2");
     await expectArchivedList(panel, ["Finished task 2"]);
+
+    await panel.getByTestId("command-center-input").fill("task 3");
+    await expect(panel.getByTestId("command-center-search-error")).toHaveText(
+      "Error: Test archive search failure.",
+      { timeout: 30_000 },
+    );
+    await expect(panel.getByText("No matches", { exact: true })).toHaveCount(0);
   });
 
   test("opening a group at the bottom of the list scrolls its rows into view", async ({ page }) => {

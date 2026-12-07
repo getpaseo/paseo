@@ -7,6 +7,7 @@ import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import {
   openArchivedWorkspace,
   restoreArchivedWorkspace,
+  toArchiveErrorMessage,
   type ArchivedWorkspace,
 } from "@/archived-workspaces";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -41,7 +42,6 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { density, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
-import { toErrorMessage } from "@/utils/error-messages";
 import type { RowProject } from "./use-row-projects";
 
 const ThemedArchiveRestore = withUnistyles(ArchiveRestore);
@@ -88,7 +88,7 @@ function useRestore(workspace: ArchivedWorkspace) {
   const restore = useCallback(() => {
     setRestoring(true);
     restoreArchivedWorkspace(workspace)
-      .catch((error: unknown) => toast.error(toErrorMessage(error)))
+      .catch((error: unknown) => toast.error(toArchiveErrorMessage(error)))
       .finally(() => setRestoring(false));
   }, [toast, workspace]);
   return { restoring, restore };

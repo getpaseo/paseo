@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
+import { daemonWsRoutePattern } from "./daemon-port";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
+import { parseWsJsonFrame } from "./ws-frames";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -42,6 +44,39 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
       await client.removeProject(projectId);
     }
   }
+}
+
+interface ArchiveListFrame {
+  message?: { type?: string; requestId?: string; query?: string };
+}
+
+/** The host answers every archive request except a search for `query`, which it fails. */
+export async function failArchiveSearch(page: Page, query: string): Promise<void> {
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((message) => ws.send(message));
+    ws.onMessage((message) => {
+      const request = parseWsJsonFrame<ArchiveListFrame>(message)?.message;
+      if (request?.type !== "workspace.archive.list.request" || request.query !== query) {
+        server.send(message);
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "rpc_error",
+            payload: {
+              requestId: request.requestId,
+              requestType: request.type,
+              error: "Test archive search failure.",
+              code: "transport",
+            },
+          },
+        }),
+      );
+    });
+  });
 }
 
 export async function archiveInOrder(

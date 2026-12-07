@@ -25,8 +25,10 @@ export function selectArchivedGroup(input: {
   if (!input.expanded) return { rows: open ? [open] : [], showMore: false };
 
   let rows = latest.slice(0, ARCHIVED_GROUP_LIMIT);
+  let leftOut = latest.length - rows.length;
   if (open && !rows.some((row) => row.key === open.key)) {
     rows = [...latest.slice(0, ARCHIVED_GROUP_LIMIT - 1), open];
+    leftOut = latest.length - (rows.length - 1);
   }
-  return { rows, showMore: input.hasMore || latest.length > ARCHIVED_GROUP_LIMIT };
+  return { rows, showMore: input.hasMore || leftOut > 0 };
 }

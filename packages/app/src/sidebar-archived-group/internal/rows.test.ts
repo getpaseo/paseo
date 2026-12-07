@@ -86,4 +86,16 @@ describe("selectArchivedGroup", () => {
     expect(names(group)).toEqual(["1", "2", "3", "4", "5", "6", "older"]);
     expect(group?.showMore).toBe(true);
   });
+
+  it("offers the row an open workspace from outside the list displaced", () => {
+    // A background workspace is not among the latest, and exactly seven others are.
+    const group = selectArchivedGroup({
+      latest: LATEST,
+      hasMore: false,
+      open: archived("background"),
+      expanded: true,
+    });
+
+    expect(group?.showMore).toBe(true);
+  });
 });

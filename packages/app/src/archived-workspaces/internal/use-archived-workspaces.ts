@@ -3,6 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { useFetchQueries } from "@/data/query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useSessionStore } from "@/stores/session-store";
+import { toArchiveErrorMessage } from "./errors";
 import { mergeHostArchives, type ArchivedWorkspace, type HostArchive } from "./hosts";
 import { archivedWorkspacesQueryKey, useArchiveHosts, type ArchiveHostClient } from "./live-hosts";
 
@@ -23,7 +24,7 @@ function useStableItems<T>(items: T[]): T[] {
 function useHostArchives(
   hosts: ArchiveHostClient[],
   request: HostArchiveRequest,
-): { archives: HostArchive[]; pending: boolean } {
+): { archives: HostArchive[]; pending: boolean; error: string | null } {
   const results = useFetchQueries(
     hosts.map(({ serverId, client }) => ({
       queryKey: [...archivedWorkspacesQueryKey(serverId), request],
@@ -40,9 +41,11 @@ function useHostArchives(
     () => data.filter((archive): archive is HostArchive => archive !== undefined),
     [data],
   );
+  const failure = results.find((result) => result.error)?.error;
   return {
     archives,
     pending: results.some((result) => result.isLoading || result.isPlaceholderData),
+    error: failure ? toArchiveErrorMessage(failure) : null,
   };
 }
 
@@ -67,6 +70,8 @@ export interface ArchivedWorkspaceList {
   hasMore: boolean;
   /** Still loading the current query, debounce included. */
   pending: boolean;
+  /** Why a host did not answer. Its workspaces are missing from the list. */
+  error: string | null;
 }
 
 /**
@@ -83,7 +88,7 @@ export function useArchivedWorkspaces(input: {
   const query = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
   const connected = useArchiveHosts();
   // Someone searching for a workspace wants it whether or not it ran in the background.
-  const { archives, pending } = useHostArchives(input.enabled ? connected : NO_HOSTS, {
+  const { archives, pending, error } = useHostArchives(input.enabled ? connected : NO_HOSTS, {
     limit: input.limit,
     ...(query ? { query } : {}),
     includeBackground: input.includeBackground || query.length > 0,
@@ -97,6 +102,7 @@ export function useArchivedWorkspaces(input: {
     workspaces,
     hasMore: merged.hasMore,
     pending: input.enabled && (pending || query !== typed),
+    error,
   };
 }
 

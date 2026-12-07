@@ -360,7 +360,8 @@ interface CommandCenterState {
   rows: readonly CommandCenterListRow[];
   offsets: readonly number[];
   fileSearchLoading: boolean;
-  fileSearchError: string | null;
+  /** Why the open list is missing results. */
+  searchError: string | null;
   /** The archived list is still on its way, so an empty list does not mean no matches. */
   archivedListPending: boolean;
   close(): void;
@@ -375,6 +376,7 @@ interface CommandCenterArchive {
   searchPending: boolean;
   /** The archived list is still on its way. */
   listPending: boolean;
+  listError: string | null;
   /** Says the archived list was cut, when it was. */
   footnote: string | undefined;
 }
@@ -411,6 +413,7 @@ function useCommandCenterArchive(input: {
     matchedByHost: search.matchedByHost,
     searchPending: search.pending,
     listPending: input.listing && list.pending,
+    listError: list.error,
     footnote,
   };
 }
@@ -687,7 +690,7 @@ function useCommandCenterState(
     rows: projection.rows,
     offsets: projection.offsets,
     fileSearchLoading,
-    fileSearchError,
+    searchError: fileSearchError ?? archived.listError,
     archivedListPending: archived.listPending,
     close,
     requestClose,
@@ -1202,23 +1205,23 @@ export function CommandCenter() {
   const keyExtractor = useCallback((row: CommandCenterListRow) => row.key, []);
   const empty = useMemo(
     () =>
-      state.fileSearchError || state.fileSearchLoading || state.archivedListPending ? null : (
+      state.searchError || state.fileSearchLoading || state.archivedListPending ? null : (
         <Text style={styles.emptyText}>{t("shell.commandCenter.noMatches")}</Text>
       ),
-    [state.archivedListPending, state.fileSearchError, state.fileSearchLoading, t],
+    [state.archivedListPending, state.searchError, state.fileSearchLoading, t],
   );
-  const fileSearchError = useMemo(
+  const searchError = useMemo(
     () =>
-      state.fileSearchError ? (
+      state.searchError ? (
         <Text
           accessibilityLiveRegion="polite"
           style={styles.errorText}
-          testID="command-center-file-search-error"
+          testID="command-center-search-error"
         >
-          {t("common.errors.error")}: {state.fileSearchError}
+          {t("common.errors.error")}: {state.searchError}
         </Text>
       ) : null,
-    [state.fileSearchError, t],
+    [state.searchError, t],
   );
   const commonListProps = {
     data: state.rows,
@@ -1331,7 +1334,7 @@ export function CommandCenter() {
               loading={state.fileSearchLoading}
             />
             <View style={styles.tabBar}>{scopeBar}</View>
-            {fileSearchError}
+            {searchError}
             <BottomSheetFlatList ref={bottomSheetListRef} {...commonListProps} />
           </ActionScope>
         </OverlayLayerProvider>
@@ -1367,7 +1370,7 @@ export function CommandCenter() {
                 loading={state.fileSearchLoading}
               />
               <View style={styles.tabBar}>{scopeBar}</View>
-              {fileSearchError}
+              {searchError}
               <FlatList ref={listRef} {...commonListProps} />
             </View>
           </View>
