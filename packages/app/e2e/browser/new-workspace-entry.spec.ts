@@ -1,6 +1,8 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 import {
+  chooseProjectWithKeyboard,
   connectNewWorkspaceDaemonClient,
   expectNewWorkspaceControlsEnabled,
   expectNewWorkspaceProjectSelected,
@@ -160,6 +162,23 @@ test.describe("New workspace entry points", () => {
     }
   });
 
+  test("the Command Center's New workspace row opens the project picker on the New Workspace screen", async ({
+    page,
+  }) => {
+    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-command-center-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+
+      await runCommandCenterItem(page, "New workspace");
+      await expect(page.getByPlaceholder("Search projects")).toBeVisible();
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+
   test("Ctrl+N opens the project picker with search focused", async ({ page }) => {
     const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-shortcut-" });
 
@@ -173,6 +192,33 @@ test.describe("New workspace entry points", () => {
       await openNewWorkspaceProjectPickerWithShortcut(page, "Control+N");
     } finally {
       await seeded.cleanup();
+    }
+  });
+
+  test("choosing a project returns focus to the composer, even when the picker was opened by clicking it", async ({
+    page,
+  }) => {
+    const projectA: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-focus-a-" });
+    const projectB: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-focus-b-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+      const composer = page.getByRole("textbox", { name: "Message agent..." });
+
+      await page.getByTestId("new-workspace-project-picker-trigger").click();
+      await chooseProjectWithKeyboard(page, projectB.projectDisplayName);
+      await expectNewWorkspaceProjectSelected(page, projectB.projectDisplayName);
+      await expect(composer).toBeFocused();
+
+      await page.keyboard.press("Control+N");
+      await chooseProjectWithKeyboard(page, projectA.projectDisplayName);
+      await expectNewWorkspaceProjectSelected(page, projectA.projectDisplayName);
+      await expect(composer).toBeFocused();
+    } finally {
+      await projectA.cleanup();
+      await projectB.cleanup();
     }
   });
 

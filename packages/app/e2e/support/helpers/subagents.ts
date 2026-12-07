@@ -5,6 +5,7 @@ import { getE2EDaemonPort } from "./daemon-port";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import type { SeededWorkspace } from "./seed-client";
 
 type WebSocketMessage = string | Buffer;
@@ -301,24 +302,19 @@ function isArchiveRequestForSubagent(message: WebSocketMessage, subagentId: stri
 }
 
 function archiveRequestId(message: WebSocketMessage, subagentId: string): string | null {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(rawMessage) as {
-      type?: unknown;
-      message?: { type?: unknown; agentId?: unknown; requestId?: unknown };
-    };
-    if (
-      envelope.type === "session" &&
-      envelope.message?.type === "archive_agent_request" &&
-      envelope.message.agentId === subagentId &&
-      typeof envelope.message.requestId === "string"
-    ) {
-      return envelope.message.requestId;
-    }
-    return null;
-  } catch {
-    return null;
+  const envelope = parseWsJsonFrame<{
+    type?: unknown;
+    message?: { type?: unknown; agentId?: unknown; requestId?: unknown };
+  }>(message);
+  if (
+    envelope?.type === "session" &&
+    envelope.message?.type === "archive_agent_request" &&
+    envelope.message.agentId === subagentId &&
+    typeof envelope.message.requestId === "string"
+  ) {
+    return envelope.message.requestId;
   }
+  return null;
 }
 
 export async function detachSubagentFromTrack(page: Page, childId: string): Promise<void> {
@@ -463,16 +459,15 @@ export async function delegateFleetThroughMcp() {
               direction: "tail",
               limit: 100,
             });
-            return timeline.entries
-              .flatMap(({ item }) =>
-                item.type === "tool_call" && item.agentMessage ? [item.agentMessage] : [],
-              )
-              .filter(
-                (message) =>
-                  message.event === "finished" &&
-                  message.sender.id === child.agentId &&
-                  message.text.includes(`Server: ${child.serverId}`),
-              ).length;
+            return timeline.entries.filter(
+              ({ item }) =>
+                item.type === "tool_call" &&
+                item.name === "agent_finished" &&
+                item.detail.type === "plain_text" &&
+                item.detail.label === child.title &&
+                item.detail.text?.includes(child.agentId) &&
+                item.detail.text.includes(`Server: ${child.serverId}`),
+            ).length;
           })
           .toBe(1);
       },

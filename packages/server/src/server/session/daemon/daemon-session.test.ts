@@ -306,6 +306,47 @@ describe("DaemonSession", () => {
     expect(message.payload.relayEnabled).toBe(true);
     expect(message.payload.url.startsWith("https://app.example.test")).toBe(true);
     expect(typeof message.payload.qr).toBe("string");
+    const encoded = message.payload.url.slice(
+      message.payload.url.indexOf("#offer=") + "#offer=".length,
+    );
+    const offer = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      minimumSecurityMode?: string;
+    };
+    expect(offer.minimumSecurityMode).toBe("protected");
+  });
+
+  test("pairing offer omits minimumSecurityMode when requireProtectedSecurity is explicitly false", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      daemonRuntimeConfig: {
+        listen: "127.0.0.1:6767",
+        appBaseUrl: "https://app.example.test",
+        getRelayConfig: () => ({
+          enabled: true,
+          endpoint: "relay.example.test:443",
+          publicEndpoint: "relay.example.test:443",
+          useTls: true,
+          publicUseTls: true,
+          requireProtectedSecurity: false,
+        }),
+      },
+    });
+
+    await subsystem.handleGetPairingOfferRequest({
+      type: "daemon.get_pairing_offer.request",
+      requestId: "p-legacy",
+    });
+
+    const message = emitted[0];
+    if (message?.type !== "daemon.get_pairing_offer.response") {
+      throw new Error("expected a pairing offer response");
+    }
+    const encoded = message.payload.url.slice(
+      message.payload.url.indexOf("#offer=") + "#offer=".length,
+    );
+    const offer = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      minimumSecurityMode?: string;
+    };
+    expect(offer.minimumSecurityMode).toBeUndefined();
   });
 
   test("pairing offer reads relay state at request time", async () => {
