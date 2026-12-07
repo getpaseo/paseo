@@ -193,7 +193,7 @@ test.skipIf(!endpoint || appearanceFixture)(
 );
 
 test.skipIf(!endpoint || appearanceFixture)(
-  "real Paseo updates layout and saved header slot sizing across the 600px breakpoint",
+  "real Paseo updates layout and header button sizing across the 600px breakpoint",
   async () => {
     const [workspace] = await sidebarWorkspaceRows(1);
     await driver.openWorkspaceAndWaitForComposer(workspace!);
