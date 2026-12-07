@@ -50,6 +50,15 @@ const PERSISTENCE_HANDLE_OBJECT_SCHEMA = z.object({
 
 const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().optional();
 
+const STORED_AGENT_USAGE_SCHEMA = z.object({
+  inputTokens: z.number().optional(),
+  cachedInputTokens: z.number().optional(),
+  outputTokens: z.number().optional(),
+  totalCostUsd: z.number().optional(),
+  contextWindowMaxTokens: z.number().optional(),
+  contextWindowUsedTokens: z.number().optional(),
+});
+
 const RAW_STORED_AGENT_SCHEMA = z.object({
   id: z.string(),
   provider: z.string(),
@@ -83,6 +92,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   persistence: PERSISTENCE_HANDLE_SCHEMA,
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
+  lastUsage: STORED_AGENT_USAGE_SCHEMA.optional(),
   lastError: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
@@ -185,6 +195,9 @@ function mergeStoredAgentSnapshot(
   }
   if (existing?.background) {
     record.background = true;
+  }
+  if (!record.lastUsage && existing?.lastUsage) {
+    record.lastUsage = existing.lastUsage;
   }
   const previousSessions = overrides.hasPreviousSessionsOverride
     ? overrides.options?.previousSessions
@@ -335,6 +348,10 @@ export class AgentStorage {
         latest = record.lastUserMessageAt;
     }
     if (latest) this.promptTimes.set(workspaceId, latest);
+  }
+
+  hasCached(agentId: string): boolean {
+    return this.cache.has(agentId);
   }
 
   async get(agentId: string): Promise<StoredAgentRecord | null> {

@@ -710,10 +710,11 @@ async function assemblePaseoDaemon({
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
   const tunnelManager = new TunnelManager({ logger });
+  let agentStorage: AgentStorage | undefined;
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
     usageAgents: {
-      hasAgent: (id) => agentManager.getAgent(id) !== null,
+      hasAgent: (id) => agentManager.getAgent(id) !== null || (agentStorage?.hasCached(id) ?? false),
       usageSession: (id) => agentManager.usageSession(id),
       providerEnvironments: () => providerSnapshotManager.listProviderEnvironments(),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
@@ -990,7 +991,7 @@ async function assemblePaseoDaemon({
   });
   daemonConfigStore.attachListeners(listeners);
 
-  const agentStorage = new AgentStorage(config.agentStoragePath, logger);
+  agentStorage = new AgentStorage(config.agentStoragePath, logger);
   const projectRegistry = new FileBackedProjectRegistry(
     path.join(config.paseoHome, "projects", "projects.json"),
     logger,
