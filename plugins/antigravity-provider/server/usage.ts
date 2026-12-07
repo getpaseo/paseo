@@ -48,6 +48,11 @@ function accountKey(env: ProviderLaunch["env"]): string {
   );
 }
 
+function formatWindowLabel(name: string, window: string): string {
+  if (window.trim().toLowerCase() === "5h") return "5h";
+  return name.trim().replace(/(?:\s+Limit)?\s+Remaining$/i, "");
+}
+
 function shortWindow(window: string): string {
   const trimmed = window.trim();
   const normalized = trimmed.toLowerCase();
@@ -67,18 +72,27 @@ function windowDurationSeconds(window: string): number | undefined {
   }
 }
 
-function shortGroupName(name: string): string {
+// agy reports the Unix epoch as the reset time of a window nobody has used yet.
+function resetTime(value: string | null | undefined): string | null {
+  if (!value || Date.parse(value) <= 0) return null;
+  return value;
+}
+
+// agy has no subscription quota to report when it signs in with an API key.
+function isApiKeySignIn(message: string): boolean {
+  return /GEMINI_API_KEY|api[ _-]?key/i.test(message);
+}
+
+function formatGroupLabel(name: string): string {
   return name
     .trim()
-    .replace(/\s+models$/i, "")
+    .replace(/(?:^|\s+)models$/i, "")
     .trim();
 }
 
-function formatShortLabel(groupName: string, window: string, includeGroup: boolean): string {
+function formatShortLabel(groupLabel: string, window: string): string {
   const period = shortWindow(window);
-  if (!includeGroup) return period;
-  const scope = shortGroupName(groupName);
-  return scope ? `${scope} ${period}` : period;
+  return groupLabel ? `${groupLabel} ${period}` : period;
 }
 
 export class Usage {
@@ -91,6 +105,9 @@ export class Usage {
       icon: "icon.svg",
       input,
       provider: "antigravity",
+      // Each `agy -p /usage` refreshes the quota on Google's backend, and Google publishes no safe
+      // polling interval. Google's CLI maintainers ask callers to run it only when the user asks.
+      refresh: "manual",
       discover: async (scope) => {
         if (scope.kind === "session" && scope.provider !== "antigravity") return [];
         if (!scope.launch) return [];
@@ -124,29 +141,44 @@ export class Usage {
         }
         const data = response.parse(JSON.parse(result.stdout));
         if (data.status !== "SUCCESS") {
-          throw new Error(data.error || data.response || `agy usage returned ${data.status}`);
+          const message = data.error || data.response || `agy usage returned ${data.status}`;
+          if (isApiKeySignIn(message)) {
+            return unavailable({
+              kind: "no_quota",
+              detail:
+                "Antigravity reports quota only for Google sign-in. API key billing has no subscription quota.",
+            });
+          }
+          throw new Error(message);
         }
         if (!data.command) throw new Error("agy did not return usage data");
         const groups = data.command.data.groups;
         const includeGroup = groups.length > 1;
-        const windows = groups.flatMap((group) =>
-          group.buckets.flatMap((bucket) => {
+        const windows = groups.flatMap((group) => {
+          const groupLabel = formatGroupLabel(group.name);
+          return group.buckets.flatMap((bucket) => {
             if (!bucket.disabled && bucket.remaining_fraction == null) return [];
             const used = bucket.disabled ? null : (1 - bucket.remaining_fraction!) * 100;
             return [
               windowFromUsedPct({
                 id: bucket.id,
-                label: `${group.name} · ${bucket.name}${bucket.disabled ? " · Disabled" : ""}`,
-                shortLabel: formatShortLabel(group.name, bucket.window, includeGroup),
+                label: [
+                  groupLabel,
+                  formatWindowLabel(bucket.name, bucket.window),
+                  bucket.disabled ? "Disabled" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+                shortLabel: formatShortLabel(includeGroup ? groupLabel : "", bucket.window),
                 summary: !bucket.disabled && bucket.window === "weekly",
                 utilizationPct: used,
                 durationSeconds: windowDurationSeconds(bucket.window),
-                resetsAt: bucket.disabled ? null : bucket.reset_time,
+                resetsAt: bucket.disabled ? null : resetTime(bucket.reset_time),
                 tone: used === null ? "default" : toneFromUsedPct(used),
               }),
             ];
-          }),
-        );
+          });
+        });
         if (windows.length === 0)
           return unavailable({ kind: "no_quota", detail: "No usage quota reported by agy" });
         return { status: "available", windows };

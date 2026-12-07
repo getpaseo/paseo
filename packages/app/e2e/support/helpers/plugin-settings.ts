@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
 import { expect, test as base, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
@@ -99,11 +100,13 @@ export const test = base.extend<{ settingsPlugin: SettingsClient }>({
 
 export async function openDisplaySettings(page: Page) {
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
   await openSettings(page);
   await openSettingsExamplePage(page);
 }
 export async function openCompactDisplaySettings(page: Page) {
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
   await openCompactSettings(page, new URL(page.url()).pathname);
   await openSettingsExamplePage(page);
 }
@@ -120,6 +123,7 @@ async function expectSettingsExampleScreen(page: Page) {
 }
 export async function openPluginsPage(page: Page) {
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
   await openSettings(page);
   await openHostSection(page, getServerId(), "plugins");
 }
@@ -183,6 +187,7 @@ export async function expectSettingsTab(page: Page, title: "General" | "Advanced
 }
 export async function openTabbedSettingsLink(page: Page, title: "General" | "Advanced") {
   await gotoAppShell(page);
+  await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
   await page.goto(`${pluginPageRoute(TABBED_PLUGIN_ID)}/${title.toLowerCase()}`);
   await expectSettingsTab(page, title);
 }

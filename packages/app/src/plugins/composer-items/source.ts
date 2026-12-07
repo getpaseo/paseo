@@ -3,7 +3,7 @@ import type { PluginComposersSource } from "@getpaseo/plugin/client/host";
 import { agentComposer } from "@/composer/agent-composer";
 import type { ComposerState } from "@/composer/model";
 import { useSessionStore } from "@/stores/session-store";
-import { getFocusedAgent, subscribeFocusedAgent } from "../focused-agent";
+import { getPluginLocation, subscribePluginLocation } from "../location";
 import type { InstalledPlugin } from "../types";
 import { toPluginComposer } from "./model";
 
@@ -37,8 +37,8 @@ function createSource(plugin: InstalledPlugin): PluginComposersSource {
   }
 
   function focusedAgentId(): string | null {
-    const focused = getFocusedAgent();
-    return focused?.serverId === serverId ? focused.agentId : null;
+    const location = getPluginLocation();
+    return location?.serverId === serverId ? location.agentId : null;
   }
 
   /** The running agent a selector names now, or null. */
@@ -66,7 +66,7 @@ function createSource(plugin: InstalledPlugin): PluginComposersSource {
           hold();
           listener();
         }),
-        subscribeFocusedAgent(() => {
+        subscribePluginLocation(() => {
           hold();
           listener();
         }),

@@ -55,6 +55,31 @@ export async function expectHostConfirmationFor(page: Page, host: LinkedHost): P
   await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(host.relayEndpoint);
 }
 
+/** The warning shown when a link names a saved host but carries a different daemon key. */
+export async function expectHostIdentityChangedWarning(
+  page: Page,
+  expected: { savedHost: string; savedKey: string; newKey: string; relayEndpoint: string },
+): Promise<void> {
+  const sheet = hostConfirmation(page);
+  await expect(sheet.getByText("Host identity changed", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(sheet.getByTestId("host-confirmation-saved-host")).toHaveText(expected.savedHost);
+  await expect(sheet.getByTestId("host-confirmation-saved-fingerprint")).toHaveText(
+    expected.savedKey,
+  );
+  await expect(sheet.getByTestId("host-confirmation-fingerprint")).toHaveText(expected.newKey);
+  await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(expected.relayEndpoint);
+  await expect(sheet.getByText(/clears any saved password for this host/)).toBeVisible();
+}
+
+export async function replaceHostIdentity(page: Page): Promise<void> {
+  await hostConfirmation(page)
+    .getByRole("button", { name: "Replace host identity", exact: true })
+    .click();
+  await expect(hostConfirmation(page)).toHaveCount(0);
+}
+
 export async function cancelHostConfirmation(page: Page): Promise<void> {
   await hostConfirmation(page).getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(hostConfirmation(page)).toHaveCount(0);

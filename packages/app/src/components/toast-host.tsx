@@ -16,10 +16,13 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING, type Theme } from "@/styles/theme";
+import { CONTROL_HEIGHTS, mapLayout } from "@/components/ui/control-geometry";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { AlertTriangle, CheckCircle2, Info } from "lucide-react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
+import CheckCircle2 from "lucide-react-native/icons/circle-check";
+import Info from "lucide-react-native/icons/info";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import {
   HEADER_INNER_HEIGHT,
@@ -28,10 +31,16 @@ import {
 } from "@/constants/layout";
 
 export type ToastVariant = "default" | "info" | "success" | "warning" | "error";
+/**
+ * `action` tightens vertical and trailing insets around `size="sm"` pill controls and uses a
+ * concentric corner radius (`controlHeight / 2 + inset`) so buttons nest evenly in the shell.
+ */
+export type ToastLayout = "default" | "action";
 
 export interface ToastShowOptions {
   icon?: ReactNode;
   variant?: ToastVariant;
+  layout?: ToastLayout;
   durationMs?: number | null;
   nativeAndroid?: boolean;
   testID?: string;
@@ -45,6 +54,7 @@ export interface ToastState {
   nativeMessage: string | null;
   icon?: ReactNode;
   variant: ToastVariant;
+  layout?: ToastLayout;
   durationMs: number | null;
   testID?: string;
   onDismiss?: () => void;
@@ -73,6 +83,11 @@ const TOAST_MAX_WIDTH = 480;
 /** How long a toast takes to fade in or out. */
 export const TOAST_FADE_MS = 140;
 const SIDEBAR_TOAST_INSET = SPACING[2];
+const ACTION_TOAST_INSET = SPACING[1.5];
+const ACTION_TOAST_RADIUS = mapLayout(
+  CONTROL_HEIGHTS.sm,
+  (height) => height / 2 + ACTION_TOAST_INSET,
+);
 const toastEntering = FadeIn.duration(TOAST_FADE_MS);
 const toastExiting = FadeOut.duration(TOAST_FADE_MS);
 const ThemedCheckCircle = withUnistyles(CheckCircle2);
@@ -136,6 +151,7 @@ export function useToastHost(): {
         nativeMessage,
         icon: options?.icon,
         variant,
+        layout: options?.layout,
         durationMs,
         testID: options?.testID,
         onDismiss: options?.onDismiss,
@@ -163,11 +179,14 @@ export function useToastHost(): {
 
 export function ToastViewport({
   toast,
+  persistentToast = null,
   onDismiss,
   placement = "app-shell",
   onBottomCoverageChange,
 }: {
   toast: ToastState | null;
+  /** Sidebar placement: persistent bar (such as select mode) that stays visible below transient toasts. */
+  persistentToast?: ToastState | null;
   /** Called with the ID of the toast that timed out. */
   onDismiss: (id: number) => void;
   placement?: ToastViewportPlacement;
@@ -232,7 +251,10 @@ export function ToastViewport({
 
   const handleSidebarLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      onBottomCoverageChange?.(event.nativeEvent.layout.height + SIDEBAR_TOAST_INSET);
+      const height = event.nativeEvent.layout.height;
+      if (height > 0) {
+        onBottomCoverageChange?.(height + SIDEBAR_TOAST_INSET);
+      }
     },
     [onBottomCoverageChange],
   );
@@ -243,28 +265,41 @@ export function ToastViewport({
   const topOffset =
     placement === "app-shell" ? insets.top + headerTopPadding + headerHeight : panelClearance;
 
+  if (placement === "sidebar") {
+    return (
+      <View
+        style={animatedStyles.sidebarContainer}
+        pointerEvents="box-none"
+        collapsable={false}
+        onLayout={handleSidebarLayout}
+      >
+        <SidebarToastSlot
+          toast={toast}
+          onPointerEnter={pauseDismiss}
+          onPointerLeave={resumeDismiss}
+        />
+        <SidebarToastSlot
+          toast={persistentToast}
+          onPointerEnter={noopDismiss}
+          onPointerLeave={noopDismiss}
+        />
+      </View>
+    );
+  }
+
   // Keep the bottom anchor and its contents together while the native exit retains the view.
   const content = toast ? (
     <Animated.View
       entering={toastEntering}
       exiting={toastExiting}
-      style={
-        placement === "sidebar"
-          ? animatedStyles.sidebarContainer
-          : [
-              animatedStyles.container,
-              { top: topOffset + (placement === "app-shell" ? SPACING[2] : SPACING[3]) },
-            ]
-      }
+      style={[
+        animatedStyles.container,
+        { top: topOffset + (placement === "app-shell" ? SPACING[2] : SPACING[3]) },
+      ]}
       pointerEvents="box-none"
       collapsable={false}
-      onLayout={placement === "sidebar" ? handleSidebarLayout : undefined}
     >
-      <View
-        style={placement === "sidebar" ? styles.sidebarWidthBoundary : styles.widthBoundary}
-        pointerEvents="box-none"
-        collapsable={false}
-      >
+      <View style={styles.widthBoundary} pointerEvents="box-none" collapsable={false}>
         <View
           style={animatedStyles.surface}
           testID={toast.testID ?? "app-toast"}
@@ -281,6 +316,35 @@ export function ToastViewport({
   }
 
   return placement === "panel" ? <FloatingHeaderOverlay>{content}</FloatingHeaderOverlay> : content;
+}
+
+function SidebarToastSlot({
+  toast,
+  onPointerEnter,
+  onPointerLeave,
+}: {
+  toast: ToastState | null;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+}) {
+  if (!toast) return null;
+  return (
+    <Animated.View
+      entering={toastEntering}
+      exiting={toastExiting}
+      style={styles.sidebarWidthBoundary}
+      pointerEvents="box-none"
+      collapsable={false}
+    >
+      <View
+        style={animatedStyles.surface}
+        testID={toast.testID ?? "app-toast"}
+        accessibilityRole="alert"
+      >
+        <ToastCard toast={toast} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave} />
+      </View>
+    </Animated.View>
+  );
 }
 
 function ToastCard({
@@ -310,6 +374,7 @@ function ToastCard({
       onPointerLeave={onPointerLeave}
       style={[
         styles.toast,
+        toast.layout === "action" ? styles.toastAction : null,
         toast.variant === "info" ? styles.toastInfo : null,
         toast.variant === "warning" ? styles.toastWarning : null,
         toast.variant === "error" ? styles.toastError : null,
@@ -344,6 +409,7 @@ const animatedStyles = NativeStyleSheet.create({
     bottom: SIDEBAR_TOAST_INSET,
     zIndex: OVERLAY_Z.toast,
     alignItems: "center",
+    gap: SIDEBAR_TOAST_INSET,
   },
   surface: { alignSelf: "center", maxWidth: "100%" },
 });
@@ -371,6 +437,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     ...theme.shadow.md,
+  },
+  toastAction: {
+    borderRadius: ACTION_TOAST_RADIUS,
+    paddingVertical: theme.spacing[1.5],
+    paddingLeft: theme.spacing[3.5],
+    paddingRight: theme.spacing[1.5],
   },
   toastInfo: {
     borderColor: theme.colors.palette.blue[300],

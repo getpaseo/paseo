@@ -67,13 +67,21 @@ it("discovers the resolved account and maps the CLI's quota buckets", async () =
     windows: [
       {
         id: "gemini-5h",
+        label: "Gemini · 5h",
         shortLabel: "5h",
+        durationSeconds: 18_000,
         usedPct: 75,
         remainingPct: 25,
         resetsAt: "2026-11-19T14:25:08Z",
       },
       { id: "gemini-weekly", shortLabel: "wk", usedPct: expect.closeTo(30), summary: true },
-      { id: "disabled", shortLabel: "wk", usedPct: null, remainingPct: null },
+      {
+        id: "disabled",
+        label: "Gemini · Weekly · Disabled",
+        shortLabel: "wk",
+        usedPct: null,
+        remainingPct: null,
+      },
     ],
   });
 });
@@ -102,9 +110,14 @@ it("uses compact group and period shorthands when multiple groups are reported",
   expect(await source.fetch(account!.input)).toMatchObject({
     status: "available",
     windows: [
-      { id: "gemini-weekly", shortLabel: "Gemini wk" },
-      { id: "gemini-5h", shortLabel: "Gemini 5h" },
-      { id: "3p-weekly", shortLabel: "Claude and GPT wk" },
+      {
+        id: "gemini-weekly",
+        label: "Gemini · Weekly",
+        shortLabel: "Gemini wk",
+        durationSeconds: 604_800,
+      },
+      { id: "gemini-5h", label: "Gemini · 5h", shortLabel: "Gemini 5h" },
+      { id: "3p-weekly", label: "Claude and GPT · Weekly", shortLabel: "Claude and GPT wk" },
     ],
   });
 });
@@ -135,4 +148,64 @@ it("reports a failed CLI without exposing its stderr", async () => {
   await expect(source.fetch(account!.input)).rejects.toThrow(
     "Antigravity usage command failed or timed out. Check that agy is signed in.",
   );
+});
+
+it("is fetched only when the user refreshes, because each fetch refreshes quota on Google's backend", () => {
+  expect(new Usage().registration().refresh).toBe("manual");
+});
+
+it("maps agy's real /usage output and hides the reset time of an untouched window", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  // Captured from agy 1.5.21 `agy -p /usage --output-format json`, descriptions trimmed.
+  await writeFile(
+    cli,
+    `console.log(JSON.stringify({"conversation_id":"","status":"SUCCESS","response":"","duration_seconds":0,"num_turns":0,
+      "command":{"name":"usage","data":{"description":"","groups":[
+        {"name":"Gemini Models","buckets":[
+          {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9323641657829285,"reset_time":"2026-12-08T06:03:55Z"},
+          {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.7691792845726013,"reset_time":"2026-12-01T11:03:55Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+          {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+          {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}));`,
+  );
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage().registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  expect(await source.fetch(account!.input)).toMatchObject({
+    status: "available",
+    windows: [
+      {
+        id: "gemini-weekly",
+        label: "Gemini · Weekly",
+        usedPct: expect.closeTo(6.76, 2),
+        resetsAt: "2026-12-08T06:03:55Z",
+      },
+      { id: "gemini-5h", label: "Gemini · 5h", resetsAt: "2026-12-01T11:03:55Z" },
+      { id: "3p-weekly", label: "Claude and GPT · Weekly", usedPct: 0, resetsAt: null },
+      { id: "3p-5h", label: "Claude and GPT · 5h", usedPct: 0, resetsAt: null },
+    ],
+  });
+});
+
+it("reports API key sign-in as having no subscription quota", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  await writeFile(
+    cli,
+    `console.log(JSON.stringify({ status: 'ERROR', error: '/usage is not supported when authenticated with GEMINI_API_KEY' }));`,
+  );
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage().registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  expect(await source.fetch(account!.input)).toEqual({
+    status: "unavailable",
+    problem: {
+      kind: "no_quota",
+      detail:
+        "Antigravity reports quota only for Google sign-in. API key billing has no subscription quota.",
+    },
+  });
 });

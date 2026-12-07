@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
   expectNewWorkspaceProjectSelected,
   openNewWorkspaceComposer,
@@ -67,16 +68,11 @@ async function collapseStatusGroupContaining(page: Page, workspaceId: string): P
 function readSessionMessage(
   message: string | Buffer,
 ): { type?: unknown; requestId?: unknown } | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { type?: unknown; message?: unknown };
-    if (envelope.type !== "session" || typeof envelope.message !== "object") {
-      return null;
-    }
-    return envelope.message as { type?: unknown; requestId?: unknown };
-  } catch {
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: unknown }>(message);
+  if (!envelope || envelope.type !== "session" || typeof envelope.message !== "object") {
     return null;
   }
+  return envelope.message as { type?: unknown; requestId?: unknown };
 }
 
 const PIN_REJECTION_MESSAGE = "Pin rejected by test.";

@@ -10,13 +10,13 @@ wait "id=\"agent-controls-model\"" 10000
 gesture pan 540 790 0 960 500
 wait "id=\"combined-model-selector\"" 3000
 
-# Reopen, dismiss the nested model browser, then dismiss its restored parent.
+# Android Back steps from Model back to Agent settings, then closes the sheet.
 press "id=\"combined-model-selector\""
 wait "id=\"agent-controls-model\"" 10000
 press "id=\"agent-controls-model\""
-wait stable 300 5000
-gesture pan 540 790 0 960 500
+wait "id=\"model-search-all-input\"" 10000
+back
 wait "id=\"agent-controls-model\"" 3000
-gesture pan 540 790 0 960 500
+back
 wait "id=\"combined-model-selector\"" 3000
 close
