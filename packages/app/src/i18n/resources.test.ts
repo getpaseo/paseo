@@ -261,6 +261,9 @@ describe("translation resources", () => {
     const keys = [
       "newWorkspace.tooltips.project",
       "newWorkspace.launch.commandPlaceholder",
+      "newWorkspace.launch.chat",
+      "newWorkspace.launch.terminal",
+      "newWorkspace.launch.submit",
       "desktop.daemon.lifecycle.stopTitle",
       "desktop.daemon.lifecycle.stopMessage",
       "settings.layout.openInSidePane.sources.chatFiles.description",
