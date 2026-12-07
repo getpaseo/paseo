@@ -41,7 +41,8 @@ const ClaudeGrepOutputSchema = z
 const ClaudeWebSearchHitsSchema = z.array(z.object({ title: z.string(), url: z.string() }));
 
 interface ClaudeWebSearchTextOutput {
-  webResults: Array<{ title: string; url: string }>;
+  webResults: z.infer<typeof ClaudeWebSearchHitsSchema>;
+  content: string;
 }
 
 // The tool_result text Claude Code writes for WebSearch lists each search's hits on a
@@ -57,10 +58,10 @@ function parseClaudeWebSearchText(text: string): ClaudeWebSearchTextOutput {
     }
     const hits = ClaudeWebSearchHitsSchema.safeParse(parsed);
     if (hits.success) {
-      webResults.push(...hits.data.map(({ title, url }) => ({ title, url })));
+      webResults.push(...hits.data);
     }
   }
-  return { webResults };
+  return { webResults, content: text };
 }
 
 const ClaudeWebSearchOutputSchema = z
@@ -87,11 +88,10 @@ function toClaudeWebSearchToolDetail(
   if (!output || isParsedToolWebSearchOutput(output)) {
     return toSearchToolDetail({ input, output, toolName: "web_search" });
   }
+  if (output.webResults.length === 0) return undefined;
+
   const detail = toSearchToolDetail({ input, toolName: "web_search" });
-  if (detail?.type !== "search" || output.webResults.length === 0) {
-    return detail;
-  }
-  return { ...detail, webResults: output.webResults };
+  return detail?.type === "search" ? { ...detail, ...output } : detail;
 }
 
 const ClaudeToolEnvelopeSchema = z

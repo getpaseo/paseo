@@ -469,7 +469,7 @@ describe("claude tool-call mapper", () => {
   it.each([
     { form: "result text", output: (text: string) => ({ output: text }) },
     { form: "raw tool_result content", output: (text: string) => text },
-  ])("maps WebSearch hits from Claude's $form", ({ output }) => {
+  ])("preserves WebSearch hits and response text from Claude's $form", ({ output }) => {
     const text = [
       'Web search results for query: "react native onLayout nativeEvent"',
       "",
@@ -490,6 +490,7 @@ describe("claude tool-call mapper", () => {
       type: "search",
       query: "react native onLayout nativeEvent",
       toolName: "web_search",
+      content: text,
       webResults: [
         { title: "Improved width measurement with onLayout", url: "https://example.com/onlayout" },
         {
@@ -500,17 +501,18 @@ describe("claude tool-call mapper", () => {
     });
   });
 
-  it("keeps a WebSearch detail without hits when its text has no Links line", () => {
+  it("keeps the raw WebSearch result when its text has no Links line", () => {
+    const output = { output: 'Web search results for query: "nothing"\n\nNo links found.' };
     const item = expectMapped(
       mapClaudeCompletedToolCall({
         callId: "claude-web-search-empty",
         name: "WebSearch",
         input: { query: "nothing" },
-        output: { output: 'Web search results for query: "nothing"\n\nNo links found.' },
+        output,
       }),
     );
 
-    expect(item.detail).toEqual({ type: "search", query: "nothing", toolName: "web_search" });
+    expect(item.detail).toEqual({ type: "unknown", input: { query: "nothing" }, output });
   });
 
   it("maps WebFetch calls with fetched content", () => {
