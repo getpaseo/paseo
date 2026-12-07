@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.20.1 - 2026-12-07
+
+- **恢复 Paseo MCP 工具**：Docker 和 npm 安装中的 Agent 现可正常获取 Paseo 和插件 MCP 工具。([#12399](https://github.com/getpaseo/paseo/pull/12399))
+
+### 改进
+
+- 在网页端和桌面端的固定侧边栏中按下鼠标即可立即打开工作区 ([#12323](https://github.com/getpaseo/paseo/pull/12323))
+- 切换标签页或工作区时释放隐藏的工作区更改和提交 diff 视图，同时保留滚动位置和审查草稿 ([#12361](https://github.com/getpaseo/paseo/pull/12361))
+
+### 修复
+
+- 修复非零退出的 Codex 终端命令显示 `Tool call failed` 而不是 `Command exited with code N` 的问题 ([#8537](https://github.com/getpaseo/paseo/pull/8537)，贡献者：[@3ae3ae](https://github.com/3ae3ae))
+- 修复拒绝 Codex 命令或补丁时在对话中生成两条失败记录而不是一条的问题 ([#12374](https://github.com/getpaseo/paseo/pull/12374)，贡献者：[@ragokan](https://github.com/ragokan))
+- 修复 **思考** 面板在下一段流式内容到达前多出一行空白高度的问题 ([#12385](https://github.com/getpaseo/paseo/pull/12385)，贡献者：[@squizzi](https://github.com/squizzi))
+- 修复已归档的后台与内部 Agent 会话出现在 **导入会话** 列表中的问题 ([#12352](https://github.com/getpaseo/paseo/pull/12352)，贡献者：[@xluos](https://github.com/xluos))
+- 修复选择韩语时 **新建工作区** 启动选项、本地 daemon 停止警告及相关设置仍显示英文的问题 ([#12371](https://github.com/getpaseo/paseo/pull/12371)，贡献者：[@abruption](https://github.com/abruption))
+
 ## 0.20.0 - 2026-12-07
 
 - **LaTeX 数学公式**：对话、计划、文件预览和 PR 现已默认渲染行内和块级 LaTeX 数学公式，覆盖桌面端、网页端和移动端。([#11966](https://github.com/getpaseo/paseo/pull/11966))

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.20.1 - 2026-12-07
+
+- **Paseo MCP tools restored:** Agents on Docker and npm installs now receive Paseo and plugin MCP tools again. ([#12399](https://github.com/getpaseo/paseo/pull/12399))
+
+### Improved
+
+- Opened workspaces immediately on mouse-down in the docked sidebar on web and desktop ([#12323](https://github.com/getpaseo/paseo/pull/12323))
+- Released hidden working-tree and commit diff views when switching tabs or workspaces while keeping scroll position and review drafts ([#12361](https://github.com/getpaseo/paseo/pull/12361))
+
+### Fixed
+
+- Fixed Codex shell commands that exit nonzero showing `Tool call failed` instead of `Command exited with code N` ([#8537](https://github.com/getpaseo/paseo/pull/8537) by [@3ae3ae](https://github.com/3ae3ae))
+- Fixed denying a Codex command or patch creating two failed rows in chat instead of one ([#12374](https://github.com/getpaseo/paseo/pull/12374) by [@ragokan](https://github.com/ragokan))
+- Fixed **Thinking** panels growing by an empty line before the next streamed paragraph arrives ([#12385](https://github.com/getpaseo/paseo/pull/12385) by [@squizzi](https://github.com/squizzi))
+- Fixed archived background and internal agent sessions appearing in **Import session** ([#12352](https://github.com/getpaseo/paseo/pull/12352) by [@xluos](https://github.com/xluos))
+- Fixed **New workspace** launch options, local daemon stop warnings and related settings staying in English when Korean is selected ([#12371](https://github.com/getpaseo/paseo/pull/12371) by [@abruption](https://github.com/abruption))
+
 ## 0.20.0 - 2026-12-07
 
 - **LaTeX math formulas:** Inline and display LaTeX math now renders by default in chats, plans, file previews and pull requests on desktop, web and mobile. ([#11966](https://github.com/getpaseo/paseo/pull/11966))

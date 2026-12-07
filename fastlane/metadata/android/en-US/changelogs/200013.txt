@@ -1,0 +1,10 @@
+- Paseo MCP tools restored: Agents on Docker and npm installs now receive Paseo and plugin MCP tools again.
+
+Improved
+- Opened workspaces immediately on mouse-down in the docked sidebar on web and desktop
+- Released hidden working-tree and commit diff views when switching tabs or workspaces while keeping scroll position and review drafts
+
+Fixed
+- Fixed Codex shell commands that exit nonzero showing Tool call failed instead of Command exited with code N
+
+Full notes: https://paseo.sh/changelog
