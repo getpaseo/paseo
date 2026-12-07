@@ -174,16 +174,24 @@ export async function terminateProcessWith(
     return;
   }
   if (child.pid === undefined) return;
-  try {
-    await (deps.exec ?? execCommand)("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-      shell: false,
-      timeout: 5000,
-    });
-  } catch {
+  await terminateWindowsTree(child.pid, deps.exec ?? execCommand);
+}
+
+async function terminateWindowsTree(pid: number, exec: typeof execCommand): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      child.kill(signal);
-    } catch {
-      // Callers verify exit; the process may already have exited.
+      await exec("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        shell: false,
+        timeout: 5000,
+      });
+      return;
+    } catch (error) {
+      if (error instanceof Error && "killed" in error && error.killed === true) throw error;
+      if (error instanceof Error && "code" in error && error.code === 128) return;
+      // A child can exit during tree enumeration. Retry taskkill rather than killing only
+      // the launcher: its descendants may still own the provider session.
+      if (!(error instanceof Error && "code" in error && error.code === 1) || attempt === 2)
+        throw error;
     }
   }
 }

@@ -350,31 +350,55 @@ test.runIf(process.platform === "win32")(
   },
 );
 
-test("Windows taskkill failure falls back to killing the child", async () => {
-  for (const killThrows of [false, true]) {
-    const signals: NodeJS.Signals[] = [];
+test("Windows taskkill retries a partial-tree race until the tree is gone", async () => {
+  const calls: unknown[] = [];
+  const child = {
+    pid: 123,
+    exitCode: null,
+    signalCode: null,
+    kill: () => {
+      throw new Error("must not kill launcher");
+    },
+  };
+  const exec: typeof execCommand = async (command, args, options) => {
+    calls.push([command, args, options]);
+    throw Object.assign(new Error("taskkill failed"), { code: calls.length === 1 ? 1 : 128 });
+  };
+  await expect(
+    terminateProcessWith(child, "SIGTERM", { platform: "win32", exec }),
+  ).resolves.toBeUndefined();
+  expect(calls).toEqual(
+    Array(2).fill(["taskkill.exe", ["/PID", "123", "/T", "/F"], { shell: false, timeout: 5000 }]),
+  );
+});
+
+test("Windows taskkill timeout and persistent failures do not kill only the launcher", async () => {
+  for (const [code, killed] of [
+    [1, false],
+    ["ETIMEDOUT", true],
+    [1, true],
+  ] as const) {
+    let attempts = 0;
+    let kills = 0;
     const child = {
       pid: 123,
       exitCode: null,
       signalCode: null,
-      kill(signal?: NodeJS.Signals | number) {
-        signals.push(signal as NodeJS.Signals);
-        if (killThrows) throw new Error("already exited");
+      kill: () => {
+        kills++;
         return true;
       },
     };
-    const calls: unknown[] = [];
-    const exec: typeof execCommand = async (command, args, options) => {
-      calls.push([command, args, options]);
-      throw Object.assign(new Error("child already exited"), { code: 1 });
+    const failure = Object.assign(new Error("taskkill failed"), { code, killed });
+    const exec: typeof execCommand = async () => {
+      attempts++;
+      throw failure;
     };
-    await expect(
-      terminateProcessWith(child, "SIGTERM", { platform: "win32", exec }),
-    ).resolves.toBeUndefined();
-    expect(calls).toEqual([
-      ["taskkill.exe", ["/PID", "123", "/T", "/F"], { shell: false, timeout: 5000 }],
-    ]);
-    expect(signals).toEqual(["SIGTERM"]);
+    await expect(terminateProcessWith(child, "SIGTERM", { platform: "win32", exec })).rejects.toBe(
+      failure,
+    );
+    expect(kills).toBe(0);
+    expect(attempts).toBe(code === 1 && !killed ? 3 : 1);
   }
 });
 
@@ -400,21 +424,23 @@ test("Windows termination skips a child that already exited", async () => {
 });
 
 test.runIf(process.platform === "win32")(
-  "terminateProcess stops a Windows process tree",
+  "terminateProcess preserves a Windows command tree on timeout and stops it on success",
   async () => {
-    const child = spawnProcess(
-      process.execPath,
-      [
-        "-e",
-        `
-    const { spawn } = require("node:child_process");
-    const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-    console.log(descendant.pid);
-    setInterval(() => {}, 1000);
-  `,
-      ],
-      { stdio: "pipe" },
+    const directory = await mkdtemp(path.join(os.tmpdir(), "plugin termination "));
+    roots.push(directory);
+    const script = path.join(directory, "provider.cjs");
+    const launcher = path.join(directory, "provider.cmd");
+    await writeFile(
+      script,
+      `
+      const { spawn } = require("node:child_process");
+      const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      console.log(descendant.pid);
+      setInterval(() => {}, 1000);
+    `,
     );
+    await writeFile(launcher, `@"${process.execPath}" "${script}"\r\n`);
+    const child = spawnProcess(launcher, [], { stdio: "pipe" });
     let descendantPid: number | undefined;
     try {
       descendantPid = Number(
@@ -425,6 +451,21 @@ test.runIf(process.platform === "win32")(
         }),
       );
       expect(descendantPid).toBeGreaterThan(0);
+      const timeout = Object.assign(new Error("taskkill timed out"), { code: "ETIMEDOUT" });
+      const exec: typeof execCommand = async () => {
+        throw timeout;
+      };
+      await expect(
+        terminateProcessWith(child, "SIGTERM", { platform: "win32", exec }),
+      ).rejects.toBe(timeout);
+      expect(child.exitCode).toBeNull();
+      expect(child.signalCode).toBeNull();
+      const before = await execCommand(
+        "tasklist.exe",
+        ["/FI", `PID eq ${descendantPid}`, "/FO", "CSV", "/NH"],
+        { shell: false },
+      );
+      expect(before.stdout).toContain(`"${descendantPid}"`);
       const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
       await terminateProcess(child);
       await exited;
