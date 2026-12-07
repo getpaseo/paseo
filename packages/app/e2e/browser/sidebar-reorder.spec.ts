@@ -118,10 +118,14 @@ test("projects and pinned chats reorder while ordinary workspaces stay newest fi
     await firstProject.client.setWorkspacePinned(firstProject.workspaceId, true);
     await secondProject.client.setWorkspacePinned(secondProject.workspaceId, true);
     const secondProjectWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${secondProject.workspaceId}`;
+    // Both rows also exist in their project groups, so match them only once each pin has
+    // moved its row into the Pinned section.
     await quickDragFirstRowAfterSecond(
-      page.locator(
-        `[data-testid="${firstWorkspaceTestId}"], [data-testid="${secondProjectWorkspaceTestId}"]`,
-      ),
+      page
+        .getByTestId("sidebar-pinned-section")
+        .locator(
+          `[data-testid="${firstWorkspaceTestId}"], [data-testid="${secondProjectWorkspaceTestId}"]`,
+        ),
       pressWorkspaceRow,
     );
   } finally {
@@ -494,10 +498,12 @@ test("a Manual drag in a collapsed group keeps the open workspace's saved place"
     await openWorkspaceRow(page, ids[9]!);
     await toggle.click();
     await expectWorkspaceOrder(rows, [ids[9]!, ...ids.slice(0, 7)]);
+    // Grabbing a row opens it on mouse-down, so the promoted workspace returns to its saved place
+    // and the dragged row, already inside the first seven, is the open one.
     await quickDragFirstRowAfterSecond(workspaceRows(page, [ids[0]!, ids[1]!]), pressWorkspaceRow);
-    await expectWorkspaceOrder(rows, [ids[9]!, ids[1]!, ids[0]!, ...ids.slice(2, 7)]);
+    await expectWorkspaceOrder(rows, [ids[1]!, ids[0]!, ...ids.slice(2, 7)]);
     await reconnectSidebar(page);
-    await expectWorkspaceOrder(rows, [ids[9]!, ids[1]!, ids[0]!, ...ids.slice(2, 7)]);
+    await expectWorkspaceOrder(rows, [ids[1]!, ids[0]!, ...ids.slice(2, 7)]);
     await toggle.click();
     await expectWorkspaceOrder(rows, [ids[1]!, ids[0]!, ...ids.slice(2)]);
   } finally {

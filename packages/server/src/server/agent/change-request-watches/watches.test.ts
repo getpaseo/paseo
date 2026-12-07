@@ -1,16 +1,23 @@
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import { createChangeRequestWatches } from "./index.js";
 import { AgentBackgroundWorkStore } from "../background-work/index.js";
-import { createAgentMessageDelivery, parseAgentMessages } from "../agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+  parseAgentMessages,
+} from "../agent-messages/index.js";
+import { fingerprintRequest, MessageReceipts } from "../../message-receipts/index.js";
+import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import type {
   ChangeRequestSnapshot,
   ChangeRequestSource,
 } from "../../../services/change-request-source.js";
 
 const url = "https://github.com/owner/repo/pull/42";
+const gitlabUrl = "https://gitlab.com/org/sub/app/-/merge_requests/9";
 const reviewUrl = url + "#pullrequestreview-1";
 const initial: ChangeRequestSnapshot = {
   state: "open",
@@ -31,14 +38,28 @@ async function createTestHome() {
 
 function createHarness(
   home: string,
-  { isActive = async (_id: string) => true, observationFails = false } = {},
+  {
+    isActive = async (_id: string) => true,
+    observationFails = false,
+    resolveFails = false,
+    extraSources = {} as Record<string, ChangeRequestSource>,
+    messageStore = createMemoryAgentMessageQueueStore(),
+  } = {},
 ) {
   const observations = new Map<string, Parameters<ChangeRequestSource["observe"]>[1]>();
   const backgroundWork = new AgentBackgroundWorkStore();
   const busy = new Set<string>();
   const turns: { recipientId: string; prompt: string }[] = [];
   const listeners = new Set<(id: string) => void>();
+  const resolveCalls: string[] = [];
+  const receipts = new MessageReceipts(join(home, "agent-requests"));
   const messages = createAgentMessageDelivery({
+    store: messageStore,
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (fingerprint) {
+        await receipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+      }
+    },
     isRunning: (id) => busy.has(id),
     subscribe(listener) {
       listeners.add(listener);
@@ -52,10 +73,16 @@ function createHarness(
       throw error;
     },
   });
-  const watches = createChangeRequestWatches({
-    source: {
-      resolve: (input) => input,
-      describe: () => "owner/repo #42",
+  function createFakeSource(
+    describe: (address: string) => string,
+    accepts: (input: string) => boolean,
+  ): ChangeRequestSource {
+    return {
+      resolve: (input) => {
+        if (!accepts(input)) throw new Error("Unsupported URL for fake forge");
+        return input.replace(/\/+$/, "");
+      },
+      describe,
       observe(address, callbacks) {
         observations.set(address, callbacks);
         queueMicrotask(() => {
@@ -64,11 +91,39 @@ function createHarness(
         });
         return () => observations.delete(address);
       },
+    };
+  }
+  const sources: Record<string, ChangeRequestSource> = {
+    github: createFakeSource(
+      () => "owner/repo #42",
+      (input) => input.includes("/pull/"),
+    ),
+    gitlab: createFakeSource(
+      () => "org/sub/app !9",
+      (input) => input.includes("/merge_requests/"),
+    ),
+    ...extraSources,
+  };
+  const router: ChangeRequestRouter = {
+    async resolve(input) {
+      resolveCalls.push(input);
+      if (resolveFails) throw new Error("Host probe failed");
+      const forge = input.includes("gitlab") ? "gitlab" : "github";
+      const source = sources[forge];
+      if (!source) throw new Error(`Unsupported forge: ${forge}`);
+      return { forge, url: source.resolve(input) };
     },
+    source(forge) {
+      return sources[forge] ?? null;
+    },
+  };
+  const watches = createChangeRequestWatches({
+    router,
     paseoHome: home,
     logger: pino({ enabled: false }),
     isActive,
     messages: () => messages,
+    receipts: () => receipts,
     backgroundWork,
   });
   return {
@@ -78,6 +133,7 @@ function createHarness(
     messages,
     watches,
     backgroundWork,
+    resolveCalls,
     idle(id: string) {
       busy.delete(id);
       for (const listener of listeners) listener(id);
@@ -104,8 +160,8 @@ test("lists and stops each agent's subscription through the background work regi
       canStop: true,
     });
     expect(second).toMatchObject({ id: first.id, description: first.description });
-    expect(h.backgroundWork.summary("first")).toEqual({ count: 1 });
-    expect(h.backgroundWork.summary("second")).toEqual({ count: 1 });
+    expect(h.backgroundWork.summary("first")).toEqual({ count: 1, runningCount: 0 });
+    expect(h.backgroundWork.summary("second")).toEqual({ count: 1, runningCount: 0 });
 
     await h.watches.subscribe("first", url);
     await h.observations.get(url)!.snapshot(initial);
@@ -147,10 +203,10 @@ test.each([false, true])(
       await h.watches.start();
       await h.watches.subscribe("parent", url);
       h.busy.add("parent");
-      const report = h.messages.enqueue({
+      const report = await h.messages.enqueue({
         recipientId: "parent",
         source: { kind: "agent-message", agentId: "child" },
-        prompt: "Child report",
+        text: "Child report",
       });
       await h.observations.get(url)!.snapshot({
         ...initial,
@@ -255,6 +311,47 @@ test("can withdraw a terminal digest after its observation has stopped", async (
   }
 });
 
+test.each([0, 32_000])(
+  "withdraws a terminal update without a host probe after %i ms",
+  async (elapsed) => {
+    vi.useFakeTimers();
+    const home = await createTestHome();
+    const enterpriseUrl = "https://github.example.com/owner/repo/pull/42";
+    const { activity: _activity, ...snapshot } = initial;
+    await writeFile(
+      join(home, "change-request-watches.json"),
+      JSON.stringify([
+        {
+          forge: "github",
+          url: enterpriseUrl,
+          snapshot,
+          seenActivity: [],
+          watchers: [{ agentId: "first" }],
+        },
+      ]),
+    );
+    const h = createHarness(home, { resolveFails: true });
+    try {
+      h.busy.add("first");
+      await h.watches.start();
+      await h.observations.get(enterpriseUrl)!.snapshot({ ...initial, state: "merged" });
+      expect(h.observations.has(enterpriseUrl)).toBe(false);
+      await vi.advanceTimersByTimeAsync(elapsed);
+      await expect(h.watches.unsubscribe("first", `${enterpriseUrl}/`)).resolves.toEqual({
+        url: enterpriseUrl,
+        removed: true,
+      });
+      expect(h.resolveCalls).toEqual([]);
+      h.idle("first");
+      await vi.advanceTimersByTimeAsync(32_000);
+      expect(h.turns).toEqual([]);
+    } finally {
+      await h.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test("retains the current observation as the last subscriber leaves and a new one joins", async () => {
   const home = await createTestHome();
   const h = createHarness(home);
@@ -275,11 +372,13 @@ test("retains the current observation as the last subscriber leaves and a new on
   }
 });
 
-test("keeps a durable baseline across restart and drops undelivered digests", async () => {
+test("flushes buffered digests on graceful close, keeps durable baseline, and avoids duplicates on restart", async () => {
   vi.useFakeTimers();
   const home = await createTestHome();
-  let h = createHarness(home);
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
   try {
+    await h.messages.start();
     await h.watches.start();
     await h.watches.subscribe("first", url);
     const [beforeRestart] = h.backgroundWork.list("first");
@@ -291,8 +390,12 @@ test("keeps a durable baseline across restart and drops undelivered digests", as
     expect(h.messages.hasPending("first")).toBe(false);
     await h.close();
     expect(h.turns).toEqual([]);
+    expect((await messageStore.listByRecipient("first")).map((item) => item.text)).toEqual([
+      expect.stringContaining("Checks passed on new-head."),
+    ]);
 
-    h = createHarness(home, { observationFails: true });
+    h = createHarness(home, { observationFails: true, messageStore });
+    await h.messages.start();
     await h.watches.start();
     expect(h.backgroundWork.list("first")).toEqual([
       { ...beforeRestart, stopToken: expect.any(String) },
@@ -306,7 +409,471 @@ test("keeps a durable baseline across restart and drops undelivered digests", as
     ]);
     expect(result).toMatchObject({ headSha: "new-head", subscribed: true, stale: true });
     await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([
+      { recipientId: "first", prompt: expect.stringContaining("Checks passed on new-head.") },
+    ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("flushes terminal merge/close digests on graceful close without losing or duplicating them on restart", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    await h.watches.subscribe("second", url);
+    await h.observations.get(url)!.snapshot({ ...initial, state: "merged" });
+    expect(h.observations.has(url)).toBe(false);
+    expect(h.messages.hasPending("first")).toBe(false);
+    expect(h.messages.hasPending("second")).toBe(false);
+
+    await h.watches.close();
+    expect(h.messages.hasPending("first")).toBe(true);
+    expect(h.messages.hasPending("second")).toBe(true);
+    await h.messages.close();
     expect(h.turns).toEqual([]);
+    expect(JSON.parse(await readFile(join(home, "change-request-watches.json"), "utf8"))).toEqual(
+      [],
+    );
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(2);
+    expect(h.turns).toEqual(
+      expect.arrayContaining([
+        { recipientId: "first", prompt: expect.stringContaining("Change request merged.") },
+        { recipientId: "second", prompt: expect.stringContaining("Change request merged.") },
+      ]),
+    );
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("recovers buffered open and terminal digests after a crash mid-window without duplicating on later restarts", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  const checkUrl = "https://github.com/owner/repo/actions/runs/99";
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    await h.watches.subscribe("second", gitlabUrl);
+    await h.observations.get(url)!.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [{ id: "99", name: "ci", state: "failed", url: checkUrl }],
+      activity: [{ id: "review-1", kind: "review", url: reviewUrl }],
+    });
+    await h.observations.get(gitlabUrl)!.snapshot({ ...initial, state: "merged" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.messages.hasPending("first")).toBe(false);
+    expect(h.messages.hasPending("second")).toBe(false);
+
+    // Simulate crash/OOM: abandon the old instance without calling close().
+    vi.clearAllTimers();
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.turns).toHaveLength(2);
+    expect(h.turns.find(({ recipientId }) => recipientId === "first")?.prompt).toContain(checkUrl);
+    expect(h.turns.find(({ recipientId }) => recipientId === "first")?.prompt).toContain(reviewUrl);
+    expect(h.turns.find(({ recipientId }) => recipientId === "second")?.prompt).toContain(
+      "Change request merged.",
+    );
+
+    const saved = JSON.parse(
+      await readFile(join(home, "change-request-watches.json"), "utf8"),
+    ) as Array<{ url: string; pendingDigest?: unknown }>;
+    expect(saved).toEqual([expect.objectContaining({ url })]);
+    expect(saved[0]?.pendingDigest).toBeUndefined();
+
+    // A subsequent restart does not duplicate the already-delivered digests.
+    await h.close();
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("deduplicates a recovered digest when a crash happened after enqueue and before clearing disk", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  const { activity: _activity, ...snapshot } = initial;
+  const digestText = [`Paseo change request update for ${url}`, "Checks passed on aaa."].join("\n");
+  await messageStore.enqueue({
+    recipientId: "first",
+    id: "change-request-digest:digest-1:first",
+    fingerprint: fingerprintRequest({
+      kind: "change-request-update",
+      url,
+      text: digestText,
+    }),
+    enqueuedAt: new Date().toISOString(),
+    text: digestText,
+    attachments: [],
+    source: { kind: "change-request-update", url },
+    unarchive: false,
+    clearPendingPermissions: false,
+    urgency: null,
+    held: false,
+  });
+  await writeFile(
+    join(home, "change-request-watches.json"),
+    JSON.stringify([
+      {
+        forge: "github",
+        url,
+        snapshot: { ...snapshot, checksState: "passed" },
+        seenActivity: [],
+        watchers: [{ agentId: "first" }],
+        pendingDigest: {
+          id: "digest-1",
+          recipients: [{ agentId: "first", events: ["Checks passed on aaa."] }],
+        },
+      },
+    ]),
+  );
+
+  const h = createHarness(home, { messageStore });
+  try {
+    h.busy.add("first");
+    await h.messages.start();
+    await h.watches.start();
+    h.idle("first");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.turns).toEqual([
+      { recipientId: "first", prompt: expect.stringContaining("Checks passed on aaa.") },
+    ]);
+    const saved = JSON.parse(
+      await readFile(join(home, "change-request-watches.json"), "utf8"),
+    ) as Array<{ pendingDigest?: unknown }>;
+    expect(saved[0]?.pendingDigest).toBeUndefined();
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not repeat a digest after restart when dispatch completed before clearing pendingDigest on disk", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    await h.observations.get(url)!.snapshot({ ...initial, checksState: "passed" });
+    // Capture the watch file while pendingDigest is still on disk (before handoff clears it).
+    const beforeHandoff = await readFile(join(home, "change-request-watches.json"), "utf8");
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([
+      { recipientId: "first", prompt: expect.stringContaining("Checks passed on aaa.") },
+    ]);
+    await h.close();
+    // Simulate a crash or failed atomic rewrite that left the pre-handoff file on disk.
+    await writeFile(join(home, "change-request-watches.json"), beforeHandoff, "utf8");
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    const saved = JSON.parse(
+      await readFile(join(home, "change-request-watches.json"), "utf8"),
+    ) as Array<{ pendingDigest?: unknown }>;
+    expect(saved[0]?.pendingDigest).toBeUndefined();
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not restore a withdrawn close update after restart when the handoff rewrite failed", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const backup = join(home, "stale-watches.json");
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    h.busy.add("first");
+    await h.observations.get(url)!.snapshot({ ...initial, state: "closed" });
+
+    // Force the handoff rewrite to fail while enqueue succeeds into the queue.
+    // Switch to real timers once the 30s digest fires so Windows' bounded EPERM retry in
+    // writeJsonFileAtomic settles instead of stalling under frozen fake timers.
+    await rename(file, backup);
+    await mkdir(file);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await vi.waitFor(async () => {
+      expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+    });
+    // While the watch file is still unwritable, unsubscribe refuses to report removal
+    // rather than dropping only the queue copy while a stale digest stays on disk.
+    await expect(h.watches.unsubscribe("first", url)).rejects.toThrow();
+    expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+
+    // Restore the stale pre-handoff file on disk (as left by a failed atomic write).
+    await rm(file, { recursive: true, force: true });
+    await rename(backup, file);
+
+    await expect(h.watches.unsubscribe("first", url)).resolves.toEqual({ url, removed: true });
+    expect(await messageStore.listByRecipient("first")).toEqual([]);
+    await h.close();
+
+    vi.useFakeTimers();
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not restore a close update withdrawn after startup when the startup rewrite failed", async () => {
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const backup = join(home, "stale-watches.json");
+  const messageStore = createMemoryAgentMessageQueueStore();
+  const { activity: _activity, ...snapshot } = initial;
+  await writeFile(
+    file,
+    JSON.stringify([
+      {
+        forge: "github",
+        url,
+        snapshot: { ...snapshot, state: "closed" },
+        seenActivity: [],
+        watchers: [],
+        pendingDigest: {
+          id: "startup-close-1",
+          recipients: [{ agentId: "first", events: ["Change request closed."] }],
+        },
+      },
+    ]),
+    "utf8",
+  );
+
+  let h = createHarness(home, {
+    messageStore,
+    async isActive() {
+      // Block the watch file before start() tries to clear the recovered pendingDigest.
+      await rename(file, backup);
+      await mkdir(file);
+      return true;
+    },
+  });
+  try {
+    h.busy.add("first");
+    await h.messages.start();
+    await h.watches.start();
+    expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+
+    // While the watch file is still unwritable, unsubscribe rejects rather than clearing only the queue.
+    await expect(h.watches.unsubscribe("first", url)).rejects.toThrow();
+    expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+
+    // Restore the stale file on disk so unsubscribe can durably clear both copies.
+    await rm(file, { recursive: true, force: true });
+    await rename(backup, file);
+    await expect(h.watches.unsubscribe("first", url)).resolves.toEqual({ url, removed: true });
+    expect(await messageStore.listByRecipient("first")).toEqual([]);
+    await h.close();
+
+    vi.useFakeTimers();
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("preserves a prior subscriber's close update when the PR reopens and a later subscriber unsubscribes before flush", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("agent-a", url);
+    await h.observations.get(url)!.snapshot({ ...initial, state: "closed" });
+    expect(h.observations.has(url)).toBe(false);
+
+    // Within the same 30s window, the PR reopens, agent B subscribes, a check passes, and B unsubscribes.
+    await h.watches.subscribe("agent-b", url);
+    await h.observations.get(url)!.snapshot({ ...initial, checksState: "passed" });
+    await h.watches.unsubscribe("agent-b", url);
+
+    // Simulate crash/restart before the 30s window flushes.
+    vi.clearAllTimers();
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.turns).toEqual([
+      { recipientId: "agent-a", prompt: expect.stringContaining("Change request closed.") },
+    ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not deliver withdrawn or archived pending digests after a crash", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("withdrawn", url);
+    await h.watches.subscribe("archived-offline", url);
+    await h.watches.subscribe("active", url);
+    await h.observations.get(url)!.snapshot({ ...initial, state: "merged" });
+    await h.watches.unsubscribe("withdrawn", url);
+
+    // Crash before the 30s window fires.
+    vi.clearAllTimers();
+
+    h = createHarness(home, {
+      messageStore,
+      isActive: async (id) => id !== "archived-offline",
+    });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.turns).toEqual([
+      { recipientId: "active", prompt: expect.stringContaining("Change request merged.") },
+    ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("retains pending digests on disk if message enqueue fails during close and delivers on restart", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    await h.observations.get(url)!.snapshot({ ...initial, checksState: "passed" });
+    // Close messages first so watches.close() cannot enqueue into it.
+    await h.messages.close();
+    await h.watches.close();
+    expect(await messageStore.listByRecipient("first")).toEqual([]);
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.turns).toEqual([
+      { recipientId: "first", prompt: expect.stringContaining("Checks passed on aaa.") },
+    ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("retries a failed pending digest for an unsupported forge once the message queue accepts it", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const messageStore = createMemoryAgentMessageQueueStore();
+  const unknownUrl = "https://future.example.com/team/repo/cr/5";
+  const { activity: _activity, ...snapshot } = initial;
+  await writeFile(
+    file,
+    JSON.stringify([
+      {
+        forge: "futureforge",
+        url: unknownUrl,
+        snapshot,
+        seenActivity: [],
+        watchers: [{ agentId: "future-agent" }],
+        pendingDigest: {
+          id: "future-digest-1",
+          recipients: [{ agentId: "future-agent", events: ["Checks passed on aaa."] }],
+        },
+      },
+    ]),
+    "utf8",
+  );
+
+  let failFirst = true;
+  const h = createHarness(home, { messageStore });
+  const originalEnqueue = h.messages.enqueue.bind(h.messages);
+  h.messages.enqueue = (message) => {
+    if (failFirst) {
+      failFirst = false;
+      return Promise.reject(new Error("Transient queue full"));
+    }
+    return originalEnqueue(message);
+  };
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    expect(h.turns).toEqual([]);
+
+    // Retry fires after the 30s window and delivers while keeping the unknown forge watch intact.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(h.messages.hasPending("future-agent")).toBe(true));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.turns).toEqual([
+      { recipientId: "future-agent", prompt: expect.stringContaining("Checks passed on aaa.") },
+    ]);
+    await vi.waitFor(async () => {
+      const saved = JSON.parse(await readFile(file, "utf8")) as Array<{
+        forge?: string;
+        url: string;
+        pendingDigest?: unknown;
+      }>;
+      expect(saved).toEqual([expect.objectContaining({ forge: "futureforge", url: unknownUrl })]);
+      expect(saved[0]?.pendingDigest).toBeUndefined();
+    });
   } finally {
     await h.close();
     await rm(home, { recursive: true, force: true });
@@ -334,10 +901,126 @@ test("recovers active watches even when pruning archived watchers cannot be writ
     });
     await h.watches.start();
     expect(h.backgroundWork.list("archived")).toEqual([]);
-    expect(h.backgroundWork.summary("active")).toEqual({ count: 1 });
+    expect(h.backgroundWork.summary("active")).toEqual({ count: 1, runningCount: 0 });
     await expect(h.watches.unsubscribe("archived", url)).resolves.toMatchObject({ removed: false });
     await expect(h.watches.subscribe("active", url)).resolves.toMatchObject({ subscribed: true });
     expect(await readFile(backup, "utf8")).toBe(stored);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("persists forge ids, restores legacy GitHub watches without probing, and preserves unknown forges", async () => {
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const legacyRecord = {
+    url,
+    snapshot: {
+      state: "open",
+      headSha: "aaa",
+      checksState: "pending",
+      checks: [],
+      reviewDecision: null,
+    },
+    seenActivity: [],
+    watchers: [{ agentId: "legacy-agent", startedAt: "2026-01-01T00:00:00.000Z" }],
+  };
+  const unknownForgeRecord = {
+    forge: "futureforge",
+    url: "https://future.example.com/team/repo/cr/5",
+    snapshot: legacyRecord.snapshot,
+    seenActivity: [],
+    watchers: [{ agentId: "future-agent", startedAt: "2026-01-01T00:00:00.000Z" }],
+  };
+  const strippedGitLabRecord = {
+    url: gitlabUrl,
+    snapshot: legacyRecord.snapshot,
+    seenActivity: [],
+    watchers: [{ agentId: "gitlab-agent", startedAt: "2026-01-01T00:00:00.000Z" }],
+  };
+  await writeFile(
+    file,
+    JSON.stringify([legacyRecord, strippedGitLabRecord, unknownForgeRecord]),
+    "utf8",
+  );
+
+  const h = createHarness(home, { resolveFails: true });
+  try {
+    await h.watches.start();
+    expect(h.resolveCalls).toEqual([]);
+    expect(h.backgroundWork.list("legacy-agent")).toEqual([
+      expect.objectContaining({ description: "owner/repo #42", kind: "monitor" }),
+    ]);
+    expect(h.backgroundWork.list("gitlab-agent")).toEqual([
+      expect.objectContaining({ description: "org/sub/app !9", kind: "monitor" }),
+    ]);
+    expect(h.observations.has(url)).toBe(true);
+    expect(h.observations.has(gitlabUrl)).toBe(true);
+
+    // Unsubscribing an active watch succeeds even when host resolution is temporarily down.
+    await expect(h.watches.unsubscribe("legacy-agent", `${url}/`)).resolves.toEqual({
+      url,
+      removed: true,
+    });
+    expect(h.backgroundWork.list("legacy-agent")).toEqual([]);
+    const persisted = JSON.parse(await readFile(file, "utf8")) as Array<{
+      forge?: string;
+      url: string;
+    }>;
+    expect(persisted).toEqual([
+      expect.objectContaining({ forge: "gitlab", url: gitlabUrl }),
+      unknownForgeRecord,
+    ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("watches multiple forges concurrently with forge-native descriptions and custom approval messages", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const h = createHarness(home);
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("agent-1", url);
+    await h.watches.subscribe("agent-1", gitlabUrl);
+    expect(h.backgroundWork.list("agent-1").map((item) => item.description)).toEqual([
+      "owner/repo #42",
+      "org/sub/app !9",
+    ]);
+
+    const persisted = JSON.parse(await readFile(file, "utf8")) as Array<{
+      forge?: string;
+      url: string;
+    }>;
+    expect(persisted.map(({ forge, url: entryUrl }) => ({ forge, url: entryUrl }))).toEqual([
+      { forge: "github", url },
+      { forge: "gitlab", url: gitlabUrl },
+    ]);
+
+    await h.observations.get(gitlabUrl)!.snapshot({
+      ...initial,
+      activity: [
+        {
+          id: "approval-note:77",
+          kind: "approval",
+          url: `${gitlabUrl}#note_77`,
+          message: `Merge request approved by @alice (1/1 approvals): ${gitlabUrl}#note_77`,
+        },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([
+      {
+        recipientId: "agent-1",
+        prompt: expect.stringContaining(
+          `Merge request approved by @alice (1/1 approvals): ${gitlabUrl}#note_77`,
+        ),
+      },
+    ]);
   } finally {
     await h.close();
     await rm(home, { recursive: true, force: true });

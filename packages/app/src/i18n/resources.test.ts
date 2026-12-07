@@ -255,6 +255,32 @@ describe("translation resources", () => {
     expect(ko.desktop.daemon.status.notRunning).toBe("실행 중이 아님");
   });
 
+  it("keeps Korean workflow and daemon warning text localized", () => {
+    const english = flattenStrings(en);
+    const korean = flattenStrings(ko);
+    const keys = [
+      "newWorkspace.tooltips.project",
+      "newWorkspace.launch.commandPlaceholder",
+      "newWorkspace.launch.chat",
+      "newWorkspace.launch.terminal",
+      "newWorkspace.launch.submit",
+      "desktop.daemon.lifecycle.stopTitle",
+      "desktop.daemon.lifecycle.stopMessage",
+      "settings.layout.openInSidePane.sources.chatFiles.description",
+      "settings.plugins.logs.errorTitle",
+      "settings.host.skills.unsupported",
+      "importSession.chooseHostTitle",
+      "composer.input.terminalAccessibilityLabel",
+    ];
+    for (const key of keys) {
+      expect(korean[key], key).toBeDefined();
+      expect(korean[key], key).not.toBe(english[key]);
+      expect(korean[key], key).toMatch(/[가-힣]/);
+    }
+    expect(ko.desktop.daemon.lifecycle.stopMessage).toContain("에이전트 작업이 중단");
+    expect(ko.desktop.daemon.lifecycle.stopMessage.split("\n")).toHaveLength(4);
+  });
+
   it("uses the French navigation and Git meanings for reported labels", () => {
     expect(fr.common.back).toBe("Retour");
     expect(fr.common.actions.back).toBe("Retour");
@@ -319,9 +345,10 @@ describe("translation resources", () => {
     expect(en.shell.menu.toggleSidebar).toBe("Toggle sidebar");
     expect(en.shell.menu.open).toBe("Open menu");
     expect(en.shell.menu.close).toBe("Close menu");
-    expect(en.shell.commandCenter.placeholder).toBe("Search workspaces, files, and actions...");
-    expect(en.shell.commandCenter.placeholderWithoutFiles).toBe("Search workspaces and actions...");
+    expect(en.shell.commandCenter.placeholder).toBe("Search workspaces and actions...");
     expect(en.shell.commandCenter.filePlaceholder).toBe("Search files...");
+    expect(en.shell.commandCenter.modelPlaceholder).toBe("Search models...");
+    expect(en.shell.commandCenter.profilePlaceholder).toBe("Search profiles...");
     expect(en.shell.commandCenter.files).toBe("Files");
     expect(en.shell.commandCenter.noMatches).toBe("No matches");
     expect(en.shell.commandCenter.actions).toBe("Actions");
@@ -385,7 +412,7 @@ describe("translation resources", () => {
     expect(en.settings.host.notFound).toBe("Host not found");
     expect(en.settings.host.connections.title).toBe("Connections");
     expect(en.settings.host.daemon.restart.title).toBe("Restart daemon");
-    expect(en.settings.host.orchestration.enableTools.title).toBe("Enable Paseo tools");
+    expect(en.settings.host.orchestration.enableTools.title).toBe("Enable tools");
     expect(en.settings.providers.title).toBe("Providers");
     expect(en.settings.providers.models.addModel).toBe("Add model");
     expect(en.settings.providers.diagnostic.title).toBe("Diagnostic");

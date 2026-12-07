@@ -1,54 +1,184 @@
 import { describe, expect, test } from "vitest";
 import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  buildBackgroundFetchEnvOverlay,
   diffWorkspaceGitRefs,
   diffWorkspaceGitRemoteRefs,
   fetchWorkspaceGitRemote,
+  isGitFetchAuthError,
   parseWorkspaceGitRefs,
 } from "./workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+import { execFileSync } from "node:child_process";
+import { readdir } from "node:fs/promises";
+
+describe("buildBackgroundFetchEnvOverlay", () => {
+  test("disables terminal and GUI prompts while guarding Linux headless D-Bus autolaunch", async () => {
+    await expect(
+      buildBackgroundFetchEnvOverlay({
+        platform: "linux",
+        env: {},
+        uid: 0,
+        socketExists: () => false,
+      }),
+    ).resolves.toEqual({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      GCM_INTERACTIVE: "0",
+      SSH_ASKPASS: "",
+      SSH_ASKPASS_REQUIRE: "never",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
+    });
+
+    await expect(
+      buildBackgroundFetchEnvOverlay({
+        platform: "linux",
+        env: { DBUS_SESSION_BUS_ADDRESS: "autolaunch:" },
+        uid: 1000,
+        socketExists: () => false,
+      }),
+    ).resolves.toEqual({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      GCM_INTERACTIVE: "0",
+      SSH_ASKPASS: "",
+      SSH_ASKPASS_REQUIRE: "never",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
+    });
+  });
+
+  test("preserves explicit DBUS_SESSION_BUS_ADDRESS and resolves existing runtime bus sockets", async () => {
+    await expect(
+      buildBackgroundFetchEnvOverlay({
+        platform: "linux",
+        env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+        uid: 1000,
+        socketExists: () => false,
+      }),
+    ).resolves.toEqual({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      GCM_INTERACTIVE: "0",
+      SSH_ASKPASS: "",
+      SSH_ASKPASS_REQUIRE: "never",
+    });
+
+    await expect(
+      buildBackgroundFetchEnvOverlay({
+        platform: "linux",
+        env: { XDG_RUNTIME_DIR: "/run/user/1000" },
+        uid: 1000,
+        socketExists: (socketPath) => socketPath === "/run/user/1000/bus",
+      }),
+    ).resolves.toEqual({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      GCM_INTERACTIVE: "0",
+      SSH_ASKPASS: "",
+      SSH_ASKPASS_REQUIRE: "never",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    });
+
+    // Systemd service with unset XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS,
+    // but an active logind runtime socket at /run/user/<uid>/bus.
+    await expect(
+      buildBackgroundFetchEnvOverlay({
+        platform: "linux",
+        env: {},
+        uid: 1000,
+        socketExists: (socketPath) => socketPath === "/run/user/1000/bus",
+      }),
+    ).resolves.toEqual({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      GCM_INTERACTIVE: "0",
+      SSH_ASKPASS: "",
+      SSH_ASKPASS_REQUIRE: "never",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    });
+
+    await expect(
+      buildBackgroundFetchEnvOverlay({
+        platform: "linux",
+        env: { DBUS_SESSION_BUS_ADDRESS: "autolaunch:" },
+        uid: 1000,
+        socketExists: (socketPath) => socketPath === "/run/user/1000/bus",
+      }),
+    ).resolves.toEqual({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_ASKPASS: "",
+      GCM_INTERACTIVE: "0",
+      SSH_ASKPASS: "",
+      SSH_ASKPASS_REQUIRE: "never",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+    });
+  });
+
+  test("omits DBUS_SESSION_BUS_ADDRESS on non-Linux platforms", async () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      await expect(
+        buildBackgroundFetchEnvOverlay({
+          platform,
+          env: {},
+          uid: null,
+          socketExists: () => false,
+        }),
+      ).resolves.toEqual({
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "",
+        GCM_INTERACTIVE: "0",
+        SSH_ASKPASS: "",
+        SSH_ASKPASS_REQUIRE: "never",
+      });
+    }
+  });
+});
 
 describe("workspace Git remote refs", () => {
   test("runs the complete fetch through the supplied Git runner", async () => {
+    const objectsDir = await mkdtemp(join(tmpdir(), "paseo-fetch-objects-"));
     const commands: string[][] = [];
+    const fetchOverlays: Array<Record<string, string | undefined> | undefined> = [];
     let refRead = 0;
+    const expectedOverlay = await buildBackgroundFetchEnvOverlay();
+    const oldOid = "a".repeat(40);
+    const newOid = "b".repeat(40);
     const run: RunGitCommand = async (args, options) => {
       commands.push(args);
-      if (args[0] === "fetch") {
-        expect(options.envOverlay).toEqual({
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_ASKPASS: "",
-          GCM_INTERACTIVE: "0",
-        });
+      let stdout = "";
+      if (args[0] === "for-each-ref") {
+        stdout = `refs/remotes/origin/main\0${refRead++ === 0 ? oldOid : newOid}`;
+      } else if (args[0] === "rev-parse") {
+        stdout = `${objectsDir}\n`;
+      } else if (args.includes("fetch")) {
+        expect(options.envOverlay).toMatchObject(expectedOverlay);
+        fetchOverlays.push(options.envOverlay);
+        stdout = `  ${oldOid} ${newOid} refs/remotes/origin/main\n`;
       }
-      const stdout =
-        args[0] === "for-each-ref"
-          ? `refs/remotes/origin/main\0${refRead++ === 0 ? "aaaaaaaa" : "bbbbbbbb"}`
-          : "";
       return { stdout, stderr: "", truncated: false, exitCode: 0, signal: null };
     };
 
-    await expect(
-      fetchWorkspaceGitRemote("/repo", { onRefSnapshot() {} }, run),
-    ).resolves.toMatchObject({
-      changes: [
-        {
-          kind: "moved",
-          ref: "origin/main",
-          beforeOid: "aaaaaaaa",
-          afterOid: "bbbbbbbb",
-        },
-      ],
-    });
-    expect(commands).toEqual([
-      ["for-each-ref", "--format=%(refname)%00%(objectname)"],
-      ["fetch", "origin", "--prune"],
-      ["for-each-ref", "--format=%(refname)%00%(objectname)"],
-    ]);
+    try {
+      await expect(
+        fetchWorkspaceGitRemote("/repo", { onRefSnapshot() {} }, run),
+      ).resolves.toMatchObject({
+        changes: [{ kind: "moved", ref: "origin/main", beforeOid: oldOid, afterOid: newOid }],
+        error: null,
+      });
+      // The command sequence after the first fetch depends on the installed Git (see
+      // git-quarantined-fetch.test.ts); every Git stages the first transfer.
+      expect(fetchOverlays[0]?.GIT_OBJECT_DIRECTORY).toContain("tmp_objdir-paseo-fetch-");
+      const subcommands = commands.map(gitSubcommand);
+      expect(subcommands[0]).toBe("for-each-ref");
+      expect(subcommands.at(-1)).toBe("for-each-ref");
+    } finally {
+      await rm(objectsDir, { recursive: true, force: true });
+    }
   });
 
   test("parses refs for semantic before/after comparison", () => {
@@ -190,7 +320,7 @@ async function withAuthenticatedRemote(
       { cwd },
     );
     await run(["clone", "--bare", cwd, remote], { cwd: root });
-    await run(["update-server-info"], { cwd: remote });
+    await run(["--git-dir", remote, "update-server-info"], { cwd: root });
     await run(["config", "credential.helper", ""], { cwd });
     await run(["config", "core.askPass", askpassCommand], { cwd });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -247,3 +377,246 @@ test.skipIf(process.platform === "win32")(
     });
   },
 );
+
+test.skipIf(process.platform === "win32")(
+  "background fetches pass DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null to credential helpers on headless Linux",
+  async () => {
+    for (const initialDbus of [undefined, "autolaunch:", "unix:path=/tmp/live-session-bus"]) {
+      await withAuthenticatedRemote(async ({ cwd, run, root }) => {
+        const captureFile = join(root, "helper-env.txt");
+        const helperScript = join(root, "credential-helper.sh");
+        await writeFile(
+          helperScript,
+          [
+            "#!/bin/sh",
+            `printf 'DBUS=%s\\nSSH_ASKPASS=%s\\nSSH_ASKPASS_REQUIRE=%s\\nGIT_TERMINAL_PROMPT=%s\\nGIT_ASKPASS=%s\\nGCM_INTERACTIVE=%s\\n' \\`,
+            '  "${DBUS_SESSION_BUS_ADDRESS-<unset>}" \\',
+            '  "${SSH_ASKPASS-<unset>}" \\',
+            '  "${SSH_ASKPASS_REQUIRE-<unset>}" \\',
+            '  "${GIT_TERMINAL_PROMPT-<unset>}" \\',
+            '  "${GIT_ASKPASS-<unset>}" \\',
+            '  "${GCM_INTERACTIVE-<unset>}" \\',
+            `  > '${captureFile.replaceAll("'", "'\\''")}'`,
+            "exit 1",
+            "",
+          ].join("\n"),
+        );
+        await chmod(helperScript, 0o755);
+        await run(["config", "credential.helper", helperScript], { cwd });
+
+        const headlessEnv =
+          initialDbus === undefined ? {} : { DBUS_SESSION_BUS_ADDRESS: initialDbus };
+        const headlessRun: RunGitCommand = (args, options) =>
+          run(args, {
+            ...options,
+            env: {
+              ...options.env,
+              ...headlessEnv,
+            },
+          });
+
+        const result = await fetchWorkspaceGitRemote(cwd, { onRefSnapshot() {} }, headlessRun, {
+          platform: "linux",
+          env: headlessEnv,
+          uid: 999_999,
+          socketExists: () => false,
+        });
+
+        expect(String(result.error)).toContain("terminal prompts disabled");
+        const captured = await readFile(captureFile, "utf8");
+        const expectedDbus =
+          initialDbus === undefined || initialDbus === "autolaunch:"
+            ? "unix:path=/dev/null"
+            : initialDbus;
+        expect(captured).toBe(
+          [
+            `DBUS=${expectedDbus}`,
+            "SSH_ASKPASS=",
+            "SSH_ASKPASS_REQUIRE=never",
+            "GIT_TERMINAL_PROMPT=0",
+            "GIT_ASKPASS=",
+            "GCM_INTERACTIVE=0",
+            "",
+          ].join("\n"),
+        );
+      });
+    }
+  },
+);
+
+describe("isGitFetchAuthError", () => {
+  test.each([
+    new Error("fatal: could not read Username for 'https://github.com': terminal prompts disabled"),
+    new Error(
+      "fatal: could not read Password for 'https://example.com': terminal prompts disabled",
+    ),
+    new Error("fatal: Authentication failed for 'https://github.com/org/repo.git/'"),
+    new Error("remote: Invalid username or token. Password authentication is not supported"),
+    new Error(
+      "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 401",
+    ),
+    new Error(
+      "fatal: unable to access 'https://example.com/repo.git/': The requested URL returned error: 403",
+    ),
+    new Error("Logon failed, use ctrl+c to cancel basic credential prompt."),
+    new Error(
+      "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+    ),
+    new Error("Host key verification failed.\nfatal: Could not read from remote repository."),
+    new Error("Received disconnect from 1.2.3.4 port 22:2: Too many authentication failures"),
+  ])("classifies auth/credential failure as auth error: %s", (error) => {
+    expect(isGitFetchAuthError(error)).toBe(true);
+  });
+
+  test.each([
+    new Error("Git command timed out after 120000ms: git fetch origin --prune"),
+    new Error(
+      "ssh: Could not resolve hostname github.com: Temporary failure in name resolution\nfatal: Could not read from remote repository.",
+    ),
+    new Error(
+      "fatal: unable to access 'https://github.com/org/repo.git/': Failed to connect to github.com port 443: Connection timed out",
+    ),
+    new Error(
+      "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 503",
+    ),
+    new Error(
+      "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 429",
+    ),
+    new Error("error: RPC failed; curl 56 Recv failure: Connection reset by peer"),
+  ])("classifies network/timeout/server failure as transient: %s", (error) => {
+    expect(isGitFetchAuthError(error)).toBe(false);
+  });
+});
+
+// Real-Git fixtures: a local remote plus a clone that the background fetch maintains.
+interface LocalRemoteFixture {
+  root: string;
+  clone: string;
+  remote: string;
+  work: string;
+  git: (cwd: string, args: string[]) => string;
+  run: RunGitCommand;
+}
+
+async function withLocalRemote(
+  verify: (fixture: LocalRemoteFixture) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "paseo-fetch-local-"));
+  const config = join(root, "gitconfig");
+  await writeFile(
+    config,
+    "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n[fetch]\n\tunpackLimit = 1\n[gc]\n\tauto = 0\n",
+  );
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (cwd: string, args: string[]) =>
+    execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const remote = join(root, "remote.git");
+  const work = join(root, "work");
+  const clone = join(root, "clone");
+  git(root, ["init", "--bare", remote]);
+  git(root, ["init", work]);
+  git(work, ["remote", "add", "origin", remote]);
+  await writeFile(join(work, "a.txt"), "one\n");
+  git(work, ["add", "a.txt"]);
+  git(work, ["commit", "-m", "one"]);
+  git(work, ["push", "origin", "main"]);
+  git(root, ["clone", remote, clone]);
+  const run: RunGitCommand = (args, options) =>
+    runGitCommand(args, {
+      ...options,
+      env: { ...options.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  try {
+    await verify({ root, clone, remote, work, git, run });
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function expectObjectStoreClean(clone: string): Promise<void> {
+  const objects = join(clone, ".git", "objects");
+  expect((await readdir(objects)).filter((name) => name.startsWith("tmp_"))).toEqual([]);
+  expect((await readdir(join(objects, "pack"))).filter((name) => name.startsWith("tmp_"))).toEqual(
+    [],
+  );
+}
+
+describe("fetchWorkspaceGitRemote against a real remote", () => {
+  test.skipIf(process.platform === "win32")(
+    "a timed-out fetch reports the error and leaves the object store clean",
+    async () => {
+      await withLocalRemote(async ({ root, clone, work, git, run }) => {
+        await writeFile(join(work, "big.bin"), randomBytes(1_500_000));
+        git(work, ["add", "big.bin"]);
+        git(work, ["commit", "-m", "big"]);
+        git(work, ["push", "origin", "main"]);
+        const script = join(root, "stall.sh");
+        await writeFile(script, '#!/bin/sh\ngit upload-pack "$@" | head -c 524288\nsleep 30\n');
+        await chmod(script, 0o755);
+        git(clone, ["config", "remote.origin.uploadpack", script]);
+        const before = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
+        const quickTimeout: RunGitCommand = (args, options) =>
+          run(args, { ...options, timeout: options.timeout === 120_000 ? 1_500 : options.timeout });
+
+        const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, quickTimeout);
+
+        expect(String(result.error)).toContain("timed out");
+        expect(result.changes).toEqual([]);
+        expect(git(clone, ["rev-parse", "refs/remotes/origin/main"])).toBe(before);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await expectObjectStoreClean(clone);
+
+        // The next refresh after the transfer recovers advances the tracked ref.
+        git(clone, ["config", "--unset", "remote.origin.uploadpack"]);
+        const recovered = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+        expect(recovered.error).toBeNull();
+        expect(recovered.changes).toContainEqual(
+          expect.objectContaining({ kind: "moved", ref: "origin/main", beforeOid: before }),
+        );
+        await expectObjectStoreClean(clone);
+      });
+    },
+    30_000,
+  );
+
+  test("a partly rejected fetch still reports the refs that did move", async () => {
+    await withLocalRemote(async ({ clone, work, git, run }) => {
+      git(work, ["checkout", "-b", "feat"]);
+      await writeFile(join(work, "f.txt"), "f\n");
+      git(work, ["add", "f.txt"]);
+      git(work, ["commit", "-m", "feat"]);
+      git(work, ["push", "origin", "feat"]);
+      git(work, ["checkout", "main"]);
+      git(clone, ["config", "remote.origin.fetch", "refs/heads/*:refs/remotes/origin/*"]);
+      await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+      await writeFile(join(work, "b.txt"), "b\n");
+      git(work, ["add", "b.txt"]);
+      git(work, ["commit", "-m", "two"]);
+      git(work, ["checkout", "feat"]);
+      git(work, ["reset", "--hard", "HEAD~1"]);
+      await writeFile(join(work, "g.txt"), "g\n");
+      git(work, ["add", "g.txt"]);
+      git(work, ["commit", "-m", "rewritten"]);
+      git(work, ["push", "--force", "origin", "main", "feat"]);
+
+      const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+
+      expect(String(result.error)).toContain("origin/feat");
+      expect(result.changes).toContainEqual(
+        expect.objectContaining({ kind: "moved", ref: "origin/main" }),
+      );
+      expect(changedRefs(result)).not.toContain("origin/feat");
+      await expectObjectStoreClean(clone);
+    });
+  });
+});
+
+function gitSubcommand(args: readonly string[]): string | undefined {
+  let index = 0;
+  while (args[index] === "-c") index += 2;
+  return args[index];
+}
+
+function changedRefs(result: { changes: readonly { ref: string }[] | null }): string[] {
+  return (result.changes ?? []).map((change) => change.ref);
+}

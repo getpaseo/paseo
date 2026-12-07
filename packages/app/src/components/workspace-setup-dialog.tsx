@@ -12,6 +12,7 @@ import { Composer } from "@/composer";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
+import { draftCreationKey } from "@/composer/draft/creation-key";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import { useProjectIcon } from "@/projects/icons";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -23,7 +24,7 @@ import {
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
-import { encodeImages } from "@/utils/encode-images";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   resolveComposerAttachmentSubmitFormat,
@@ -96,13 +97,16 @@ async function callWorkspaceCreation({
   worktreeSlug: string;
   input: { cwd: string; agent?: CreateWorkspaceRequestOptions["agent"] };
 }) {
-  return connectedClient.createWorkspace({
-    idempotencyKey: creationId,
+  const request: Omit<CreateWorkspaceRequestOptions, "idempotencyKey"> = {
     agent: input.agent,
     source:
       creationMethod === "create_worktree"
         ? { kind: "worktree", cwd: input.cwd, worktreeSlug }
         : { kind: "directory", path: input.cwd },
+  };
+  return connectedClient.createWorkspace({
+    ...request,
+    idempotencyKey: draftCreationKey(creationId, request),
   });
 }
 
@@ -118,8 +122,8 @@ function failureMessageForCreationMethod(
 function buildCreateAgentOptions({
   composerState,
   text,
+  images,
   attachments,
-  encodedImages,
   workspaceDirectory,
   workspaceId,
   provider,
@@ -128,10 +132,11 @@ function buildCreateAgentOptions({
     effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    selectedSystemPrompt: string;
   };
   text: string;
+  images?: CreateAgentRequestOptions["images"];
   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
-  encodedImages: NonNullable<CreateAgentRequestOptions["images"]> | null;
   workspaceDirectory: string;
   workspaceId: string;
   provider: CreateAgentRequestOptions["provider"];
@@ -145,8 +150,11 @@ function buildCreateAgentOptions({
     ...(composerState.effectiveThinkingOptionId
       ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
       : {}),
+    ...(composerState.selectedSystemPrompt
+      ? { systemPrompt: composerState.selectedSystemPrompt }
+      : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
-    ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
@@ -322,14 +330,20 @@ export function WorkspaceSetupDialog() {
             supportsForgeAttachments: supportsForgeSearch,
           }),
         });
-        const encodedImages = await encodeImages(wirePayload.images);
+        const imagePayload =
+          wirePayload.images.length > 0
+            ? await prepareImageAttachmentsForSend({
+                client: withConnectedClient(),
+                images: wirePayload.images,
+              })
+            : {};
         if (!pendingWorkspaceSetup) throw new Error(t("workspaceSetup.errors.pendingRequired"));
         let createdAgent: AgentSnapshotPayload | undefined;
         const { workspaceId: _workspaceId, ...agentInput } = buildCreateAgentOptions({
           composerState,
           text,
-          attachments: wirePayload.attachments,
-          encodedImages: encodedImages ?? null,
+          images: imagePayload.images,
+          attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
           workspaceDirectory: cwd,
           workspaceId: "",
           provider: composerState.selectedProvider,
@@ -363,7 +377,9 @@ export function WorkspaceSetupDialog() {
       } catch (error) {
         const message = toErrorMessage(error);
         setErrorMessage(message);
-        toast.error(message);
+        if (!getIsStillActive()) {
+          toast.error(message);
+        }
       } finally {
         if (getIsStillActive()) {
           setPendingAction(null);
@@ -377,6 +393,7 @@ export function WorkspaceSetupDialog() {
       navigateAfterCreation,
       serverId,
       ensureWorkspace,
+      withConnectedClient,
       t,
       toast,
       supportsForgeSearch,
@@ -450,16 +467,16 @@ export function WorkspaceSetupDialog() {
             attachments={chatDraft.attachments}
             onChangeAttachments={chatDraft.setAttachments}
             cwd={sourceDirectory}
+            getDraftRevision={chatDraft.getRevision}
             clearDraft={chatDraft.clear}
             autoFocus
             commandDraft={composerState?.commandDraft}
             agentControls={agentControlsWithDisabled}
             inputWrapperStyle={styles.composerInputWrapper}
+            error={errorMessage}
           />
         </KeyboardTranslateView>
       </FileDropZone>
-
-      {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
     </AdaptiveModalSheet>
   );
 }
@@ -481,11 +498,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     marginHorizontal: -theme.spacing[6],
     marginVertical: -theme.spacing[2],
-  },
-  errorText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.destructive,
-    lineHeight: 20,
   },
   composerSlot: {
     paddingBottom: theme.spacing[4],

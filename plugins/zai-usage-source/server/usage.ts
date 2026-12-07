@@ -1,10 +1,14 @@
 import type { UsageInput } from "../shared/input.js";
+import { promises as fs } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import {
   toneFromUsedPct,
   unavailable,
   windowFromReportedDuration,
   type UsageAccount,
+  type UsageScope,
   type UsageDetail,
   type UsageReport,
   type UsageWindow,
@@ -195,11 +199,16 @@ async function fetchSubscription(input: {
   return { subscription: resp.data.data?.[0] ?? null, unreadable: false };
 }
 
+/** The credentials file the `glm-acp-agent` CLI writes. */
+const ZaiCredentialsSchema = z.object({
+  z_ai_api_key: z.string().optional(),
+});
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
 ): Promise<UsageReport> {
-  const token = process.env[input.locator];
+  const token = await readToken(input);
   if (!token) throw new Error("Z.ai login store no longer exists");
 
   const [{ subscription, unreadable }, res] = await Promise.all([
@@ -218,6 +227,7 @@ export async function fetchUsage(
 
   const resp = ZaiQuotaResponseSchema.parse(await res.json());
   if (resp.success === false) {
+    if (resp.code === 403) return unavailable({ kind: "rejected", status: 403 });
     if (typeof resp.code === "number" && ZAI_AUTH_FAILURE_CODES.has(resp.code))
       return unavailable({ kind: "rejected", status: 401 });
     throw new Error(`Z.ai usage API rejected the request: ${resp.msg ?? `code ${resp.code}`}`);
@@ -256,9 +266,64 @@ export async function fetchUsage(
   };
 }
 
-export async function discover(): Promise<UsageAccount[]> {
-  for (const locator of ["ZAI_API_KEY", "GLM_API_KEY"]) {
-    if (process.env[locator]) return [{ key: "default", input: { store: "env", locator } }];
+/**
+ * The Z.AI API key comes from the environment or from the credentials file the
+ * `glm-acp-agent` CLI writes. The CLI names the variable `Z_AI_API_KEY`; the
+ * older `ZAI_API_KEY` spelling is still accepted.
+ */
+async function readToken(input: UsageInput): Promise<string | undefined> {
+  if (input.store === "env") {
+    return process.env[input.locator];
+  }
+  try {
+    const raw: unknown = JSON.parse(await fs.readFile(input.locator, "utf8"));
+    return ZaiCredentialsSchema.parse(raw).z_ai_api_key;
+  } catch {
+    return undefined;
+  }
+}
+
+const OPENCODE_ZAI_PROVIDERS = new Set([
+  "zai",
+  "zai-coding-plan",
+  "zhipuai",
+  "zhipuai-coding-plan",
+]);
+
+async function discoverFromEnv(
+  env: NodeJS.ProcessEnv,
+  { matchHostEnv = false }: { matchHostEnv?: boolean } = {},
+): Promise<UsageAccount[]> {
+  for (const locator of ["Z_AI_API_KEY", "ZAI_API_KEY", "GLM_API_KEY"]) {
+    const value = env[locator];
+    if (value && (!matchHostEnv || value === process.env[locator])) {
+      return [{ key: "default", input: { store: "env", locator } }];
+    }
+  }
+  // File store reflects the host CLI login (matching Host -> Usage).
+  const home = matchHostEnv ? env.HOME || env.USERPROFILE || homedir() : homedir();
+  const credentialsPath = join(
+    env.XDG_CONFIG_HOME || join(home, ".config"),
+    "glm-acp-agent",
+    "credentials.json",
+  );
+  if (await readToken({ store: "file", locator: credentialsPath })) {
+    return [{ key: "default", input: { store: "file", locator: credentialsPath } }];
   }
   return [];
+}
+
+export async function discover(): Promise<UsageAccount[]> {
+  return discoverFromEnv(process.env);
+}
+
+export async function discoverSession(
+  scope: Extract<UsageScope, { kind: "session" }>,
+): Promise<UsageAccount[]> {
+  const modelProvider = scope.model?.includes("/") ? scope.model.split("/", 1)[0] : undefined;
+  const matches =
+    scope.provider === "zai" ||
+    (scope.provider === "opencode" && OPENCODE_ZAI_PROVIDERS.has(modelProvider ?? ""));
+  if (!matches) return [];
+  return discoverFromEnv(scope.env, { matchHostEnv: true });
 }

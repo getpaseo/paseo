@@ -14,9 +14,12 @@ import {
   resolveNonPlanningModeId,
 } from "@/agent-controls/policy";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
+import { COMMAND_CENTER_MODELS_SUBLIST_ID, COMMAND_CENTER_PROFILES_SUBLIST_ID } from "./sublist";
+
+const AGENT_SECTION_GROUP = "agent";
+const AGENT_SECTION_GROUP_RANK = -0.5;
 
 const GROUP_RANK = {
-  models: 1,
   thinking: 1.1,
   modes: 1.2,
   planMode: 1.3,
@@ -24,6 +27,12 @@ const GROUP_RANK = {
 } as const;
 
 export interface AgentControlContributionLabels {
+  section: string;
+  switchModel: string;
+  modelPlaceholder: string;
+  applyProfile: string;
+  profilePlaceholder: string;
+  profile: string;
   model: string;
   thinking: string;
   mode: string;
@@ -31,6 +40,7 @@ export interface AgentControlContributionLabels {
   fast: string;
   on: string;
   off: string;
+  profileKeywords: string;
   modelKeywords: string;
   thinkingKeywords: string;
   modeKeywords: string;
@@ -42,6 +52,12 @@ export function buildAgentControlContributionLabels(
   t: (key: string) => string,
 ): AgentControlContributionLabels {
   return {
+    section: t("shell.commandCenter.agent"),
+    switchModel: t("shell.commandCenter.switchModel"),
+    modelPlaceholder: t("shell.commandCenter.modelPlaceholder"),
+    applyProfile: t("shell.commandCenter.applyProfile"),
+    profilePlaceholder: t("shell.commandCenter.profilePlaceholder"),
+    profile: t("shell.commandCenter.profileGroupLabel"),
     model: t("shell.commandCenter.modelGroupLabel"),
     thinking: t("shell.commandCenter.thinkingGroupLabel"),
     mode: t("shell.commandCenter.modeGroupLabel"),
@@ -49,6 +65,7 @@ export function buildAgentControlContributionLabels(
     fast: t("shell.commandCenter.fastModeGroupLabel"),
     on: t("shell.commandCenter.settingOn"),
     off: t("shell.commandCenter.settingOff"),
+    profileKeywords: t("shell.commandCenter.profileSearchKeywords"),
     modelKeywords: t("shell.commandCenter.modelSearchKeywords"),
     thinkingKeywords: t("shell.commandCenter.thinkingSearchKeywords"),
     modeKeywords: t("shell.commandCenter.modeSearchKeywords"),
@@ -58,6 +75,9 @@ export function buildAgentControlContributionLabels(
 }
 
 export interface AgentControlContributionIcons {
+  model: CommandCenterIcon;
+  profiles: CommandCenterIcon;
+  profile(profile: AgentControlProfile): CommandCenterIcon;
   provider(provider: AgentProvider): CommandCenterIcon;
   thinking: CommandCenterIcon;
   planMode: CommandCenterIcon;
@@ -83,12 +103,27 @@ interface CommandCenterChoiceGroup {
   choices: readonly CommandCenterChoice[];
 }
 
+/** A profile as the command center offers it: applied in one step, never "selected". */
+export interface AgentControlProfile {
+  id: string;
+  name: string;
+  /** "Claude Code · Opus 5 · Plan · Think hard" */
+  summary: string;
+  icon: string;
+  color: string;
+}
+
 export interface AgentControlContributionSource {
   serverId: string;
   ownerKey: string;
   provider: string | null;
   labels: AgentControlContributionLabels;
   icons: AgentControlContributionIcons;
+  /** Absent when the host has no profiles to offer this surface. */
+  profiles?: {
+    rows: readonly AgentControlProfile[];
+    apply(profileId: string): void;
+  };
   models: {
     providers: readonly ProviderSelectorProvider[];
     selectedProvider: string | null;
@@ -138,34 +173,128 @@ function buildContributions(
   return contributions;
 }
 
-function buildModelGroup(source: AgentControlContributionSource): CommandCenterChoiceGroup {
-  const choices: CommandCenterChoice[] = [];
-  for (const provider of source.models.providers) {
+function buildModelSublistContribution(
+  source: AgentControlContributionSource,
+): CommandCenterContribution | null {
+  const items: CommandCenterContribution[] = [];
+  let selectedLabel: string | undefined;
+  let rank = 0;
+
+  // Put the active provider's models first so the current selection is immediately visible when
+  // entering Switch model, while preserving the relative order of every other provider.
+  const orderedProviders = [...source.models.providers].sort((left, right) => {
+    const leftSelected = left.id === source.models.selectedProvider ? 0 : 1;
+    const rightSelected = right.id === source.models.selectedProvider ? 0 : 1;
+    return leftSelected - rightSelected;
+  });
+
+  for (const provider of orderedProviders) {
     if (provider.modelSelection.kind !== "models") continue;
     const agentProvider = provider.id;
     const icon = source.icons.provider(agentProvider);
     for (const model of provider.modelSelection.rows) {
       if (!model.modelId) continue;
       const modelId = model.modelId;
-      choices.push({
-        id: `${provider.id}:${modelId}`,
-        path: [provider.label, model.modelLabel],
+      const isSelected =
+        source.models.selectedProvider === provider.id && source.models.selectedModelId === modelId;
+      if (isSelected) selectedLabel = model.modelLabel;
+      items.push({
+        id: `models:${provider.id}:${modelId}`,
+        group: "models",
+        groupRank: 0,
+        rank,
         keywords: [modelId],
-        icon,
-        selected:
-          source.models.selectedProvider === provider.id &&
-          source.models.selectedModelId === modelId,
-        testId: `command-center-model-${source.serverId}:${provider.id}:${modelId}`,
-        select: () => source.models.select(agentProvider, modelId),
+        visibility: "always",
+        run: () => {
+          if (!isSelected) return source.models.select(agentProvider, modelId);
+        },
+        presentation: {
+          kind: "choice",
+          path: [provider.label, model.modelLabel],
+          icon,
+          selected: isSelected,
+          testId: `command-center-model-${source.serverId}:${provider.id}:${modelId}`,
+        },
       });
+      rank += 1;
     }
   }
+
+  if (items.length === 0) return null;
+
+  const triggerIcon = source.models.selectedProvider
+    ? source.icons.provider(source.models.selectedProvider)
+    : source.icons.model;
+
   return {
-    id: "models",
-    rank: GROUP_RANK.models,
-    label: source.labels.model,
-    keywords: [source.labels.modelKeywords],
-    choices,
+    id: "switch-model",
+    group: AGENT_SECTION_GROUP,
+    groupRank: AGENT_SECTION_GROUP_RANK,
+    rank: 0,
+    keywords: [source.labels.model, source.labels.modelKeywords],
+    visibility: "always",
+    presentation: {
+      kind: "action",
+      title: source.labels.switchModel,
+      value: selectedLabel,
+      sectionTitle: source.labels.section,
+      icon: triggerIcon,
+      testId: "command-center-switch-model",
+    },
+    sublist: {
+      kind: "items",
+      id: COMMAND_CENTER_MODELS_SUBLIST_ID,
+      title: source.labels.switchModel,
+      placeholder: source.labels.modelPlaceholder,
+      items,
+    },
+  };
+}
+
+function buildProfileSublistContribution(
+  source: AgentControlContributionSource,
+): CommandCenterContribution | null {
+  const profiles = source.profiles;
+  if (!profiles || profiles.rows.length === 0) return null;
+
+  const items: CommandCenterContribution[] = profiles.rows.map((profile, rank) => ({
+    id: `profiles:${profile.id}`,
+    group: "profiles",
+    groupRank: 0,
+    rank,
+    keywords: [profile.summary],
+    visibility: "always",
+    run: () => profiles.apply(profile.id),
+    presentation: {
+      kind: "action",
+      title: profile.name,
+      subtitle: profile.summary,
+      icon: source.icons.profile(profile),
+      testId: `command-center-profile-${source.serverId}:${source.ownerKey}:${profile.id}`,
+    },
+  }));
+
+  return {
+    id: "apply-profile",
+    group: AGENT_SECTION_GROUP,
+    groupRank: AGENT_SECTION_GROUP_RANK,
+    rank: 1,
+    keywords: [source.labels.profile, source.labels.profileKeywords],
+    visibility: "always",
+    presentation: {
+      kind: "action",
+      title: source.labels.applyProfile,
+      sectionTitle: source.labels.section,
+      icon: source.icons.profiles,
+      testId: "command-center-apply-profile",
+    },
+    sublist: {
+      kind: "items",
+      id: COMMAND_CENTER_PROFILES_SUBLIST_ID,
+      title: source.labels.applyProfile,
+      placeholder: source.labels.profilePlaceholder,
+      items,
+    },
   };
 }
 
@@ -306,14 +435,20 @@ function buildFastModeGroup(source: AgentControlContributionSource): CommandCent
 export function buildAgentControlContributions(
   source: AgentControlContributionSource,
 ): CommandCenterContribution[] {
-  const groups = [buildModelGroup(source)];
+  const contributions: CommandCenterContribution[] = [];
+  const modelSublist = buildModelSublistContribution(source);
+  if (modelSublist) contributions.push(modelSublist);
+  const profileSublist = buildProfileSublistContribution(source);
+  if (profileSublist) contributions.push(profileSublist);
   if (source.provider) {
-    groups.push(
-      buildThinkingGroup(source),
-      buildModeGroup(source),
-      buildPlanModeGroup(source),
-      buildFastModeGroup(source),
+    contributions.push(
+      ...buildContributions([
+        buildThinkingGroup(source),
+        buildModeGroup(source),
+        buildPlanModeGroup(source),
+        buildFastModeGroup(source),
+      ]),
     );
   }
-  return buildContributions(groups);
+  return contributions;
 }
