@@ -69,6 +69,46 @@ describe("runGitCommand shell behavior", () => {
     15000,
   );
 
+  it("closes a helper connection before returning truncated output", async () => {
+    const repo = makeTempRepo();
+    const script = path.join(repo, "helper.cjs");
+    writeFileSync(
+      script,
+      `const net = require("node:net");
+      const socket = net.connect(Number(process.env.PASEO_HELPER_PORT), "127.0.0.1");
+      socket.on("connect", () => process.stdout.write("too much output"));
+    `,
+    );
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      socket.on("error", allowConnectionReset);
+      socket.resume();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing TCP address");
+    const executable = process.execPath.replaceAll("\\", "/");
+    const scriptPath = script.replaceAll("\\", "/");
+    try {
+      const result = await runGitCommand(
+        ["-c", `alias.paseo-helper=!"${executable}" "${scriptPath}"`, "paseo-helper"],
+        {
+          cwd: repo,
+          timeout: 10000,
+          maxOutputBytes: 1,
+          envOverlay: { PASEO_HELPER_PORT: String(address.port) },
+        },
+      );
+      expect(result).toMatchObject({ truncated: true, stdout: "t" });
+      expect(sockets).toHaveLength(1);
+      await expect.poll(() => sockets[0]?.destroyed, { timeout: 3000 }).toBe(true);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 20000);
+
   it("passes git arguments directly instead of through the platform shell", async () => {
     const repo = makeTempRepo();
     const literalName = "%PASEO_GIT_SHELL_SENTINEL%";
