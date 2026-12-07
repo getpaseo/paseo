@@ -6855,6 +6855,7 @@ test("deduplicates repeated command names in list_commands_response for live age
 
 test("uses a configured agent message queue default and deduplicates across config changes", async () => {
   const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-agent-message-default-"));
+  const messageReceipts = new MessageReceipts(receiptDir);
   const dispatch = vi.fn(async () => "turn_started" as const);
   const agentMessages = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
@@ -6862,6 +6863,10 @@ test("uses a configured agent message queue default and deduplicates across conf
     isRunning: () => true,
     canSteer: () => true,
     dispatch,
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (fingerprint)
+        await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+    },
     onError: (error) => {
       throw error;
     },
@@ -6875,7 +6880,7 @@ test("uses a configured agent message queue default and deduplicates across conf
     agentMessages,
     agentMessagesConfig,
     clientCapabilities: { [CLIENT_CAPS.agentActiveTurnBehaviors]: true },
-    messageReceipts: new MessageReceipts(receiptDir),
+    messageReceipts,
     paseoHome: receiptDir,
     agentManager: {
       getAgent: (id: string) =>
@@ -6922,6 +6927,17 @@ test("uses a configured agent message queue default and deduplicates across conf
       error: "agent_request_key_conflict",
     });
     expect(dispatch).not.toHaveBeenCalled();
+
+    const explicit = { ...original, messageId: "explicit-message", requestId: "explicit" };
+    await session.handleMessage({ ...explicit, activeTurnBehavior: "steer" });
+    messages.length = 0;
+    agentMessagesConfig.defaultBehavior = "queue";
+    await session.handleMessage({ ...explicit, requestId: "omitted" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "omitted",
+      accepted: false,
+      error: "agent_request_key_conflict",
+    });
   } finally {
     await agentMessages.close();
     rmSync(receiptDir, { recursive: true, force: true });

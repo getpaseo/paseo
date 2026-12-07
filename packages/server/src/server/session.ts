@@ -10404,7 +10404,10 @@ export class Session {
         "agent.session.send_agent_message",
       );
       const requested = msg.activeTurnBehavior;
+      const legacySteerIdentity =
+        Boolean(msg.sourceAgentId) && (requested === undefined || requested === "steer");
       const request = {
+        ...(legacySteerIdentity ? { behaviorFingerprintVersion: 2 } : {}),
         prompt,
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
         sourceAgentId: msg.sourceAgentId,
@@ -10415,8 +10418,12 @@ export class Session {
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       // Older daemons used the same key for omitted behavior and explicit steer.
       const legacyFingerprint =
-        msg.messageId && msg.sourceAgentId && requested === undefined
-          ? fingerprintRequest({ ...request, activeTurnBehavior: "steer" })
+        msg.messageId && legacySteerIdentity
+          ? fingerprintRequest({
+              ...request,
+              behaviorFingerprintVersion: undefined,
+              activeTurnBehavior: "steer",
+            })
           : undefined;
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
