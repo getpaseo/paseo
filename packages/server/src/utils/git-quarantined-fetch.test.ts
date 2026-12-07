@@ -5,7 +5,7 @@ import type { Socket } from "node:net";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { createGunzip } from "node:zlib";
 import { afterEach, describe, expect, test } from "vitest";
 import { runQuarantinedGitFetch } from "./git-quarantined-fetch.js";
@@ -530,6 +530,30 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
     await expectIntact(fx);
   });
 
+  test("a locked prune fails the fetch but does not hold back updates", async () => {
+    const fx = await createFixture();
+    await fx.git(fx.work, ["branch", "gone"]);
+    await fx.pushWork("main", "gone");
+    await runQuarantinedGitFetch(fetchOptions(fx));
+    await fx.git(fx.root, ["--git-dir", fx.remote, "branch", "-D", "gone"]);
+    await fx.git(fx.work, ["checkout", "-q", "main"]);
+    await fx.commit(fx.work, "main2.txt", "main2\n");
+    await fx.pushWork("main");
+    const lock = join(fx.clone, ".git", "refs", "remotes", "origin", "gone.lock");
+    await writeFile(lock, "");
+
+    await expect(runQuarantinedGitFetch(fetchOptions(fx))).rejects.toThrow();
+
+    const during = await remoteTrackingRefs(fx);
+    expect(during["refs/remotes/origin/main"]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "main"]),
+    );
+    expect(during).toHaveProperty(["refs/remotes/origin/gone"]);
+    await rm(lock);
+    await runQuarantinedGitFetch(fetchOptions(fx));
+    expect(await remoteTrackingRefs(fx)).not.toHaveProperty(["refs/remotes/origin/gone"]);
+  });
+
   test("a locked ref fails the fetch but does not hold back unrelated refs", async () => {
     const fx = await createFixture();
     await fx.git(fx.work, ["branch", "other"]);
@@ -612,9 +636,10 @@ describe("runQuarantinedGitFetch: orphan sweep", () => {
 });
 
 describe("runQuarantinedGitFetch: repository layouts", () => {
-  test("reuses the live objects when the checkout path contains a colon", async () => {
+  test("reuses the live objects when the checkout path contains the list separator", async () => {
     const fx = await createFixture();
-    const colonClone = join(fx.root, "work:repo");
+    // The list separator (":" or ";") is what splits an unquoted alternate entry.
+    const colonClone = join(fx.root, `work${delimiter}repo`);
     await fx.git(fx.root, ["clone", fx.remote, colonClone]);
     const oldTip = await fx.git(colonClone, ["rev-parse", "HEAD"]);
     await fx.commit(fx.work, "new.txt", "new\n");

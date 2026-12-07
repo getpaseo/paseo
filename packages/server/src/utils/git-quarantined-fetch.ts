@@ -363,8 +363,19 @@ async function publishRefs({
   plan,
 }: GitInvocation & { plan: FetchPlan }): Promise<void> {
   // Prunes commit first: deleting `foo` and creating `foo/bar` conflicts inside one transaction.
-  await commitRefTransaction({ options, run, changes: plan.deletes, kind: "delete" });
-  await commitRefTransaction({ options, run, changes: plan.updates, kind: "update" });
+  // A failed prune does not stop the updates; the first failure is reported at the end.
+  let firstFailure: unknown;
+  for (const [changes, kind] of [
+    [plan.deletes, "delete"],
+    [plan.updates, "update"],
+  ] as const) {
+    try {
+      await commitRefTransaction({ options, run, changes, kind });
+    } catch (error) {
+      firstFailure ??= error;
+    }
+  }
+  if (firstFailure !== undefined) throw firstFailure;
 }
 
 async function commitRefTransaction(transaction: RefTransaction): Promise<void> {
