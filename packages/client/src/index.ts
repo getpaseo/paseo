@@ -6,11 +6,21 @@ export type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
 export type { PaseoHostActions } from "./hosts/index.js";
 export type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
+export type {
+  DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  HelloClientInfo,
+  HelloClientPlatform,
+  WSClientType,
+} from "@getpaseo/protocol/daemon-clients";
 import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
-import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
+export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
+import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
+  ActiveTurnBehavior,
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
@@ -21,6 +31,8 @@ import type {
   ListCommandsResponse,
   ListProviderFeaturesRequestMessage,
   ListProviderFeaturesResponseMessage,
+  ProviderControlsListRequestMessage,
+  ProviderControlsListResponseMessage,
   ListProviderModelsResponseMessage,
   ProjectListRequestMessage,
   ProjectListResponseMessage,
@@ -37,6 +49,32 @@ import type {
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
+export { DaemonRpcError } from "./daemon-client.js";
+export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
+export type {
+  SyncCollectionDescriptor,
+  SyncCursor,
+  SyncPageRequest,
+  SyncResponseMeta,
+  SyncStreamDescriptor,
+  SyncUpdatePayload,
+} from "@getpaseo/protocol/sync/descriptor";
+export {
+  type CollectionState,
+  type PersistedSyncState,
+  type SyncBackoff,
+  type SyncOptimisticHandle,
+  type SyncOptimisticOverlay,
+  type SyncPersistence,
+  type SyncReducer,
+  type SyncRequestOptions,
+  SyncRpcError,
+  type SyncSnapshot,
+  type SyncStatus,
+  type SyncStore,
+  type SyncStoreOptions,
+  type SyncStreamStoreOptions,
+} from "./sync/index.js";
 import {
   createTerminalActions,
   type PaseoTerminalActions,
@@ -56,6 +94,10 @@ export type {
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkItem,
+  AgentQueueItem,
+  AgentQueueListResult,
+  AgentQueuePromoteResult,
+  AgentQueueWithdrawResult,
   FetchAgentsEntry,
   FetchAgentsOptions,
   FetchAgentsPageInfo,
@@ -89,6 +131,7 @@ export interface PaseoLogger {
 
 export interface PaseoClientConfig {
   capabilities?: DaemonClientConfig["capabilities"];
+  frameCodecs?: DaemonClientConfig["frameCodecs"];
   url: string;
   clientId?: string;
   appVersion?: string;
@@ -184,6 +227,8 @@ export interface PaseoWorkspaceHandle {
   readonly directory: string | null;
   readonly name: string | null;
   readonly status: PaseoWorkspace["status"] | null;
+  /** Data plugins stored on the workspace. Paseo never reads a key. */
+  readonly metadata: NonNullable<PaseoWorkspace["metadata"]> | null;
   readonly agents: {
     create(options: PaseoWorkspaceAgentCreateOptions): Promise<PaseoAgentHandle>;
   };
@@ -191,6 +236,8 @@ export interface PaseoWorkspaceHandle {
   current(): PaseoWorkspace | null;
   refresh(options?: { requestId?: string }): Promise<PaseoWorkspace | null>;
   setTitle(title: string | null, requestId?: string): Promise<{ title: string | null }>;
+  /** Top-level keys replace; `null` removes the key. Needs a host with `entityMetadata`. */
+  setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   setPinned(pinned: boolean): Promise<{ pinnedAt: string | null }>;
   setLabel(name: string, options: { assigned: boolean }): Promise<{ labels: string[] }>;
   setBaseBranch(options: {
@@ -247,8 +294,12 @@ export interface PaseoAgentConfig {
   provider: string;
   modeId?: PaseoAgentSessionConfig["modeId"];
   thinkingOptionId?: PaseoAgentSessionConfig["thinkingOptionId"];
+  /** @deprecated Put these in `options`; they are folded into it on send. */
   featureValues?: PaseoProviderFeatureValues;
-  /** JSON-safe provider-native settings, validated by the selected provider. */
+  /**
+   * JSON-safe provider settings, validated by the selected provider. They include the settings the
+   * provider offers a composer control for, such as `service_tier` or `fast_mode`.
+   */
   options?: PaseoAgentSessionConfig["providerOptions"];
   systemPrompt?: PaseoAgentSessionConfig["systemPrompt"];
   toolPolicy?: PaseoAgentSessionConfig["toolPolicy"];
@@ -280,6 +331,8 @@ export interface PaseoAgentCreateOptions {
   background?: CreateAgentRequestMessage["background"];
   requestId?: string;
   labels?: Record<string, string>;
+  /** Data plugins store on the agent: JSON values under keys such as `"linear.issue"`. */
+  metadata?: CreateAgentRequestMessage["metadata"];
 }
 
 export type PaseoWorkspaceAgentCreateOptions = Omit<PaseoAgentCreateOptions, "cwd">;
@@ -294,6 +347,11 @@ export interface PaseoAgentTimelineRefetchOptions {
   cursor?: FetchAgentTimelineCursor;
   limit?: number;
   projection?: FetchAgentTimelineProjection;
+  /**
+   * Extends a `tail` or `before` page back to the start of the oldest turn it touches, so
+   * `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn.
+   */
+  wholeTurns?: boolean;
   requestId?: string;
 }
 
@@ -330,6 +388,14 @@ export type PaseoAgentTimelineEvent =
       event: { type: "replacement"; epoch: string };
     }
   | {
+      /**
+       * A conversation rewind removed the rows anchored in `[retireFromSeq, seq)` from the active
+       * history. Rows after `seq` belong to the rewound conversation.
+       */
+      agentId: string;
+      event: { type: "rewind"; epoch: string; seq: number; retireFromSeq: number };
+    }
+  | {
       agentId: string;
       subscriptionId: string;
       event: { type: "subscription_restored" };
@@ -350,7 +416,9 @@ export interface PaseoAgentTimelineHandle {
    * Delivers live events only. After reconnect, subscription_restored precedes
    * subsequent updates. History may have been missed; use refetch() to request
    * the range you need. No history is fetched automatically. A replacement event
-   * invalidates the previous epoch. Subscription errors release this observation.
+   * invalidates the previous epoch. A rewind event removes `[retireFromSeq, seq)`
+   * from the active history without changing the epoch. Subscription errors
+   * release this observation.
    * Await the returned unsubscribe function's `ready` promise before starting
    * work that must be observed. It rejects if establishment fails.
    */
@@ -387,6 +455,33 @@ export interface PaseoAgentBackgroundWorkSubscribeOptions {
   onError?: (error: unknown) => void;
 }
 
+export type PaseoAgentQueueItem = AgentQueueItem;
+export type PaseoAgentQueueState = AgentQueueListResult;
+export type PaseoAgentQueueWithdrawResult = AgentQueueWithdrawResult;
+export type PaseoAgentQueuePromoteResult = AgentQueuePromoteResult;
+
+export interface PaseoAgentQueueSubscribeOptions {
+  /** Receives the error when reading the agent's current queue fails. */
+  onError?: (error: unknown) => void;
+}
+
+export interface PaseoAgentQueueHandle {
+  list(options?: { requestId?: string; timeout?: number }): Promise<PaseoAgentQueueState>;
+  withdraw(
+    messageId: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<PaseoAgentQueueWithdrawResult>;
+  promote(
+    messageId: string,
+    activeTurnBehavior: ActiveTurnBehavior,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<PaseoAgentQueuePromoteResult>;
+  subscribe(
+    listener: (state: PaseoAgentQueueState) => void,
+    options?: PaseoAgentQueueSubscribeOptions,
+  ): () => void;
+}
+
 export interface PaseoAgentHandle {
   readonly id: string;
   readonly address: AgentAddress;
@@ -406,11 +501,19 @@ export interface PaseoAgentHandle {
   readonly activeTurn: NonNullable<PaseoAgent["activeTurn"]> | null;
   readonly lastUsage: NonNullable<PaseoAgent["lastUsage"]> | null;
   readonly lastError: NonNullable<PaseoAgent["lastError"]> | null;
+  /** @deprecated Use `controls` and `options`. */
   readonly features: NonNullable<PaseoAgent["features"]> | null;
+  /** The provider options the agent runs with: `config.json` defaults merged with its own. */
+  readonly options: NonNullable<PaseoAgent["options"]> | null;
+  /** How the provider wants its options drawn. Controls hold no value; read `options`. */
+  readonly controls: NonNullable<PaseoAgent["controls"]> | null;
+  /** Data plugins stored on the agent. Paseo never reads a key. */
+  readonly metadata: NonNullable<PaseoAgent["metadata"]> | null;
   readonly runtimeInfo: NonNullable<PaseoAgent["runtimeInfo"]> | null;
   readonly archivedAt: NonNullable<PaseoAgent["archivedAt"]> | null;
   readonly timeline: PaseoAgentTimelineHandle;
   readonly backgroundWork: PaseoAgentBackgroundWorkHandle;
+  readonly queue: PaseoAgentQueueHandle;
   current(): PaseoAgent | null;
   refresh(requestId?: string): Promise<PaseoAgentRefetchResult | null>;
   /**
@@ -420,6 +523,14 @@ export interface PaseoAgentHandle {
   reload(options?: { requestId?: string }): Promise<PaseoAgentRefetchResult | null>;
   send(text: string, options?: PaseoAgentSendOptions): Promise<void>;
   respondToPermission(options: PaseoAgentRespondToPermissionOptions): Promise<void>;
+  /**
+   * Changes the agent's own options: top-level keys replace, `null` removes the key so the
+   * `config.json` default (or the provider's own default) applies again. Resolves once the
+   * provider has applied the patch; a provider that cannot apply a key live rejects it.
+   */
+  setOptions(patch: Record<string, unknown>): Promise<void>;
+  /** Top-level keys replace; `null` removes the key. Needs a host with `entityMetadata`. */
+  setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   /** Sends a prompt and resolves when that turn finishes or needs attention. */
   run(text: string, options?: PaseoAgentRunOptions): Promise<PaseoAgentRunResult>;
   /** Waits for the current turn, including one started with `prompt`. */
@@ -456,14 +567,21 @@ export interface PaseoAgentActions {
 
 export type PaseoProviderModelsResult = ListProviderModelsResponseMessage["payload"];
 export type PaseoProviderModesResult = ListProviderModesResponseMessage["payload"];
-type PaseoProviderFeaturesDraft = ListProviderFeaturesRequestMessage["draftConfig"];
-export interface PaseoProviderFeaturesInput extends Omit<
-  PaseoProviderFeaturesDraft,
+type PaseoProviderControlsDraft = ProviderControlsListRequestMessage["draftConfig"];
+export interface PaseoProviderControlsInput extends Omit<
+  PaseoProviderControlsDraft,
   "provider" | "model"
 > {
   /** Provider and model in `provider/model` format. */
   provider: string;
 }
+export type PaseoProviderControlsResult = ProviderControlsListResponseMessage["payload"];
+/** @deprecated Use `PaseoProviderControlsInput`. */
+export type PaseoProviderFeaturesInput = Omit<
+  ListProviderFeaturesRequestMessage["draftConfig"],
+  "provider" | "model"
+> & { provider: string };
+/** @deprecated Use `PaseoProviderControlsResult`. */
 export type PaseoProviderFeaturesResult = ListProviderFeaturesResponseMessage["payload"];
 export type PaseoProviderAvailabilityResult = ListAvailableProvidersResponse["payload"];
 export type PaseoProviderSnapshotResult = GetProvidersSnapshotResponseMessage["payload"];
@@ -502,6 +620,15 @@ export interface PaseoProviderActions {
     provider: PaseoAgentProvider,
     options?: PaseoProviderListOptions,
   ): Promise<PaseoProviderModesResult>;
+  /**
+   * The controls a draft agent would show and the options it would run with, resolved by the
+   * daemon from `config.json` defaults and the draft's own `providerOptions`.
+   */
+  listControls(
+    draftConfig: PaseoProviderControlsInput,
+    options?: { requestId?: string },
+  ): Promise<PaseoProviderControlsResult>;
+  /** @deprecated Use `listControls`. */
   listFeatures(
     draftConfig: PaseoProviderFeaturesInput,
     options?: { requestId?: string },
@@ -586,7 +713,14 @@ function toDaemonAgentCreateOptions(
   serverId?: string,
 ): CreateAgentRequestOptions {
   const { config: agentConfig, cwd, parent, title, prompt, ...requestOptions } = options;
-  const { provider: providerModel, options: providerOptions, ...runtimeConfig } = agentConfig;
+  const {
+    provider: providerModel,
+    options: ownOptions,
+    featureValues,
+    ...runtimeConfig
+  } = agentConfig;
+  // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. An explicit option wins.
+  const providerOptions = featureValues ? { ...featureValues, ...ownOptions } : ownOptions;
   const { provider, model } = parseProviderModel(providerModel);
   const relationship = parent ? encodeParent(parent, serverId) : {};
   return {
@@ -648,6 +782,7 @@ export function createPaseoApi(
     listenAgents,
     (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
     () => own(() => daemonClient.observeAgentBackgroundWork()),
+    own,
   );
   const createAgent = async (
     options: PaseoAgentCreateOptions,
@@ -822,6 +957,10 @@ export function createPaseoApi(
         const { provider, model } = parseProviderModel(providerModel);
         return daemonClient.listProviderFeatures({ ...draftConfig, provider, model }, options);
       },
+      listControls: ({ provider: providerModel, ...draftConfig }, options) => {
+        const { provider, model } = parseProviderModel(providerModel);
+        return daemonClient.listProviderControls({ ...draftConfig, provider, model }, options);
+      },
       listAvailable: (options) => daemonClient.listAvailableProviders(options),
       snapshot: (options) => daemonClient.getProvidersSnapshot(options),
       waitForReady: (options) =>
@@ -883,6 +1022,9 @@ function createWorkspaceHandleFactory(
       get status() {
         return current?.status ?? null;
       },
+      get metadata() {
+        return current?.metadata ?? null;
+      },
       agents: {
         create: async (options) => {
           const snapshot = current ?? (await refresh());
@@ -902,6 +1044,10 @@ function createWorkspaceHandleFactory(
       current: () => current,
       refresh,
       setTitle: (title, requestId) => daemonClient.setWorkspaceTitle(id, title, requestId),
+      setMetadata: async (patch) => {
+        const metadata = await daemonClient.setWorkspaceMetadata(id, patch);
+        if (current) current = { ...current, metadata };
+      },
       setPinned: (pinned) => daemonClient.setWorkspacePinned(id, pinned),
       setLabel: (name, options) =>
         assignWorkspaceLabel({
@@ -933,11 +1079,54 @@ function createWorkspaceHandleFactory(
   };
 }
 
+function subscribeAgentObservation<T>(
+  createObservation: () => OwnedSubscription<unknown>,
+  fetchSnapshot: () => Promise<T>,
+  extractUpdate: (message: SessionOutboundMessage) => T | null,
+  listener: (value: T) => void,
+  options: { onError?: (error: unknown) => void; label: string },
+): () => void {
+  const observation = createObservation();
+  // Bumped by every delivery so a list answered after a newer update is dropped.
+  let sequence = 0;
+  let released = false;
+  const reportError = (error: unknown) => {
+    if (released) return;
+    if (options.onError) options.onError(error);
+    else console.error(`${options.label} subscription failed`, error);
+  };
+  observation.subscribe({
+    error: reportError,
+    snapshot: () => {
+      const listed = ++sequence;
+      void fetchSnapshot()
+        .then((value) => {
+          if (!released && listed === sequence) listener(value);
+          return undefined;
+        })
+        .catch(reportError);
+    },
+    update: (message) => {
+      const value = extractUpdate(message);
+      if (value === null) return;
+      sequence++;
+      listener(value);
+    },
+  });
+  return () => {
+    released = true;
+    void observation
+      .release()
+      .catch((error) => console.error(`${options.label} subscription cleanup failed`, error));
+  };
+}
+
 function createAgentHandleFactory(
   daemonClient: DaemonClient,
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
   subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
+  own: <T extends { release(): Promise<void> }>(create: () => T) => T,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -981,48 +1170,68 @@ function createAgentHandleFactory(
                   agentId: id,
                   event: { type: "replacement", epoch: message.payload.epoch },
                 });
+              case "agent.timeline.rewind":
+                return handler({
+                  agentId: id,
+                  event: {
+                    type: "rewind",
+                    epoch: message.payload.epoch,
+                    seq: message.payload.seq,
+                    retireFromSeq: message.payload.retireFromSeq,
+                  },
+                });
             }
           }),
       },
       backgroundWork: {
         stop: (item, options) => daemonClient.stopAgentBackgroundWork(id, item, options),
         list: (options) => daemonClient.listAgentBackgroundWork(id, options),
+        subscribe: (listener, options) =>
+          subscribeAgentObservation(
+            observeBackgroundWork,
+            () => daemonClient.listAgentBackgroundWork(id),
+            (message) =>
+              message.type === "agent.background_work.update" && message.payload.agentId === id
+                ? message.payload.items
+                : null,
+            listener,
+            { onError: options?.onError, label: "Background work" },
+          ),
+      },
+      queue: {
+        list: (options) => daemonClient.listAgentQueue(id, options),
+        withdraw: (messageId, options) =>
+          daemonClient.withdrawAgentQueueItem(id, messageId, options),
+        promote: (messageId, activeTurnBehavior, options) =>
+          daemonClient.promoteAgentQueueItem(id, messageId, activeTurnBehavior, options),
         subscribe: (listener, options) => {
-          const observation = observeBackgroundWork();
-          // Bumped by every delivery so a list answered after a newer update is dropped.
-          let sequence = 0;
-          let released = false;
-          const reportError = (error: unknown) => {
-            if (released) return;
-            if (options?.onError) options.onError(error);
-            else console.error("Background work subscription failed", error);
+          const store = daemonClient.agentQueue(id);
+          let lastDelivered: unknown = null;
+          let lastReportedError: Error | null = null;
+          const deliver = () => {
+            const snapshot = store.getSnapshot();
+            if (snapshot.status === "error") {
+              if (snapshot.error && snapshot.error !== lastReportedError) {
+                lastReportedError = snapshot.error;
+                if (options?.onError) options.onError(snapshot.error);
+                else console.error("Agent queue subscription failed", snapshot.error);
+              }
+              return;
+            }
+            lastReportedError = null;
+            if (snapshot.status !== "ready" || !snapshot.data || snapshot.data === lastDelivered) {
+              return;
+            }
+            lastDelivered = snapshot.data;
+            listener({ held: snapshot.data.meta.held, items: [...snapshot.data.items] });
           };
-          observation.subscribe({
-            error: reportError,
-            snapshot: () => {
-              const listed = ++sequence;
-              void daemonClient
-                .listAgentBackgroundWork(id)
-                .then((items) => {
-                  if (!released && listed === sequence) listener(items);
-                  return undefined;
-                })
-                .catch(reportError);
-            },
-            update: (message) => {
-              if (message.type !== "agent.background_work.update") return;
-              if (message.payload.agentId !== id) return;
-              sequence++;
-              listener(message.payload.items);
-            },
+          const subscription = own(() => {
+            const unsubscribe = store.subscribe(deliver);
+            return { release: async () => unsubscribe() };
           });
+          deliver();
           return () => {
-            released = true;
-            void observation
-              .release()
-              .catch((error) =>
-                console.error("Background work subscription cleanup failed", error),
-              );
+            void subscription.release();
           };
         },
       },
@@ -1056,6 +1265,15 @@ function createAgentHandleFactory(
       get features() {
         return current?.features ?? null;
       },
+      get options() {
+        return current?.options ?? null;
+      },
+      get controls() {
+        return current?.controls ?? null;
+      },
+      get metadata() {
+        return current?.metadata ?? null;
+      },
       get runtimeInfo() {
         return current?.runtimeInfo ?? null;
       },
@@ -1076,6 +1294,13 @@ function createAgentHandleFactory(
       },
       send: async (text, options) => {
         await daemonClient.sendAgentMessage(id, text, options);
+      },
+      setOptions: async (patch) => {
+        await daemonClient.setAgentOptions(id, patch);
+      },
+      setMetadata: async (patch) => {
+        const metadata = await daemonClient.setAgentMetadata(id, patch);
+        if (current) current = { ...current, metadata };
       },
       respondToPermission: async ({ requestId, response }) => {
         await daemonClient.respondToPermission(id, requestId, response);

@@ -6,6 +6,7 @@ import type {
   PluginProjectSnapshot,
 } from "@getpaseo/plugin";
 import type { Agent, WorkspaceDescriptor, ProjectDescriptor } from "@/stores/session-store";
+import { cloneAndFreeze } from "../freeze";
 
 import { entityRefs } from "./refs";
 import { deriveEffectiveWorkspaceStatus } from "@/workspace-status";
@@ -50,6 +51,9 @@ export function createPluginWorkspaceSnapshot(
     createdAt: serializeTimestamp(workspace.createdAt),
     lastPromptAt: serializeTimestamp(workspace.lastUserMessageAt),
     parentAgent,
+    parentWorkspace: workspace.parentWorkspaceId
+      ? entityRefs.workspace(hostId, workspace.parentWorkspaceId)
+      : null,
     indicator,
     indicatorLabel: i18n.t(indicatorLabelKeys[indicator]),
     id: workspace.id,
@@ -65,6 +69,7 @@ export function createPluginWorkspaceSnapshot(
     statusEnteredAt: serializeTimestamp(workspace.statusEnteredAt),
     archivingAt: workspace.archivingAt,
     diffStat,
+    metadata: cloneAndFreeze(workspace.metadata ?? {}),
   });
   const byHost = workspaceSnapshots.get(workspace) ?? new Map<string, CachedWorkspace>();
   byHost.set(hostId, { language: i18n.language, snapshot });
@@ -85,6 +90,8 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     workspaceId,
     provider: agent.provider,
     status: agent.status,
+    backgroundWork: Object.freeze({ count: agent.backgroundWork?.count ?? 0 }),
+    background: agent.background ?? false,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastActivityAt: agent.lastActivityAt.toISOString(),
@@ -97,6 +104,7 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     attentionReason: agent.attentionReason ?? null,
     parentAgentId: agent.parentAgentId,
     labels: Object.freeze({ ...agent.labels }),
+    metadata: cloneAndFreeze(agent.metadata ?? {}),
   });
   const byWorkspace = agentSnapshots.get(agent) ?? new Map<string, PluginAgentSnapshot>();
   byWorkspace.set(workspaceId, snapshot);

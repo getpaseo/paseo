@@ -4,7 +4,8 @@ import { useKeyboardShortcutsStore } from "./keyboard-shortcuts-store";
 beforeEach(() => {
   useKeyboardShortcutsStore.setState({
     commandCenterOpen: false,
-    commandCenterScope: null,
+    commandCenterTab: "all",
+    commandCenterSublist: null,
     shortcutsDialogOpen: false,
     capturingShortcut: false,
     altDown: false,
@@ -20,17 +21,25 @@ describe("keyboard-shortcuts-store", () => {
     expect(useKeyboardShortcutsStore.getState().commandCenterOpen).toBe(true);
   });
 
-  it("opens the command center with a scope and clears it when closed", () => {
-    useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, "files");
+  it("opens the command center directly into a sub-list and clears it when closed", () => {
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { sublistId: "files" });
     expect(useKeyboardShortcutsStore.getState()).toMatchObject({
       commandCenterOpen: true,
-      commandCenterScope: "files",
+      commandCenterTab: "all",
+      commandCenterSublist: { id: "files", openedDirectly: true },
     });
 
     useKeyboardShortcutsStore.getState().setCommandCenterOpen(false);
     expect(useKeyboardShortcutsStore.getState()).toMatchObject({
       commandCenterOpen: false,
-      commandCenterScope: null,
+      commandCenterTab: "all",
+      commandCenterSublist: null,
+    });
+
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(true);
+    expect(useKeyboardShortcutsStore.getState()).toMatchObject({
+      commandCenterTab: "all",
+      commandCenterSublist: null,
     });
   });
 

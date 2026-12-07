@@ -16,7 +16,7 @@ export async function openDaemonOverview(page: Page, daemon: IsolatedHostDaemon)
   await page.reload();
   await openSettings(page);
   await openSettingsHost(page, daemon.serverId);
-  await openHostSection(page, daemon.serverId, "host");
+  await openHostSection(page, daemon.serverId, "daemon");
 }
 
 export async function restartDaemonInSettings(
@@ -33,16 +33,20 @@ export async function restartDaemonInSettings(
   await expect(page.getByRole("button", { name: "Restarting...", exact: true })).toBeDisabled();
 }
 
+// The app reads the replacement worker only after it reconnects. Reconnect attempts back off
+// (1.5 s doubling to a 30 s cap), so the result can trail a ready worker by up to 30 s.
+export const DAEMON_RESTART_TIMEOUT_MS = 75_000;
+
 export async function expectDaemonRestartFailed(page: Page, text: string) {
   const error = page.getByTestId("host-page-restart-error");
-  await expect(error).toBeVisible({ timeout: 30_000 });
+  await expect(error).toBeVisible({ timeout: DAEMON_RESTART_TIMEOUT_MS });
   await expect(error).toContainText(text);
   await expect(page.getByRole("button", { name: "Restart", exact: true })).toBeEnabled();
 }
 
 export async function expectDaemonRestartComplete(page: Page) {
   await expect(page.getByRole("button", { name: "Restart", exact: true })).toBeEnabled({
-    timeout: 30_000,
+    timeout: DAEMON_RESTART_TIMEOUT_MS,
   });
 }
 
@@ -96,7 +100,7 @@ export async function listTerminalIds(daemon: IsolatedHostDaemon): Promise<strin
 
 const execFileAsync = promisify(execFile);
 
-async function psField(pid: number, field: "stat" | "lstart"): Promise<string> {
+async function psField(pid: number, field: "stat" | "lstart" | "comm"): Promise<string> {
   const { stdout } = await execFileAsync("ps", ["-o", `${field}=`, "-p", String(pid)], {
     env: { ...process.env, LC_ALL: "C" },
   });
@@ -117,17 +121,22 @@ export interface UnclosableTerminalProgram {
 export async function plantUnclosableTerminalProgram(
   daemon: IsolatedHostDaemon,
 ): Promise<UnclosableTerminalProgram> {
-  const parent = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 600"], {
-    stdio: ["ignore", "pipe", "ignore"],
+  // The shell reaps any child that has exited whenever it finishes a builtin, so the program
+  // reads fd 3 until we close it, which happens only once the shell has become `sleep`.
+  const parent = spawn("/bin/sh", ["-c", "cat <&3 >/dev/null & echo $!; exec sleep 600 3<&-"], {
+    stdio: ["ignore", "pipe", "ignore", "pipe"],
   });
   parent.unref();
   const release = () => {
+    parent.stdio[3]?.destroy();
     if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
   };
   try {
     const pid = await new Promise<number>((resolve) => {
       parent.stdout!.once("data", (chunk: Buffer) => resolve(Number(chunk.toString().trim())));
     });
+    await expect.poll(() => psField(parent.pid!, "comm")).toMatch(/(^|\/)sleep$/);
+    parent.stdio[3]!.destroy();
     await expect.poll(async () => (await psField(pid, "stat")).startsWith("Z")).toBe(true);
     const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
     await new Promise((resolve) => gone.once("exit", resolve));

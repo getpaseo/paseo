@@ -4,10 +4,19 @@ import type {
   ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
 import {
+  MODEL_BROWSER_CREATE_PROFILE_KEY,
+  filterAndRankProfileRows,
+  groupProfilesByProviderModel,
+  modelBrowserModelKey,
+  modelBrowserProfileKey,
+  modelBrowserProviderKey,
+  moveModelBrowserActiveKey,
+  resolveActiveModelBrowserKey,
   resolveInitialModelBrowserView,
   resolveModelBrowserAllView,
-  groupProfilesByProviderModel,
-  resolveModelBrowserScrolling,
+  resolveModelBrowserKeyCommand,
+  resolveModelBrowserNavItems,
+  resolveModelBrowserProjection,
 } from "./model-browser-view";
 
 function provider(
@@ -37,20 +46,6 @@ function modelRow(
     description: modelId,
   };
 }
-
-describe("model browser scrolling", () => {
-  it("participates in native compact bottom-sheet scrolling", () => {
-    expect(resolveModelBrowserScrolling({ isNative: true, isCompact: true })).toBe("sheet");
-  });
-
-  it.each([
-    { platform: "native wide", isNative: true, isCompact: false },
-    { platform: "compact web", isNative: false, isCompact: true },
-    { platform: "wide web", isNative: false, isCompact: false },
-  ])("owns scrolling on $platform surfaces", ({ isNative, isCompact }) => {
-    expect(resolveModelBrowserScrolling({ isNative, isCompact })).toBe("independent");
-  });
-});
 
 describe("model browser initial view", () => {
   const codex = provider("codex", "Codex");
@@ -155,33 +150,21 @@ describe("model browser all view", () => {
 
   it("browses providers while the query is empty", () => {
     expect(
-      resolveModelBrowserAllView({ providers, normalizedQuery: "", isSearchFocused: false }),
+      resolveModelBrowserAllView({
+        providers,
+        profiles: [],
+        normalizedQuery: "",
+      }),
     ).toEqual({
       kind: "browse",
     });
   });
 
-  it("shows every searchable model as soon as empty search receives focus", () => {
-    const view = resolveModelBrowserAllView({
-      providers,
-      normalizedQuery: "",
-      isSearchFocused: true,
-    });
-
-    expect(view.kind).toBe("searchResults");
-    expect(view.kind === "searchResults" ? view.rows.map((row) => row.favoriteKey) : []).toEqual([
-      "claude:opus-5",
-      "claude:sonnet-4.6",
-      "copilot:claude-opus-5",
-      "codex:gpt-5.4",
-    ]);
-  });
-
   it("ranks the same model label across every provider that offers it", () => {
     const view = resolveModelBrowserAllView({
       providers,
+      profiles: [],
       normalizedQuery: "opus",
-      isSearchFocused: true,
     });
 
     expect(view.kind).toBe("searchResults");
@@ -194,8 +177,8 @@ describe("model browser all view", () => {
   it("matches models by their provider label", () => {
     const view = resolveModelBrowserAllView({
       providers,
+      profiles: [],
       normalizedQuery: "codex",
-      isSearchFocused: true,
     });
 
     expect(view.kind === "searchResults" ? view.rows.map((row) => row.modelId) : []).toEqual([
@@ -207,8 +190,8 @@ describe("model browser all view", () => {
     expect(
       resolveModelBrowserAllView({
         providers,
+        profiles: [],
         normalizedQuery: "zzzz",
-        isSearchFocused: true,
       }),
     ).toEqual({ kind: "noSearchMatches" });
   });
@@ -228,9 +211,468 @@ describe("model browser all view", () => {
     expect(
       resolveModelBrowserAllView({
         providers: [loading, failed],
+        profiles: [],
         normalizedQuery: "opus",
-        isSearchFocused: true,
       }),
     ).toEqual({ kind: "noSearchMatches" });
+  });
+});
+
+describe("model browser profile search", () => {
+  const claude = provider("claude", "Claude Code", [
+    modelRow("claude", "Claude Code", "opus-5", "Opus 5"),
+  ]);
+  const reviewer = { id: "reviewer", name: "Reviewer", summary: "Claude Code · Opus 5 · Plan" };
+  const quick = { id: "quick", name: "Quick fix", summary: "Codex · GPT-5.4" };
+  const profiles = [reviewer, quick];
+
+  it("offers profiles whose name matches the query", () => {
+    const view = resolveModelBrowserAllView({
+      providers: [claude],
+      profiles,
+      normalizedQuery: "review",
+    });
+
+    expect(view).toEqual({ kind: "searchResults", profiles: [reviewer], rows: [] });
+  });
+
+  it("offers profiles whose summary names the queried model next to the model itself", () => {
+    const view = resolveModelBrowserAllView({
+      providers: [claude],
+      profiles,
+      normalizedQuery: "opus",
+    });
+
+    expect(view.kind === "searchResults" ? view.profiles : []).toEqual([reviewer]);
+    expect(view.kind === "searchResults" ? view.rows.map((row) => row.modelId) : []).toEqual([
+      "opus-5",
+    ]);
+  });
+
+  it("lists every profile while the focused query is empty", () => {
+    expect(filterAndRankProfileRows(profiles, "")).toEqual(profiles);
+  });
+});
+
+describe("model browser keyboard navigation", () => {
+  const claude = provider("claude", "Claude Code", [
+    modelRow("claude", "Claude Code", "opus-5", "Opus 5"),
+    modelRow("claude", "Claude Code", "sonnet-4.6", "Sonnet 4.6"),
+  ]);
+  const codex = provider("codex", "Codex", [modelRow("codex", "Codex", "gpt-5.4", "GPT-5.4")]);
+  const providers = [claude, codex];
+  const reviewer = {
+    id: "reviewer",
+    provider: "claude",
+    name: "Reviewer",
+    summary: "Claude Code · Opus 5 · Plan",
+  };
+  const quick = {
+    id: "quick",
+    provider: "codex",
+    name: "Quick fix",
+    summary: "Codex · GPT-5.4",
+  };
+  const profiles = [reviewer, quick];
+
+  it("orders profiles before providers on the root browse view", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles,
+      canCreateProfileRow: true,
+      normalizedQuery: "",
+    });
+
+    expect(items.map((item) => item.key)).toEqual([
+      modelBrowserProfileKey("reviewer"),
+      modelBrowserProfileKey("quick"),
+      modelBrowserProviderKey("claude"),
+      modelBrowserProviderKey("codex"),
+    ]);
+  });
+
+  it("includes Create profile before providers when profiles are empty and editable", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles: [],
+      canCreateProfileRow: true,
+      normalizedQuery: "",
+    });
+
+    expect(items.map((item) => item.key)).toEqual([
+      MODEL_BROWSER_CREATE_PROFILE_KEY,
+      modelBrowserProviderKey("claude"),
+      modelBrowserProviderKey("codex"),
+    ]);
+  });
+
+  it("orders matching profiles before matching models with model indexes in search results", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles,
+      canCreateProfileRow: true,
+      normalizedQuery: "opus",
+    });
+
+    expect(items).toEqual([
+      { key: modelBrowserProfileKey("reviewer"), kind: "profile", profileId: "reviewer" },
+      {
+        key: modelBrowserModelKey("claude:opus-5"),
+        kind: "model",
+        provider: "claude",
+        modelId: "opus-5",
+        modelIndex: 0,
+      },
+    ]);
+  });
+
+  it("orders provider profiles before models inside a provider view and skips loading providers", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "provider", providerId: "claude", providerLabel: "Claude Code" },
+      providers,
+      profiles,
+      canCreateProfileRow: true,
+      normalizedQuery: "",
+    });
+
+    expect(items.map((item) => item.key)).toEqual([
+      modelBrowserProfileKey("reviewer"),
+      modelBrowserModelKey("claude:opus-5"),
+      modelBrowserModelKey("claude:sonnet-4.6"),
+    ]);
+
+    const loadingItems = resolveModelBrowserNavItems({
+      view: { kind: "provider", providerId: "pi", providerLabel: "Pi" },
+      providers: [{ id: "pi", label: "Pi", modelSelection: { kind: "loading" } }],
+      profiles: null,
+      canCreateProfileRow: false,
+      normalizedQuery: "",
+    });
+    expect(loadingItems).toEqual([]);
+  });
+
+  it("highlights the selected model in an unfiltered provider view and resets to first match on search", () => {
+    const view = { kind: "provider", providerId: "claude", providerLabel: "Claude Code" } as const;
+    const unfilteredItems = resolveModelBrowserNavItems({
+      view,
+      providers,
+      profiles,
+      canCreateProfileRow: false,
+      normalizedQuery: "",
+    });
+
+    expect(
+      resolveActiveModelBrowserKey({
+        explicitActiveKey: null,
+        items: unfilteredItems,
+        view,
+        normalizedQuery: "",
+        selectedProvider: "claude",
+        selectedModel: "sonnet-4.6",
+      }),
+    ).toBe(modelBrowserModelKey("claude:sonnet-4.6"));
+
+    expect(
+      resolveActiveModelBrowserKey({
+        explicitActiveKey: null,
+        items: unfilteredItems,
+        view,
+        normalizedQuery: "opus",
+        selectedProvider: "claude",
+        selectedModel: "sonnet-4.6",
+      }),
+    ).toBe(modelBrowserProfileKey("reviewer"));
+  });
+
+  it("restores preferred provider highlight when returning to the root view", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles,
+      canCreateProfileRow: false,
+      normalizedQuery: "",
+    });
+
+    expect(
+      resolveActiveModelBrowserKey({
+        explicitActiveKey: null,
+        items,
+        view: { kind: "all" },
+        normalizedQuery: "",
+        selectedProvider: "codex",
+        selectedModel: "gpt-5.4",
+        preferredKey: modelBrowserProviderKey("codex"),
+      }),
+    ).toBe(modelBrowserProviderKey("codex"));
+  });
+
+  it("omits initial highlight when suppressed on native touch until an arrow key moves selection", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles,
+      canCreateProfileRow: false,
+      normalizedQuery: "",
+    });
+
+    expect(
+      resolveActiveModelBrowserKey({
+        explicitActiveKey: null,
+        items,
+        view: { kind: "all" },
+        normalizedQuery: "",
+        selectedProvider: "claude",
+        selectedModel: "opus-5",
+        suppressInitialActive: true,
+      }),
+    ).toBeNull();
+
+    const firstMove = moveModelBrowserActiveKey({ items, activeKey: null, key: "ArrowDown" });
+    expect(firstMove).toBe(modelBrowserProfileKey("reviewer"));
+    expect(
+      resolveActiveModelBrowserKey({
+        explicitActiveKey: firstMove,
+        items,
+        view: { kind: "all" },
+        normalizedQuery: "",
+        selectedProvider: "claude",
+        selectedModel: "opus-5",
+        suppressInitialActive: true,
+      }),
+    ).toBe(modelBrowserProfileKey("reviewer"));
+
+    expect(moveModelBrowserActiveKey({ items, activeKey: null, key: "ArrowUp" })).toBe(
+      modelBrowserProviderKey("codex"),
+    );
+  });
+
+  it("projects rendered sections and keyboard nav items from a single model", () => {
+    const browse = resolveModelBrowserProjection({
+      view: { kind: "all" },
+      providers,
+      profiles,
+      canCreateProfileRow: true,
+      normalizedQuery: "",
+    });
+    expect(browse.kind).toBe("browse");
+    if (browse.kind === "browse") {
+      expect(browse.profileSection).toEqual({ kind: "profiles", rows: profiles });
+      expect(browse.providers.map((entry) => entry.id)).toEqual(["claude", "codex"]);
+      expect(browse.showProvidersHeading).toBe(true);
+      expect(browse.isEmpty).toBe(false);
+      expect(browse.navItems.map((item) => item.key)).toEqual([
+        modelBrowserProfileKey("reviewer"),
+        modelBrowserProfileKey("quick"),
+        modelBrowserProviderKey("claude"),
+        modelBrowserProviderKey("codex"),
+      ]);
+    }
+
+    const providerSearch = resolveModelBrowserProjection({
+      view: { kind: "provider", providerId: "claude", providerLabel: "Claude Code" },
+      providers,
+      profiles,
+      canCreateProfileRow: true,
+      normalizedQuery: "opus",
+    });
+    expect(providerSearch.kind).toBe("modelList");
+    if (providerSearch.kind === "modelList") {
+      expect(providerSearch.showProviderLabel).toBe(false);
+      expect(providerSearch.profileSection).toEqual({
+        kind: "searchProfiles",
+        rows: [reviewer],
+        showModelsHeading: true,
+      });
+      expect(providerSearch.modelRows.map((row) => row.modelId)).toEqual(["opus-5"]);
+      expect(providerSearch.navItems.map((item) => item.key)).toEqual([
+        modelBrowserProfileKey("reviewer"),
+        modelBrowserModelKey("claude:opus-5"),
+      ]);
+    }
+
+    expect(
+      resolveModelBrowserProjection({
+        view: { kind: "provider", providerId: "pi", providerLabel: "Pi" },
+        providers: [{ id: "pi", label: "Pi", modelSelection: { kind: "error", message: "boom" } }],
+        profiles: null,
+        canCreateProfileRow: false,
+        normalizedQuery: "",
+      }),
+    ).toEqual({
+      kind: "providerError",
+      providerId: "pi",
+      message: "boom",
+      navItems: [],
+    });
+
+    expect(
+      resolveModelBrowserProjection({
+        view: { kind: "all" },
+        providers,
+        profiles,
+        canCreateProfileRow: true,
+        normalizedQuery: "zzzz",
+      }),
+    ).toEqual({
+      kind: "noSearchMatches",
+      navItems: [],
+    });
+  });
+
+  it("wraps active key movement across all items", () => {
+    const items = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles: [reviewer],
+      canCreateProfileRow: false,
+      normalizedQuery: "",
+    });
+
+    expect(
+      moveModelBrowserActiveKey({
+        items,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        key: "ArrowUp",
+      }),
+    ).toBe(modelBrowserProviderKey("codex"));
+
+    expect(
+      moveModelBrowserActiveKey({
+        items,
+        activeKey: modelBrowserProviderKey("codex"),
+        key: "ArrowDown",
+      }),
+    ).toBe(modelBrowserProfileKey("reviewer"));
+  });
+
+  it("resolves arrow, enter, drill-down, and back commands while respecting text editing and focused controls", () => {
+    const rootItems = resolveModelBrowserNavItems({
+      view: { kind: "all" },
+      providers,
+      profiles: [reviewer],
+      canCreateProfileRow: false,
+      normalizedQuery: "",
+    });
+
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "ArrowDown" },
+        view: { kind: "all" },
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toEqual({ kind: "move", nextKey: modelBrowserProviderKey("claude") });
+
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "ArrowDown", metaKey: true },
+        view: { kind: "all" },
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "ArrowRight" },
+        view: { kind: "all" },
+        items: rootItems,
+        activeKey: modelBrowserProviderKey("claude"),
+        searchQuery: "",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toEqual({ kind: "drillDown", providerId: "claude", providerLabel: "Claude Code" });
+
+    // ArrowRight stays with the search input when query text exists.
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "ArrowRight" },
+        view: { kind: "all" },
+        items: rootItems,
+        activeKey: modelBrowserProviderKey("claude"),
+        searchQuery: "cl",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toBeNull();
+
+    // Enter yields when a secondary button (such as Back or Edit profiles) has DOM focus.
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "Enter" },
+        view: { kind: "all" },
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "",
+        canGoBack: true,
+        focusedControlOwnsEnter: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "Enter" },
+        view: { kind: "all" },
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toEqual({
+      kind: "activate",
+      item: { key: modelBrowserProfileKey("reviewer"), kind: "profile", profileId: "reviewer" },
+    });
+
+    const providerView = {
+      kind: "provider",
+      providerId: "claude",
+      providerLabel: "Claude Code",
+    } as const;
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "ArrowLeft" },
+        view: providerView,
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toEqual({ kind: "back", providerId: "claude" });
+
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "Backspace" },
+        view: providerView,
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "o",
+        canGoBack: true,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveModelBrowserKeyCommand({
+        event: { key: "Backspace" },
+        view: providerView,
+        items: rootItems,
+        activeKey: modelBrowserProfileKey("reviewer"),
+        searchQuery: "",
+        canGoBack: false,
+        focusedControlOwnsEnter: false,
+      }),
+    ).toBeNull();
   });
 });

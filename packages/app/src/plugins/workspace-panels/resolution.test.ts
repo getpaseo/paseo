@@ -24,7 +24,11 @@ function installed(): InstalledPlugin {
     sidebarViews: [],
     sidebarItems: { header: [], footer: [] },
     legacySidebarItems: [],
+    workspaceRowBadgeItems: [],
     filePanels: [],
+    composerItems: [],
+    composerPillItems: [],
+    newWorkspaceItems: [],
     workspacePanels: [
       {
         id: "details",
@@ -35,12 +39,15 @@ function installed(): InstalledPlugin {
         Component: () => null,
       },
     ],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    notificationOpenHandlers: [],
   };
 }
 
