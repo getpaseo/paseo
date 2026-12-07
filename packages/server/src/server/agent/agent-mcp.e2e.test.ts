@@ -22,6 +22,7 @@ import { createPaseoDaemon, type PaseoDaemonConfig } from "../bootstrap.js";
 import type { SpeechService } from "../speech/speech-runtime.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,
@@ -111,10 +112,9 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
     await rm(paseoHome, { recursive: true, force: true });
     await rm(staticDir, { recursive: true, force: true });
   };
-  const port = await getAvailablePort();
   const daemon = await createPaseoDaemon(
     {
-      listen: `127.0.0.1:${port}`,
+      listen: "127.0.0.1:0",
       paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
@@ -135,11 +135,15 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
   };
   try {
     await daemon.start();
+    const target = daemon.getListenTarget();
+    if (target?.type !== "tcp") {
+      throw new Error("Offline MCP daemon did not expose a TCP listen target");
+    }
+    return { mcpUrl: `http://${target.host}:${target.port}/mcp/agents`, stop };
   } catch (error) {
     await stop();
     throw error;
   }
-  return { mcpUrl: `http://127.0.0.1:${port}/mcp/agents`, stop };
 }
 
 interface OfflineMcpDaemon {
@@ -569,6 +573,63 @@ describe("agent MCP end-to-end (offline)", () => {
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
       await rm(staticDir, { recursive: true, force: true });
+      await rm(agentCwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("tool settings saved by a client change the agent's MCP catalog without a restart", async () => {
+    const daemon = await createTestPaseoDaemon();
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-tools-"));
+    const mcpUrl = `http://127.0.0.1:${daemon.port}/mcp/agents`;
+    const client = await createMcpClient(mcpUrl);
+    const settingsClient = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.18.2",
+    });
+    let agentId: string | null = null;
+    async function agentToolNames(): Promise<string[]> {
+      const agentClient = new StandardMcpClient({ name: "agent-mcp-e2e", version: "0.0.0" });
+      await agentClient.connect(
+        new StandardMcpHttpTransport(new URL(`${mcpUrl}?callerAgentId=${agentId!}`)),
+      );
+      try {
+        return (await agentClient.listTools()).tools.map((tool) => tool.name);
+      } finally {
+        await agentClient.close();
+      }
+    }
+
+    try {
+      await settingsClient.connect();
+      const created = await client.callTool({
+        name: "create_agent",
+        args: {
+          cwd: agentCwd,
+          title: "Tool settings",
+          provider: "claude/claude-test-model",
+          mode: "bypassPermissions",
+          initialPrompt: "reply with done and stop",
+        },
+      });
+      const payload = getStructuredContent(created);
+      agentId = typeof payload?.agentId === "string" ? payload.agentId : null;
+      expect(agentId).toBeTruthy();
+
+      const defaults = await agentToolNames();
+      expect(defaults).toEqual(expect.arrayContaining(["create_agent", "create_schedule"]));
+
+      await settingsClient.patchDaemonConfig({ tools: { groups: { schedules: false } } });
+      const withoutSchedules = await agentToolNames();
+      expect(withoutSchedules).toContain("create_agent");
+      expect(withoutSchedules).not.toContain("create_schedule");
+      expect(withoutSchedules).not.toContain("create_heartbeat");
+    } finally {
+      if (agentId) {
+        await client.callTool({ name: "kill_agent", args: { agentId } });
+      }
+      await settingsClient.close();
+      await client.close();
+      await daemon.close();
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
@@ -1189,6 +1250,73 @@ describe("agent MCP protocol negotiation", () => {
       expect(session.listWorkspacesResult).toMatchObject({ workspaces: [] });
     } finally {
       await daemon.stop();
+    }
+  }, 30_000);
+
+  test("agent tools resolve 7-char shortId returned by list_agents over HTTP MCP (#8556)", async () => {
+    const daemon = await startOfflineMcpDaemon();
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-shortid-"));
+    try {
+      const created = await daemon.client.callTool({
+        name: "create_agent",
+        args: {
+          cwd: agentCwd,
+          title: "ShortId E2E worker",
+          provider: "claude/claude-test-model",
+          settings: { modeId: "bypassPermissions" },
+          initialPrompt: "hello short id",
+        },
+      });
+      expect(created.isError).not.toBe(true);
+      const createdPayload = getStructuredContent(created);
+      const fullId = String(createdPayload?.agentId ?? "");
+      expect(fullId.length).toBeGreaterThan(7);
+
+      const listed = await daemon.client.callTool({
+        name: "list_agents",
+        args: { cwd: agentCwd },
+      });
+      expect(listed.isError).not.toBe(true);
+      const listedPayload = getStructuredContent(listed);
+      const agents = listedPayload?.agents as Array<{ id: string; shortId: string }>;
+      const listedAgent = agents.find((agent) => agent.id === fullId);
+      expect(listedAgent?.shortId).toBe(fullId.slice(0, 7));
+
+      const shortId = listedAgent!.shortId;
+      const status = await daemon.client.callTool({
+        name: "get_agent_status",
+        args: { agentId: shortId },
+      });
+      expect(status.isError).not.toBe(true);
+      expect(getStructuredContent(status)?.snapshot).toMatchObject({
+        id: fullId,
+        title: "ShortId E2E worker",
+      });
+
+      const prompted = await daemon.client.callTool({
+        name: "send_agent_prompt",
+        args: { agentId: shortId, prompt: "follow-up via shortId" },
+      });
+      expect(prompted.isError).not.toBe(true);
+
+      const activity = await daemon.client.callTool({
+        name: "get_agent_activity",
+        args: { agentId: shortId },
+      });
+      expect(activity.isError).not.toBe(true);
+      expect(getStructuredContent(activity)).toMatchObject({
+        agentId: fullId,
+      });
+
+      const archived = await daemon.client.callTool({
+        name: "archive_agent",
+        args: { agentId: shortId },
+      });
+      expect(archived.isError).not.toBe(true);
+      expect(getStructuredContent(archived)).toEqual({ success: true });
+    } finally {
+      await daemon.stop();
+      await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
 });

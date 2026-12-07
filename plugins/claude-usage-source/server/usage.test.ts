@@ -162,7 +162,7 @@ describe("claude usage source", () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
-  it.each([false, true])("reports USD extra usage with rolling windows %j", async (hasWindows) => {
+  it("reports USD extra usage alongside rolling windows without adding a summary window", async () => {
     writeClaudeCredentials(claudeHome, "at_valid");
     fetchApi = mockFetch(
       new Map([
@@ -170,7 +170,7 @@ describe("claude usage source", () => {
           "https://api.anthropic.com/api/oauth/usage",
           () =>
             jsonResponse({
-              ...(hasWindows ? makeClaudeResponse() : {}),
+              ...makeClaudeResponse(),
               extra_usage: {
                 is_enabled: true,
                 monthly_limit: 5000,
@@ -196,6 +196,219 @@ describe("claude usage source", () => {
     expect(claude.details).toContainEqual(
       expect.objectContaining({ id: "extra_usage", value: "Enabled" }),
     );
+    expect(claude.windows.map((window) => window.id)).not.toContain("extra_usage_monthly");
+  });
+
+  it("reports USD extra usage as a Monthly spend summary window when rolling windows are absent", async () => {
+    writeClaudeCredentials(claudeHome, "at_valid");
+    fetchApi = mockFetch(
+      new Map([
+        [
+          "https://api.anthropic.com/api/oauth/usage",
+          () =>
+            jsonResponse({
+              extra_usage: {
+                is_enabled: true,
+                monthly_limit: 5000,
+                used_credits: 1250,
+                currency: "USD",
+              },
+            }),
+        ],
+      ]),
+    );
+
+    const claude = findProvider(await service().listUsage(), "claude");
+
+    expect(claude.balances).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        used: 12.5,
+        remaining: 37.5,
+        limit: 50,
+        unit: "usd",
+      }),
+    ]);
+    expect(claude.details).toContainEqual(
+      expect.objectContaining({ id: "extra_usage", value: "Enabled" }),
+    );
+    expect(claude.windows).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        label: "Monthly spend",
+        shortLabel: "mo",
+        summary: true,
+        usedPct: 25,
+        remainingPct: 75,
+        resetsAt: null,
+        tone: "ok",
+      }),
+    ]);
+  });
+
+  it("summarizes Enterprise extra usage with a clean plan badge and without empty-window warnings", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeClaudeCredentials(
+        claudeHome,
+        "at_valid",
+        "rt_test",
+        "enterprise",
+        "default_claude_zero",
+      );
+      fetchApi = mockFetch(
+        new Map([
+          [
+            "https://api.anthropic.com/api/oauth/usage",
+            () =>
+              jsonResponse({
+                five_hour: null,
+                seven_day: null,
+                extra_usage: {
+                  is_enabled: true,
+                  monthly_limit: 500_000,
+                  used_credits: 150_000,
+                  currency: "USD",
+                },
+              }),
+          ],
+        ]),
+      );
+
+      const claude = findProvider(await service().listUsage(), "claude");
+
+      expect(claude).toMatchObject({
+        status: "available",
+        planLabel: "Enterprise",
+        windows: [
+          expect.objectContaining({
+            id: "extra_usage_monthly",
+            label: "Monthly spend",
+            shortLabel: "mo",
+            summary: true,
+            usedPct: 30,
+            remainingPct: 70,
+            resetsAt: null,
+            tone: "ok",
+          }),
+        ],
+        balances: [
+          expect.objectContaining({
+            id: "extra_usage_monthly",
+            used: 1500,
+            remaining: 3500,
+            limit: 5000,
+            unit: "usd",
+          }),
+        ],
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("emits the extra usage summary window for non-USD enterprise accounts without a USD balance", async () => {
+    writeClaudeCredentials(claudeHome, "at_valid", "rt_test", "enterprise", "default_claude_zero");
+    fetchApi = mockFetch(
+      new Map([
+        [
+          "https://api.anthropic.com/api/oauth/usage",
+          () =>
+            jsonResponse({
+              extra_usage: {
+                is_enabled: true,
+                monthly_limit: 5000,
+                used_credits: 5500,
+                currency: "EUR",
+              },
+            }),
+        ],
+      ]),
+    );
+
+    const claude = findProvider(await service().listUsage(), "claude");
+
+    expect(claude.windows).toEqual([
+      expect.objectContaining({
+        id: "extra_usage_monthly",
+        label: "Monthly spend",
+        shortLabel: "mo",
+        summary: true,
+        usedPct: expect.closeTo(110, 5),
+        remainingPct: 0,
+        tone: "danger",
+      }),
+    ]);
+    expect(claude.balances).toEqual([]);
+  });
+
+  it("suppresses empty-window warnings when a spend-only account has a USD balance without used_credits", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeClaudeCredentials(
+        claudeHome,
+        "at_valid",
+        "rt_test",
+        "enterprise",
+        "default_claude_zero",
+      );
+      fetchApi = mockFetch(
+        new Map([
+          [
+            "https://api.anthropic.com/api/oauth/usage",
+            () =>
+              jsonResponse({
+                five_hour: null,
+                seven_day: null,
+                extra_usage: {
+                  is_enabled: true,
+                  monthly_limit: 5000,
+                  used_credits: null,
+                  currency: "USD",
+                },
+              }),
+          ],
+        ]),
+      );
+
+      const claude = findProvider(await service().listUsage(), "claude");
+
+      expect(claude.windows).toEqual([]);
+      expect(claude.balances).toEqual([
+        expect.objectContaining({
+          id: "extra_usage_monthly",
+          limit: 50,
+          unit: "usd",
+        }),
+      ]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([
+    { is_enabled: false, monthly_limit: 5000, used_credits: 1250, currency: "USD" },
+    { is_enabled: true, monthly_limit: 0, used_credits: 1250, currency: "USD" },
+    { is_enabled: true, monthly_limit: 5000, used_credits: null, currency: "USD" },
+    { is_enabled: true, monthly_limit: null, used_credits: 1250, currency: "USD" },
+  ])("omits the extra usage summary window for %j", async (extra_usage) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeClaudeCredentials(claudeHome, "at_valid");
+      fetchApi = mockFetch(
+        new Map([
+          ["https://api.anthropic.com/api/oauth/usage", () => jsonResponse({ extra_usage })],
+        ]),
+      );
+
+      const claude = findProvider(await service().listUsage(), "claude");
+
+      expect(claude.windows).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each(["EUR", null, undefined])(
@@ -1071,33 +1284,167 @@ it.each([
   },
 );
 
-it("says when a rate-limited login can retry and does not call the API before then", async () => {
-  let now = Date.parse("2026-10-04T21:00:00Z");
-  const lookup = { ...tokenLookup("rate-limited-token"), now: () => now };
-  const input = credentialInput(lookup.claudeHome);
-  let usageCalls = 0;
-  const api: typeof fetch = async () => {
-    usageCalls += 1;
-    if (usageCalls > 1) return jsonResponse(makeClaudeResponse());
+describe("a rate-limited Claude login", () => {
+  const MINUTE = 60_000;
+  const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+  const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+  const PROFILE = {
+    account: { uuid: "limited-account", email: "limited@example.test" },
+    organization: { uuid: "org" },
+  };
+
+  function rateLimited(retryAfter?: string): Response {
     return jsonResponse(
       { error: { type: "rate_limit_error", message: "Rate limited. Please try again later." } },
       429,
-      { "Retry-After": "2240" },
+      retryAfter === undefined ? {} : { "Retry-After": retryAfter },
     );
-  };
+  }
 
-  await expect(fetchUsage(input, api, lookup)).rejects.toThrow(
-    "Rate limited by Claude. Try again in 38m.",
-  );
-  now += 30 * 60_000;
-  await expect(fetchUsage(input, api, lookup)).rejects.toThrow(
-    "Rate limited by Claude. Try again in 8m.",
-  );
-  expect(usageCalls).toBe(1);
+  /** A login and a fake Claude API whose answers the test sets per endpoint. */
+  function rateLimitedLogin(token: string) {
+    let now = Date.parse("2026-10-04T21:00:00Z");
+    const lookup = { ...tokenLookup(token), now: () => now };
+    const calls: string[] = [];
+    const answers = {
+      usage: () => jsonResponse(makeClaudeResponse()),
+      profile: () => jsonResponse(PROFILE),
+    };
+    const api: typeof fetch = async (url) => {
+      calls.push(String(url));
+      return String(url) === USAGE_URL ? answers.usage() : answers.profile();
+    };
+    return {
+      lookup,
+      input: credentialInput(lookup.claudeHome),
+      api,
+      calls,
+      answers,
+      now: () => now,
+      advance: (ms: number) => {
+        now += ms;
+      },
+      rateLimitedReport: (waitMs: number): UsageReport => ({
+        status: "error",
+        error: "Rate limited by Claude.",
+        retryAt: new Date(now + waitMs).toISOString(),
+      }),
+    };
+  }
 
-  now += 8 * 60_000;
-  expect((await fetchUsage(input, api, lookup)).status).toBe("available");
-  expect(usageCalls).toBe(2);
+  it.each([
+    { header: "0", case: "zero" },
+    { header: undefined, case: "missing" },
+    { header: "soon", case: "invalid" },
+    { header: "-30", case: "negative" },
+    { header: "Sun, 04 Oct 2026 20:00:00 GMT", case: "a past date" },
+  ])("waits at least five minutes when Retry-After is $case", async ({ header }) => {
+    const login = rateLimitedLogin(`retry-after-${String(header)}`);
+    login.answers.usage = () => rateLimited(header);
+
+    const expected = login.rateLimitedReport(5 * MINUTE);
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(expected);
+    expect(login.calls).toEqual([USAGE_URL]);
+
+    login.advance(5 * MINUTE - 1);
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(expected);
+    expect(login.calls).toEqual([USAGE_URL]);
+
+    login.advance(1);
+    login.answers.usage = () => jsonResponse(makeClaudeResponse());
+    expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
+    expect(login.calls).toEqual([USAGE_URL, USAGE_URL]);
+  });
+
+  it("honors a Retry-After longer than the floor, up to one hour", async () => {
+    const login = rateLimitedLogin("retry-after-long");
+    login.answers.usage = () => rateLimited("3233");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(3_233_000),
+    );
+    login.advance(3_233_000 - 1);
+    await fetchUsage(login.input, login.api, login.lookup);
+    expect(login.calls).toEqual([USAGE_URL]);
+
+    login.advance(1);
+    login.answers.usage = () => rateLimited("86400");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(60 * MINUTE),
+    );
+  });
+
+  it("waits longer after each 429 in a row, and starts over after a success", async () => {
+    const login = rateLimitedLogin("retry-after-escalating");
+    login.answers.usage = () => rateLimited("0");
+    for (const minutes of [5, 15, 30, 60, 60]) {
+      expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+        login.rateLimitedReport(minutes * MINUTE),
+      );
+      login.advance(minutes * MINUTE);
+    }
+    expect(login.calls).toEqual(Array(5).fill(USAGE_URL));
+
+    login.answers.usage = () => jsonResponse(makeClaudeResponse());
+    expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
+    login.answers.usage = () => rateLimited("0");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(5 * MINUTE),
+    );
+  });
+
+  it("keeps waiting after Claude Code refreshes the token, without calling the profile or usage API", async () => {
+    const login = rateLimitedLogin("retry-after-before-rotation");
+    const [account] = await discover({ kind: "global" }, login.lookup, login.api);
+    expect(account?.key).toBe("limited-account.org");
+    login.answers.usage = () => rateLimited("0");
+    expect((await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).status).toBe(
+      "error",
+    );
+    expect(login.calls).toEqual([PROFILE_URL, USAGE_URL]);
+
+    writeClaudeCredentials(login.lookup.claudeHome, "retry-after-after-rotation");
+    login.advance(MINUTE);
+    expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(4 * MINUTE),
+    );
+    // Discovery keeps the account it knew instead of asking the profile API who the token is.
+    expect(await discover({ kind: "global" }, login.lookup, login.api)).toEqual([account]);
+    expect(login.calls).toEqual([PROFILE_URL, USAGE_URL]);
+  });
+
+  it("waits after the profile API answers 429, and stops calling either API until then", async () => {
+    const login = rateLimitedLogin("retry-after-profile");
+    login.answers.profile = () => rateLimited("0");
+    const [account] = await discover({ kind: "global" }, login.lookup, login.api);
+    expect(login.calls).toEqual([PROFILE_URL]);
+
+    login.advance(MINUTE);
+    expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(4 * MINUTE),
+    );
+    await discover({ kind: "global" }, login.lookup, login.api);
+    expect(login.calls).toEqual([PROFILE_URL]);
+
+    login.advance(4 * MINUTE);
+    login.answers.profile = () => jsonResponse(PROFILE);
+    const [known] = await discover({ kind: "global" }, login.lookup, login.api);
+    expect(known?.key).toBe("limited-account.org");
+    expect((await fetchUsage(known!.input as UsageInput, login.api, login.lookup)).status).toBe(
+      "available",
+    );
+  });
+
+  it("answers 429 from the profile check before usage with the same wait", async () => {
+    const login = rateLimitedLogin("retry-after-verify");
+    const [account] = await discover({ kind: "global" }, login.lookup, login.api);
+    // The cached profile expires, so fetching verifies the login again.
+    login.advance(5 * MINUTE);
+    login.answers.profile = () => rateLimited("0");
+    expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(5 * MINUTE),
+    );
+    expect(login.calls).toEqual([PROFILE_URL, PROFILE_URL]);
+  });
 });
 
 it("re-reads a refreshed login at the original locator", async () => {
@@ -1395,7 +1742,239 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
         api,
       ),
     ).toEqual([]);
+
+    // #11529: harmless flags on stock claude (e.g. --chrome, -p, -c) keep local usage auth.
+    for (const launch of [
+      { command: "claude", args: ["--chrome"], env: { HOME: home } },
+      {
+        command: "C:\\Users\\alice\\.local\\bin\\claude.exe",
+        args: ["--chrome", "--verbose"],
+        env: { HOME: home },
+      },
+      {
+        command: "/opt/claude-nightly/claude",
+        args: ["--model", "sonnet", "-p", "-c"],
+        env: { HOME: home },
+      },
+    ]) {
+      expect(
+        await discover(
+          { kind: "session", provider: "claude", env: { HOME: home }, launch },
+          lookup,
+          api,
+        ),
+      ).toEqual([expect.objectContaining({ key: "default-account.org" })]);
+      expect(await discover({ kind: "global", launch }, lookup, api)).toEqual([
+        expect.objectContaining({ key: "default-account.org" }),
+      ]);
+    }
+
+    // Stock claude with account/settings-switching flags remains isolated.
+    for (const args of [
+      ["--settings", "/tmp/alt-settings.json"],
+      ["--settings=/tmp/alt-settings.json"],
+      ["--setting-sources", "project,local"],
+      ["--setting-sources=local"],
+      ["--bare"],
+      ["--chrome", "--bare"],
+    ]) {
+      const launch = { command: "claude", args, env: { HOME: home } };
+      expect(
+        await discover(
+          { kind: "session", provider: "claude", env: { HOME: home }, launch },
+          lookup,
+          api,
+        ),
+      ).toEqual([]);
+      expect(await discover({ kind: "global", launch }, lookup, api)).toEqual([]);
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+describe("claude planLabel resolution", () => {
+  const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+  const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
+
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "usage-claude-plan-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function setupAccount(opts: {
+    token: string;
+    credentialSubscription?: string;
+    credentialTier?: string;
+    profile: {
+      account: { uuid: string; email?: string };
+      organization: {
+        uuid: string;
+        organization_type?: string | null;
+        rate_limit_tier?: string | null;
+      };
+    };
+  }) {
+    writeFileSync(
+      join(dir, ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: opts.token,
+          refreshToken: "rt_plan",
+          ...(opts.credentialSubscription !== undefined
+            ? { subscriptionType: opts.credentialSubscription }
+            : {}),
+          ...(opts.credentialTier !== undefined ? { rateLimitTier: opts.credentialTier } : {}),
+        },
+      }),
+    );
+    let currentProfile = opts.profile;
+    let now = Date.parse("2026-10-10T12:00:00Z");
+    const api = mockFetch(
+      new Map([
+        [PROFILE_URL, () => jsonResponse(currentProfile)],
+        [USAGE_URL, () => jsonResponse(makeClaudeResponse())],
+      ]),
+    );
+    const lookup = {
+      home: dir,
+      claudeHome: dir,
+      env: { HOME: dir },
+      platform: "linux" as const,
+      now: () => now,
+    };
+    return {
+      api,
+      lookup,
+      setProfile: (next: typeof opts.profile) => {
+        currentProfile = next;
+      },
+      advance: (ms: number) => {
+        now += ms;
+      },
+    };
+  }
+
+  it("prefers live /api/oauth/profile subscription over stale .credentials.json and refreshes after cache TTL", async () => {
+    const env = setupAccount({
+      token: "plan-refresh-token",
+      credentialSubscription: "max",
+      credentialTier: "default_claude_max_5x",
+      profile: {
+        account: { uuid: "acct-plan-1", email: "plan@example.test" },
+        organization: {
+          uuid: "org-plan-1",
+          organization_type: "claude_max",
+          rate_limit_tier: "default_claude_max_5x",
+        },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    expect(account).toBeDefined();
+    expect("plan" in account!).toBe(false);
+
+    const first = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(first).toMatchObject({ status: "available", planLabel: "Max 5x" });
+
+    env.setProfile({
+      account: { uuid: "acct-plan-1", email: "plan@example.test" },
+      organization: {
+        uuid: "org-plan-1",
+        organization_type: "claude_pro",
+        rate_limit_tier: "default_claude_ai",
+      },
+    });
+    env.advance(5 * 60_000);
+
+    const refreshed = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(refreshed).toMatchObject({ status: "available", planLabel: "Pro" });
+  });
+
+  it("does not mix stale credential rateLimitTier with live profile organization_type", async () => {
+    const env = setupAccount({
+      token: "plan-no-mix-token",
+      credentialSubscription: "max",
+      credentialTier: "default_claude_max_5x",
+      profile: {
+        account: { uuid: "acct-plan-2" },
+        organization: {
+          uuid: "org-plan-2",
+          organization_type: "claude_pro",
+          rate_limit_tier: null,
+        },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    const report = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Pro" });
+  });
+
+  it("omits non-multiplier rateLimitTier suffixes such as default_claude_ai while keeping multipliers", async () => {
+    writeClaudeCredentials(dir, "tier-pro-ai", "rt", "pro", "default_claude_ai");
+    const api = mockFetch(new Map([[USAGE_URL, () => jsonResponse(makeClaudeResponse())]]));
+    const proReport = await fetchUsage(credentialInput(dir), api);
+    expect(proReport).toMatchObject({ status: "available", planLabel: "Pro" });
+
+    writeClaudeCredentials(dir, "tier-max-20x", "rt", "max", "default_claude_max_20x");
+    const maxReport = await fetchUsage(credentialInput(dir), api);
+    expect(maxReport).toMatchObject({ status: "available", planLabel: "Max 20x" });
+  });
+
+  it("falls back to .credentials.json when /api/oauth/profile omits or sends non-claude organization_type", async () => {
+    const env = setupAccount({
+      token: "plan-fallback-token",
+      credentialSubscription: "max",
+      credentialTier: "default_claude_max_5x",
+      profile: {
+        account: { uuid: "acct-plan-3" },
+        organization: { uuid: "org-plan-3", organization_type: "api", rate_limit_tier: null },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    const report = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Max 5x" });
+  });
+
+  it("populates planLabel from /api/oauth/profile for harness stores without local subscription fields", async () => {
+    const piDir = join(dir, ".pi", "agent");
+    mkdirSync(piDir, { recursive: true });
+    writeFileSync(
+      join(piDir, "auth.json"),
+      JSON.stringify({ anthropic: { type: "oauth", access: "pi-plan-token" } }),
+    );
+    const api = mockFetch(
+      new Map([
+        [
+          PROFILE_URL,
+          () =>
+            jsonResponse({
+              account: { uuid: "acct-pi-1", email: "pi@example.test" },
+              organization: {
+                uuid: "org-pi-1",
+                organization_type: "claude_max",
+                rate_limit_tier: "default_claude_max_20x",
+              },
+            }),
+        ],
+        [USAGE_URL, () => jsonResponse(makeClaudeResponse())],
+      ]),
+    );
+    const lookup = {
+      home: dir,
+      claudeHome: join(dir, "missing"),
+      env: { HOME: dir },
+      platform: "linux" as const,
+    };
+
+    const accounts = await discover({ kind: "global" }, lookup, api);
+    expect(accounts).toHaveLength(1);
+    const report = await fetchUsage(accounts[0]!.input as UsageInput, api, lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Max 20x" });
+  });
 });

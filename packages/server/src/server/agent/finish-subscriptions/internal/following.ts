@@ -32,6 +32,12 @@ interface Options {
   limitMs: number;
   /** Work that will start the child's next turn by itself, read when a turn ends. */
   pendingWork(): readonly PendingWork[];
+  /** Whether the child currently has an in-flight turn (including starting turns). */
+  isTurnRunning?: () => boolean;
+  /** Fallback when an outcome did not carry its own stream-captured report snapshot. */
+  reportedToCaller?: () => boolean;
+  /** Called once a turn completes so a subsequent turn_started resets per-turn report state. */
+  onTurnCompleted?: () => void;
   reasonFor(result: FinishObservationResult): FinishNotificationReason;
 }
 
@@ -100,7 +106,7 @@ export function createFollowing(options: Options) {
      * own ended without reporting back. Only a followed child is decided again.
      */
     recheck() {
-      if (!since) return;
+      if (!since || options.isTurnRunning?.()) return;
       stale = true;
       wake?.();
     },
@@ -114,11 +120,17 @@ export function createFollowing(options: Options) {
         return { notice: { reason, result: outcome }, done: reason !== "needs permission" };
       // Before the prompt's turn ends, a work change says nothing about its outcome.
       if (outcome.workChanged && !since) return KEEP_WATCHING;
+      const reported = outcome.reportedToCaller ?? options.reportedToCaller?.() ?? false;
+      if (!outcome.workChanged) options.onTurnCompleted?.();
       const pendingWork = options.pendingWork();
-      if (!pendingWork.length) return { notice: { reason, result: outcome }, done: true };
+      if (!pendingWork.length)
+        return reported ? { done: true } : { notice: { reason, result: outcome }, done: true };
+      const wasFollowing = Boolean(since);
       if (!since) await follow();
-      // Work that changed but is still pending brings no new reply.
-      if (outcome.workChanged) return KEEP_WATCHING;
+      // Work that changed, a turn that already reported via send_agent_prompt, or a
+      // notification-only turn while already following needs no interim notice.
+      if (outcome.workChanged || reported || (wasFollowing && outcome.notificationOnly))
+        return KEEP_WATCHING;
       return { notice: { reason, result: outcome, pendingWork }, done: false };
     },
   };

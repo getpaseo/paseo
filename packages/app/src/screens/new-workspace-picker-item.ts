@@ -137,7 +137,11 @@ export function buildBranchPickerItems(details: readonly BranchPickerDetail[]): 
 export interface BaseRefCheckoutStatus {
   currentBranch: string | null;
   upstreamRef?: string | null;
+  defaultBaseRef?: string | null;
 }
+
+/** A fresh workspace starts from the repository default; a fork continues the source agent's branch. */
+export type WorkspaceStart = "fresh" | "fork";
 
 // Display only. The exact ref is what every request carries; this is just how a ref reads in
 // a row label, so "refs/remotes/origin/other-name" shows as "other-name".
@@ -166,25 +170,41 @@ function refQualifier(refName: string): string | null {
 // row, the trigger label, and the created ref all read this; computing it twice is how the
 // picker once showed local main while branching off something else.
 //
-// The upstream wins when the branch has one, because branching off the local ref silently
-// carries unpushed commits into the new workspace. The daemon sends the resolved ref rather
-// than a remote name, so a fork tracking upstream/main branches from upstream/main.
-export function defaultBasePickerItem(status: BaseRefCheckoutStatus): PickerItem | null {
+// A fresh workspace starts from the base the daemon creates worktrees from when none is named,
+// whatever branch the checkout happens to be on, so the app and MCP, CLI, and schedules agree. A
+// fork starts from the source agent's local branch, so it keeps the agent's unpushed commits.
+export function defaultBasePickerItem(
+  status: BaseRefCheckoutStatus,
+  start: WorkspaceStart,
+): PickerItem | null {
+  if (start === "fork") {
+    if (!status.currentBranch) return null;
+    return branchPickerItem(`refs/heads/${status.currentBranch}`, "local branch");
+  }
+  if (status.defaultBaseRef) {
+    return branchPickerItem(status.defaultBaseRef, "default branch");
+  }
+  return legacyDefaultBasePickerItem(status);
+}
+
+function branchPickerItem(refName: string, description: string): PickerItem {
+  // The row reads the ref, which can name a different branch than the one checked out.
+  const name = branchNameFromRef(refName);
+  return { kind: "branch", name, refName, accessibilityLabel: `${name}, ${description}` };
+}
+
+// COMPAT(checkoutDefaultBaseRef): added in v0.19.2, remove after 2027-06-05 once the daemon floor
+// sends defaultBaseRef. Older daemons report no default, so the base follows the current branch:
+// its upstream when it has one, because branching off the local ref silently carries unpushed
+// commits into the new workspace.
+function legacyDefaultBasePickerItem(status: BaseRefCheckoutStatus): PickerItem | null {
   const currentBranch = status.currentBranch;
   if (!currentBranch) return null;
   // COMPAT(checkoutUpstreamRef): added in v0.2.6, remove after 2027-02-01 once the daemon
   // floor sends upstreamRef. Daemons that predate it omit the field, which lands on the
   // local ref — the base those daemons always used.
-  const refName = status.upstreamRef ?? `refs/heads/${currentBranch}`;
-  // The upstream branch can be named differently from the local one, so the row reads the
-  // ref rather than the branch the user happens to be on.
-  const name = branchNameFromRef(refName);
-  return {
-    kind: "branch",
-    name,
-    refName,
-    accessibilityLabel: status.upstreamRef ? `${name}, upstream branch` : `${name}, local branch`,
-  };
+  if (status.upstreamRef) return branchPickerItem(status.upstreamRef, "upstream branch");
+  return branchPickerItem(`refs/heads/${currentBranch}`, "local branch");
 }
 
 export function pickerItemToCheckoutRequest(

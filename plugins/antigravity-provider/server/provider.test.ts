@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAntigravityProvider } from "./provider.js";
@@ -31,6 +32,112 @@ it("uses clean agy acp command without --disable-telemetry and on_demand catalog
   const provider = createAntigravityProvider();
   expect(provider.command).toEqual(["agy", "acp"]);
   expect(provider.catalogRefresh).toBe("on_demand");
+});
+
+it("does not reuse a catalog cached before its modes carried permissionTier and icons", async () => {
+  const { launch } = await launchAgent("");
+  const options = { scope: "global" as const, force: false, launch };
+  const unclassified = runAcpProvider({
+    id: "antigravity",
+    label: "Antigravity",
+    command: ["agy", "acp"],
+  });
+  const baseKey = await unclassified.getCatalogCacheKey!(options);
+  const key = await createAntigravityProvider().getCatalogCacheKey!(options);
+  expect(key).toBeDefined();
+  expect(key).not.toBe(baseKey);
+  expect(key).not.toBe(`mode-tiers:2:${baseKey}`);
+  expect(await createAntigravityProvider().getCatalogCacheKey!(options)).toBe(key);
+});
+
+it("decorates discovered and session modes with explicit permissionTier, icons, and neutral colorTier on auto", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const configOptions = [
+      { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini",
+        options: [{ value: "gemini", name: "Gemini" }] },
+      { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "plan", name: "Plan" },
+          { value: "accept-edits", name: "Accept Edits" },
+          { value: "auto", name: "Auto" },
+          { value: "unknown-future", name: "Unknown Future" },
+        ] },
+    ];
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+      else if (method === "session/new") {
+        send({ id, result: { sessionId: "native", configOptions } });
+        send({ method: "session/update", params: { sessionId: "native", update: {
+          sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  const assertDecoratedModes = (modes: readonly unknown[]) => {
+    expect(modes).toEqual([
+      { id: "default", label: "Default", permissionTier: "safe", icon: "Shield" },
+      { id: "plan", label: "Plan", permissionTier: "safe", icon: "ShieldEllipsis" },
+      { id: "accept-edits", label: "Accept Edits", permissionTier: "moderate", icon: "ShieldPlus" },
+      {
+        id: "auto",
+        label: "Auto",
+        permissionTier: "dangerous",
+        isUnattended: false,
+        icon: "ShieldAlert",
+      },
+      { id: "unknown-future", label: "Unknown Future" },
+      {
+        id: "full-access",
+        label: "Full access",
+        description: "Approve tool requests without asking.",
+        icon: "ShieldOff",
+        colorTier: "dangerous",
+        permissionTier: "dangerous",
+        isUnattended: true,
+      },
+    ]);
+  };
+  try {
+    await connection.send({ type: "catalog", requestId: "catalog", cwd: directory });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "catalog" || event.type === "request.failed"),
+      )
+      .toMatchObject({ type: "catalog" });
+    const catalogEvent = events.find((event) => event.type === "catalog");
+    if (catalogEvent?.type !== "catalog") throw new Error("Expected catalog event");
+    assertDecoratedModes(catalogEvent.catalog.modes);
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.config" || event.type === "request.failed"),
+      )
+      .toMatchObject({ type: "session.config" });
+    const configEvent = events.find((event) => event.type === "session.config");
+    if (configEvent?.type !== "session.config") throw new Error("Expected session.config event");
+    assertDecoratedModes(configEvent.config.modes);
+  } finally {
+    await connection.close();
+  }
 });
 
 it("rejects agy versions older than 1.5.1 without spawning agy acp", async () => {
@@ -1226,3 +1333,417 @@ it("advertises form elicitation and bridges Antigravity ask_question into a ques
     await connection.close();
   }
 });
+
+it("marks a turn failed when agy streams a silent agent executor error and resolves with end_turn", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let turn = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "native", configOptions: [
+            { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+              options: [{ value: "default", name: "Default" }] },
+          ] } });
+          send({ method: "session/update", params: { sessionId: "native", update: {
+            sessionUpdate: "available_commands_update", availableCommands: [],
+          } } });
+          break;
+        case "session/prompt":
+          turn += 1;
+          if (turn === 1) {
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "\\n⚠ agent executor error: expected pending tool step at index 67, got status CORTEX_STEP_STATUS_DONE\\n" },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+          } else if (turn === 2) {
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Checking files." },
+            } } });
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "\\n⚠ agent executor error: generating and executing: Error 404, Message: model not exist, Status: NOT_FOUND, Details: []\\n" },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+          } else if (turn === 3) {
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "\\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\\n" },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+          } else {
+            send({ method: "session/update", params: { sessionId: params.sessionId, update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "I investigated:\\n⚠ agent executor error: expected pending tool step at index 67, got status CORTEX_STEP_STATUS_DONE\\nRoot cause is fixed.",
+              },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+          }
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const provider = createAntigravityProvider();
+  const connection = await provider.connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "agy-exec-err",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events.find((event) => event.type === "session.ready"), { timeout: 3_000 })
+      .toBeDefined();
+
+    // Turn 1: standalone executor error chunk -> failed
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "agy-exec-err",
+      prompt: {
+        clientMessageId: "exec-err-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "run step" }] },
+      },
+    });
+    await expect
+      .poll(
+        () =>
+          events.find(
+            (event) =>
+              event.type === "session.turn" &&
+              event.turnId === "acp:exec-err-1" &&
+              event.state !== "started",
+          ),
+        { timeout: 3_000 },
+      )
+      .toEqual({
+        type: "session.turn",
+        sessionId: "agy-exec-err",
+        turnId: "acp:exec-err-1",
+        state: "failed",
+        error: {
+          message:
+            "agent executor error: expected pending tool step at index 67, got status CORTEX_STEP_STATUS_DONE",
+        },
+      });
+
+    // Turn 2: prose chunk followed by executor error chunk -> failed
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "agy-exec-err",
+      prompt: {
+        clientMessageId: "exec-err-2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "stream crash" }] },
+      },
+    });
+    await expect
+      .poll(
+        () =>
+          events.find(
+            (event) =>
+              event.type === "session.turn" &&
+              event.turnId === "acp:exec-err-2" &&
+              event.state !== "started",
+          ),
+        { timeout: 3_000 },
+      )
+      .toEqual({
+        type: "session.turn",
+        sessionId: "agy-exec-err",
+        turnId: "acp:exec-err-2",
+        state: "failed",
+        error: {
+          message:
+            "agent executor error: generating and executing: Error 404, Message: model not exist, Status: NOT_FOUND, Details: []",
+        },
+      });
+
+    // Turn 3: executor construction error chunk -> failed
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "agy-exec-err",
+      prompt: {
+        clientMessageId: "exec-err-3",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "missing model" }] },
+      },
+    });
+    await expect
+      .poll(
+        () =>
+          events.find(
+            (event) =>
+              event.type === "session.turn" &&
+              event.turnId === "acp:exec-err-3" &&
+              event.state !== "started",
+          ),
+        { timeout: 3_000 },
+      )
+      .toEqual({
+        type: "session.turn",
+        sessionId: "agy-exec-err",
+        turnId: "acp:exec-err-3",
+        state: "failed",
+        error: {
+          message:
+            "failed to construct executor: plan model not specified; you must specify a valid model",
+        },
+      });
+
+    // Turn 4: multi-line explanation quoting the error -> completed
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "agy-exec-err",
+      prompt: {
+        clientMessageId: "exec-prose-3",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "explain error" }] },
+      },
+    });
+    await expect
+      .poll(
+        () =>
+          events.find(
+            (event) =>
+              event.type === "session.turn" &&
+              event.turnId === "acp:exec-prose-3" &&
+              event.state !== "started",
+          ),
+        { timeout: 3_000 },
+      )
+      .toEqual({
+        type: "session.turn",
+        sessionId: "agy-exec-err",
+        turnId: "acp:exec-prose-3",
+        state: "completed",
+      });
+  } finally {
+    await connection.close();
+  }
+});
+
+it.each([
+  {
+    scenario: "an error frame without its leading newline",
+    chunks: ["⚠ agent executor error: execution failed"],
+    stopReason: "end_turn",
+    expected: { state: "failed", error: { message: "agent executor error: execution failed" } },
+  },
+  {
+    scenario: "a trailing error frame split across chunks",
+    chunks: ["Checking files.", "\n⚠ agent executor ", "error: execution failed\n"],
+    stopReason: "end_turn",
+    expected: { state: "failed", error: { message: "agent executor error: execution failed" } },
+  },
+  {
+    scenario: "a quoted error that starts its own chunk mid-line",
+    chunks: ["The log said ", "⚠ agent executor error: example only"],
+    stopReason: "end_turn",
+    expected: { state: "completed" },
+  },
+  {
+    scenario: "a reply after the error frame",
+    chunks: ["\n⚠ agent executor error: execution failed\n", "Recovered."],
+    stopReason: "end_turn",
+    expected: { state: "completed" },
+  },
+  {
+    scenario: "a cancelled prompt",
+    chunks: ["\n⚠ agent executor error: execution failed\n"],
+    stopReason: "cancelled",
+    expected: { state: "canceled" },
+  },
+])("settles a prompt with $scenario", async ({ chunks, stopReason, expected }) => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") {
+        send({ id, result: { protocolVersion: 1 } });
+      } else if (method === "session/new") {
+        send({ id, result: { sessionId: "native", configOptions: [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }] }] } });
+        send({ method: "session/update", params: { sessionId: "native", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/prompt") {
+        for (const text of ${JSON.stringify(chunks)}) {
+          send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+        }
+        send({ id, result: { stopReason: ${JSON.stringify(stopReason)} } });
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "frame",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect.poll(() => events.some((event) => event.type === "session.ready")).toBe(true);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "frame",
+      prompt: {
+        clientMessageId: "prompt",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "go" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.turn" && event.state !== "started"),
+      )
+      .toMatchObject(expected);
+  } finally {
+    await connection.close();
+  }
+});
+
+const childCallId = "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906";
+
+// Replays agy 1.5.21: a subagent's approval-gated run_command is relayed onto the parent session
+// while the parent streams Markdown, splitting a link and a code span.
+const relayingAgent = `
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const update = (update) => send({ method: "session/update", params: { sessionId: "agy-parent", update } });
+    const child = ${JSON.stringify(childCallId)};
+    let promptId = null;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.method === "initialize") {
+        send({ id: message.id, result: { protocolVersion: 1 } });
+      } else if (message.method === "session/new") {
+        send({ id: message.id, result: { sessionId: "agy-parent", modes: {
+          currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+        } } });
+        update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+      } else if (message.method === "session/prompt") {
+        promptId = message.id;
+        update({ sessionUpdate: "tool_call", toolCallId: "call_14389259621460517779", name: "invoke_subagent",
+          title: "Invoke subagent", kind: "other", status: "in_progress", rawInput: { Prompt: "check host" } });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compare against [local.txt](file:///tmp/agy-probe-1" } });
+        update({ sessionUpdate: "tool_call", toolCallId: child, name: "run_command", title: "Run cat /etc/hostname",
+          kind: "execute", status: "pending", rawInput: { CommandLine: "cat /etc/hostname" } });
+        send({ id: "permission-1", method: "session/request_permission", params: {
+          sessionId: "agy-parent",
+          toolCall: { toolCallId: child },
+          options: [
+            { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+            { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+          ],
+        } });
+      } else if (message.id === "permission-1") {
+        update({ sessionUpdate: "tool_call_update", toolCallId: child, status: "in_progress" });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "1541/local.txt) after \`SIG" } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: child, status: "completed",
+          rawOutput: { output: "host\\n", exit_code: 0 } });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "INT\`." } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "call_14389259621460517779", status: "completed" });
+        send({ id: promptId, result: { stopReason: "end_turn" } });
+      } else if (message.method === "session/set_mode" || message.method === "session/close") {
+        send({ id: message.id, result: {} });
+      }
+    });
+  `;
+
+it.each([
+  { mode: "full-access", asks: false },
+  { mode: "default", asks: true },
+])(
+  "keeps relayed subagent tool calls off the parent timeline in $mode mode",
+  async ({ mode, asks }) => {
+    const { directory, launch } = await launchAgent(relayingAgent);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open",
+        sessionId: "parent",
+        history: "skip",
+        config: { cwd: directory, mode, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "parent",
+        prompt: {
+          clientMessageId: "turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Delegate and explain" }] },
+        },
+      });
+      if (asks) {
+        await expect
+          .poll(() => events.find((event) => event.type === "session.permission"))
+          .toMatchObject({
+            request: { detail: { type: "shell", command: "cat /etc/hostname" } },
+          });
+        const permission = events.find((event) => event.type === "session.permission");
+        if (permission?.type !== "session.permission") throw new Error("Expected permission");
+        await connection.send({
+          type: "session.permission",
+          sessionId: "parent",
+          permissionId: permission.request.id,
+          response: { behavior: "allow" },
+        });
+      }
+      await expect
+        .poll(() =>
+          events.find((event) => event.type === "session.turn" && event.state !== "started"),
+        )
+        .toMatchObject({ state: "completed" });
+
+      expect(events.some((event) => event.type === "session.permission")).toBe(asks);
+      const items = events.flatMap((event) => (event.type === "timeline.item" ? [event.item] : []));
+      const messages = new Map<string, string>();
+      for (const item of items)
+        if (item.type === "assistant_message") messages.set(item.id, item.text);
+      expect([...messages.values()]).toEqual([
+        "Compare against [local.txt](file:///tmp/agy-probe-11541/local.txt) after `SIGINT`.",
+      ]);
+      expect(
+        new Set(items.flatMap((item) => (item.type === "tool_call" ? [item.callId] : []))),
+      ).toEqual(new Set(["call_14389259621460517779"]));
+    } finally {
+      await connection.close();
+    }
+  },
+);

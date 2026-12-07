@@ -398,11 +398,11 @@ describe("OpenCode v2 requests that OpenCode dropped", () => {
       if (state.dropped)
         // The client reports a failed response as a transport error caused by Paseo's check.
         throw new ClientError("Transport", {
-          cause: new OpenCodeHttpError(
-            `/api/session/${input.sessionID}/permission/${input.requestID}/reply`,
-            404,
-            false,
-          ),
+          cause: new OpenCodeHttpError({
+            operation: `/api/session/${input.sessionID}/permission/${input.requestID}/reply`,
+            status: 404,
+            html: false,
+          }),
         });
       state.dropped = true;
     };

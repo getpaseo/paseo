@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WorkspaceRenameModal } from "@/workspace-rename";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
+import { useActionHandler } from "@/actions";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-
-const WORKSPACE_RENAME_ACTIONS: readonly KeyboardActionId[] = ["workspace.rename"];
 
 /**
  * The rename dialog used to live only on the sidebar row, so it was unreachable whenever that row
@@ -44,13 +41,12 @@ export function WorkspaceRenameHost() {
   // lands the dialog behind it, and on web the palette's teardown steals focus back from the
   // input. Wait a frame. (The caller has already cleared the focus-restore element.)
   const handle = useCallback(() => {
-    if (!fields) return false;
+    if (!fields) return { handled: false } as const;
     cancelPendingOpen();
     openFrameRef.current = requestAnimationFrame(() => {
       openFrameRef.current = null;
       setIsOpen(true);
     });
-    return true;
   }, [cancelPendingOpen, fields]);
 
   const handleClose = useCallback(() => {
@@ -64,12 +60,8 @@ export function WorkspaceRenameHost() {
     setIsOpen(false);
   }, [cancelPendingOpen, serverId, routeWorkspaceId]);
 
-  useKeyboardActionHandler({
-    handlerId: "workspace-rename-global",
-    actions: WORKSPACE_RENAME_ACTIONS,
+  useActionHandler("paseo/workspace.rename", handle, {
     enabled: serverId !== null && fields !== null,
-    priority: 0,
-    handle,
   });
 
   const workspace = useMemo(

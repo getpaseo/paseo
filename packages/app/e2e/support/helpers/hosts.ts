@@ -1,7 +1,9 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildSeededHost } from "./daemon-registry";
+import { expectAppRoute } from "./route-assertions";
 import { clickSettingsBackToWorkspace, openClientHostSettings } from "./settings";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
@@ -150,6 +152,18 @@ export async function waitForConnectedHost(
   await expect(host).not.toBeVisible();
 }
 
+/** The cog beside Add host in the sidebar host picker. */
+export function manageHostsButton(page: Page): Locator {
+  return page.getByRole("button", { name: "Manage hosts", exact: true });
+}
+
+/** Settings is on the Hosts screen and the picker that led there is gone. */
+export async function expectHostsSettingsOpen(page: Page): Promise<void> {
+  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
+  await expect(page.getByTestId("client-hosts-section")).toBeVisible();
+  await expect(manageHostsButton(page)).toHaveCount(0);
+}
+
 export async function openSidebarDisplayPreferences(page: Page): Promise<void> {
   await page.getByTestId("sidebar-display-preferences-menu").click();
   await expect(page.getByTestId("sidebar-display-preferences-content")).toBeVisible({
@@ -287,6 +301,20 @@ export async function expectHostAppearancePreview(
     "stroke",
     identityForeground(input.color, "light"),
   );
+}
+
+export async function expectHostSelectorStatusIcon(
+  trigger: Locator,
+  options?: { color?: IdentityColorName },
+): Promise<void> {
+  const icon = trigger.getByTestId("host-status-icon");
+  await expect(icon).toBeVisible({ timeout: 15_000 });
+  await expect(icon.getByTestId("host-status-icon-dot")).toBeVisible();
+  const svg = icon.locator("svg");
+  await expect(svg).toBeVisible();
+  if (options?.color) {
+    await expect(svg).toHaveAttribute("stroke", identityForeground(options.color, "light"));
+  }
 }
 
 // The auto-seed fixture rewrites the host registry on every navigation. Setting the
