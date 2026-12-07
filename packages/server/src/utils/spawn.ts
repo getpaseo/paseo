@@ -7,10 +7,11 @@ import {
 import {
   createExternalCommandProcessEnv,
   stripAppImageRuntimeEnv,
+  stripLinuxDesktopRuntimeEnv,
   type ProcessEnvRecord,
 } from "../server/paseo-env.js";
 
-export { stripAppImageRuntimeEnv };
+export { stripAppImageRuntimeEnv, stripLinuxDesktopRuntimeEnv };
 
 interface ExternalEnvOptions {
   baseEnv?: ProcessEnvRecord;

@@ -2,12 +2,13 @@ import { useCallback, useMemo, useState, type ReactElement, type ReactNode } fro
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check } from "lucide-react-native";
-import { getModeVisuals, type AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import Check from "lucide-react-native/icons/check";
 import type { AgentMode } from "@getpaseo/protocol/agent-types";
+import { isUnattendedMode } from "./mode";
 import { getAgentModeOptionIcon } from "@/agent-controls/icons";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import {
+  ListSettingsRows,
   SettingsCard,
   SettingsDetailRow,
   SettingsSection,
@@ -19,6 +20,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView as SheetScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { SteppedSlider, type SteppedSliderOption } from "@/components/ui/stepped-slider";
+import { TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { isNative } from "@/constants/platform";
 import { ICON_SIZE } from "@/styles/theme";
 import {
@@ -85,17 +87,19 @@ export function AgentSheetHome({
     >
       {/* Themed insets sit on a View: the sheet scroller drops a themed contentContainerStyle on web. */}
       <View style={styles.content}>
-        <View style={styles.block}>{topCard}</View>
-        {blocks.map((block) => (
-          <HomeBlock
-            key={blockKey(block)}
-            block={block}
-            modeControl={modeControl}
-            disabled={disabled}
-            onOpenSelect={onOpenSelect}
-          />
-        ))}
-        {footer}
+        <ListSettingsRows>
+          <View style={styles.block}>{topCard}</View>
+          {blocks.map((block) => (
+            <HomeBlock
+              key={blockKey(block)}
+              block={block}
+              modeControl={modeControl}
+              disabled={disabled}
+              onOpenSelect={onOpenSelect}
+            />
+          ))}
+          {footer}
+        </ListSettingsRows>
       </View>
     </SheetScrollView>
   );
@@ -275,13 +279,14 @@ function PillsControl({ item, disabled }: { item: SelectItem; disabled: boolean 
   const handleChange = useCallback((value: string) => run(() => item.onChange(value)), [item, run]);
   return (
     <View style={styles.pills}>
-      <SegmentedControl
-        options={options}
-        value={item.value}
-        onValueChange={handleChange}
-        wrap
-        testID={item.testID}
-      />
+      <SheetScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillsScroll}>
+        <SegmentedControl
+          options={options}
+          value={item.value}
+          onValueChange={handleChange}
+          testID={item.testID}
+        />
+      </SheetScrollView>
     </View>
   );
 }
@@ -414,16 +419,6 @@ function findSelectedMode(modeControl: AgentModeControlValue): AgentMode | null 
     modeControl.modeOptions[0] ??
     null
   );
-}
-
-/** A mode that runs tools without asking reads in the warning colour, so it is never picked by accident. */
-function isUnattendedMode(
-  mode: AgentMode,
-  provider: string,
-  providerDefinitions: AgentProviderDefinition[],
-): boolean {
-  const tier = getModeVisuals(provider, mode.id, providerDefinitions)?.colorTier ?? mode.colorTier;
-  return tier === "dangerous";
 }
 
 /** One of the agent's modes, picked in place. */
@@ -636,6 +631,9 @@ const styles = StyleSheet.create((theme) => ({
   pills: {
     padding: theme.spacing[2],
   },
+  pillsScroll: {
+    flexGrow: 0,
+  },
   sliderCard: {
     paddingHorizontal: theme.spacing[4],
     paddingTop: theme.spacing[3],
@@ -663,7 +661,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   radioRow: {
-    minHeight: 44,
+    minHeight: TOUCH_TARGET,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: theme.spacing[4],

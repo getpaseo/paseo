@@ -9,6 +9,7 @@ import {
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
+import { isWorkspaceTabDraftKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
@@ -17,9 +18,11 @@ import {
   editDraftRecordText,
   collectReferencedAttachmentIdsFromState,
   DRAFT_STORE_VERSION,
+  DraftStoreStateSchema,
   isAttachmentMetadata,
   isCanonicalDraftInput,
   isLegacyDraftImage,
+  mergeDraftStoreStates,
   normalizeComposerAttachment,
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
@@ -28,6 +31,7 @@ import {
   type DraftRecord,
   type DraftStoreState,
 } from "./state";
+import { isWeb } from "@/constants/platform";
 import {
   migrateDraftInput,
   migratePersistedState,
@@ -37,12 +41,14 @@ import {
 import { createDraftPersistStorage } from "./persistence";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
 
 export type { DraftInput, DraftLifecycleState } from "./state";
 
 interface DraftStoreActions {
+  getDraftRevision: (draftKey: string) => number;
   getDraftInput: (draftKey: string) => DraftInput | undefined;
   hydrateDraftInput: (input: { draftKey: string }) => Promise<DraftInput | undefined>;
   saveDraftInput: (input: { draftKey: string; draft: DraftInput }) => void;
@@ -51,6 +57,8 @@ interface DraftStoreActions {
     draftKey: string;
     update: (current: DraftInput) => DraftInput;
   }) => void;
+  stageDraftText: (input: { draftKey: string; text: string }) => void;
+  flushDraftText: (draftKey: string) => void;
   editDraftText: (input: { draftKey: string; text: string }) => void;
   /**
    * Sets the text on behalf of something other than the input, which then shows it. Use
@@ -62,6 +70,7 @@ interface DraftStoreActions {
     draftKey: string;
     lifecycle?: Exclude<DraftLifecycleState, "active">;
   }) => void;
+  discardOrphanedWorkspaceDrafts: (openDraftKeys: ReadonlySet<string>) => boolean;
   /** Plugin metadata the draft will create its agent with; see `composer/draft/metadata`. */
   patchDraftMetadata: (input: { draftKey: string; patch: Record<string, JsonValue> }) => void;
   clearDraftMetadata: (input: { draftKey: string }) => void;
@@ -86,6 +95,20 @@ interface DraftStoreRuntimeState {
 }
 
 type DraftStore = DraftStoreState & DraftStoreRuntimeState & DraftStoreActions;
+
+export function hasUnsavedDraft(state: DraftStoreState, draftKey: string): boolean {
+  const record = state.drafts[draftKey];
+  return record?.lifecycle === "active" && hasDraftContent(record.input);
+}
+
+const stagedDraftText = new Map<string, AfterPaintPublication<string>>();
+
+function cancelStagedDraftText(draftKey: string): void {
+  stagedDraftText.get(draftKey)?.cancel();
+  stagedDraftText.delete(draftKey);
+}
+
+const DRAFT_STORE_STORAGE_KEY = "paseo-drafts";
 
 let gcScheduled = false;
 const draftPersistStorage = createDraftPersistStorage(
@@ -186,7 +209,6 @@ async function runAttachmentGc(): Promise<void> {
 
   const sessions = useSessionStore.getState().sessions;
   for (const session of Object.values(sessions)) {
-    collectQueuedMessageAttachmentIds(session, referencedIds);
     collectStreamUserImageIds(session.agentStreamTail, referencedIds);
     collectStreamUserImageIds(session.agentStreamHead, referencedIds);
   }
@@ -207,21 +229,6 @@ async function runAttachmentGc(): Promise<void> {
     await garbageCollectAttachments({ referencedIds });
   } catch (error) {
     console.warn("[DraftStore] Attachment garbage collection failed", error);
-  }
-}
-
-function collectQueuedMessageAttachmentIds(
-  session: SessionState,
-  referencedIds: Set<string>,
-): void {
-  for (const queue of session.queuedMessages.values()) {
-    for (const queuedMessage of queue) {
-      for (const attachment of queuedMessage.attachments) {
-        if (attachment.kind === "image") {
-          referencedIds.add(attachment.metadata.id);
-        }
-      }
-    }
   }
 }
 
@@ -281,6 +288,11 @@ export const useDraftStore = create<DraftStore>()(
       attachmentFocusRequestByDraftKey: {},
       textReplacementRequestByDraftKey: {},
       metadataByDraftKey: {},
+
+      getDraftRevision: (draftKey) => {
+        get().flushDraftText(draftKey);
+        return get().drafts[draftKey]?.version ?? 0;
+      },
 
       getDraftInput: (draftKey) => {
         const record = get().drafts[draftKey];
@@ -344,12 +356,28 @@ export const useDraftStore = create<DraftStore>()(
       },
 
       updateDraftInput: ({ draftKey, update }) => {
+        get().flushDraftText(draftKey);
         const next = update(get().getDraftInput(draftKey) ?? { text: "", attachments: [] });
         if (hasDraftContent(next)) get().saveDraftInput({ draftKey, draft: next });
         else get().clearDraftInput({ draftKey, lifecycle: "abandoned" });
       },
 
+      stageDraftText: ({ draftKey, text }) => {
+        let publication = stagedDraftText.get(draftKey);
+        if (!publication) {
+          publication = new AfterPaintPublication((stagedText) => {
+            stagedDraftText.delete(draftKey);
+            get().editDraftText({ draftKey, text: stagedText });
+          });
+          stagedDraftText.set(draftKey, publication);
+        }
+        publication.stage(text);
+      },
+
+      flushDraftText: (draftKey) => stagedDraftText.get(draftKey)?.flush(),
+
       editDraftText: ({ draftKey, text }) => {
+        cancelStagedDraftText(draftKey);
         set((state) => {
           const previous = state.drafts[draftKey];
           const next = editDraftRecordText(previous, text, Date.now());
@@ -389,6 +417,7 @@ export const useDraftStore = create<DraftStore>()(
       },
 
       clearDraftInput: ({ draftKey, lifecycle }) => {
+        cancelStagedDraftText(draftKey);
         set((state) => {
           const existing = state.drafts[draftKey];
           if (!existing) {
@@ -413,6 +442,35 @@ export const useDraftStore = create<DraftStore>()(
         });
 
         scheduleAttachmentGc();
+      },
+
+      discardOrphanedWorkspaceDrafts: (openDraftKeys) => {
+        const { drafts } = get();
+        const nowMs = Date.now();
+        let changed = false;
+        const nextDrafts: Record<string, DraftRecord> = { ...drafts };
+        for (const [key, record] of Object.entries(drafts)) {
+          if (
+            record.lifecycle !== "active" ||
+            !isWorkspaceTabDraftKey(key) ||
+            openDraftKeys.has(key)
+          ) {
+            continue;
+          }
+          const tombstone = applyClearDraftRecord({
+            record,
+            lifecycle: "abandoned",
+            nowMs,
+          });
+          if (tombstone) {
+            nextDrafts[key] = tombstone;
+            changed = true;
+          }
+        }
+        if (!changed) return false;
+        set({ drafts: nextDrafts });
+        scheduleAttachmentGc();
+        return true;
       },
 
       patchDraftMetadata: ({ draftKey, patch }) => {
@@ -486,7 +544,7 @@ export const useDraftStore = create<DraftStore>()(
       },
     }),
     {
-      name: "paseo-drafts",
+      name: DRAFT_STORE_STORAGE_KEY,
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
       partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
@@ -497,10 +555,105 @@ export const useDraftStore = create<DraftStore>()(
         }),
       onRehydrateStorage: () => {
         return () => {
-          void migrateAllLegacyDrafts();
-          scheduleAttachmentGc();
+          void migrateAllLegacyDrafts().finally(() => {
+            scheduleAttachmentGc();
+          });
         };
       },
     },
   ),
 );
+
+function parsePersistedDraftEnvelope(rawValue: string | null): DraftStoreState | null {
+  if (!rawValue) {
+    return null;
+  }
+  let parsedEnvelope: unknown;
+  try {
+    parsedEnvelope = JSON.parse(rawValue);
+  } catch {
+    return null;
+  }
+  if (
+    typeof parsedEnvelope !== "object" ||
+    parsedEnvelope === null ||
+    !("version" in parsedEnvelope) ||
+    parsedEnvelope.version !== DRAFT_STORE_VERSION ||
+    !("state" in parsedEnvelope)
+  ) {
+    return null;
+  }
+  const parsedState = DraftStoreStateSchema.safeParse(parsedEnvelope.state);
+  return parsedState.success ? parsedState.data : null;
+}
+
+/**
+ * Merges a serialized `paseo-drafts` payload written by another window/tab into
+ * this window's draft store so drafts and their active attachment references stay
+ * intact even if the originating window closes.
+ */
+export function applyPersistedDraftStorageUpdate(rawValue: string | null): boolean {
+  const incoming = parsePersistedDraftEnvelope(rawValue);
+  if (!incoming) {
+    return false;
+  }
+
+  // Flush any locally staged keystrokes for keys present in the incoming update so
+  // recent typing is compared at its current timestamp instead of being overwritten.
+  for (const draftKey of Object.keys(incoming.drafts)) {
+    if (stagedDraftText.has(draftKey)) {
+      useDraftStore.getState().flushDraftText(draftKey);
+    }
+  }
+
+  const state = useDraftStore.getState();
+  const current: DraftStoreState = {
+    drafts: state.drafts,
+    createModalDraft: state.createModalDraft,
+  };
+  const merged = mergeDraftStoreStates(current, incoming);
+  if (merged === current) {
+    return false;
+  }
+
+  let nextTextReplacementRequests = state.textReplacementRequestByDraftKey;
+  let textReplacementChanged = false;
+  for (const [draftKey, nextRecord] of Object.entries(merged.drafts)) {
+    const previousRecord = current.drafts[draftKey];
+    if (previousRecord === nextRecord) {
+      continue;
+    }
+    const previousText = previousRecord?.lifecycle === "active" ? previousRecord.input.text : "";
+    const nextText = nextRecord.lifecycle === "active" ? nextRecord.input.text : "";
+    if (previousText !== nextText) {
+      cancelStagedDraftText(draftKey);
+      if (!textReplacementChanged) {
+        nextTextReplacementRequests = { ...state.textReplacementRequestByDraftKey };
+        textReplacementChanged = true;
+      }
+      nextTextReplacementRequests[draftKey] = (nextTextReplacementRequests[draftKey] ?? 0) + 1;
+    }
+  }
+
+  useDraftStore.setState({
+    drafts: merged.drafts,
+    createModalDraft: merged.createModalDraft,
+    ...(textReplacementChanged
+      ? { textReplacementRequestByDraftKey: nextTextReplacementRequests }
+      : {}),
+  });
+  scheduleAttachmentGc();
+  return true;
+}
+
+if (isWeb && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== DRAFT_STORE_STORAGE_KEY) {
+      return;
+    }
+    applyPersistedDraftStorageUpdate(event.newValue);
+  });
+  window.addEventListener("pagehide", () => {
+    void flushDraftPersistStorage();
+  });
+}

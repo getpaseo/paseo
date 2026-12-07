@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z, type ZodType } from "zod";
-import { ProviderLaunchSchema } from "./provider.js";
+import { ProviderLaunchSchema, type ProviderLaunch } from "./provider.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
 export interface UsageWindow {
@@ -57,7 +57,15 @@ export type UsageReport =
       details?: UsageDetail[];
     }
   | { status: "unavailable"; problem: UsageProblem }
-  | { status: "error"; error: string };
+  | {
+      status: "error";
+      error: string;
+      /**
+       * ISO time when fetching again can succeed, such as when a vendor's rate limit ends. Paseo
+       * does not call `fetch` for this account before then, except when the user selects Refresh.
+       */
+      retryAt?: string;
+    };
 
 export interface UsageAccount {
   /** Stable across token rotation; [A-Za-z0-9._-]{1,128}. Never a credential or raw email. */
@@ -69,6 +77,12 @@ export interface UsageAccount {
   provider?: string;
   /** Store locator, opaque to the daemon. */
   input: JsonValue;
+  /**
+   * Optional usage report already obtained during discovery (for CLI-backed sources whose
+   * discovery command returns full quota data). Consumed only by the current discovery-to-fetch
+   * pass; standalone refreshes still call `fetch` live.
+   */
+  report?: UsageReport;
 }
 
 export const UsageScopeSchema = z.discriminatedUnion("kind", [
@@ -92,6 +106,13 @@ export interface UsageSourceRegistration {
   /** Provider IDs associated with this source, used as a hint for default visibility. */
   providers?: readonly string[];
   input: ZodType;
+  /**
+   * When Paseo calls `fetch`. "automatic" (the default) fetches when a client lists usage and
+   * refreshes the result every few minutes. "manual" fetches only when the user selects Refresh:
+   * lists show the last result, or a prompt to refresh before the first one, and a failure is
+   * not retried. Use it when each fetch costs the user something, such as a vendor's quota check.
+   */
+  refresh?: "automatic" | "manual";
   /** Accounts for this scope only. The same key in any scope identifies the same account. */
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   /** Re-reads the login store; never writes it. */
@@ -215,4 +236,53 @@ export function hashAccountKey(value: string): string {
 
 export function unavailable(problem: UsageProblem): UsageReport {
   return { status: "unavailable", problem };
+}
+
+export interface WrapperLaunchCheckInput {
+  readonly launch: Pick<ProviderLaunch, "command" | "args"> | undefined;
+  readonly expectedBinary: string;
+  /**
+   * CLI flags that isolate configuration, profile, endpoint, or credentials from
+   * the binary's default local store. Long flags (`--name`) match `--name` and
+   * `--name=value`; short flags (`-x`) match `-x`, `-xvalue`, and `-x=value`.
+   */
+  readonly isolatingFlags?: readonly string[];
+}
+
+function matchesIsolatingFlag(arg: string, isolatingFlags: readonly string[]): boolean {
+  for (const flag of isolatingFlags) {
+    if (flag.startsWith("--")) {
+      if (arg === flag || arg.startsWith(`${flag}=`)) return true;
+    } else if (flag.startsWith("-") && flag.length === 2) {
+      if (arg === flag || arg.startsWith(flag)) return true;
+    } else if (arg === flag) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a provider launch invokes a different executable than `expectedBinary`
+ * (such as a wrapper script) or passes an isolating flag before `--`.
+ */
+export function isWrapperLaunch({
+  launch,
+  expectedBinary,
+  isolatingFlags,
+}: WrapperLaunchCheckInput): boolean {
+  if (!launch) return false;
+  const command = launch.command.trim();
+  if (!command) return false;
+  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
+  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (stem !== expectedBinary.toLowerCase()) return true;
+
+  if (!isolatingFlags?.length) return false;
+
+  for (const arg of launch.args) {
+    if (arg === "--") break;
+    if (matchesIsolatingFlag(arg, isolatingFlags)) return true;
+  }
+  return false;
 }

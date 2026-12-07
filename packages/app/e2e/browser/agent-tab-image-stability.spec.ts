@@ -30,6 +30,7 @@ import {
   rememberTimelineViewport,
   scrollTimelinePromptIntoView,
 } from "../support/helpers/timeline-pagination";
+import { panZoomedImage } from "../support/helpers/zoomable-image";
 
 const test = base.extend<{ imageWorkspace: SeededWorkspace }>({
   imageWorkspace: async ({ page: _page }, provide) => {
@@ -126,9 +127,12 @@ test("opens a timeline image in a zoomable lightbox", async ({
   await zoomIn.click();
   await zoomIn.click();
   await zoomIn.click();
+  await zoomIn.click();
   await expect
     .poll(async () => (await transformedContent.boundingBox())?.width ?? 0)
-    .toBeGreaterThan(canvasBox!.width);
+    .toBeGreaterThan(canvasBox!.width + 200);
+
+  await panZoomedImage(page, "attachment-lightbox");
 
   await canvas.dblclick({ position: { x: canvasBox!.width / 2, y: canvasBox!.height / 2 } });
   await expect
