@@ -799,6 +799,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         onReady={handleListPlaced}
         maintainVisibleContentPosition={maintainVisibleContentPosition}
         renderScrollComponent={renderScrollComponent}
+        // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
+        // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList
+        // still reuses off-screen container slots (`normalCandidates`) while keying by itemKey.
         recycleItems={false}
         alignItemsAtEnd
         initialScrollAtEnd

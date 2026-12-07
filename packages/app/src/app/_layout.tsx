@@ -18,7 +18,7 @@ import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
-import { LucideProvider } from "lucide-react-native";
+import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
@@ -36,12 +36,16 @@ import { AppState, useWindowDimensions, View } from "react-native";
 import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { AppearanceProvider } from "@/appearance/provider";
+import { AppearanceProvider, useContributedThemes } from "@/appearance/provider";
+import { resolveWindowChromeAppearance } from "@/appearance/theme-catalog";
 import { CommandCenter } from "@/command-center/command-center";
+import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
+import { PluginShortcuts, pluginActionOwnerOrder } from "@/plugins/shortcuts";
+import { pluginRegistry } from "@/plugins/registry";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
 import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-source";
 import { DownloadToast } from "@/components/download-toast";
@@ -54,6 +58,7 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
@@ -66,6 +71,7 @@ import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-short
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
+import { ExternalProtocolPromptSheet } from "@/external-protocol";
 import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -76,7 +82,7 @@ import {
   resolveSidebarActivity,
   resolveLeftSidebarPresentation,
 } from "@/components/desktop-sidebar-layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
@@ -101,16 +107,14 @@ import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
 import { legacyFavoriteProfileMigration } from "@/agent-profiles/migration";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
-import { updateDesktopWindowChrome } from "@/desktop/electron/window";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import { getDesktopHost } from "@/desktop/host";
 import { loadDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { RosettaCalloutSource } from "@/desktop/updates/rosetta-callout-source";
 import { UpdateCalloutSource } from "@/desktop/updates/update-callout-source";
-import { useActiveWorktreeNewAction } from "@/hooks/use-active-worktree-new-action";
 import { useGlobalNewWorkspaceAction } from "@/hooks/use-global-new-workspace-action";
 import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useFaviconStatus } from "@/hooks/use-favicon-status";
-import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
@@ -118,10 +122,7 @@ import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider, useIsMobilePanelActive } from "@/mobile-panels/provider";
-import {
-  KeyboardActionDispatcherProvider,
-  useKeyboardActionDispatcher,
-} from "@/keyboard/keyboard-action-dispatcher-context";
+import { CoreActionsProvider, useAppShellActions, useCoreKeyboardShortcuts } from "@/core-actions";
 import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
@@ -385,7 +386,6 @@ interface AppContainerProps {
 const WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING = 12;
 
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
-  const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const daemons = useHosts();
   const { settings, updateSettings } = useAppSettings();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
@@ -417,34 +417,19 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const chromeEnabled = chromeEnabledOverride ?? daemons.length > 0;
   const hasMountedDesktopSidebar = useLatchedBoolean(chromeEnabled);
   const toggleAgentList = isCompactLayout ? toggleMobileAgentList : toggleDesktopAgentList;
-  const toggleDesktopSidebars = useCallback(() => {
-    // The focused workspace owns its layout key, its checkout, and therefore the
-    // only correct answer to "is the explorer open". Let it decide when there is
-    // one: the pathname alone cannot identify the active workspace, because
-    // desktop cold-starts at "/" and restores the workspace from route params.
-    if (keyboardActionDispatcher.dispatch({ id: "sidebar.toggle.both", scope: "sidebar" })) {
-      return;
-    }
-    // Off a workspace route there is no explorer — only the agent list.
-    toggleAgentList();
-  }, [keyboardActionDispatcher, toggleAgentList]);
   // TODO: stop matching pathname here as a branch. `chromeEnabled` should not
   // conflate workspace/project-specific chrome (sidebar, mobile gesture) with
   // global concerns like keyboard shortcuts. Split those out so settings (and
   // other non-workspace routes) don't need a special-case to keep shortcuts alive.
   const keyboardShortcutsEnabled = chromeEnabled || pathname.startsWith("/settings");
 
-  useKeyboardShortcuts({
+  useAppShellActions({ isMobile: isCompactLayout, toggleAgentList, cycleTheme });
+  useCoreKeyboardShortcuts({
     enabled: keyboardShortcutsEnabled,
     isMobile: isCompactLayout,
     isWorkspaceFocusModeEnabled,
-    toggleAgentList,
-    toggleBothSidebars: toggleDesktopSidebars,
     exitFocusMode,
-    cycleTheme,
   });
-
-  useActiveWorktreeNewAction();
   useGlobalNewWorkspaceAction();
 
   const activeWorkspace = useActiveWorkspaceSelection();
@@ -564,13 +549,16 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <CommandCenterRootActions />
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />
+        <PluginShortcuts plugins={pluginRegistry} />
         <WorkspacePinShortcutHandler />
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
         <CommandCenter />
+        <WorkspaceSwitcherHud />
         <AddProjectFlowHost />
         <HostChooserModal />
         <HostConfirmationSheet />
+        <ExternalProtocolPromptSheet />
         <PluginExecutionApprovalSheet />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
@@ -606,6 +594,7 @@ function CompactSidebarHost({
   return (
     <View
       collapsable={false}
+      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
       style={[
         layoutStyles.compactSidebarHost,
         { opacity: visible ? 1 : 0 },
@@ -708,19 +697,28 @@ function ProvidersWrapper({ children }: { children: ReactNode }) {
 }
 
 function DesktopWindowControlsSync() {
-  const { isLoading } = useAppSettings();
+  const { settings, isLoading } = useAppSettings();
+  const { selected: selectedPluginTheme } = useContributedThemes();
   const { theme } = useUnistyles();
   const surface0 = theme.colors.surface0;
+  const appearance = resolveWindowChromeAppearance({
+    theme: settings.theme,
+    hasContributedTheme: selectedPluginTheme !== null,
+    colorScheme: theme.colorScheme,
+  });
 
   useEffect(() => {
-    if (isLoading || isNative) return;
-    void updateDesktopWindowChrome({
-      backgroundColor: surface0,
-      trafficLightOffsetY: -4,
-    }).catch((error) => {
-      console.warn("[DesktopWindow] Failed to update window controls overlay", error);
-    });
-  }, [isLoading, surface0]);
+    if (isLoading) return;
+    void desktopWindowChromeHost
+      .updateChrome({
+        backgroundColor: surface0,
+        appearance,
+        trafficLightOffsetY: -4,
+      })
+      .catch((error) => {
+        console.warn("[DesktopWindow] Failed to update window controls overlay", error);
+      });
+  }, [appearance, isLoading, surface0]);
 
   return null;
 }
@@ -1008,7 +1006,7 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
 
 function RootProviders({ children }: { children: ReactNode }) {
   return (
-    <KeyboardActionDispatcherProvider>
+    <CoreActionsProvider orderOwners={pluginActionOwnerOrder}>
       <WindowLayoutProvider>
         <WindowChromeProvider>
           <KeyboardProvider>
@@ -1018,7 +1016,7 @@ function RootProviders({ children }: { children: ReactNode }) {
           </KeyboardProvider>
         </WindowChromeProvider>
       </WindowLayoutProvider>
-    </KeyboardActionDispatcherProvider>
+    </CoreActionsProvider>
   );
 }
 

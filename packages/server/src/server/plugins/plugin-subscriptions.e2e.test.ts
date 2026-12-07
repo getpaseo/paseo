@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import pino from "pino";
 import { WebSocket } from "ws";
 import {
   DaemonClient,
@@ -64,6 +65,11 @@ const nestedOutput = defineRpc({
   input: z.object({}),
   output: z.object({ data: z.instanceof(Uint8Array) }),
 });
+const delayed = defineRpc({
+  name: "delayed",
+  input: z.number(),
+  output: z.number(),
+});
 const reverse = defineRpc({
   name: "reverse",
   input: z.instanceof(Uint8Array),
@@ -97,7 +103,14 @@ export default function contribute(server: PluginServerContext) {
   server.handle(watchers, () => ({ starts, active }));
   server.handle(thumbnail, ({ size }) => Buffer.alloc(size, 7));
   server.handle(nestedOutput, () => ({ data: new Uint8Array(1) }));
-  server.handle(reverse, (bytes) => Uint8Array.from(bytes).reverse());
+  server.handle(delayed, async (delay) => {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    return delay;
+  });
+  server.handle(reverse, async (bytes) => {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    return Uint8Array.from(bytes).reverse();
+  });
   return () => undefined;
 }
 `;
@@ -131,9 +144,9 @@ async function writePlugin(id: string, serverEntry: string): Promise<string> {
   return pluginDirectory;
 }
 
-async function startHarness(): Promise<Harness> {
+async function startHarness(logger?: pino.Logger): Promise<Harness> {
   const pluginDirectory = await writePlugin(PLUGIN_ID, SERVER_ENTRY);
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false, logger });
   const sockets: WebSocket[] = [];
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -304,6 +317,45 @@ test("reloading the plugin closes its subscriptions with an error", async () => 
     await again.ready;
     await expect.poll(() => againEvents).toEqual([{ type: "event", event: { n: 0 } }]);
     await again.release();
+  } finally {
+    await harness.close();
+  }
+}, 60_000);
+
+test("slow plugin RPC warnings name the plugin and method for JSON and binary calls", async () => {
+  const warnings: unknown[] = [];
+  const logger = pino(
+    { level: "warn" },
+    {
+      write(line: string) {
+        const entry = JSON.parse(line);
+        if (entry.msg === "ws_slow_request" && entry.requestType === "plugin.rpc.invoke.request") {
+          warnings.push(entry);
+        }
+      },
+    },
+  );
+  const harness = await startHarness(logger);
+  try {
+    expect(await harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 750)).toBe(750);
+    expect(
+      await harness.client.invokePluginRpc(PLUGIN_ID, "reverse", Uint8Array.of(1, 2, 3)),
+    ).toEqual(Uint8Array.of(3, 2, 1));
+    expect(warnings).toEqual([
+      expect.objectContaining({ pluginId: PLUGIN_ID, method: "delayed" }),
+      expect.objectContaining({ pluginId: PLUGIN_ID, method: "reverse" }),
+    ]);
+  } finally {
+    await harness.close();
+  }
+}, 60_000);
+
+test("plugin RPC timeout errors name the plugin and method", async () => {
+  const harness = await startHarness();
+  try {
+    await expect(harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 35_000)).rejects.toThrow(
+      "Plugin RPC timed out: subscriptions.delayed",
+    );
   } finally {
     await harness.close();
   }

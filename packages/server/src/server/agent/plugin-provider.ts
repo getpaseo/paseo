@@ -815,9 +815,11 @@ class ProviderRuntimeSession {
   >();
   private readonly activeTurnIds = new Set<string>();
   private terminal = false;
+  private runtimeFailure: Error | null = null;
   // The provider ended this session with session.closed, so it has nothing left to close.
   private closedByProvider = false;
   private closePromise: Promise<void> | null = null;
+  private closeFailure: Error | null = null;
   config: ProviderConfigState = { models: [], modes: [], thinkingOptions: [] };
   commands: ProviderCommand[] = [];
   persistence: ProviderPersistence | null = null;
@@ -855,7 +857,7 @@ class ProviderRuntimeSession {
       sessionId: this.providerSessionId,
       prompt,
     });
-    if (this.terminal) throw new StaleProviderSessionError(this.id);
+    this.assertLiveForRequest();
     const pending = deferred<Extract<ProviderEvent, { type: "session.prompt_result" }>>();
     this.prompts.set(prompt.clientMessageId, pending);
     try {
@@ -866,6 +868,7 @@ class ProviderRuntimeSession {
       });
       return (await pending.promise).result;
     } catch (error) {
+      if (this.runtimeFailure) throw this.runtimeFailure;
       if (this.terminal || this.runtime.isClosed) throw new StaleProviderSessionError(this.id);
       throw error;
     } finally {
@@ -895,7 +898,7 @@ class ProviderRuntimeSession {
   }
 
   async configure(changes: ProviderConfigChanges): Promise<void> {
-    if (this.terminal) throw new StaleProviderSessionError(this.id);
+    this.assertLiveForRequest();
     const input: Extract<ProviderInput, { type: "session.configure" }> = {
       type: "session.configure",
       requestId: randomUUID(),
@@ -947,6 +950,20 @@ class ProviderRuntimeSession {
     await this.closePromise;
   }
 
+  /**
+   * A session whose close failed may still own a running provider process. Requests fail as stale
+   * so the caller reloads, and the reload retries the close before it opens a replacement.
+   */
+  private assertLiveForRequest(): void {
+    if (this.terminal) throw new StaleProviderSessionError(this.id);
+    if (this.closeFailure) {
+      throw new StaleProviderSessionError(
+        this.id,
+        `after close failed: ${this.closeFailure.message}`,
+      );
+    }
+  }
+
   private async closeNativeSession(): Promise<void> {
     try {
       await this.runtime.complete({
@@ -955,8 +972,12 @@ class ProviderRuntimeSession {
         sessionId: this.providerSessionId,
       });
     } catch (error) {
-      if (!this.runtime.isClosed) throw error;
+      if (!this.runtime.isClosed) {
+        this.closeFailure = error instanceof Error ? error : new Error(String(error));
+        throw error;
+      }
     }
+    this.closeFailure = null;
     // A failed close still needs its routing for a subsequent session.closed ack.
     this.runtime.removeSession(this.id, this.providerSessionId);
   }
@@ -1004,8 +1025,13 @@ class ProviderRuntimeSession {
       if (event.type === "session.closed") this.closedByProvider = true;
       if (this.terminal) return;
       this.terminal = true;
+      const runtimeError =
+        event.type === "session.runtime_failed" ? new Error(event.error.message) : null;
+      if (runtimeError) this.runtimeFailure = runtimeError;
       this.publish(event);
-      this.rejectPending(new Error(event.error?.message ?? `Provider session ${this.id} closed`));
+      this.rejectPending(
+        runtimeError ?? new Error(event.error?.message ?? `Provider session ${this.id} closed`),
+      );
       return;
     }
     this.publish(event);
@@ -1441,12 +1467,15 @@ class PluginAgentClient implements AgentClient {
     let attached = true;
     while (attached) {
       attached = false;
-      for (let index = this.pendingChildren.length - 1; index >= 0; index -= 1) {
+      for (let index = 0; index < this.pendingChildren.length; ) {
         const pending = this.pendingChildren[index];
         const root = pending.opened.parentSessionId
           ? this.rootsBySession.get(pending.opened.parentSessionId)
           : undefined;
-        if (!root) continue;
+        if (!root) {
+          index += 1;
+          continue;
+        }
         this.pendingChildren.splice(index, 1);
         root.attachChild(pending.session, pending.opened);
         this.rootsBySession.set(pending.session.id, root);
@@ -1496,6 +1525,8 @@ class PluginAgentSession implements AgentSession {
   private applyingOptions = false;
   private currentTurnId: string | null = null;
   private closed = false;
+  private closePromise: Promise<void> | null = null;
+  private heldDuringClose: AgentStreamEvent[] | null = null;
   private replay: {
     persistence: ProviderPersistence;
     config: ProviderConfigState;
@@ -1691,14 +1722,35 @@ class PluginAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     if (this.closed) return;
-    this.closed = true;
-    this.listeners.clear();
+    if (!this.closePromise) {
+      this.heldDuringClose = [];
+      this.closePromise = this.closeInternal().catch((error) => {
+        this.closePromise = null;
+        this.releaseHeldEvents();
+        throw error;
+      });
+    }
+    await this.closePromise;
+  }
+
+  // The session stays bound until the provider confirms it released the native session, so a
+  // failed close can be retried. Events the provider sends while closing are teardown noise when
+  // the close succeeds, and are real history when it fails, so they wait for the outcome.
+  private async closeInternal(): Promise<void> {
     await this.replaying?.catch(() => undefined);
+    await this.bridge.close();
     await this.clearBinding();
     this.replay = null;
+    this.heldDuringClose = null;
     this.listeners.clear();
     this.onClose();
-    await this.bridge.close();
+    this.closed = true;
+  }
+
+  private releaseHeldEvents(): void {
+    const held = this.heldDuringClose ?? [];
+    this.heldDuringClose = null;
+    for (const event of held) this.emit(event);
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -2113,13 +2165,14 @@ class PluginAgentSession implements AgentSession {
   }
 
   private async clearBinding(): Promise<void> {
+    // A child leaves only once it closed, so a failed close can retry the remaining children.
+    for (const [id, child] of this.children) {
+      await child.session.close();
+      child.unsubscribe();
+      this.children.delete(id);
+    }
     this.unsubscribe?.();
     this.unsubscribe = null;
-    for (const child of this.children.values()) {
-      child.unsubscribe();
-      await child.session.close();
-    }
-    this.children.clear();
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
@@ -2223,6 +2276,10 @@ class PluginAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
+    if (this.heldDuringClose) {
+      this.heldDuringClose.push(event);
+      return;
+    }
     for (const listener of this.listeners) listener(event);
   }
 }

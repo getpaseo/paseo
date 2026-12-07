@@ -25,6 +25,7 @@ import {
   createControlGeometry,
   type ControlSize,
 } from "@/components/ui/control-geometry";
+import { ShortcutToneProvider, type ShortcutTone } from "@/components/ui/shortcut";
 import type { Theme } from "@/styles/theme";
 
 type ButtonVariant = "default" | "secondary" | "outline" | "ghost" | "destructive";
@@ -156,6 +157,12 @@ const styles = StyleSheet.create((theme) => {
   };
 });
 
+function shortcutToneFor(variant: ButtonVariant): ShortcutTone {
+  if (variant === "default") return "accent";
+  if (variant === "destructive") return "destructive";
+  return "neutral";
+}
+
 export function Button({
   children,
   variant = "secondary",
@@ -240,6 +247,8 @@ export function Button({
     [accessibilityStateProp, isDisabled, loading],
   );
 
+  const shortcutTone = shortcutToneFor(variant);
+
   function resolveIconMapping() {
     if (variant === "default") {
       return accentForegroundIconMapping;
@@ -263,18 +272,20 @@ export function Button({
       onHoverOut={handleHoverOut}
       style={pressableStyle}
     >
-      <ThemedButtonIcon
-        loading={loading}
-        leftIcon={leftIcon}
-        iconSize={controlIconSize[size]}
-        uniProps={resolveIconMapping()}
-      />
-      {children != null ? (
-        <Text numberOfLines={numberOfLines} style={resolvedTextStyle}>
-          {children}
-        </Text>
-      ) : null}
-      {trailing}
+      <ShortcutToneProvider tone={shortcutTone}>
+        <ThemedButtonIcon
+          loading={loading}
+          leftIcon={leftIcon}
+          iconSize={controlIconSize[size]}
+          uniProps={resolveIconMapping()}
+        />
+        {children != null ? (
+          <Text numberOfLines={numberOfLines} style={resolvedTextStyle}>
+            {children}
+          </Text>
+        ) : null}
+        {trailing}
+      </ShortcutToneProvider>
     </Pressable>
   );
 }

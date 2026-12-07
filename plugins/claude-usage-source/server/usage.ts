@@ -1,4 +1,4 @@
-import { discoverOmp, piAuthPath, readHarness, type StoreLookup } from "./stores.js";
+import { piAuthPath, readHarness, type StoreLookup } from "./stores.js";
 import type { UsageInput } from "../shared/input.js";
 import {
   assertNotRateLimited,
@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import {
   hashAccountKey,
+  isWrapperLaunch,
   toneFromUsedPct,
   unavailable,
   usedPctOf,
@@ -423,9 +424,7 @@ export async function discover(
   for (const input of candidates) {
     const credentials = await resolveClaudeCredentials(input, lookup);
     if (!credentials) continue;
-    const harness = { pi: "Pi", omp: "OMP", claude: "Claude", keychain: "Claude" }[
-      input.route.store
-    ];
+    const harness = { pi: "Pi", claude: "Claude", keychain: "Claude" }[input.route.store];
     const provider = input.route.store === "keychain" ? "claude" : input.route.store;
     const fallback = { key: hashAccountKey(JSON.stringify(input.route)), harness, provider, input };
     if (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)()) {
@@ -506,10 +505,7 @@ async function globalRoutes(
   if (!shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) {
     routes.push(await claudeRoute(claudeLookup));
   }
-  routes.push(
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
+  routes.push({ route: { store: "pi", path: piAuthPath(lookup) } });
   return routes;
 }
 
@@ -523,7 +519,6 @@ async function sessionRoutes(
   }
   if (!scope.model?.startsWith("anthropic/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
-  if (scope.provider === "omp") return discoverOmp(lookup).map((route) => ({ route }));
   return [];
 }
 
@@ -531,29 +526,26 @@ function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function isWrapperLaunch(
-  launch: UsageScope["launch"] | undefined,
-  expectedBinary: string,
-): boolean {
-  if (!launch) return false;
-  if (launch.args.length > 0) return true;
-  const command = launch.command.trim();
-  if (!command) return false;
-  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  return stem !== expectedBinary;
-}
+export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
 
 /**
  * Suppresses reading default local `~/.claude` / Keychain credentials when the provider or session
- * authenticates through explicit env tokens, a non-Anthropic endpoint, or a wrapper command.
- * Custom `CLAUDE_CONFIG_DIR` profiles on the default CLI binary are unaffected.
+ * authenticates through explicit env tokens, a non-Anthropic endpoint, or a wrapper/isolated launch.
+ * Custom `CLAUDE_CONFIG_DIR` profiles and harmless flags (e.g. `--chrome`) on the stock CLI binary
+ * are unaffected.
  */
 function shouldSuppressLocalClaudeAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "claude")) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "claude",
+      isolatingFlags: CLAUDE_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   if (
     hasNonEmpty(env.CLAUDE_CODE_OAUTH_TOKEN) ||
     hasNonEmpty(env.ANTHROPIC_API_KEY) ||
@@ -589,7 +581,7 @@ export async function resolveClaudeCredentials(
       service: route.service ?? CLAUDE_KEYCHAIN_SERVICE,
       account: route.account ?? claudeKeychainAccount(),
     });
-  const oauth = await readHarness(route, lookup);
+  const oauth = await readHarness(route);
   return oauth ? { oauth: { accessToken: oauth.access }, expires: oauth.expires } : null;
 }
 

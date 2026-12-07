@@ -4,8 +4,8 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginIconProps } from "@getpaseo/plugin";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { Bot, Settings } from "lucide-react-native";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import Bot from "lucide-react-native/icons/bot";
 import React, { isValidElement, type ReactElement, type ReactNode } from "react";
 import Svg, { SvgXml } from "react-native-svg";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,7 +24,7 @@ import type { InstalledPlugin } from "./types";
 const SVG = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M4 4h16v16H4z" /></svg>';
 const SVG_ICON = { svg: SVG };
 
-const GLYPHS = new Set<unknown>([Settings, Bot, Svg, SvgXml]);
+const GLYPHS = new Set<unknown>([Bot, Svg, SvgXml]);
 
 afterEach(() => {
   cleanup();
@@ -61,8 +61,11 @@ function makePlugin(serverId: string): InstalledPlugin {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
@@ -81,16 +84,28 @@ function draw(node: ReactNode): ReactElement | null {
   return draw((type as (props: unknown) => ReactNode)(node.props));
 }
 
+/** What the test stub drew for a Lucide icon: its name, size and color. */
+function drawnLucideIcon(container: HTMLElement) {
+  const drawn = container.querySelector("[data-icon]");
+  return (
+    drawn && {
+      icon: drawn.getAttribute("data-icon"),
+      size: drawn.getAttribute("size"),
+      color: drawn.getAttribute("color"),
+    }
+  );
+}
+
 function BadgeIcon({ size, color }: PluginIconProps) {
   return <span data-size={size} data-color={color} />;
 }
 
 describe("PluginIconView", () => {
-  it("draws a Lucide name as that Lucide icon", () => {
-    expect(draw(<PluginIconView icon="Settings" size={18} color="#123456" />)).toMatchObject({
-      type: Settings,
-      props: { size: 18, color: "#123456" },
-    });
+  it("draws a Lucide name as that Lucide icon once the catalog has loaded", async () => {
+    const { container } = render(<PluginIconView icon="Settings" size={18} color="#123456" />);
+    expect(container.querySelector("[data-icon]")).toBeNull();
+    await waitFor(() => expect(container.querySelector("[data-icon]")).not.toBeNull());
+    expect(drawnLucideIcon(container)).toEqual({ icon: "Settings", size: "18", color: "#123456" });
   });
 
   it("draws inline SVG sized to the surface, with color reaching currentColor", () => {
@@ -144,11 +159,15 @@ describe("parsePluginIcon", () => {
 });
 
 describe("Icon", () => {
-  it("renders a host Lucide icon by name with the requested presentation", () => {
-    expect(draw(Icon({ name: "Settings", size: 18, color: "#123456" }))).toMatchObject({
-      type: Settings,
-      props: { size: 18, color: "#123456" },
-    });
+  it("renders a host Lucide icon by name with the requested presentation", async () => {
+    const { container } = render(<Icon name="Settings" size={18} color="#123456" />);
+    await waitFor(() =>
+      expect(drawnLucideIcon(container)).toEqual({
+        icon: "Settings",
+        size: "18",
+        color: "#123456",
+      }),
+    );
   });
 
   it("renders a plugin's own SVG through the icon prop", () => {

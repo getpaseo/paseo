@@ -9,6 +9,7 @@ import { connectDaemonClient } from "./daemon-client-loader";
 import { getServerId } from "./server-id";
 import { withProjectOwnership } from "./project-ownership";
 import { switchWorkspaceViaSidebar } from "./workspace-ui";
+import { createWsTextFrameDecoder } from "./ws-frames";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 type WorkspaceSetupDaemonClient = Pick<
@@ -339,25 +340,61 @@ export function observeSetupPanelTraffic(page: Page) {
   let legacySetupDemand = false;
   const outputWorkspaces: string[] = [];
   page.on("websocket", (socket) => {
+    const decodeSent = createWsTextFrameDecoder();
+    const decodeReceived = createWsTextFrameDecoder();
     socket.on("framesent", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
+      const text = decodeSent(payload);
+      if (text === null) return;
+      let frame: {
+        type?: unknown;
+        message?: {
+          type?: unknown;
+          subscriptionId?: string;
+          workspaceId?: string;
+          events?: string[];
+        };
+      };
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
       if (frame.type !== "session") return;
-      if (frame.message?.type === "subscription.release.request")
+      if (
+        frame.message?.type === "subscription.release.request" &&
+        typeof frame.message.subscriptionId === "string"
+      )
         releases.add(frame.message.subscriptionId);
-      if (frame.message?.type === "workspace.setup.subscribe.request")
+      if (
+        frame.message?.type === "workspace.setup.subscribe.request" &&
+        typeof frame.message.workspaceId === "string"
+      )
         requests.push(frame.message.workspaceId);
       if (
         frame.message?.type === "session.events.set_subscription.request" &&
-        frame.message.events.includes("workspace_setup_progress")
+        frame.message.events?.includes("workspace_setup_progress")
       )
         legacySetupDemand = true;
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
+      const text = decodeReceived(payload);
+      if (text === null) return;
+      let frame: {
+        type?: unknown;
+        message?: {
+          type?: unknown;
+          payload?: { workspaceId: string; subscriptionId: string };
+        };
+      };
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
       if (frame.type !== "session") return;
-      if (frame.message?.type === "workspace.setup.subscribe.response")
+      if (frame.message?.type === "workspace.setup.subscribe.response" && frame.message.payload)
         subscriptions.push(frame.message.payload);
-      if (frame.message?.type === "workspace_setup_progress")
+      if (frame.message?.type === "workspace_setup_progress" && frame.message.payload)
         outputWorkspaces.push(frame.message.payload.workspaceId);
     });
   });

@@ -1,6 +1,7 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../../provider-options.js";
+import { isOpenCodeLocationNotFound } from "../http-error.js";
 import { OpenCodeProviderOptionsSchema } from "../options.js";
 import { OpenCodeBackgroundInventory } from "./background-inventory.js";
 import { SessionChildren } from "./children.js";
@@ -813,8 +814,12 @@ export class OpenCodeV2Session implements AgentSession {
       } while (cursor);
     }
     for (const directory of directories) {
-      const shells = await this.client.shell.list({ location: { directory } }, request);
-      if (shells.data.some((shell) => shell.status === "running")) return false;
+      try {
+        const shells = await this.client.shell.list({ location: { directory } }, request);
+        if (shells.data.some((shell) => shell.status === "running")) return false;
+      } catch (error) {
+        if (!isOpenCodeLocationNotFound(error)) throw error;
+      }
     }
     return !this.turns.id && !this.dirty;
   }

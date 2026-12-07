@@ -2,25 +2,23 @@ import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  ArrowUpRight,
-  BookOpen,
-  Bug,
-  Code2,
-  FileText,
-  Globe,
-  Heart,
-  History,
-  MessageSquare,
-  MoreHorizontal,
-  Package,
-  PackagePlus,
-  Power,
-  RotateCw,
-  ShieldCheck,
-  ShieldOff,
-  Trash2,
-} from "lucide-react-native";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
+import BookOpen from "lucide-react-native/icons/book-open";
+import Bug from "lucide-react-native/icons/bug";
+import Code2 from "lucide-react-native/icons/code-xml";
+import FileText from "lucide-react-native/icons/file-text";
+import Globe from "lucide-react-native/icons/globe";
+import Heart from "lucide-react-native/icons/heart";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import Package from "lucide-react-native/icons/package";
+import PackagePlus from "lucide-react-native/icons/package-plus";
+import Power from "lucide-react-native/icons/power";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import ShieldCheck from "lucide-react-native/icons/shield-check";
+import ShieldOff from "lucide-react-native/icons/shield-off";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { PluginListItem, PluginLogEntry } from "@getpaseo/protocol/messages";
 import {
   pluginReportBugUrl,

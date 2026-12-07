@@ -1,4 +1,5 @@
-import { GripVertical, RotateCw } from "lucide-react-native";
+import GripVertical from "lucide-react-native/icons/grip-vertical";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type StyleProp, type TextStyle } from "react-native";
@@ -13,7 +14,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { TFunction } from "i18next";
 import { useCallback } from "react";
 import { UsageBalanceBar } from "./balance-bar";
@@ -67,9 +68,10 @@ export function UsageCard({
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const { refresh, refreshState } = useReportRefresh(serverId, entry, agentId);
   // Where there is no hover the freshness is printed on the card; elsewhere the Refresh tooltip.
-  const showsFreshnessInline = isNative || isCompact || !refreshable;
+  const showsFreshnessInline = revealsWithoutHover || !refreshable;
   const usage = entry.report;
   const status = statusText(usage, t);
   // A failure that says when it is retried counts down to that time.
