@@ -317,7 +317,7 @@ describe("plugin protocol compatibility", () => {
     });
   });
 
-  it("requires plugin action payloads and keeps remove empty", () => {
+  it("requires plugin action payloads and reads remove as its request id only", () => {
     expect(() =>
       SessionOutboundMessageSchema.parse({
         type: "plugin.reload.response",
@@ -330,12 +330,12 @@ describe("plugin protocol compatibility", () => {
         payload: { requestId: "request-2" },
       }),
     ).toEqual({ type: "plugin.remove.response", payload: { requestId: "request-2" } });
-    expect(() =>
+    expect(
       SessionOutboundMessageSchema.parse({
         type: "plugin.remove.response",
         payload: { requestId: "request-2", plugin: { id: "extra" } },
       }),
-    ).toThrow();
+    ).toEqual({ type: "plugin.remove.response", payload: { requestId: "request-2" } });
   });
 });
 

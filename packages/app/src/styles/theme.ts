@@ -1,6 +1,13 @@
-import { Platform } from "react-native";
+import { Platform, type ViewStyle } from "react-native";
+import { isWeb } from "@/constants/platform";
+import { paintHexOver } from "@/utils/color";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
-import { deriveSurfaceStates } from "./derive-colors";
+import {
+  deriveBorderFocus,
+  derivePageSurfaceStates,
+  deriveSurfaceStates,
+  deriveTreeGuide,
+} from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -224,6 +231,8 @@ export interface LightThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
   surfaceSidebarHover?: string;
   surfaceSidebarSelected?: string;
@@ -263,6 +272,11 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground: tint.foreground,
+    scheme: "light",
+  });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
   return {
     surface0: tint.surface0,
@@ -270,12 +284,17 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
     foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, tint.foreground, "light"),
     surfaceWorkspace: tint.surface0,
+    surfaceSegmentThumb: tint.surface0,
+    borderSegmentThumb: "transparent",
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
@@ -284,6 +303,12 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
 
     border: tint.border,
     borderAccent: tint.borderAccent,
+    borderFocus: deriveBorderFocus(
+      tint.borderAccent,
+      tint.foreground,
+      paintHexOver(tint.surface0, tint.surface1),
+      paintHexOver(tint.surface0, tint.surface2),
+    ),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -352,6 +377,8 @@ export interface DarkThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
   surfaceSidebarHover?: string;
   surfaceSidebarSelected?: string;
@@ -391,6 +418,11 @@ const darkTerminalAnsi = {
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
   const ring = tint.ring ?? tint.accent;
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground,
+    scheme: "dark",
+  });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
   return {
     surface0: tint.surface0,
@@ -398,12 +430,17 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
     foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, foreground, "dark"),
     surfaceWorkspace: tint.surface1,
+    surfaceSegmentThumb: tint.surface3,
+    borderSegmentThumb: "rgba(255, 255, 255, 0.08)",
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
@@ -412,6 +449,12 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
 
     border: tint.border,
     borderAccent: tint.borderAccent,
+    borderFocus: deriveBorderFocus(
+      tint.borderAccent,
+      foreground,
+      paintHexOver(tint.surface0, tint.surface1),
+      paintHexOver(tint.surface0, tint.surface2),
+    ),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -641,6 +684,17 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
+// On web Unistyles puts string tokens in CSS variables, so mounted content
+// receives width changes without regenerating its classes. The px string is
+// emitted as CSS by Unistyles. Native always receives a number or percentage.
+export function themeContentMaxWidth(
+  width: number | undefined,
+): NonNullable<ViewStyle["maxWidth"]> {
+  return isWeb && width !== undefined
+    ? (`${width}px` as NonNullable<ViewStyle["maxWidth"]>)
+    : (width ?? "100%");
+}
+
 // `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their
@@ -650,7 +704,7 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string };
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
-  contentMaxWidth: number;
+  contentMaxWidth: ReturnType<typeof themeContentMaxWidth>;
   iconSize: typeof ICON_SIZE;
   fontWeight: typeof FONT_WEIGHT;
   borderRadius: typeof BORDER_RADIUS;
@@ -663,7 +717,7 @@ const commonTheme: CommonTheme = {
   fontSize: FONT_SIZE,
   fontFamily: { ui: DEFAULT_UI_FONT_STACK, mono: DEFAULT_MONO_FONT_STACK },
   lineHeight: LINE_HEIGHT,
-  contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+  contentMaxWidth: themeContentMaxWidth(DEFAULT_CONTENT_MAX_WIDTH),
   iconSize: ICON_SIZE,
   fontWeight: FONT_WEIGHT,
   borderRadius: BORDER_RADIUS,
@@ -718,8 +772,8 @@ const pureBlackDarkColors = buildDarkSemanticColors({
   surface0: "#000000",
   surface1: "#0a0a0a",
   surface2: "#181818",
-  surface3: "#202020",
-  surface4: "#2d2d2d",
+  surface3: "#303030",
+  surface4: "#454545",
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",

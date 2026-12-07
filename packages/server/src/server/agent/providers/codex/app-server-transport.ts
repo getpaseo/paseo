@@ -9,6 +9,7 @@ import { ProviderLineReader, ProviderStreamLimitError } from "../jsonl-frame-dec
 // A measured long-thread resume was 19.75 MB; preserve the existing 32 MiB fixture
 // with 4x margin for longer threads. This is provider stdout, not the client protocol.
 export const CODEX_PROVIDER_LINE_BYTES = 128 * 1024 * 1024;
+export const CODEX_MCP_STARTUP_STATUS_METHOD = "mcpServer/startupStatus/updated";
 
 const DEFAULT_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
 const APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
@@ -267,6 +268,14 @@ export class CodexAppServerClient {
       this.handleUnexpectedTermination(err);
     });
 
+    const isInitializing = () =>
+      Array.from(this.pending.values()).some((request) => request.method === "initialize");
+    child.stdin.on("error", (error) => {
+      // During startup, close owns the final stderr and exit reason. The startup
+      // coordinator's deadline also covers a child that closes stdin and stays alive.
+      if (!isInitializing()) this.terminateAfterStreamFailure(error);
+    });
+
     const reportExit = (code: number | null, signal: NodeJS.Signals | null) => {
       this.handleUnexpectedTermination(
         new CodexAppServerExitError({
@@ -279,10 +288,7 @@ export class CodexAppServerClient {
     child.on("exit", (code, signal) => {
       // Startup retries need complete diagnostics. Node drains the child's
       // stdio before close, but exit can precede the final stderr data.
-      const initializing = Array.from(this.pending.values()).some(
-        (request) => request.method === "initialize",
-      );
-      if (!initializing) reportExit(code, signal);
+      if (!isInitializing()) reportExit(code, signal);
     });
     child.on("close", reportExit);
   }
@@ -301,6 +307,10 @@ export class CodexAppServerClient {
 
   hasPendingRequests(): boolean {
     return this.pending.size > 0 || this.activeProviderRequests > 0;
+  }
+
+  isDisposed(): boolean {
+    return this.disposed;
   }
 
   request(method: string, params?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
@@ -376,10 +386,14 @@ export class CodexAppServerClient {
     }
     // A lost notification or server request cannot be replayed. Fail the session,
     // including live turns with no pending RPC, rather than dropping a stream unit.
-    this.stdoutLineReader.close();
+    this.terminateAfterStreamFailure(failure);
+  }
+
+  private terminateAfterStreamFailure(failure: Error): void {
+    if (this.disposed) return;
     this.handleUnexpectedTermination(failure);
     void this.dispose().catch((err) => {
-      this.logger.warn({ err }, "Failed to terminate oversized Codex stdout producer");
+      this.logger.warn({ err }, "Failed to terminate Codex app-server after stream failure");
     });
   }
 
@@ -478,7 +492,11 @@ export class CodexAppServerClient {
     }
 
     if (isJsonRpcNotification(raw)) {
-      this.traceRawEvent(raw);
+      // Startup errors can include credentials and remote response bodies.
+      // The session logs a safe summary for this method.
+      if (raw.method !== CODEX_MCP_STARTUP_STATUS_METHOD) {
+        this.traceRawEvent(raw);
+      }
       this.notificationHandler?.(raw.method, raw.params);
     }
   }

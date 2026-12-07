@@ -26,9 +26,15 @@ export interface StartHostRuntimeBootstrapInput {
   shouldStartDaemon: DaemonStartCondition;
 }
 
-export function startHostRuntimeBootstrap(input: StartHostRuntimeBootstrapInput): void {
+/**
+ * Starts every source that can add a host at launch: the registry boot with its connection probes,
+ * and the managed daemon. Settles once none of them can still add one.
+ */
+export async function startHostRuntimeBootstrap(
+  input: StartHostRuntimeBootstrapInput,
+): Promise<void> {
   const registryReady = input.store.boot();
-  void input.daemonStartService.startIfEnabled({
+  const daemonStart = input.daemonStartService.startIfEnabled({
     shouldStart: async () => {
       await registryReady;
       return typeof input.shouldStartDaemon === "boolean"
@@ -36,6 +42,7 @@ export function startHostRuntimeBootstrap(input: StartHostRuntimeBootstrapInput)
         : input.shouldStartDaemon();
     },
   });
+  await Promise.allSettled([registryReady, daemonStart]);
 }
 
 const WELCOME_ROUTE: Href = "/welcome";
@@ -76,20 +83,6 @@ export function resolveStartupNavigationReady(input: { startupBlocker: StartupBl
   return input.startupBlocker.kind !== "managed-daemon-starting";
 }
 
-export function shouldRunStartupGiveUpTimer(input: {
-  startupBlocker: StartupBlocker;
-  anyOnlineHostServerId: string | null;
-  hasGivenUpWaitingForHost: boolean;
-}): boolean {
-  if (input.anyOnlineHostServerId) {
-    return false;
-  }
-  if (input.hasGivenUpWaitingForHost) {
-    return false;
-  }
-  return input.startupBlocker.kind === "none";
-}
-
 export type StartupRegistryStatus = "loading" | "ready";
 
 export interface IndexStartupRouteTarget {
@@ -116,7 +109,8 @@ export interface ResolveIndexStartupRouteInput extends ResolveStartupRouteBaseIn
   workspaceSelection: ActiveWorkspaceSelection | null;
   workspaceSelectionStatus: WorkspaceSelectionStatus;
   isWorkspaceSelectionLoaded: boolean;
-  hasGivenUpWaitingForHost: boolean;
+  /** A startup host source can still add a host; see `startHostRuntimeBootstrap`. */
+  isWaitingForHost: boolean;
   /** Setup may still open over the empty home; see `useIsSetupDecisionPending`. */
   isWaitingForSetup: boolean;
 }
@@ -215,11 +209,11 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
     return { kind: "redirect", href: buildHostRootRoute(savedHostServerId) };
   }
 
-  if (input.hasGivenUpWaitingForHost) {
-    return { kind: "redirect", href: WELCOME_ROUTE };
+  if (input.isWaitingForHost) {
+    return { kind: "splash" };
   }
 
-  return { kind: "splash" };
+  return { kind: "redirect", href: WELCOME_ROUTE };
 }
 
 function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): StartupRouteDecision {

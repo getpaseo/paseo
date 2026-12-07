@@ -1,5 +1,13 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +27,7 @@ import {
 // to a directory on disk. A directory can back multiple workspaces, so archiving
 // one must never tear down a sibling's agents/terminals, and must never delete a
 // directory another workspace still references. On-disk worktree removal is
-// derived from scope + last-reference + Paseo ownership; there is no caller-
-// supplied disk flag.
+// gated on scope, the last active reference, ownership, and checkout cleanliness.
 
 let ctx: DaemonTestContext;
 const tempRoots: string[] = [];
@@ -390,6 +397,83 @@ test("an archived workspace keeps its base when a later workspace reuses its pat
   );
 });
 
+test.each([
+  { command: "workspace", mode: "default", force: false },
+  { command: "workspace", mode: "forced", force: true },
+  { command: "worktree", mode: "default", force: false },
+  { command: "worktree", mode: "forced", force: true },
+])("$command archive handles a late untracked file in $mode mode", async ({ command, force }) => {
+  const repoDir = createGitRepo();
+  const sibling = await ctx.client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "control" },
+  });
+  if (!sibling.workspace) throw new Error(sibling.error ?? "Failed to create control worktree");
+
+  const created = await ctx.client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "late-file" },
+  });
+  const workspace = created.workspace;
+  if (!workspace) throw new Error(created.error ?? "Failed to create worktree workspace");
+
+  const cwd = workspace.workspaceDirectory;
+  const status = () =>
+    execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd }).toString();
+  expect(status()).toBe("");
+  const lateFile = path.join(cwd, "late-untracked.txt");
+  writeFileSync(lateFile, "disposable fixture\n");
+  expect(status()).toBe("?? late-untracked.txt\n");
+
+  const target = command === "workspace" ? workspace.id : path.basename(cwd);
+  const archived = JSON.parse(
+    await runCli([command, "archive", target, "--json", ...(force ? ["--force"] : [])], repoDir),
+  );
+  expect(archived.status).toBe("archived");
+  expect(await activeWorkspaceIds()).not.toContain(workspace.id);
+  expect(await activeWorkspaceIds()).toContain(sibling.workspace.id);
+  expect(existsSync(sibling.workspace.workspaceDirectory)).toBe(true);
+  expect(existsSync(lateFile)).toBe(!force);
+  expect(archived.removedDirectory).toBe(force);
+  if (!force) {
+    expect(readFileSync(lateFile, "utf8")).toBe("disposable fixture\n");
+    expect(archived.directoryLeftBehind).toEqual({
+      path: cwd,
+      reason: "The worktree has uncommitted changes.",
+    });
+  }
+});
+
+test("worktree archive by absolute path keeps an orphaned directory until forced", async () => {
+  const repoDir = createGitRepo();
+  const { workspace, error } = await ctx.client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "orphaned" },
+  });
+  if (!workspace) throw new Error(error ?? "Failed to create worktree workspace");
+
+  const cwd = workspace.workspaceDirectory;
+  const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd })
+    .toString()
+    .trim();
+  rmSync(gitDir, { recursive: true, force: true });
+
+  const archive = ["worktree", "archive", cwd, "--json"];
+  expect(JSON.parse(await runCli(archive, repoDir))).toMatchObject({
+    status: "archived",
+    removedDirectory: false,
+    directoryLeftBehind: {
+      path: cwd,
+      reason: "Git could not check the worktree for uncommitted changes.",
+    },
+  });
+  expect(await activeWorkspaceIds()).not.toContain(workspace.id);
+  expect(existsSync(cwd)).toBe(true);
+
+  expect(JSON.parse(await runCli([...archive, "--force"], repoDir))).toMatchObject({
+    status: "archived",
+    removedDirectory: true,
+  });
+  expect(existsSync(cwd)).toBe(false);
+});
+
 test.each(["worktree", "workspace"] as const)(
   "%s archive immediately removes the deleted worktree from a warm CLI listing",
   async (command) => {
@@ -556,12 +640,15 @@ test.skipIf(process.platform === "win32")(
       const archive = await ctx.client.archiveWorkspace(workspace.id);
       const retry = await ctx.client.archiveWorkspace(workspace.id);
 
-      expect({ archiveError: archive.error, retryError: retry.error }).toEqual({
-        archiveError: null,
-        retryError: null,
-      });
+      for (const response of [archive, retry]) {
+        expect(response).toMatchObject({
+          error: null,
+          removedDirectory: false,
+          directoryLeftBehind: { path: workspace.workspaceDirectory },
+        });
+      }
       expect((await activeWorkspaceIds()).has(workspace.id)).toBe(false);
-      expect(existsSync(workspace.workspaceDirectory)).toBe(false);
+      expect(existsSync(workspace.workspaceDirectory)).toBe(true);
     } finally {
       writeFileSync(stopSetupPath, "stop\n");
     }
@@ -569,7 +656,130 @@ test.skipIf(process.platform === "win32")(
   60000,
 );
 
+async function createWorktreeWithTeardown(
+  slug: string,
+  worktreeConfig: { teardown: string; teardownTimeoutMs?: number },
+): Promise<{ workspaceId: string; worktreePath: string }> {
+  const repoDir = createGitRepo();
+  writeFileSync(path.join(repoDir, "paseo.json"), JSON.stringify({ worktree: worktreeConfig }));
+  execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add teardown"], {
+    cwd: repoDir,
+    stdio: "pipe",
+  });
+  const result = await ctx.client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, worktreeSlug: slug, baseBranch: "main" },
+  });
+  const workspace = result.workspace;
+  if (!workspace?.workspaceDirectory) {
+    throw new Error(result.error ?? "Failed to create worktree workspace");
+  }
+  return { workspaceId: workspace.id, worktreePath: workspace.workspaceDirectory };
+}
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 test.skipIf(process.platform === "win32")(
+  "a paseo.json teardown that never exits is stopped and the archive answers",
+  async () => {
+    const pidFile = path.join(makeTempDir("hanging-teardown-"), "sleep.pid");
+    const { workspaceId, worktreePath } = await createWorktreeWithTeardown("hanging-teardown", {
+      teardown: `sleep 600 & echo $! > ${JSON.stringify(pidFile)}; wait`,
+      teardownTimeoutMs: 2000,
+    });
+
+    try {
+      const archive = await ctx.client.archiveWorkspace(workspaceId);
+
+      expect({
+        error: archive.error,
+        workspaceActive: (await activeWorkspaceIds()).has(workspaceId),
+        worktreeOnDisk: existsSync(worktreePath),
+      }).toEqual({ error: null, workspaceActive: false, worktreeOnDisk: true });
+      const sleepPid = Number(readFileSync(pidFile, "utf8").trim());
+      await expect.poll(() => isProcessRunning(sleepPid), { timeout: 5000 }).toBe(false);
+    } finally {
+      if (existsSync(pidFile)) {
+        const sleepPid = Number(readFileSync(pidFile, "utf8").trim());
+        if (isProcessRunning(sleepPid)) process.kill(sleepPid, "SIGKILL");
+      }
+    }
+  },
+  30000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a paseo.json teardown that prints more than 1 MiB still removes the worktree",
+  async () => {
+    const { workspaceId, worktreePath } = await createWorktreeWithTeardown("chatty-teardown", {
+      teardown: `node -e "process.stdout.write('x'.repeat(2 * 1024 * 1024))"`,
+    });
+
+    const archive = await ctx.client.archiveWorkspace(workspaceId);
+
+    expect({
+      error: archive.error,
+      workspaceActive: (await activeWorkspaceIds()).has(workspaceId),
+      worktreeOnDisk: existsSync(worktreePath),
+    }).toEqual({ error: null, workspaceActive: false, worktreeOnDisk: false });
+  },
+  60000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "a teardown that handles SIGTERM and exits zero still leaves the worktree",
+  async () => {
+    const { workspaceId, worktreePath } = await createWorktreeWithTeardown("teardown-trap", {
+      teardown: `trap 'exit 0' TERM; sleep 5 & wait`,
+      teardownTimeoutMs: 2000,
+    });
+
+    const archive = await ctx.client.archiveWorkspace(workspaceId);
+
+    expect({
+      error: archive.error,
+      workspaceActive: (await activeWorkspaceIds()).has(workspaceId),
+      worktreeOnDisk: existsSync(worktreePath),
+    }).toEqual({ error: null, workspaceActive: false, worktreeOnDisk: true });
+  },
+  15000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "the archive answers when an exited teardown shell's child holds its output open",
+  async () => {
+    const pidFile = path.join(makeTempDir("teardown-open-output-"), "sleep.pid");
+    const { workspaceId, worktreePath } = await createWorktreeWithTeardown("teardown-open-output", {
+      teardown: `sleep 12 & echo $! > ${JSON.stringify(pidFile)}`,
+      teardownTimeoutMs: 2000,
+    });
+
+    try {
+      const archive = await ctx.client.archiveWorkspace(workspaceId);
+
+      expect({
+        error: archive.error,
+        workspaceActive: (await activeWorkspaceIds()).has(workspaceId),
+        worktreeOnDisk: existsSync(worktreePath),
+      }).toEqual({ error: null, workspaceActive: false, worktreeOnDisk: true });
+    } finally {
+      if (existsSync(pidFile)) {
+        const sleepPid = Number(readFileSync(pidFile, "utf8").trim());
+        if (isProcessRunning(sleepPid)) process.kill(sleepPid, "SIGKILL");
+      }
+    }
+  },
+  10000,
+);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   "repeating archive removes a residual worktree for an already-archived workspace",
   async () => {
     const repoDir = createGitRepo();
@@ -586,42 +796,24 @@ test.skipIf(process.platform === "win32")(
       throw new Error(result.error ?? "Failed to create worktree workspace");
     }
 
-    const writerStartedPath = path.join(repoDir, "writer-started");
-    const stopWriterPath = path.join(repoDir, "stop-writer");
-    const target = path.join(
-      workspace.workspaceDirectory,
-      "node_modules/react-native-svg/lib/typescript",
-    );
-    const writer = spawn(
-      process.execPath,
-      [
-        "-e",
-        `const fs=require('fs'),path=require('path');const target=${JSON.stringify(target)};const started=${JSON.stringify(writerStartedPath)};const stop=${JSON.stringify(stopWriterPath)};fs.writeFileSync(started,'started');while(!fs.existsSync(stop)){try{fs.mkdirSync(target,{recursive:true});fs.writeFileSync(path.join(target,'active'),String(Date.now()))}catch{}}`,
-      ],
-      { stdio: "ignore" },
-    );
-    const writerExit = new Promise<void>((resolve) => writer.once("exit", () => resolve()));
-
+    const directory = workspace.workspaceDirectory;
+    const originalMode = statSync(directory).mode & 0o777;
+    // Deny removal of entries such as .git until the second archive request.
+    chmodSync(directory, originalMode & ~0o222);
     try {
-      await expect.poll(() => existsSync(writerStartedPath), { timeout: 10000 }).toBe(true);
-
       const firstArchive = await ctx.client.archiveWorkspace(workspace.id);
 
       expect(firstArchive.error).toBeNull();
       expect((await activeWorkspaceIds()).has(workspace.id)).toBe(false);
-      expect(existsSync(workspace.workspaceDirectory)).toBe(true);
-
-      writeFileSync(stopWriterPath, "stop\n");
-      await writerExit;
-
-      const retry = await ctx.client.archiveWorkspace(workspace.id);
-
-      expect(retry.error).toBeNull();
-      expect(existsSync(workspace.workspaceDirectory)).toBe(false);
+      expect(existsSync(directory)).toBe(true);
     } finally {
-      writeFileSync(stopWriterPath, "stop\n");
-      await writerExit;
+      if (existsSync(directory)) chmodSync(directory, originalMode);
     }
+
+    const retry = await ctx.client.archiveWorkspace(workspace.id, undefined, { force: true });
+
+    expect(retry.error).toBeNull();
+    expect(existsSync(directory)).toBe(false);
   },
   60000,
 );

@@ -43,6 +43,7 @@ const theme = {
   colors: {
     accent: "#20744A",
     borderAccent: "#2F3534",
+    borderFocus: "#424645",
   },
   fontSize: {
     xs: 10,
@@ -68,24 +69,27 @@ const theme = {
 } as unknown as Theme;
 
 describe("control sizing gate", () => {
-  it("is touch-sized in the compact layout or on a touch screen, and pointer-sized otherwise", () => {
-    expect(resolveControlSizing({ compactLayout: true, touchScreen: true })).toBe("touch");
-    expect(resolveControlSizing({ compactLayout: true, touchScreen: false })).toBe("touch");
-    expect(resolveControlSizing({ compactLayout: false, touchScreen: true })).toBe("touch");
-    expect(resolveControlSizing({ compactLayout: false, touchScreen: false })).toBe("pointer");
+  it("is touch-sized in the compact layout or where touch is the primary input, and pointer-sized otherwise", () => {
+    expect(resolveControlSizing({ compactLayout: true, touchPrimaryPointer: true })).toBe("touch");
+    expect(resolveControlSizing({ compactLayout: true, touchPrimaryPointer: false })).toBe("touch");
+    expect(resolveControlSizing({ compactLayout: false, touchPrimaryPointer: true })).toBe("touch");
+    expect(resolveControlSizing({ compactLayout: false, touchPrimaryPointer: false })).toBe(
+      "pointer",
+    );
   });
 
-  it("gives a touch screen its touch sizes at every width", () => {
+  it("gives a touch primary pointer its touch sizes at every width", () => {
     const sizes = { touch: 44, pointer: 32 };
 
     // An iPad: touch-sized in the docked desktop layout too.
     expect(bySizing(sizes, true)).toEqual({ xs: 44, md: 44 });
-    // A mouse-driven window: touch-sized only once it narrows into the compact layout.
+    // A mouse- or trackpad-driven window, touch screen or not: touch-sized only once it narrows
+    // into the compact layout.
     expect(bySizing(sizes, false)).toEqual({ xs: 44, md: 32 });
   });
 
-  it("keeps a device without a touch screen on pointer sizes from md up", () => {
-    // The unit runtime has no touch screen, which is the desktop that must not change.
+  it("keeps a device without a touch primary pointer on pointer sizes from md up", () => {
+    // The unit runtime has no touch primary pointer, which is the desktop that must not change.
     expect(controlSizingForLayout(false)).toBe("pointer");
     expect(controlSizingForLayout(true)).toBe("touch");
     expect(CONTROL_HEIGHTS.md).toEqual({ xs: 44, md: 32 });
@@ -197,7 +201,7 @@ describe("control geometry", () => {
       borderColor: "#2F3534",
     });
     expect(geometry.controlActive).toEqual({
-      borderColor: "#2F3534",
+      borderColor: "#424645",
       outlineColor: "#20744A",
       outlineOffset: 1,
       outlineStyle: "solid",
@@ -246,17 +250,38 @@ describe("control geometry", () => {
           borderWidth * 2,
       ).toBe(geometry.fieldControlMd.minHeight[layout]);
     }
+
+    // Inline actions (clear, password reveal) take the full touch target on touch without
+    // adding height beyond the field's text line box.
+    expect(geometry.fieldInlineActionMd.width).toEqual({ xs: TOUCH_TARGET, md: 24 });
+    expect(geometry.fieldInlineActionMd.height).toEqual({ xs: TOUCH_TARGET, md: 24 });
+    expect(
+      geometry.fieldInlineActionMd.height.xs + geometry.fieldInlineActionMd.marginVertical.xs * 2,
+    ).toBe(geometry.fieldTextMd.lineHeight);
+    expect(geometry.fieldInlineActionSm.width).toEqual({ xs: 32, md: 20 });
+    expect(geometry.fieldInlineActionSm.height).toEqual({ xs: 32, md: 20 });
+    expect(
+      geometry.fieldInlineActionSm.height.xs + geometry.fieldInlineActionSm.marginVertical.xs * 2,
+    ).toBe(geometry.fieldTextSm.lineHeight);
   });
 
-  it("keeps segmented controls ghost with button-radius segments in a button-sized track", () => {
+  it("keeps segmented controls in an inset pill track sized to match buttons", () => {
     const geometry = createControlGeometry(theme);
 
-    expect(geometry.segmentedContainerSm.padding).toBe(0);
-    expect(geometry.segmentedContainerMd.padding).toBe(0);
+    expect(geometry.segmentedContainerSm.padding).toBe(2);
+    expect(geometry.segmentedContainerMd.padding).toBe(2);
+    expect(geometry.segmentedContainerSm.gap).toBe(2);
+    expect(geometry.segmentedContainerMd.gap).toBe(2);
+    expect(geometry.segmentedContainerSm.borderRadius).toBe(geometry.buttonSm.borderRadius);
+    expect(geometry.segmentedContainerMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedSegmentSm.borderRadius).toBe(geometry.buttonSm.borderRadius);
     expect(geometry.segmentedSegmentMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedContainerSm.minHeight).toEqual(geometry.buttonSm.minHeight);
     expect(geometry.segmentedContainerMd.minHeight).toEqual(geometry.buttonMd.minHeight);
+    expect(geometry.segmentedPillsContainerSm.minHeight).toEqual(CONTROL_HEIGHTS.sm);
+    expect(geometry.segmentedPillsContainerMd.minHeight).toEqual(CONTROL_HEIGHTS.md);
+    expect(geometry.segmentedPillsContainerSm.paddingHorizontal).toBe(0);
+    expect(geometry.segmentedPillsContainerSm.paddingVertical).toBe(0);
     expect(geometry.segmentedSegmentSm.minHeight).toEqual({ xs: 28, md: 24 });
     expect(geometry.segmentedSegmentMd.minHeight).toEqual({ xs: 40, md: 28 });
   });
@@ -299,23 +324,23 @@ describe("control geometry", () => {
       trackHeight: 20,
       thumbSize: 16,
       thumbTravel: 14,
-      reservedHeight: 32,
+      hitHeight: 32,
     });
     expect(switchGeometryForLayout("md", true)).toEqual({
       trackWidth: 44,
       trackHeight: 26,
       thumbSize: 22,
       thumbTravel: 18,
-      reservedHeight: 44,
+      hitHeight: 44,
     });
-    // Tight chrome keeps the pointer-sized track on every layout and reserves its row's height.
+    // Tight chrome keeps the pointer-sized track on every layout and takes presses over its row's control height.
     expect(switchGeometryForLayout("sm", true)).toMatchObject({
       trackWidth: 34,
-      reservedHeight: 32,
+      hitHeight: 32,
     });
     expect(switchGeometryForLayout("sm", false)).toMatchObject({
       trackWidth: 34,
-      reservedHeight: 28,
+      hitHeight: 28,
     });
   });
 

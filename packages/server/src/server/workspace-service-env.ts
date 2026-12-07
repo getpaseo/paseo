@@ -1,5 +1,3 @@
-import { projectServiceProxyUrls } from "./service-proxy.js";
-
 export interface WorkspaceServicePeer {
   scriptName: string;
   port: number;
@@ -7,11 +5,7 @@ export interface WorkspaceServicePeer {
 
 export interface BuildWorkspaceServiceEnvOptions {
   scriptName: string;
-  projectSlug: string;
-  branchName: string | null;
-  daemonPort: number | null | undefined;
   daemonListenHost: string | null | undefined;
-  serviceProxyPublicBaseUrl?: string | null;
   peers: readonly WorkspaceServicePeer[];
 }
 
@@ -20,6 +14,10 @@ export function normalizeServiceEnvName(scriptName: string): string {
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
+}
+
+function buildLocalServiceUrl(port: number): string {
+  return `http://localhost:${port}`;
 }
 
 export function buildWorkspaceServiceEnv(
@@ -36,33 +34,13 @@ export function buildWorkspaceServiceEnv(
   const env: Record<string, string> = {
     HOST: resolveServiceBindHost(options.daemonListenHost),
     PASEO_PORT: String(selfPeer.port),
+    PASEO_URL: buildLocalServiceUrl(selfPeer.port),
   };
-
-  const selfProxyUrl = buildServiceProxyUrl({
-    projectSlug: options.projectSlug,
-    branchName: options.branchName,
-    scriptName: options.scriptName,
-    daemonPort: options.daemonPort,
-    serviceProxyPublicBaseUrl: options.serviceProxyPublicBaseUrl,
-  });
-  if (selfProxyUrl) {
-    env.PASEO_URL = selfProxyUrl;
-  }
 
   for (const peer of options.peers) {
     const envName = normalizeServiceEnvName(peer.scriptName);
     env[`PASEO_SERVICE_${envName}_PORT`] = String(peer.port);
-
-    const peerProxyUrl = buildServiceProxyUrl({
-      projectSlug: options.projectSlug,
-      branchName: options.branchName,
-      scriptName: peer.scriptName,
-      daemonPort: options.daemonPort,
-      serviceProxyPublicBaseUrl: options.serviceProxyPublicBaseUrl,
-    });
-    if (peerProxyUrl) {
-      env[`PASEO_SERVICE_${envName}_URL`] = peerProxyUrl;
-    }
+    env[`PASEO_SERVICE_${envName}_URL`] = buildLocalServiceUrl(peer.port);
   }
 
   return env;
@@ -70,24 +48,6 @@ export function buildWorkspaceServiceEnv(
 
 export function resolveServiceBindHost(daemonListenHost: string | null | undefined): string {
   return isLoopbackListenHost(daemonListenHost) ? "127.0.0.1" : "0.0.0.0";
-}
-
-interface BuildServiceProxyUrlOptions {
-  projectSlug: string;
-  branchName: string | null;
-  scriptName: string;
-  daemonPort: number | null | undefined;
-  serviceProxyPublicBaseUrl?: string | null;
-}
-
-function buildServiceProxyUrl(options: BuildServiceProxyUrlOptions): string | null {
-  return projectServiceProxyUrls({
-    projectSlug: options.projectSlug,
-    branchName: options.branchName,
-    scriptName: options.scriptName,
-    daemonPort: options.daemonPort,
-    publicBaseUrl: options.serviceProxyPublicBaseUrl,
-  }).proxyUrl;
 }
 
 function isLoopbackListenHost(host: string | null | undefined): boolean {

@@ -1,18 +1,26 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import path from "node:path";
 import {
+  expectTimelinePromptVisible,
   holdOlderHistoryPages,
   scrollTimelineRowIntoView,
   userScrollsTimelineToHistoryStart,
+  waitForTimelineGeometryToSettle,
 } from "../support/helpers/timeline-pagination";
 import { getActiveTabTestId } from "../support/helpers/launcher";
 import type { Page, Locator } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import { createWsTextFrameDecoder } from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 test.use({
+  e2eInjectPaseoTools: true,
   e2eDaemonConfig: {
     version: 1,
     agents: {
@@ -182,6 +190,7 @@ export default function contribute(client) {
         run: async () => {
           await page.setViewportSize({ width: 1280, height: 1000 });
           await openAgentRoute(page, agent);
+          await approveClientPluginsInUi(page, ["reply-fold-e2e"]);
           await expectComposerVisible(page);
           for (const width of [1280, 390]) {
             await page.setViewportSize({ width, height: 1000 });
@@ -285,6 +294,91 @@ test("received messages show their sender and open that agent", async ({ page })
     await expect.poll(() => getActiveTabTestId(page)).toContain(sender.id);
   } finally {
     await recipient.cleanup();
+  }
+});
+
+/** Calls a Paseo MCP tool as `callerAgentId`, the way that agent's provider would. */
+async function callPaseoToolAs(
+  callerAgentId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const mcp = new Client({ name: "turn-collapse-e2e", version: "1" });
+  await mcp.connect(
+    new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${callerAgentId}`),
+    ),
+  );
+  try {
+    const response = await mcp.callTool({ name, arguments: args });
+    expect(response, name).not.toMatchObject({ isError: true });
+    return response.structuredContent as Record<string, unknown>;
+  } finally {
+    await mcp.close();
+  }
+}
+
+test("a delegated child reports each turn end as a compact tool call until its own delegate is done", async ({
+  page,
+}, testInfo) => {
+  const frames: string[] = [];
+  page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
+    socket.on("framereceived", ({ payload }) => {
+      const text = decode(payload);
+      if (text !== null) frames.push(text);
+    });
+  });
+  const childNoticeFrames = () => frames.filter((frame) => frame.includes('"label":"Child"'));
+  const parent = await seedMockAgentWorkspace({ repoPrefix: "child-notices-", title: "Lead" });
+  try {
+    await openAgentRoute(page, parent);
+    await expectComposerVisible(page);
+    const child = await callPaseoToolAs(parent.agentId, "create_agent", {
+      workspaceId: parent.workspaceId,
+      title: "Child",
+      provider: "mock/e2e-fast-stream",
+      settings: { modeId: "load-test" },
+      initialPrompt: "Delegate the slow part",
+    });
+    const childId = String(child.agentId);
+    // The child's own delegate outlives the child's first turn.
+    const grandchild = await callPaseoToolAs(childId, "create_agent", {
+      workspaceId: parent.workspaceId,
+      title: "Grandchild",
+      provider: "mock/ten-second-stream",
+      settings: { modeId: "load-test" },
+      initialPrompt: "Take your time",
+    });
+    const notices = page.getByRole("button", { name: /^Agent .*Child/ });
+    const finished = page.getByRole("button", { name: /^Agent finished.*Child/ });
+
+    // The child ended its turn while waiting on its delegate: the parent hears it now.
+    await expect(finished).toHaveCount(1, { timeout: 30_000 });
+    const delegate = await parent.client.waitForAgentUpsert(String(grandchild.agentId), () => true);
+    expect(delegate.status, "the delegate must still be running").toBe("running");
+    expect(
+      childNoticeFrames().some((frame) => frame.includes("It still has agents it is waiting on.")),
+    ).toBe(true);
+
+    // The delegate reports to the child, and the child's settled turn reaches the parent.
+    await expect(finished).toHaveCount(2, { timeout: 60_000 });
+    await expect(notices).toHaveCount(2);
+    await expect(page.getByText(/still working/i)).toHaveCount(0);
+    await expect(page.getByText(/Sent by/)).toHaveCount(0);
+    await expect(page.getByText(/<agent-response>/)).toHaveCount(0);
+    await finished.last().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("child-notices.png") });
+    // Notification events stay on the daemon: clients get only plain tool calls.
+    expect(frames.filter((frame) => frame.includes('"agentMessage"'))).toEqual([]);
+    expect(childNoticeFrames().some((frame) => frame.includes('"name":"agent_finished"'))).toBe(
+      true,
+    );
+    expect(childNoticeFrames().filter((frame) => /"name":"agent_(?!finished)/.test(frame))).toEqual(
+      [],
+    );
+  } finally {
+    await parent.cleanup();
   }
 });
 
@@ -491,6 +585,39 @@ async function seedWholeTurnHistory() {
   return agent;
 }
 
+/** Read every command across the scroll window, without requiring offscreen rows to mount. */
+async function expectExpandedCommandsReadable(page: Page, count: number) {
+  const timeline = page.getByTestId("agent-chat-scroll");
+  const commands = new Set<number>();
+  await timeline.hover();
+  await waitForTimelineGeometryToSettle(page);
+  for (let step = 0; step < count && commands.size < count; step += 1) {
+    const labels = await timeline
+      .getByRole("button", { name: /echo stress-\d+/ })
+      .allTextContents();
+    for (const label of labels) {
+      const command = /echo stress-(\d+)/.exec(label);
+      if (command) commands.add(Number(command[1]));
+    }
+    if (commands.size < count) {
+      await page.mouse.wheel(0, 300);
+      await waitForTimelineGeometryToSettle(page);
+    }
+  }
+  expect([...commands].sort((a, b) => a - b)).toEqual(
+    Array.from({ length: count }, (_, index) => index),
+  );
+}
+
+async function returnToExpandedSummary(page: Page, summary: Locator) {
+  await page.getByTestId("agent-chat-scroll").hover();
+  for (let step = 0; step < 120 && !(await summary.isVisible()); step += 1) {
+    await page.mouse.wheel(0, -300);
+    await waitForTimelineGeometryToSettle(page);
+  }
+  await scrollTimelineRowIntoView(page, summary);
+}
+
 async function expectInitialFillIsConcealed(page: Page) {
   await expect(page.getByTestId("agent-initial-fill")).toBeVisible();
   await expect(page.getByTestId("agent-chat-scroll")).toHaveCSS("opacity", "0");
@@ -564,14 +691,14 @@ test("loads complete long turns and preserves expansion while revealing older hi
     ).toBeVisible();
     await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBe(0);
     await latest.click();
-    await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBe(120);
+    await expectExpandedCommandsReadable(page, 120);
     await userScrollsTimelineToHistoryStart(page);
     await history.expectRequestedPages(3);
     history.releasePage(3);
-    await page.getByTestId("scroll-to-bottom-button").click();
-    await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBe(120);
+    await expectTimelinePromptVisible(page, "Short 4: emit 1 coalesced agent stream updates");
+    await expectExpandedCommandsReadable(page, 120);
     history.expectNoRepeatedEntries();
-    await scrollTimelineRowIntoView(page, latest);
+    await returnToExpandedSummary(page, latest);
     await latest.click();
     await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBe(0);
   } finally {
@@ -579,63 +706,55 @@ test("loads complete long turns and preserves expansion while revealing older hi
   }
 });
 
-async function useThinkingDisplay(
-  page: Page,
-  autoExpandReasoning: boolean,
-  chatDisplay: ChatDisplay,
-) {
-  await page.addInitScript(
-    (settings) => {
-      localStorage.setItem(
-        "@paseo:app-settings",
-        JSON.stringify({
-          ...settings,
-          chatDisplay: sessionStorage.getItem("e2e-chat-display") ?? settings.chatDisplay,
-        }),
-      );
-    },
-    { autoExpandReasoning, chatDisplay },
-  );
-}
-
-for (const autoExpandReasoning of [false, true]) {
-  test(`reasoning follows Expand thinking (${autoExpandReasoning}) when opening its turn`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 1000 });
-    await useThinkingDisplay(page, autoExpandReasoning, "collapseToolCalls");
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "thinking-group-",
-      title: "Thinking with tools",
-      model: "ten-second-stream",
-      initialPrompt: "Inspect the scroll container",
-    });
-    try {
-      await agent.client.waitForFinish(agent.agentId, 30_000);
-      await openAgentRoute(page, agent);
-      await expectComposerVisible(page);
-      const reasoning = page
-        .getByText(/Need to find the scroll container, the layout effect/)
-        .filter({ visible: true })
-        .first();
-      await expectThinkingPresentation(page, autoExpandReasoning);
-      await switchToCollapsedTurns(page);
-      await expectComposerVisible(page);
-      const summary = page.getByTestId("turn-summary").last().getByRole("button");
-      await expect(summary).toBeVisible();
-      await expect(summary).not.toContainText(/thought/i);
-      await expect(reasoning).toHaveCount(0);
-      await summary.click();
-      await expect(reasoning).toHaveCount(autoExpandReasoning ? 1 : 0);
-      await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
-      await openOneToolOutput(page);
-      await summary.click();
-      await expect(reasoning).toHaveCount(0);
-    } finally {
-      await agent.cleanup();
-    }
+test("reasoning follows Expand thinking when opening its turn", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    const initialSettings = { autoExpandReasoning: false, chatDisplay: "collapseToolCalls" };
+    localStorage.setItem(
+      "@paseo:app-settings",
+      sessionStorage.getItem("e2e-thinking-display") ?? JSON.stringify(initialSettings),
+    );
   });
-}
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "thinking-group-",
+    title: "Thinking with tools",
+    model: "ten-second-stream",
+    initialPrompt: "Inspect the scroll container",
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    await openAgentRoute(page, agent);
+    const reasoning = page
+      .getByText(/Need to find the scroll container, the layout effect/)
+      .filter({ visible: true })
+      .first();
+
+    for (const autoExpandReasoning of [false, true]) {
+      await test.step(`Expand thinking is ${autoExpandReasoning ? "on" : "off"}`, async () => {
+        if (autoExpandReasoning) {
+          await reloadWithThinkingDisplay(page, autoExpandReasoning, "collapseToolCalls");
+        }
+        await expectComposerVisible(page);
+        await expectThinkingPresentation(page, autoExpandReasoning);
+
+        await reloadWithThinkingDisplay(page, autoExpandReasoning, "collapseTurns");
+        await expectComposerVisible(page);
+        const summary = page.getByTestId("turn-summary").last().getByRole("button");
+        await expect(summary).toBeVisible();
+        await expect(summary).not.toContainText(/thought/i);
+        await expect(reasoning).toHaveCount(0);
+        await summary.click();
+        await expect(reasoning).toHaveCount(autoExpandReasoning ? 1 : 0);
+        await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
+        await openOneToolOutput(page);
+        await summary.click();
+        await expect(reasoning).toHaveCount(0);
+      });
+    }
+  } finally {
+    await agent.cleanup();
+  }
+});
 
 async function openOneToolOutput(page: Page) {
   const output = page.getByText(/\[burst\] tick 1 userIsAtBottom=true/).filter({ visible: true });
@@ -685,10 +804,15 @@ async function expectThinkingPresentation(page: Page, autoExpandReasoning: boole
   }
 }
 
-async function switchToCollapsedTurns(page: Page) {
-  await page.evaluate(() => {
-    sessionStorage.setItem("e2e-chat-display", "collapseTurns");
-  });
+async function reloadWithThinkingDisplay(
+  page: Page,
+  autoExpandReasoning: boolean,
+  chatDisplay: ChatDisplay,
+) {
+  await page.evaluate(
+    (settings) => sessionStorage.setItem("e2e-thinking-display", JSON.stringify(settings)),
+    { autoExpandReasoning, chatDisplay },
+  );
   await page.reload();
 }
 
@@ -705,7 +829,7 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
   });
   const schedules = agent.client as unknown as Pick<
     DaemonClient,
-    "scheduleCreate" | "scheduleRunOnce" | "scheduleDelete"
+    "scheduleCreate" | "scheduleRunOnce" | "scheduleDelete" | "scheduleList"
   >;
   let scheduleId: string | undefined;
   try {
@@ -728,7 +852,15 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
     });
     expect(created.error).toBeNull();
     scheduleId = created.schedule!.id;
-    const fired = await schedules.scheduleRunOnce({ id: scheduleId });
+    const running = page.getByTestId("workspace-status-indicator-running");
+    const tasks = page.getByRole("button", { name: "1 background task", exact: true });
+    await expect(tasks).toBeVisible();
+    await expect(running).toHaveCount(0);
+
+    const [fired] = await Promise.all([
+      schedules.scheduleRunOnce({ id: scheduleId }),
+      expect(running.first()).toBeVisible(),
+    ]);
     expect(fired.error).toBeNull();
     await expect(
       page.getByTestId("tool-call-badge").filter({ hasText: /^Heartbeat/ }),
@@ -743,7 +875,17 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
     await expect(summaries).toHaveCount(2);
     await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBe(0);
     await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(2);
-    await page.screenshot({ path: "/tmp/heartbeat-turn-footer.png" });
+    await expect(running).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toHaveCount(0);
+    await tasks.click();
+    const panel = page.getByTestId("background-work-panel");
+    await expect(panel).toContainText("Heartbeat");
+    await panel.getByRole("button", { name: "Stop Check the completed work" }).click();
+    await expect(tasks).toHaveCount(0);
+    await expect(running).toHaveCount(0);
+    const remaining = await schedules.scheduleList();
+    expect(remaining.error).toBeNull();
+    expect(remaining.schedules.map((schedule) => schedule.id)).not.toContain(scheduleId);
   } finally {
     if (scheduleId) await schedules.scheduleDelete({ id: scheduleId });
     await agent.cleanup();

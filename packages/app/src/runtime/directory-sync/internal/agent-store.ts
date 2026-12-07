@@ -1,11 +1,13 @@
 import equal from "fast-deep-equal";
 import type { FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import type { PendingPermission } from "@/types/shared";
 import { acceptAgentDirectoryUpdate } from "@/utils/agent-directory-update-policy";
 import { buildAgentDirectoryState, type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { resolveProjectPlacement } from "@/utils/project-placement";
 import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
+import { clearUnarchiveAgentPending } from "@/stores/unarchive-agent-store";
 import { queryClient } from "@/data/query-client";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
@@ -77,7 +79,8 @@ export class AgentStoreProjection {
 
   accept(agent: Agent): Agent {
     let accepted = agent;
-    useSessionStore.getState().setAgents(this.serverId, (current) => {
+    const store = useSessionStore.getState();
+    store.setAgents(this.serverId, (current) => {
       const previous = current.get(agent.id);
       const winner = acceptAgentDirectoryUpdate(previous, mergeSnapshotTurn(previous, agent));
       accepted = previous ? keepUnchangedFields(previous, winner) : winner;
@@ -86,17 +89,20 @@ export class AgentStoreProjection {
       next.set(agent.id, accepted);
       return next;
     });
+    if (!accepted.archivedAt) {
+      clearUnarchiveAgentPending({ serverId: this.serverId, agentId: accepted.id });
+      store.setAgentDetails(this.serverId, withoutAgent(accepted.id));
+    }
     return accepted;
   }
 
   applyDelta(delta: AgentDirectoryDelta): {
     agentId: string;
-    stoppedRunning: boolean;
     agent?: Agent;
   } {
     if (delta.kind === "remove") {
       this.removeFromDirectory(delta.agentId);
-      return { agentId: delta.agentId, stoppedRunning: false };
+      return { agentId: delta.agentId };
     }
     const normalized = normalizeAgentSnapshot(delta.agent, this.serverId);
     const session = useSessionStore.getState().sessions[this.serverId];
@@ -122,7 +128,6 @@ export class AgentStoreProjection {
     useSessionStore.getState().setAgentLastActivity(accepted.id, accepted.lastActivityAt);
     return {
       agentId: accepted.id,
-      stoppedRunning: previous?.turn.phase === "open" && accepted.turn.phase === "idle",
       agent: accepted,
     };
   }
@@ -141,6 +146,8 @@ export class AgentStoreProjection {
       agents.set(agentId, existing ? keepUnchangedFields(existing, merged) : merged);
       if (fetchedAgent.archivedAt) {
         clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
+      } else {
+        clearUnarchiveAgentPending({ serverId: this.serverId, agentId });
       }
     }
     store.setAgents(this.serverId, agents);
@@ -161,14 +168,18 @@ export class AgentStoreProjection {
     return agents;
   }
 
+  /** Most agent updates carry the same permissions; those leave the store untouched. */
   replacePendingPermissions(agent: Agent): void {
-    const pending = new Map(useSessionStore.getState().sessions[this.serverId]?.pendingPermissions);
-    for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
-    for (const request of agent.pendingPermissions) {
-      const key = derivePendingPermissionKey(agent.id, request);
-      pending.set(key, { key, agentId: agent.id, request });
-    }
-    useSessionStore.getState().setPendingPermissions(this.serverId, pending);
+    useSessionStore.getState().setPendingPermissions(this.serverId, (current) => {
+      if (holdsExactly(current, agent)) return current;
+      const pending = new Map(current);
+      for (const [key, entry] of pending) if (entry.agentId === agent.id) pending.delete(key);
+      for (const request of agent.pendingPermissions) {
+        const key = derivePendingPermissionKey(agent.id, request);
+        pending.set(key, { key, agentId: agent.id, request });
+      }
+      return pending;
+    });
   }
 
   removeFromDirectory(agentId: string): void {
@@ -176,8 +187,15 @@ export class AgentStoreProjection {
     const removeKey = withoutAgent(agentId);
     clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
     store.setAgents(this.serverId, removeKey);
-    store.setAgentDetails(this.serverId, removeKey);
-    store.setQueuedMessages(this.serverId, removeKey);
+    // Leaving the active directory (for example an archived agent loaded for history) must not
+    // wipe an archived detail snapshot that an open pane is currently displaying.
+    store.setAgentDetails(this.serverId, (current) => {
+      const existing = current.get(agentId);
+      if (!existing || existing.archivedAt != null) return current;
+      const next = new Map(current);
+      next.delete(agentId);
+      return next;
+    });
     store.setInitializingAgents(this.serverId, removeKey);
     store.setPendingPermissions(this.serverId, (current) => {
       const next = new Map(current);
@@ -198,18 +216,14 @@ export class AgentStoreProjection {
 
   remove(agentId: string): void {
     this.removeFromDirectory(agentId);
+    useSessionStore.getState().setAgentDetails(this.serverId, withoutAgent(agentId));
     useDraftStore.getState().clearDraftInput({
       draftKey: buildDraftStoreKey({ serverId: this.serverId, agentId }),
+      lifecycle: "abandoned",
     });
-    // Only entity deletion destroys the transcript. A filtered active-list
-    // response can arrive after a fresh history response for an archived agent.
-    const store = useSessionStore.getState();
-    const removeKey = withoutAgent(agentId);
-    store.setAgentTimelineCursor(this.serverId, removeKey);
-    store.setAgentTimelineUnsettledTurn(this.serverId, agentId, null);
-    store.setAgentAuthoritativeHistoryApplied(this.serverId, agentId, false);
-    store.setAgentStreamTail(this.serverId, removeKey);
-    store.clearAgentStreamHead(this.serverId, agentId);
+    // Leaving the active list does not release the transcript: an archived chat open in
+    // History stays readable. The viewed timeline owner releases it once nobody shows it.
+    useSessionStore.getState().releaseAgentTimeline(this.serverId, agentId);
   }
 
   archive(agentId: string, archivedAt: string): Agent | null {
@@ -247,4 +261,14 @@ export class AgentStoreProjection {
     });
     return accepted;
   }
+}
+
+/** Whether the store's pending permissions for the agent are exactly the ones it carries. */
+function holdsExactly(pending: ReadonlyMap<string, PendingPermission>, agent: Agent): boolean {
+  let held = 0;
+  for (const entry of pending.values()) if (entry.agentId === agent.id) held += 1;
+  if (held !== agent.pendingPermissions.length) return false;
+  return agent.pendingPermissions.every((request) =>
+    equal(pending.get(derivePendingPermissionKey(agent.id, request))?.request, request),
+  );
 }

@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect } from "../fixtures";
 import type { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { getServerId } from "./server-id";
 import { expectWorkspaceAbsentFromSidebar } from "./sidebar";
 
@@ -135,12 +136,8 @@ interface SessionRequest {
 }
 
 function parseSessionRequest(message: string | Buffer): SessionRequest | null {
-  try {
-    const envelope = JSON.parse(typeof message === "string" ? message : message.toString("utf8"));
-    return envelope?.type === "session" ? envelope.message : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: SessionRequest }>(message);
+  return envelope?.type === "session" ? (envelope.message ?? null) : null;
 }
 
 export interface GatedTeardown {
@@ -175,13 +172,19 @@ export interface SidebarListLayout {
   rowHeight: number;
 }
 
+const SIDEBAR_LIST = "sidebar-project-workspace-list-scroll";
+
 /** Scrolls the sidebar's workspace list to its end and reads where its rows sit. */
 export async function scrollSidebarListToEnd(page: Page): Promise<SidebarListLayout> {
-  const list = page.getByTestId("sidebar-project-workspace-list-scroll");
-  await list.evaluate((element) => {
+  await page.getByTestId(SIDEBAR_LIST).evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  return list.evaluate((element) => {
+  return readSidebarListLayout(page);
+}
+
+/** Reads where the sidebar list's rows sit, without scrolling it. */
+export async function readSidebarListLayout(page: Page): Promise<SidebarListLayout> {
+  return page.getByTestId(SIDEBAR_LIST).evaluate((element) => {
     const visible = element.getBoundingClientRect();
     const rows = Array.from(
       element.querySelectorAll<HTMLElement>(
@@ -196,4 +199,27 @@ export async function scrollSidebarListToEnd(page: Page): Promise<SidebarListLay
       rowHeight: Math.min(...rows.map((row) => row.height)),
     };
   });
+}
+
+/** Records the last row's positions until the archive toast finishes fading out. */
+export function recordLastRowDuringToastExpiry(page: Page): Promise<number[]> {
+  return page.getByTestId(SIDEBAR_LIST).evaluate(
+    (element) =>
+      new Promise<number[]>((resolve) => {
+        const bottoms: number[] = [];
+        const sample = () => {
+          const rows = element.querySelectorAll<HTMLElement>(
+            '[data-testid^="sidebar-workspace-row-"],[data-testid^="sidebar-project-row-"]',
+          );
+          const bottom = Math.max(...Array.from(rows, (row) => row.getBoundingClientRect().bottom));
+          if (bottom !== bottoms.at(-1)) bottoms.push(bottom);
+          if (document.querySelector('[data-testid="workspace-archived-toast"]')) {
+            requestAnimationFrame(sample);
+          } else {
+            resolve(bottoms);
+          }
+        };
+        sample();
+      }),
+  );
 }
