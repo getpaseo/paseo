@@ -133,6 +133,18 @@ class WorkspaceStatus {
     );
   }
 
+  // A root agent whose parent this daemon cannot see, such as a parent on another host.
+  hasRootAgentWithUnavailableParent(input: AgentState): void {
+    this.agents.push(
+      createAgent({
+        ...input,
+        cwd: this.workspace.cwd,
+        workspaceId: this.workspace.workspaceId,
+        labels: { [PARENT_AGENT_ID_LABEL]: "agent-on-another-host" },
+      }),
+    );
+  }
+
   hasSiblingWorkspaceSameCwd(): void {
     this.workspaces.push(this.sameCwdWorkspace);
   }
@@ -352,7 +364,7 @@ describe("WorkspaceDirectory", () => {
   test("uses root agent activity, not delegated child activity, for workspace status", async () => {
     const workspace = new WorkspaceStatus();
 
-    workspace.hasRootAgent({ id: "root-agent", status: "running" });
+    workspace.hasRootAgent({ id: "parent-agent", status: "running" });
     workspace.hasDelegatedAgent({
       id: "child-needs-input",
       status: "idle",
@@ -469,6 +481,27 @@ describe("WorkspaceDirectory", () => {
     workspace.hasDelegatedAgent({ id: "child-agent", status: "running" });
 
     await expect(workspace.workspaceStatus()).resolves.toBe("running");
+  });
+
+  test("running same-workspace subagent contributes running when the root's parent is unavailable", async () => {
+    const workspace = new WorkspaceStatus();
+
+    workspace.hasRootAgentWithUnavailableParent({ id: "parent-agent", status: "idle" });
+    workspace.hasDelegatedAgent({ id: "child-agent", status: "running" });
+
+    await expect(workspace.workspaceStatus()).resolves.toBe("running");
+  });
+
+  test("root agent with an unavailable parent contributes its full status bucket", async () => {
+    const workspace = new WorkspaceStatus();
+
+    workspace.hasRootAgentWithUnavailableParent({
+      id: "parent-agent",
+      status: "idle",
+      pendingPermissionCount: 1,
+    });
+
+    await expect(workspace.workspaceStatus()).resolves.toBe("needs_input");
   });
 
   test("provider subagent follows its cross-workspace parent", async () => {

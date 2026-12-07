@@ -24,18 +24,18 @@ import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { showsSidebarServiceStatus } from "@/constants/presentation";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { StyleSheet } from "react-native-unistyles";
 import { density, densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  CircleDot,
-  CircleX,
-} from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import CircleX from "lucide-react-native/icons/circle-x";
 import { useToast } from "@/contexts/toast-context";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
@@ -43,7 +43,7 @@ import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-ac
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import {
   SidebarWorkspaceRowFrame,
@@ -720,7 +720,6 @@ function StatusWorkspaceRowWithMenu({
   const toast = useToast();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const rename = useSidebarWorkspaceRename(workspace);
-  const isArchiving = workspace.archivingAt !== null || isHidingWorkspace;
 
   const redirectAfterArchive = useCallback(() => {
     redirectIfArchivingActiveWorkspace({
@@ -742,6 +741,10 @@ function StatusWorkspaceRowWithMenu({
     onArchiveStarted: redirectAfterArchive,
     onSetHiding: setIsHidingWorkspace,
   });
+  const isArchiving =
+    workspace.archivingAt !== null || isHidingWorkspace || archiveController.isConfirming;
+  const showArchiveIndicator =
+    workspace.archivingAt !== null || archiveController.isShowingArchiveIndicator;
 
   const handleArchive = useCallback(() => {
     if (isArchiving) return;
@@ -767,7 +770,7 @@ function StatusWorkspaceRowWithMenu({
   }, [onToggleWorkspacePin, workspace]);
   const onTogglePin = canPin ? handleTogglePin : undefined;
 
-  const archiveShortcutKeys = useShortcutKeys("archive-workspace");
+  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
   const { hasClearableAttention, canMarkUnread, clearAttention, markUnread } =
     useWorkspaceReadState({
       serverId: workspace.serverId,
@@ -796,8 +799,9 @@ function StatusWorkspaceRowWithMenu({
         showShortcutBadge={showShortcutBadge}
         onPress={onPress}
         isArchiving={isArchiving}
+        showArchiveIndicator={showArchiveIndicator}
         archiveLabel={t("sidebar.workspace.actions.archive")}
-        archiveStatus={isArchiving ? "pending" : "idle"}
+        archiveStatus={showArchiveIndicator ? "pending" : "idle"}
         archivePendingLabel={t("sidebar.workspace.actions.archiving")}
         onSelectWorkspace={handleSelectWorkspace}
         onArchive={handleArchive}
@@ -831,6 +835,7 @@ interface StatusWorkspaceRowInnerProps {
   showShortcutBadge: boolean;
   onPress: () => void;
   isArchiving: boolean;
+  showArchiveIndicator: boolean;
   archiveLabel?: string;
   archiveStatus?: "idle" | "pending" | "success";
   archivePendingLabel?: string;
@@ -881,6 +886,7 @@ function StatusWorkspaceRowInnerContent({
   showShortcutBadge,
   onPress,
   isArchiving,
+  showArchiveIndicator,
   archiveLabel,
   archiveStatus = "idle",
   archivePendingLabel,
@@ -903,8 +909,10 @@ function StatusWorkspaceRowInnerContent({
 }: StatusWorkspaceRowInnerProps & {
   dragInteraction?: ReturnType<typeof useLongPressDragInteraction>;
 }) {
+  const isTouchPlatform = useRevealsWithoutHover();
+  // Service status is row metadata, not a hover control: it follows the layout, not the pointer.
   const isCompact = useIsCompactFormFactor();
-  const isTouchPlatform = platformIsNative || isCompact;
+  const showsServiceStatus = showsSidebarServiceStatus && !isCompact;
   const [isHighlighted, setIsHighlighted] = useState(false);
   const isSelectionMode = useIsSidebarSelectionMode();
   const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
@@ -916,8 +924,9 @@ function StatusWorkspaceRowInnerContent({
     ...dragAttributes
   } = dragHandleProps?.attributes ?? {};
 
-  const isDesktop = !isTouchPlatform;
-  const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
+  const serviceSummary = showsServiceStatus
+    ? selectWorkspaceServiceSummary(workspace.scripts)
+    : null;
 
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
   const accessibilityState = useMemo(
@@ -948,6 +957,7 @@ function StatusWorkspaceRowInnerContent({
       isDragging={isDragging}
       isEditingTitle={isEditingTitle}
       isSelectionMode={isSelectionMode}
+      showArchiveIndicator={showArchiveIndicator}
     >
       {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
         const showShortcut = showShortcutBadge && shortcutNumber !== null;
@@ -955,6 +965,7 @@ function StatusWorkspaceRowInnerContent({
           trailingPresentation,
           showKebab: showKebabInSlot,
           showArchiveButton,
+          showArchivingSpinner,
           showScrim,
           renderSlot,
           reserveSlotWidth,
@@ -966,6 +977,7 @@ function StatusWorkspaceRowInnerContent({
           isTouchPlatform,
           showShortcut,
           isSelectionMode,
+          showArchiveIndicator,
         });
         const workspaceRowStyle = getStatusWorkspaceRowStyle({
           selected: rowSelected,
@@ -1032,7 +1044,8 @@ function StatusWorkspaceRowInnerContent({
                 serviceSummary={serviceSummary}
                 backdrop={backdrop}
                 isHovered={isHovered}
-                isLoading={isArchiving}
+                isLoading={false}
+                showArchiveIndicator={showArchiveIndicator}
                 isSelectionMode={isSelectionMode}
                 isBulkSelected={isBulkSelected}
                 shortcutNumber={shortcutNumber}
@@ -1048,6 +1061,7 @@ function StatusWorkspaceRowInnerContent({
                     trailingPresentation={trailingPresentation}
                     showKebab={showKebabInSlot}
                     showArchiveButton={showArchiveButton}
+                    showArchivingSpinner={showArchivingSpinner}
                     showScrim={showScrim}
                     reserveSlotWidth={reserveSlotWidth}
                     isPinned={isPinned}
@@ -1082,6 +1096,7 @@ function StatusWorkspaceActionSlot({
   trailingPresentation,
   showKebab,
   showArchiveButton,
+  showArchivingSpinner,
   showScrim,
   reserveSlotWidth,
   isPinned,
@@ -1104,6 +1119,7 @@ function StatusWorkspaceActionSlot({
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
   showArchiveButton: boolean;
+  showArchivingSpinner: boolean;
   showScrim: boolean;
   reserveSlotWidth: boolean;
   isPinned?: boolean;
@@ -1135,6 +1151,7 @@ function StatusWorkspaceActionSlot({
         scrimBackdrop={showScrim ? backdrop : undefined}
         workspaceKey={workspace.workspaceKey}
         onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
+        showArchiveIndicator={showArchivingSpinner}
       >
         {kebab.showKebab && onArchive ? (
           <SidebarWorkspaceMenu
@@ -1221,7 +1238,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   statusGroupRowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   statusGroupRowLeft: {
     flexDirection: "row",
@@ -1272,10 +1289,10 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   workspaceRowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   workspaceRowDragging: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
     borderWidth: 1,
     borderColor: theme.colors.border,
     transform: [{ scale: 1.02 }],

@@ -1465,16 +1465,22 @@ test.skipIf(process.platform !== "linux")(
       await expect
         .poll(() => fixture.subscriptions.getMetrics(), { timeout: 10000 })
         .toMatchObject({ metadataObservers: 0, fallbackTargets: 2 });
+      // Filesystem events can trigger several refreshes while the observer falls back.
       await expect
-        .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.End), { timeout: 5000 })
-        .toMatchObject({ revision: 2, error: null });
+        .poll(
+          () =>
+            frames.findLast((frame) => frame.opcode === DiffOpcode.End && frame.error === null)
+              ?.revision,
+          { timeout: 5000 },
+        )
+        .toBeGreaterThan(1);
 
       git("update-ref", "refs/heads/selected", moved);
       await expect
         .poll(() => frames.findLast((frame) => frame.opcode === DiffOpcode.Begin), {
           timeout: 12000,
         })
-        .toMatchObject({ revision: 3, baseSha: moved });
+        .toMatchObject({ baseSha: moved });
       await Promise.all([subscription.release(), invalid.release()]);
       expect(fixture.subscriptions.getMetrics()).toMatchObject({
         metadataObservers: 0,

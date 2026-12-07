@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "../support/fixtures";
-import { composerLocator, expectComposerVisible, submitMessage } from "../support/helpers/composer";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import {
+  attachImageFromMenu,
+  composerLocator,
+  expectComposerVisible,
+  submitMessage,
+} from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   expectSessionRowArchived,
@@ -140,6 +147,48 @@ async function waitForReplacementAgentId(page: Page, oldAgentId: string): Promis
 }
 
 test.describe("Client slash commands", () => {
+  test("keeps the draft when a typed plugin slash command has an attachment", async ({ page }) => {
+    test.setTimeout(90_000);
+    await withDirectoryPlugin({
+      pluginId: "attachment-slash-e2e",
+      source: `
+      export default function contribute(client) {
+        client.addSlashCommand({name:"picture", description:"Review an attached picture", argumentHint:"<question>", context:"agent",
+          onSubmit(){throw new Error("Plugin handler unexpectedly received this command");}});
+        return () => {};
+      }`,
+      run: async () => {
+        await withOpenReadyMockAgent(page, { title: "Attached slash command" }, async () => {
+          await approveClientPluginsInUi(page, ["attachment-slash-e2e"]);
+          const input = composerLocator(page);
+          await input.fill("/pict");
+          await expect(
+            page.getByText("Review an attached picture", { exact: true }).first(),
+          ).toBeVisible();
+          await input.fill("");
+          await attachImageFromMenu(page, {
+            name: "picture.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+              "base64",
+            ),
+          });
+          await input.fill("/picture what is this?");
+          await input.press("Enter");
+          await expect(
+            page.getByRole("alert").filter({ hasText: "Remove attachments to run /picture." }),
+          ).toBeVisible();
+          await expect(input).toHaveValue("/picture what is this?");
+          await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
+          await expect(
+            page.getByTestId("user-message").filter({ hasText: "/picture what is this?" }),
+          ).toHaveCount(0);
+        });
+      },
+    });
+  });
+
   test("slash quit archives the active agent and removes its tab", async ({ page }) => {
     await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId, title }) => {
       await runClientSlashCommand(page, "/quit");

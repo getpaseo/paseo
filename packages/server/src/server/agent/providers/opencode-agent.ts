@@ -61,6 +61,8 @@ import {
   type SteerResult,
   type ToolCallDetail,
   type ToolCallTimelineItem,
+  type ConversationRewindCut,
+  RewindNotAppliedError,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import {
@@ -118,6 +120,7 @@ import type { ManagedProcessRegistry } from "../../managed-processes/managed-pro
 import {
   buildOpenCodePermissionRules,
   OpenCodeProviderOptionsSchema,
+  type OpenCodePermissionRule,
   type OpenCodeProviderOptions,
 } from "./opencode/options.js";
 
@@ -1586,6 +1589,12 @@ export class OpenCodeAgentClient implements AgentClient {
   ): Promise<void> {
     const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
     if (!permission) return;
+    // OpenCode appends updated rules to the session's list and applies the last matching rule,
+    // so a session whose list already ends with these rules is already governed by them.
+    const current = readOpenCodeRecord(
+      await client.session.get({ sessionID: sessionId, directory: config.cwd }),
+    );
+    if (endsWithPermissionRules(readOpenCodeRecord(current?.data)?.permission, permission)) return;
     const response = readOpenCodeRecord(
       await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),
     );
@@ -2104,6 +2113,20 @@ async function listOpenCodeCommandsFromSdk(
   }
 
   return Array.from(commandsByName.values());
+}
+
+/** Whether `current` ends with `rules`, compared rule by rule. */
+function endsWithPermissionRules(current: unknown, rules: OpenCodePermissionRule[]): boolean {
+  if (!Array.isArray(current) || current.length < rules.length) return false;
+  const tail = current.slice(current.length - rules.length);
+  return rules.every((rule, index) => {
+    const existing = readOpenCodeRecord(tail[index]);
+    return (
+      existing?.permission === rule.permission &&
+      existing.pattern === rule.pattern &&
+      existing.action === rule.action
+    );
+  });
 }
 
 function readOpenCodeRecord(value: unknown): Record<string, unknown> | null {
@@ -3777,14 +3800,18 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
-    await this.reconnectIfServerExited();
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    await this.reconnectIfServerExited().catch((error: unknown) => {
+      throw RewindNotAppliedError.from(error);
+    });
+    // A rejected revert may still have staged its removal, so its error is left unknown.
     await revertOpenCodeConversationAndFiles({
       client: this.client,
       sessionId: this.sessionId,
       cwd: this.config.cwd,
       messageId: input.messageId,
     });
+    return { kind: "at_target" };
   }
 
   private abortSession(turnId: string | null, reason: string): Promise<void> {
@@ -4940,19 +4967,27 @@ class OpenCodeAgentSession implements AgentSession {
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
+    if (sessionResponse.error || !sessionResponse.data) {
+      throw new Error(
+        `Failed to load OpenCode session ${this.sessionId}: ${
+          sessionResponse.error ? toDiagnosticErrorMessage(sessionResponse.error) : "empty response"
+        }`,
+      );
+    }
+
     const response = await this.client.session.messages({
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
-
     if (response.error || !response.data) {
-      return;
+      throw new Error(
+        `Failed to load OpenCode session messages for ${this.sessionId}: ${
+          response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+        }`,
+      );
     }
 
-    const messages = filterOpenCodeRevertedMessages(
-      response.data,
-      sessionResponse.error ? null : sessionResponse.data?.revert,
-    );
+    const messages = filterOpenCodeRevertedMessages(response.data, sessionResponse.data.revert);
     for (const message of messages) {
       for (const event of buildOpenCodeReplayTimelineEvents(message)) {
         yield event;

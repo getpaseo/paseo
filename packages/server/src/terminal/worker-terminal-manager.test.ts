@@ -26,7 +26,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import pino from "pino";
 import {
@@ -1667,25 +1667,53 @@ async function startManagerWithWorkerProtocol(
   }
 }
 
+// Whether the program still accepts connections on its socket. Unlike its pid, which Windows
+// hands to another process as soon as the program ends and records without a birth time, the
+// socket closes with the program and nothing else answers on it.
+async function programListens(socketPath: string): Promise<boolean> {
+  return await new Promise((resolve) => {
+    const socket = createConnection(socketPath);
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
 // A terminal running an idle program in a worker that reports `protocolVersion`, left running
-// after its daemon lets go (stop --keep-terminals).
+// after its daemon lets go (stop --keep-terminals). The program listens on `programSocket`.
 async function leaveWorkerWithTerminal(
   paseoHome: string,
   protocolVersion: number,
-): Promise<{ terminalId: string; programPid: number; workerPid: number; cwd: string }> {
+): Promise<{
+  terminalId: string;
+  programPid: number;
+  programSocket: string;
+  workerPid: number;
+  cwd: string;
+}> {
   const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-protocol-"));
   temporaryDirs.push(cwd);
+  const programSocket =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-test-program-${basename(cwd)}`
+      : join(cwd, "program.sock");
   const previous = await startManagerWithWorkerProtocol(paseoHome, protocolVersion);
   const session = await previous.createTerminal({
     workspaceId: "ws-protocol",
     cwd,
-    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
+    ...nodeTerminalCommand(
+      `require("node:net").createServer().listen(${JSON.stringify(programSocket)}); setInterval(() => {}, 1000);`,
+    ),
   });
+  await waitForCondition(() => programListens(programSocket), 10000);
   const [record] = await workerRecords(paseoHome);
   await previous.detach();
   return {
     terminalId: session.id,
     programPid: (await recordedTerminalPids(paseoHome)).get(session.id)!,
+    programSocket,
     workerPid: record!.pid,
     cwd,
   };
@@ -1697,24 +1725,14 @@ it.each([1, 4, 5])(
     const paseoHome = createTemporaryHome();
     const old = await leaveWorkerWithTerminal(paseoHome, version);
     const [record] = await workerRecords(paseoHome);
-    const program = record!.terminals.find((entry) => entry.id === old.terminalId)!;
-    const inspector = createTerminalWorkerProcessInspector();
 
     manager = await startRealWorkerManager({ paseoHome });
 
     expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
-    // Startup launches a replacement worker after cleanup. Either old PID may already
-    // belong to another process, so verify that the recorded birth identities are gone.
+    // Startup launches a replacement worker after cleanup. The program's PID may already
+    // belong to another process, so its own socket is what proves it gone.
     await waitForCondition(() => !isProcessAlive(record!.pid), 10000);
-    await expect
-      .poll(
-        async () =>
-          !isProcessAlive(program.pid) ||
-          classifyTerminalProgramProcess(program, await inspector.inspect(program.pid)).status ===
-            "unrelated",
-        { timeout: 10000 },
-      )
-      .toBe(true);
+    await expect.poll(() => programListens(old.programSocket), { timeout: 10000 }).toBe(false);
     expect(manager.getTerminal(old.terminalId)).toBeUndefined();
     const workers = await workerRecords(paseoHome);
     expect(workers).toHaveLength(1);
@@ -1781,10 +1799,11 @@ it("leaves a worker from a newer Paseo running, reports it incompatible, and clo
 
   await manager.closeTerminals();
 
-  expect(isProcessAlive(newer.programPid)).toBe(false);
-  // Cleanup counts the worker gone once its socket refuses connections, which happens before
-  // its process exits.
-  await waitForCondition(() => !isProcessAlive(newer.workerPid), 5000);
+  // The worker can close its socket before the OS reports both processes gone.
+  await waitForCondition(
+    () => !isProcessAlive(newer.programPid) && !isProcessAlive(newer.workerPid),
+    5000,
+  );
   expect(await workerRecords(paseoHome)).toEqual([]);
 });
 
@@ -2421,8 +2440,10 @@ it.each(["replacement", "socket-overflow"] as const)(
         session.send({ type: "input", data: "BURST\r" });
         // Stall only the daemon event loop. The detached worker and PTY keep running,
         // filling the bounded worker socket and forcing its disconnect/re-adoption path.
+        // ConPTY takes 2-6 s to accept the burst on a loaded Windows runner, so give it
+        // far more than that before calling the write stuck.
         const stall = new Int32Array(new SharedArrayBuffer(4));
-        const deadline = Date.now() + 10000;
+        const deadline = Date.now() + 30000;
         while (!existsSync(drained) && Date.now() < deadline) Atomics.wait(stall, 0, 0, 25);
         expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
       }
@@ -2457,7 +2478,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await viewers.delivery.close();
     }
   },
-  40000,
+  60000,
 );
 
 it.each([true, false])(
@@ -2666,11 +2687,14 @@ it.each([false, true])(
       function nextRow() {
         return "\\x1b[31mrow-" + String(row++).padStart(5,"0") + " 界é🙂 " + "log ".repeat(20) + "\\x1b[0m\\r\\n";
       }
-      // Fill the initial history in batches to avoid a TTY write for every row.
-      for (let start = 0; start < 12050; start += 256) {
-        const count = Math.min(256, 12050 - start);
-        process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+      // Write rows in batches: ConPTY on Windows pays for every TTY write.
+      function writeRows(total) {
+        for (let start = 0; start < total; start += 256) {
+          const count = Math.min(256, total - start);
+          process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+        }
       }
+      writeRows(12050);
       process.stdout.write("READY\\r\\n");
       // A PTY can split one input write across reads (ConPTY does on Windows),
       // so match commands against everything read so far, not one chunk.
@@ -2679,7 +2703,7 @@ it.each([false, true])(
         input += data.toString();
         if (input.includes("BURST")) {
           input = "";
-          for (let i = 0; i < 4000; i++) process.stdout.write(nextRow());
+          writeRows(4000);
           process.stdout.write("BURST-DONE\\r\\n");
         } else if (input.includes("AFTER-CATCH-UP")) {
           input = "";
