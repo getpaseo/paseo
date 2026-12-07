@@ -34,6 +34,7 @@ import {
 import type { ExplorerGeometryInput, ExplorerGeometry } from "./geometry-types";
 export function useExplorerGeometry({
   width,
+  minWidth,
   containerWidth,
   overlay,
   resizeEnabled,
@@ -99,6 +100,7 @@ export function useExplorerGeometry({
           targetWidth.value = resolveExplorerSidebarWidth({
             requestedWidth: startWidth.value - event.translationX,
             containerWidth,
+            minWidth,
           });
           if (heldPreview) {
             heldPreview.offset.value = resolveSidebarResizePreviewOffset({
@@ -132,6 +134,7 @@ export function useExplorerGeometry({
       resizeEnabled,
       onResize,
       containerWidth,
+      minWidth,
       overlay,
       resize,
       resizePressed,

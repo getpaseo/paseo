@@ -10,7 +10,14 @@
  * A ratio keeps the step equally visible on every base; a lightness delta disappears near black.
  * The numbers come from the default themes: Paseo dark and Light.
  */
-import { contrastRatio, mixHexColors, stepContrast } from "@/utils/color";
+import {
+  contrastRatio,
+  isTranslucentHexColor,
+  mixHexColors,
+  paintHexOver,
+  stepContrast,
+  translucentStep,
+} from "@/utils/color";
 
 export type ColorScheme = "light" | "dark";
 
@@ -18,6 +25,19 @@ const SURFACE_STATE_STEPS = {
   dark: { hover: 1.11, selected: 1.245 },
   light: { hover: 1.15, selected: 1.35 },
 } as const;
+
+// Light `surface0` sits at max luminance (`#ffffff`) and `surface3` sits at 1.27:1 (`#e4e4e7`).
+// Stepping `surfaceSelected` to 1.35 would cross past `surface3` and invert match highlights and
+// keycaps inside active rows; 1.11 / 1.21 keeps `surface0 < surfaceHover < surfaceSelected < surface3`.
+const PAGE_SURFACE_STATE_STEPS = {
+  dark: SURFACE_STATE_STEPS.dark,
+  light: { hover: 1.11, selected: 1.21 },
+} as const;
+
+// The 1px line under each open folder in a tree, measured on the sidebar. It starts above the
+// selected fill so a hovered row does not swallow it. Light needs the larger step to read as the
+// same weight.
+const TREE_GUIDE_STEPS = { dark: 1.35, light: 1.47 } as const;
 
 // Fills for chips, bubbles, tracks and secondary buttons, as `surface3` and `surface4`.
 const NEUTRAL_FILL_STEPS = {
@@ -40,17 +60,53 @@ const NEUTRAL_FILL_MIN_STEP = 1.25;
 const TERTIARY_TEXT_FADE = 0.35;
 const TERTIARY_TEXT_FLOOR = 2.55;
 
-/** Hover and selected fills for a row that sits on `surface`. */
+// Focused input borders step from the resting accent border toward the foreground so focus
+// stays equally legible across dark and light palettes without borrowing `surface4`.
+const BORDER_FOCUS_STEP = 1.3;
+
+function deriveStates({
+  surface,
+  foreground,
+  steps,
+}: {
+  surface: string;
+  foreground: string;
+  steps: { hover: number; selected: number };
+}): { hover: string; selected: string } {
+  return {
+    hover: stepContrast(surface, foreground, steps.hover),
+    selected: stepContrast(surface, foreground, steps.selected),
+  };
+}
+
+/** Hover and selected fills for a row that sits on `surfaceSidebar`. */
 export function deriveSurfaceStates(
   surface: string,
   foreground: string,
   scheme: ColorScheme,
 ): { hover: string; selected: string } {
-  const steps = SURFACE_STATE_STEPS[scheme];
-  return {
-    hover: stepContrast(surface, foreground, steps.hover),
-    selected: stepContrast(surface, foreground, steps.selected),
-  };
+  return deriveStates({ surface, foreground, steps: SURFACE_STATE_STEPS[scheme] });
+}
+
+/** Hover and selected fills for a row or chip that sits on `surface0`. */
+export function derivePageSurfaceStates({
+  surface,
+  foreground,
+  scheme,
+}: {
+  surface: string;
+  foreground: string;
+  scheme: ColorScheme;
+}): { hover: string; selected: string } {
+  return deriveStates({ surface, foreground, steps: PAGE_SURFACE_STATE_STEPS[scheme] });
+}
+
+/**
+ * Translucent, because trees also sit on the page, workspace panes and sheets. A solid color picked
+ * for the sidebar fades on those.
+ */
+export function deriveTreeGuide(sidebar: string, foreground: string, scheme: ColorScheme): string {
+  return translucentStep(sidebar, foreground, TREE_GUIDE_STEPS[scheme]);
 }
 
 /** The neutral fills that sit on the page background. */
@@ -87,4 +143,34 @@ export function deriveSidebarStateText(
 ): string {
   if (contrastRatio(tertiary, surface) >= TERTIARY_TEXT_FLOOR) return tertiary;
   return stepContrast(surface, foreground, TERTIARY_TEXT_FLOOR);
+}
+
+function closestToForeground(candidates: readonly string[], foreground: string): string {
+  return candidates.reduce((best, candidate) =>
+    contrastRatio(candidate, foreground) < contrastRatio(best, foreground) ? candidate : best,
+  );
+}
+
+/**
+ * Neutral focus border stepped from `borderAccent` toward `foreground`.
+ *
+ * When `borderAccent` is translucent, the focus border stays translucent (calibrated against
+ * `surface1`) so it scales cleanly over both `surface1` (composer) and `surface2` (`SearchField`,
+ * `MenuTextField`). When `borderAccent` is opaque, stepping starts from whichever of
+ * `[borderAccent, surface1, surface2]` already sits closest to `foreground` so focus never lands
+ * on `surface2`.
+ */
+export function deriveBorderFocus(
+  borderAccent: string,
+  foreground: string,
+  surface1: string,
+  surface2: string,
+): string {
+  if (isTranslucentHexColor(borderAccent)) {
+    const painted = paintHexOver(surface1, borderAccent);
+    const target = stepContrast(painted, foreground, BORDER_FOCUS_STEP);
+    return translucentStep(surface1, foreground, contrastRatio(surface1, target));
+  }
+  const base = closestToForeground([borderAccent, surface1, surface2], foreground);
+  return stepContrast(base, foreground, BORDER_FOCUS_STEP);
 }

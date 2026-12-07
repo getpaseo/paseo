@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createForgeService } from "./forge-registry.js";
 import { createForgeResolver, forgeForHost, parseRemoteHost } from "./forge-resolver.js";
+import { findTeaLoginNameForHost } from "./gitea-checks.js";
 
 function createSshHostnameResolver(hostnameByAlias: Record<string, string | null>) {
   return vi.fn(async (host: string): Promise<string | null> => {
@@ -61,6 +62,34 @@ describe("createForgeResolver", () => {
     const resolution = await resolver.resolve("/repo");
     expect(resolution).toMatchObject({ forge: "gitlab", host: "gitlab.example.com" });
     expect(probeForge).toHaveBeenCalledWith("gitlab.example.com");
+  });
+
+  it("resolves an IPv6 workspace origin through its Tea login", async () => {
+    const logins = JSON.stringify([{ name: "local", ssh_host: "[::1]:2222" }]);
+    const resolver = createForgeResolver({
+      resolveRemoteUrl: async () => "ssh://git@[::1]:2222/qa/demo.git",
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+      probeForge: async (host) => (findTeaLoginNameForHost(logins, host) ? "forgejo" : null),
+    });
+
+    await expect(resolver.resolve("/repo")).resolves.toMatchObject({
+      forge: "forgejo",
+      host: "[::1]",
+    });
+  });
+
+  it("resolves an IPv6 workspace origin when the Tea login spells the address in full", async () => {
+    const logins = JSON.stringify([{ name: "local", ssh_host: "[0:0:0:0:0:0:0:1]:2222" }]);
+    const resolver = createForgeResolver({
+      resolveRemoteUrl: async () => "ssh://git@[::1]:2222/qa/demo.git",
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+      probeForge: async (host) => (findTeaLoginNameForHost(logins, host) ? "forgejo" : null),
+    });
+
+    await expect(resolver.resolve("/repo")).resolves.toMatchObject({
+      forge: "forgejo",
+      host: "[::1]",
+    });
   });
 
   it("resolves an SSH alias that maps to github.com", async () => {
@@ -372,5 +401,41 @@ describe("createForgeResolver", () => {
     expect(a).toMatchObject({ forge: "gitlab", host: "git.acme.internal" });
     expect(b).toMatchObject({ forge: "gitlab", host: "git.acme.internal" });
     expect(probeForge).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves cloud and probed hosts directly via resolveHost and shares service instances", async () => {
+    const probeForge = vi.fn(async (host: string) =>
+      host === "git.acme.internal" ? "gitlab" : null,
+    );
+    const created: string[] = [];
+    const disposed: string[] = [];
+    const resolver = createForgeResolver({
+      probeForge,
+      createService: (forge) => {
+        created.push(forge);
+        const base = createForgeService(forge);
+        if (!base) return null;
+        return {
+          ...base,
+          dispose: () => {
+            disposed.push(forge);
+          },
+        };
+      },
+    });
+
+    const cloud = await resolver.resolveHost("GitLab.com.");
+    expect(cloud).toMatchObject({ forge: "gitlab", host: "gitlab.com" });
+    expect(probeForge).not.toHaveBeenCalled();
+
+    const selfHosted = await resolver.resolveHost("GIT.ACME.INTERNAL");
+    expect(selfHosted).toMatchObject({ forge: "gitlab", host: "git.acme.internal" });
+    expect(selfHosted?.service).toBe(cloud?.service);
+    expect(probeForge).toHaveBeenCalledTimes(1);
+    expect(resolver.getService("gitlab")).toBe(cloud?.service);
+    expect(created).toEqual(["gitlab"]);
+
+    resolver.dispose();
+    expect(disposed).toEqual(["gitlab"]);
   });
 });

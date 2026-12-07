@@ -10,13 +10,14 @@ import {
 } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { Check, X } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
-import type { EditingTextInputHandle } from "@/components/ui/text-input/types";
+import { FormTextInput } from "@/components/ui/form-field";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
@@ -310,40 +311,17 @@ function QuestionOtherInput({
   onChange,
   onSubmit,
 }: QuestionOtherInputProps) {
-  const { theme } = useUnistyles();
   const handleChange = useCallback(
     (text: string) => {
       onChange(qIndex, text);
     },
     [onChange, qIndex],
   );
-  const otherInputStyle = useMemo(
-    () =>
-      [
-        styles.otherInput,
-        {
-          borderColor: value.length > 0 ? theme.colors.borderAccent : theme.colors.border,
-          color: theme.colors.foreground,
-          backgroundColor: theme.colors.surface2,
-        },
-        IS_WEB ? { outlineStyle: "none", outlineWidth: 0, outlineColor: "transparent" } : null,
-      ] as const,
-    [
-      value.length,
-      theme.colors.borderAccent,
-      theme.colors.border,
-      theme.colors.foreground,
-      theme.colors.surface2,
-    ],
-  );
   return (
-    <TextInput
+    <FormTextInput
       ref={inputRef}
-      // @ts-expect-error - outlineStyle is web-only
-      style={otherInputStyle}
       accessibilityLabel={accessibilityLabel}
       placeholder={placeholder}
-      placeholderTextColor={theme.colors.foregroundMuted}
       initialValue={value}
       onChangeText={handleChange}
       onSubmitEditing={onSubmit}
@@ -746,13 +724,6 @@ const styles = StyleSheet.create((theme) => ({
     width: 8,
     height: 8,
     borderRadius: 999,
-  },
-  otherInput: {
-    borderWidth: 1,
-    borderRadius: theme.borderRadius.lg,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[3],
-    fontSize: theme.fontSize.base,
   },
   actionsContainer: {
     gap: theme.spacing[2],

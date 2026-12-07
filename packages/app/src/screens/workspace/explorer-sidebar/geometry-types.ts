@@ -4,6 +4,7 @@ import type { SidebarResizePreviewValues } from "@/components/sidebar-resize-pre
 import type { MobilePanelOverlay } from "@/mobile-panels/presentation";
 export interface ExplorerGeometryInput {
   width: number;
+  minWidth?: number;
   containerWidth: number;
   overlay: boolean;
   resizeEnabled: boolean;

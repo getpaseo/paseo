@@ -1,7 +1,14 @@
 import { open, type FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import { basename, extname, join } from "node:path";
-import type { AgentProvider, AgentStreamEvent, AgentTimelineItem } from "../../agent-sdk-types.js";
+import type {
+  AgentMetric,
+  AgentProvider,
+  AgentStreamEvent,
+  AgentTimelineItem,
+} from "../../agent-sdk-types.js";
+import type { MeasuredStep } from "../turn-metrics.js";
+import { ompReplayedTurns } from "./metrics.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { OmpHistoryMapper, type OmpCapturedUserMessageEntry } from "./message-history.js";
 import type { OmpAgentMessage } from "./rpc-types.js";
@@ -67,19 +74,31 @@ function buildOmpModelId(provider: unknown, model: unknown): string | null {
   return normalizedProvider && normalizedModel ? `${normalizedProvider}/${normalizedModel}` : null;
 }
 
-export async function* streamOmpHistory(input: {
+/** What a replay learned that the live session reports from later. */
+export interface OmpHistoryReplay {
+  lastReply: MeasuredStep | null;
+  lastTimelineTimestamp: string | null;
+}
+
+interface OmpHistoryStreamInput {
   sessionFile?: string;
   runtimeSession?: OmpRuntimeSession;
   provider: AgentProvider;
   bridgedTools?: ReadonlyMap<string, OmpBridgedToolIdentity>;
   visitedSessionFiles?: Set<string>;
-}): AsyncGenerator<AgentStreamEvent> {
+  blobDirectory?: string;
+}
+
+export async function* streamOmpHistory(
+  input: OmpHistoryStreamInput,
+): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
+  const replay: OmpHistoryReplay = { lastReply: null, lastTimelineTimestamp: null };
   if (!input.sessionFile) {
-    return;
+    return replay;
   }
   const visitedSessionFiles = input.visitedSessionFiles ?? new Set<string>();
   if (visitedSessionFiles.has(input.sessionFile)) {
-    return;
+    return replay;
   }
   visitedSessionFiles.add(input.sessionFile);
   let entries: OmpSessionEntry[];
@@ -90,7 +109,7 @@ export async function* streamOmpHistory(input: {
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return;
+      return replay;
     }
     throw error;
   }
@@ -117,7 +136,11 @@ export async function* streamOmpHistory(input: {
     userEntries,
     OMP_HISTORY_MAPPER_HOOKS,
     input.bridgedTools,
+    input.blobDirectory,
   );
+  const turns = ompReplayedTurns();
+  const turnCompleted = (metrics: AgentMetric[]): AgentStreamEvent[] =>
+    metrics.length ? [{ type: "turn_completed", provider: input.provider, metrics }] : [];
   let replayed = 0;
   for (const replayEntry of replayEntries) {
     if (++replayed % 32 === 0) await setImmediate();
@@ -125,20 +148,60 @@ export async function* streamOmpHistory(input: {
     const events: AgentStreamEvent[] =
       "item" in replayEntry
         ? [{ type: "timeline", provider: input.provider, item: replayEntry.item }]
-        : mapper.mapMessages([replayEntry.message]);
+        : [
+            ...turnCompleted(turns.observe(replayEntry.message)),
+            ...(await mapper.mapMessages([replayEntry.message])),
+          ];
     for (const event of events) {
-      yield timestamp && event.type === "timeline" ? { ...event, timestamp } : event;
+      if (timestamp && event.type === "timeline") {
+        replay.lastTimelineTimestamp = timestamp;
+        yield { ...event, timestamp };
+      } else {
+        yield event;
+      }
     }
   }
+  yield* turnCompleted(turns.end());
+  replay.lastReply = turns.lastReply;
   for (const transcript of readSubagentTranscripts(messages, input.sessionFile)) {
-    yield* replaySubagentTranscript(transcript, input.provider, visitedSessionFiles);
+    yield* replaySubagentTranscript(
+      transcript,
+      input.provider,
+      visitedSessionFiles,
+      input.blobDirectory,
+    );
   }
+  return replay;
+}
+
+/**
+ * Replays the session, then the current todo snapshot. The snapshot has no session entry of
+ * its own, so it takes the last replayed timestamp: unstamped, the daemon records it at
+ * hydration time, and the last turn's footer then reads "now" and a duration spanning every
+ * day since the turn really ended.
+ */
+export async function* streamOmpHistoryWithTodos(
+  input: OmpHistoryStreamInput & {
+    readTodos: () => Promise<readonly AgentTimelineItem[]> | readonly AgentTimelineItem[];
+  },
+): AsyncGenerator<AgentStreamEvent, OmpHistoryReplay> {
+  const replay = yield* streamOmpHistory(input);
+  for (const item of await input.readTodos()) {
+    yield {
+      type: "timeline",
+      provider: input.provider,
+      item,
+      ...(replay.lastTimelineTimestamp ? { timestamp: replay.lastTimelineTimestamp } : {}),
+    };
+  }
+  return replay;
 }
 
 async function* replaySubagentTranscript(
   transcript: OmpSubagentTranscript,
   provider: AgentProvider,
   visitedSessionFiles: Set<string>,
+  blobDirectory?: string,
 ): AsyncGenerator<AgentStreamEvent> {
   const childEntries = await readActiveOmpEntryChain(transcript.sessionFile).catch(
     (error: unknown) => {
@@ -153,6 +216,7 @@ async function* replaySubagentTranscript(
     sessionFile: transcript.sessionFile,
     provider,
     visitedSessionFiles,
+    blobDirectory,
   })) {
     if (event.type === "timeline") {
       yield {
@@ -562,6 +626,7 @@ function isControlEntryType(type: string): boolean {
     type === "model_change" ||
     type === "thinking_level_change" ||
     type === "ttsr_injection" ||
+    type === "credential_pin" ||
     type === "tool_execution" ||
     type.startsWith("tool_execution_")
   );
