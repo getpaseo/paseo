@@ -31,7 +31,11 @@ export function updateVoiceCaptions(
   if (last?.speaker === caption.speaker && !last.final) {
     return [
       ...captions.slice(0, -1),
-      { ...caption, text: event?.type === "turn.done" ? caption.text : last.text + caption.text },
+      {
+        ...caption,
+        id: last.id,
+        text: event?.type === "turn.done" ? caption.text : last.text + caption.text,
+      },
     ];
   }
   return [...captions.slice(-29), { ...caption, id: (last?.id ?? 0) + 1 }];
