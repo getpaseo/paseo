@@ -1,9 +1,11 @@
 import { expect, test } from "../support/fixtures";
 import {
+  applyProfileFromControl,
   applyProfileFromPicker,
   closeModelPicker,
   expectAgentProfileNameDraft,
   expectComposerDoesNotName,
+  expectComposerNoProfile,
   expectAgentProfilesEmptyPrompt,
   expectHostAgentProfiles,
   expectComposerMode,
@@ -193,6 +195,7 @@ test.describe("Agent profiles in the model picker", () => {
         await gotoWorkspace(page, workspace.workspaceId);
         await clickNewChat(page);
         await waitForDraftComposer(page);
+        await expectComposerNoProfile(page);
 
         await openModelPicker(page);
         await applyProfileFromPicker(page, teamLead.name);
@@ -201,12 +204,19 @@ test.describe("Agent profiles in the model picker", () => {
           modelLabel: "One minute stream",
         });
 
+        await applyProfileFromControl(page, developer.name);
+        await expectComposerProfileAndModel(page, {
+          profileName: developer.name,
+          modelLabel: "One minute stream",
+        });
+
         await openModelPicker(page);
-        await expectProfileRowSelected(page, teamLead.name, true);
-        await expectProfileRowSelected(page, developer.name, false);
+        await expectProfileRowSelected(page, developer.name, true);
+        await expectProfileRowSelected(page, teamLead.name, false);
         await selectModelRow(page, { provider: "mock", modelId: "ten-second-stream" });
         await expectComposerModel(page, "Ten second stream");
-        await expectComposerDoesNotName(page, teamLead.name);
+        await expectComposerNoProfile(page);
+        await expectComposerDoesNotName(page, developer.name);
 
         await openModelPicker(page);
         await applyProfileFromPicker(page, teamLead.name);
@@ -235,10 +245,7 @@ test.describe("Agent profiles in the model picker", () => {
       });
 
       await test.step("applying a profile with a different system prompt keeps the running profile and shows a toast", async () => {
-        await openModelPicker(page);
-        await expectProfileRowSelected(page, teamLead.name, true);
-        await expectProfileRowSelected(page, developer.name, false);
-        await applyProfileFromPicker(page, developer.name);
+        await applyProfileFromControl(page, developer.name);
 
         await expect(
           page.getByText("Applied Developer settings. System prompts only apply to new agents.", {
@@ -312,6 +319,27 @@ test.describe("Agent profiles in the model picker", () => {
       }
       await page.screenshot({ path: testInfo.outputPath("compact-agent-settings.png") });
       expect(new Set(heights).size, `row heights ${heights.join(", ")}`).toBe(1);
+
+      // Applying the profile keeps both pills side by side in the compact toolbar and shows the
+      // active profile summary on the collapsed Profiles row without changing row height.
+      await sheet.getByTestId("agent-controls-profiles").click();
+      await sheet.getByTestId(`model-profile-row-${PROFILE.id}`).click();
+      await expect(page.getByTestId("agent-controls-model")).toHaveCount(0, { timeout: 30_000 });
+      await expectComposerProfileAndModel(page, {
+        profileName: PROFILE.name,
+        modelLabel: "One minute stream",
+      });
+      await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+      await expect(sheet.getByTestId("agent-controls-profiles-active")).toHaveText(PROFILE.name);
+      const profiledHeights = [];
+      for (const row of rows) {
+        await expect(row).toBeVisible();
+        profiledHeights.push(Math.round((await row.boundingBox())!.height));
+      }
+      expect(
+        new Set(profiledHeights).size,
+        `profiled row heights ${profiledHeights.join(", ")}`,
+      ).toBe(1);
     } finally {
       await workspace.cleanup();
       await seed.restore();

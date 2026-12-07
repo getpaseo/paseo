@@ -901,22 +901,52 @@ export async function expectSearchResultsVirtualized(
 
 // ─── Composer agent controls ───────────────────────────────────────────────
 
+function visibleComposer(page: Page): Locator {
+  return page.locator('[data-testid="message-input-root"]:visible').first();
+}
+
 export async function expectComposerModel(page: Page, modelLabel: string): Promise<void> {
   await expect(
-    page.getByRole("button", { name: `Select model (${modelLabel})`, exact: true }),
+    visibleComposer(page).getByRole("button", {
+      name: `Select model (${modelLabel})`,
+      exact: true,
+    }),
   ).toBeVisible({ timeout: 30_000 });
+}
+
+export async function expectComposerProfile(page: Page, profileName: string): Promise<void> {
+  await expect(
+    visibleComposer(page).getByRole("button", {
+      name: `Select agent profile (${profileName})`,
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+}
+
+export async function expectComposerNoProfile(page: Page): Promise<void> {
+  await expect(
+    visibleComposer(page).locator('[data-testid="profile-control"]:visible'),
+  ).toHaveCount(0);
 }
 
 export async function expectComposerProfileAndModel(
   page: Page,
   input: { profileName: string; modelLabel: string },
 ): Promise<void> {
-  await expect(
-    page.getByRole("button", {
-      name: `Select model (${input.profileName} · ${input.modelLabel})`,
-      exact: true,
-    }),
-  ).toBeVisible({ timeout: 30_000 });
+  await expectComposerProfile(page, input.profileName);
+  await expectComposerModel(page, input.modelLabel);
+}
+
+export async function applyProfileFromControl(page: Page, name: string): Promise<void> {
+  await page.getByTestId("profile-control").filter({ visible: true }).first().click();
+  const viewport = pickerViewport(page);
+  await expect(viewport).toBeVisible({ timeout: 30_000 });
+  const row = viewport
+    .locator('[data-testid^="profile-control-option-"]')
+    .filter({ has: page.getByText(name, { exact: true }) });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.click();
+  await expect(viewport).toHaveCount(0, { timeout: 30_000 });
 }
 
 export async function expectComposerMode(page: Page, modeLabel: string): Promise<void> {

@@ -4,6 +4,7 @@ import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { expectAgentIdle, expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
 import {
+  applyProfileFromControl,
   applyProfileFromPicker,
   closeModelPicker,
   drillIntoProvider,
@@ -686,8 +687,7 @@ test.describe.serial("Provider switching in chat", () => {
       });
 
       await test.step("staging a cross-provider profile with a matching prompt previews adoption before send and commits it", async () => {
-        await openModelPicker(page);
-        await applyProfileFromPicker(page, leadDirect.name);
+        await applyProfileFromControl(page, leadDirect.name);
         await expect(page.getByTestId("staged-provider-switch-banner")).toBeVisible({
           timeout: 30_000,
         });
