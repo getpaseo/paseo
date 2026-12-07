@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const devCli = resolve(repoRoot, "scripts/dev-cli.mjs");
 const appUrl = process.env.PASEO_PROFILE_APP_URL ?? "http://127.0.0.1:8081";
 const daemonPort = Number(process.env.PASEO_PROFILE_DAEMON_PORT ?? 6768);
 const workspaceCwd = process.env.PASEO_PROFILE_WORKSPACE_CWD ?? repoRoot;
@@ -31,7 +32,7 @@ function numberFromEnv(name, fallback) {
 }
 
 function resolvePaseoWorkspaceId() {
-  const output = execFileSync("npm", ["run", "cli", "--", "workspace", "ls", "--json"], {
+  const output = execFileSync(process.execPath, [devCli, "workspace", "ls", "--json"], {
     cwd: repoRoot,
     encoding: "utf8",
     env: { ...process.env, FORCE_COLOR: "0" },
