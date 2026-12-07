@@ -15,9 +15,7 @@ test("web switches to the previous and next tab with Alt+Shift+[ and ]", async (
   try {
     await gotoWorkspace(page, workspace.workspaceId);
     await waitForWorkspaceTabsVisible(page);
-    const terminalTabs = page
-      .locator('[data-testid^="workspace-tab-terminal_"]')
-      .filter({ visible: true });
+    const terminalTabs = terminalTabsIn(page);
     await clickNewTerminal(page);
     await expect(terminalTabs).toHaveCount(1, { timeout: 30_000 });
     await clickNewTerminal(page);
@@ -36,9 +34,14 @@ test("web switches to the previous and next tab with Alt+Shift+[ and ]", async (
   }
 });
 
+// The shell renames its tab as soon as it starts, so a terminal tab is not found by title.
+function terminalTabsIn(page: Page) {
+  return page.locator('[data-testid^="workspace-tab-terminal_"]').filter({ visible: true });
+}
+
 async function openBlankTabAfterTerminal(page: Page) {
   await clickNewTerminal(page);
-  await page.getByRole("button", { name: "Terminal 1", exact: true }).focus();
+  await terminalTabsIn(page).focus();
   await openNewTabMenuWithShortcut(page);
   return page
     .getByRole("button", { name: "New tab", exact: true })
