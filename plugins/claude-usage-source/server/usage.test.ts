@@ -2123,21 +2123,29 @@ describe("claude planLabel resolution", () => {
     };
     const lookup = { platform: "linux" as const, home: offlineDir, env: {} };
 
-    // Cold offline discovery falls back to locator hash without calling /api/oauth/profile.
+    // Cold offline discovery without local UUIDs or a cached token profile omits the account
+    // instead of guessing or hitting /api/oauth/profile.
     const cold = await discover(scope, lookup, api);
-    expect(cold).toHaveLength(1);
+    expect(cold).toEqual([]);
     expect(calls).toEqual([]);
 
-    // After a normal discovery warms knownIdentities, offline discovery returns the real account key with zero HTTP calls.
+    // After a normal discovery warms profileCache for this token, offline discovery returns the
+    // proven account key with zero HTTP calls.
     const warm = await discover({ ...scope, offline: undefined }, lookup, api);
     expect(warm[0]?.key).toBe("acct-offline.org-offline");
     expect(calls).toEqual([PROFILE_URL]);
 
-    // Rotate token so profileCache misses; offline discovery still reuses knownIdentities without network.
     calls.length = 0;
-    writeClaudeCredentials(offlineDir, "offline-session-token-rotated");
-    const rotated = await discover(scope, lookup, api);
-    expect(rotated[0]?.key).toBe("acct-offline.org-offline");
+    const warmOffline = await discover(scope, lookup, api);
+    expect(warmOffline[0]?.key).toBe("acct-offline.org-offline");
+    expect(calls).toEqual([]);
+
+    // Switching/rotating to an unverified token without local UUIDs must NOT reuse the previous
+    // account identity from knownIdentities during offline discovery.
+    calls.length = 0;
+    writeClaudeCredentials(offlineDir, "offline-session-token-switched-account");
+    const switched = await discover(scope, lookup, api);
+    expect(switched).toEqual([]);
     expect(calls).toEqual([]);
   });
 });

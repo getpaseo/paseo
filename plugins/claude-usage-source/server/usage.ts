@@ -442,13 +442,17 @@ export async function discover(
       provider,
       input: { ...input, accountKey: profile.key },
     });
+    const offline = scope.kind === "session" && Boolean(scope.offline);
     const profile = await discoverProfile({
       credentials,
       login,
-      offline: scope.kind === "session" && Boolean(scope.offline),
+      offline,
       lookup,
       fetchApi,
     });
+    // Offline discovery (live observation routing) only emits an account when the current
+    // credentials prove who owns it; never fall back to a locator hash or prior login identity.
+    if (offline && !profile) continue;
     accounts.push(profile ? identified(profile) : fallback);
   }
   return accounts;
@@ -483,7 +487,7 @@ async function discoverProfile({
       knownIdentities.set(login, cached);
       return cached;
     }
-    return knownIdentities.get(login) ?? null;
+    return null;
   }
   try {
     const profile = await readProfile(

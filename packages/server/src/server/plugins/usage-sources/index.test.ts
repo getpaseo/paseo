@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { UsageSourceRegistry } from "./index.js";
 import {
@@ -3227,4 +3227,113 @@ test("observeUsage keeps updating windows during transient backoff and sustained
       },
     },
   });
+});
+
+test("observeUsage promotes an elapsed transient backoff to error without waiting for another listReports call", async () => {
+  const MIN = 60_000;
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  const t0 = now;
+  let nextResult: unknown = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+  };
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "claude-agent",
+      usageSession: (id) =>
+        id === "claude-agent"
+          ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+          : null,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async () => [{ key: "work", input: "work" }],
+    fetch: async () => nextResult,
+  });
+
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+
+  await registry.listReports();
+
+  // Enter transient backoff with retryAt 60m away.
+  now = t0 + 5 * MIN;
+  const retryAt = new Date(t0 + 65 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+  const [deferred] = await registry.listReports();
+  expect(deferred?.report.status).toBe("available");
+  expect(deferred?.refreshDeferred).toEqual({ reason: "Rate limited by Claude.", retryAt });
+
+  // 31m into cooldown, without calling listReports(), a live observation arrives -> must promote
+  // to error immediately and announce the error with the live reading in lastSuccessful.
+  now = t0 + 36 * MIN;
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 55, remainingPct: 45, tone: "ok" }],
+  });
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "claude:work",
+    fetchedAt: new Date(t0 + 36 * MIN).toISOString(),
+    report: { status: "error", error: "Rate limited by Claude.", retryAt },
+    lastSuccessful: {
+      fetchedAt: new Date(t0 + 36 * MIN).toISOString(),
+      report: { status: "available", windows: [{ id: "five_hour", usedPct: 55 }] },
+    },
+  });
+  expect(announced[0]?.refreshDeferred).toBeUndefined();
+});
+
+test("grace-deadline timer promotes and announces a sustained error even when no polls or observations arrive", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let fetches = 0;
+    let nextResult: unknown = {
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+    };
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000);
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async () => [{ key: "work", input: "work" }],
+      fetch: async () => {
+        fetches += 1;
+        return nextResult;
+      },
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    await registry.listReports();
+    vi.advanceTimersByTime(5 * MIN);
+    const retryAt = new Date(Date.now() + 60 * MIN).toISOString();
+    nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+    const [deferred] = await registry.listReports();
+    expect(deferred?.report.status).toBe("available");
+    expect(fetches).toBe(2);
+
+    // Advance 30m with no polls and no live observations: timer promotes and announces without fetching.
+    vi.advanceTimersByTime(30 * MIN);
+    expect(fetches).toBe(2);
+    expect(announced).toHaveLength(1);
+    expect(announced[0]).toMatchObject({
+      id: "claude:work",
+      report: { status: "error", error: "Rate limited by Claude.", retryAt },
+      lastSuccessful: {
+        report: { status: "available", windows: [{ id: "five_hour", usedPct: 12 }] },
+      },
+    });
+    expect(announced[0]?.refreshDeferred).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });

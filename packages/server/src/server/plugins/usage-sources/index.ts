@@ -156,6 +156,7 @@ export class UsageSourceRegistry {
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
   private readonly failures = new Map<string, number>();
   private readonly backoff = new Map<string, BackoffState>();
+  private readonly backoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<(entry: UsageReportEntry) => void>();
   // Agents whose account was resolved only to place an observation. Kept apart from `byAgent`,
   // which also decides the host list, so working does not add an agent's account to it.
@@ -192,6 +193,7 @@ export class UsageSourceRegistry {
     deletePrefixed(this.pending, prefix);
     deletePrefixed(this.failures, prefix);
     deletePrefixed(this.backoff, prefix);
+    this.clearPrefixedBackoffTimers(prefix);
     this.observedAgents.clear();
     this.byTarget.clear();
     this.targetDiscovery.clear();
@@ -275,13 +277,15 @@ export class UsageSourceRegistry {
   }
 
   private mergeObservation(id: string, observation: UsageObservation): void {
-    for (const [cacheKey, cached] of this.cache) {
+    const now = this.now();
+    for (const [cacheKey, rawCached] of this.cache) {
+      if (rawCached.entry.id !== id) continue;
+      const cached = this.promoteCachedIfGraceElapsed(cacheKey, rawCached, now);
       const { entry } = cached;
-      if (entry.id !== id) continue;
       if (entry.report.status === "available") {
         const report = mergeObservedReport(entry.report, observation);
         if (!report) continue;
-        const at = new Date(this.now()).toISOString();
+        const at = new Date(now).toISOString();
         const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
         this.cache.set(cacheKey, { ...cached, entry: next });
         this.successful.set(cacheKey, { fetchedAt: at, report });
@@ -291,7 +295,7 @@ export class UsageSourceRegistry {
         if (!prior) continue;
         const report = mergeObservedReport(prior.report, observation);
         if (!report) continue;
-        const at = new Date(this.now()).toISOString();
+        const at = new Date(now).toISOString();
         const lastSuccessful = { fetchedAt: at, report };
         const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
         this.cache.set(cacheKey, { ...cached, entry: next });
@@ -299,6 +303,60 @@ export class UsageSourceRegistry {
         this.announce(next);
       }
     }
+  }
+
+  private promoteCachedIfGraceElapsed(
+    cacheKey: string,
+    cached: { at: number; staleAt: number; entry: UsageReportEntry },
+    now: number,
+  ): { at: number; staleAt: number; entry: UsageReportEntry } {
+    if (cached.entry.report.status !== "available" || !cached.entry.refreshDeferred) return cached;
+    const activeBackoff = this.backoff.get(cacheKey);
+    if (!activeBackoff || now < activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS) return cached;
+    this.clearBackoffTimer(cacheKey);
+    const { refreshDeferred: _deferred, successfulAt: _successfulAt, ...base } = cached.entry;
+    const promoted: UsageReportEntry = {
+      ...base,
+      fetchedAt: new Date(now).toISOString(),
+      ...activeBackoff.outcome,
+      lastSuccessful: this.successful.get(cacheKey),
+    };
+    const nextCached = { at: now, staleAt: activeBackoff.retryAt, entry: promoted };
+    this.cache.set(cacheKey, nextCached);
+    return nextCached;
+  }
+
+  private clearBackoffTimer(cacheKey: string): void {
+    const timer = this.backoffTimers.get(cacheKey);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.backoffTimers.delete(cacheKey);
+  }
+
+  private clearPrefixedBackoffTimers(prefix: string): void {
+    for (const key of this.backoffTimers.keys()) {
+      if (key.startsWith(prefix)) this.clearBackoffTimer(key);
+    }
+  }
+
+  private syncBackoffTimer(cacheKey: string, entry: UsageReportEntry): void {
+    this.clearBackoffTimer(cacheKey);
+    if (entry.report.status !== "available" || !entry.refreshDeferred) return;
+    const activeBackoff = this.backoff.get(cacheKey);
+    if (!activeBackoff) return;
+    const graceExpiresAt = activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS;
+    if (graceExpiresAt >= activeBackoff.retryAt) return;
+    const delay = Math.max(0, graceExpiresAt - this.now());
+    const timer = setTimeout(() => {
+      this.backoffTimers.delete(cacheKey);
+      const cached = this.cache.get(cacheKey);
+      if (!cached) return;
+      const now = this.now();
+      const updated = this.promoteCachedIfGraceElapsed(cacheKey, cached, now);
+      if (updated !== cached) this.announce(updated.entry);
+    }, delay);
+    timer.unref?.();
+    this.backoffTimers.set(cacheKey, timer);
   }
 
   private announce(entry: UsageReportEntry): void {
@@ -636,7 +694,10 @@ export class UsageSourceRegistry {
       for (const [id, known] of current.reports) {
         if (this.sources.get(known.source.id) !== known.source) continue;
         const cacheKey = resultKey(id, known);
-        const exact = this.cache.get(cacheKey);
+        const rawExact = this.cache.get(cacheKey);
+        const exact = rawExact
+          ? this.promoteCachedIfGraceElapsed(cacheKey, rawExact, this.now())
+          : undefined;
         const shared = [...this.cache.values()].find(
           (cached) =>
             cached.entry.id === id &&
@@ -924,7 +985,12 @@ export class UsageSourceRegistry {
     for (const key of this.successful.keys()) if (!active.has(key)) this.successful.delete(key);
     for (const key of this.cache.keys()) if (!active.has(key)) this.cache.delete(key);
     for (const key of this.failures.keys()) if (!active.has(key)) this.failures.delete(key);
-    for (const key of this.backoff.keys()) if (!active.has(key)) this.backoff.delete(key);
+    for (const key of this.backoff.keys()) {
+      if (!active.has(key)) {
+        this.backoff.delete(key);
+        this.clearBackoffTimer(key);
+      }
+    }
   }
 
   private activeCacheKeys(): Set<string> {
@@ -1148,6 +1214,7 @@ export class UsageSourceRegistry {
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {
+        this.clearBackoffTimer(cacheKey);
         this.cache.set(cacheKey, { at: nowMs, staleAt: activeBackoff.retryAt, entry: promoted });
       }
       return Promise.resolve(promoted);
@@ -1290,6 +1357,7 @@ export class UsageSourceRegistry {
   private writeCache(id: string, entry: UsageReportEntry, source: UsageSource): void {
     const at = this.now();
     this.cache.set(id, { at, staleAt: at + this.freshFor(id, entry, source), entry });
+    this.syncBackoffTimer(id, entry);
   }
 
   private async fetchBeforeDeadline(source: UsageSource, input: unknown): Promise<UsageReport> {
