@@ -1,4 +1,7 @@
+import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { seedModelProvider } from "../support/helpers/agent-profiles";
+import { seedWorkspace } from "../support/helpers/seed-client";
 import { expect, test as base } from "../support/fixtures";
 import {
   composerLocator,
@@ -137,6 +140,62 @@ for (const layout of [
     close: closeContextWindowSheet,
   },
 ]) {
+  test(`compacts context and updates the open details (${layout.name})`, async ({ page }) => {
+    const providerId = "context-compaction-pi";
+    const model = "pi-profile-model";
+    const estimatesOnCompaction = layout.name === "compact";
+    const provider = await seedModelProvider({
+      id: providerId,
+      label: "Pi compaction fixture",
+      extends: "pi",
+      command: [
+        process.execPath,
+        path.resolve("e2e/fixtures/fake-pi-rpc.mjs"),
+        "--context-compaction",
+        ...(estimatesOnCompaction ? ["--context-compaction-estimate"] : []),
+      ],
+      models: [{ id: model, label: "Pi profile model", description: "Compaction test model" }],
+    });
+    try {
+      const workspace = await seedWorkspace({ repoPrefix: "context-compaction-" });
+      try {
+        const agent = await workspace.client.createAgent({
+          provider: providerId,
+          cwd: workspace.repoPath,
+          workspaceId: workspace.workspaceId,
+          model,
+          initialPrompt: "Populate the context window.",
+        });
+        await page.setViewportSize(layout.viewport);
+        await openAgentRoute(page, { agentId: agent.id, workspaceId: workspace.workspaceId });
+        await expectComposerVisible(page);
+        const composer = composerLocator(page);
+        await composer.fill("Keep this draft.");
+
+        const details = await layout.open(page, "Context window 40% used");
+        await expect(details.getByText("80k / 200k tokens", { exact: true })).toBeVisible();
+        await qaScreenshot(page, `context-before-compaction-${layout.name}`);
+        await details.getByRole("button", { name: "Compact context", exact: true }).click();
+
+        const meter = page.getByTestId("context-window-meter");
+        await expect(details.getByText("20k / 200k tokens", { exact: true })).toBeVisible();
+        await expect(meter).toHaveAccessibleName("Context window 10% used");
+        await expect(composer).toHaveValue("Keep this draft.");
+        await qaScreenshot(page, `context-after-compaction-${layout.name}`);
+        if (estimatesOnCompaction) {
+          await layout.close(page);
+          await submitMessageWithButton(page, "Continue after compaction.");
+          const refreshed = await layout.open(page, "Context window 9% used");
+          await expect(refreshed.getByText("18k / 200k tokens", { exact: true })).toBeVisible();
+        }
+      } finally {
+        await workspace.cleanup();
+      }
+    } finally {
+      await provider.restore();
+    }
+  });
+
   test(`shows account usage before the first turn (${layout.name})`, async ({ page }) => {
     test.setTimeout(180_000);
     const source = await installLoginUsage({
@@ -155,6 +214,7 @@ for (const layout of [
         await test.step("the empty meter opens context details and account usage", async () => {
           const details = await layout.open(page, "Context window: No context data");
           await expect(details.getByText("No context data", { exact: true })).toBeVisible();
+          await expect(details.getByRole("button", { name: "Compact context" })).toHaveCount(0);
           await expect(details.getByText("0% used", { exact: true })).toHaveCount(0);
           await expect(details.getByText(/tokens$/)).toHaveCount(0);
           const account = usageCard(details, "login-journey:account");

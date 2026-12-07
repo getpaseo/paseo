@@ -14,7 +14,7 @@ export type {
   DraftCommandTarget,
   AgentCommandsClient,
 } from "./use-query";
-export { fetchAgentCommands } from "./use-query";
+export { fetchAgentCommands, useAgentCommandsQuery } from "./use-query";
 
 type CommandQuery = ReturnType<typeof useAgentCommandsQuery>;
 const QueryContext = createContext<CommandQuery | null>(null);

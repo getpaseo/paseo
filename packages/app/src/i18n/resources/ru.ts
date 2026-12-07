@@ -2610,6 +2610,8 @@ export const ru: TranslationResources = {
     dismiss: "Закрыть",
   },
   contextWindow: {
+    compact: "Сжать контекст",
+    compactFailed: "Не удалось сжать контекст.",
     noData: "Нет данных о контексте",
     accessibilityNoData: "Контекстное окно: нет данных о контексте",
     title: "Контекстное окно",

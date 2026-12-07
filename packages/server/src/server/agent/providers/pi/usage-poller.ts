@@ -89,19 +89,37 @@ export class PiUsagePoller {
   }
 
   async completeTurn(turnId?: string): Promise<void> {
+    this.stopTurn();
+    await this.refresh({ turnId });
+  }
+
+  async refresh({
+    turnId,
+    estimatedTokensAfter,
+  }: {
+    turnId?: string;
+    estimatedTokensAfter?: number;
+  }): Promise<void> {
     if (this.closed) {
       return;
     }
-    this.active = false;
-    const completionGeneration = this.invalidatePendingWork();
+    const generation = this.generation;
     let stats: PiSessionStats;
     try {
       stats = await this.options.readStats();
     } catch {
       return;
     }
-    if (this.closed || this.generation !== completionGeneration) {
+    if (this.closed || this.generation !== generation) {
       return;
+    }
+    const context = stats.contextUsage;
+    if (
+      typeof context?.contextWindow === "number" &&
+      context.tokens == null &&
+      estimatedTokensAfter !== undefined
+    ) {
+      stats = { ...stats, contextUsage: { ...context, tokens: estimatedTokensAfter } };
     }
     this.publishUsage(stats, turnId);
   }

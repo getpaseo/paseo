@@ -43,6 +43,10 @@ export interface PiStartSessionInput {
   extraArgs?: string[];
 }
 
+export interface PiCompactionResult {
+  estimatedTokensAfter?: number;
+}
+
 export interface PiRuntimeSession {
   readonly environment: Record<string, string>;
   onEvent(callback: (event: PiRuntimeEvent) => void): () => void;
@@ -55,7 +59,7 @@ export interface PiRuntimeSession {
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<void>;
   clearQueue(canRetire?: () => boolean): Promise<void>;
-  compact(customInstructions?: string): Promise<void>;
+  compact(customInstructions?: string): Promise<PiCompactionResult>;
   setAutoCompaction(enabled: boolean): Promise<void>;
   abort(canRetire?: () => boolean): Promise<void>;
   getState(): Promise<PiSessionState>;

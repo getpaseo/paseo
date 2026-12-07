@@ -2584,6 +2584,8 @@ export const ko: TranslationResources = {
     dismiss: "닫기",
   },
   contextWindow: {
+    compact: "컨텍스트 압축",
+    compactFailed: "컨텍스트를 압축하지 못했습니다.",
     noData: "컨텍스트 데이터 없음",
     accessibilityNoData: "컨텍스트 창: 컨텍스트 데이터 없음",
     title: "컨텍스트 윈도우",

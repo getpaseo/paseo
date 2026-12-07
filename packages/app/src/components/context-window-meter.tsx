@@ -31,6 +31,7 @@ interface ContextWindowMeterProps {
   /** What the provider reports about the session, shown in the details. */
   sessionMetrics?: AgentMetric[];
   showPercentage?: boolean;
+  allowCompaction?: boolean;
   /** The ring's box and stroke when it sits in an icon toolbar. */
   toolbarRing?: ToolbarRing;
 }
@@ -163,6 +164,7 @@ export function ContextWindowMeter({
   totalCostUsd,
   sessionMetrics = EMPTY_METRICS,
   showPercentage = false,
+  allowCompaction = false,
   toolbarRing,
 }: ContextWindowMeterProps) {
   const { t, i18n } = useTranslation();
@@ -246,6 +248,7 @@ export function ContextWindowMeter({
             sessionMetrics={sessionMetrics}
             showTitle={false}
             refreshable
+            allowCompaction={allowCompaction}
           />
         </DetailsSheet>
       </>
@@ -323,6 +326,7 @@ export function ContextWindowMeter({
           sessionMetrics={sessionMetrics}
           showTitle
           refreshable
+          allowCompaction={allowCompaction}
         />
       </HoverCardContent>
     </HoverCard>

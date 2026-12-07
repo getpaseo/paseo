@@ -2217,6 +2217,7 @@ function ComposerContentImpl({
             usedTokens={agentState.contextWindowUsedTokens}
             totalCostUsd={agentState.totalCostUsd}
             sessionMetrics={agentState.sessionMetrics}
+            allowCompaction={!readOnly}
             toolbarRing={TOOLBAR_RINGS[controlSizing]}
           />
         </View>
@@ -2230,6 +2231,7 @@ function ComposerContentImpl({
       agentState.contextWindowUsedTokens,
       agentState.totalCostUsd,
       agentState.sessionMetrics,
+      readOnly,
       controlSizing,
     ],
   );

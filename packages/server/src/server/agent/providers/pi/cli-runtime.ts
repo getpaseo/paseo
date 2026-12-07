@@ -11,6 +11,7 @@ import {
 } from "../jsonl-rpc-process.js";
 import {
   buildPiLaunch,
+  type PiCompactionResult,
   type PiRuntime,
   type PiRuntimeLaunch,
   type PiRuntimeSession,
@@ -174,11 +175,16 @@ class PiCliRuntimeSession implements PiRuntimeSession {
     await this.requestStopWork({ type: "clear_queue" }, canRetire);
   }
 
-  async compact(customInstructions?: string): Promise<void> {
-    await this.waitForCompletion({
-      type: "compact",
-      ...(customInstructions ? { customInstructions } : {}),
-    });
+  async compact(customInstructions?: string): Promise<PiCompactionResult> {
+    // Pi only replies after compaction is durable. Exit and session close already reject pending RPCs.
+    const result = (await this.request(
+      { type: "compact", ...(customInstructions ? { customInstructions } : {}) },
+      JSONL_RPC_NO_TIMEOUT,
+    )) as { estimatedTokensAfter?: unknown } | null | undefined;
+    const estimate = result?.estimatedTokensAfter;
+    return typeof estimate === "number" && Number.isFinite(estimate) && estimate >= 0
+      ? { estimatedTokensAfter: estimate }
+      : {};
   }
 
   async setAutoCompaction(enabled: boolean): Promise<void> {
@@ -291,13 +297,6 @@ class PiCliRuntimeSession implements PiRuntimeSession {
 
   private requestStopWork(command: PiRpcCommand, canRetire?: () => boolean): Promise<void> {
     return this.options.process.requestStopWork(command, { canRetire });
-  }
-
-  private async waitForCompletion(command: PiRpcCommand): Promise<void> {
-    // Pi only replies after its compaction work is durable. Its child process and
-    // session close paths already reject pending RPCs, so no elapsed-time failure
-    // is useful here.
-    await this.options.process.request(command, JSONL_RPC_NO_TIMEOUT);
   }
 
   private emit(event: PiRuntimeEvent): void {

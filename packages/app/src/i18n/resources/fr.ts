@@ -2624,6 +2624,8 @@ export const fr: TranslationResources = {
     dismiss: "Ignorer",
   },
   contextWindow: {
+    compact: "Compacter le contexte",
+    compactFailed: "Impossible de compacter le contexte.",
     noData: "Aucune donnée de contexte",
     accessibilityNoData: "Fenêtre de contexte : aucune donnée de contexte",
     title: "Fenêtre de contexte",

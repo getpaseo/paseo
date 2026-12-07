@@ -4040,6 +4040,44 @@ describe("PiRpcAgentClient", () => {
     expect(fakeSession.prompts).toEqual([]);
   });
 
+  test.each([
+    { tokens: 20_000, estimate: 18_000, expected: 20_000 },
+    { tokens: null, estimate: 18_000, expected: 18_000 },
+    { tokens: null, estimate: undefined, expected: undefined },
+  ])(
+    "publishes post-compaction usage ($expected) without another turn",
+    async ({ tokens, estimate, expected }) => {
+      const { pi, session, events } = await createSession();
+      onTestFinished(() => session.close());
+      const fakeSession = pi.latestSession();
+      fakeSession.stats = { contextUsage: { contextWindow: 200_000, tokens: 80_000 } };
+      await session.startTurn("hello");
+      await flushTurnScheduling();
+      fakeSession.finishTurn();
+      await events.nextTurnCompletion();
+      expect(events.usageUpdatedEvents()).toHaveLength(1);
+
+      const compactFinished = Promise.withResolvers<void>();
+      fakeSession.compactCompletion = compactFinished.promise;
+      fakeSession.estimatedTokensAfter = estimate;
+      const compact = session.tryHandleOutOfBand("/compact")!.run({ emit: () => {} });
+      expect(events.usageUpdatedEvents()).toHaveLength(1);
+      fakeSession.stats = { contextUsage: { contextWindow: 200_000, tokens } };
+      compactFinished.resolve();
+      await compact;
+
+      const updated = events.usageUpdatedEvents()[1];
+      expect(updated).toMatchObject({ usage: { contextWindowMaxTokens: 200_000 } });
+      if (expected === undefined) {
+        expect(updated).not.toHaveProperty("usage.contextWindowUsedTokens");
+      } else {
+        expect(updated).toHaveProperty("usage.contextWindowUsedTokens", expected);
+      }
+      expect(updated).not.toHaveProperty("turnId");
+      expect(events.turnCompletedEvents()).toHaveLength(1);
+    },
+  );
+
   test("closes Pi compact loading marker when RPC rejects after compaction starts", async () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();

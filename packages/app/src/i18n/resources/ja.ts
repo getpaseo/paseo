@@ -2594,6 +2594,8 @@ export const ja: TranslationResources = {
     dismiss: "閉じる",
   },
   contextWindow: {
+    compact: "コンテキストを圧縮",
+    compactFailed: "コンテキストを圧縮できませんでした。",
     noData: "コンテキストデータがありません",
     accessibilityNoData: "コンテキストウィンドウ：コンテキストデータがありません",
     title: "コンテキストウィンドウ",

@@ -2599,6 +2599,8 @@ export const en = {
     dismiss: "Dismiss",
   },
   contextWindow: {
+    compact: "Compact context",
+    compactFailed: "Could not compact context.",
     noData: "No context data",
     accessibilityNoData: "Context window: No context data",
     title: "Context window",

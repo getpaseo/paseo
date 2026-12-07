@@ -1213,7 +1213,7 @@ export class PiRpcAgentSession implements AgentSession {
   currentLeafOverrideId: string | null | undefined;
   private readonly treeUserEntriesById = new Map<string, PiCapturedEntry>();
   private readonly pendingExtensionResults = new Map<string, PendingExtensionResult>();
-  private compactionPromise: Promise<void> | null = null;
+  private compactionPromise: ReturnType<PiRuntimeSession["compact"]> | null = null;
   private outOfBandCompactionEmit: ((event: AgentStreamEvent) => void) | null = null;
   private outOfBandCompactionStarted = false;
   private outOfBandCompactionCompleted = false;
@@ -1991,7 +1991,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.outOfBandCompactionCompleted = false;
     try {
       this.compactionPromise = this.runtimeSession.compact(customInstructions);
-      await this.compactionPromise;
+      const { estimatedTokensAfter } = await this.compactionPromise;
+      await this.usagePoller.refresh({ estimatedTokensAfter });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (

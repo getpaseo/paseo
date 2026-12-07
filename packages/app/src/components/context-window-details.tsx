@@ -5,6 +5,7 @@ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { AgentUsage } from "@/usage";
 import { formatTokenCount } from "./context-window-meter.utils";
 import { MetricsList } from "./metrics-list";
+import { ContextCompactionAction } from "./context-compaction-action";
 
 interface ContextWindowDetailsProps {
   serverId: string;
@@ -21,6 +22,7 @@ interface ContextWindowDetailsProps {
   showTitle: boolean;
   /** Whether the usage cards have a Refresh button; without one they show their freshness. */
   refreshable: boolean;
+  allowCompaction?: boolean;
 }
 
 /**
@@ -35,6 +37,7 @@ export function ContextWindowDetails({
   sessionMetrics,
   showTitle,
   refreshable,
+  allowCompaction = false,
 }: ContextWindowDetailsProps) {
   const { t } = useTranslation();
   const providerReportsCost = sessionMetrics.some(
@@ -65,6 +68,7 @@ export function ContextWindowDetails({
       </View>
       {sessionMetrics.length > 0 ? <MetricsList metrics={sessionMetrics} /> : null}
       <AgentUsage serverId={serverId} agentId={agentId} refreshable={refreshable} />
+      {allowCompaction ? <ContextCompactionAction serverId={serverId} agentId={agentId} /> : null}
     </>
   );
 }

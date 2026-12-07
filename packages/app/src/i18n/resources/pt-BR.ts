@@ -2609,6 +2609,8 @@ export const ptBR: TranslationResources = {
     dismiss: "Dispensar",
   },
   contextWindow: {
+    compact: "Compactar contexto",
+    compactFailed: "Não foi possível compactar o contexto.",
     noData: "Sem dados de contexto",
     accessibilityNoData: "Janela de contexto: sem dados de contexto",
     title: "Janela de contexto",
