@@ -25,7 +25,9 @@ afterEach(async () => {
   await client.close();
   await sdk.close();
   await daemon.close();
-  await rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  // Windows releases a stopped script's working directory after the process exits; rm's
+  // retries wait up to about 5 s for it.
+  await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test("SDK and workspace handles preserve ownership and actual process directories", async () => {
@@ -197,7 +199,12 @@ test("script status started and stopped by one client reaches every subscribed c
   await writeFile(
     path.join(cwd, "paseo.json"),
     JSON.stringify({
-      scripts: { sleeper: { type: "script", command: 'node -e "setInterval(() => {}, 60000)"' } },
+      scripts: {
+        sleeper: {
+          type: "script",
+          command: `node -e "require('node:fs').writeFileSync('sleeper.pid', String(process.pid)); setInterval(() => {}, 60000)"`,
+        },
+      },
     }),
   );
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -216,10 +223,20 @@ test("script status started and stopped by one client reaches every subscribed c
     expect((await client.startWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
     await expect.poll(() => actorSeen.at(-1)).toBe("running");
     await expect.poll(() => observerSeen.at(-1)).toBe("running");
+    const pidFile = path.join(cwd, "sleeper.pid");
+    await expect
+      .poll(async () => Number(await readFile(pidFile, "utf8").catch(() => "0")), {
+        timeout: 10_000,
+      })
+      .toBeGreaterThan(0);
+    const pid = Number(await readFile(pidFile, "utf8"));
 
     expect((await client.stopWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
     await expect.poll(() => actorSeen.at(-1)).toBe("stopped");
     await expect.poll(() => observerSeen.at(-1)).toBe("stopped");
+    // On Windows the PTY kill ends the shell at once and the script's own process a moment
+    // later, while it still holds cwd; the stop is complete once the program has exited.
+    await expect.poll(() => isFixtureProcessRunning(pid), { timeout: 15_000 }).toBe(false);
     expect(bystanderEvents).not.toContain("script_status_update");
   } finally {
     await observer.close();
@@ -364,13 +381,20 @@ test("terminal collection reports workspace script ownership after runtime regis
     },
   });
   try {
-    expect((await client.startWorkspaceScript(workspaceId, "sleeper")).error).toBeNull();
+    const started = await client.startWorkspaceScript(workspaceId, "sleeper");
+    expect(started.error).toBeNull();
+    const terminalId = started.terminalId;
     await expect
-      .poll(() =>
-        terminals.some((terminal) => terminal.workspaceId === workspaceId && terminal.isScript),
+      .poll(
+        () =>
+          terminals.map((terminal) => ({
+            id: terminal.id,
+            workspaceId: terminal.workspaceId,
+            isScript: terminal.isScript,
+          })),
+        { timeout: 10_000 },
       )
-      .toBe(true);
-    const terminalId = terminals.find((terminal) => terminal.workspaceId === workspaceId)!.id;
+      .toContainEqual({ id: terminalId, workspaceId, isScript: true });
     const pidFile = path.join(cwd, "sleeper.pid");
     await expect
       .poll(async () => Number(await readFile(pidFile, "utf8")), { timeout: 10_000 })
@@ -398,3 +422,49 @@ function isFixtureProcessRunning(pid: number): boolean {
     throw error;
   }
 }
+
+async function observeWorkspaceScriptNames(
+  daemonClient: DaemonClient,
+): Promise<Map<string, string[]>> {
+  const scriptNames = new Map<string, string[]>();
+  daemonClient.subscribe((event) => {
+    if (event.type !== "workspace_update" || event.payload.kind !== "upsert") return;
+    const names = event.payload.workspace.scripts.map((script) => script.scriptName);
+    scriptNames.set(event.workspaceId, names);
+  });
+  await daemonClient.fetchWorkspaces({ subscribe: {} });
+  return scriptNames;
+}
+
+test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
+  const first = await createWorkspace("First workspace");
+  const second = await createWorkspace("Second workspace");
+  const registry = path.join(daemon.paseoHome, "projects", "workspaces.json");
+  const originalRegistry = await readFile(registry, "utf8");
+  const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  await observer.connect();
+  try {
+    const seen = await Promise.all([client, observer].map(observeWorkspaceScriptNames));
+    const expectScripts = (names: string[]) =>
+      expect
+        .poll(() => seen.map((scriptNames) => [scriptNames.get(first), scriptNames.get(second)]), {
+          timeout: 10_000,
+        })
+        .toEqual([
+          [names, names],
+          [names, names],
+        ]);
+
+    await writeFile(
+      path.join(cwd, "paseo.json"),
+      JSON.stringify({ scripts: { build: { command: "npm run build" } } }),
+    );
+    await expectScripts(["build"]);
+    await rm(path.join(cwd, "paseo.json"));
+    await expectScripts([]);
+    expect(await readFile(registry, "utf8")).toBe(originalRegistry);
+    expect((await client.listTerminals()).terminals).toEqual([]);
+  } finally {
+    await observer.close();
+  }
+});

@@ -4,7 +4,6 @@ import {
   getNextWorkspaceDeckExpirationDelay,
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
-  resolveWorkspaceDeckRetentionLimit,
   resolveWorkspaceDeckEntries,
   shouldKeepWorkspaceDeckEntryMounted,
   WORKSPACE_DECK_INACTIVE_TTL_MS,
@@ -80,6 +79,17 @@ describe("reconcileRetainedWorkspaceSelections", () => {
     expect(
       resolveWorkspaceDeckRetentionLimit({ isNative: false, isCompact: false, shortestSide: 700 }),
     ).toBe(WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES);
+  });
+
+  it("retains up to the configured limit when higher", () => {
+    const entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: [retained("A", null)],
+      activeSelection: workspace("B"),
+      now: 2,
+      maxMountedWorkspaces: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
+    });
+
+    expect(retainedWorkspaceIds(entries)).toEqual(["B", "A"]);
   });
 
   it("retains inactive workspaces for ten minutes across app-wide routes", () => {

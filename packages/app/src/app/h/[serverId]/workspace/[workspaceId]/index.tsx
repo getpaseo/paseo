@@ -22,11 +22,12 @@ import {
   getWorkspaceSelectionKey,
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
-  resolveWorkspaceDeckRetentionLimit,
   type RetainedWorkspaceSelection,
   resolveWorkspaceDeckEntries,
+  resolveWorkspaceDeckRetentionLimit,
   shouldKeepWorkspaceDeckEntryMounted,
 } from "@/screens/workspace/workspace-deck-retention";
+import { isNative } from "@/constants/platform";
 import {
   decodeWorkspaceIdFromPathSegment,
   parseWorkspaceOpenIntent,
@@ -37,7 +38,7 @@ import {
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
 } from "@/utils/host-route-browser";
 import { prepareWorkspaceTab } from "@/utils/prepare-workspace-tab";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import { RenderProfile } from "@/utils/render-profiler";
 
 function getParamValue(value: string | string[] | undefined): string {
@@ -149,6 +150,9 @@ function HostWorkspaceRouteContent() {
 }
 
 function WorkspaceDeck() {
+  // The compiler caches render-time Date.now() without this directive.
+  "use no memo";
+
   const activeSelection = useActiveWorkspaceSelection();
   // Screen, not window: the keyboard shrinks the window and must not re-decide retention.
   const shortestSide = useScreenShortestSide();

@@ -13,13 +13,17 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { BookOpen, Copy, RotateCw, TriangleAlert } from "lucide-react-native";
+import BookOpen from "lucide-react-native/icons/book-open";
+import Copy from "lucide-react-native/icons/copy";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { Button } from "@/components/ui/button";
 import { getDesktopDaemonLogs, type DesktopDaemonLogs } from "@/desktop/daemon/desktop-daemon";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { isNative, isWeb } from "@/constants/platform";
+import { useNativeSplashHold } from "@/native-splash";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 interface StartupSplashScreenProps {
@@ -32,7 +36,9 @@ interface StartupSplashScreenProps {
 const GITHUB_ISSUE_URL = "https://github.com/getpaseo/paseo/issues/new";
 const DOCS_URL = "https://paseo.sh/docs";
 
-const LOGO_SIZE = 96;
+// On native this screen sits under the launch splash and takes over when it fades, so its logo
+// matches the launch logo: 135dp wide, which the glyph reaches at this SVG size.
+const LOGO_SIZE = isNative ? 182 : 96;
 const SHIMMER_PEAK_WIDTH = 120;
 const SHIMMER_DURATION_MS = 1800;
 
@@ -273,6 +279,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     flexWrap: "wrap",
   },
+  logo: {
+    // Optical: the glyph sits right of the SVG's centre. The launch splash centres the glyph.
+    transform: [{ translateX: isNative ? -4 : 0 }],
+  },
   shimmerMask: {
     width: LOGO_SIZE,
     height: LOGO_SIZE,
@@ -304,6 +314,7 @@ export function StartupSplashScreen({ bootstrapState }: StartupSplashScreenProps
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
 
   const isError = bootstrapState !== undefined && bootstrapState.splashError !== null;
+  useNativeSplashHold(!isError);
 
   useEffect(() => {
     if (!isError) {
@@ -383,16 +394,16 @@ export function StartupSplashScreen({ bootstrapState }: StartupSplashScreenProps
 
   if (!isError) {
     return (
-      <View testID="startup-splash" style={styles.container}>
-        <TitlebarDragRegion />
-        <LogoShimmer />
-      </View>
+      <TitlebarDragSurface testID="startup-splash" style={styles.container}>
+        <View style={styles.logo}>
+          <LogoShimmer />
+        </View>
+      </TitlebarDragSurface>
     );
   }
 
   return (
-    <View style={styles.errorScreen}>
-      <TitlebarDragRegion />
+    <TitlebarDragSurface style={styles.errorScreen}>
       <ScrollView
         style={styles.errorScrollView}
         contentContainerStyle={styles.errorScrollContent}
@@ -440,6 +451,6 @@ export function StartupSplashScreen({ bootstrapState }: StartupSplashScreenProps
           </View>
         </View>
       </ScrollView>
-    </View>
+    </TitlebarDragSurface>
   );
 }

@@ -115,6 +115,26 @@ interface CreateTerminalHostInput {
   isMac?: boolean;
 }
 
+/** Text typed into xterm's textarea, as the browser reports a typed character. */
+function typeText(mounted: MountedTerminal, text: string): void {
+  mounted.host
+    .querySelector(".xterm-helper-textarea")
+    ?.dispatchEvent(
+      new InputEvent("input", { data: text, inputType: "insertText", bubbles: true }),
+    );
+}
+
+/** A native paste of plain text into xterm's textarea. */
+function pasteText(mounted: MountedTerminal, text: string): void {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  mounted.host
+    .querySelector(".xterm-helper-textarea")
+    ?.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+    );
+}
+
 function createTerminalHost(input: CreateTerminalHostInput): MountedTerminal {
   const root = document.createElement("div");
   root.style.width = `${input.width}px`;
@@ -455,6 +475,47 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(mounted.inputs).toEqual(["legacy renderer paste"]);
   });
 
+  it.skipIf(!navigator.platform.includes("Linux")).each([
+    {
+      mode: "mouse tracking",
+      sequence: "\x1b[?1000h\x1b[?1006h",
+      shiftKey: false,
+      reportsMouse: true,
+    },
+    { mode: "shell", sequence: "", shiftKey: false, reportsMouse: false },
+    {
+      mode: "forced selection",
+      sequence: "\x1b[?1000h\x1b[?1006h",
+      shiftKey: true,
+      reportsMouse: false,
+    },
+  ])(
+    "routes a middle click in $mode to one input path",
+    async ({ sequence, shiftKey, reportsMouse }) => {
+      const mounted = createTerminalHost({ width: 720, height: 360 });
+      await new Promise<void>((resolve) =>
+        mounted.runtime.write({ data: terminalOutput(sequence + "ready"), onCommitted: resolve }),
+      );
+      const screen = mounted.host.querySelector(".xterm-screen")!;
+      const bounds = screen.getBoundingClientRect();
+      const mouse = {
+        button: 1,
+        bubbles: true,
+        cancelable: true,
+        shiftKey,
+        clientX: bounds.x + 2,
+        clientY: bounds.y + 2,
+      };
+
+      screen.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 4 }));
+      const release = new MouseEvent("mouseup", mouse);
+      screen.dispatchEvent(release);
+
+      expect(mounted.inputs).toEqual(reportsMouse ? ["\x1b[<1;1;1M", "\x1b[<1;1;1m"] : []);
+      expect(release.defaultPrevented).toBe(reportsMouse);
+    },
+  );
+
   it("pastes clipboard text on Ctrl+V without reading the clipboard image", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360, isMac: false });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
@@ -721,8 +782,10 @@ describe("terminal emulator runtime in a real browser", () => {
     { name: "DSR-5", bytes: "\x1b[5n" },
     { name: "DSR-6", bytes: "\x1b[6n" },
     { name: "DSR-?6", bytes: "\x1b[?6n" },
+    { name: "DSR-?996-color-scheme", bytes: "\x1b[?996n" },
     { name: "DECRQM", bytes: "\x1b[1$p" },
     { name: "DECRQM-?", bytes: "\x1b[?1$p" },
+    { name: "DECRQM-?2031", bytes: "\x1b[?2031$p" },
     { name: "DECRQSS", bytes: "\x1bP$qm\x1b\\" },
     { name: "OSC-10-foreground-color", bytes: "\x1b]10;?\x07" },
     { name: "OSC-11-background-color", bytes: "\x1b]11;?\x07" },
@@ -735,6 +798,29 @@ describe("terminal emulator runtime in a real browser", () => {
 
     mounted.runtime.write({ data: terminalOutput(bytes) });
     await nextFrame();
+    await nextFrame();
+
+    expect(mounted.inputs).toEqual([]);
+  });
+
+  // The daemon owns DEC 2031: it sends one ESC[?997;Nn per palette switch. A browser
+  // report on top of that delivers the switch twice.
+  it("does not emit a PTY input report when the theme changes under DEC 2031", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    const writeCommitted = (bytes: string) =>
+      new Promise<void>((resolve) =>
+        mounted.runtime.write({ data: terminalOutput(bytes), onCommitted: resolve }),
+      );
+
+    mounted.runtime.setTheme({ theme: { background: "#ffffff", foreground: "#1a1a1e" } });
+    await writeCommitted("\x1b[?2031h");
+    mounted.runtime.setTheme({ theme: { background: "#181b1a", foreground: "#fafafa" } });
+    mounted.runtime.setTheme({ theme: { background: "#ffffff", foreground: "#1a1a1e" } });
+    await writeCommitted("\x1b]11;#000000\x07");
     await nextFrame();
 
     expect(mounted.inputs).toEqual([]);
@@ -822,6 +908,23 @@ describe("incremental replay lifecycle", () => {
     );
     expect(mounted.inputs).toHaveLength(1);
     expect(mounted.inputs[0]?.startsWith("\x1b]4;1;rgb:")).toBe(true);
+  });
+
+  it("keeps what the user types, but not pastes, while a replay is still parsing", async () => {
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+    mounted.runtime.replay({ type: "begin" });
+    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b]4;1;?\x07restored") });
+    mounted.runtime.replay({ type: "end" });
+
+    typeText(mounted, "a");
+    pasteText(mounted, "echo one\necho two\n");
+    typeText(mounted, "f");
+    await new Promise<void>((resolve) =>
+      mounted.runtime.write({ data: terminalOutput("live"), onCommitted: resolve }),
+    );
+
+    expect(mounted.inputs).toEqual(["a", "f"]);
   });
 
   it("measures emoji clusters with the daemon's grapheme widths and copies them intact", async () => {

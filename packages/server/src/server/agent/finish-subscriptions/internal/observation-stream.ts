@@ -1,8 +1,11 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import type { AgentStreamEvent } from "../../agent-sdk-types.js";
+import { getAgentStreamEventTurnId, type AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { HostObservation } from "../../host-operations/index.js";
 import type { FinishSubscription, FinishObservationSession } from "../index.js";
 import { createObservationBuffer } from "./observation-buffer.js";
+import type { ReportTracker } from "./report-tracker.js";
+
+type ObservationReportTracker = Pick<ReportTracker, "onActivity" | "isReported">;
 
 interface ObservationScope {
   use<T>(
@@ -18,12 +21,58 @@ function isTerminal(snapshot: AgentSnapshotPayload, event?: AgentStreamEvent): b
     (event?.type === "turn_completed" || event?.type === "turn_canceled")
   );
 }
+function recordActivity(
+  event: AgentStreamEvent | undefined,
+  reportTracker?: ObservationReportTracker,
+): boolean {
+  if (event?.type === "turn_started") {
+    reportTracker?.onActivity({ type: "turn_started" });
+    return true;
+  }
+  if (event?.type === "timeline" && event.item.type === "tool_call" && !event.item.agentMessage) {
+    reportTracker?.onActivity({
+      type: "tool_call",
+      callId: event.item.callId,
+      name: event.item.name,
+      status: event.item.status,
+    });
+    return true;
+  }
+  return false;
+}
+function terminalOutcome(
+  snapshot: AgentSnapshotPayload,
+  event: AgentStreamEvent | undefined,
+  lastMessage: string | null,
+  reportTracker?: ObservationReportTracker,
+  isTurnNotificationOnly?: (turnId: string) => boolean,
+) {
+  const cleanCompletion = snapshot.status === "idle" && event?.type === "turn_completed";
+  const reportedToCaller =
+    reportTracker && cleanCompletion ? reportTracker.isReported() : undefined;
+  const turnId = event ? getAgentStreamEventTurnId(event) : undefined;
+  const notificationOnly =
+    cleanCompletion && turnId !== undefined && isTurnNotificationOnly?.(turnId) === true;
+  if (cleanCompletion) reportTracker?.onActivity({ type: "turn_completed" });
+  return {
+    status: snapshot.status === "error" ? ("error" as const) : ("idle" as const),
+    final: snapshot,
+    lastMessage,
+    error: snapshot.lastError ?? null,
+    ...(event?.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
+    ...(reportedToCaller !== undefined ? { reportedToCaller } : {}),
+    ...(notificationOnly ? { notificationOnly: true as const } : {}),
+  };
+}
 function observeState(
   buffer: ReturnType<typeof createObservationBuffer>,
   snapshot: AgentSnapshotPayload | null,
   event?: AgentStreamEvent,
   lastMessage: string | null = null,
+  reportTracker?: ObservationReportTracker,
+  isTurnNotificationOnly?: (turnId: string) => boolean,
 ): void {
+  if (recordActivity(event, reportTracker)) return;
   if (!snapshot) {
     buffer.push({ status: "idle", final: null, lastMessage: null, error: null });
     return;
@@ -32,7 +81,19 @@ function observeState(
     buffer.resolved(event.requestId);
     return;
   }
-  if (event?.type === "turn_started") return;
+  if (event?.type === "background_work") {
+    // An idle child's work can settle without another turn.
+    if (snapshot.status === "idle")
+      buffer.push({
+        status: "idle",
+        final: snapshot,
+        lastMessage,
+        error: null,
+        workChanged: true,
+        ...(reportTracker ? { reportedToCaller: reportTracker.isReported() } : {}),
+      });
+    return;
+  }
   if (event?.type === "permission_requested") {
     buffer.push({
       status: "permission",
@@ -41,13 +102,9 @@ function observeState(
       error: null,
     });
   } else if (isTerminal(snapshot, event)) {
-    buffer.push({
-      status: snapshot.status === "error" ? "error" : "idle",
-      final: snapshot,
-      lastMessage,
-      error: snapshot.lastError ?? null,
-      ...(event?.type === "turn_canceled" ? { reason: "was canceled" as const } : {}),
-    });
+    buffer.push(
+      terminalOutcome(snapshot, event, lastMessage, reportTracker, isTurnNotificationOnly),
+    );
   }
 }
 
@@ -56,6 +113,8 @@ export async function openFinishObservation(
   resolver: ObservationScope,
   record: FinishSubscription,
   signal: AbortSignal,
+  reportTracker?: ObservationReportTracker,
+  isTurnNotificationOnly?: (turnId: string) => boolean,
 ): Promise<FinishObservationSession> {
   signal.throwIfAborted();
   const controller = new AbortController();
@@ -73,7 +132,15 @@ export async function openFinishObservation(
       async (host) => {
         const release = await host.observe(
           record.childAgentId,
-          (snapshot, event, lastMessage) => observeState(buffer, snapshot, event, lastMessage),
+          (snapshot, event, lastMessage) =>
+            observeState(
+              buffer,
+              snapshot,
+              event,
+              lastMessage,
+              reportTracker,
+              isTurnNotificationOnly,
+            ),
           lifetime,
           (error) => buffer.fail(error),
         );
@@ -83,7 +150,11 @@ export async function openFinishObservation(
         void host
           .wait(record.childAgentId, lifetime)
           .then((result) => {
-            buffer.pushInitial(result);
+            buffer.pushInitial(
+              reportTracker && result.status === "idle" && result.final?.status === "idle"
+                ? { ...result, reportedToCaller: reportTracker.isReported() }
+                : result,
+            );
             return undefined;
           })
           .catch((error) => buffer.fail(error));

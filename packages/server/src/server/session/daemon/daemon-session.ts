@@ -1,6 +1,13 @@
+import type { createDaemonListeners } from "../../listeners.js";
+import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type {
+  DaemonClientsSnapshot,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "../../messages.js";
+import type { SessionDelivery } from "../owned-subscriptions/index.js";
 import { getPidLockInfo } from "../../pid-lock.js";
 import { readUnconfirmedTerminalCleanup } from "../../../terminal/terminal-worker-reaper.js";
 import { generateLocalPairingOffer } from "../../pairing-offer.js";
@@ -13,12 +20,23 @@ import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import type { HubRelationshipManagement } from "../../hub/relationship-controller.js";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
+import {
+  DaemonPasswordError,
+  type DaemonPasswordStatus,
+} from "../../auth/daemon-password-store.js";
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
   worktreesRoot?: string;
   appBaseUrl?: string;
   desktopManaged?: boolean;
+  getListenStatus?: (
+    localEndpoint?: string,
+  ) =>
+    | ReturnType<ReturnType<typeof createDaemonListeners>["status"]>
+    | Promise<ReturnType<ReturnType<typeof createDaemonListeners>["status"]>>;
+  isTailscaleEndpoint?: (localEndpoint?: string) => boolean;
+  setTailscaleEnabled?: DaemonConfigStore["setTailscaleEnabled"];
   getRelayConfig(): {
     enabled: boolean;
     endpoint: string;
@@ -55,6 +73,13 @@ export interface DaemonSessionOptions {
   getTerminalsUnavailable?: () => string | null;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   getObservationMetrics?: () => Record<string, number>;
+  listConnectedClients?: (options?: { includeInternal?: boolean }) => DaemonClientsSnapshot;
+  observeConnectedClients?: (listener: () => void) => () => void;
+  getPasswordStatus?: () => DaemonPasswordStatus;
+  setDaemonPassword?: (input: {
+    password: string | null;
+    currentPassword?: string;
+  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
   logger: pino.Logger;
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => Promise<DaemonConfigReloadResult>;
@@ -81,6 +106,10 @@ export class DaemonSession {
   private readonly getTerminalsUnavailable: () => string | null;
   private readonly getWebSocketRuntimeMetrics: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   private readonly getObservationMetrics: DaemonSessionOptions["getObservationMetrics"];
+  private readonly listConnectedClients: DaemonSessionOptions["listConnectedClients"];
+  private readonly observeConnectedClients: DaemonSessionOptions["observeConnectedClients"];
+  private readonly getPasswordStatus: DaemonSessionOptions["getPasswordStatus"];
+  private readonly setDaemonPassword: DaemonSessionOptions["setDaemonPassword"];
   private readonly logger: pino.Logger;
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
@@ -100,6 +129,10 @@ export class DaemonSession {
     this.getTerminalsUnavailable = options.getTerminalsUnavailable ?? (() => null);
     this.getWebSocketRuntimeMetrics = options.getWebSocketRuntimeMetrics ?? (() => null);
     this.getObservationMetrics = options.getObservationMetrics;
+    this.listConnectedClients = options.listConnectedClients;
+    this.observeConnectedClients = options.observeConnectedClients;
+    this.getPasswordStatus = options.getPasswordStatus;
+    this.setDaemonPassword = options.setDaemonPassword;
     this.logger = options.logger;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
@@ -176,8 +209,69 @@ export class DaemonSession {
     }
   }
 
+  async handleSetTailscaleRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.tailscale.set.request" }>,
+    localEndpoint?: string,
+  ): Promise<void> {
+    const setEnabled = this.daemonRuntimeConfig?.setTailscaleEnabled;
+    if (!setEnabled) throw new Error("Tailscale is unavailable");
+    const result = await setEnabled(msg.enabled, localEndpoint, msg.confirmed === true);
+    this.host.emit({
+      type: "daemon.tailscale.set.response",
+      payload: { requestId: msg.requestId, ...result },
+    });
+  }
+
+  async handleListClientsRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.clients.list.request" }>,
+    delivery: SessionDelivery,
+  ): Promise<void> {
+    const readSnapshot = (): DaemonClientsSnapshot =>
+      this.listConnectedClients?.({ includeInternal: msg.includeInternal === true }) ?? {
+        sessions: [],
+      };
+    if (!msg.observe || !this.observeConnectedClients) {
+      const snapshot = readSnapshot();
+      this.host.emit({
+        type: "daemon.clients.list.response",
+        payload: {
+          requestId: msg.requestId,
+          sessions: snapshot.sessions,
+        },
+      });
+      return;
+    }
+    let stop = () => {};
+    const owner = delivery.begin("daemon-clients", undefined, () => stop());
+    try {
+      stop = this.observeConnectedClients(() => {
+        const snapshot = readSnapshot();
+        owner.emit({
+          type: "daemon.clients.changed",
+          payload: {
+            subscriptionId: owner.id,
+            sessions: snapshot.sessions,
+          },
+        });
+      });
+      const snapshot = readSnapshot();
+      this.host.emit({
+        type: "daemon.clients.list.response",
+        payload: {
+          requestId: msg.requestId,
+          subscriptionId: owner.id,
+          sessions: snapshot.sessions,
+        },
+      });
+    } catch (error) {
+      await owner.release();
+      throw error;
+    }
+  }
+
   async handleGetStatusRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.get_status.request" }>,
+    localEndpoint?: string,
   ): Promise<void> {
     // Read outside the degraded-status fallback below: a status that cannot say whether
     // terminal cleanup finished must fail the request, not report that nothing is left.
@@ -185,9 +279,19 @@ export class DaemonSession {
       ({ pid, role, reason, detail }) => ({ pid, role, reason, detail }),
     );
     const terminalsUnavailable = this.getTerminalsUnavailable();
+    const listenStatus = await this.daemonRuntimeConfig?.getListenStatus?.(localEndpoint);
+    const passwordStatus = this.getPasswordStatus?.();
+    const passwordFields = passwordStatus
+      ? {
+          passwordConfigured: passwordStatus.configured,
+          passwordManagedByEnv: passwordStatus.managedByEnv,
+        }
+      : {};
     try {
       const pidInfo = await getPidLockInfo(this.paseoHome);
-      const providers = (await this.listProviderAvailability()).map((p) => ({
+      const availability =
+        msg.includeProviders === false ? [] : await this.listProviderAvailability();
+      const providers = availability.map((p) => ({
         provider: p.provider,
         available: p.available,
         error: p.error ?? null,
@@ -205,6 +309,8 @@ export class DaemonSession {
           relay: this.daemonRuntimeConfig?.getRelayConfig() ?? null,
           providers,
           terminalCleanupUnconfirmed,
+          ...listenStatus,
+          ...passwordFields,
           ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
         },
       });
@@ -223,6 +329,8 @@ export class DaemonSession {
           relay: null,
           providers: [],
           terminalCleanupUnconfirmed,
+          ...listenStatus,
+          ...passwordFields,
           ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
         },
       });
@@ -241,7 +349,7 @@ export class DaemonSession {
         relayPublicEndpoint: relay?.publicEndpoint,
         relayUseTls: relay?.useTls,
         relayPublicUseTls: relay?.publicUseTls,
-        relayRequireProtectedSecurity: relay?.requireProtectedSecurity ?? false,
+        relayRequireProtectedSecurity: relay?.requireProtectedSecurity ?? true,
         appBaseUrl: this.daemonRuntimeConfig?.appBaseUrl,
         includeQr: true,
         logger: this.logger,
@@ -278,6 +386,55 @@ export class DaemonSession {
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to reload daemon config");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+          code: "handler_error",
+        },
+      });
+    }
+  }
+
+  async handleSetPasswordRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.auth.password.set.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.setDaemonPassword) {
+        throw new Error("Daemon password management is unavailable");
+      }
+      const result = await this.setDaemonPassword({
+        password: msg.password,
+        currentPassword: msg.currentPassword,
+      });
+      this.host.emit({
+        type: "daemon.auth.password.set.response",
+        payload: {
+          requestId: msg.requestId,
+          passwordConfigured: result.passwordConfigured,
+          disconnectedSessionCount: result.disconnectedSessionCount,
+        },
+      });
+    } catch (error) {
+      if (error instanceof DaemonPasswordError) {
+        this.host.emit({
+          type: "rpc_error",
+          payload: {
+            requestId: msg.requestId,
+            requestType: msg.type,
+            error: error.message,
+            code: error.code,
+          },
+        });
+        return;
+      }
+      // Never log msg or password fields on failure.
+      this.logger.error(
+        { errorName: error instanceof Error ? error.name : "Error" },
+        "Failed to update daemon password",
+      );
       this.host.emit({
         type: "rpc_error",
         payload: {

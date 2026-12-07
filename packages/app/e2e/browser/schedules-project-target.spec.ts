@@ -1,3 +1,4 @@
+import { createServer, type Socket } from "node:net";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { addScheduleHostAndReload, createScheduleHost } from "../support/helpers/schedule-host";
@@ -141,6 +142,68 @@ async function findScheduleIdByName(workspace: SeededWorkspace, name: string): P
   return schedule.id;
 }
 
+async function createConnectingHost() {
+  const sockets = new Set<Socket>();
+  // Accept TCP without completing the WebSocket handshake, like a stalled host.
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+  return {
+    port: address.port,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve();
+        });
+      });
+    },
+  };
+}
+
+async function openSchedulesWithConnectingHost(
+  page: Page,
+  cleanupTasks: Array<() => Promise<void>>,
+): Promise<void> {
+  const workspace = await seedWorkspace({ repoPrefix: "schedule-partial-hosts-", git: false });
+  cleanupTasks.push(() => workspace.cleanup());
+  const stalledHost = await createConnectingHost();
+  cleanupTasks.push(() => stalledHost.close());
+
+  await gotoAppShell(page);
+  await waitForSidebarHydration(page);
+  await page.goto(buildSchedulesRoute());
+  await addScheduleHostAndReload({
+    page,
+    serverId: "stalled-schedule-host",
+    label: "Connecting host",
+    port: stalledHost.port,
+  });
+}
+
+async function expectPartialEmptySchedules(page: Page): Promise<void> {
+  await expect(page.getByText("No active schedules", { exact: true })).toBeVisible();
+  await expect(page.getByText("Connecting host: Still connecting", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New schedule", exact: true })).toBeVisible();
+}
+
+async function expectScheduleCreationAvailable(page: Page): Promise<void> {
+  await openNewScheduleSheet(page);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByTestId("schedule-form-sheet")).toHaveCount(0);
+}
+
 test.describe("Schedules project target", () => {
   const cleanupTasks: Array<() => Promise<void>> = [];
 
@@ -149,6 +212,12 @@ test.describe("Schedules project target", () => {
       await cleanup();
     }
     cleanupTasks.length = 0;
+  });
+
+  test("shows empty schedules while another host is still connecting", async ({ page }) => {
+    await openSchedulesWithConnectingHost(page, cleanupTasks);
+    await expectPartialEmptySchedules(page);
+    await expectScheduleCreationAvailable(page);
   });
 
   test("dismisses the new schedule sheet without reopening", async ({ page }) => {
@@ -362,7 +431,7 @@ test.describe("Schedules project target", () => {
     ).toHaveCount(0);
     await page.getByTestId("schedule-isolation-trigger").click();
     await page.getByTestId("schedule-isolation-worktree").click();
-    await expect(page.getByTestId("schedule-isolation-trigger")).toContainText("Worktree");
+    await expect(page.getByTestId("schedule-isolation-trigger")).toContainText("New worktree");
     await page.getByTestId("schedule-archive-on-finish-switch").click();
     await page.getByLabel("Schedule name").fill(scheduleName);
     await page.getByLabel("Prompt").fill("Run with custom workspace cleanup.");
@@ -383,7 +452,7 @@ test.describe("Schedules project target", () => {
     const formSheet = page.getByTestId("schedule-form-sheet");
     await expect(formSheet).toBeVisible({ timeout: 10_000 });
     await expectStableHeight(formSheet);
-    await expect(page.getByTestId("schedule-isolation-trigger")).toContainText("Worktree");
+    await expect(page.getByTestId("schedule-isolation-trigger")).toContainText("New worktree");
     await expect(page.getByTestId("schedule-archive-on-finish-switch")).toHaveAttribute(
       "aria-checked",
       "false",
