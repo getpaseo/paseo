@@ -4753,16 +4753,23 @@ async function readPrRemoteConfig(cwd: string, remote: string): Promise<Array<[s
     .filter(([key]) => !key.includes("."));
 }
 
+interface ApprovedPrePushHook {
+  cwd: string;
+  path: string;
+  config: [string, string];
+}
+
 async function submodulePrPushConfig(
   cwd: string,
   head: string,
   scratch: string,
-): Promise<Array<[string, string]>> {
+): Promise<{ config: Array<[string, string]>; hooks: ApprovedPrePushHook[] }> {
   const { stdout } = await runGitCommand(
     ["submodule", "foreach", "--quiet", "--recursive", 'printf "%s\\0" "$PWD"'],
     { cwd },
   );
   const config: Array<[string, string]> = [];
+  const hooks: ApprovedPrePushHook[] = [];
   const ref = `refs/heads/${head}`;
   const alias = `paseo-submodule-${randomUUID()}`;
   for (const child of stdout.split("\0").filter(Boolean)) {
@@ -4795,6 +4802,7 @@ async function submodulePrPushConfig(
       for (const [key, value] of await readPrRemoteConfig(child, remote)) {
         if (key !== "push" && key !== "mirror") settings.push([`remote.${alias}.${key}`, value]);
       }
+      hooks.push(await approvedPrePushHookConfig(child, gitDir, scratch, remote));
     }
     for (const [key, value] of settings) {
       await runGitCommand(["config", "--file", file, "--add", key, value], { cwd: child });
@@ -4802,7 +4810,7 @@ async function submodulePrPushConfig(
     const pattern = gitDir.replace(/[[?*]/g, "\\$&");
     config.push([`includeIf.gitdir:${pattern}.path`, file]);
   }
-  return config;
+  return { config, hooks };
 }
 
 async function pushApprovedPullRequest(
@@ -4817,7 +4825,7 @@ async function pushApprovedPullRequest(
     ? `${originSettings.get("vcs")}::${destination}`
     : destination;
   const receivePack = originSettings.get("receivepack");
-  const push = async (overrides: Array<[string, string]>, hook: [string, string]) => {
+  const push = async (overrides: Array<[string, string]>, hooks: ApprovedPrePushHook[]) => {
     const config: Array<[string, string]> = [
       ...overrides,
       // The approved URL is already expanded. Longer identity rules prevent
@@ -4829,23 +4837,15 @@ async function pushApprovedPullRequest(
       const value = originSettings.get(key);
       if (value !== undefined) config.push([`http.${destination}.${key}`, value]);
     }
-    // Keep the hook include last so the forwarding script can remove it.
-    config.push(hook);
-    const envOverlay = approvedPushConfigEnv(config);
-    await assertApprovedPushUrl(cwd, target, envOverlay);
-    const hookPath = parseGitRevParsePath(
-      (
-        await runGitCommand(
-          ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push"],
-          {
-            cwd,
-            envOverlay,
-          },
-        )
-      ).stdout,
+    // Keep all hook includes last so a forwarding hook can drop them before
+    // looking up and running the actual checkout hook.
+    const envOverlay = approvedPushConfigEnv([...config, ...hooks.map((hook) => hook.config)]);
+    envOverlay.PASEO_APPROVED_HOOK_CONFIG_COUNT = String(
+      Number(envOverlay.GIT_CONFIG_COUNT) - hooks.length,
     );
-    if (!hookPath || !areEquivalentPaths(hookPath, resolve(dirname(hook[1]), "pre-push"))) {
-      throw new Error("Unable to preserve origin's pre-push hook for the approved push");
+    await assertApprovedPushUrl(cwd, target, envOverlay);
+    for (const hook of hooks) {
+      await verifyApprovedPrePushHook(hook, envOverlay);
     }
     await runGitCommand(
       [
@@ -4870,39 +4870,75 @@ async function pushApprovedPullRequest(
     recurse === "on-demand" || recurse === "only" || implicitRecursion?.stdout.trim() === "true";
   const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-push-"));
   try {
+    const gitDir = parseGitRevParsePath(
+      (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd })).stdout,
+    );
+    if (!gitDir) throw new Error("Unable to locate the approved checkout's Git directory");
+    const hook = await approvedPrePushHookConfig(cwd, gitDir, scratch, "origin");
     // A URL push doesn't propagate the parent SHA refspec into children.
     // Supply their named ref regardless of which branch is checked out.
-    const overrides: Array<[string, string]> = recursive
-      ? [["push.default", "nothing"], ...(await submodulePrPushConfig(cwd, head, scratch))]
-      : [];
-    await push(overrides, await approvedPrePushHookConfig(cwd, scratch));
+    if (recursive) {
+      const submodules = await submodulePrPushConfig(cwd, head, scratch);
+      await push([["push.default", "nothing"], ...submodules.config], [hook, ...submodules.hooks]);
+    } else {
+      await push([], [hook]);
+    }
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
 }
 
-async function approvedPrePushHookConfig(cwd: string, scratch: string): Promise<[string, string]> {
-  const gitDir = parseGitRevParsePath(
-    (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd })).stdout,
-  );
-  if (!gitDir) throw new Error("Unable to locate the approved checkout's Git directory");
-
+async function approvedPrePushHookConfig(
+  cwd: string,
+  gitDir: string,
+  scratch: string,
+  remote: string,
+): Promise<ApprovedPrePushHook> {
   // Let Git generate the real pre-push stdin, including the remote's old
   // object IDs. Only translate argv[1]; preserve the URL and exit status.
-  // Scope the override so local receive-pack and recursive pushes keep their
-  // own hooks. Restore the checkout's hooksPath before invoking its hook.
+  // Scope the override to this Git directory, so local receive-pack and
+  // other repositories keep their own hooks.
+  const hookDir = await mkdtemp(resolve(scratch, "hook-"));
+  const path = resolve(hookDir, "pre-push");
   await writeFile(
-    resolve(scratch, "pre-push"),
-    '#!/bin/sh\nexport GIT_CONFIG_COUNT="$((GIT_CONFIG_COUNT - 1))"\n' +
+    path,
+    "#!/bin/sh\n" +
+      '[ "$#" -eq 1 ] && [ "$1" = --paseo-verify ] && exit 0\n' +
+      'export GIT_CONFIG_COUNT="${PASEO_APPROVED_HOOK_CONFIG_COUNT:?}"\n' +
+      "unset PASEO_APPROVED_HOOK_CONFIG_COUNT\n" +
+      'IFS= read -r remote < "${0%/*}/remote" || exit 1\n' +
       "hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push) || exit $?\n" +
       '[ -f "$hook" ] && [ -x "$hook" ] || exit 0\n' +
-      'exec "$hook" origin "$2"\n',
+      'exec "$hook" "$remote" "$2"\n',
     { mode: 0o755 },
   );
-  const config = resolve(scratch, "pre-push-config");
-  await runGitCommand(["config", "--file", config, "core.hooksPath", scratch], { cwd });
+  await writeFile(resolve(hookDir, "remote"), `${remote}\n`);
+  const config = resolve(hookDir, "config");
+  await runGitCommand(["config", "--file", config, "core.hooksPath", hookDir], { cwd });
   const pattern = gitDir.replace(/[[?*]/g, "\\$&");
-  return [`includeIf.gitdir:${pattern}.path`, config];
+  return { cwd, path, config: [`includeIf.gitdir:${pattern}.path`, config] };
+}
+
+async function verifyApprovedPrePushHook(
+  hook: ApprovedPrePushHook,
+  envOverlay: Record<string, string>,
+): Promise<void> {
+  const options = { cwd: hook.cwd, envOverlay };
+  const { stdout } = await runGitCommand(
+    ["rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push"],
+    options,
+  );
+  const hookPath = parseGitRevParsePath(stdout);
+  if (!hookPath || !areEquivalentPaths(hookPath, hook.path)) {
+    throw new Error("Unable to preserve the pre-push hook for the approved push");
+  }
+  // Run only the forwarding script's probe, never the repository hook here.
+  // Git refuses a missing/non-executable hook, including on a noexec mount.
+  try {
+    await runGitCommand(["hook", "run", "pre-push", "--", "--paseo-verify"], options);
+  } catch (error) {
+    throw new Error("Unable to execute the approved pre-push forwarding hook", { cause: error });
+  }
 }
 
 async function assertApprovedPushUrl(

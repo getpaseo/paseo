@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { writeFile as writeFileAsync } from "fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,11 @@ import { expect, it, vi } from "vitest";
 import { capturePrCheckoutState, createPullRequest, getCurrentBranch } from "./checkout-git.js";
 import { createGitHubService } from "../services/github-service.js";
 import { flushGitCommandTrace } from "./git-command-trace.js";
+
+vi.mock("fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs/promises")>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile) };
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
@@ -163,6 +169,47 @@ it("lets an origin-scoped pre-push hook reject the approved SHA", async () => {
   }
 });
 
+it.skipIf(process.platform === "win32")(
+  "refuses to publish when Git cannot execute the forwarding hook",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-hook-execution-"));
+    try {
+      const { repo, remote } = initializeRepo(root, "parent");
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      writeFileSync(join(repo, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      const approved = await capturePrCheckoutState(repo, "main");
+      // Simulate an executable-bit restriction without requiring a noexec mount.
+      const actual = await vi.importActual<typeof import("fs/promises")>("fs/promises");
+      vi.mocked(writeFileAsync).mockImplementationOnce((path, data) =>
+        actual.writeFile(path, data, { mode: 0o644 }),
+      );
+      const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+      await expect(
+        createPullRequest(
+          repo,
+          {
+            title: "Approved",
+            head: approved.head,
+            base: approved.base,
+            approvedHeadSha: approved.headSha,
+            approvedPushUrls: approved.pushUrls,
+            approvedOriginConfig: approved.originConfig,
+          },
+          { ...createGitHubService(), createPullRequest: create },
+        ),
+      ).rejects.toThrow("Unable to execute the approved pre-push forwarding hook");
+      expect(create).not.toHaveBeenCalled();
+      expect(git(root, "--git-dir", remote, "for-each-ref", "refs/heads/feature")).toBe("");
+    } finally {
+      vi.mocked(writeFileAsync).mockReset();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 it("keeps HTTP push credentials out of failures and the Git trace", async () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-redaction-"));
   const server = createServer((_request, response) => response.writeHead(500).end());
@@ -254,7 +301,7 @@ it.each(["local", "symbolic"])(
   },
 );
 
-it.each(["tracked", "untracked", "detached", "other-branch"])(
+it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
   "pushes unpublished %s submodule branches on demand while pinning the parent",
   async (tracking) => {
     const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-[literal] "));
@@ -301,6 +348,16 @@ it.each(["tracked", "untracked", "detached", "other-branch"])(
       }
       const childHead = git(checkout, "rev-parse", "--abbrev-ref", "HEAD");
       const childHeadSha = git(checkout, "rev-parse", "HEAD");
+      const selectedRemote = tracking === "renamed-remote" ? "publish" : "origin";
+      if (selectedRemote !== "origin") git(checkout, "remote", "rename", "origin", selectedRemote);
+      git(checkout, "config", "core.hooksPath", "child hooks");
+      mkdirSync(join(checkout, "child hooks"));
+      const childHookOutput = join(checkout, "pre-push-input");
+      writeFileSync(
+        join(checkout, "child hooks", "pre-push"),
+        '#!/bin/sh\nprintf "%s\\n" "$1" "$2" > pre-push-input\ncat >> pre-push-input\n',
+        { mode: 0o755 },
+      );
       const childRemotes = git(checkout, "config", "--get-regexp", "^remote\\.");
       git(repo, "config", "push.recurseSubmodules", "on-demand");
       const approved = await capturePrCheckoutState(repo, "main");
@@ -334,6 +391,15 @@ it.each(["tracked", "untracked", "detached", "other-branch"])(
       expect(creations).toBe(1);
       expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(childHead);
       expect(git(checkout, "rev-parse", "HEAD")).toBe(childHeadSha);
+      const [hookRemote, hookDestination, hookUpdate] = readFileSync(childHookOutput, "utf8").split(
+        "\n",
+      );
+      expect([hookRemote, hookDestination]).toEqual([selectedRemote, sub.remote]);
+      expect(hookUpdate?.split(" ").slice(0, 3)).toEqual([
+        "refs/heads/feature",
+        dependencySha,
+        "refs/heads/feature",
+      ]);
       expect(
         git(root, "--git-dir", sub.remote, "for-each-ref", "--format=%(refname)", "refs/heads"),
       ).toBe("refs/heads/feature\nrefs/heads/main");
