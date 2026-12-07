@@ -104,20 +104,16 @@ class FakeDirectoryClient {
     this.replyWaiters.delete(requestId);
   }
 
-  holdWorkspaceFetch(): (result: WorkspaceFetchResult) => void {
-    let complete!: (result: WorkspaceFetchResult) => void;
-    this.pendingWorkspaceFetch = new Promise((resolve) => {
-      complete = resolve;
-    });
-    return complete;
+  holdWorkspaceFetch(): (result: WorkspaceFetchResult | Error) => void {
+    const { promise, resolve, reject } = Promise.withResolvers<WorkspaceFetchResult>();
+    this.pendingWorkspaceFetch = promise;
+    return (result) => (result instanceof Error ? reject(result) : resolve(result));
   }
 
-  holdAgentFetch(): (result: AgentFetchResult) => void {
-    let complete!: (result: AgentFetchResult) => void;
-    this.pendingAgentFetch = new Promise((resolve) => {
-      complete = resolve;
-    });
-    return complete;
+  holdAgentFetch(): (result: AgentFetchResult | Error) => void {
+    const { promise, resolve, reject } = Promise.withResolvers<AgentFetchResult>();
+    this.pendingAgentFetch = promise;
+    return (result) => (result instanceof Error ? reject(result) : resolve(result));
   }
 
   holdProjectFetch(): (result: ProjectListResult) => void {
@@ -435,6 +431,59 @@ it("waits for buffered workspace updates before resolving a link during subscrip
 
     expect(actionWhileRefreshing).toEqual({ kind: "wait-for-directory" });
     expect(resolveLink()).toEqual({ kind: "open-workspace", workspaceId: "linked" });
+  } finally {
+    directory.dispose();
+  }
+});
+
+it("ignores a superseded workspace read failure while a newer link waits", async () => {
+  const serverId = "srv_link_superseded_read";
+  const { client, directory } = createDirectory(serverId);
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true },
+  });
+  const selection = createWorkspaceLinkSelection(() => {});
+  try {
+    const completeOldAgents = client.holdAgentFetch();
+    const completeOldWorkspaces = client.holdWorkspaceFetch();
+    directory.setDemand({}, true);
+    const firstRefresh = directory.refreshDemand();
+    await expect.poll(() => client.fetchWorkspacesCalls).toBe(1);
+    completeOldAgents(new Error("Agent RPC failed"));
+    await expect(firstRefresh).rejects.toThrow("Agent RPC failed");
+
+    const completeNewWorkspaces = client.holdWorkspaceFetch();
+    const target = { serverId, path: "/repo/linked" };
+    selection.replace(target);
+    directory.setDemand({}, true, () => selection.handleReadError(target, () => {}));
+    const nextRefresh = directory.refreshDemand();
+    await expect.poll(() => client.fetchWorkspacesCalls).toBe(2);
+    completeOldWorkspaces(new Error("Subscription released"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const linkSurvivedOldFailure = selection.isCurrent(target);
+    completeNewWorkspaces({
+      requestId: "current-directory",
+      entries: [createWorkspaceEntry("linked")],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    });
+    await nextRefresh;
+
+    const session = useSessionStore.getState().sessions[serverId];
+    expect(linkSurvivedOldFailure).toBe(true);
+    expect(
+      resolveWorkspaceDeepLinkAction({
+        target,
+        hostExists: true,
+        directoryReady: session.hasLiveWorkspaceDirectory,
+        workspaces: session.workspaces.values(),
+      }),
+    ).toEqual({ kind: "open-workspace", workspaceId: "linked" });
   } finally {
     directory.dispose();
   }

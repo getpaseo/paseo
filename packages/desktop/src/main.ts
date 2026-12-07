@@ -129,6 +129,7 @@ import {
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
+import type { InternalLinkTarget } from "@getpaseo/protocol/link-classification";
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
 import {
   parseWorkspaceDeepLink,
@@ -139,17 +140,13 @@ import {
   parseWorkspaceDeepLinkFromArgv,
 } from "./workspace-navigation.js";
 
-type DesktopNavigationTarget =
-  | PaseoInternalLinkTarget
-  | { kind: "workspace-path"; target: WorkspaceDeepLinkTarget };
-
-function initialNavigationRoute(target: DesktopNavigationTarget): string | null {
+function initialNavigationRoute(target: InternalLinkTarget): string | null {
   return target.kind === "workspace-path" ? null : buildInternalLinkRoute(target);
 }
 
 function workspacePathNavigation(
   target: WorkspaceDeepLinkTarget | null,
-): DesktopNavigationTarget | null {
+): InternalLinkTarget | null {
   return target ? { kind: "workspace-path", target } : null;
 }
 
@@ -446,7 +443,7 @@ let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   argv: process.argv,
   isDefaultApp: process.defaultApp,
 });
-let pendingInternalNavigation: DesktopNavigationTarget | null =
+let pendingInternalNavigation: InternalLinkTarget | null =
   parseInternalLinkFromArgv(process.argv) ??
   workspacePathNavigation(parseWorkspaceDeepLinkFromArgv(process.argv));
 
@@ -454,7 +451,7 @@ let pendingInternalNavigation: DesktopNavigationTarget | null =
 // webContents id, so deep-linked windows (second-instance launches, the
 // in-app "Open in new window" action) land on the right project without
 // racing a global.
-let desktopWindowOwner: DesktopWindowOwner<DesktopNavigationTarget>;
+let desktopWindowOwner: DesktopWindowOwner<InternalLinkTarget>;
 
 if (PASEO_DEBUG) {
   log.info("[open-project] isDefaultApp:", process.defaultApp);
@@ -1086,7 +1083,7 @@ async function createWindow(
   return mainWindow;
 }
 
-function ownedDesktopWindow(win: BrowserWindow): OwnedDesktopWindow<DesktopNavigationTarget> {
+function ownedDesktopWindow(win: BrowserWindow): OwnedDesktopWindow<InternalLinkTarget> {
   return {
     webContentsId: win.webContents.id,
     isDestroyed: () => win.isDestroyed(),
@@ -1103,7 +1100,7 @@ function ownedDesktopWindow(win: BrowserWindow): OwnedDesktopWindow<DesktopNavig
   };
 }
 
-desktopWindowOwner = createDesktopWindowOwner<DesktopNavigationTarget>({
+desktopWindowOwner = createDesktopWindowOwner<InternalLinkTarget>({
   async create(input) {
     const win = await createWindow({
       initialRoute: input.initialRoute,
@@ -1133,7 +1130,7 @@ desktopWindowOwner = createDesktopWindowOwner<DesktopNavigationTarget>({
 // App lifecycle
 // ---------------------------------------------------------------------------
 
-function receiveInternalDeepLink(target: DesktopNavigationTarget | null): void {
+function receiveInternalDeepLink(target: InternalLinkTarget | null): void {
   if (!target) {
     return;
   }

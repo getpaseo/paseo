@@ -743,7 +743,11 @@ export class DirectorySync {
           supportsDirectorySync,
           projectsReady,
         ),
-      ]);
+      ]).catch((error: unknown) => {
+        // Releasing a replaced subscription rejects its pending read.
+        this.assertWorkspaceTransactionCurrent(client, source, transaction);
+        throw error;
+      });
       if (!supportsProjectList) {
         this.buildLegacyProjectSnapshot(transaction.snapshot);
         (transaction.snapshot.syncModes ??= {}).projects =
