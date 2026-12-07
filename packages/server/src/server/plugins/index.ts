@@ -831,30 +831,38 @@ export class PluginService {
       for (const source of metadata) {
         const isBuiltinProviderSource =
           source.provider !== undefined && BUILTIN_PROVIDER_ID_SET.has(source.provider);
-        if (
-          source.provider &&
-          !isBuiltinProviderSource &&
-          !this.runtime
-            .getProviderRegistrations?.(pluginId)
-            .some((provider) => provider.id === source.provider)
-        ) {
+        const pluginRegistersProvider =
+          source.provider !== undefined &&
+          Boolean(
+            this.runtime
+              .getProviderRegistrations?.(pluginId)
+              .some((provider) => provider.id === source.provider),
+          );
+        if (source.provider && !isBuiltinProviderSource && !pluginRegistersProvider) {
           throw new Error(
             `Usage source ${source.id} references a provider outside plugin ${pluginId}`,
           );
         }
+        // Only built-in plugins or plugins that register the provider themselves own its
+        // configured host launch (which may carry provider secrets such as broker tokens).
+        const ownsProviderLaunch =
+          source.provider !== undefined &&
+          (pluginRegistersProvider || this.builtinPluginIds.has(pluginId));
         this.usageSources.register({
           id: source.id,
           label: source.label,
           icon: source.icon,
           refresh: source.refresh,
+          provider: ownsProviderLaunch ? source.provider : undefined,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
             const launch =
-              scope.kind === "global" && source.provider
+              scope.kind === "global" && ownsProviderLaunch && source.provider
                 ? await this.dependencies.usageAgents?.resolveLaunch?.(source.provider)
                 : undefined;
             const scoped =
-              scope.kind === "session" && source.provider !== scope.provider
+              scope.kind === "session" &&
+              (!ownsProviderLaunch || source.provider !== scope.provider)
                 ? {
                     kind: "session" as const,
                     provider: scope.provider,
@@ -1044,42 +1052,35 @@ export class PluginService {
     const isRunning = this.runtime.catalog().some((plugin) => plugin.id === pluginId);
     const shouldActivate =
       current.enabled !== false && this.configStore.get().pluginsEnabled === true;
-    if (shouldActivate) {
-      await this.restart(async () => {
-        if (isRunning) await this.stopPlugin(pluginId);
+    await this.restart(async () => {
+      if (shouldActivate && isRunning) await this.stopPlugin(pluginId);
+      try {
+        if (shouldActivate) await this.startExplicit(pluginId, candidate.directory);
+        await this.patchSource(pluginId, (currentSource) => ({
+          ...currentSource,
+          path: candidate.directory,
+        }));
+      } catch (error) {
         try {
-          await this.startExplicit(pluginId, candidate.directory);
-        } catch (error) {
-          let recoveryError: unknown;
+          if (shouldActivate) await this.stopPlugin(pluginId);
           try {
             this.errors.delete(pluginId);
             if (isRunning && this.canPublish(pluginId))
               await this.startExplicit(pluginId, source.path);
-          } catch (restoreError) {
-            recoveryError = restoreError;
           } finally {
             await managedSources.discard(candidate);
-            this.notify(pluginId);
           }
-          if (recoveryError)
-            throw new Error(
-              `Update failed: ${error instanceof Error ? error.message : String(error)}; restoring previous plugin also failed: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
-              { cause: error },
-            );
-          throw error;
+        } catch (recoveryError) {
+          throw new Error(
+            `Update failed: ${error instanceof Error ? error.message : String(error)}; restoring previous plugin also failed: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
+            { cause: recoveryError },
+          );
+        } finally {
+          this.notify(pluginId);
         }
-      });
-    }
-    const activatedSource = this.configStore.get().plugins?.[pluginId];
-    if (!activatedSource) {
-      await this.stopPlugin(pluginId);
-      await managedSources.discard(candidate);
-      throw new Error(`Plugin is no longer configured: ${pluginId}`);
-    }
-    await this.patchSource(pluginId, (currentSource) => ({
-      ...currentSource,
-      path: candidate.directory,
-    }));
+        throw error;
+      }
+    });
     this.errors.delete(pluginId);
     this.notify(pluginId);
     let warning: string | undefined;

@@ -2,7 +2,8 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, FolderPlus } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
 import { Button } from "@/components/ui/button";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import {

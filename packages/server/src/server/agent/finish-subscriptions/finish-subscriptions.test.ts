@@ -1860,6 +1860,9 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
         }),
       ).toContain("turn");
 
+      // Middle's watch on Sub ends after its notice is dispatched. Ending Middle's turn first would
+      // still count Sub as a delegate and report "still waiting" instead of Middle's final result.
+      await until(() => !daemon.finishSubscriptions.hasPendingForCaller(middle.id));
       middle.session.completeTurn("Middle final after mixed batch");
       await until(() => daemon.delivery.hasPending(parent.id));
       await daemon.tickTimers();

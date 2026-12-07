@@ -1,7 +1,7 @@
 # Plugins
 
 Local plugins contribute daemon RPCs, native app surfaces, workspace panels, Command Center items,
-client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
+keyboard shortcuts, client slash commands, timeline items, notifications, header buttons, composer pills, app themes, composer attachment sources, and settings screens.
 Paseo executes `index.server.ts` in a subprocess and `index.client.tsx` in every connected app.
 
 > **Trust every plugin you add.** `paseo plugin add` and `paseo plugin install` mean “I trust this codebase.” Plugins are unsandboxed: server code and preparation commands run with the daemon user's access on the daemon host, and client contributions run inside Paseo. The repository's dependencies and future updates are part of that trust decision. With `--host`, preparation runs on that remote daemon host.
@@ -431,7 +431,7 @@ When the same plugin contribution exists on multiple hosts, Paseo shows it once 
 adds a host picker to the screen header. The selected host supplies the bundle, RPC transport, and
 query cache. Explicit SDK targets follow the [host API contract](../public-docs/plugins/reference.md#discover-hosts-and-target-another-host).
 
-Workspace panels, Command Center items, and client slash commands are client contributions. The
+Workspace panels, Command Center items, actions, keybindings, and client slash commands are client contributions. The
 daemon transports their compiled bundle without interpreting placement or callbacks. Panel props
 carry `workspaceId`, validated read-only `params` (with host-enforced `agentId` on agent panels),
 `revision`, and `tab`; optional `identity(params)` sets the coalescing key on the persisted
@@ -463,6 +463,10 @@ belongs to the app; plugins do not receive Expo Router or workspace-layout store
 See the public [navigation fields](../public-docs/plugins/reference.md#screens-and-sidebar-items)
 and [external links and workspace browsers](../public-docs/plugins/reference.md#external-links-and-workspace-browsers)
 for the author-facing contract.
+
+Plugin actions and keybindings join the app's action and keybinding registries. Namespacing, which
+host runs an action, and the Settings sections are in
+[Plugin actions](keyboard-shortcuts.md#plugin-actions).
 
 ### Plugin icons
 
@@ -915,9 +919,9 @@ implementations and `toPluginComposer`; never branch on `context` in the host.
 `useComposers` and `composers()` reach an agent's model by reference (`plugins/composer-items/source.ts`):
 `PluginInstallationProvider` provides the plugin's source to every surface, and
 `createPluginCapabilities` puts `composers` on every command context. `{ focused: true }` is the
-agent Command Center registration hands to agent items, published through `plugins/focused-agent.ts`
-(null outside a workspace route). The source reads that module, not the navigation or layout
-stores, so the plugin runtime does not import them. The remembered workspace selection is
+agent Command Center registration hands to agent items, published with the active host and
+workspace through `plugins/location.ts` (null when no host is active). The source and plugin actions
+read that module, not the navigation or layout stores, so the plugin runtime does not import them. The remembered workspace selection is
 navigation restore state and is not the focused agent. The query-cache subscriptions react to
 `updated` events only: a `useQuery` in another component's render announces `added`, and a
 subscriber that updates then triggers React's "update a component while rendering a different one"

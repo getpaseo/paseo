@@ -4782,6 +4782,24 @@ describe("Pi catalog model labels", () => {
       label: "Qwen3 IQ3_S (tail skip: on, 52/56)",
     },
     {
+      name: "keeps a colon inside a bracketed model annotation",
+      model: {
+        provider: "amd-tokenlab",
+        id: "Qwen3.8-27B",
+        name: "Qwen3.8-27B [CI: 68.1]",
+      },
+      label: "Qwen3.8-27B [CI: 68.1]",
+    },
+    {
+      name: "drops a vendor prefix that carries a bracketed tag",
+      model: {
+        provider: "openrouter",
+        id: "tokenlab/Qwen3.8-27B",
+        name: "[free] TokenLab: Qwen3.8-27B",
+      },
+      label: "Qwen3.8-27B",
+    },
+    {
       name: "drops the vendor prefix from an upstream model name",
       model: { provider: "openrouter", id: "openai/gpt-5.5", name: "OpenAI: GPT-5.5" },
       label: "GPT-5.5",
@@ -4840,6 +4858,16 @@ test("pi runtime safety protects queued replies and runtime-owned activity", asy
   expect(await session.canStopRuntime!()).toBe(true);
   native.getStateError = new Error("Unable to prove idle");
   await expect(session.canStopRuntime!()).rejects.toThrow("Unable to prove idle");
+});
+
+test("pi runtime safety lets idle cleanup collect a runtime whose process exited", async () => {
+  const runtime = new FakePi();
+  const session = await createClient(runtime).createSession(createConfig());
+  onTestFinished(() => session.close());
+  const native = runtime.latestSession();
+  native.getStateError = new Error("Pi RPC process is closed");
+  native.emit({ type: "process_exit", error: "Pi exited" });
+  expect(await session.canStopRuntime!()).toBe(true);
 });
 
 test("reserves the Pi turn while an image prompt is materialized", async () => {

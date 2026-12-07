@@ -1658,6 +1658,15 @@ class TimelineAssembler {
   }
 }
 
+// A structured result describes the one tool_result in the message envelope.
+function findClaudeToolUseResultBlock(content: readonly unknown[], result: unknown): unknown {
+  if (result === undefined) return undefined;
+  const blocks = content.filter(
+    (block) => isClaudeContentChunk(block) && block.type === "tool_result",
+  );
+  return blocks.length === 1 ? blocks[0] : undefined;
+}
+
 function isSyntheticUserEntry(entry: unknown): boolean {
   const candidate = toObjectRecord(entry);
   if (!candidate) {
@@ -4508,6 +4517,19 @@ class ClaudeAgentSession implements AgentSession {
     return errors.some((e: string) => /\baborted\b/i.test(e));
   }
 
+  /**
+   * Claude reports a turn stopped before its prompt check as an
+   * `error_during_execution` result: "prompt_check: the turn was stopped
+   * before its prompt was checked". The turn never ran, so the message can
+   * only describe a stop, never a genuine failure.
+   */
+  private isPromptCheckStoppedError(message: SDKMessage): boolean {
+    const errors = "errors" in message && Array.isArray(message.errors) ? message.errors : [];
+    return errors.some((e: string) =>
+      /the turn was stopped before its prompt was checked/i.test(e),
+    );
+  }
+
   private buildTurnFailedEvent(
     errorMessage: string,
   ): Extract<AgentStreamEvent, { type: "turn_failed" }> {
@@ -5614,7 +5636,12 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     if (Array.isArray(content)) {
-      await this.appendUserContentArrayEvents(content, messageId, events);
+      await this.appendUserContentArrayEvents({
+        content,
+        messageId,
+        events,
+        toolUseResult: message.tool_use_result,
+      });
     }
   }
 
@@ -5640,13 +5667,20 @@ class ClaudeAgentSession implements AgentSession {
     events.push({ type: "timeline", item, provider: "claude" });
   }
 
-  private async appendUserContentArrayEvents(
-    content: ReadonlyArray<unknown>,
-    messageId: string | undefined,
-    events: AgentStreamEvent[],
-  ): Promise<void> {
+  private async appendUserContentArrayEvents({
+    content,
+    messageId,
+    events,
+    toolUseResult,
+  }: {
+    content: ReadonlyArray<unknown>;
+    messageId: string | undefined;
+    events: AgentStreamEvent[];
+    toolUseResult: unknown;
+  }): Promise<void> {
     const timelineItems = await this.mapBlocksToTimeline(content, {
       textMessageType: "user_message",
+      toolUseResult,
     });
     for (const item of timelineItems) {
       if (item.type === "user_message" && messageId && !item.messageId) {
@@ -5677,6 +5711,30 @@ class ClaudeAgentSession implements AgentSession {
     for (const item of timelineItems) {
       events.push({ type: "timeline", item, provider: "claude" });
     }
+  }
+
+  /**
+   * A stop that lands after Claude dequeued the prompt but before it announced
+   * the turn leaves a late init to open an autonomous turn for the stopped
+   * prompt, after the foreground turn was already canceled. The prompt-check
+   * result belongs to that canceled turn, so settle it as canceled instead of
+   * failed. Returns true when the result was consumed.
+   */
+  private trySettlePromptCheckStopAsCanceled(
+    message: Extract<SDKMessage, { type: "result" }>,
+    events: AgentStreamEvent[],
+  ): boolean {
+    if (
+      message.subtype !== "error_during_execution" ||
+      !this.isPromptCheckStoppedError(message) ||
+      this.activeForegroundTurnId ||
+      !this.autonomousTurn
+    ) {
+      return false;
+    }
+    events.push(...this.sidechainTracker.finishAll("canceled"));
+    events.push({ type: "turn_canceled", provider: "claude", reason: "Interrupted" });
+    return true;
   }
 
   private appendResultEvents(
@@ -5753,6 +5811,11 @@ class ClaudeAgentSession implements AgentSession {
         ? message.errors.join("\n")
         : "Claude run failed";
     if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
+    // Any other error, and the same error on a live foreground turn, still
+    // fail the turn as before.
+    if (this.trySettlePromptCheckStopAsCanceled(message, events)) {
+      return;
+    }
     events.push(...this.sidechainTracker.finishAll("failed"));
     events.push(this.buildTurnFailedEvent(errorMessage));
   }
@@ -6392,7 +6455,11 @@ class ClaudeAgentSession implements AgentSession {
 
   private async convertHistoryEntry(entry: ClaudeHistoryEntry): Promise<AgentTimelineItem[]> {
     return (
-      await convertClaudeHistoryEntry(entry, (content) => this.mapBlocksToTimeline(content))
+      await convertClaudeHistoryEntry(entry, (content) =>
+        this.mapBlocksToTimeline(content, {
+          toolUseResult: entry.toolUseResult ?? entry.tool_use_result,
+        }),
+      )
     ).map(limitAgentTimelineItemContent);
   }
 
@@ -6412,6 +6479,7 @@ class ClaudeAgentSession implements AgentSession {
     content: string | ReadonlyArray<unknown>,
     options?: {
       textMessageType?: "assistant_message" | "user_message";
+      toolUseResult?: unknown;
       suppressAssistantText?: boolean;
       suppressReasoning?: boolean;
     },
@@ -6438,6 +6506,8 @@ class ClaudeAgentSession implements AgentSession {
     const items: AgentTimelineItem[] = [];
     // User SDK entries can arrive as multiple text blocks, but Paseo treats them as one message.
     const userTextParts: string[] = [];
+    const toolUseResult = options?.toolUseResult;
+    const structuredResultBlock = findClaudeToolUseResultBlock(content, toolUseResult);
     for (const block of content) {
       if (!isClaudeContentChunk(block) || this.mapSubagentHandbackBlock(block, items)) {
         continue;
@@ -6448,6 +6518,7 @@ class ClaudeAgentSession implements AgentSession {
         textMessageType,
         suppressText,
         suppressReasoning,
+        toolUseResult: block === structuredResultBlock ? toolUseResult : undefined,
       });
     }
 
@@ -6495,6 +6566,7 @@ class ClaudeAgentSession implements AgentSession {
       textMessageType: "assistant_message" | "user_message";
       suppressText: boolean;
       suppressReasoning: boolean;
+      toolUseResult: unknown;
     },
   ): Promise<void> {
     switch (block.type) {
@@ -6521,7 +6593,7 @@ class ClaudeAgentSession implements AgentSession {
       case "bash_code_execution_tool_result":
       case "text_editor_code_execution_tool_result":
       case "advisor_tool_result":
-        await this.handleToolResult(block, context.items);
+        await this.handleToolResult(block, context.items, context.toolUseResult);
         break;
       default:
         break;
@@ -6570,6 +6642,7 @@ class ClaudeAgentSession implements AgentSession {
   private async handleToolResult(
     block: ClaudeContentChunk,
     items: AgentTimelineItem[],
+    toolUseResult: unknown,
   ): Promise<void> {
     const entry =
       typeof block.tool_use_id === "string" ? this.toolUseCache.get(block.tool_use_id) : undefined;
@@ -6600,6 +6673,7 @@ class ClaudeAgentSession implements AgentSession {
           callId,
           input: entry?.input ?? null,
           output: output ?? null,
+          toolUseResult,
         });
     this.pushToolCall(settledToolCall, items);
     this.rememberSettledSubagentToolCall(settledToolCall, entry);

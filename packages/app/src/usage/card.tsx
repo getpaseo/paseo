@@ -1,4 +1,5 @@
-import { GripVertical, RotateCw } from "lucide-react-native";
+import GripVertical from "lucide-react-native/icons/grip-vertical";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type StyleProp, type TextStyle } from "react-native";

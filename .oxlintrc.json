@@ -184,15 +184,13 @@
               "server/session/daemon/install-origin.ts": ["existsSync", "readFileSync"],
               // TODO: npm self-update inspection probes the reported install path; move the probe into bounded async installation inspection.
               "server/session/daemon/npm-global-cli.ts": ["lstatSync"],
-              // Speech child process: model-file validation runs in the worker-backed local speech provider.
-              "server/speech/providers/local/sherpa/sherpa-offline-recognizer.ts": ["existsSync"],
               // Speech child process: native addon discovery and patchelf run outside the daemon.
               "server/speech/providers/local/sherpa/sherpa-onnx-node-loader.ts": [
                 "existsSync",
                 "spawnSync"
               ],
-              // Speech child process: model-file validation runs in the worker-backed local speech provider.
-              "server/speech/providers/local/sherpa/sherpa-tts.ts": ["existsSync"],
+              // Speech child process: modelsDir directory creation and model-file validation run outside the daemon.
+              "server/speech/providers/local/worker-paths.ts": ["existsSync", "mkdirSync"],
               // TODO: static request selection and index injection need bounded async serving with response/error ownership; keep this as a separate request-path conversion.
               "server/web-ui.ts": ["readFileSync", "statSync"],
               // Startup registry hydration: check persisted workspace directories before the runtime reconciliation service starts.
@@ -305,6 +303,15 @@
           {
             "paths": [
               {
+                "name": "lucide-react-native",
+                "allowTypeImports": true,
+                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
+              },
+              {
+                "name": "lucide-react-native/icons",
+                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
+              },
+              {
                 "name": "react-native",
                 "importNames": ["TextInput"],
                 "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
@@ -335,6 +342,15 @@
           "error",
           {
             "paths": [
+              {
+                "name": "lucide-react-native",
+                "allowTypeImports": true,
+                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
+              },
+              {
+                "name": "lucide-react-native/icons",
+                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
+              },
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
@@ -387,6 +403,15 @@
           "error",
           {
             "paths": [
+              {
+                "name": "lucide-react-native",
+                "allowTypeImports": true,
+                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
+              },
+              {
+                "name": "lucide-react-native/icons",
+                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
+              },
               {
                 "name": "react-native",
                 "importNames": ["TextInput"],
@@ -472,6 +497,15 @@
           {
             "paths": [
               {
+                "name": "lucide-react-native",
+                "allowTypeImports": true,
+                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
+              },
+              {
+                "name": "lucide-react-native/icons",
+                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
+              },
+              {
                 "name": "react-native",
                 "importNames": ["TextInput"],
                 "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
@@ -502,6 +536,15 @@
           {
             "paths": [
               {
+                "name": "lucide-react-native",
+                "allowTypeImports": true,
+                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
+              },
+              {
+                "name": "lucide-react-native/icons",
+                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
+              },
+              {
                 "name": "react-native",
                 "importNames": ["TextInput"],
                 "message": "Use FormTextInput from @/components/ui/form-field (or SearchField from @/components/ui/search-field). Raw TextInput bypasses form chrome, editing-surface authority, and IME safety."
@@ -516,6 +559,29 @@
         "packages/app/src/components/ui/text-input/**/*.{ts,tsx}",
         "packages/app/src/agent-stream/scroll-keyboard-dismiss/use-scroll-keyboard-dismiss.ts"
       ],
+      "rules": {
+        // These files may import raw TextInput; the Lucide rule still applies.
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "lucide-react-native",
+                "allowTypeImports": true,
+                "message": "Import one icon from lucide-react-native/icons/<file> and LucideProvider from lucide-react-native/context. The barrel evaluates all 1,858 icons at startup. Plugin-named icons load through @/plugins/lucide-catalog."
+              },
+              {
+                "name": "lucide-react-native/icons",
+                "message": "Import one icon from lucide-react-native/icons/<file>. The icons index evaluates all 1,858 icons."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    // The one module that loads the whole Lucide barrel, on demand, for plugin-named icons.
+    {
+      "files": ["packages/app/src/plugins/lucide-catalog/catalog.ts"],
       "rules": {
         "no-restricted-imports": "off"
       }
@@ -566,7 +632,7 @@
         "packages/app/src/components/combined-model-selector.tsx",
         "packages/app/src/components/compact-explorer-sidebar.tsx",
         "packages/app/src/components/context-window-meter.tsx",
-        "packages/app/src/components/desktop/window-controls.tsx",
+        "packages/app/src/components/desktop/caption-button.tsx",
         "packages/app/src/components/dictation-controls.tsx",
         "packages/app/src/components/download-toast.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",
