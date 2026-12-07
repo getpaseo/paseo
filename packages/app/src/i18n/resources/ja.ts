@@ -105,6 +105,10 @@ export const ja: TranslationResources = {
       files: "ファイル",
       workspaces: "ワークスペース",
       recentWorkspaces: "最近のワークスペース",
+      archivedWorkspaces: "アーカイブ済みワークスペース",
+      archivedPlaceholder: "アーカイブを検索...",
+      archivedCut: "最新{{count}}件を表示中。入力してすべて検索。",
+      archivedMatchesCut: "最新{{count}}件の一致を表示中。さらに入力して絞り込み。",
       tabs: {
         all: "すべて",
         workspaces: "ワークスペース",
@@ -1407,6 +1411,11 @@ export const ja: TranslationResources = {
       description:
         "ワークスペースを表示するにはサイドバーのフィルターを変更またはクリアしてください。",
       clear: "フィルターをクリア",
+    },
+    archived: {
+      title: "アーカイブ済み",
+      restore: "復元",
+      restoring: "復元中",
     },
     pinned: {
       title: "固定済み",

@@ -60,6 +60,7 @@ function CollapsibleTitle({
     <Pressable
       accessibilityRole="button"
       accessibilityState={accessibilityState}
+      aria-expanded={!collapsed}
       onPress={onToggle}
       style={styles.toggle}
       testID={testID}

@@ -104,6 +104,10 @@ export const zhCN: TranslationResources = {
       files: "文件",
       workspaces: "工作区",
       recentWorkspaces: "最近的工作区",
+      archivedWorkspaces: "已归档的工作区",
+      archivedPlaceholder: "搜索已归档的工作区...",
+      archivedCut: "显示最近 {{count}} 个。输入以搜索全部。",
+      archivedMatchesCut: "显示最近 {{count}} 个匹配项。继续输入以缩小范围。",
       tabs: {
         all: "全部",
         workspaces: "工作区",
@@ -1384,6 +1388,11 @@ export const zhCN: TranslationResources = {
       title: "没有匹配的工作区",
       description: "更改或清除侧边栏筛选以查看工作区。",
       clear: "清除筛选",
+    },
+    archived: {
+      title: "已归档",
+      restore: "恢复",
+      restoring: "正在恢复",
     },
     pinned: {
       title: "已置顶",

@@ -105,6 +105,10 @@ export const es: TranslationResources = {
       files: "Archivos",
       workspaces: "Espacios de trabajo",
       recentWorkspaces: "Espacios de trabajo recientes",
+      archivedWorkspaces: "Espacios de trabajo archivados",
+      archivedPlaceholder: "Buscar espacios archivados...",
+      archivedCut: "Se muestran los {{count}} más recientes. Escribe para buscar.",
+      archivedMatchesCut: "{{count}} resultados más recientes. Escribe más.",
       tabs: {
         all: "Todo",
         workspaces: "Espacios de trabajo",
@@ -1429,6 +1433,11 @@ export const es: TranslationResources = {
       title: "Ningún espacio de trabajo coincide",
       description: "Cambia o borra los filtros de la barra lateral para ver espacios de trabajo.",
       clear: "Borrar filtros",
+    },
+    archived: {
+      title: "Archivados",
+      restore: "Restaurar",
+      restoring: "Restaurando",
     },
     pinned: {
       title: "Anclados",

@@ -102,6 +102,10 @@ export const en = {
       files: "Files",
       workspaces: "Workspaces",
       recentWorkspaces: "Recent workspaces",
+      archivedWorkspaces: "Archived workspaces",
+      archivedPlaceholder: "Search archived workspaces...",
+      archivedCut: "Latest {{count}} shown. Type to search all.",
+      archivedMatchesCut: "Latest {{count}} matches shown. Type more to narrow.",
       tabs: {
         all: "All",
         workspaces: "Workspaces",
@@ -1403,6 +1407,11 @@ export const en = {
       title: "No workspaces match",
       description: "Change or clear the sidebar filters to see workspaces.",
       clear: "Clear filters",
+    },
+    archived: {
+      title: "Archived",
+      restore: "Restore",
+      restoring: "Restoring",
     },
     pinned: {
       title: "Pinned",

@@ -1,0 +1,112 @@
+import { expect, type Locator, type Page } from "@playwright/test";
+import { createMockIdleAgent } from "./archive-tab";
+import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
+import { getServerId } from "./server-id";
+
+export interface SeededRepo extends SeededWorkspace {
+  /** Another workspace in the same project, optionally with an agent that has finished. */
+  addWorkspace(title: string, options?: { agentTitle?: string }): Promise<string>;
+}
+
+export async function seedRepo(title: string): Promise<SeededRepo> {
+  const seeded = await seedWorkspace({ repoPrefix: "sidebar-archived-", title });
+  return {
+    ...seeded,
+    addWorkspace: async (workspaceTitle, options) => {
+      const created = await seeded.client.createWorkspace({
+        source: { kind: "directory", path: seeded.repoPath, projectId: seeded.projectId },
+        title: workspaceTitle,
+      });
+      if (!created.workspace) throw new Error(created.error ?? "Failed to create workspace");
+      if (options?.agentTitle) {
+        await createMockIdleAgent(seeded.client, {
+          cwd: seeded.repoPath,
+          workspaceId: created.workspace.id,
+          title: options.agentTitle,
+        });
+      }
+      return created.workspace.id;
+    },
+  };
+}
+
+/** Drops what earlier specs on this worker's daemon left archived. */
+export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promise<void> {
+  for (;;) {
+    const { workspaces } = await client.listArchivedWorkspaces({
+      limit: 200,
+      includeBackground: true,
+    });
+    if (workspaces.length === 0) return;
+    for (const projectId of new Set(workspaces.map((workspace) => workspace.projectId))) {
+      await client.removeProject(projectId);
+    }
+  }
+}
+
+export async function archiveInOrder(
+  client: SeedDaemonClient,
+  workspaceIds: readonly string[],
+): Promise<void> {
+  for (const workspaceId of workspaceIds) {
+    const result = await client.archiveWorkspace(workspaceId);
+    if (result.error) throw new Error(result.error);
+  }
+}
+
+export function archivedHeader(page: Page): Locator {
+  return page.getByTestId("sidebar-archived-section-header");
+}
+
+export function archivedRow(page: Page, workspaceId: string): Locator {
+  return page.getByTestId(`sidebar-archived-row-${getServerId()}:${workspaceId}`);
+}
+
+export function liveRow(page: Page, workspaceId: string): Locator {
+  return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+}
+
+export async function toggleArchivedGroup(page: Page): Promise<void> {
+  await archivedHeader(page).click();
+}
+
+export async function expectArchivedGroup(
+  page: Page,
+  state: "open" | "closed",
+  titles: readonly string[],
+): Promise<void> {
+  await expect(archivedHeader(page)).toHaveAttribute("aria-expanded", String(state === "open"), {
+    timeout: 30_000,
+  });
+  await expect(
+    page.getByTestId("sidebar-archived-group").locator('[data-testid^="sidebar-workspace-title-"]'),
+  ).toHaveText([...titles], { timeout: 30_000 });
+}
+
+export async function expectArchiveTimeOnEveryRow(page: Page, count: number): Promise<void> {
+  await expect(
+    page.getByTestId("sidebar-archived-group").getByTestId("sidebar-workspace-timestamp"),
+  ).toHaveText(Array(count).fill("now"));
+}
+
+export async function restoreFromRowMenu(page: Page, workspaceId: string): Promise<void> {
+  const key = `${getServerId()}:${workspaceId}`;
+  await archivedRow(page, workspaceId).hover();
+  await page.getByTestId(`sidebar-archived-kebab-${key}`).click();
+  await page.getByTestId(`sidebar-archived-menu-restore-${key}`).click();
+}
+
+export async function restoreFromContextMenu(page: Page, workspaceId: string): Promise<void> {
+  const key = `${getServerId()}:${workspaceId}`;
+  await archivedRow(page, workspaceId).click({ button: "right" });
+  await page.getByTestId(`sidebar-archived-context-restore-${key}`).click();
+}
+
+/** The titles the command center's archived list shows, top to bottom. */
+export async function expectArchivedList(panel: Locator, titles: readonly string[]): Promise<void> {
+  const rows = panel.locator(`[data-testid^="command-center-workspace-${getServerId()}:"]`);
+  await expect(rows).toHaveCount(titles.length, { timeout: 30_000 });
+  for (const [index, title] of titles.entries()) {
+    await expect(rows.nth(index)).toContainText(title);
+  }
+}

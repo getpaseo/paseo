@@ -12,8 +12,7 @@ import {
   type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { View, Text, ScrollView } from "react-native";
-import { NestableScrollContainer } from "react-native-draggable-flatlist";
+import { View, Text } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -38,7 +37,7 @@ import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import CircleDot from "lucide-react-native/icons/circle-dot";
 import CircleX from "lucide-react-native/icons/circle-x";
 import { useToast } from "@/contexts/toast-context";
-import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
@@ -133,6 +132,8 @@ interface StatusWorkspaceListProps {
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspaceEntry[]) => void;
   listHeaderComponent?: ReactNode;
+  /** The list's last item, held at the bottom while the list is short. */
+  listFooterComponent?: ReactNode;
   /** Swaps the group list for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty?: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
@@ -151,6 +152,7 @@ export function SidebarStatusWorkspaceList({
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
   listHeaderComponent,
+  listFooterComponent,
   sidebarFilterEmpty = false,
   parentGestureRef,
   dragGestureHostActive,
@@ -348,31 +350,14 @@ export function SidebarStatusWorkspaceList({
           onToggleWorkspacePin={onToggleWorkspacePin}
         />
       )}
-      <SidebarToastClearance />
     </>
   );
 
   return (
     <View style={styles.container}>
-      {platformIsNative ? (
-        <NestableScrollContainer
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-status-list-scroll"
-        >
-          {content}
-        </NestableScrollContainer>
-      ) : (
-        <ScrollView
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-status-list-scroll"
-        >
-          {content}
-        </ScrollView>
-      )}
+      <SidebarListScroll footer={listFooterComponent} testID="sidebar-status-list-scroll">
+        {content}
+      </SidebarListScroll>
     </View>
   );
 }
@@ -458,6 +443,7 @@ function StatusGroupRows({
   // A group with no header has nothing to collapse it with.
   const hasHeader = group.leading !== null;
   const collapsed = hasHeader && collapsedByHeader;
+  const groupReveal = useSidebarGroupReveal();
   const toggleWorkspacesExpanded = useCallback(
     () => onToggleWorkspacesExpanded(group.key),
     [group.key, onToggleWorkspacesExpanded],
@@ -494,9 +480,19 @@ function StatusGroupRows({
   }
 
   return (
-    <View style={collapsed ? undefined : styles.statusGroupBlockExpanded}>
+    <View
+      ref={groupReveal.ref}
+      onLayout={groupReveal.onLayout}
+      collapsable={false}
+      style={collapsed ? undefined : styles.statusGroupBlockExpanded}
+    >
       {group.leading ? (
-        <StatusGroupHeader group={group} leading={group.leading} collapsed={collapsed} />
+        <StatusGroupHeader
+          group={group}
+          leading={group.leading}
+          collapsed={collapsed}
+          onExpand={groupReveal.expanding}
+        />
       ) : null}
       {!collapsed ? (
         <View
@@ -545,10 +541,12 @@ function StatusGroupHeader({
   group,
   leading,
   collapsed,
+  onExpand,
 }: {
   group: SidebarWorkspaceGroup;
   leading: NonNullable<SidebarWorkspaceGroup["leading"]>;
   collapsed: boolean;
+  onExpand: () => void;
 }) {
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
@@ -556,8 +554,9 @@ function StatusGroupHeader({
     (state) => state.toggleWorkspaceGroupCollapsed,
   );
   const handlePress = useCallback(() => {
+    if (collapsed) onExpand();
     toggleWorkspaceGroupCollapsed(group.key);
-  }, [group.key, toggleWorkspaceGroupCollapsed]);
+  }, [collapsed, group.key, onExpand, toggleWorkspaceGroupCollapsed]);
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
   const handleHoverOut = useCallback(() => setIsHovered(false), []);
   const rowStyle = useMemo(
@@ -1221,16 +1220,6 @@ function getStatusWorkspaceRowStyle({
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
-  },
-  list: {
-    flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: theme.spacing[2],
-    // Keep status mode's Pinned/Workspaces boundary identical to project mode.
-    paddingTop: 2,
-    // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
-    paddingBottom: theme.spacing[4],
   },
   pinnedSection: {
     marginBottom: theme.spacing[1],

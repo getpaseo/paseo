@@ -92,6 +92,8 @@ export interface CommandCenterWorkspaceResult {
   /** The agent the query matched better than the workspace's own text. Drawn as a third line. */
   matchedAgent: CommandCenterWorkspaceAgent | null;
   archived: boolean;
+  /** It is in a list that already says every row is archived. */
+  inArchivedList?: boolean;
   /** Started by automation rather than the user. Found by a query, never listed as recent. */
   background: boolean;
   /** Opens the workspace and lets its default tab selection apply. */
@@ -133,6 +135,8 @@ export interface CommandCenterResultSection {
   /** Best score among this section's results. Absent when the query is empty. */
   score?: CommandCenterScore;
   results: readonly CommandCenterResult[];
+  /** A line under the last result, such as saying the list was cut. */
+  footnote?: string;
 }
 
 interface MutableCommandCenterResultSection {
@@ -311,6 +315,11 @@ export interface CommandCenterRecentRow {
 }
 
 /** Most recent first. A row with no timestamp sorts after every row that has one. */
+/** In a mixed list the badge tells archived workspaces apart; the archived list has no need. */
+export function showsArchivedBadge(result: CommandCenterWorkspaceResult): boolean {
+  return result.archived && !result.inArchivedList;
+}
+
 export function compareByRecency(left: CommandCenterRecentRow, right: CommandCenterRecentRow) {
   return (right.activityAt?.getTime() ?? 0) - (left.activityAt?.getTime() ?? 0);
 }
@@ -414,6 +423,17 @@ export function projectCommandCenterRows(
       rows.push({ kind: "result", key: result.id, result, height });
       selectableResults.push(result);
       offset += height;
+    }
+    if (section.footnote) {
+      offsets.push(offset);
+      rows.push({
+        kind: "section",
+        key: `footnote:${section.id}`,
+        title: section.footnote,
+        divider: false,
+        height: metrics.sectionTitle,
+      });
+      offset += metrics.sectionTitle;
     }
   }
 

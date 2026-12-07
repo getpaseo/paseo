@@ -115,6 +115,22 @@ export function SidebarWorkspaceRowFrame({
   );
 }
 
+/** What a row draws about its workspace, which an archived one can supply as well. */
+export type SidebarWorkspaceRowSubject = Pick<
+  SidebarWorkspaceEntry,
+  | "workspaceKey"
+  | "serverId"
+  | "workspaceId"
+  | "projectViewKey"
+  | "name"
+  | "currentBranch"
+  | "statusBucket"
+  | "workspaceKind"
+  | "labels"
+  | "waitingOn"
+  | "prHint"
+>;
+
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
   hostBadge,
@@ -134,7 +150,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   titleEditor = null,
   children,
 }: {
-  workspace: SidebarWorkspaceEntry;
+  workspace: SidebarWorkspaceRowSubject;
   hostBadge?: HostBadgeModel | null;
   /** Hoisted rows use their project icon as the leading visual because no project row contains them. */
   leadingProjectName?: string | null;
@@ -593,6 +609,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   workspaceKey,
   onArchiveButtonPress,
   showArchiveIndicator = false,
+  indicatorLabel,
   children,
 }: {
   visible: boolean;
@@ -606,6 +623,8 @@ export function SidebarWorkspaceTrailingActionOverlay({
   onArchiveButtonPress?: () => void;
   /** Replaces hover actions with a neutral spinner in the same trailing slot. */
   showArchiveIndicator?: boolean;
+  /** What the spinner stands for, when it is not archiving. */
+  indicatorLabel?: string;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -627,7 +646,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
             <ThemedLoadingSpinner
               size={14}
               uniProps={foregroundMutedColorMapping}
-              accessibilityLabel={t("sidebar.workspace.actions.archiving")}
+              accessibilityLabel={indicatorLabel ?? t("sidebar.workspace.actions.archiving")}
             />
           </View>
         </View>

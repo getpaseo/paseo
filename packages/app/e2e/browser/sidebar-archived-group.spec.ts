@@ -1,0 +1,197 @@
+import { randomUUID } from "node:crypto";
+import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
+import { expect, metroTest, test } from "../support/fixtures";
+import { gotoAppShell } from "../support/helpers/app";
+import { expectCommandCenterSublist } from "../support/helpers/command-center";
+import { buildSeededHost } from "../support/helpers/daemon-registry";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import { expectAppRoute } from "../support/helpers/route-assertions";
+import { seedWorkspace } from "../support/helpers/seed-client";
+import { getServerId } from "../support/helpers/server-id";
+import { archiveWorkspaceFromSidebar, selectSidebarGrouping } from "../support/helpers/sidebar";
+import {
+  archivedHeader,
+  archivedRow,
+  archiveInOrder,
+  expectArchivedGroup,
+  expectArchivedList,
+  expectArchiveTimeOnEveryRow,
+  forgetArchivedWorkspaces,
+  liveRow,
+  restoreFromContextMenu,
+  restoreFromRowMenu,
+  seedRepo,
+  toggleArchivedGroup,
+  type SeededRepo,
+} from "../support/helpers/sidebar-archived";
+
+test.describe("Sidebar Archived group", () => {
+  test.describe.configure({ timeout: 180_000 });
+
+  const repos: SeededRepo[] = [];
+
+  async function seedCleanRepo(title: string): Promise<SeededRepo> {
+    const repo = await seedRepo(title);
+    repos.push(repo);
+    await forgetArchivedWorkspaces(repo.client);
+    return repo;
+  }
+
+  test.afterEach(async () => {
+    for (const repo of repos.splice(0)) await repo.cleanup();
+  });
+
+  test("lists what was archived, keeps the open one in sight, and restores", async ({ page }) => {
+    const repo = await seedCleanRepo("Still working");
+    const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
+    const receipts = await repo.addWorkspace("Receipt export");
+    await gotoAppShell(page);
+
+    await test.step("nothing archived, no group", async () => {
+      await expect(liveRow(page, repo.workspaceId)).toBeVisible({ timeout: 30_000 });
+      await expect(archivedHeader(page)).toHaveCount(0);
+    });
+
+    await test.step("archiving brings the group, closed, under every grouping", async () => {
+      await archiveWorkspaceFromSidebar(page, billing);
+      await expectArchivedGroup(page, "closed", []);
+      for (const grouping of ["status", "none", "project"] as const) {
+        await selectSidebarGrouping(page, grouping);
+        await expectArchivedGroup(page, "closed", []);
+      }
+    });
+
+    await test.step("open, it lists the latest archive first with its time", async () => {
+      await archiveInOrder(repo.client, [receipts]);
+      await toggleArchivedGroup(page);
+      await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
+      await expectArchiveTimeOnEveryRow(page, 2);
+    });
+
+    await test.step("closed, it keeps only the archived workspace on screen", async () => {
+      await archivedRow(page, billing).click();
+      await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), billing));
+      await toggleArchivedGroup(page);
+      await expectArchivedGroup(page, "closed", ["Billing cleanup"]);
+
+      await liveRow(page, repo.workspaceId).click();
+      await expectArchivedGroup(page, "closed", []);
+    });
+
+    await test.step("a reload keeps it open or closed", async () => {
+      await page.reload();
+      await expectArchivedGroup(page, "closed", []);
+      await toggleArchivedGroup(page);
+      await page.reload();
+      await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
+    });
+
+    await test.step("restoring returns the workspace, and the last one takes the group", async () => {
+      await restoreFromRowMenu(page, billing);
+      await expect(liveRow(page, billing)).toBeVisible({ timeout: 30_000 });
+      await expectArchivedGroup(page, "open", ["Receipt export"]);
+
+      await restoreFromContextMenu(page, receipts);
+      await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
+      await expect(archivedHeader(page)).toHaveCount(0);
+    });
+  });
+
+  test("Show more opens the command center's list of archived workspaces", async ({ page }) => {
+    const repo = await seedCleanRepo("Still working");
+    const titles = Array.from({ length: 9 }, (_, index) => `Finished task ${index + 1}`);
+    const ids: string[] = [];
+    for (const title of titles) ids.push(await repo.addWorkspace(title));
+    await archiveInOrder(repo.client, ids);
+    const latestFirst = titles.toReversed();
+
+    await gotoAppShell(page);
+    await toggleArchivedGroup(page);
+    await expectArchivedGroup(page, "open", latestFirst.slice(0, 7));
+
+    await page.getByTestId("sidebar-archived-show-more").click();
+    const panel = page.getByTestId("command-center-panel");
+    await expectCommandCenterSublist(panel, "Archived workspaces", "Search archived workspaces...");
+    await expectArchivedList(panel, latestFirst);
+
+    await panel.getByTestId("command-center-input").fill("task 2");
+    await expectArchivedList(panel, ["Finished task 2"]);
+  });
+
+  test("opening a group at the bottom of the list scrolls its rows into view", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 560 });
+    const repo = await seedCleanRepo("Pinned task 1");
+    await repo.client.setWorkspacePinned(repo.workspaceId, true);
+    for (let index = 2; index <= 5; index += 1) {
+      const pinned = await repo.addWorkspace(`Pinned task ${index}`);
+      await repo.client.setWorkspacePinned(pinned, true);
+    }
+    const doneIds: string[] = [];
+    for (let index = 1; index <= 3; index += 1) {
+      doneIds.push(await repo.addWorkspace(`Done task ${index}`));
+    }
+    const archived = await repo.addWorkspace("Old task");
+    await archiveInOrder(repo.client, [archived]);
+
+    await gotoAppShell(page);
+    await selectSidebarGrouping(page, "status");
+    const done = page.getByTestId("sidebar-status-group-done");
+    const lastDoneRow = page
+      .getByTestId("sidebar-status-group-rows-done")
+      .getByRole("button")
+      .last();
+
+    await test.step("a status group", async () => {
+      await done.click();
+      await expect(lastDoneRow).toHaveCount(0);
+      await archivedHeader(page).scrollIntoViewIfNeeded();
+      await done.click();
+      await expect(lastDoneRow).toBeInViewport({ ratio: 1 });
+    });
+
+    await test.step("the Archived group", async () => {
+      await archivedHeader(page).scrollIntoViewIfNeeded();
+      await toggleArchivedGroup(page);
+      await expect(archivedRow(page, archived)).toBeInViewport({ ratio: 1 });
+    });
+  });
+});
+
+metroTest("a host that cannot list archived workspaces adds no group", async ({ page }) => {
+  metroTest.setTimeout(180_000);
+  const daemon = await startIsolatedHostDaemon(`srv_archive_old_${randomUUID()}`, {
+    publishedVersion: "0.8.0",
+  });
+  try {
+    const seeded = await seedWorkspace({ repoPrefix: "sidebar-archived-old-", port: daemon.port });
+    try {
+      const second = await seeded.client.createWorkspace({
+        source: { kind: "directory", path: seeded.repoPath, projectId: seeded.projectId },
+        title: "Archived on an old host",
+      });
+      await archiveInOrder(seeded.client, [second.workspace!.id]);
+      const host = buildSeededHost({
+        serverId: daemon.serverId,
+        endpoint: `127.0.0.1:${daemon.port}`,
+        nowIso: new Date().toISOString(),
+      });
+      await page.addInitScript((seededHost) => {
+        localStorage.setItem("@paseo:e2e", "1");
+        localStorage.setItem("@paseo:daemon-registry", JSON.stringify([seededHost]));
+      }, host);
+      await page.goto(buildHostWorkspaceRoute(daemon.serverId, seeded.workspaceId));
+
+      const row = page.getByTestId(
+        `sidebar-workspace-row-${daemon.serverId}:${seeded.workspaceId}`,
+      );
+      await expect(row).toBeVisible({ timeout: 60_000 });
+      await row.click();
+      await expect(row).toHaveAttribute("aria-selected", "true");
+      await expect(archivedHeader(page)).toHaveCount(0);
+    } finally {
+      await seeded.cleanup();
+    }
+  } finally {
+    await daemon.close();
+  }
+});

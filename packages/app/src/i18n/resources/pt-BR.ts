@@ -105,6 +105,10 @@ export const ptBR: TranslationResources = {
       files: "Arquivos",
       workspaces: "Espaços de trabalho",
       recentWorkspaces: "Espaços de trabalho recentes",
+      archivedWorkspaces: "Workspaces arquivados",
+      archivedPlaceholder: "Pesquisar arquivados...",
+      archivedCut: "Os {{count}} mais recentes. Digite para pesquisar.",
+      archivedMatchesCut: "{{count}} resultados mais recentes. Refine a busca.",
       tabs: {
         all: "Tudo",
         workspaces: "Espaços de trabalho",
@@ -1419,6 +1423,11 @@ export const ptBR: TranslationResources = {
       title: "Nenhum espaço de trabalho corresponde",
       description: "Altere ou limpe os filtros da barra lateral para ver espaços de trabalho.",
       clear: "Limpar filtros",
+    },
+    archived: {
+      title: "Arquivados",
+      restore: "Restaurar",
+      restoring: "Restaurando",
     },
     pinned: {
       title: "Fixados",

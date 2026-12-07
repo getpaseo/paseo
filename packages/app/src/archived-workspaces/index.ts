@@ -1,5 +1,12 @@
-export type { ArchivedWorkspace, ArchivedWorkspaceAgent } from "./internal/group";
+export type { ArchivedWorkspace, ArchivedWorkspaceAgent } from "./internal/hosts";
 export {
+  useArchivedWorkspace,
+  useArchivedWorkspaces,
+  type ArchivedWorkspaceList,
+} from "./internal/use-archived-workspaces";
+export {
+  ARCHIVED_WORKSPACES_LIST_LIMIT,
   useArchivedWorkspaceSearch,
   type ArchivedWorkspaceSearch,
 } from "./internal/use-archived-workspace-search";
+export { openArchivedWorkspace, restoreArchivedWorkspace } from "./internal/actions";

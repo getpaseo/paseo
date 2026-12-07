@@ -104,6 +104,10 @@ export const ko: TranslationResources = {
       files: "파일",
       workspaces: "워크스페이스",
       recentWorkspaces: "최근 워크스페이스",
+      archivedWorkspaces: "보관된 워크스페이스",
+      archivedPlaceholder: "보관함 검색...",
+      archivedCut: "최근 {{count}}개 표시 중. 입력하여 전체 검색.",
+      archivedMatchesCut: "최근 일치 {{count}}개 표시 중. 더 입력해 좁히세요.",
       tabs: {
         all: "전체",
         workspaces: "워크스페이스",
@@ -1399,6 +1403,11 @@ export const ko: TranslationResources = {
       title: "일치하는 워크스페이스가 없습니다",
       description: "워크스페이스를 보려면 사이드바 필터를 변경하거나 지우세요.",
       clear: "필터 지우기",
+    },
+    archived: {
+      title: "보관됨",
+      restore: "복원",
+      restoring: "복원 중",
     },
     pinned: {
       title: "고정됨",

@@ -105,6 +105,10 @@ export const fr: TranslationResources = {
       files: "Fichiers",
       workspaces: "Espaces de travail",
       recentWorkspaces: "Espaces de travail récents",
+      archivedWorkspaces: "Espaces de travail archivés",
+      archivedPlaceholder: "Rechercher dans les archives...",
+      archivedCut: "{{count}} plus récents affichés. Tapez pour chercher.",
+      archivedMatchesCut: "{{count}} résultats récents affichés. Précisez.",
       tabs: {
         all: "Tout",
         workspaces: "Espaces de travail",
@@ -1422,6 +1426,11 @@ export const fr: TranslationResources = {
       description:
         "Modifiez ou effacez les filtres de la barre latérale pour afficher les espaces de travail.",
       clear: "Effacer les filtres",
+    },
+    archived: {
+      title: "Archivés",
+      restore: "Restaurer",
+      restoring: "Restauration",
     },
     pinned: {
       title: "Épinglés",

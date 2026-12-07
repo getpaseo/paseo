@@ -105,6 +105,10 @@ export const ru: TranslationResources = {
       files: "Файлы",
       workspaces: "Рабочие пространства",
       recentWorkspaces: "Недавние рабочие пространства",
+      archivedWorkspaces: "Архивные рабочие пространства",
+      archivedPlaceholder: "Поиск в архиве...",
+      archivedCut: "Показаны последние {{count}}. Введите запрос.",
+      archivedMatchesCut: "Последние {{count}} совпадений. Уточните запрос.",
       tabs: {
         all: "Все",
         workspaces: "Рабочие пространства",
@@ -1412,6 +1416,11 @@ export const ru: TranslationResources = {
       description:
         "Измените или очистите фильтры боковой панели, чтобы увидеть рабочие пространства.",
       clear: "Очистить фильтры",
+    },
+    archived: {
+      title: "Архив",
+      restore: "Восстановить",
+      restoring: "Восстановление",
     },
     pinned: {
       title: "Закреплённые",

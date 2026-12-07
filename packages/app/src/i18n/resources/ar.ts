@@ -104,6 +104,10 @@ export const ar: TranslationResources = {
       files: "الملفات",
       workspaces: "مساحات العمل",
       recentWorkspaces: "مساحات العمل الأخيرة",
+      archivedWorkspaces: "مساحات العمل المؤرشفة",
+      archivedPlaceholder: "ابحث في المؤرشفة...",
+      archivedCut: "يظهر أحدث {{count}}. اكتب للبحث في الكل.",
+      archivedMatchesCut: "يظهر أحدث {{count}} نتيجة. اكتب المزيد للتضييق.",
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",
@@ -1392,6 +1396,11 @@ export const ar: TranslationResources = {
       title: "لا توجد مساحات عمل مطابقة",
       description: "غيّر عوامل تصفية الشريط الجانبي أو امسحها لعرض مساحات العمل.",
       clear: "مسح عوامل التصفية",
+    },
+    archived: {
+      title: "المؤرشفة",
+      restore: "استعادة",
+      restoring: "جارٍ الاستعادة",
     },
     pinned: {
       title: "المثبتة",
