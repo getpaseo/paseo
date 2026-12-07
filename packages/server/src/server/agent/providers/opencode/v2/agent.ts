@@ -36,14 +36,29 @@ import { importSessionFromPersistence } from "../../../provider-session-import.j
 
 import type { OpenCodeBridge } from "../bridge.js";
 import { resolveOpenCodeHomeDir } from "../paths.js";
-import { V2Runtime, type V2Connection } from "./runtime.js";
+import { V2Runtime, type V2Connection, type V2DedicatedLaunch } from "./runtime.js";
 import type { OpenCodeServiceSelection } from "./service-selection.js";
 import { modelRef, modesFromV2, modelsFromV2 } from "./mapping.js";
 
+/**
+ * A wrapped launch gets a server of its own, started behind the wrap with the launch's environment,
+ * so it never shares a server that runs outside its wrap.
+ */
+function dedicatedLaunch(launch: AgentLaunchContext | undefined): V2DedicatedLaunch | undefined {
+  return launch?.wrap ? { wrap: launch.wrap, env: launch.env } : undefined;
+}
+interface ResumeTarget {
+  handle: AgentPersistenceHandle;
+  overrides: Partial<AgentSessionConfig> | undefined;
+  launch: AgentLaunchContext | undefined;
+  historyOnly: boolean;
+}
 interface PreparedLaunch {
   launch: AgentLaunchContext | undefined;
   /** The complete shell environment, when the launch sets one. */
   environment: Record<string, string> | undefined;
+  /** The complete environment the session runs under for usage discovery. */
+  harnessEnvironment: Record<string, string>;
   mcp?: SessionMcp;
 }
 
@@ -116,7 +131,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
   ): Promise<AgentSession> {
     const prepared = await this.prepareLaunch(config, launch, false);
     try {
-      const connection = await this.runtime.acquire();
+      const connection = await this.runtime.acquire({ dedicated: dedicatedLaunch(launch) });
       try {
         const info = await connection.client.session.create({
           location: { directory: config.cwd },
@@ -147,6 +162,21 @@ export class OpenCodeV2AgentClient implements AgentClient {
     launch?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
+    return this.resumeOn(
+      async () => {
+        // A live connection may run outside this launch's wrap, so a wrapped resume starts its own.
+        const live = launch?.wrap
+          ? undefined
+          : this.connections.get(handle.nativeHandle ?? handle.sessionId)?.retain();
+        return live ?? (await this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }));
+      },
+      { handle, overrides, launch, historyOnly: options?.purpose === "history" },
+    );
+  }
+  private async resumeOn(
+    connect: () => Promise<V2Connection>,
+    { handle, overrides, launch, historyOnly }: ResumeTarget,
+  ): Promise<AgentSession> {
     const cwd = overrides?.cwd ?? handle.metadata?.cwd;
     if (typeof cwd !== "string")
       throw new Error("OpenCode resume requires the original working directory");
@@ -156,12 +186,9 @@ export class OpenCodeV2AgentClient implements AgentClient {
       provider: "opencode",
       cwd,
     };
-    const historyOnly = options?.purpose === "history";
     const prepared = await this.prepareLaunch(config, launch, historyOnly);
     try {
-      const connection =
-        this.connections.get(handle.nativeHandle ?? handle.sessionId)?.retain() ??
-        (await this.runtime.acquire());
+      const connection = await connect();
       try {
         const info = await connection.client.session.get({
           sessionID: handle.nativeHandle ?? handle.sessionId,
@@ -186,25 +213,29 @@ export class OpenCodeV2AgentClient implements AgentClient {
     launch: AgentLaunchContext | undefined,
     historyOnly: boolean,
   ): Promise<PreparedLaunch> {
-    const environment = launch?.env
-      ? createProviderEnv({ runtimeSettings: this.options.settings, overlays: [launch.env] })
-      : undefined;
+    const harnessEnvironment = createProviderEnv({
+      runtimeSettings: this.options.settings,
+      overlays: [launch?.env],
+    });
+    const environment = launch?.env ? harnessEnvironment : undefined;
     const servers = config.mcpServers ?? {};
-    if (historyOnly || Object.keys(servers).length === 0) return { launch, environment };
+    if (historyOnly || Object.keys(servers).length === 0)
+      return { launch, environment, harnessEnvironment };
     if (!this.options.bridge)
       throw new Error("OpenCode MCP servers require the Paseo tool bridge, which is not running");
     const mcp = await SessionMcp.connect({
       servers,
       cwd: config.cwd,
-      env: environment ?? createProviderEnv({ runtimeSettings: this.options.settings }),
+      env: harnessEnvironment,
+      wrap: launch?.wrap,
     });
-    return { launch, environment, mcp };
+    return { launch, environment, harnessEnvironment, mcp };
   }
   private async attach(
     connection: V2Connection,
     info: SessionInfo,
     config: AgentSessionConfig,
-    { launch, environment, mcp }: PreparedLaunch,
+    { launch, environment, harnessEnvironment, mcp }: PreparedLaunch,
     persist: boolean,
     historyOnly = false,
   ) {
@@ -254,10 +285,11 @@ export class OpenCodeV2AgentClient implements AgentClient {
       persist,
       requiresPaseoPlugin: Boolean(bridge),
       environment,
+      harnessEnvironment,
       mcp,
       unbind: releaseBindings,
       bindChild,
-      acquire: () => this.runtime.acquire(),
+      acquire: () => this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }),
       moved,
       historyOnly,
     });
@@ -312,14 +344,24 @@ export class OpenCodeV2AgentClient implements AgentClient {
     }
   }
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    const connection = await this.runtime.acquire();
+    // The lookup and the resume share one connection, so a wrapped import never starts a server
+    // outside its wrap.
+    const connection = await this.runtime.acquire({
+      dedicated: dedicatedLaunch(context.launchContext),
+    });
     try {
       const info = await connection.client.session.get({ sessionID: input.providerHandleId });
       return await importSessionFromPersistence({
         provider: "opencode",
         request: input,
         context,
-        resumeSession: this.resumeSession.bind(this),
+        resumeSession: (handle, overrides, launch) =>
+          this.resumeOn(async () => connection.retain(), {
+            handle,
+            overrides,
+            launch,
+            historyOnly: false,
+          }),
         config: {
           title: info.title,
           modeId: info.agent,

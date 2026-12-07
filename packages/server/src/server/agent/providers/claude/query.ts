@@ -7,6 +7,7 @@ import {
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
+import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
 // must stay shared between production and tests so Windows .cmd/.bat handling cannot
@@ -19,6 +20,8 @@ export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
 export interface ClaudeQueryContext {
   runtimeSettings?: ProviderRuntimeSettings;
   launchEnv?: Record<string, string>;
+  /** Start Claude Code as `[...wrap, command, ...args]`. */
+  wrap?: AgentLaunchContext["wrap"];
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -90,7 +93,7 @@ function applyRuntimeSettingsToClaudeOptions(
   options: ClaudeOptions,
   context: ClaudeQueryContext,
 ): ClaudeOptions {
-  const { runtimeSettings, onChildProcess } = context;
+  const { runtimeSettings, onChildProcess, wrap } = context;
   return {
     ...options,
     spawnClaudeCodeProcess: (spawnOptions) => {
@@ -102,6 +105,12 @@ function applyRuntimeSettingsToClaudeOptions(
       // or the user overrides the command via runtime settings, use that directly.
       const isDefaultRuntime = resolved.command === "node" || resolved.command === "bun";
       const providerEnvSpec = createClaudeSpawnEnvSpec(spawnOptions.env, context);
+      // Keep the SDK's own version marker. Without it and without an entrypoint, Claude Code
+      // labels the process a bare `claude -p` run (`sdk-cli`) and never writes the automatic
+      // chat title (`ai-title`) to the transcript. The SDK sets this to its own version on
+      // every query, so the value never comes from a parent Claude Code session.
+      providerEnvSpec.envOverlay.CLAUDE_AGENT_SDK_VERSION =
+        spawnOptions.env.CLAUDE_AGENT_SDK_VERSION;
       const providerEnv = createExternalProcessEnv(spawnOptions.env, providerEnvSpec.envOverlay);
       const selfNodeCommand = isDefaultRuntime
         ? buildSelfNodeCommand(resolved.args, providerEnv)
@@ -109,6 +118,7 @@ function applyRuntimeSettingsToClaudeOptions(
       const command = selfNodeCommand?.command ?? resolved.command;
       const args = selfNodeCommand?.args ?? resolved.args;
       const child = spawnProcess(command, args, {
+        wrap,
         cwd: spawnOptions.cwd,
         ...(selfNodeCommand
           ? { env: selfNodeCommand.env, envMode: "internal" as const }

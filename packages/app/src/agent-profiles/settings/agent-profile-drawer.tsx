@@ -1,10 +1,15 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, Copy, MoreVertical, Trash2, X } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Copy from "lucide-react-native/icons/copy";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Trash2 from "lucide-react-native/icons/trash";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { Button } from "@/components/ui/button";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
@@ -16,6 +21,7 @@ import {
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { isWeb } from "@/constants/platform";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -176,8 +182,7 @@ function DrawerHeader({
   const showSteppers = mode === "edit" && Boolean(onStepPrev && onStepNext);
 
   return (
-    <View style={styles.headerChrome}>
-      <TitlebarDragRegion />
+    <TitlebarDragSurface style={styles.headerChrome}>
       <WindowChromeSafeArea placement="below" />
       <View style={styles.header}>
         <View style={styles.headerIdentity}>
@@ -240,7 +245,7 @@ function DrawerHeader({
           </ToolbarButton>
         </View>
       </View>
-    </View>
+    </TitlebarDragSurface>
   );
 }
 
@@ -312,7 +317,7 @@ function AgentProfileDrawerContent({
     [onClose, state.isSubmitting],
   );
 
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
     active: true,
     layer: drawerLayer,
@@ -361,7 +366,12 @@ function AgentProfileDrawerContent({
   const drawerPanel = (
     <WindowChromeRegion corners="top-right">
       <OverlayLayerProvider layer={drawerLayer}>
-        <View ref={setOverlayScope} style={drawerStyle} testID="agent-profile-drawer">
+        <View
+          ref={overlayHandle.ref}
+          tabIndex={isWeb ? -1 : undefined}
+          style={drawerStyle}
+          testID="agent-profile-drawer"
+        >
           <DrawerHeader
             serverId={serverId}
             mode={mode}

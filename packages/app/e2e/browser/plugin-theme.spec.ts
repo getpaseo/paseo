@@ -1,3 +1,4 @@
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -63,8 +64,11 @@ const MOCHA_MUTED_FOREGROUND = "rgb(166, 173, 200)";
 const LATTE_MUTED_FOREGROUND = "rgb(108, 111, 133)";
 const LATTE_RING = "rgb(156, 160, 176)";
 
-async function selectTheme(page: Page, name: string) {
+async function selectTheme(page: Page, name: string, approvePluginId?: string) {
   await page.goto("/settings");
+  if (approvePluginId) {
+    await approveClientPluginsInUi(page, [approvePluginId]);
+  }
   await openSettingsSection(page, "appearance");
   const theme = page.getByRole("radio", { name, exact: true });
   await expect(theme).toBeVisible({ timeout: 30_000 });
@@ -108,7 +112,7 @@ test("keeps plugin workspace timestamps readable on state surfaces and honors ov
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
-    await selectTheme(page, "Solarized Dark");
+    await selectTheme(page, "Solarized Dark", PLUGIN_ID);
     await openAgentRoute(page, selected);
     const selectedRow = page.getByTestId(
       `sidebar-workspace-row-${getServerId()}:${selected.workspaceId}`,
@@ -160,6 +164,7 @@ test("applies a contributed theme and falls back when its plugin is gone", async
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
     await page.goto("/settings");
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await expect(page.getByTestId("settings-sidebar")).toBeVisible();
     await openSettingsSection(page, "appearance");
 
@@ -263,6 +268,7 @@ test("reaches the last theme when a plugin contributes more themes than fit", as
     await client.installDirectoryPlugin(directory);
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto("/settings");
+    await approveClientPluginsInUi(page, [MANY_THEMES_PLUGIN_ID]);
     await expect(page.getByTestId("settings-sidebar")).toBeVisible();
     await openSettingsSection(page, "appearance");
 

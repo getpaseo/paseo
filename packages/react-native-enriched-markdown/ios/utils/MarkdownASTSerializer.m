@@ -142,7 +142,7 @@ static void appendTableMarkdown(MarkdownASTNode *node, NSMutableString *buffer)
         continue;
       NSMutableArray<NSString *> *cells = [NSMutableArray arrayWithCapacity:row.children.count];
       for (MarkdownASTNode *cell in row.children) {
-        [cells addObject:markdownFromASTNodeChildren(cell)];
+        [cells addObject:markdownFromTableCell(cell)];
       }
       [buffer appendFormat:@"| %@ |\n", [cells componentsJoinedByString:@" | "]];
       if (!headerDone) {
@@ -321,13 +321,13 @@ NSString *markdownFromASTNode(MarkdownASTNode *node)
   return [buffer copy];
 }
 
-NSString *markdownFromASTNodeChildren(MarkdownASTNode *node)
+NSString *markdownFromTableCell(MarkdownASTNode *cell)
 {
-  if (!node)
+  if (!cell)
     return @"";
   NSMutableString *buffer = [NSMutableString string];
-  serializeChildren(node, buffer);
-  return [buffer copy];
+  serializeChildren(cell, buffer);
+  return [buffer stringByReplacingOccurrencesOfString:@"\\\n" withString:@"<br>"];
 }
 
 NSString *markdownFromBlockquoteBody(MarkdownASTNode *node)

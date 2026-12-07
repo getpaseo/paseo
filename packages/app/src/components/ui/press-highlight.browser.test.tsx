@@ -1,6 +1,6 @@
 import React from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { ArrowUp } from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { afterEach, expect, it } from "vitest";
 import { PressHighlight } from "./press-highlight.native";

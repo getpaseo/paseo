@@ -15,6 +15,7 @@ import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   getCheckoutStatus as readCheckoutStatus,
+  getPullRequestStatus as readPullRequestStatus,
   type CheckoutSnapshotFacts,
   type CheckoutStatusGit,
 } from "../utils/checkout-git.js";
@@ -135,6 +136,36 @@ test("a fresh checkout read makes a newly initialized repository available to ca
   expect((await service.getCheckout(repo)).isGit).toBe(true);
   const repoRoot = await service.resolveRepoRoot(repo);
   expect(realpathSync.native(repoRoot)).toBe(realpathSync.native(repo));
+}, 30_000);
+
+test("a checkout read for reconciliation never scans the working tree", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-checkout-read-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "pipe" });
+  git("init", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+  });
+  cleanup.push(async () => {
+    await service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  startGitCommandMetrics();
+  const checkout = await service.getCheckout(repo, { priority: "background" });
+  const verbs = stopGitCommandMetrics().commands.map((command) => command.args[0]);
+
+  expect(checkout).toMatchObject({ isGit: true, currentBranch: "main" });
+  expect(verbs.length).toBeGreaterThan(0);
+  expect(verbs.filter((verb) => ["status", "ls-files", "rev-list"].includes(verb))).toEqual([]);
 }, 30_000);
 
 test("recursive observation updates tracked state and prunes ignored storms", async () => {
@@ -1356,16 +1387,19 @@ test("a parent lookup that finishes during a refresh keeps its answer", async ()
     logger: pino({ enabled: false }),
     paseoHome: path.join(path.dirname(repo), "home"),
     deps: {
+      getPullRequestStatus: async (...args) => {
+        if (holdNextStatusLoad) {
+          holdNextStatusLoad = false;
+          statusLoadStarted.resolve();
+          await releaseStatusLoad.promise;
+        }
+        return readPullRequestStatus(...args);
+      },
       forgeOverrides: {
         github: createGitHubService({
           resolveGhPath: async () => "gh",
           resolveRepoHost: async () => null,
           runner: async (args) => {
-            if (args[0] === "auth" && args[1] === "status" && holdNextStatusLoad) {
-              holdNextStatusLoad = false;
-              statusLoadStarted.resolve();
-              await releaseStatusLoad.promise;
-            }
             if (args[0] === "repo" && args[1] === "view" && args[2] === "fork-owner/repo") {
               repositoryViews += 1;
               if (repositoryViews === 1) {
@@ -1387,7 +1421,11 @@ test("a parent lookup that finishes during a refresh keeps its answer", async ()
       },
     },
   });
-  cleanup.push(() => service.dispose());
+  cleanup.push(async () => {
+    releaseLookup.resolve();
+    releaseStatusLoad.resolve();
+    await service.dispose();
+  });
 
   await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
   await lookupStarted.promise;

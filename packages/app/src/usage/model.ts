@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
 import { usageCopy } from "./copy";
+import { formatRetryLabel } from "./format";
 import type { UsageDisplayAs } from "./preferences";
 import type {
   AvailableUsageReport,
@@ -86,6 +87,52 @@ function laterFetched(shown: UsageReportEntry, arriving: UsageReportEntry): Usag
   const shownAt = Date.parse(shown.fetchedAt);
   const arrivingAt = Date.parse(arriving.fetchedAt);
   return shownAt > arrivingAt || (shownAt === arrivingAt && shown.forecastStale) ? shown : arriving;
+}
+
+/**
+ * A report list with a report the host pushed in place of its copy. A list without that report
+ * stays as it is: the push names an account, not the lists that show it. The push carries usage
+ * only, so the listed copy's `defaultEnabled` hint stays.
+ */
+export function applyPushedReport(
+  reports: UsageReportEntry[] | undefined,
+  pushed: UsageReportEntry,
+): UsageReportEntry[] | undefined {
+  const shown = reports?.find((entry) => entry.id === pushed.id);
+  if (!reports || !shown) return reports;
+  const next =
+    shown.defaultEnabled === undefined
+      ? pushed
+      : { ...pushed, defaultEnabled: shown.defaultEnabled };
+  if (laterFetched(shown, next) === shown) return reports;
+  return replaceReport(reports, pushed.id, next);
+}
+
+/**
+ * How long until the next poll, counted from the last time the reports were updated rather than
+ * from when the poller mounted, so hiding and showing the summary keeps the schedule. A failed
+ * report is polled again sooner; the daemon decides when a retry reaches the vendor. A failure
+ * that says when to retry, such as a rate limit, is polled at that time and no sooner. A manual
+ * report changes only on the user's Refresh and is no reason to poll sooner.
+ */
+export function nextUsagePollDelayMs(input: {
+  reports: readonly UsageReportEntry[] | undefined;
+  updatedAt: number;
+  now: number;
+  intervalMs: number;
+  errorIntervalMs: number;
+}): number {
+  let failed = false;
+  let retryAt = Number.POSITIVE_INFINITY;
+  for (const entry of input.reports ?? []) {
+    if (entry.report.status !== "error" || entry.refresh === "manual") continue;
+    const waitsUntil = entry.report.retryAt ? Date.parse(entry.report.retryAt) : Number.NaN;
+    if (waitsUntil > input.now) retryAt = Math.min(retryAt, waitsUntil);
+    else failed = true;
+  }
+  const interval = failed ? input.errorIntervalMs : input.intervalMs;
+  const scheduled = input.updatedAt <= 0 ? interval : interval - (input.now - input.updatedAt);
+  return Math.max(1_000, Math.min(scheduled, retryAt - input.now));
 }
 
 /**
@@ -259,20 +306,10 @@ export function resolveUsageSnapshot(entry: UsageReportEntry): UsageSnapshot | n
 }
 
 /** Current outcome owns messages; only a successful poll owns values and freshness. */
-export function resolveUsageReport(entry: UsageReportEntry, t: TFunction) {
-  const available = entry.report.status === "available";
+export function resolveUsageReport(entry: UsageReportEntry, t: TFunction, now = Date.now()) {
+  const notFetched = entry.report.status === "not_fetched";
   const snapshot = resolveUsageSnapshot(entry);
-  const messages: string[] = [];
-  if (!available) {
-    if (entry.loginErrors)
-      messages.push(
-        ...entry.loginErrors.map(
-          (login) => `${login.harness}: ${usageProblemText(login.report, t)}`,
-        ),
-      );
-    // COMPAT(usageLoginErrors): added in v0.11.0, remove after 2027-04-05 once daemon floor >= v0.11.0.
-    else messages.push(usageProblemText(entry.report, t));
-  }
+  const messages = usageFailureMessages(entry, t, now);
   const forecastAt =
     snapshot && !snapshot.retained && !entry.forecastStale
       ? (snapshot.report.observedAt ?? snapshot.successfulAt)
@@ -286,11 +323,32 @@ export function resolveUsageReport(entry: UsageReportEntry, t: TFunction) {
     successfulAt: snapshot?.successfulAt ?? null,
     retained: snapshot?.retained ?? false,
     messages,
+    /** Guidance that is not a failure, such as asking for the first Refresh of a manual report. */
+    notice: notFetched ? t("providerUsage.notFetched", { source: entry.sourceLabel }) : null,
   };
 }
 
-function usageProblemText(report: UsageReport, t: TFunction): string {
-  if (report.status === "error") return report.error;
+/** Why the latest attempt failed, one line per login; empty unless it failed. */
+function usageFailureMessages(entry: UsageReportEntry, t: TFunction, now: number): string[] {
+  const { report } = entry;
+  if (report.status !== "error" && report.status !== "unavailable") return [];
+  if (entry.loginErrors)
+    return entry.loginErrors.map(
+      (login) => `${login.harness}: ${usageProblemText(login.report, t, now)}`,
+    );
+  // COMPAT(usageLoginErrors): added in v0.11.0, remove after 2027-04-05 once daemon floor >= v0.11.0.
+  return [usageProblemText(report, t, now)];
+}
+
+function usageProblemText(
+  report: Exclude<UsageReport, { status: "not_fetched" }>,
+  t: TFunction,
+  now: number,
+): string {
+  if (report.status === "error") {
+    const retry = report.retryAt ? formatRetryLabel(report.retryAt, now, t) : null;
+    return retry ? `${report.error} ${retry}` : report.error;
+  }
   if (report.status === "unavailable") return usageCopy.problem(report.problem, new Date(), t);
   return "";
 }

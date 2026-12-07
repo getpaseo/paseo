@@ -57,6 +57,7 @@ export function useFilePanelChoice(input: {
 
 const NO_CHOICE_SNAPSHOT: FilePanelChoiceSnapshot<FilePanel> = {
   targetKey: null,
+  activePanel: null,
   chosenPanelId: null,
   picker: null,
   openWith: null,
@@ -65,10 +66,17 @@ const subscribeNothing = () => () => {};
 const getNoChoiceSnapshot = () => NO_CHOICE_SNAPSHOT;
 
 /** The choice of an open file tab, looked up by the tab's identity, for chrome outside its pane. */
-export function useTabFilePanelChoice(identity: PanelInstanceIdentity): FilePanelChoice | null {
-  const { serverId, workspaceId, tabId } = identity;
+export function useTabFilePanelChoice(
+  identity: PanelInstanceIdentity | null,
+): FilePanelChoice | null {
+  const serverId = identity?.serverId ?? null;
+  const workspaceId = identity?.workspaceId ?? null;
+  const tabId = identity?.tabId ?? null;
   const getSnapshot = useCallback(
-    () => getFilePanelChoice({ serverId, workspaceId, tabId }),
+    () =>
+      serverId && workspaceId && tabId
+        ? getFilePanelChoice({ serverId, workspaceId, tabId })
+        : null,
     [serverId, tabId, workspaceId],
   );
   return useSyncExternalStore(subscribeFilePanelChoices, getSnapshot, getSnapshot);

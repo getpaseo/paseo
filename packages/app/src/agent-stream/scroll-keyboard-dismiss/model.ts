@@ -2,8 +2,9 @@
  * Pure state machine for the chat history's flick-to-dismiss gesture.
  *
  * Native keyboardDismissMode cannot express this interaction: "on-drag"
- * dismisses on the first pixel, while "interactive" is iOS-only. We therefore classify the list's existing scroll gesture at
- * release instead of introducing a competing pan recognizer.
+ * dismisses on the first pixel, and iOS "interactive" only follows a finger
+ * that reaches the keyboard. We therefore classify the list's existing scroll
+ * gesture at release instead of introducing a competing pan recognizer.
  */
 
 const DISMISS_VELOCITY_POINTS_PER_MS = 1.5;

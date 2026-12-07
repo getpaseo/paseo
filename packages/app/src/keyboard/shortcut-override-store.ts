@@ -1,4 +1,11 @@
-import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/keyboard-shortcuts";
+/**
+ * The stored value meaning "the user deliberately unassigned this shortcut".
+ * Distinct from a missing key, which means "no override, use the default".
+ */
+export const UNASSIGNED_COMBO = null;
+
+/** User rebinds keyed by binding id. Storage is unvalidated JSON. */
+export type ShortcutOverrides = Record<string, string | null>;
 
 const EMPTY_OVERRIDES: ShortcutOverrides = {};
 
