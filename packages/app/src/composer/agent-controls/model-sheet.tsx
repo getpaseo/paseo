@@ -10,12 +10,11 @@ import {
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
-import {
-  AgentProfileGlyph,
-  type AgentProfile,
-  type AgentProfilePicker,
-  type AgentProfileSeed,
-  type ResolvedAgentProfile,
+import type {
+  AgentProfile,
+  AgentProfilePicker,
+  AgentProfileSeed,
+  ResolvedAgentProfile,
 } from "@/agent-profiles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
@@ -149,7 +148,7 @@ function useModelTriggerLabels(input: {
       fullWidth: fullWidth?.key === measuredKey ? fullWidth.width : undefined,
     },
   });
-  return { labels, availableWidth, measuredKey, onFrameLayout, onFullLayout };
+  return { labels, measuredKey, onFrameLayout, onFullLayout };
 }
 
 export function CompactModelSheet({
@@ -225,28 +224,21 @@ export function CompactModelSheet({
   }, [close, isOpen, open]);
 
   const shortModel = shortModelLabel(rootBrowser.triggerLabel);
-  const composedFullLabel = activeProfile
-    ? `${activeProfile.name} · ${rootBrowser.selectedModelLabel}`
-    : rootBrowser.selectedModelLabel;
 
   return (
     <>
       <ModelSheetTrigger
         ModelIcon={hasSelectedProvider ? ModelIcon : null}
-        activeProfile={activeProfile}
-        selectedProvider={selectedProvider}
-        serverId={serverId}
         modelLabel={shortModel}
-        fullLabel={activeProfile ? composedFullLabel : null}
         thinkingLabel={thinkingLabel}
         glyphs={glyphs}
-        iconOnly={!showLabels && (hasSelectedProvider || Boolean(activeProfile))}
+        iconOnly={!showLabels && hasSelectedProvider}
         isOpen={isOpen}
         searchFocused={rootBrowser.isSearchFocused}
         disabled={disabled}
         onPress={toggle}
         accessibilityLabel={t("modelSelector.selectedModel", {
-          model: composedFullLabel,
+          model: rootBrowser.selectedModelLabel,
         })}
         effortKeys={effortKeys}
       />
@@ -266,6 +258,7 @@ export function CompactModelSheet({
           disabled={disabled}
           controls={controls}
           pluginItems={pluginItems}
+          activeProfileName={activeProfile?.name ?? null}
           profiles={profiles}
           onSelect={onSelect}
           onApplyProfile={onApplyProfile}
@@ -453,11 +446,7 @@ function NarrowPaneModelDialog({
 interface ModelSheetTriggerProps {
   /** The selected provider's glyph, or null before a provider is selected. */
   ModelIcon: ReturnType<typeof useProviderIcon> | null;
-  activeProfile: ResolvedAgentProfile | null;
-  selectedProvider: string;
-  serverId: string | null;
   modelLabel: string;
-  fullLabel: string | null;
   thinkingLabel: string | null;
   glyphs: ToolbarGlyphs;
   iconOnly: boolean;
@@ -471,11 +460,7 @@ interface ModelSheetTriggerProps {
 
 function ModelSheetTrigger({
   ModelIcon,
-  activeProfile,
-  selectedProvider,
-  serverId,
   modelLabel,
-  fullLabel,
   thinkingLabel,
   glyphs,
   iconOnly,
@@ -498,23 +483,11 @@ function ModelSheetTrigger({
 
   const glyphRole = iconOnly ? "icon" : "label";
   const glyph = glyphs[glyphRole];
-  const measuredModelLabel = activeProfile ? `${activeProfile.name} · ${modelLabel}` : modelLabel;
   const triggerLabels = useModelTriggerLabels({
-    modelLabel: measuredModelLabel,
+    modelLabel,
     thinkingLabel: iconOnly ? null : thinkingLabel,
     glyphSize: glyph.size,
   });
-  const profileMaxWidth =
-    triggerLabels.availableWidth !== undefined
-      ? Math.max(
-          48,
-          Math.min(120, Math.floor((triggerLabels.availableWidth - glyph.size - 24) * 0.55)),
-        )
-      : 112;
-  const profileNameStyle = useMemo(
-    () => [styles.triggerText, styles.triggerProfileName, { maxWidth: profileMaxWidth }],
-    [profileMaxWidth],
-  );
   const providerIconColor =
     glyph.tone === "foreground" ? styles.providerIconForeground.color : styles.providerIcon.color;
   const triggerStyle = useCallback(
@@ -528,29 +501,6 @@ function ModelSheetTrigger({
     [disabled, iconOnly, isOpen],
   );
 
-  let triggerGlyph: ReactNode = null;
-  if (activeProfile) {
-    triggerGlyph = (
-      <ComposerToolbarGlyph role={glyphRole}>
-        <AgentProfileGlyph
-          icon={activeProfile.icon}
-          color={activeProfile.color}
-          provider={selectedProvider}
-          serverId={serverId}
-          size={glyph.size}
-          strokeWidth={glyph.strokeWidth}
-          tone={glyph.tone}
-        />
-      </ComposerToolbarGlyph>
-    );
-  } else if (ModelIcon) {
-    triggerGlyph = (
-      <ComposerToolbarGlyph role={glyphRole}>
-        <ModelIcon size={glyph.size} strokeWidth={glyph.strokeWidth} color={providerIconColor} />
-      </ComposerToolbarGlyph>
-    );
-  }
-
   const trigger = (
     <View style={styles.triggerFrame} onLayout={triggerLabels.onFrameLayout}>
       <ComboboxTrigger
@@ -563,7 +513,15 @@ function ModelSheetTrigger({
         testID="combined-model-selector"
         chevron={null}
       >
-        {triggerGlyph}
+        {ModelIcon ? (
+          <ComposerToolbarGlyph role={glyphRole}>
+            <ModelIcon
+              size={glyph.size}
+              strokeWidth={glyph.strokeWidth}
+              color={providerIconColor}
+            />
+          </ComposerToolbarGlyph>
+        ) : null}
         {!iconOnly ? (
           <View
             style={[
@@ -571,39 +529,11 @@ function ModelSheetTrigger({
               triggerLabels.labels === "measuring" && styles.triggerLabelsMeasuring,
             ]}
           >
-            {activeProfile ? (
-              <View style={styles.triggerProfileModelRow}>
-                <Text
-                  style={profileNameStyle}
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
-                  testID="combined-model-selector-profile-label"
-                >
-                  {activeProfile.name}
-                </Text>
-                {modelLabel ? (
-                  <>
-                    <Text style={styles.triggerSeparator} numberOfLines={1}>
-                      {"·"}
-                    </Text>
-                    <Text
-                      style={[styles.triggerText, styles.triggerModelPart]}
-                      numberOfLines={1}
-                      ellipsizeMode="tail"
-                      testID="combined-model-selector-model-label"
-                    >
-                      {modelLabel}
-                    </Text>
-                  </>
-                ) : null}
-              </View>
-            ) : (
-              <TailEllipsisText
-                text={modelLabel}
-                style={styles.triggerText}
-                testID="combined-model-selector-model-label"
-              />
-            )}
+            <TailEllipsisText
+              text={modelLabel}
+              style={styles.triggerText}
+              testID="combined-model-selector-model-label"
+            />
             {thinkingLabel && triggerLabels.labels !== "model" ? (
               <Text
                 style={styles.triggerThinking}
@@ -628,12 +558,10 @@ function ModelSheetTrigger({
           importantForAccessibility="no-hide-descendants"
           aria-hidden
         >
-          {activeProfile || ModelIcon ? (
-            <ComposerToolbarGlyph role={glyphRole}>{null}</ComposerToolbarGlyph>
-          ) : null}
+          {ModelIcon ? <ComposerToolbarGlyph role={glyphRole}>{null}</ComposerToolbarGlyph> : null}
           <View style={styles.triggerLabels}>
             <Text style={[styles.triggerText, styles.triggerMeasuredText]} numberOfLines={1}>
-              {measuredModelLabel}
+              {modelLabel}
             </Text>
             <Text style={styles.triggerThinking} numberOfLines={1}>
               {thinkingLabel}
@@ -650,10 +578,7 @@ function ModelSheetTrigger({
         {trigger}
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
-        <ControlTooltipHint
-          label={fullLabel ?? t(getAgentControlHintKey("model"))}
-          shortcutKeys={modelKeys}
-        />
+        <ControlTooltipHint label={t(getAgentControlHintKey("model"))} shortcutKeys={modelKeys} />
         {effortKeys ? (
           <ControlTooltipHint
             label={t("settings.shortcuts.help.cycleEffort")}
@@ -697,26 +622,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
-  },
-  triggerProfileModelRow: {
-    minWidth: 0,
-    flexShrink: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  triggerProfileName: {
-    flexShrink: 0,
-  },
-  triggerSeparator: {
-    flexShrink: 0,
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-  },
-  triggerModelPart: {
-    minWidth: 0,
-    flexShrink: 1,
   },
   triggerLabels: {
     minWidth: 0,

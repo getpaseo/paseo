@@ -371,6 +371,7 @@ export function MobileModelPageView({
 export function CollapsibleProfilesCard({
   profiles,
   activeProfileId = null,
+  activeProfileName = null,
   expanded,
   onToggle,
   serverId,
@@ -379,6 +380,7 @@ export function CollapsibleProfilesCard({
 }: {
   profiles: readonly AgentProfilePickerRow[];
   activeProfileId?: string | null;
+  activeProfileName?: string | null;
   expanded: boolean;
   onToggle: () => void;
   serverId: string | null;
@@ -422,10 +424,28 @@ export function CollapsibleProfilesCard({
     () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,
     [],
   );
-  const trailingAction = useMemo(
-    () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
-    [expanded, onEditProfiles],
-  );
+  const resolvedCollapsedName = useMemo(() => {
+    if (activeProfileName) return activeProfileName;
+    if (!activeProfileId) return null;
+    return profiles.find((profile) => profile.id === activeProfileId)?.name ?? null;
+  }, [activeProfileId, activeProfileName, profiles]);
+  const trailingAction = useMemo(() => {
+    if (expanded) {
+      return onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null;
+    }
+    if (resolvedCollapsedName) {
+      return (
+        <Text
+          style={[styles.collapsedProfileSummary, styles.passThrough]}
+          numberOfLines={1}
+          testID="agent-controls-profiles-active"
+        >
+          {resolvedCollapsedName}
+        </Text>
+      );
+    }
+    return null;
+  }, [expanded, onEditProfiles, resolvedCollapsedName]);
   const viewportHeight = computeBoundedListHeight(items.length);
 
   return (
@@ -918,6 +938,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  collapsedProfileSummary: {
+    maxWidth: 160,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+    color: theme.colors.foregroundMuted,
   },
   // Optical: matches SettingsRowHeader's chevron overhang so the glyph sits on the trailing rail.
   chevronSlot: {

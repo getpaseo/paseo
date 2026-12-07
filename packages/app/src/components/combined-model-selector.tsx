@@ -3,13 +3,7 @@ import { Keyboard, Pressable, Text, View, type PressableStateCallbackType } from
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
-import {
-  AgentProfileGlyph,
-  type AgentProfile,
-  type AgentProfilePicker,
-  type AgentProfileSeed,
-  type ResolvedAgentProfile,
-} from "@/agent-profiles";
+import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import type { ComboboxProps } from "@/components/ui/combobox";
 import {
@@ -50,7 +44,6 @@ interface CombinedModelSelectorProps {
   selectedModel: string;
   onSelect: (provider: AgentProvider, modelId: string) => void;
   isLoading: boolean;
-  activeProfile?: ResolvedAgentProfile | null;
   profiles?: AgentProfilePicker | null;
   onApplyProfile?: (profileId: string) => void;
   onEditProfiles?: () => void;
@@ -104,7 +97,6 @@ function DesktopCombinedModelSelector({
   selectedModel,
   onSelect,
   isLoading,
-  activeProfile = null,
   profiles = null,
   onApplyProfile,
   onEditProfiles,
@@ -163,7 +155,6 @@ function DesktopCombinedModelSelector({
         disabled={disabled}
         onPress={handleTriggerPress}
         labels={labels}
-        activeProfile={activeProfile}
         selectedProvider={selectedProvider}
         serverId={serverId}
         renderTrigger={renderTrigger}
@@ -199,7 +190,6 @@ function CompactCombinedModelSelector({
   selectedModel,
   onSelect,
   isLoading,
-  activeProfile = null,
   profiles = null,
   onApplyProfile,
   onEditProfiles,
@@ -316,7 +306,6 @@ function CompactCombinedModelSelector({
         disabled={disabled}
         onPress={handleTriggerPress}
         labels={labels}
-        activeProfile={activeProfile}
         selectedProvider={selectedProvider}
         serverId={serverId}
         renderTrigger={renderTrigger}
@@ -415,7 +404,6 @@ function ModelSelectorTrigger({
   disabled,
   onPress,
   labels,
-  activeProfile,
   selectedProvider,
   serverId,
   renderTrigger,
@@ -427,7 +415,6 @@ function ModelSelectorTrigger({
   disabled: boolean;
   onPress: () => void;
   labels: { selectedModelLabel: string; triggerLabel: string };
-  activeProfile: ResolvedAgentProfile | null;
   selectedProvider: string;
   serverId: string | null;
   renderTrigger: CombinedModelSelectorProps["renderTrigger"];
@@ -455,14 +442,8 @@ function ModelSelectorTrigger({
     },
     [disabled, isOpen, renderTrigger, triggerFill],
   );
-  const composedSelectedLabel = activeProfile
-    ? `${activeProfile.name} · ${labels.selectedModelLabel}`
-    : labels.selectedModelLabel;
-  const composedTriggerLabel = activeProfile
-    ? `${activeProfile.name} · ${labels.triggerLabel}`
-    : labels.triggerLabel;
   const accessibilityLabel = t("modelSelector.selectedModel", {
-    model: composedSelectedLabel,
+    model: labels.selectedModelLabel,
   });
   const { showCaret, tooltip } = toolbar ?? DEFAULT_TRIGGER_DECORATION;
 
@@ -480,7 +461,7 @@ function ModelSelectorTrigger({
       >
         {({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) =>
           renderTrigger({
-            selectedModelLabel: composedTriggerLabel,
+            selectedModelLabel: labels.triggerLabel,
             onPress,
             disabled,
             isOpen,
@@ -491,7 +472,7 @@ function ModelSelectorTrigger({
       </Pressable>
     );
   }
-  const hasGlyph = Boolean(activeProfile || selectedProvider.trim().length > 0);
+  const hasProvider = selectedProvider.trim().length > 0;
   return (
     <ComboboxTrigger
       ref={anchorRef}
@@ -505,54 +486,20 @@ function ModelSelectorTrigger({
       chevron={showCaret === false ? null : undefined}
       tooltip={tooltip}
     >
-      {hasGlyph ? (
+      {hasProvider ? (
         <View style={toolbar ? styles.toolbarGlyph : styles.glyph}>
-          {activeProfile ? (
-            <AgentProfileGlyph
-              icon={activeProfile.icon}
-              color={activeProfile.color}
-              provider={selectedProvider}
-              serverId={serverId}
-              size={toolbar?.glyph.size ?? ICON_SIZE.md}
-              strokeWidth={toolbar?.glyph.strokeWidth}
-              tone={toolbar?.glyph.tone}
-            />
-          ) : (
-            <ModelProviderGlyph
-              provider={selectedProvider}
-              serverId={serverId}
-              size={toolbar?.glyph.size ?? ICON_SIZE.md}
-              strokeWidth={toolbar?.glyph.strokeWidth}
-              tone={toolbar?.glyph.tone}
-            />
-          )}
+          <ModelProviderGlyph
+            provider={selectedProvider}
+            serverId={serverId}
+            size={toolbar?.glyph.size ?? ICON_SIZE.md}
+            strokeWidth={toolbar?.glyph.strokeWidth}
+            tone={toolbar?.glyph.tone}
+          />
         </View>
       ) : null}
-      {activeProfile ? (
-        <View style={styles.triggerProfileModelRow}>
-          <Text
-            style={[styles.triggerText, styles.triggerProfileName]}
-            numberOfLines={1}
-            ellipsizeMode="tail"
-          >
-            {activeProfile.name}
-          </Text>
-          {labels.triggerLabel ? (
-            <>
-              <Text style={styles.triggerSeparator} numberOfLines={1}>
-                {"·"}
-              </Text>
-              <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-                {labels.triggerLabel}
-              </Text>
-            </>
-          ) : null}
-        </View>
-      ) : (
-        <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-          {composedTriggerLabel}
-        </Text>
-      )}
+      <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
+        {labels.triggerLabel}
+      </Text>
     </ComboboxTrigger>
   );
 }
@@ -597,23 +544,6 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-  },
-  triggerProfileModelRow: {
-    minWidth: 0,
-    flexShrink: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  triggerProfileName: {
-    minWidth: 0,
-    flexShrink: 2,
-  },
-  triggerSeparator: {
-    flexShrink: 0,
-    color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
   },

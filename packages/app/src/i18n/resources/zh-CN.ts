@@ -284,6 +284,12 @@ export const zhCN: TranslationResources = {
       searchPlaceholder: "搜索 modes...",
       selectWithValue: "选择 Agent mode（{{value}}）",
     },
+    profile: {
+      title: "预设配置",
+      searchPlaceholder: "搜索预设配置...",
+      selectWithValue: "选择智能体预设配置（{{value}}）",
+      empty: "暂无已保存的预设配置",
+    },
     sheet: {
       title: "智能体设置",
     },
@@ -291,6 +297,7 @@ export const zhCN: TranslationResources = {
       thinking: "Thinking mode",
       model: "切换 Model",
       mode: "更改模式",
+      profile: "切换预设配置",
     },
   },
   agentStream: {

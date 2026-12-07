@@ -13,6 +13,7 @@ describe("composer control layout", () => {
   it("removes labels, then folds controls, then drops the model label as the toolbar narrows", () => {
     expect(resolveComposerControlPresentation("full")).toEqual({
       showCarets: true,
+      showProfileLabel: true,
       showThinkingLabel: true,
       showModeLabel: true,
       aggregateFeatures: false,
@@ -21,21 +22,25 @@ describe("composer control layout", () => {
     });
     expect(resolveComposerControlPresentation("condensed")).toMatchObject({
       showCarets: false,
+      showProfileLabel: true,
       showThinkingLabel: false,
       showModeLabel: true,
       aggregateFeatures: true,
       foldControls: false,
     });
     expect(resolveComposerControlPresentation("tight")).toMatchObject({
+      showProfileLabel: false,
       showModeLabel: false,
       foldControls: false,
       showModelLabel: true,
     });
     expect(resolveComposerControlPresentation("compact")).toMatchObject({
+      showProfileLabel: true,
       foldControls: true,
       showModelLabel: true,
     });
     expect(resolveComposerControlPresentation("iconOnly")).toMatchObject({
+      showProfileLabel: false,
       foldControls: true,
       showModelLabel: false,
     });
@@ -68,8 +73,8 @@ describe("composer control layout", () => {
       }),
     ).toBe("condensed");
 
-    // An active profile label reserves width in the full/condensed floors (capped at 120px) so
-    // thinking and mode labels collapse before the model label is crushed.
+    // An active profile pill reserves its own control width in full/condensed floors (label capped
+    // at 96px) and collapses to an icon-only slot in tight/compact floors.
     expect(
       resolveComposerControlDensity({
         availableWidth: 420,
@@ -80,12 +85,20 @@ describe("composer control layout", () => {
     ).toBe("condensed");
     expect(
       resolveComposerControlDensity({
-        availableWidth: 540,
+        availableWidth: 570,
         currentDensity: "full",
         geometry: POINTER,
-        controls: { ...controls, profileLabel: "Very Long Agent Profile Name That Caps At 120px" },
+        controls: { ...controls, profileLabel: "Very Long Agent Profile Name That Caps At 96px" },
       }),
     ).toBe("full");
+    expect(
+      resolveComposerControlDensity({
+        availableWidth: 360,
+        currentDensity: "condensed",
+        geometry: POINTER,
+        controls: { ...controls, profileLabel: "Team Lead" },
+      }),
+    ).toBe("tight");
     expect(
       resolveComposerControlDensity({
         availableWidth: 290,

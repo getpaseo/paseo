@@ -286,6 +286,12 @@ export const ja: TranslationResources = {
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
     },
+    profile: {
+      title: "プロファイル",
+      searchPlaceholder: "プロファイルを検索...",
+      selectWithValue: "エージェントプロファイルを選択（{{value}}）",
+      empty: "保存済みのプロファイルはありません",
+    },
     sheet: {
       title: "エージェント設定",
     },
@@ -293,6 +299,7 @@ export const ja: TranslationResources = {
       thinking: "思考モード",
       model: "モデルを変更",
       mode: "権限モードを変更",
+      profile: "プロファイルを変更",
     },
   },
   agentStream: {

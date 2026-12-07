@@ -287,6 +287,12 @@ export const fr: TranslationResources = {
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
     },
+    profile: {
+      title: "Profil",
+      searchPlaceholder: "Rechercher un profil…",
+      selectWithValue: "Choisir le profil de l’agent ({{value}})",
+      empty: "Aucun profil enregistré",
+    },
     sheet: {
       title: "Réglages de l'agent",
     },
@@ -294,6 +300,7 @@ export const fr: TranslationResources = {
       thinking: "Mode de réflexion",
       model: "Changer de modèle",
       mode: "Changer de mode",
+      profile: "Changer de profil",
     },
   },
   agentStream: {

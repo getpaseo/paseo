@@ -284,6 +284,12 @@ export const ko: TranslationResources = {
       searchPlaceholder: "모드 검색...",
       selectWithValue: "에이전트 모드 선택 ({{value}})",
     },
+    profile: {
+      title: "프로필",
+      searchPlaceholder: "프로필 검색...",
+      selectWithValue: "에이전트 프로필 선택 ({{value}})",
+      empty: "저장된 프로필이 없습니다",
+    },
     sheet: {
       title: "에이전트 설정",
     },
@@ -291,6 +297,7 @@ export const ko: TranslationResources = {
       thinking: "사고 모드",
       model: "모델 변경",
       mode: "모드 변경",
+      profile: "프로필 변경",
     },
   },
   agentStream: {

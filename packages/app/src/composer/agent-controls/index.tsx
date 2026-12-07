@@ -44,6 +44,7 @@ import {
   useLiveAgentModeControl,
   type AgentModeControlValue,
 } from "@/composer/agent-controls/mode-control";
+import { AgentProfileControl } from "@/composer/agent-controls/profile-control";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import type {
   AgentOptionControl,
@@ -256,12 +257,14 @@ type ActiveSheet = "features" | null;
 
 function resolveHasAnyControl({
   canSelectModel,
+  hasActiveProfile,
   thinkingOptions,
   controls,
   hasMode,
   pluginItemCount,
 }: {
   canSelectModel: boolean;
+  hasActiveProfile: boolean;
   thinkingOptions: AgentControlOption[] | undefined;
   controls: readonly AgentOptionControl[] | undefined;
   hasMode: boolean;
@@ -269,6 +272,7 @@ function resolveHasAnyControl({
 }) {
   return (
     canSelectModel ||
+    hasActiveProfile ||
     Boolean(thinkingOptions?.length) ||
     Boolean(controls?.length) ||
     hasMode ||
@@ -443,17 +447,6 @@ function buildAgentProviderModels(
   return map;
 }
 
-function resolveModelTooltipLabel(
-  activeProfile: ResolvedAgentProfile | null,
-  selectedModelLabel: string,
-  fallbackLabel: string,
-): string {
-  if (!activeProfile) {
-    return fallbackLabel;
-  }
-  return selectedModelLabel ? `${activeProfile.name} · ${selectedModelLabel}` : activeProfile.name;
-}
-
 function resolveFeatureControlPresence(optionControls: ComposerOptionControls | undefined) {
   return (optionControls?.controls ?? []).map((control) => {
     if (control.type === "toggle") return { type: "toggle" as const };
@@ -577,8 +570,10 @@ function ControlledAgentControls({
     formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
   );
 
+  const resolvedActiveProfile = resolveActiveProfileOrNull(activeProfile);
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
+    hasActiveProfile: resolvedActiveProfile !== null,
     thinkingOptions,
     controls: optionControls?.controls,
     hasMode: modeControl !== null && modeControl !== undefined,
@@ -588,7 +583,6 @@ function ControlledAgentControls({
     () => resolveFeatureControlPresence(optionControls),
     [optionControls],
   );
-  const resolvedActiveProfile = resolveActiveProfileOrNull(activeProfile);
   const profileLabel = resolveActiveProfileName(resolvedActiveProfile);
   const controlPresence = useMemo(
     () => ({
@@ -900,28 +894,15 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     modelSelectorServerId,
   } = props;
   const { action: toggleAction, keys: modelKeys } = useModelPickerShortcut(disabled);
-  const selectedModelLabel = useMemo(() => {
-    const providerEntry = modelSelectorProviders.find((entry) => entry.id === provider);
-    if (providerEntry?.modelSelection.kind === "models") {
-      const match = providerEntry.modelSelection.rows.find(
-        (row) => row.modelId === selectedModelId,
-      );
-      if (match) return match.modelLabel;
-    }
-    return selectedModelId || "";
-  }, [modelSelectorProviders, provider, selectedModelId]);
-  const modelTooltipLabel = resolveModelTooltipLabel(
-    activeProfile,
-    selectedModelLabel,
-    t(getAgentControlHintKey("model")),
-  );
   const modelToolbar = useMemo(
     () => ({
       glyph: glyphs.label,
       showCaret: presentation.showCarets,
-      tooltip: <ControlTooltipHint label={modelTooltipLabel} shortcutKeys={modelKeys} />,
+      tooltip: (
+        <ControlTooltipHint label={t(getAgentControlHintKey("model"))} shortcutKeys={modelKeys} />
+      ),
     }),
-    [glyphs.label, presentation.showCarets, modelTooltipLabel, modelKeys],
+    [glyphs.label, presentation.showCarets, t, modelKeys],
   );
   const featuresSheetHeader = useMemo<SheetHeader>(
     () => ({ title: t("agentControls.features.title") }),
@@ -931,6 +912,18 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
   const hasFeatures = featureItems.length > 0 || hasPluginItems;
   return (
     <>
+      <AgentProfileControl
+        activeProfile={activeProfile}
+        agentProfiles={agentProfiles}
+        provider={provider}
+        serverId={modelSelectorServerId}
+        disabled={disabled}
+        onApplyProfile={onApplyAgentProfile}
+        onEditProfiles={onEditAgentProfiles}
+        onOpen={onModelSelectorOpen}
+        onClose={onDropdownClose}
+      />
+
       {canSelectModel ? (
         <View style={styles.modelControl}>
           <CombinedModelSelector
@@ -938,7 +931,6 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
             selectedProvider={provider}
             selectedModel={selectedModelId ?? ""}
             onSelect={handleDesktopModelSelect}
-            activeProfile={activeProfile}
             profiles={agentProfiles}
             onApplyProfile={onApplyAgentProfile}
             onEditProfiles={onEditAgentProfiles}
@@ -1067,37 +1059,53 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     [modelSelectorServerId],
   );
 
-  return canSelectModel ? (
-    <CompactModelSheet
-      providers={modelSelectorProviders}
-      selectedProvider={provider}
-      selectedModel={selectedModelId ?? ""}
-      thinkingLabel={displayThinking}
-      effortKeys={effortKeys}
-      onSelect={handleSheetModelSelect}
-      activeProfile={activeProfile}
-      profiles={agentProfiles}
-      onApplyProfile={onApplyAgentProfile}
-      onEditProfiles={onEditAgentProfiles}
-      onCreateProfile={onCreateAgentProfile}
-      onEditProfile={onEditAgentProfile}
-      contextBridge={sheetBridge}
-      isLoading={isModelLoading}
-      disabled={disabled}
-      onOpen={onModelSelectorOpen}
-      onClose={onDropdownClose}
-      onRetryProvider={onRetryModelProvider}
-      isRetryingProvider={isRetryingModelProvider}
-      serverId={modelSelectorServerId}
-      glyphs={glyphs}
-      showLabels={showLabels}
-      canSwitchProvider={canSwitchProvider}
-      controls={sheetControls}
-      pluginItems={pluginItems}
-      openControlId={openSelector}
-      onOpenControlIdChange={handleSheetOpenChange}
-    />
-  ) : null;
+  return (
+    <>
+      <AgentProfileControl
+        activeProfile={activeProfile}
+        agentProfiles={agentProfiles}
+        provider={provider}
+        serverId={modelSelectorServerId}
+        disabled={disabled}
+        onApplyProfile={onApplyAgentProfile}
+        onEditProfiles={onEditAgentProfiles}
+        onOpen={onModelSelectorOpen}
+        onClose={onDropdownClose}
+      />
+
+      {canSelectModel ? (
+        <CompactModelSheet
+          providers={modelSelectorProviders}
+          selectedProvider={provider}
+          selectedModel={selectedModelId ?? ""}
+          thinkingLabel={displayThinking}
+          effortKeys={effortKeys}
+          onSelect={handleSheetModelSelect}
+          activeProfile={activeProfile}
+          profiles={agentProfiles}
+          onApplyProfile={onApplyAgentProfile}
+          onEditProfiles={onEditAgentProfiles}
+          onCreateProfile={onCreateAgentProfile}
+          onEditProfile={onEditAgentProfile}
+          contextBridge={sheetBridge}
+          isLoading={isModelLoading}
+          disabled={disabled}
+          onOpen={onModelSelectorOpen}
+          onClose={onDropdownClose}
+          onRetryProvider={onRetryModelProvider}
+          isRetryingProvider={isRetryingModelProvider}
+          serverId={modelSelectorServerId}
+          glyphs={glyphs}
+          showLabels={showLabels}
+          canSwitchProvider={canSwitchProvider}
+          controls={sheetControls}
+          pluginItems={pluginItems}
+          openControlId={openSelector}
+          onOpenControlIdChange={handleSheetOpenChange}
+        />
+      ) : null}
+    </>
+  );
 }
 
 function useAgentOptionControls(

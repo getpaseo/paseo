@@ -27,7 +27,7 @@ export interface ComposerControlPresence {
   hasThinking: boolean;
   hasMode: boolean;
   features: readonly ComposerFeatureControlPresence[];
-  /** Active profile name prepended to the model trigger label, when any. */
+  /** Active profile name rendered in its own toolbar pill beside the model selector, when any. */
   profileLabel?: string | null;
   /** The plugin items' measured width in the toolbar row; 0 when none of them renders anything. */
   pluginItemsWidth: number;
@@ -41,6 +41,7 @@ export type ComposerFeatureControlPresence =
 
 export interface ComposerControlPresentation {
   showCarets: boolean;
+  showProfileLabel: boolean;
   showThinkingLabel: boolean;
   showModeLabel: boolean;
   aggregateFeatures: boolean;
@@ -76,16 +77,27 @@ export function composerToolbarGeometry(sizing: ControlSizing): ComposerToolbarG
 const DENSITY_HYSTERESIS = 12;
 /** The model label's narrowest useful width: enough for the model family, such as "GPT-6…". */
 const MODEL_FAMILY_LABEL_WIDTH = 56;
-/** Max extra width budgeted for an active profile prefix in full/condensed toolbar floors. */
-const MAX_PROFILE_LABEL_BUDGET = 120;
+/** Max label width budgeted for an active profile pill in full/condensed toolbar floors. */
+const MAX_PROFILE_LABEL_BUDGET = 96;
 
-function resolveProfileLabelBudget(
+function hasActiveProfile(profileLabel: string | null | undefined): boolean {
+  return Boolean(profileLabel?.trim());
+}
+
+function resolveProfileControlWidth(
   profileLabel: string | null | undefined,
   fontScale: number,
+  geometry: ComposerToolbarGeometry,
+  withCaret: boolean,
 ): number {
   const trimmed = profileLabel?.trim();
   if (!trimmed) return 0;
-  return Math.min(MAX_PROFILE_LABEL_BUDGET, estimateLabelWidth(`${trimmed} · `, 1)) * fontScale;
+  const labelWidth = Math.min(MAX_PROFILE_LABEL_BUDGET, estimateLabelWidth(trimmed, 1)) * fontScale;
+  return (
+    labelledChrome(geometry) +
+    (withCaret ? geometry.iconLabelGap + geometry.caretSize : 0) +
+    labelWidth
+  );
 }
 
 function normalizedFontScale(fontScale: number): number {
@@ -128,9 +140,15 @@ function resolveCondensedFloor(
 ): number {
   const fontScale = normalizedFontScale(controls.fontScale);
   const chrome = labelledChrome(geometry);
-  const profileBudget = resolveProfileLabelBudget(controls.profileLabel, fontScale);
+  const profileWidth = resolveProfileControlWidth(
+    controls.profileLabel,
+    fontScale,
+    geometry,
+    false,
+  );
   const widths: number[] = [];
-  if (controls.hasModel) widths.push(chrome + 60 * fontScale + profileBudget);
+  if (profileWidth > 0) widths.push(profileWidth);
+  if (controls.hasModel) widths.push(chrome + 60 * fontScale);
   if (controls.hasThinking) widths.push(geometry.controlSize);
   if (controls.hasMode) widths.push(chrome + 96 * fontScale);
   if (controls.features.length > 0 || controls.pluginItemsWidth > 0) {
@@ -146,9 +164,10 @@ function resolveFullFloor(
   const fontScale = normalizedFontScale(controls.fontScale);
   const chrome = labelledChrome(geometry);
   const caret = geometry.caretSize;
-  const profileBudget = resolveProfileLabelBudget(controls.profileLabel, fontScale);
+  const profileWidth = resolveProfileControlWidth(controls.profileLabel, fontScale, geometry, true);
   const widths: number[] = [];
-  if (controls.hasModel) widths.push(chrome + caret + 70 * fontScale + profileBudget);
+  if (profileWidth > 0) widths.push(profileWidth);
+  if (controls.hasModel) widths.push(chrome + caret + 70 * fontScale);
   if (controls.hasThinking) widths.push(chrome + geometry.iconLabelGap + caret + 48 * fontScale);
   if (controls.hasMode) widths.push(chrome + geometry.iconLabelGap + caret + 96 * fontScale);
   for (const feature of controls.features) {
@@ -158,13 +177,14 @@ function resolveFullFloor(
   return sumControlWidths(widths, geometry);
 }
 
-/** Model at its family label, with thinking, mode and features as icon-only squares. */
+/** Model at its family label, with profile, thinking, mode and features as icon-only squares. */
 function resolveTightFloor(
   controls: ComposerControlPresence,
   geometry: ComposerToolbarGeometry,
 ): number {
   const fontScale = normalizedFontScale(controls.fontScale);
   const widths: number[] = [];
+  if (hasActiveProfile(controls.profileLabel)) widths.push(geometry.controlSize);
   if (controls.hasModel) {
     widths.push(labelledChrome(geometry) + MODEL_FAMILY_LABEL_WIDTH * fontScale);
   }
@@ -177,15 +197,18 @@ function resolveTightFloor(
 }
 
 /**
- * One model control carrying the model family label. Its thinking label is not budgeted: it is
- * the first label to go when the control runs out of room; see `resolveModelTriggerLabels`.
+ * One model control carrying the model family label, beside the profile pill when active. Its
+ * thinking label is not budgeted: it is the first label to go when the control runs out of room;
+ * see `resolveModelTriggerLabels`.
  */
 function resolveCompactFloor(
   controls: ComposerControlPresence,
   geometry: ComposerToolbarGeometry,
 ): number {
   const fontScale = normalizedFontScale(controls.fontScale);
-  return labelledChrome(geometry) + MODEL_FAMILY_LABEL_WIDTH * fontScale;
+  const modelFloor = labelledChrome(geometry) + MODEL_FAMILY_LABEL_WIDTH * fontScale;
+  if (!hasActiveProfile(controls.profileLabel)) return modelFloor;
+  return sumControlWidths([geometry.controlSize, modelFloor], geometry);
 }
 
 function resolveDensityFloor(
@@ -235,6 +258,7 @@ export function resolveComposerControlDensity(input: {
 const PRESENTATIONS: Record<ComposerControlDensity, ComposerControlPresentation> = {
   full: {
     showCarets: true,
+    showProfileLabel: true,
     showThinkingLabel: true,
     showModeLabel: true,
     aggregateFeatures: false,
@@ -243,6 +267,7 @@ const PRESENTATIONS: Record<ComposerControlDensity, ComposerControlPresentation>
   },
   condensed: {
     showCarets: false,
+    showProfileLabel: true,
     showThinkingLabel: false,
     showModeLabel: true,
     aggregateFeatures: true,
@@ -251,6 +276,7 @@ const PRESENTATIONS: Record<ComposerControlDensity, ComposerControlPresentation>
   },
   tight: {
     showCarets: false,
+    showProfileLabel: false,
     showThinkingLabel: false,
     showModeLabel: false,
     aggregateFeatures: true,
@@ -259,6 +285,7 @@ const PRESENTATIONS: Record<ComposerControlDensity, ComposerControlPresentation>
   },
   compact: {
     showCarets: false,
+    showProfileLabel: true,
     showThinkingLabel: true,
     showModeLabel: false,
     aggregateFeatures: true,
@@ -267,6 +294,7 @@ const PRESENTATIONS: Record<ComposerControlDensity, ComposerControlPresentation>
   },
   iconOnly: {
     showCarets: false,
+    showProfileLabel: false,
     showThinkingLabel: false,
     showModeLabel: false,
     aggregateFeatures: true,
