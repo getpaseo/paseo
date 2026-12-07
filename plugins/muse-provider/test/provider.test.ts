@@ -1868,11 +1868,6 @@ test.runIf(process.platform !== "win32")(
       await h.wait((e) => e.type === "request.completed" && e.requestId === "close-2", retry);
       expect(h.events.filter((e) => e.type === "session.closed")).toHaveLength(1);
     } finally {
-      if (holderPid !== undefined) {
-        try {
-          process.kill(holderPid, "SIGKILL");
-        } catch {}
-      }
       await cleanupStubbornHosts(h);
     }
   },
@@ -1890,8 +1885,11 @@ async function stubbornHostHarness(env: Record<string, string> = {}) {
   return h;
 }
 async function cleanupStubbornHosts(h: Awaited<ReturnType<typeof harness>>) {
-  // Keep a failing Windows regression from leaving its deliberately stubborn child alive.
-  for (const host of (await h.recorded()).filter((row) => row.event === "stubbornHost")) {
+  // Keep a failing regression from leaving its deliberately stubborn children alive.
+  const stubborn = (await h.recorded()).filter(
+    (row) => row.event === "stubbornHost" || row.event === "pipeHolder",
+  );
+  for (const host of stubborn) {
     if (process.platform === "win32") {
       await execCommand("taskkill.exe", ["/PID", String(host.pid), "/T", "/F"], {
         shell: false,
