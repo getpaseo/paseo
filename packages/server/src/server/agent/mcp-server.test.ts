@@ -4434,6 +4434,14 @@ describe("send_agent_prompt MCP tool", () => {
     },
     { agentScoped: false, behavior: undefined, steering: "accepted", outcome: "replaced" },
     { agentScoped: false, behavior: "steer", steering: "accepted", outcome: "steered" },
+    {
+      agentScoped: false,
+      behavior: "queue",
+      steering: "none",
+      applied: "queue",
+      outcome: "queued",
+      guidance: "queued",
+    },
   ] as const)(
     "$behavior from agent-scoped=$agentScoped to a working agent (steering: $steering) is $outcome",
     async (scenario) => {
@@ -4481,13 +4489,15 @@ describe("send_agent_prompt MCP tool", () => {
           },
           outcome !== "queued",
         );
-        if (agentScoped) {
+        if ("applied" in scenario) {
           expect(response.structuredContent).toMatchObject({
             success: true,
             deliveryStatus: "queued",
             activeTurnBehavior: scenario.applied,
           });
-          expect(response.structuredContent.guidance).toContain(scenario.guidance);
+          expect(response.structuredContent.guidance.toLowerCase()).toContain(
+            scenario.guidance.toLowerCase(),
+          );
         }
         if (outcome === "queued") {
           expect(session.prompts).toHaveLength(1);
