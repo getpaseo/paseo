@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { join } from "node:path";
 import type pino from "pino";
+import { ForgeAuthenticationError, ForgeCliMissingError } from "../services/forge-cli-command.js";
 import type { ForgeService } from "../services/forge-service.js";
 import type {
   CheckoutSnapshotFacts,
@@ -691,17 +692,22 @@ describe("WorkspaceGitServiceImpl", () => {
       await vi.advanceTimersByTimeAsync(90_000);
       expect(service.getMetrics().workspaceTargetCount).toBe(0);
 
-      // A real Git change during disconnect must emit once revalidation finishes.
+      // A real Git change during disconnect must emit once revalidation finishes
+      // (local Git immediately, followed by background forge hydration for the new branch).
       branch = "feature/changed-while-away";
       const thirdListener = vi.fn();
       const third = service.registerWorkspace({ cwd: REPO_CWD }, thirdListener);
       await settle(() => {
-        expect(thirdListener).toHaveBeenCalledTimes(1);
+        expect(thirdListener).toHaveBeenCalledTimes(2);
       });
       expect(thirdListener.mock.calls[0]?.[0]?.git.currentBranch).toBe(
         "feature/changed-while-away",
       );
-      expect(published).toHaveLength(2);
+      expect(thirdListener.mock.calls[1]?.[0]?.git.currentBranch).toBe(
+        "feature/changed-while-away",
+      );
+      expect(thirdListener.mock.calls[1]?.[0]?.forge.authState).toBe("authenticated");
+      expect(published).toHaveLength(3);
       third.unsubscribe();
     } finally {
       await service.dispose();
@@ -3289,6 +3295,312 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     expect(git.fetchesIn(workspace)).toBe(0);
 
     subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("demand and initial refreshes preempt queued degraded fallback polls in the refresh gate", async () => {
+    const root = await createTemporaryFolder();
+    const activeSlots = Array.from({ length: WORKSPACE_GIT_REFRESH_CONCURRENCY }, (_, index) =>
+      join(root, `slot-${index}`),
+    );
+    const fallbackCwds = [join(root, "fallback-1"), join(root, "fallback-2")];
+    const initialCwd = join(root, "initial-cold");
+    const demandCwd = join(root, "demand-click");
+    const promotedInitialCwd = join(root, "promoted-initial");
+    const allCwds = [...activeSlots, ...fallbackCwds, initialCwd, demandCwd, promotedInitialCwd];
+    for (const cwd of allCwds) {
+      await mkdir(join(cwd, ".git"), { recursive: true });
+    }
+
+    const gates = new Map<string, ReturnType<typeof createDeferred<CheckoutStatusGit>>>();
+    const admittedOrder: string[] = [];
+    let holdNewRefreshes = false;
+    let recordAdmitted = false;
+
+    const getCheckoutStatus = vi.fn(async (cwd: string) => {
+      if (recordAdmitted) {
+        admittedOrder.push(cwd);
+      }
+      if (!holdNewRefreshes) {
+        return createCheckoutStatus(cwd);
+      }
+      let gate = gates.get(cwd);
+      if (!gate) {
+        gate = createDeferred<CheckoutStatusGit>();
+        gates.set(cwd, gate);
+      }
+      return gate.promise;
+    });
+    const subscribe = vi.fn(async () => {
+      throw new Error("watcher unavailable");
+    });
+
+    const service = createService({
+      getCheckoutStatus,
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => createCheckoutSnapshotFacts(cwd)),
+      subscribe,
+      runGitCommand: vi.fn(async (_args, options) => ({
+        stdout: `${options.cwd}\n`,
+        stderr: "",
+        truncated: false,
+        exitCode: 0,
+        signal: null,
+      })),
+    });
+
+    // Warm the fallback workspaces so their watchers fail into degraded fallback polling.
+    const fallbackSubs = fallbackCwds.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    await settle(() => {
+      expect(subscribe).toHaveBeenCalledTimes(4);
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(0);
+      expect(service.getMetrics().workspaceObservationSetupAdmissionActiveCount).toBe(0);
+    });
+
+    // Now hold all refresh slots with 4 busy demand refreshes.
+    holdNewRefreshes = true;
+    const slotPromises = activeSlots.map((cwd) =>
+      service.getSnapshot(cwd, { force: true, includeForge: false, reason: "occupy-slot" }),
+    );
+    await settle(() => {
+      expect(gates.size).toBe(WORKSPACE_GIT_REFRESH_CONCURRENCY);
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(
+        WORKSPACE_GIT_REFRESH_CONCURRENCY,
+      );
+    });
+    admittedOrder.length = 0;
+    recordAdmitted = true;
+
+    // Advance past degraded poll interval so fallback-1 and fallback-2 queue background refreshes.
+    await vi.advanceTimersByTimeAsync(6_000);
+    await settle(() => {
+      expect(service.getMetrics().workspaceRefreshAdmissionPendingCount).toBe(2);
+    });
+
+    // Queue two cold initial refreshes, then click the second one (promoting it to demand) and click demandCwd.
+    const initialSub = service.registerWorkspace({ cwd: initialCwd }, vi.fn());
+    const promotedSub = service.registerWorkspace({ cwd: promotedInitialCwd }, vi.fn());
+    await flushPromises();
+    const promotedPromise = service.getSnapshot(promotedInitialCwd, { includeForge: false });
+    const demandPromise = service.getSnapshot(demandCwd, { includeForge: false });
+    await settle(() => {
+      expect(service.getMetrics().workspaceRefreshAdmissionPendingCount).toBe(5);
+    });
+
+    // Release 2 slots: only the two demand refreshes (promoted + clicked) may enter.
+    gates.get(activeSlots[0]!)?.resolve(createCheckoutStatus(activeSlots[0]!));
+    gates.get(activeSlots[1]!)?.resolve(createCheckoutStatus(activeSlots[1]!));
+    await settle(() => {
+      expect(service.getMetrics().workspaceRefreshAdmissionPendingCount).toBe(3);
+      expect(admittedOrder).toHaveLength(2);
+    });
+    expect(new Set(admittedOrder)).toEqual(new Set([promotedInitialCwd, demandCwd]));
+
+    // Release 1 more slot: the cold initial refresh enters ahead of both degraded fallback polls.
+    gates.get(activeSlots[2]!)?.resolve(createCheckoutStatus(activeSlots[2]!));
+    await settle(() => {
+      expect(service.getMetrics().workspaceRefreshAdmissionPendingCount).toBe(2);
+      expect(admittedOrder).toHaveLength(3);
+    });
+    expect(admittedOrder[2]).toBe(initialCwd);
+
+    // Release everything else so degraded fallback polls drain cleanly.
+    holdNewRefreshes = false;
+    for (const gate of gates.values()) {
+      gate.resolve(createCheckoutStatus(root));
+    }
+    await Promise.all([...slotPromises, promotedPromise, demandPromise]);
+    await settle(() => {
+      expect(service.getMetrics().workspaceRefreshAdmissionPendingCount).toBe(0);
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(0);
+    });
+    expect(new Set(admittedOrder.slice(3))).toEqual(new Set(fallbackCwds));
+
+    for (const sub of [...fallbackSubs, initialSub, promotedSub]) {
+      sub.unsubscribe();
+    }
+    await service.dispose();
+  });
+
+  test("initial workspace registration publishes local Git snapshots immediately without blocking on Forge and hydrates PR badges via batched polling", async () => {
+    const root = await createTemporaryFolder();
+    const cwds = Array.from({ length: 10 }, (_, i) => join(root, `wt-${i}`));
+    for (const cwd of cwds) {
+      await mkdir(join(cwd, ".git"), { recursive: true });
+    }
+
+    const retainedPolls: Array<{
+      cwd: string;
+      headRef: string;
+      pollRemoteUrl?: string;
+      onStatus?: (status: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]) => void;
+      onError?: (error: unknown) => void;
+    }> = [];
+    const githubStub: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll: vi.fn((options) => {
+        retainedPolls.push(options);
+        return { unsubscribe: vi.fn() };
+      }),
+    };
+    const getPullRequestStatus = vi.fn(async () => {
+      throw new Error("initial registration must not run unbatched getPullRequestStatus");
+    });
+
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: `feat-${path.basename(cwd)}`,
+          remoteUrl: "https://github.com/acme/repo.git",
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: `feat-${path.basename(cwd)}`,
+        pullRequestLookupTarget: { headRef: `feat-${path.basename(cwd)}` },
+      })),
+      getPullRequestStatus,
+      forgeOverrides: { github: githubStub },
+    });
+
+    const snapshotsByCwd = new Map<string, WorkspaceGitRuntimeSnapshot[]>();
+    const subs: Array<{ unsubscribe: () => void }> = [];
+    for (const cwd of cwds) {
+      subs.push(
+        service.registerWorkspace({ cwd }, (snapshot) => {
+          const list = snapshotsByCwd.get(cwd) ?? [];
+          list.push(snapshot);
+          snapshotsByCwd.set(cwd, list);
+        }),
+      );
+    }
+
+    // Every workspace publishes its local Git snapshot immediately and attaches batched polling,
+    // with ZERO unbatched per-workspace getPullRequestStatus calls.
+    await settle(() => {
+      expect(snapshotsByCwd.size).toBe(cwds.length);
+      expect(retainedPolls).toHaveLength(cwds.length);
+    });
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    for (const cwd of cwds) {
+      const first = snapshotsByCwd.get(cwd)?.[0];
+      expect(first?.git.currentBranch).toBe(`feat-${path.basename(cwd)}`);
+      expect(first?.git.diffStat).toEqual({ additions: 1, deletions: 0 });
+    }
+    expect(
+      retainedPolls.every((poll) => poll.pollRemoteUrl === "https://github.com/acme/repo.git"),
+    ).toBe(true);
+
+    // Batched poller delivers PR status for wt-0 and auth error for wt-1.
+    const pr0 = {
+      number: 42,
+      url: "https://github.com/acme/repo/pull/42",
+      title: "Fast hydration",
+      state: "open",
+      baseRefName: "main",
+      headRefName: "feat-wt-0",
+      isMerged: false,
+      mergeable: "MERGEABLE" as const,
+      checks: [],
+      checksStatus: "none" as const,
+      reviewDecision: null,
+    };
+    retainedPolls.find((poll) => poll.cwd === cwds[0])?.onStatus?.(pr0);
+    retainedPolls
+      .find((poll) => poll.cwd === cwds[1])
+      ?.onError?.(new ForgeCliMissingError("gh CLI is not installed"));
+
+    // wt-0 now serves cached PR snapshot from getSnapshot without another git or forge call.
+    const snap0 = await service.getSnapshot(cwds[0]!);
+    expect(snap0.forge.authState).toBe("authenticated");
+    expect(snap0.forge.pullRequest?.title).toBe("Fast hydration");
+    expect(snap0.forgeWeb?.host).toBe("github.com");
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+
+    // wt-1 surfaced cli_missing from the batched poll error.
+    const latest1 = snapshotsByCwd.get(cwds[1]!)?.at(-1);
+    expect(latest1?.forge.authState).toBe("cli_missing");
+    expect(latest1?.forge.forge).toBe("github");
+
+    // wt-2 has NOT received a batched poll result yet: explicit getSnapshot loads forge on demand.
+    getPullRequestStatus.mockResolvedValueOnce(
+      createPullRequestStatusResult({
+        status: { ...pr0, number: 99, title: "On-demand PR", headRefName: "feat-wt-2" },
+      }),
+    );
+    const snap2 = await service.getSnapshot(cwds[2]!);
+    expect(snap2.forge.pullRequest?.title).toBe("On-demand PR");
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+
+    for (const sub of subs) sub.unsubscribe();
+    await service.dispose();
+  });
+
+  test("generic non-batching forge polls immediately after cold local Git snapshot and surfaces auth errors", async () => {
+    const root = await createTemporaryFolder();
+    const okCwd = join(root, "gitlab-ok");
+    const authFailCwd = join(root, "gitlab-unauth");
+    await mkdir(join(okCwd, ".git"), { recursive: true });
+    await mkdir(join(authFailCwd, ".git"), { recursive: true });
+
+    const gitlabStub: ForgeService = {
+      ...createGitHubServiceStub(),
+      authProbeCanThrow: undefined,
+      getCurrentPullRequestStatus: vi.fn(async ({ cwd }) => {
+        if (cwd === authFailCwd) {
+          throw new ForgeAuthenticationError("not authenticated", { stderr: "glab auth login" });
+        }
+        return {
+          number: 7,
+          url: "https://gitlab.com/acme/repo/-/merge_requests/7",
+          title: "GitLab MR",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feat-gitlab",
+          isMerged: false,
+          mergeable: "MERGEABLE" as const,
+          checks: [],
+          checksStatus: "none" as const,
+          reviewDecision: null,
+        };
+      }),
+    };
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: "feat-gitlab",
+          remoteUrl: "https://gitlab.com/acme/repo.git",
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: "feat-gitlab",
+        remoteUrl: "https://gitlab.com/acme/repo.git",
+        pullRequestLookupTarget: { headRef: "feat-gitlab" },
+      })),
+      getPullRequestStatus,
+      forgeOverrides: { gitlab: gitlabStub },
+    });
+
+    const okSnapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    const failSnapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    const okSub = service.registerWorkspace({ cwd: okCwd }, (snap) => okSnapshots.push(snap));
+    const failSub = service.registerWorkspace({ cwd: authFailCwd }, (snap) =>
+      failSnapshots.push(snap),
+    );
+
+    // Local Git snapshots publish without unbatched getPullRequestStatus; generic poller fires immediately at t=0.
+    await settle(() => {
+      expect(okSnapshots.at(-1)?.forge.pullRequest?.title).toBe("GitLab MR");
+      expect(failSnapshots.at(-1)?.forge.authState).toBe("unauthenticated");
+    });
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(okSnapshots.at(-1)?.forge.forge).toBe("gitlab");
+    expect(failSnapshots.at(-1)?.forge.forge).toBe("gitlab");
+
+    okSub.unsubscribe();
+    failSub.unsubscribe();
     await service.dispose();
   });
 });
