@@ -218,7 +218,7 @@ test.describe("Command center workspaces", () => {
 
       await test.step("an agent title finds the archived workspace on All", async () => {
         // Opened from the app shell, outside any workspace.
-        await selectCommandCenterTab(panel, "All", { workspaceOpen: false });
+        await selectCommandCenterTab(panel, "All");
         await input.fill("invoice totals");
         await expect(archivedRow.getByTestId("command-center-workspace-agent")).toHaveText(
           "Audit invoice totals",

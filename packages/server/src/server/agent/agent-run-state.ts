@@ -18,6 +18,7 @@ type ForegroundRunStart =
 export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
+  notificationOnly: boolean;
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
@@ -44,13 +45,64 @@ export interface ForegroundRunAgentState {
   finalizedForegroundTurnIds: Set<string>;
 }
 
+const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
+const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
+
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
+  private readonly notificationOnlyTurnIds = new Map<string, Set<string>>();
 
-  createPendingRun(agentId: string): PendingForegroundRun {
-    const pendingRun = createPendingForegroundRun();
+  createPendingRun(
+    agentId: string,
+    options?: { notificationOnly?: boolean },
+  ): PendingForegroundRun {
+    const pendingRun = createPendingForegroundRun(options?.notificationOnly ?? false);
     this.runs.set(agentId, pendingRun);
     return pendingRun;
+  }
+
+  markHasRealWork(agentId: string): void {
+    const run = this.runs.get(agentId);
+    if (run?.kind === "foreground") {
+      run.notificationOnly = false;
+    }
+  }
+
+  isNotificationOnlyRun(agentId: string): boolean {
+    const run = this.runs.get(agentId);
+    return run?.kind === "foreground" && run.notificationOnly;
+  }
+
+  wasTurnNotificationOnly(agentId: string, turnId: string): boolean {
+    return this.notificationOnlyTurnIds.get(agentId)?.has(turnId) ?? false;
+  }
+
+  discardAgentHistory(agentId: string): void {
+    this.notificationOnlyTurnIds.delete(agentId);
+  }
+
+  private rememberNotificationOnlyTurn(agentId: string, turnId: string): void {
+    let turns = this.notificationOnlyTurnIds.get(agentId);
+    if (turns) {
+      // Refresh LRU position while updating this agent's entry.
+      this.notificationOnlyTurnIds.delete(agentId);
+    } else {
+      turns = new Set();
+    }
+    this.notificationOnlyTurnIds.set(agentId, turns);
+    turns.add(turnId);
+    if (turns.size > MAX_RETAINED_NOTIFICATION_TURN_IDS) {
+      const oldestTurn = turns.values().next().value;
+      if (oldestTurn) {
+        turns.delete(oldestTurn);
+      }
+    }
+    if (this.notificationOnlyTurnIds.size > MAX_RETAINED_NOTIFICATION_AGENTS) {
+      const oldestAgent = this.notificationOnlyTurnIds.keys().next().value;
+      if (oldestAgent) {
+        this.notificationOnlyTurnIds.delete(oldestAgent);
+      }
+    }
   }
 
   getPendingRun(agentId: string): PendingForegroundRun | null {
@@ -74,7 +126,7 @@ export class AgentRunState {
    */
   async waitForForegroundStart(agentId: string): Promise<void> {
     const run = this.getPendingRun(agentId);
-    if (run?.start.status !== "pending") {
+    if (!run || run.start.status === "started") {
       return;
     }
     await Promise.race([run.turnStartedPromise, run.settledPromise]);
@@ -135,6 +187,10 @@ export class AgentRunState {
       return;
     }
 
+    if (run.kind === "foreground" && run.notificationOnly && turnId) {
+      this.rememberNotificationOnlyTurn(agentId, turnId);
+    }
+
     this.clearRun(agentId, run);
   }
 
@@ -142,6 +198,11 @@ export class AgentRunState {
     const run = this.runs.get(agentId);
     if (run?.kind !== "foreground" || run.token !== token) {
       return;
+    }
+
+    const turnId = run.start.status === "started" ? run.start.turnId : undefined;
+    if (run.notificationOnly && turnId) {
+      this.rememberNotificationOnlyTurn(agentId, turnId);
     }
 
     this.clearRun(agentId, run);
@@ -302,7 +363,7 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(): PendingForegroundRun {
+function createPendingForegroundRun(notificationOnly: boolean): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -310,6 +371,7 @@ function createPendingForegroundRun(): PendingForegroundRun {
   return {
     ...createTrackedRunState(),
     kind: "foreground",
+    notificationOnly,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,
@@ -359,6 +421,7 @@ export class ForegroundPromptStart {
   constructor(
     private readonly agentId: string,
     readonly admit?: () => boolean,
+    readonly switchReservationToken?: string,
   ) {
     this.started = new Promise<void>((resolve, reject) => {
       this.resolveStarted = resolve;

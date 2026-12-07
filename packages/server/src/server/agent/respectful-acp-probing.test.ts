@@ -30,6 +30,7 @@ async function createFakeAcpExecutable(options: {
   logFile: string;
   models: Array<{ value: string; name: string }>;
   version?: string;
+  startupDelayMs?: number;
 }): Promise<string> {
   const filePath = path.join(options.dir, options.name);
   const script = `#!/usr/bin/env node
@@ -37,6 +38,10 @@ const { appendFileSync } = require("node:fs");
 const { createInterface } = require("node:readline");
 
 const args = process.argv.slice(2);
+const startupDelayMs = ${options.startupDelayMs ?? 0};
+if (startupDelayMs > 0 && args.includes("acp")) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startupDelayMs);
+}
 appendFileSync(
   ${JSON.stringify(options.logFile)},
   JSON.stringify({ kind: "spawn", args, cwd: process.cwd() }) + "\\n",
@@ -137,6 +142,7 @@ describe("respectful ACP probing", () => {
       dir,
       name: "fake-acp",
       logFile,
+      startupDelayMs: 1_400,
       models: [{ value: "model-v1", name: "Model V1" }],
     });
 
@@ -154,8 +160,15 @@ describe("respectful ACP probing", () => {
     });
     try {
       manager1.replacePluginProviders([registration]);
+      // The global read binds the probe first, as the daemon's warm-up does. When all four start
+      // together, launch resolution timing decides which read runs the probe and in which cwd.
+      const globalRead = manager1.getProvider({ provider: "fake-acp", wait: true });
+      // The Windows shim and Node startup can exceed Vitest's default one-second poll.
+      await expect
+        .poll(async () => acpSpawns(await readEvents(logFile)), { timeout: 10_000 })
+        .toHaveLength(1);
       await Promise.all([
-        manager1.getProvider({ provider: "fake-acp", wait: true }),
+        globalRead,
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-1"), wait: true }),
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-2"), wait: true }),
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-3"), wait: true }),

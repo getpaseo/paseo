@@ -1,18 +1,41 @@
-import type { ProviderCatalog, ProviderLaunch } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderCatalog,
+  ProviderLaunch,
+  ProviderMode,
+} from "@getpaseo/plugin/server/provider";
 import type { z } from "zod";
 import { createHash } from "node:crypto";
 import { MspConnection } from "./connection.js";
 import { catalogSchema, effortSchema } from "./wire.js";
 
-export const modes = [
-  { id: "onRequest", label: "Default", icon: "ShieldCheck", colorTier: "safe" },
-  { id: "promptUnmatched", label: "Ask", icon: "ShieldAlert", colorTier: "moderate" },
-  { id: "denyUnmatched", label: "Strict", icon: "ShieldCheck", colorTier: "safe" },
+export const modes: ProviderMode[] = [
+  {
+    id: "onRequest",
+    label: "Default",
+    icon: "ShieldCheck",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
+  {
+    id: "promptUnmatched",
+    label: "Ask",
+    icon: "ShieldAlert",
+    colorTier: "moderate",
+    permissionTier: "moderate",
+  },
+  {
+    id: "denyUnmatched",
+    label: "Strict",
+    icon: "ShieldCheck",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
   {
     id: "allowAll",
     label: "Full access",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
 ];
