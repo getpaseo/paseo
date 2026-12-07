@@ -5727,7 +5727,10 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("returns only the latest assistant item as the copied answer", async () => {
+  test.each([
+    { boundary: "the first content delta", chunks: ["  ", "  ", "npm test"] },
+    { boundary: "item completion", chunks: ["  ", "  "] },
+  ])("preserves split indentation through $boundary", async ({ chunks }) => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -5749,16 +5752,19 @@ describe("Codex app-server provider", () => {
       appServer.says({
         threadId: "thread-1",
         itemId: "second-parent-message",
-        text: "Second report.",
-        chunks: ["", "Second report."],
+        text: "    npm test",
+        chunks,
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
       appServer.completeTurn();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       const result = await resultPromise;
-      expect(result.finalText).toBe("Second report.");
-      expect(result.finalText).not.toContain("---");
+      expect(result.finalText).toBe("    npm test");
+      expect(result.timeline.filter((item) => item.type === "assistant_message")).toEqual([
+        { type: "assistant_message", messageId: "first-parent-message", text: "First report." },
+        { type: "assistant_message", messageId: "second-parent-message", text: "    npm test" },
+      ]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
