@@ -530,6 +530,34 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
     await expectIntact(fx);
   });
 
+  test("a locked ref fails the fetch but does not hold back unrelated refs", async () => {
+    const fx = await createFixture();
+    await fx.git(fx.work, ["branch", "other"]);
+    await fx.pushWork("main", "other");
+    await runQuarantinedGitFetch(fetchOptions(fx));
+    const before = await remoteTrackingRefs(fx);
+    await fx.commit(fx.work, "main2.txt", "main2\n");
+    await fx.git(fx.work, ["checkout", "-q", "other"]);
+    await fx.commit(fx.work, "other2.txt", "other2\n");
+    await fx.pushWork("main", "other");
+    const lock = join(fx.clone, ".git", "refs", "remotes", "origin", "main.lock");
+    await writeFile(lock, "");
+
+    await expect(runQuarantinedGitFetch(fetchOptions(fx))).rejects.toThrow();
+
+    const during = await remoteTrackingRefs(fx);
+    expect(during["refs/remotes/origin/main"]).toBe(before["refs/remotes/origin/main"]);
+    expect(during["refs/remotes/origin/other"]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "other"]),
+    );
+    await rm(lock);
+    await runQuarantinedGitFetch(fetchOptions(fx));
+    expect((await remoteTrackingRefs(fx))["refs/remotes/origin/main"]).toBe(
+      await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "main"]),
+    );
+    await expectIntact(fx);
+  });
+
   posixOnly(
     "a concurrent fetch never sweeps a stage that is still in use",
     async () => {
@@ -584,6 +612,33 @@ describe("runQuarantinedGitFetch: orphan sweep", () => {
 });
 
 describe("runQuarantinedGitFetch: repository layouts", () => {
+  test("reuses the live objects when the checkout path contains a colon", async () => {
+    const fx = await createFixture();
+    const colonClone = join(fx.root, "work:repo");
+    await fx.git(fx.root, ["clone", fx.remote, colonClone]);
+    const oldTip = await fx.git(colonClone, ["rev-parse", "HEAD"]);
+    await fx.commit(fx.work, "new.txt", "new\n");
+    await fx.pushWork("main");
+    const stagedObjects: string[] = [];
+    const run: RunGitCommand = async (args, options) => {
+      const result = await fx.run(args, options);
+      const stageDir = options?.envOverlay?.GIT_OBJECT_DIRECTORY;
+      if (args.includes("fetch") && stageDir) {
+        const packDir = join(stageDir, "pack");
+        const packs = existsSync(packDir) ? await readdir(packDir) : [];
+        for (const idx of packs.filter((name) => name.endsWith(".idx"))) {
+          stagedObjects.push(await fx.git(colonClone, ["verify-pack", "-v", join(packDir, idx)]));
+        }
+      }
+      return result;
+    };
+
+    await runQuarantinedGitFetch(fetchOptions(fx, { cwd: colonClone, run }));
+
+    expect(stagedObjects.length).toBeGreaterThan(0);
+    expect(stagedObjects.join("\n")).not.toContain(oldTip);
+  });
+
   test("keeps a partial clone partial: promisor pack kept, blobs stay lazy", async () => {
     const fx = await createFixture({ cloneArgs: ["--filter=blob:none", "--no-local"] });
     await fx.git(fx.clone, ["remote", "set-url", "origin", `file://${fx.remote}`]);

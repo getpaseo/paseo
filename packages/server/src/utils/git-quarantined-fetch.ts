@@ -158,13 +158,17 @@ function stageEnvOverlay({ options, objectsDir, stageDir }: StagedFetch): Proces
   const inherited =
     options.envOverlay?.GIT_ALTERNATE_OBJECT_DIRECTORIES ??
     process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  const live = quoteAlternateEntry(objectsDir);
   return {
     ...options.envOverlay,
     GIT_OBJECT_DIRECTORY: stageDir,
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: inherited
-      ? `${objectsDir}${delimiter}${inherited}`
-      : objectsDir,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: inherited ? `${live}${delimiter}${inherited}` : live,
   };
+}
+
+// Git splits the list on the path delimiter unless an entry is a double-quoted C-style string.
+function quoteAlternateEntry(path: string): string {
+  return `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
 // Git >= 2.41: `--dry-run --porcelain` downloads the objects and prints the ref updates it
@@ -369,11 +373,20 @@ async function commitRefTransaction(transaction: RefTransaction): Promise<void> 
   if (transaction.changes.length === 0) return;
   try {
     await updateRefs(transaction);
-  } catch (error) {
-    // Someone else moved a ref after Git planned the update. Keep their value, publish the rest.
+    return;
+  } catch {
+    // One ref failed the batch. A ref someone else moved keeps their value; every other ref is
+    // published on its own, so a locked ref cannot hold back unrelated branches.
     const stillExpected = await filterUntouchedRefs(transaction);
-    if (stillExpected.length === transaction.changes.length) throw error;
-    await updateRefs({ ...transaction, changes: stillExpected });
+    let firstFailure: unknown;
+    for (const change of stillExpected) {
+      try {
+        await updateRefs({ ...transaction, changes: [change] });
+      } catch (error) {
+        firstFailure ??= error;
+      }
+    }
+    if (firstFailure !== undefined) throw firstFailure;
   }
 }
 
