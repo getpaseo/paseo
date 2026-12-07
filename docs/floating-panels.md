@@ -194,9 +194,23 @@ signal because the stock iOS Reanimated value changes at move start, while
 writing a replacement Reanimated value every frame interrupts UIKit's hide
 animation. Keep this platform choice inside the keyboard module's private platform-specific translate files.
 
-`ComposerDock` always keeps the surface at full height and wraps it in
-`KeyboardTranslateView`. The panel root clips it at the header edge, so rows
-slide under the header on open and out from under it on close. Do not swap the
+On iOS the native driver and Fabric both write the view's transform, and
+nothing orders a driver update with a mount. The translate view therefore
+commits where it rests as a React prop. Fabric paints a driven view's committed
+transform when it creates or resizes the view, in the same mount as the layout,
+and the driver follows a frame later. Change `enabled` on the translate view
+that the change resizes. Without a resize the old lift stays on screen until the
+driver catches up, and a mode sent to the driver from the commit can paint over
+the old layout: either way one frame draws the new layout at the old lift.
+
+`ComposerDock` keeps the surface at full height and moves it with two
+`KeyboardTranslateView`s on the same translation: one holds the content, one
+holds the composer slot. Only the slot changes mode for fullscreen, and
+fullscreen resizes it on every screen. Do not put the mode on one view around
+both: that view resizes on New workspace, which drops its header, and not in a
+chat, so the two screens land the toggle differently. The panel root clips the
+surface at the header edge, so rows slide under the header on open and out from
+under it on close. Do not swap the
 dock to keyboard padding at rest. Changing its height creates either a blank
 band or a paused transition when the stream list updates its viewport.
 
@@ -231,7 +245,7 @@ instead of expanding on close and shrinking again on open.
 Fullscreen is a layout mode of the dock, not a second editor. `ComposerDock
 fullscreen` fills the stationary viewport with the composer slot over the
 still-mounted content, paints its own surface under the safe areas, and turns
-the surface translation off. The composer's single tree keeps the editing
+the slot's translation off. The content behind it keeps riding the keyboard. The composer's single tree keeps the editing
 surface at the same position in both modes, so the mounted editor, its native
 buffer, selection, and focus survive the toggle and Send's clear always reaches
 the live input. A viewport crossing the compact breakpoint still remounts it:
@@ -278,8 +292,8 @@ for header clearance, but reserves the composer's own capped height before
 shrinking the setup scroll view. The form must not take editing space from the
 composer.
 
-Move the stream and composer together through `ComposerDock`. Do not translate
-them independently.
+Move the stream and composer through `ComposerDock`, which gives both the same
+translation. Do not translate either from outside the dock.
 
 `KeyboardShiftProvider` owns the normalized shift used for settled insets and
 portal geometry, plus the `isMoving` worklet value. It reconciles native
@@ -301,9 +315,10 @@ translation scope is React context and does not cross it (Gotcha 7). It returns:
   height with it; never animate height per frame.
 
 Do not measure an anchor with `measureInWindow` and correct it by the keyboard
-shift. On iOS the translate view uses the native driver, and `measureInWindow`
-includes its transform only when the view happened to re-render since the
-keyboard moved. Both results were observed, so any correction double-lifts the
+shift. On iOS the translate view uses the native driver, which moves the view
+without updating the shadow tree. The translate view commits the lift the
+keyboard is at or moving to, so `measureInWindow` includes the lift at rest and
+runs ahead of the view while the keyboard moves. Any correction double-lifts the
 popover or leaves it behind the keyboard. `measureAtRest` measures through
 Fabric's transform-free `measureLayout` instead. Re-measure when `isMoving`
 settles; the composer's resting position changes as the draft grows.
@@ -315,14 +330,29 @@ the anchor's rect against the layer and commits the placement with `flushSync`,
 which runs after layout and before paint. On native a Reanimated frame callback
 reads only the anchor's height on the UI thread and holds its bottom edge at
 the rest measurement. A height carries no transform. On iOS the absolute
-position does not reliably include one: the keyboard lift runs on the native
-driver and reaches the shadow tree only when the view re-renders. The
+position does not follow the keyboard while it moves: the lift runs on the
+native driver, and the shadow tree holds only where the keyboard is going. The
 fixed-bottom model is wrong for the centered New workspace composer on tablets,
 which grows around its middle, and for width or x changes. The popover is off
 there by half the growth, or by the old width, until the next rest measurement.
 Keep the portal's `KeyboardTranslateView` host-sized with
 `pointerEvents="box-none"` and position the popover inside it, so the popover
 moves without leaving its parent's bounds (Gotcha 1).
+
+The resting commit also keeps touches working. Pressability measures a
+`Pressable`'s press region in the shadow tree. If the region stays at the
+unlifted position, a tap that drifts a few points leaves it and the press is
+dropped. This hit every control in the dock: Send, attach, and the model selector.
+
+`Combobox` positions its native popover with floating-ui against the window, and
+the software keyboard covers part of the window. It adds the settled keyboard
+height (`useSettledKeyboardHeight`) to its bottom collision padding. The height
+changes on `keyboardDidShow` and `keyboardDidHide`, at the end of the move. The new
+padding re-measures the anchor on the next frame, when the resting lift is in the
+shadow tree, so the popover follows an anchor that rides the keyboard.
+Opening the model picker moves focus to its search input, and the keyboard hides
+and shows again on the way. A height that changes at `keyboardWillShow` instead
+measures the trigger before it lifts and leaves the popover over the keyboard.
 
 The provider also reconciles iOS from the controller's native `onEnd` event.
 The controller's stock iOS shared values update at move start and during an
@@ -417,10 +447,17 @@ wide layouts keep local geometry. That export is
 what `patches/@gorhom+bottom-sheet+*.patch` adds.
 
 A sheet whose owner may veto the close (unsaved work) passes `enableDismissOnClose={false}`. Every
-close path then parks the sheet at index -1 with its content mounted; the owner hears
-`onChange(-1)`, runs its guard, and either snaps back to 0 or drops its state, which unmounts the
-sheet and takes it off the stack. Calling `dismiss()` on such a sheet bypasses the guard and
-unmounts it, so its backdrop and Back press call `close()`.
+close path then parks the sheet at index -1 with its content mounted; the owner runs its guard and
+either snaps back to 0 or drops its state, which unmounts the sheet and takes it off the stack.
+Calling `dismiss()` on such a sheet bypasses the guard and unmounts it, so its backdrop and Back
+press call `close()`.
+
+Run that guard from the wrapper's `onClosed`. Gorhom only calls `onChange` when a close ends at a
+different index than the one it already recorded, and an interrupted mount animation leaves that
+record at -1, so the close that follows is invisible: the sheet parks with its backdrop still over
+the app, and every tap in the covered area is lost. `onClosed` watches the close animation settle at
+the closed detent and reports it either way. Keeping `onChange` as well is harmless as long as the
+guard is idempotent.
 
 The wrapper must give Gorhom an object ref. Gorhom accepts a callback ref at the React boundary
 but stores it in the modal queue and later reads `.current`; provider dismissal, replacement,
@@ -459,10 +496,15 @@ Wrapping providers _around_ the modal does nothing. They land on the wrong side.
 
 ## Gotcha 8 — Read safe-area insets where the overlay draws
 
-A compact sheet tab's body (`SheetBottomInset` in `adaptive-modal-sheet.tsx`) pads the bottom
-inset and gives its content a bottom inset of 0, so the composer dock sits the same in a sheet as
-in a tab. An overlay opened from that content and calling `useSafeAreaInsets()` at its call site
-gets that 0 and draws over the navigation bar.
+Two containers spend an inset and give their content 0 for that edge:
+
+- A compact sheet tab's body (`SheetBottomInset` in `adaptive-modal-sheet.tsx`) pads the bottom
+  inset, so the composer dock sits the same in a sheet as in a tab.
+- `WindowLayoutSurface` on a wide web layout pads the top inset, the status bar of an iOS Home
+  Screen web app (`docs/design.md`, section 9).
+
+An overlay opened from that content and calling `useSafeAreaInsets()` at its call site gets that 0
+and draws over the navigation bar or under the status bar. Read the inset where the overlay draws:
 
 - A Gorhom sheet reads the inset inside its children, which render in the app's sheet host. See
   `SheetVisibleFrame` (used by `CompactSheetBody` and `ComboboxSheetFrame`) and `MenuSheetScrollView`.
@@ -470,7 +512,13 @@ gets that 0 and draws over the navigation bar.
   `WindowSafeArea` from `@/window-layout` and read the inset below that. It provides the insets of
   the whole window, published by `WindowLayoutProvider`. Do not put a `SafeAreaProvider` inside the
   modal: on Android it measures the dialog window, whose bottom inset reads 24, then 0, then 24
-  again over the first frames, and everything padded by it jumps. See `attachment-lightbox.tsx`.
+  again over the first frames, and everything padded by it jumps. See `attachment-lightbox.tsx`
+  and the Mermaid fullscreen viewer.
+- A panel in a `FloatingPanelPortalHost` reads `useSafeAreaInsets()` inside the portal, where it
+  resolves at the host's position (Gotcha 2): the root host sits outside the layout surface and
+  gets the window's inset, a workspace host inside it gets 0. See the autocomplete `PopoverFrame`.
+- An absolutely positioned view that covers the surface's padding, such as the overlay left
+  sidebar, reads the window's insets with `useWindowSafeAreaInsets()`.
 
 ## Recipe for a new anchored panel
 

@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { RotateCw } from "lucide-react-native";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -17,7 +17,7 @@ const ThemedRotateCw = withUnistyles(RotateCw, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 
-export function DesktopNotificationsSection() {
+export function DesktopNotificationsSection({ title }: { title?: string } = {}) {
   const { t } = useTranslation();
   const { settings, isSaving, updateSettings } = useDesktopSettings();
   const {
@@ -85,7 +85,10 @@ export function DesktopNotificationsSection() {
   const notificationsGranted = snapshot?.notifications.state === "granted";
 
   return (
-    <SettingsSection title={t("settings.notifications.title")} trailing={refreshButton}>
+    <SettingsSection
+      title={title ?? t("settings.notifications.desktop.title")}
+      trailing={refreshButton}
+    >
       <View style={settingsStyles.card}>
         <DesktopPermissionRow
           title={t("settings.notifications.permission")}

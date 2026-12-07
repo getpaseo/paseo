@@ -262,6 +262,37 @@ describe("paseo worktree manager", () => {
     expect(existsSync(join(repoDir, "ran.txt"))).toBe(false);
   });
 
+  it("keeps a deleted worktree separate from the Paseo worktree that holds its daemon home", async () => {
+    const outer = await createLegacyWorktreeForTest({
+      branchName: "outer-branch",
+      cwd: repoDir,
+      baseBranch: "main",
+      worktreeSlug: "outer",
+      paseoHome,
+    });
+    const nestedPaseoHome = join(outer.worktreePath, ".dev-home");
+    const inner = await createLegacyWorktreeForTest({
+      branchName: "inner-branch",
+      cwd: repoDir,
+      baseBranch: "main",
+      worktreeSlug: "inner",
+      paseoHome: nestedPaseoHome,
+    });
+    rmSync(inner.worktreePath, { recursive: true, force: true });
+    execFileSync("git", ["worktree", "prune"], { cwd: repoDir });
+
+    await expect(
+      isPaseoOwnedWorktreeCwd(inner.worktreePath, { paseoHome: nestedPaseoHome }),
+    ).resolves.toMatchObject({ allowed: true, worktreePath: inner.worktreePath });
+
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: inner.worktreePath,
+      paseoHome: nestedPaseoHome,
+    });
+    expect(existsSync(join(outer.worktreePath, "file.txt"))).toBe(true);
+  });
+
   it("rejects paths that are not under the paseo worktrees root", async () => {
     const outsidePath = join(tempDir, "outside-paseo-home");
     mkdirSync(outsidePath, { recursive: true });
@@ -388,6 +419,56 @@ describe("paseo worktree manager", () => {
       [realpathSync.native(created.worktreePath), "listed"],
     ]);
   });
+
+  it.each([false, true])(
+    "archives a worktree with an initialized submodule (dirty: %s)",
+    async (dirty) => {
+      const submoduleRepo = join(tempDir, "submodule-source");
+      execFileSync("git", ["clone", "--local", repoDir, submoduleRepo], {
+        stdio: "pipe",
+      });
+      execFileSync(
+        "git",
+        ["-c", "protocol.file.allow=always", "submodule", "add", submoduleRepo, "submodule"],
+        {
+          cwd: repoDir,
+          stdio: "pipe",
+        },
+      );
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "Add submodule"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      const { worktreePath } = await createLegacyWorktreeForTest({
+        branchName: "with-submodule",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "with-submodule",
+        paseoHome,
+      });
+      execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "update", "--init"], {
+        cwd: worktreePath,
+        stdio: "pipe",
+      });
+
+      const remove = () =>
+        deletePaseoWorktree({
+          cwd: repoDir,
+          worktreePath,
+          paseoHome,
+          force: false,
+        });
+      if (dirty) {
+        const untracked = join(worktreePath, "submodule", "keep.txt");
+        writeFileSync(untracked, "keep");
+        await expect(remove()).rejects.toThrow("The worktree has uncommitted changes.");
+        expect(readFileSync(untracked, "utf8")).toBe("keep");
+      } else {
+        await remove();
+        expect(existsSync(worktreePath)).toBe(false);
+      }
+    },
+  );
 
   it("deletes a worktree whose .git admin dir has already been removed", async () => {
     const created = await createLegacyWorktreeForTest({
