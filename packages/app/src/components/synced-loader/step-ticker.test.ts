@@ -41,21 +41,28 @@ describe("synced loader step ticker", () => {
     ]);
   });
 
-  test("starts mid-cycle on the step the wall clock is on", () => {
-    vi.setSystemTime(950 * 4 + 500);
+  test("holds its step while no loader runs and continues from it", () => {
     const { ticker, published } = startRecordingTicker();
 
     const stop = ticker.run();
-    vi.advanceTimersByTime(140);
+    vi.advanceTimersByTime(400);
     stop();
+    vi.advanceTimersByTime(10_000);
+    const stopAgain = ticker.run();
+    vi.advanceTimersByTime(80);
+    stopAgain();
 
+    // Stopped 83 ms into step 2, so step 3 comes 75 ms after the loader runs again.
     expect(published).toEqual([
-      { step: 3, atMs: 950 * 4 + 500 },
-      { step: 4, atMs: 950 * 4 + 634 },
+      { step: 0, atMs: 0 },
+      { step: 1, atMs: 159 },
+      { step: 2, atMs: 317 },
+      { step: 2, atMs: 10_400 },
+      { step: 3, atMs: 10_475 },
     ]);
   });
 
-  test("catches up to the wall clock after a late wake-up instead of drifting", () => {
+  test("catches up after a late wake-up instead of drifting", () => {
     const { ticker, published } = startRecordingTicker();
 
     const stop = ticker.run();

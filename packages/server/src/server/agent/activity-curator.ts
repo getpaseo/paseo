@@ -87,7 +87,9 @@ function inputFromUnknownDetail(
   return detail.type === "unknown" ? detail.input : undefined;
 }
 
-function projectForCuration(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
+export function projectAgentActivityItems(
+  items: readonly AgentTimelineItem[],
+): AgentTimelineItem[] {
   const rows = items.map((item, index) => ({
     seq: index + 1,
     timestamp: "",
@@ -192,7 +194,8 @@ export function curateProjectedActivityEntries(
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;
       case "compaction":
-        entries.push(activityEntry("[Compacted]"));
+        // A compaction opens a marker when it starts and closes it when it ends.
+        if (item.status === "completed") entries.push(activityEntry("[Compacted]"));
         break;
       case "provider_switch":
         entries.push(
@@ -209,7 +212,7 @@ function curateAgentActivityEntries(
   timeline: AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
-  const collapsed = projectForCuration(timeline);
+  const collapsed = projectAgentActivityItems(timeline);
   return curateProjectedActivityEntries(collapsed, options);
 }
 

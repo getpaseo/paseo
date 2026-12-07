@@ -1,3 +1,4 @@
+import { File } from "expo-file-system";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import {
   normalizePickedImageAssetsWith,
@@ -10,8 +11,24 @@ export type {
   ExpoImagePickerAssetLike,
   PickedImageAttachmentInput,
   PickedImageSource,
+  ReadPickedImageHeader,
   RenderPickedImage,
 } from "./picked-image-normalizer";
+
+const HEADER_SNIFF_BYTES = 12;
+
+async function readPickedImageHeader(uri: string): Promise<Uint8Array | null> {
+  try {
+    const handle = new File(uri).open();
+    try {
+      return handle.readBytes(HEADER_SNIFF_BYTES);
+    } finally {
+      handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
 
 async function renderPickedImage(uri: string, options: RenderPickedImageOptions): Promise<string> {
   const context = ImageManipulator.manipulate(uri);
@@ -37,7 +54,7 @@ async function renderPickedImage(uri: string, options: RenderPickedImageOptions)
 export async function normalizePickedImageAssets(
   assets: readonly ExpoImagePickerAssetLike[],
 ): Promise<PickedImageAttachmentInput[]> {
-  return normalizePickedImageAssetsWith(assets, renderPickedImage);
+  return normalizePickedImageAssetsWith(assets, renderPickedImage, readPickedImageHeader);
 }
 
 export async function pickImagesWithDesktopDialog(

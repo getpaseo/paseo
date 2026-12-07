@@ -31,7 +31,19 @@ Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Full access*
 
 切换到 **Full access** 或从该模式切换到其他模式前，请先完成或停止当前轮次。
 
-个人 Google 登录（`oauth-personal`）适用于交互式会话。对于无人值守或定时任务，请配置 API 密钥认证（`GEMINI_API_KEY` 或 `agent-platform`），不要使用个人 OAuth。
+## 登录和条款 {#sign-in-and-terms}
+
+Antigravity 的[条款](https://antigravity.google/terms/)和[常见问题](https://antigravity.google/docs/faq/)允许通过其支持的接口运行未经修改的 harness。这包括 Paseo 使用的 `agy acp` 连接，以及由其他 Agent 作为子 Agent 启动的 Antigravity Agent。
+
+个人 Google 登录（`oauth-personal`）使用你的 Antigravity 套餐配额。如果你希望按用量付费，或者你的 Agent 会达到套餐限额，请配置 API 密钥认证（`GEMINI_API_KEY` 或 `agent-platform`）。
+
+## 用量 {#usage}
+
+Paseo 在 **Usage** 中显示你的 Antigravity 套餐配额。为了读取配额，Paseo 会运行 `agy -p "/usage" --output-format json`。该命令不会启动模型轮次，也不消耗模型配额，但每次运行都会在 Google 后端刷新你的配额。
+
+Paseo 只在你选择 Antigravity 卡片上的 **Refresh** 或 **Refresh all** 时运行该命令。daemon 启动、打开 Usage 或任何定时计划都不会运行该命令。在 daemon 启动后你第一次刷新之前，卡片会显示尚未检查用量。刷新之后，卡片会保留该结果，直到你再次刷新。
+
+API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity 卡片会显示一条说明，而不是配额。
 
 ## 会话和工具 {#sessions-and-tools}
 

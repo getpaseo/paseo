@@ -9,7 +9,7 @@ import { openSettingsSection } from "../../app/e2e/support/helpers/settings";
 // settings-screen.tsx), and the gate reads `getIsElectronRuntime()`, which only
 // checks for `window.paseoDesktop` -- so this belongs in the desktop suite even
 // though no `.electron.*` module sits in the surface's import path.
-const SHORTCUTS_ROW = "show-shortcuts";
+const SHORTCUTS_ROW = "paseo/shortcuts-dialog.toggle";
 
 /**
  * The smallest bridge that makes the app believe it is Electron. The built-in
@@ -94,7 +94,7 @@ async function finishInterruptCapture(page: Page, action: "Done" | "Cancel") {
 }
 
 async function eraseLastCapturedCombo(page: Page, firstCombo: string, secondCombo: string) {
-  await captureShortcut(page, "Interrupt agent", "agent-interrupt", "Alt+K");
+  await captureShortcut(page, "Interrupt agent", "paseo/agent.interrupt", "Alt+K");
   await page.keyboard.press("Alt+J");
   await expectInterruptShortcut(page, firstCombo);
   await expectInterruptShortcut(page, secondCombo);
@@ -204,8 +204,8 @@ for (const { platform, keys, label, firstCombo, secondCombo } of [
     page,
   }) => {
     await openShortcutsSettings(page, platform);
-    await clearShortcut(page, "Archive workspace", "archive-workspace");
-    await captureShortcut(page, "Interrupt agent", "agent-interrupt", keys);
+    await clearShortcut(page, "Archive workspace", "paseo/workspace.archive");
+    await captureShortcut(page, "Interrupt agent", "paseo/agent.interrupt", keys);
     await expectInterruptShortcut(page, label);
     await finishInterruptCapture(page, "Done");
     await expectInterruptShortcut(page, label);
@@ -217,7 +217,7 @@ for (const { platform, keys, label, firstCombo, secondCombo } of [
 }
 
 async function rebindTabNumbers(page: Page) {
-  await captureShortcut(page, "Jump to tab", "workspace-tab-jump-index", "Control+1");
+  await captureShortcut(page, "Jump to tab", "paseo/workspace.tab.navigate.index", "Control+1");
   await page.getByRole("button", { name: "Done", exact: true }).click();
 }
 
@@ -281,8 +281,8 @@ async function completeNumberShortcut(page: Page, label: string) {
 }
 
 for (const { label, action } of [
-  { label: "Jump to tab", action: "workspace-tab-jump-index" },
-  { label: "Jump to workspace", action: "workspace-jump-index" },
+  { label: "Jump to tab", action: "paseo/workspace.tab.navigate.index" },
+  { label: "Jump to workspace", action: "paseo/workspace.navigate.index" },
 ]) {
   test(`${label} requires a final number before a recorded shortcut can be saved`, async ({
     page,

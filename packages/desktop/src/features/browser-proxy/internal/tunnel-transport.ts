@@ -1,19 +1,14 @@
-import { randomUUID } from "node:crypto";
-import type { DaemonTransport } from "@getpaseo/client/internal/daemon-client-transport-types";
-import { createHostTransportFactory } from "@getpaseo/client/node/lean";
+import {
+  createHostTransportFactory,
+  type DaemonTransport,
+  type HostTransportOptions,
+  type HostTransportSpec,
+} from "@getpaseo/client/node/lean";
 import {
   WSTunnelHandshakeResponseSchema,
   type WSTunnelHandshakeResponse,
 } from "@getpaseo/protocol/messages";
 import { buildSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
-import {
-  hostConnectionOf,
-  localListenOf,
-  type BrowserProxyDaemonTarget,
-  type BrowserProxyTarget,
-} from "./target.js";
-
-export type { BrowserProxyTarget } from "./target.js";
 
 export interface TunnelReadyLimits {
   maxFramePayloadBytes: number;
@@ -40,10 +35,10 @@ export class TunnelHandshakeError extends Error {
 }
 
 /** Returns the desktop-managed daemon's local credential when `listen` is that daemon. */
-export type LocalCredentialReader = (listen: string) => string | null | Promise<string | null>;
+export type LocalCredentialReader = NonNullable<HostTransportOptions["localCredential"]>;
 
 export interface OpenTunnelWireInput {
-  target: BrowserProxyTarget;
+  target: HostTransportSpec;
   ticket: string;
   timeoutMs?: number;
   localCredential?: LocalCredentialReader;
@@ -79,11 +74,11 @@ function toText(data: unknown): string {
 /**
  * Runs the `tunnel_hello` → `tunnel_ready` handshake on an unopened transport and
  * switches it to binary tunnel frames. Owns the transport from here on: it closes
- * it on handshake failure, timeout, or `close()`, and runs `onClosed` once after.
+ * it on handshake failure, timeout, or `close()`.
  */
-export function openTunnelOnTransport(
+function openTunnelOnTransport(
   transport: DaemonTransport,
-  input: { ticket: string; timeoutMs: number; onClosed?: () => void },
+  input: { ticket: string; timeoutMs: number },
 ): Promise<TunnelWireConnection> {
   const binaryListeners = new Set<(bytes: Uint8Array) => void>();
   const closeListeners = new Set<(error?: Error) => void>();
@@ -109,7 +104,6 @@ export function openTunnelOnTransport(
       } catch {
         // Already closed.
       }
-      input.onClosed?.();
       for (const listener of closeListeners) listener(error);
       closeListeners.clear();
       binaryListeners.clear();
@@ -202,64 +196,14 @@ export function openTunnelOnTransport(
   });
 }
 
-function openDaemonTransport(target: BrowserProxyDaemonTarget): DaemonTransport {
-  return createHostTransportFactory(hostConnectionOf(target), undefined, {
-    sshEnv: buildSshSpawnEnv(),
-  })({ url: TRANSPORT_URL });
-}
-
-/**
- * A routed host has no address of its own: open a client session to its origin
- * daemon, then a host channel from the origin to the routed host.
- */
-async function openRoutedTunnel(
-  target: Extract<BrowserProxyTarget, { type: "routed" }>,
-  input: { ticket: string; timeoutMs: number; localCredential?: LocalCredentialReader },
-): Promise<TunnelWireConnection> {
-  // The full client loads the AOT protocol validator; only routed tunnels need it.
-  const { createHostChannelTransport, createHostClient } = await import("@getpaseo/client/node");
-  const { origin } = target;
-  const listen = localListenOf(origin);
-  const readLocalCredential = input.localCredential;
-  const originClient = createHostClient(hostConnectionOf(origin), {
-    clientId: `browser-proxy-${randomUUID()}`,
-    reconnect: { enabled: false },
-    connectTimeoutMs: input.timeoutMs,
-    sshEnv: buildSshSpawnEnv(),
-    ...(origin.password ? { password: origin.password } : {}),
-    ...(listen && readLocalCredential
-      ? { localCredential: async () => (await readLocalCredential(listen)) ?? undefined }
-      : {}),
-  });
-  const closeOrigin = () => {
-    void originClient.close().catch(() => undefined);
-  };
-  try {
-    await originClient.connect();
-  } catch (error) {
-    closeOrigin();
-    throw error;
-  }
-  const transport = createHostChannelTransport(
-    originClient,
-    target.serverId,
-    randomUUID(),
-    null,
-  )({ url: TRANSPORT_URL });
-  return await openTunnelOnTransport(transport, { ...input, onClosed: closeOrigin });
-}
-
 export async function openTunnelWireConnection(
   input: OpenTunnelWireInput,
 ): Promise<TunnelWireConnection> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  const { target, ticket } = input;
-  if (target.type === "routed") {
-    return await openRoutedTunnel(target, {
-      ticket,
-      timeoutMs,
-      ...(input.localCredential ? { localCredential: input.localCredential } : {}),
-    });
-  }
-  return await openTunnelOnTransport(openDaemonTransport(target), { ticket, timeoutMs });
+  const transport = createHostTransportFactory(input.target, undefined, {
+    sshEnv: buildSshSpawnEnv(),
+    connectTimeoutMs: timeoutMs,
+    ...(input.localCredential ? { localCredential: input.localCredential } : {}),
+  })({ url: TRANSPORT_URL });
+  return await openTunnelOnTransport(transport, { ticket: input.ticket, timeoutMs });
 }

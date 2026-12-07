@@ -77,9 +77,16 @@ function getFocusableElements(scope: HTMLElement): HTMLElement[] {
 
   return Array.from(scope.querySelectorAll<HTMLElement>(selector)).filter(
     (element) =>
+      element.tabIndex >= 0 &&
       element.getAttribute("aria-hidden") !== "true" &&
       !element.hasAttribute("hidden") &&
       element.getClientRects().length > 0,
+  );
+}
+
+function isPlainTabKey(event: KeyboardInputEvent): boolean {
+  return (
+    event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
   );
 }
 
@@ -126,8 +133,9 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
   if (!scope) return top.getKeyHandler()(event);
 
   // An overlay that declares Tab owns it (the command center rotates its tabs); the focus trap
-  // only moves focus for overlays that leave Tab alone.
-  if (top.manageFocus && event.key === "Tab" && !top.getKeys().includes("Tab")) {
+  // only moves focus for overlays that leave plain Tab navigation alone. Modified chords such as
+  // Ctrl+Tab belong to shortcuts and must not wrap focus.
+  if (top.manageFocus && isPlainTabKey(event) && !top.getKeys().includes("Tab")) {
     const focusable = getFocusableElements(scope);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -239,7 +247,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
  * Only the highest painted overlay receives keyboard input. By default, focus is trapped
  * there and restored to the opener when it closes; hover surfaces preserve focus instead.
  */
-export function useOverlayRegistration({
+export function useOverlayKeys({
   active,
   layer,
   keys,

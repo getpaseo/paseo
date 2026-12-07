@@ -1,11 +1,14 @@
 import { Text, View } from "react-native";
-import { ArrowLeftToLine, RotateCw, Settings } from "lucide-react-native";
+import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
 import { formatConnectionStatus } from "@/utils/daemons";
 import { useNativeSplashHold } from "@/native-splash";
 import type {
@@ -28,14 +31,13 @@ interface WorkspaceRouteStateActions {
 }
 
 export function renderWorkspaceRouteGate(input: {
+  serverId: string;
   state: WorkspaceRouteState;
   actions: WorkspaceRouteStateActions;
 }): React.ReactNode {
   switch (input.state.kind) {
     case "loading":
-      return (
-        <WorkspaceLoading waitingFor={input.state.waitingFor} hostName={input.state.hostName} />
-      );
+      return <WorkspaceLoading waitingFor={input.state.waitingFor} />;
     case "missing":
       return (
         <WorkspaceEmptyState
@@ -62,6 +64,7 @@ export function renderWorkspaceRouteGate(input: {
     case "unreachable":
       return (
         <WorkspaceUnreachable
+          serverId={input.serverId}
           state={input.state}
           onRetry={input.actions.onRetryHost}
           onManageHost={input.actions.onManageHost}
@@ -101,26 +104,19 @@ function getWorkspaceHostStateTitle(
 
 /**
  * The one loading state of a workspace, from the route waiting for its workspace to the content
- * waiting for its tabs. Each stage puts the same spinner in the same place. The launch splash stays
- * up while the cache can still deliver; a wait on the host shows here and says so.
+ * waiting for its tabs. The launch splash stays up while the cache can still deliver; after that
+ * the minimal spinner stays centered without text shifting it.
  */
-export function WorkspaceLoading({
-  waitingFor,
-  hostName,
-}: {
-  waitingFor: WorkspaceLoadingSource;
-  hostName: string;
-}) {
+export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingSource }) {
   const { t } = useTranslation();
   useNativeSplashHold(waitingFor === "cache");
   if (waitingFor === "cache") return <LoadingState testID="workspace-loading" />;
   return (
     <LoadingState
       testID="workspace-loading"
-      title={
+      accessibilityLabel={
         waitingFor === "connection" ? t("workspace.route.connecting") : t("workspace.route.loading")
       }
-      description={hostName}
     />
   );
 }
@@ -220,15 +216,31 @@ function WorkspaceRecoveryInspectionFailed({
 }
 
 function WorkspaceUnreachable({
+  serverId,
   state,
   onRetry,
   onManageHost,
 }: {
+  serverId: string;
   state: Extract<WorkspaceRouteState, { kind: "unreachable" }>;
   onRetry: () => void;
   onManageHost: () => void;
 }) {
   const { t } = useTranslation();
+
+  if (state.helloRejection) {
+    return (
+      <HostRefusalEmptyState
+        serverId={serverId}
+        hostName={state.hostName}
+        rejection={state.helloRejection}
+        onManageHost={onManageHost}
+        testID="workspace-unreachable-refusal"
+        testIDPrefix="workspace-refusal"
+      />
+    );
+  }
+
   return (
     <View style={styles.emptyState}>
       <View style={styles.textStack}>
