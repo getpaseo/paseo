@@ -852,6 +852,24 @@ describe("ReplicaCache", () => {
     expect((await reader.readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([answer]);
   });
 
+  it("retains a saved voice transcript and speaker in an offline chat", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const item: StreamItem = {
+      kind: "notification",
+      sourceType: "notification",
+      level: "info",
+      id: "voice-transcript-1",
+      message: "A completed voice reply",
+      voiceTranscript: { speaker: "assistant" },
+      timestamp: new Date("2026-12-07T08:00:00.000Z"),
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+    };
+    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items: [item] });
+    await writer.flush();
+    expect((await createCache(storage).readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([item]);
+  });
+
   it("round-trips plugin timeline items", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);

@@ -466,6 +466,7 @@ export type AgentTimelineItem =
       type: "notification";
       level: "info" | "warning" | "error";
       message: string;
+      voiceTranscript?: { speaker: "user" | "assistant" };
     }
   | CompactionTimelineItem
   | PluginTimelineItem

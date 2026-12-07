@@ -959,8 +959,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           case "turn_summary":
             return <TurnSummaryLine item={item} onExpandedChange={setTurnExpanded} />;
 
-          case "notification":
-            return <Notification level={item.level} message={item.message} />;
+          case "notification": {
+            const message = item.voiceTranscript
+              ? t("realtimeVoice.savedTranscript", {
+                  speaker:
+                    item.voiceTranscript.speaker === "user" ? t("realtimeVoice.captionYou") : "GPT",
+                  text: item.message,
+                })
+              : item.message;
+            return <Notification level={item.level} message={message} />;
+          }
 
           case "todo_list":
             return <TodoListCard items={item.items} activity={item.activity} />;
@@ -1002,6 +1010,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderToolCallItem,
         setTurnExpanded,
         resolvedServerId,
+        t,
       ],
     );
 

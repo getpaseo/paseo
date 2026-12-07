@@ -2418,6 +2418,7 @@ export const ptBR: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "Voz · {{speaker}}: {{text}}",
     captionYou: "Você",
     actions: {
       interrupt: "Interromper a resposta falada",
@@ -2912,7 +2913,7 @@ export const ptBR: TranslationResources = {
       voiceMode: {
         gptLive: "Voz do GPT",
         gptLiveHint:
-          "Envie o áudio para a OpenAI com o login do ChatGPT usado pelo Pi neste host. Os pedidos ao agente ficam na conversa atual.",
+          "Usa o login do ChatGPT do Pi para enviar o áudio e o contexto recente à OpenAI. As legendas finalizadas são salvas na conversa.",
         title: "Modo de voz",
         info: "O modo de voz transcreve o que você diz e lê em voz alta as respostas do agente.",
         enabled: "Modo de voz",

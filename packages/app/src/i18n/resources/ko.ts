@@ -2393,6 +2393,7 @@ export const ko: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "음성 · {{speaker}}: {{text}}",
     captionYou: "나",
     actions: {
       interrupt: "음성 응답 중단",
@@ -2884,7 +2885,7 @@ export const ko: TranslationResources = {
       voiceMode: {
         gptLive: "GPT 음성",
         gptLiveHint:
-          "이 호스트의 Pi에 로그인된 ChatGPT 계정으로 통화 오디오를 OpenAI에 전송합니다. 에이전트 요청은 현재 대화에 남습니다.",
+          "Pi의 ChatGPT 로그인으로 통화 오디오와 최근 채팅 내용을 OpenAI에 보냅니다. 확정된 자막은 채팅에 저장됩니다.",
         title: "음성 모드",
         info: "음성 모드는 말한 내용을 텍스트로 옮기고 에이전트의 답변을 소리 내어 읽어 줍니다.",
         enabled: "음성 모드",

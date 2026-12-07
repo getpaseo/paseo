@@ -1,5 +1,9 @@
-import { expect, test } from "vitest";
-import { buildGptVoiceContext } from "./gpt-voice-context.js";
+import { expect, test, vi } from "vitest";
+import {
+  buildGptVoiceContext,
+  watchGptVoiceBriefings,
+  type GptVoiceBriefing,
+} from "./gpt-voice-context.js";
 
 test("seeds voice with recent messages and omits private intermediate rows", () => {
   const context = buildGptVoiceContext([
@@ -25,4 +29,53 @@ test("bounds the history and prefers the newest messages", () => {
   expect(context.map((item) => item.text).join("").length).toBeLessThanOrEqual(6000);
   expect(context.some((item) => item.text === "The oldest request.")).toBe(false);
   expect(context.at(-1)?.text).toBe("The latest request.");
+});
+
+test("includes saved voice turns in the next call and excludes unrelated notices", () => {
+  expect(
+    buildGptVoiceContext([
+      { type: "notification", level: "info", message: "Host restarted" },
+      {
+        type: "notification",
+        level: "info",
+        message: "A previous voice turn",
+        voiceTranscript: { speaker: "assistant" },
+      },
+    ]),
+  ).toEqual([{ role: "assistant", text: "A previous voice turn" }]);
+});
+
+test("coalesces changes and stops emitting after the call is aborted", async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    let change = () => {};
+    const unsubscribe = vi.fn();
+    const update = vi.fn();
+    const read = vi
+      .fn<() => Promise<GptVoiceBriefing>>()
+      .mockResolvedValue({ history: [], state: "working" });
+    watchGptVoiceBriefings({
+      subscribe: (changed) => {
+        change = changed;
+        return unsubscribe;
+      },
+      read,
+      update,
+      onError: vi.fn(),
+      signal: controller.signal,
+    });
+    change();
+    change();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({ history: [], state: "working" });
+    change();
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1548,7 +1548,46 @@ export class Session {
               limit: 256,
               direction: "tail",
             });
-            return buildGptVoiceContext(page.rows.map((row) => row.item));
+            const pending = this.agentManager.hasPendingPermissions(agentId);
+            const runState = this.hasActiveAgentRun(agentId) ? "working" : "idle";
+            return {
+              history: buildGptVoiceContext(page.rows.map((row) => row.item)),
+              state: pending ? "awaiting approval" : runState,
+            };
+          },
+          watchGptVoiceContext: (agentId, changed) =>
+            this.agentManager.subscribe(
+              (update) => {
+                if (update.type === "timeline_retirement") changed();
+                if (update.type !== "agent_stream") return;
+                switch (update.event.type) {
+                  case "turn_started":
+                  case "turn_completed":
+                  case "turn_failed":
+                  case "turn_canceled":
+                  case "permission_requested":
+                  case "permission_resolved":
+                    changed();
+                    break;
+                  case "timeline":
+                    if (
+                      update.seq &&
+                      (update.event.item.type === "user_message" ||
+                        update.event.item.type === "assistant_message")
+                    )
+                      changed();
+                    break;
+                }
+              },
+              { agentId, replayState: false },
+            ),
+          saveGptVoiceTranscript: async (agentId, { role, text }) => {
+            await this.agentManager.appendTimelineItem(agentId, {
+              type: "notification",
+              level: "info",
+              message: text,
+              voiceTranscript: { speaker: role },
+            });
           },
           runVoiceRequest: async (agentId, text, reportProgress) => {
             const unsubscribe = this.agentManager.subscribe(

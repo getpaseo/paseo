@@ -955,6 +955,7 @@ export interface NotificationItem {
   timestamp: Date;
   level: NotificationLevel;
   message: string;
+  voiceTranscript?: { speaker: "user" | "assistant" };
 }
 
 export interface CompactionItem {
@@ -1862,6 +1863,7 @@ function reduceTimelineEvent(
         timestamp,
         level: item.level,
         message: item.message,
+        ...(item.voiceTranscript ? { voiceTranscript: item.voiceTranscript } : {}),
       };
       return appendNotification(state, notification);
     }

@@ -896,6 +896,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("notification"),
     level: z.enum(["info", "warning", "error"]),
     message: z.string(),
+    voiceTranscript: z.object({ speaker: z.enum(["user", "assistant"]) }).optional(),
   }),
   z.object({
     type: z.literal("compaction"),

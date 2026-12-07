@@ -2349,6 +2349,7 @@ export const zhCN: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "语音 · {{speaker}}：{{text}}",
     captionYou: "你",
     actions: {
       interrupt: "打断语音回复",
@@ -2838,7 +2839,7 @@ export const zhCN: TranslationResources = {
       voiceMode: {
         gptLive: "GPT 语音",
         gptLiveHint:
-          "使用此主机上 Pi 的 ChatGPT 登录凭据将通话音频传输给 OpenAI。发给智能体的请求会保留在当前对话中。",
+          "使用 Pi 的 ChatGPT 登录将音频和近期聊天内容发送到 OpenAI。已完成的字幕会保存在聊天中。",
         title: "语音模式",
         info: "语音模式会转写你说的话，并朗读智能体的回复。",
         enabled: "语音模式",

@@ -1,4 +1,9 @@
-import type { GptVoiceHistoryItem } from "./gpt-voice-context.js";
+import {
+  watchGptVoiceBriefings,
+  type GptVoiceBriefing,
+  type GptVoiceHistoryItem,
+} from "./gpt-voice-context.js";
+import { captureGptVoiceTranscript } from "./gpt-voice-transcript.js";
 import { openDirectGptLive, openGptLive, type GptLiveCallbacks } from "./gpt-live.js";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
@@ -130,7 +135,9 @@ export interface VoiceSessionHost {
     options?: { requireVoiceSpeak?: boolean },
   ): Promise<ManagedAgent>;
   gptLiveEnabled?: () => boolean;
-  readGptVoiceContext?: (agentId: string) => Promise<GptVoiceHistoryItem[]>;
+  readGptVoiceContext?: (agentId: string) => Promise<GptVoiceBriefing>;
+  watchGptVoiceContext?: (agentId: string, changed: () => void) => () => void;
+  saveGptVoiceTranscript?: (agentId: string, item: GptVoiceHistoryItem) => Promise<void>;
   runVoiceRequest?: (agentId: string, text: string, reportProgress: () => void) => Promise<string>;
   sendSpokenInput(agentId: string, text: string): Promise<void>;
   interruptAgentIfRunning(agentId: string): Promise<void>;
@@ -376,7 +383,7 @@ export class VoiceSession {
       this.liveController = controller;
       try {
         await this.host.loadAgent(id);
-        const context = await this.host.readGptVoiceContext?.(id);
+        const briefing = await this.host.readGptVoiceContext?.(id);
         controller.signal.throwIfAborted();
         if (this.liveController !== controller) throw new Error("Voice call was superseded");
         const callbacks: GptLiveCallbacks = {
@@ -396,6 +403,12 @@ export class VoiceSession {
                 isLastChunk: true,
               },
             }),
+          onEvent: captureGptVoiceTranscript(
+            async (item) => {
+              await this.host.saveGptVoiceTranscript?.(id, item);
+            },
+            (err) => this.sessionLogger.warn({ err }, "Could not save GPT voice transcript"),
+          ),
           onProtocolError: (code) =>
             this.sessionLogger.warn({ code }, "GPT voice control event rejected"),
           disconnected: () => {
@@ -421,14 +434,15 @@ export class VoiceSession {
           },
         };
         const direct = sdpOffer
-          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal, context)
+          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal, briefing?.history)
           : undefined;
-        const call = direct ?? (await openGptLive(callbacks, controller.signal, context));
+        const call = direct ?? (await openGptLive(callbacks, controller.signal, briefing?.history));
         sdpAnswer = direct?.answer;
         if (this.liveController !== controller || controller.signal.aborted || this.closed) {
           call.close();
           throw new Error("Voice call ended");
         }
+        this.watchLiveChat(id, call.updateBriefing, controller.signal);
         this.liveCall = call;
         this.voiceModeAgentId = id;
         this.isVoiceMode = true;
@@ -449,6 +463,23 @@ export class VoiceSession {
           ...(sdpAnswer ? { sdpAnswer } : {}),
         },
       });
+  }
+
+  private watchLiveChat(
+    agentId: string,
+    update: (briefing: GptVoiceBriefing) => void,
+    signal: AbortSignal,
+  ): void {
+    const { readGptVoiceContext, watchGptVoiceContext } = this.host;
+    if (!readGptVoiceContext || !watchGptVoiceContext) return;
+    watchGptVoiceBriefings({
+      subscribe: (changed) => watchGptVoiceContext(agentId, changed),
+      read: () => readGptVoiceContext(agentId),
+      update,
+      signal,
+      onError: (err) =>
+        this.sessionLogger.warn({ err }, "Could not refresh GPT voice chat context"),
+    });
   }
 
   /**

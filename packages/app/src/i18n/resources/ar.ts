@@ -2376,6 +2376,7 @@ export const ar: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "صوت · {{speaker}}: {{text}}",
     captionYou: "أنت",
     actions: {
       interrupt: "مقاطعة الرد الصوتي",
@@ -2903,7 +2904,7 @@ export const ar: TranslationResources = {
       voiceMode: {
         gptLive: "صوت GPT",
         gptLiveHint:
-          "أرسل صوت المكالمة إلى OpenAI باستخدام تسجيل دخول Pi إلى ChatGPT على هذا المضيف. تبقى طلبات الوكيل في المحادثة الحالية.",
+          "يُستخدم تسجيل دخول Pi إلى ChatGPT لإرسال الصوت وسياق المحادثة الأخير إلى OpenAI. يُحفظ النص النهائي في المحادثة.",
         title: "وضع الصوت",
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",

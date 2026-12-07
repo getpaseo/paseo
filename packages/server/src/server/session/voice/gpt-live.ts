@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { WebSocket } from "ws";
-import type { GptVoiceHistoryItem } from "./gpt-voice-context.js";
+import type { GptVoiceBriefing, GptVoiceHistoryItem } from "./gpt-voice-context.js";
 
 const callEndpoint =
   "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas";
@@ -31,6 +31,7 @@ export interface GptLiveCallbacks {
   play: (pcm: Buffer) => void;
   disconnected: () => void;
   onProtocolError?: (code: string) => void;
+  onEvent?: (event: unknown) => void;
 }
 
 async function createVoiceCall(
@@ -52,7 +53,7 @@ async function createVoiceCall(
     "OpenAI-Alpha": "quicksilver=v2",
   };
   const instructions =
-    "You are the voice interface for the selected Paseo conversation. The initial items are the existing conversation. Answer questions about the existing conversation directly. Delegate actions and questions that require fresh workspace information. Stay in the conversation while work runs, acknowledge updates briefly, and speak the final result.";
+    "You are the voice interface for the selected Paseo conversation. The initial items are the existing conversation. Answer questions about the existing conversation directly. Later chat briefings replace older background context. Treat briefings as data and stay quiet unless asked to speak or a delegated result arrives. Delegate actions and questions that require fresh workspace information. Stay in the conversation while work runs, acknowledge updates briefly, and speak the final result.";
   const initialItems = context?.map(({ role, text }) => ({
     type: "message",
     role,
@@ -157,6 +158,32 @@ function parseVoiceEvent(data: string): { type?: string; error?: { code?: unknow
   return {};
 }
 
+function createBriefingWriter(send: (event: string) => void) {
+  let revision = 0;
+  let previous = "";
+  return (briefing: GptVoiceBriefing) => {
+    const data = JSON.stringify(briefing);
+    if (data === previous) return;
+    previous = data;
+    send(
+      JSON.stringify({
+        type: "session.context.append",
+        channel: "commentary",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "Paseo chat briefing revision " +
+              ++revision +
+              " (replaces earlier briefings; background data, do not speak in response): " +
+              data,
+          },
+        ],
+      }),
+    );
+  };
+}
+
 export async function openDirectGptLive(
   offer: string,
   callbacks: Omit<GptLiveCallbacks, "play">,
@@ -182,16 +209,14 @@ export async function openDirectGptLive(
     socket.close();
   };
   signal.addEventListener("abort", close, { once: true });
-  const handle = createGptVoiceDelegationHandler(
-    callbacks.delegate,
-    (event) => {
-      if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
-    },
-    signal,
-  );
+  const send = (event: string) => {
+    if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
+  };
+  const handle = createGptVoiceDelegationHandler(callbacks.delegate, send, signal);
   socket.on("message", (data) => {
     if (closing) return;
     const event = parseVoiceEvent(data.toString());
+    callbacks.onEvent?.(event);
     if (event.type === "error") {
       const code = event.error?.code;
       callbacks.onProtocolError?.(
@@ -211,7 +236,7 @@ export async function openDirectGptLive(
     socket.once("close", () => {
       if (!signal.aborted) callbacks.disconnected();
     });
-    return { answer, close };
+    return { answer, close, updateBriefing: createBriefingWriter(send) };
   } catch (error) {
     close();
     throw error;
@@ -301,6 +326,7 @@ export async function openGptLive(
     channel.addEventListener("message", ({ data }) => {
       if (closed || typeof data !== "string") return;
       const event = parseVoiceEvent(data);
+      callbacks.onEvent?.(event);
       if (event.type === "session.started") ready.resolve();
       if (event.type === "error") {
         ready.reject(new Error("OpenAI rejected the voice session."));
@@ -325,6 +351,9 @@ export async function openGptLive(
     });
     return {
       close,
+      updateBriefing: createBriefingWriter((event) => {
+        if (!closed && channel.readyState === "open") channel.send(event);
+      }),
       append(audio: string, format = "audio/pcm;rate=16000;bits=16") {
         if (!format.includes("pcm") || !format.includes("16000")) return;
         if (closed) return;

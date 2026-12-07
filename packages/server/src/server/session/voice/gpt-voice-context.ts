@@ -8,6 +8,11 @@ export interface GptVoiceHistoryItem {
   text: string;
 }
 
+export interface GptVoiceBriefing {
+  history: readonly GptVoiceHistoryItem[];
+  state: "working" | "awaiting approval" | "idle";
+}
+
 export function buildGptVoiceContext(items: readonly AgentTimelineItem[]): GptVoiceHistoryItem[] {
   const recent: GptVoiceHistoryItem[] = [];
   let remaining = MAX_CONTEXT_CHARS;
@@ -17,10 +22,10 @@ export function buildGptVoiceContext(items: readonly AgentTimelineItem[]): GptVo
     index--
   ) {
     const item = items[index];
-    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
-    const text = item.text.trim();
+    const message = contextItem(item);
+    if (!message) continue;
+    const { role, text } = message;
     if (!text) continue;
-    const role = item.type === "user_message" ? "user" : "assistant";
     const limit = Math.min(MAX_MESSAGE_CHARS, remaining);
     const excerpt =
       role === "assistant" ? "…" + text.slice(-(limit - 1)) : text.slice(0, limit - 1) + "…";
@@ -28,4 +33,60 @@ export function buildGptVoiceContext(items: readonly AgentTimelineItem[]): GptVo
     remaining -= Math.min(text.length, limit);
   }
   return recent;
+}
+
+function contextItem(item: AgentTimelineItem): GptVoiceHistoryItem | undefined {
+  if (item.type === "user_message") return { role: "user", text: item.text.trim() };
+  if (item.type === "assistant_message") return { role: "assistant", text: item.text.trim() };
+  if (item.type === "notification" && item.voiceTranscript)
+    return { role: item.voiceTranscript.speaker, text: item.message.trim() };
+  return undefined;
+}
+
+/** Coalesce provider timeline updates and publish only while the call owns the chat. */
+export function watchGptVoiceBriefings(options: {
+  subscribe: (changed: () => void) => () => void;
+  read: () => Promise<GptVoiceBriefing>;
+  update: (briefing: GptVoiceBriefing) => void;
+  onError: (error: unknown) => void;
+  signal: AbortSignal;
+}): void {
+  const { subscribe, read, update, onError, signal } = options;
+  if (signal.aborted) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reading = false;
+  let dirty = false;
+
+  const refresh = async () => {
+    timer = undefined;
+    reading = true;
+    dirty = false;
+    try {
+      const briefing = await read();
+      if (!signal.aborted) update(briefing);
+    } catch (error) {
+      if (!signal.aborted) onError(error);
+    } finally {
+      reading = false;
+      if (dirty) schedule();
+    }
+  };
+
+  function schedule() {
+    if (signal.aborted) return;
+    dirty = true;
+    if (timer || reading) return;
+    timer = setTimeout(() => void refresh(), 250);
+  }
+
+  const unsubscribe = subscribe(schedule);
+  signal.addEventListener(
+    "abort",
+    () => {
+      clearTimeout(timer);
+      unsubscribe();
+    },
+    { once: true },
+  );
+  schedule();
 }

@@ -2402,6 +2402,7 @@ export const ja: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "音声 · {{speaker}}: {{text}}",
     captionYou: "あなた",
     actions: {
       interrupt: "読み上げを中断",
@@ -2896,7 +2897,7 @@ export const ja: TranslationResources = {
       voiceMode: {
         gptLive: "GPT 音声",
         gptLiveHint:
-          "このホストの Pi の ChatGPT ログインを使って音声を OpenAI に送信します。エージェントへの依頼は現在の会話に残ります。",
+          "Pi の ChatGPT ログインを使って音声と最近の会話を OpenAI に送信します。確定した字幕はチャットに保存されます。",
         title: "ボイスモード",
         info: "ボイスモードは話した内容を文字起こしし、エージェントの返答を読み上げます。",
         enabled: "ボイスモード",
