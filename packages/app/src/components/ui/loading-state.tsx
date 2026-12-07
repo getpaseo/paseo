@@ -1,4 +1,4 @@
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { Theme } from "@/styles/theme";
@@ -9,17 +9,15 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 
 /**
- * A screen or pane waiting for its content. Every wait shows the same spinner in the same place,
- * so a wait that changes what it is waiting for changes only the words under it.
+ * A screen or pane waiting for its content. Shows one centered spinner with no visible text so
+ * switching between cache, host, and fill waits never shifts its position.
  */
 export function LoadingState({
-  title,
-  description,
+  accessibilityLabel,
   testID,
 }: {
-  /** What the wait is for. Leave it out while the wait is too short to read. */
-  title?: string;
-  description?: string;
+  /** What the wait is for, announced by screen readers only. */
+  accessibilityLabel?: string;
   testID?: string;
 }) {
   return (
@@ -27,14 +25,8 @@ export function LoadingState({
       <ThemedLoadingSpinner
         size="small"
         uniProps={foregroundMutedColorMapping}
-        accessibilityLabel={title}
+        accessibilityLabel={accessibilityLabel}
       />
-      {title ? (
-        <View style={styles.textStack}>
-          <Text style={styles.title}>{title}</Text>
-          {description ? <Text style={styles.description}>{description}</Text> : null}
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -44,23 +36,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: theme.spacing[3],
     paddingHorizontal: theme.spacing[6],
-  },
-  textStack: {
-    alignItems: "center",
-    gap: theme.spacing[2],
-    maxWidth: 520,
-  },
-  title: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-    textAlign: "center",
-  },
-  description: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    textAlign: "center",
   },
 }));

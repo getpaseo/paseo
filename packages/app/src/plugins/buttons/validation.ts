@@ -19,6 +19,22 @@ export function requireButtonId(value: string): string {
   return value;
 }
 
+/** Submenu page IDs joined on `/` must encode segments so arbitrary menu IDs (e.g. `a/b`) stay unique. */
+export function buttonPageId(key: number, path: readonly string[]): string {
+  return ["plugin-button", String(key), ...path.map((segment) => encodeURIComponent(segment))].join(
+    "/",
+  );
+}
+
+function requireMenuEntryId(value: string): string {
+  if (typeof value !== "string") {
+    throw new Error(`Invalid plugin button menu item id: ${String(value)}`);
+  }
+  const id = value.trim();
+  if (!id) throw new Error(`Invalid plugin button menu item id: ${value}`);
+  return id;
+}
+
 function optionalBoolean(value: boolean | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   if (typeof value !== "boolean")
@@ -61,13 +77,14 @@ function validateBehavior(
       return {
         kind: "menu",
         items: behavior.items.map((item) => {
-          requireButtonId(item.id);
-          if (ids.has(item.id)) throw new Error(`Duplicate plugin button menu item: ${item.id}`);
-          ids.add(item.id);
-          if (item.kind === "separator") return { ...item };
+          const id = requireMenuEntryId(item.id);
+          if (ids.has(id)) throw new Error(`Duplicate plugin button menu item: ${id}`);
+          ids.add(id);
+          if (item.kind === "separator") return { ...item, id };
           if (item.kind !== "item") throw new Error("Invalid plugin button menu entry");
           return {
             ...item,
+            id,
             icon: item.icon === undefined ? undefined : validation.parseIcon(item.icon),
             title: requireText(item.title, "menu item title", resolve),
             visible: optionalBoolean(item.visible, true),

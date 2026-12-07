@@ -3,7 +3,9 @@ import {
   contrastRatio,
   desaturateHexColor,
   hexColorWithAlpha,
+  isTranslucentHexColor,
   mixHexColors,
+  paintHexOver,
   parseHexColor,
   stepContrast,
 } from "./color";
@@ -116,5 +118,17 @@ describe("mixHexColors", () => {
     expect(mixHexColors("#000000", "#ffffff", 0)).toBe("#000000");
     expect(mixHexColors("#000000", "#ffffff", 1)).toBe("#ffffff");
     expect(mixHexColors("#000000", "#ffffff", 0.5)).toBe("#808080");
+  });
+});
+
+describe("paintHexOver", () => {
+  it("leaves opaque hexes unchanged and composites translucent hexes over the surface", () => {
+    expect(isTranslucentHexColor("#2f3534")).toBe(false);
+    expect(isTranslucentHexColor("#45475aff")).toBe(false);
+    expect(isTranslucentHexColor("#ffffff20")).toBe(true);
+    expect(paintHexOver("#161616", "#2f3534")).toBe("#2f3534");
+    expect(paintHexOver("#161616", "#45475aff")).toBe("#45475aff");
+    expect(paintHexOver("#161616", "#ffffff20")).toBe("#333333");
+    expect(paintHexOver("#000000", "#fff8")).toBe("#888888");
   });
 });

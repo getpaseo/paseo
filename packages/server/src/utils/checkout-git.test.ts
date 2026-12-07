@@ -43,7 +43,6 @@ import {
   pullCurrentBranch,
   pushCurrentBranch,
   resolveBranchCheckout,
-  resolveRepositoryDefaultBranch,
   parseWorktreeList,
   renameCurrentBranch,
   isPaseoWorktreePath,
@@ -51,6 +50,7 @@ import {
   warmCheckoutShortstatInBackground,
 } from "./checkout-git.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
+import { resolveRepositoryDefaultBranch } from "./worktree-base-ref.js";
 import { createForgeResolver } from "../services/forge-resolver.js";
 import { GitHubCommandError, GitHubCliMissingError } from "../services/github-service.js";
 import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
@@ -252,16 +252,22 @@ function setupRemoteTrackingMain(
   repoDir: string,
   tempDir: string,
   remoteName = "origin",
-): { remoteDir: string; cloneDir: string } {
+): { remoteDir: string; cloneUpstream: () => string } {
   const remoteDir = join(tempDir, "remote.git");
-  const cloneDir = join(tempDir, "upstream-clone");
   execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
   execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
   execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
-  execFileSync("git", ["clone", remoteDir, cloneDir]);
-  execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: cloneDir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: cloneDir });
-  return { remoteDir, cloneDir };
+
+  return {
+    remoteDir,
+    cloneUpstream() {
+      const cloneDir = join(tempDir, "upstream-clone");
+      execFileSync("git", ["clone", remoteDir, cloneDir]);
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: cloneDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: cloneDir });
+      return cloneDir;
+    },
+  };
 }
 
 function commitFile(cwd: string, path: string, content: string, message: string): void {
@@ -321,6 +327,31 @@ describe("checkout git utilities", () => {
     });
   });
 
+  it("resolves bare base changes to the remote and preserves explicit local choices", async () => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/change-base",
+      baseBranch: "refs/heads/main",
+      worktreeSlug: "change-base",
+      paseoHome,
+      runSetup: false,
+    });
+    const context = { paseoHome };
+    await expect(
+      setCheckoutBaseBranch({ cwd: worktree.worktreePath, baseRef: "main", context }),
+    ).resolves.toBe("refs/remotes/origin/main");
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/remotes/origin/main",
+    });
+    await expect(
+      setCheckoutBaseBranch({ cwd: worktree.worktreePath, baseRef: "refs/heads/main", context }),
+    ).resolves.toBe("refs/heads/main");
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/heads/main",
+    });
+  });
+
   it("lists exact local and all remote refs separately for the base picker", async () => {
     execFileSync("git", ["branch", "release"], { cwd: repoDir });
     execFileSync("git", ["update-ref", "refs/remotes/origin/release", "HEAD"], { cwd: repoDir });
@@ -369,6 +400,36 @@ describe("checkout git utilities", () => {
       url: "https://gitlab.com/group/proj/-/merge_requests/7",
       number: 7,
     });
+  });
+
+  it("targets the branch of a base on a remote whose name contains a slash", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    execFileSync("git", ["remote", "add", "team/company", remoteDir], { cwd: repoDir });
+    execFileSync("git", ["fetch", "team/company"], { cwd: repoDir });
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/team-pr",
+      baseBranch: "team/company/main",
+      worktreeSlug: "team-pr",
+      paseoHome,
+      runSetup: false,
+    });
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/remotes/team/company/main",
+    });
+    commitFile(worktree.worktreePath, "change.txt", "feature work\n", "feature");
+    const targets: string[] = [];
+    const adapter = createGitHubServiceForStatus(null);
+    adapter.createPullRequest = async ({ base }) => {
+      targets.push(base);
+      return { url: "https://github.com/getpaseo/paseo/pull/2", number: 2 };
+    };
+
+    await createPullRequest(worktree.worktreePath, { title: "Add thing", body: "desc" }, adapter, {
+      paseoHome,
+    });
+
+    expect(targets).toEqual(["main"]);
   });
 
   it("resolves a gitlab remote through the resolver and creates via the gitlab adapter", async () => {
@@ -983,7 +1044,7 @@ const x = 1;
     const metrics = stopGitCommandMetrics();
     const upstreamCountCommands = metrics.commands.filter(
       (command) =>
-        command.args[0] === "for-each-ref" && command.args.join(" ").includes("%(upstream)"),
+        command.args[0] === "for-each-ref" && command.args.join(" ").includes("%(upstream:track"),
     );
 
     expect(divergedStatus.isGit).toBe(true);
@@ -1270,7 +1331,8 @@ const x = 1;
   // Git decides whether a pull has something to pull. In a single-branch clone it pulls the one
   // fetched branch into a branch that has no upstream.
   it("pulls a branch with no upstream where git itself can pull", async () => {
-    const { remoteDir, cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { remoteDir, cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     const singleBranchDir = join(tempDir, "single-branch");
     execFileSync("git", [
       "clone",
@@ -1310,6 +1372,19 @@ const x = 1;
       execFileSync("git", ["push"], { cwd: cloneDir });
     }
 
+    it("compares a feature branch against the remote default when no local default exists", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+      execFileSync("git", ["branch", "-D", "main"], { cwd: repoDir });
+      commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        aheadBehind: { ahead: 1, behind: 0 },
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).toContain("feature.txt");
+    });
+
     it("pushes a branch that is ahead to its upstream", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
       commitFile(repoDir, "local.txt", "local\n", "local commit");
@@ -1330,7 +1405,8 @@ const x = 1;
     });
 
     it("pulls a branch that is behind from its upstream", async () => {
-      const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const cloneDir = cloneUpstream();
       pushRemoteCommits(cloneDir, 2);
       execFileSync("git", ["fetch", "doras-mono"], { cwd: repoDir });
 
@@ -1347,7 +1423,8 @@ const x = 1;
     });
 
     it("pulls and then pushes a branch that is both ahead and behind", async () => {
-      const { remoteDir, cloneDir } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const { remoteDir, cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "doras-mono");
+      const cloneDir = cloneUpstream();
       // Git refuses to pull a diverged branch until it is told how to reconcile it.
       execFileSync("git", ["config", "pull.rebase", "false"], { cwd: repoDir });
       pushRemoteCommits(cloneDir, 2);
@@ -1751,7 +1828,8 @@ const x = 1;
   });
 
   it("does not report incoming additions when the base branch is behind its remote", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "file.txt", "remote one\nremote two\n", "remote update");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1762,7 +1840,8 @@ const x = 1;
   });
 
   it("does not report incoming deletions when the base branch is behind its remote", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "file.txt", "", "remote deletion");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1782,7 +1861,8 @@ const x = 1;
   });
 
   it("uses the merge-base for shortstat when the base branch diverged from its remote", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "file.txt", "remote one\nremote two\n", "remote update");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1794,7 +1874,8 @@ const x = 1;
   });
 
   it("keeps base branch divergence pointed at local work when the remote has more commits", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "remote-one.txt", "remote one\n", "remote update one");
     commitFile(cloneDir, "remote-two.txt", "remote two\n", "remote update two");
     execFileSync("git", ["push"], { cwd: cloneDir });
@@ -1808,7 +1889,8 @@ const x = 1;
 
   it("reports only working tree changes when the base branch is behind", async () => {
     commitFile(repoDir, "tracked.txt", "tracked base\n", "add tracked file");
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     commitFile(cloneDir, "incoming.txt", "incoming\n", "remote incoming");
     execFileSync("git", ["push"], { cwd: cloneDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -1820,7 +1902,8 @@ const x = 1;
   });
 
   it("keeps feature shortstat scoped to feature changes when the base remote is ahead", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     commitFile(repoDir, "feature.txt", "feature\n", "feature update");
     execFileSync("git", ["checkout", "main"], { cwd: cloneDir });
@@ -1834,7 +1917,8 @@ const x = 1;
   });
 
   it("does not report incoming base changes when a feature branch has no local work beyond merge-base", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     execFileSync("git", ["checkout", "main"], { cwd: cloneDir });
     commitFile(cloneDir, "incoming.txt", "incoming\n", "remote incoming");
@@ -1907,7 +1991,8 @@ const x = 1;
   });
 
   it("uses the remote-only base branch as the feature shortstat comparison", async () => {
-    const { cloneDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const cloneDir = cloneUpstream();
     execFileSync("git", ["remote", "set-head", "origin", "main"], { cwd: repoDir });
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     commitFile(repoDir, "feature.txt", "feature\n", "feature update");
@@ -2536,6 +2621,9 @@ const x = 1;
   });
 
   it("rejects merging a branch into its own same-named remote base", async () => {
+    execFileSync("git", ["remote", "add", "origin", "https://example.invalid/repo.git"], {
+      cwd: repoDir,
+    });
     execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: repoDir });
     await expect(mergeToBase(repoDir, { baseRef: "refs/remotes/origin/main" })).rejects.toThrow(
       "Cannot merge a branch into itself",
@@ -3547,6 +3635,29 @@ const x = 1;
     });
   });
 
+  it("adds the tracked fork owner to a branch hint recorded before the first push", async () => {
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/repo.git"], {
+      cwd: repoDir,
+    });
+    execFileSync("git", ["remote", "add", "fork", "https://github.com/contributor/repo.git"], {
+      cwd: repoDir,
+    });
+    const workspaceDir = join(paseoHome, "worktrees", "repo", "first-push");
+    mkdirSync(join(paseoHome, "worktrees", "repo"), { recursive: true });
+    execFileSync("git", ["worktree", "add", "-b", "feature", workspaceDir], { cwd: repoDir });
+    await writePaseoWorktreeMetadata(workspaceDir, {
+      baseRefName: "main",
+      changeRequestLookupTarget: { headRef: "feature", localBranchName: "feature" },
+    });
+    execFileSync("git", ["config", "branch.feature.remote", "fork"], { cwd: repoDir });
+    execFileSync("git", ["config", "branch.feature.merge", "refs/heads/feature"], { cwd: repoDir });
+
+    expect(await readPullRequestLookupTargetFromFacts(workspaceDir, paseoHome)).toMatchObject({
+      headRef: "feature",
+      headRepositoryOwner: "contributor",
+    });
+  });
+
   it("does not replace a managed branch pin from shared push config", async () => {
     execFileSync("git", ["branch", "feature/pinned"], { cwd: repoDir });
     execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/repo.git"], {
@@ -4533,6 +4644,204 @@ const x = 1;
     });
 
     await expect(resolveRepositoryDefaultBranch(repoDir)).resolves.toBe("main");
+  });
+
+  it("compares a local checkout against the default branch new worktrees start from", async () => {
+    execFileSync("git", ["branch", "-m", "main", "trunk"], { cwd: repoDir });
+    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+    commitFile(repoDir, "feature.txt", "feature\n", "feature");
+
+    expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+      baseRef: "trunk",
+      aheadBehind: { ahead: 1, behind: 0 },
+    });
+
+    execFileSync("git", ["checkout", "trunk"], { cwd: repoDir });
+    __resetCheckoutShortstatCacheForTests();
+    expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+      baseRef: "trunk",
+      aheadBehind: null,
+    });
+  });
+
+  // New Workspace preselects the default the daemon reports, and Git actions read whether the
+  // checkout is on its base from the daemon instead of parsing refs.
+  describe("the base a checkout reports", () => {
+    it("reports the repository default while the checkout sits on a feature branch", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        currentBranch: "feature",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: null, isCurrent: false },
+      });
+
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: null, isCurrent: true },
+      });
+    });
+
+    it("recognizes a worktree checked out on the default branch as on its base", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repoDir });
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "on-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+      const feature = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        branchName: "feature",
+        baseBranch: "main",
+        worktreeSlug: "feature",
+        paseoHome,
+      });
+
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        defaultBaseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+      });
+      expect(await getCheckoutStatus(feature.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "feature",
+        baseRefExact: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      });
+    });
+
+    it("reports a branch that only shares its name with a remote base as off base", async () => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--unset-upstream", "main"], { cwd: repoDir });
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "untracked-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        currentBranch: "main",
+        baseRefExact: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      });
+    });
+
+    // A fork whose local main tracks upstream/main. Origin holds main as it was when the fork
+    // was made, and upstream has moved on. The checkout sits on a feature branch off old main.
+    function setupForkOnFeatureBranch(): void {
+      const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
+      const cloneDir = cloneUpstream();
+      execFileSync("git", ["remote", "add", "origin", join(tempDir, "fork.git")], {
+        cwd: repoDir,
+      });
+      execFileSync("git", ["update-ref", "refs/remotes/origin/main", "refs/heads/main"], {
+        cwd: repoDir,
+      });
+      commitFile(cloneDir, "upstream.txt", "upstream\n", "upstream moved on");
+      execFileSync("git", ["push"], { cwd: cloneDir });
+      execFileSync("git", ["fetch", "upstream"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+      commitFile(repoDir, "feature.txt", "feature\n", "feature");
+    }
+
+    it("compares a fork's checkout against the upstream its default branch tracks", async () => {
+      setupForkOnFeatureBranch();
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 1, behind: 1 },
+        baseRefBranch: { branch: "main", remote: null, isCurrent: false },
+      });
+
+      const onMain = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        worktreeSlug: "fork-main",
+        source: { kind: "checkout-branch", branchName: "main" },
+        paseoHome,
+      });
+      expect(await getCheckoutStatus(onMain.worktreePath, { paseoHome })).toMatchObject({
+        baseRefExact: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: true },
+      });
+    });
+
+    it("updates a fork's checkout from the upstream it compares against", async () => {
+      setupForkOnFeatureBranch();
+
+      await mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: true });
+
+      expect(existsSync(join(repoDir, "upstream.txt"))).toBe(true);
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        aheadBehind: { ahead: 2, behind: 0 },
+      });
+    });
+
+    it("compares and updates against the default it selected when main tracks another remote", async () => {
+      setupForkOnFeatureBranch();
+      // Only upstream advertises a default branch, while local main tracks origin.
+      execFileSync("git", ["remote", "set-head", "upstream", "main"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 1, behind: 1 },
+      });
+
+      await mergeFromBase(repoDir, { baseRef: "main", requireCleanTarget: true });
+
+      expect(existsSync(join(repoDir, "upstream.txt"))).toBe(true);
+      const diff = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+      expect(diff.diff).not.toContain("upstream.txt");
+      expect(diff.diff).toContain("feature.txt");
+    });
+
+    it("compares the default branch and a detached checkout against the default it selected", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync("git", ["remote", "set-head", "upstream", "main"], { cwd: repoDir });
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+      execFileSync("git", ["merge", "--ff-only", "upstream/main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+      const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
+      expect(await getCheckoutShortstat(repoDir, { paseoHome, facts }, { force: true })).toBeNull();
+
+      execFileSync("git", ["checkout", "--detach"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+      });
+      expect((await getCheckoutDiff(repoDir, { mode: "base" })).diff).not.toContain("upstream.txt");
+    });
+
+    it("keeps origin when a fork's diff names origin/main", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync("git", ["merge", "--no-edit", "upstream/main"], { cwd: repoDir });
+
+      const againstOrigin = await getCheckoutDiff(repoDir, {
+        mode: "base",
+        baseRef: "origin/main",
+      });
+      const againstMain = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+
+      expect(againstOrigin.diff).toContain("upstream.txt");
+      expect(againstMain.diff).not.toContain("upstream.txt");
+      expect(againstMain.diff).toContain("feature.txt");
+    });
   });
 
   it("merges to stored baseRefName when baseRef is not provided", async () => {

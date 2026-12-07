@@ -230,3 +230,111 @@ describe("Android Bold text opt-out", () => {
     expect(exp.plugins).toContain("withAndroidIgnoreBoldText");
   }, 30_000);
 });
+
+describe("app icons", () => {
+  it("copies the iOS Icon Composer bundle during prebuild", async () => {
+    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+    const prevCwd = process.cwd();
+    const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
+    try {
+      symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
+      mkdirSync(join(root, "ios/Paseo.xcodeproj"), { recursive: true });
+      mkdirSync(join(root, "ios/Paseo"), { recursive: true });
+      writeFileSync(join(root, "ios/Paseo/AppDelegate.swift"), "import Expo\n");
+      writeFileSync(join(root, "ios/Paseo/Paseo-Bridging-Header.h"), "");
+      writeFileSync(join(root, "ios/Podfile"), "");
+      writeFileSync(join(root, "ios/Podfile.properties.json"), "{}");
+
+      const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
+      expect(exp.ios?.icon).toBe("./assets/images/Paseo.icon");
+      expect(exp.icon).toBe("./assets/images/icon.png");
+      exp.mods = { ios: { dangerous: exp.mods.ios.dangerous } };
+      process.chdir(root);
+      await compileModsAsync(exp, {
+        projectRoot: root,
+        platforms: ["ios"],
+        assertMissingModProviders: false,
+      });
+
+      const copiedBundle = join(root, "ios/Paseo/Paseo.icon");
+      const iconJson = JSON.parse(readFileSync(join(copiedBundle, "icon.json"), "utf8"));
+      const layer = iconJson.groups?.[0]?.layers?.[0]?.["image-name"];
+      expect(layer).toBe("butterfly.svg");
+      expect(existsSync(join(copiedBundle, "Assets", layer))).toBe(true);
+      expect(existsSync(resolve(__dirname, exp.icon as string))).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("generates Android adaptive foreground, monochrome, and background icon resources during prebuild", async () => {
+    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+    const prevCwd = process.cwd();
+    const root = mkdtempSync(join(tmpdir(), "paseo-android-icons-"));
+    try {
+      symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
+      mkdirSync(join(root, "android/app/src/main/res/values"), { recursive: true });
+      mkdirSync(join(root, "android/app/src/main/java/sh/paseo"), { recursive: true });
+      writeFileSync(
+        join(root, "android/app/src/main/res/values/colors.xml"),
+        "<resources></resources>\n",
+      );
+      writeFileSync(join(root, "android/app/proguard-rules.pro"), "");
+      writeFileSync(
+        join(root, "android/app/src/main/java/sh/paseo/MainApplication.kt"),
+        "package sh.paseo\nclass MainApplication\n",
+      );
+
+      const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
+      exp.mods = {
+        android: {
+          colors: exp.mods.android.colors,
+          dangerous: exp.mods.android.dangerous,
+        },
+      };
+      process.chdir(root);
+      await compileModsAsync(exp, {
+        projectRoot: root,
+        platforms: ["android"],
+        assertMissingModProviders: false,
+      });
+
+      const resDir = join(root, "android/app/src/main/res");
+      const colorsXml = readFileSync(join(resDir, "values/colors.xml"), "utf8");
+      expect(colorsXml).toContain('<color name="iconBackground">#000000</color>');
+
+      for (const file of ["ic_launcher.xml", "ic_launcher_round.xml"]) {
+        const xml = readFileSync(join(resDir, "mipmap-anydpi-v26", file), "utf8");
+        expect(xml).toContain('<background android:drawable="@color/iconBackground"/>');
+        expect(xml).toContain('<foreground android:drawable="@mipmap/ic_launcher_foreground"/>');
+        expect(xml).toContain('<monochrome android:drawable="@mipmap/ic_launcher_monochrome"/>');
+      }
+
+      expect(existsSync(join(resDir, "mipmap-xxxhdpi/ic_launcher_foreground.webp"))).toBe(true);
+      expect(existsSync(join(resDir, "mipmap-xxxhdpi/ic_launcher_monochrome.webp"))).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("declares separate any and maskable PWA icons that exist on disk", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const manifest = JSON.parse(readFileSync(resolve(__dirname, "public/manifest.json"), "utf8"));
+    const purposes = manifest.icons.map((icon: { purpose: string }) => icon.purpose);
+    expect(purposes).toContain("any");
+    expect(purposes).toContain("maskable");
+    expect(purposes).not.toContain("any maskable");
+    for (const icon of manifest.icons) {
+      expect(existsSync(resolve(__dirname, "public", icon.src.replace(/^\//, "")))).toBe(true);
+    }
+  });
+});

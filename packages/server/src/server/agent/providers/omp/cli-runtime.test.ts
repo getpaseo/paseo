@@ -732,6 +732,24 @@ describe("OMP CLI runtime", () => {
     await expect(session.abort()).resolves.toBeUndefined();
   });
 
+  test("abort without Stop ownership preserves the configured RPC timeout", async () => {
+    vi.useFakeTimers();
+    const child = createOmpChild();
+    const session = await createRuntime(child, [], { requestTimeoutMs: 100 }).startSession({
+      cwd: "/workspace/project",
+    });
+    try {
+      const result = expect(session.abort()).rejects.toThrow(
+        "phase=abort elapsedMs=100 timeoutMs=100",
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
   test("abort resolves when the OMP process exits while the abort is in flight", async () => {
     const child = createOmpChild();
     const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });

@@ -12,7 +12,7 @@ import { useDraftStore } from "@/stores/draft-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { createPluginClientStateSource } from "../client-state/source";
 import { buildPluginCommandCenterContributions } from "../command-center/contributions";
-import { publishFocusedAgent } from "../focused-agent";
+import { publishPluginLocation } from "../location";
 import type { InstalledPlugin } from "../types";
 import { pluginComposersSource } from "./source";
 
@@ -46,9 +46,12 @@ function plugin(): InstalledPlugin {
     sidebarViews: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [
@@ -119,7 +122,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  publishFocusedAgent(null);
+  publishPluginLocation(null);
   useSessionStore.getState().clearSession(serverId);
 });
 
@@ -139,17 +142,17 @@ describe("a plugin's composers by reference", () => {
     });
     expect(source.resolve({ focused: true })).toEqual([]);
 
-    publishFocusedAgent({ serverId, agentId: "agent-1" });
+    publishPluginLocation({ serverId, workspaceId: "workspace-1", agentId: "agent-1" });
     const [focused] = source.resolve({ focused: true });
     expect(focused?.context).toBe("agent");
     expect(notified).toBeGreaterThan(0);
 
     // Leaving the workspace for a plugin screen or New workspace publishes no agent.
-    publishFocusedAgent(null);
+    publishPluginLocation(null);
     expect(source.resolve({ focused: true })).toEqual([]);
 
     // Another host's focused agent is not this plugin's.
-    publishFocusedAgent({ serverId: "host-2", agentId: "agent-1" });
+    publishPluginLocation({ serverId: "host-2", workspaceId: "workspace-1", agentId: "agent-1" });
     expect(source.resolve({ focused: true })).toEqual([]);
     stop();
   });
@@ -365,6 +368,10 @@ describe("a Command Center item reaching an agent's composer by id", () => {
     ];
     const reported: unknown[] = [];
     const [item] = buildPluginCommandCenterContributions({
+      shortcutKeys: () => null,
+      pluginName: (pluginId) => pluginId,
+      canDispatch: () => true,
+      dispatch() {},
       plugins: [installed],
       state: createPluginClientStateSource(serverId),
       workspaceId: "workspace-1",

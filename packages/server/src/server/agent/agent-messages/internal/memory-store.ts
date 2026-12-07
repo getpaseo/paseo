@@ -1,7 +1,9 @@
 import type { AgentMessageQueueStore, PersistedQueuedMessage } from "../store.js";
 import {
   assertValidRecipientId,
+  clearHeldInQueue,
   clearQueue,
+  clearUrgencyInQueue,
   cloneQueuedMessage,
   createEmptyRecipientQueueState,
   createKeyedSerializer,
@@ -61,6 +63,9 @@ export function createMemoryAgentMessageQueueStore(): AgentMessageQueueStore {
     revertDispatching: (recipientId, ids) =>
       mutate(recipientId, (current) => revertDispatchingInQueue(current, ids)),
     markHeld: (recipientId) => mutate(recipientId, (current) => markHeldInQueue(current)),
+    clearHeld: (recipientId) => mutate(recipientId, (current) => clearHeldInQueue(current)),
+    clearUrgency: (recipientId, ids) =>
+      mutate(recipientId, (current) => clearUrgencyInQueue(current, ids)),
     promote: (recipientId, targetId, urgency) =>
       mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),

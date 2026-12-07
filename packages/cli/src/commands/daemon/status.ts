@@ -11,7 +11,11 @@ import {
   resolveConfigFromPersisted,
   getMainListenAddress,
 } from "@getpaseo/server/configuration";
-import { connectToDaemon, buildDaemonConnectionCommandError } from "../../utils/client.js";
+import {
+  connectToDaemon,
+  defaultConnectTimeout,
+  buildDaemonConnectionCommandError,
+} from "../../utils/client.js";
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
@@ -57,12 +61,17 @@ async function probeDaemonStatus(
   instance: Awaited<ReturnType<typeof readDaemonInstance>>,
   local: Record<string, unknown>,
 ) {
+  const timeout = defaultConnectTimeout(target, 1_500);
   let connectedDaemon = "unreachable";
   let note: string | undefined;
   let live: Record<string, unknown> = {};
   let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
   try {
-    client = await connectToDaemon({ target, instance: instance ?? undefined, timeout: 1_500 });
+    client = await connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout,
+    });
   } catch (error) {
     const failure = buildDaemonConnectionCommandError({ target, error });
     if (target.kind === "endpoint") throw failure;
@@ -74,7 +83,7 @@ async function probeDaemonStatus(
   if (!client) return { connectedDaemon, note };
   try {
     let requestError: unknown;
-    const status = await client.getDaemonStatus({ timeout: 1_500 }).catch((error: unknown) => {
+    const status = await client.getDaemonStatus({ timeout }).catch((error: unknown) => {
       requestError = error;
       return null;
     });
@@ -110,6 +119,7 @@ async function probeDaemonStatus(
         tailscale: status.tailscale,
         extraListeners: status.extraListeners,
         ...(status.terminalsUnavailable ? { terminals: status.terminalsUnavailable } : {}),
+        terminalCleanupUnconfirmed: status.terminalCleanupUnconfirmed,
       };
     }
   } finally {

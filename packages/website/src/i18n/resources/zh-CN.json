@@ -942,7 +942,17 @@
         "viewSource": "查看源代码",
         "viewOnNpm": "在 npm 查看",
         "sponsor": "赞助作者",
-        "sponsorOnGitHub": "在 GitHub 赞助"
+        "sponsorOnGitHub": "在 GitHub 赞助",
+        "sponsorPlatforms": {
+          "github": "在 GitHub 赞助",
+          "kofi": "在 Ko-fi 支持",
+          "buymeacoffee": "Buy Me a Coffee",
+          "opencollective": "在 Open Collective 赞助",
+          "patreon": "在 Patreon 支持",
+          "polar": "在 Polar 赞助",
+          "liberapay": "在 Liberapay 捐赠",
+          "paypal": "通过 PayPal 捐赠"
+        }
       },
       "details": {
         "title": "详情",

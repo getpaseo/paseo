@@ -271,4 +271,52 @@ describe("Provider protocol evolvability", () => {
   it("still rejects a malformed event of a known kind", () => {
     expect(() => parseProviderEvent({ type: "session.turn", sessionId: "session-1" })).toThrow();
   });
+
+  it("preserves explicit permissionTier on catalog and session modes", () => {
+    const modes = [
+      {
+        id: "plan",
+        label: "Plan",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning" as const,
+      },
+      {
+        id: "auto",
+        label: "Auto",
+        colorTier: "moderate",
+        permissionTier: "dangerous" as const,
+        isUnattended: false,
+      },
+      {
+        id: "full-access",
+        label: "Full access",
+        colorTier: "dangerous",
+        permissionTier: "dangerous" as const,
+        isUnattended: true,
+      },
+    ];
+    const catalogEvent: ProviderEvent = {
+      type: "catalog",
+      requestId: "catalog-1",
+      catalog: { models: [], modes },
+    };
+    const configEvent: ProviderEvent = {
+      type: "session.config",
+      sessionId: "session-1",
+      config: { models: [], modes, thinkingOptions: [] },
+    };
+
+    expect(ProviderEventSchema.parse(catalogEvent)).toEqual(catalogEvent);
+    expect(ProviderEventSchema.parse(configEvent)).toEqual(configEvent);
+    expect(
+      ProviderEventSchema.safeParse({
+        type: "catalog",
+        requestId: "catalog-2",
+        catalog: {
+          models: [],
+          modes: [{ id: "bad", label: "Bad", permissionTier: "unrestricted" }],
+        },
+      }).success,
+    ).toBe(false);
+  });
 });
