@@ -1045,6 +1045,94 @@ test("Git observation targets exclude archived records without hydrating app des
   ]);
 });
 
+test("listObservationTargets orders non-background, pinned, and most recently updated workspaces first without hydrating app data", async () => {
+  const workspace = (
+    id: string,
+    overrides: Partial<PersistedWorkspaceRecord> = {},
+  ): PersistedWorkspaceRecord => ({
+    workspaceId: id,
+    projectId: "active",
+    cwd: `/workspace/${id}`,
+    kind: "worktree",
+    title: null,
+    branch: id,
+    worktreeRoot: `/workspace/${id}`,
+    baseBranch: "main",
+    isPaseoOwnedWorktree: true,
+    mainRepoRoot: "/workspace/active",
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-01T00:00:00.000Z",
+    archivedAt: null,
+    autoArchivedChangeRequestUrl: null,
+    pinnedAt: null,
+    metadata: {},
+    background: false,
+    ...overrides,
+  });
+  const project: PersistedProjectRecord = {
+    projectId: "active",
+    rootPath: "/workspace/active",
+    kind: "git",
+    displayName: "active",
+    customName: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    archivedAt: null,
+  };
+  const unexpectedHydration = async (): Promise<never> => {
+    throw new Error("Watcher reconciliation hydrated app data");
+  };
+  const directory = new WorkspaceDirectory({
+    getArchivingAt: () => null,
+    logger: createTestLogger(),
+    projectRegistry: { list: async () => [project] },
+    workspaceRegistry: {
+      get: async () => null,
+      // Registry order is oldest-first creation order.
+      listActive: async () => [
+        workspace("oldest", {
+          createdAt: "2026-08-01T00:00:00.000Z",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+        }),
+        workspace("bg-newest-pinned", {
+          background: true,
+          pinnedAt: "2026-12-07T00:00:00.000Z",
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+        }),
+        workspace("pinned-older", {
+          pinnedAt: "2026-09-01T00:00:00.000Z",
+          createdAt: "2026-09-01T00:00:00.000Z",
+          updatedAt: "2026-09-01T00:00:00.000Z",
+        }),
+        workspace("middle", {
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-01T00:00:00.000Z",
+        }),
+        workspace("newest", {
+          createdAt: "2026-12-06T00:00:00.000Z",
+          updatedAt: "2026-12-06T00:00:00.000Z",
+        }),
+      ],
+    },
+    listAgentPayloads: unexpectedHydration,
+    workspaceLastUserMessageTimes: unexpectedHydration,
+    listProviderSubagentActivity: unexpectedHydration,
+    listTerminalActivityContributions: unexpectedHydration,
+    resolveWorkspaceName: (w) => resolveWorkspaceDisplayName(w),
+    buildWorkspaceDescriptor: unexpectedHydration,
+    isProviderVisibleToClient: () => true,
+  });
+
+  expect((await directory.listObservationTargets()).map((target) => target.id)).toEqual([
+    "pinned-older",
+    "newest",
+    "middle",
+    "oldest",
+    "bg-newest-pinned",
+  ]);
+});
+
 test("workspace sort times retain the latest human prompt after its agent is archived", async () => {
   const scenario = new WorkspaceStatus();
   scenario.hasRootAgent({
