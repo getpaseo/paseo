@@ -396,12 +396,21 @@ export function createSpeechService(
   });
 
   const computeReadinessSnapshot = (): SpeechReadinessSnapshot => {
-    const realtimeVoice = buildRealtimeVoiceReadiness({
-      providers,
-      turnDetectionService,
-      sttService,
-      ttsService,
-    });
+    const realtimeVoice: SpeechReadinessState = speechConfig?.gptLive
+      ? {
+          enabled: true,
+          available: true,
+          reasonCode: "ready",
+          message: "GPT voice is ready.",
+          retryable: false,
+          missingModelIds: [],
+        }
+      : buildRealtimeVoiceReadiness({
+          providers,
+          turnDetectionService,
+          sttService,
+          ttsService,
+        });
     const dictation = buildDictationReadiness({
       providers,
       dictationSttService,

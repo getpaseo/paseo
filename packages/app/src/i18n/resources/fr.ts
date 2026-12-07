@@ -2925,6 +2925,9 @@ export const fr: TranslationResources = {
         enabledHint: "Parlez dans la zone de message au lieu de taper",
       },
       voiceMode: {
+        gptLive: "Voix GPT",
+        gptLiveHint:
+          "Transmettez l’audio à OpenAI avec la connexion ChatGPT de Pi sur cet hôte. Les demandes à l’agent restent dans la conversation en cours.",
         title: "Mode vocal",
         info: "Le mode vocal transcrit ce que vous dites et lit à voix haute les réponses de l'agent.",
         enabled: "Mode vocal",

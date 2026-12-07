@@ -2908,6 +2908,9 @@ export const ptBR: TranslationResources = {
         enabledHint: "Fale na caixa de mensagem em vez de digitar",
       },
       voiceMode: {
+        gptLive: "Voz do GPT",
+        gptLiveHint:
+          "Envie o áudio para a OpenAI com o login do ChatGPT usado pelo Pi neste host. Os pedidos ao agente ficam na conversa atual.",
         title: "Modo de voz",
         info: "O modo de voz transcreve o que você diz e lê em voz alta as respostas do agente.",
         enabled: "Modo de voz",

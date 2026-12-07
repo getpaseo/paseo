@@ -561,6 +561,17 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
     const unsubVoiceInputState = client.on("voice_input_state", (message) => {
       if (message.type !== "voice_input_state") return;
+      const state = voiceRuntime?.getSnapshot();
+      if (
+        voiceRuntime &&
+        state?.activeServerId === serverId &&
+        message.payload.endedAgentId &&
+        state.activeAgentId === message.payload.endedAgentId
+      ) {
+        void voiceRuntime
+          .stopVoice()
+          .catch((error) => console.warn("[Voice] Unable to stop call", error));
+      }
       voiceRuntime?.onServerSpeechStateChanged(serverId, message.payload.isSpeaking);
     });
 

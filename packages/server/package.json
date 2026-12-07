@@ -181,6 +181,9 @@
     "tsx": "^4.6.0",
     "vitest": "^4.1.6"
   },
+  "optionalDependencies": {
+    "@roamhq/wrtc": "^0.10.0"
+  },
   "overrides": {
     "lightningcss": "1.30.1"
   },

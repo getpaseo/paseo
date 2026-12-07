@@ -1,3 +1,4 @@
+import { isVoiceModeEnabled } from "./speech/speech-config-resolver.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -1534,6 +1535,17 @@ export class Session {
             }),
           reloadAgentSession: (agentId, overrides, reloadOptions) =>
             this.agentManager.reloadAgentSession(agentId, overrides, reloadOptions),
+          gptLiveEnabled: () => {
+            const persisted = this.daemonConfigStore.get();
+            return (
+              persisted.features?.voiceMode?.gptLive === true &&
+              isVoiceModeEnabled({ env: process.env, persisted })
+            );
+          },
+          runVoiceRequest: async (agentId, text) => {
+            const result = await this.agentManager.runAgent(agentId, text);
+            return result.canceled ? "The agent turn was canceled." : result.finalText;
+          },
           sendSpokenInput: async (agentId, text) => {
             await this.handleSendAgentMessage(
               agentId,

@@ -66,17 +66,24 @@ function firstSpeechDefinedValue<T>(values: Array<T | null | undefined>): T | un
   return undefined;
 }
 
-function buildFeatureProviderInputs(params: {
+export function isVoiceModeEnabled(params: {
   env: NodeJS.ProcessEnv;
-  persisted: PersistedConfig;
-}): Record<keyof RequestedSpeechProviders, FeatureProviderInputs> {
-  const voiceModeEnabled = resolveOptionalBooleanFlag(
+  persisted: { features?: { voiceMode?: { enabled?: boolean } } };
+}): boolean {
+  return resolveOptionalBooleanFlag(
     firstSpeechDefinedValue<string | boolean>([
       params.env.PASEO_VOICE_MODE_ENABLED,
       params.persisted.features?.voiceMode?.enabled,
     ]),
     VOICE_MODE_ENABLED_BY_DEFAULT,
   );
+}
+
+function buildFeatureProviderInputs(params: {
+  env: NodeJS.ProcessEnv;
+  persisted: PersistedConfig;
+}): Record<keyof RequestedSpeechProviders, FeatureProviderInputs> {
+  const voiceModeEnabled = isVoiceModeEnabled(params);
   return {
     dictationStt: {
       configuredValue: firstSpeechDefinedValue<string>([
@@ -163,6 +170,12 @@ export function resolveSpeechConfig(params: {
     persisted: params.persisted,
   });
 
+  const gptLive =
+    params.persisted.features?.voiceMode?.gptLive === true && providers.voiceStt.enabled === true;
+  if (gptLive) {
+    for (const site of [providers.voiceStt, providers.voiceTts, providers.voiceTurnDetection])
+      site.enabled = false;
+  }
   const local = resolveLocalSpeechConfig({
     paseoHome: params.paseoHome,
     env: params.env,
@@ -179,6 +192,7 @@ export function resolveSpeechConfig(params: {
   return {
     openai,
     speech: {
+      gptLive,
       providers,
       localModelsDir: local.modelsDir,
       sttLanguages: local.sttLanguages,

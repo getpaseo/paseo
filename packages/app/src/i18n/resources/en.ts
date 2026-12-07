@@ -3018,6 +3018,9 @@ export const en = {
       },
       voiceMode: {
         title: "Voice mode",
+        gptLive: "GPT voice",
+        gptLiveHint:
+          "Stream call audio to OpenAI using Pi’s ChatGPT sign-in on this host. Agent requests stay in the current conversation.",
         info: "Voice mode transcribes what you say and reads agent replies aloud.",
         enabled: "Voice mode",
         enabledHint: "Talk with your agents hands-free",

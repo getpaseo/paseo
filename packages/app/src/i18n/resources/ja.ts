@@ -2892,6 +2892,9 @@ export const ja: TranslationResources = {
         enabledHint: "入力する代わりにメッセージ欄に話しかけます",
       },
       voiceMode: {
+        gptLive: "GPT 音声",
+        gptLiveHint:
+          "このホストの Pi の ChatGPT ログインを使って音声を OpenAI に送信します。エージェントへの依頼は現在の会話に残ります。",
         title: "ボイスモード",
         info: "ボイスモードは話した内容を文字起こしし、エージェントの返答を読み上げます。",
         enabled: "ボイスモード",

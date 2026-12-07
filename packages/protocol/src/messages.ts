@@ -4150,6 +4150,7 @@ export const TranscriptionResultMessageSchema = z.object({
 export const VoiceInputStateMessageSchema = z.object({
   type: z.literal("voice_input_state"),
   payload: z.object({
+    endedAgentId: z.string().optional(),
     isSpeaking: z.boolean(),
   }),
 });

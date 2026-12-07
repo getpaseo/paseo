@@ -2899,6 +2899,9 @@ export const ar: TranslationResources = {
         enabledHint: "تحدّث في مربع الرسالة بدلًا من الكتابة",
       },
       voiceMode: {
+        gptLive: "صوت GPT",
+        gptLiveHint:
+          "أرسل صوت المكالمة إلى OpenAI باستخدام تسجيل دخول Pi إلى ChatGPT على هذا المضيف. تبقى طلبات الوكيل في المحادثة الحالية.",
         title: "وضع الصوت",
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",
