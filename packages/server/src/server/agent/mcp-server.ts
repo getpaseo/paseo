@@ -28,7 +28,7 @@ function toMcpToolResult(result: PaseoToolResult): CallToolResult {
 }
 
 export async function createAgentMcpServer(options: AgentMcpServerOptions): Promise<McpServer> {
-  const catalog = await createPaseoToolCatalog(options);
+  const catalog = await createPaseoToolCatalog(options, "http");
   const server = new McpServer({
     name: "agent-mcp",
     version: "2.0.0",

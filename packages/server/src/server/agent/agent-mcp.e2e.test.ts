@@ -1274,6 +1274,7 @@ describe("agent MCP protocol negotiation", () => {
         parents.push({ id, client });
       }
 
+      const childByParent = new Map<string, string>();
       for (const parent of parents.toReversed()) {
         const input = {
           title: "Cross-provider child",
@@ -1291,11 +1292,37 @@ describe("agent MCP protocol negotiation", () => {
         const result = await parent.client.callTool({ name: "create_agent", args: input });
         const childId = getStructuredContent(result)?.agentId;
         if (typeof childId !== "string") throw new Error("Expected a child agent ID");
+        childByParent.set(parent.id, childId);
         expect(daemon.agentManager.getAgent(childId)).toMatchObject({
           workspaceId,
           provider: "codex",
           labels: { "paseo.parent-agent-id": parent.id },
         });
+      }
+      for (const parent of parents) {
+        const ownChild = childByParent.get(parent.id)!;
+        const other = parents.find((candidate) => candidate.id !== parent.id)!;
+        const otherChild = childByParent.get(other.id)!;
+        const result = await parent.client.callTool({ name: "list_agents", args: {} });
+        const agents = getStructuredContent(result)?.agents;
+        expect(Array.isArray(agents)).toBe(true);
+        expect(agents).toHaveLength(2);
+        expect(agents).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: parent.id }),
+            expect.objectContaining({ id: ownChild }),
+          ]),
+        );
+        const wrong = await parent.client.callTool({
+          name: "send_agent_prompt",
+          args: { agentId: otherChild, prompt: "Wrong session", notifyOnFinish: false },
+        });
+        expect(wrong.isError).toBe(true);
+        const own = await parent.client.callTool({
+          name: "send_agent_prompt",
+          args: { agentId: ownChild, prompt: "Continue your task", notifyOnFinish: false },
+        });
+        expect(own.isError).not.toBe(true);
       }
       expect(daemon.agentManager.listAgents()).toHaveLength(4);
     } finally {

@@ -1665,10 +1665,27 @@ describe("create_agent MCP tool", () => {
         );
       const otherParent = await createParent();
       const parent = await createParent();
+      const workspaceRegistry = {
+        get: async (workspaceId: string) =>
+          createPersistedWorkspaceRecord({
+            workspaceId,
+            projectId: "proj_shared",
+            cwd: existingCwd,
+            kind: "local_checkout",
+            displayName: "Shared checkout",
+            createdAt: "2026-07-03T09:00:00.000Z",
+            updatedAt: "2026-07-03T09:00:00.000Z",
+          }),
+      };
       const deps = {
         agentManager,
         agentStorage: storage,
         callerAgentId: parent.id,
+        workspaceRegistry,
+        listActiveWorkspaces: async () => [
+          { workspaceId: "wks_shared", cwd: existingCwd, kind: "local_checkout" as const },
+          { workspaceId: "wks_other", cwd: existingCwd, kind: "local_checkout" as const },
+        ],
         daemonConfigStore: { get: () => config },
         providerSnapshotManager: createOpenCodeManager().manager,
         logger,
@@ -1683,9 +1700,16 @@ describe("create_agent MCP tool", () => {
         { workspaceId: "wks_other" },
         { serverId: "srv_other", workspaceId: "wks_other" },
         detachedCurrentWorkspace(),
+        { worktreeName: "unwanted-worktree" },
       ]) {
         await expect(
           nativeCatalog.executeTool("create_agent", { ...input, ...placement }),
+        ).rejects.toThrow("restricts agent creation to the calling session's workspace");
+      }
+      const restrictedNativeCatalog = createPaseoToolCatalog(deps);
+      for (const catalog of [nativeCatalog, restrictedNativeCatalog]) {
+        await expect(
+          catalog.executeTool("create_agent", { ...input, workspaceId: "wks_other" }),
         ).rejects.toThrow("restricts agent creation to the calling session's workspace");
       }
       const server = await createAgentMcpServer(deps);
@@ -1702,6 +1726,7 @@ describe("create_agent MCP tool", () => {
           { serverId: "srv_other", workspaceId: "wks_other" },
           detachedCurrentWorkspace(),
           detachedDirectoryWorkspace(existingCwd),
+          { worktreeName: "unwanted-worktree" },
           { labels: { [PARENT_AGENT_ID_LABEL]: otherParent.id } },
         ]) {
           const rejected = await client.callTool({
@@ -1709,6 +1734,11 @@ describe("create_agent MCP tool", () => {
             arguments: { ...input, ...placement },
           });
           expect(rejected.isError).toBe(true);
+          if (!("labels" in placement)) {
+            expect(JSON.stringify(rejected.content)).toContain(
+              "restricts agent creation to the calling session's workspace",
+            );
+          }
         }
         expect(
           agentManager
@@ -1725,7 +1755,11 @@ describe("create_agent MCP tool", () => {
           workspaceId: "wks_shared",
           labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
         });
-        const nativeCreated = await nativeCatalog.executeTool("create_agent", input);
+        const nativeCreated = await nativeCatalog.executeTool("create_agent", {
+          ...input,
+          workspaceId: undefined,
+          serverId: undefined,
+        });
         const nativeChildId = z
           .object({ agentId: z.string() })
           .parse(nativeCreated.structuredContent).agentId;
@@ -1734,6 +1768,120 @@ describe("create_agent MCP tool", () => {
           cwd: existingCwd,
           workspaceId: "wks_shared",
           labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        });
+        const createWorker = (parentId: string, workspaceId: string) =>
+          agentManager.createAgent(
+            { provider: "claude", cwd: existingCwd, modeId: "bypassPermissions" },
+            undefined,
+            { workspaceId, labels: { [PARENT_AGENT_ID_LABEL]: parentId } },
+          );
+        const foreignWorker = await createWorker(otherParent.id, "wks_shared");
+        const crossWorkspaceWorker = await createWorker(parent.id, "wks_other");
+        const grandchild = await createWorker(childId, "wks_shared");
+        const list = await client.callTool({ name: "list_agents", arguments: {} });
+        expect(list.isError, JSON.stringify(list)).not.toBe(true);
+        const listed = z
+          .object({ agents: z.array(AgentListItemPayloadSchema) })
+          .parse(list.structuredContent);
+        expect(listed.agents.map((agent) => agent.id).sort()).toEqual(
+          [parent.id, childId, nativeChildId, grandchild.id].sort(),
+        );
+        for (const agentId of [otherParent.id, foreignWorker.id, crossWorkspaceWorker.id]) {
+          for (const requestedId of [agentId, agentId.slice(0, 12)]) {
+            const result = await client.callTool({
+              name: "send_agent_prompt",
+              arguments: { agentId: requestedId, prompt: "Do not send", notifyOnFinish: false },
+            });
+            expect(result.isError).toBe(true);
+          }
+          await expect(
+            nativeCatalog.executeTool("get_agent_status", { agentId }),
+          ).rejects.toThrow();
+        }
+        for (const name of [
+          "list_agents",
+          "send_agent_prompt",
+          "get_agent_status",
+          "get_agent_activity",
+        ]) {
+          expect(
+            tools.find((tool) => tool.name === name)?.inputSchema.properties,
+          ).not.toHaveProperty("serverId");
+          const remote = await client.callTool({
+            name,
+            arguments: {
+              serverId: "srv_other",
+              ...(name === "list_agents"
+                ? {}
+                : {
+                    agentId: childId,
+                    ...(name === "send_agent_prompt" ? { prompt: "Do not send" } : {}),
+                  }),
+            },
+          });
+          expect(remote.isError).toBe(true);
+        }
+        const accepted = await client.callTool({
+          name: "send_agent_prompt",
+          arguments: { agentId: childId.slice(0, 12), prompt: "Continue", notifyOnFinish: false },
+        });
+        expect(accepted.isError).not.toBe(true);
+        const workerServer = await createAgentMcpServer(
+          { ...deps, callerAgentId: childId },
+          undefined,
+          undefined,
+          server,
+        );
+        const workerClient = await connectInMemoryMcpClient(workerServer);
+        try {
+          const report = await workerClient.callTool({
+            name: "send_agent_prompt",
+            arguments: { agentId: parent.id, prompt: "Report to my parent", notifyOnFinish: false },
+          });
+          expect(report.isError).not.toBe(true);
+          const sibling = await workerClient.callTool({
+            name: "send_agent_prompt",
+            arguments: { agentId: nativeChildId, prompt: "Do not send", notifyOnFinish: false },
+          });
+          expect(sibling.isError).toBe(true);
+        } finally {
+          await workerClient.close();
+          await workerServer.close();
+        }
+
+        // Owner-level MCP remains unchanged even when agent-scoped orchestration is restricted.
+        const ownerServer = await createAgentMcpServer({ ...deps, callerAgentId: undefined });
+        const ownerClient = await connectInMemoryMcpClient(ownerServer);
+        try {
+          const ownerTools = await ownerClient.listTools();
+          const ownerCreation = ownerTools.tools.find((tool) => tool.name === "create_agent")!;
+          expect(ownerCreation.inputSchema.properties).toHaveProperty("workspaceId");
+          expect(ownerCreation.inputSchema.properties).toHaveProperty("serverId");
+          const response = await ownerClient.callTool({
+            name: "create_agent",
+            arguments: { ...input, workspaceId: "wks_other" },
+          });
+          expect(response.isError, JSON.stringify(response)).not.toBe(true);
+          expect(response.structuredContent).toMatchObject({ workspaceId: "wks_other" });
+        } finally {
+          await ownerClient.close();
+          await ownerServer.close();
+        }
+
+        // A native catalog launched while restricted must also accept placements after disabling.
+        config = MutableDaemonConfigSchema.parse({
+          ...config,
+          tools: { enabled: true, restrictAgentCreation: false },
+        });
+        const unrestricted = await restrictedNativeCatalog.executeTool("create_agent", {
+          ...input,
+          workspaceId: "wks_other",
+        });
+        expect(unrestricted.structuredContent).toMatchObject({ workspaceId: "wks_other" });
+        expect(
+          (await nativeCatalog.executeTool("list_agents", {})).structuredContent,
+        ).toMatchObject({
+          agents: expect.arrayContaining([expect.objectContaining({ id: foreignWorker.id })]),
         });
       } finally {
         await client.close();

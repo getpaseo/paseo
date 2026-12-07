@@ -55,8 +55,8 @@ export function addModelVisibleStructuredContent(result: PaseoToolResult): Paseo
   };
 }
 
-// Native host tools must advertise the schema the agent MCP endpoint serves.
-// @modelcontextprotocol/server converts tool input schemas with zod's
+// Native host tools use the same serialization as MCP, but their catalog definitions can be
+// held for a provider session or shared runtime. @modelcontextprotocol/server converts tool input schemas with zod's
 // standard JSON Schema hook at the draft 2020-12 target, so do the same here.
 export function serializePaseoToolInputParameters(
   tool: PaseoToolDefinition,

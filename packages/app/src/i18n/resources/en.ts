@@ -3562,7 +3562,7 @@ export const en = {
         toolsTitle: "Agent tools",
         restrictAgentCreation: {
           title: "Restrict new sub agents to parent session",
-          hint: "New subagents always use their calling session’s workspace. Agents cannot choose another workspace or host.",
+          hint: "New subagents stay in the calling session’s workspace. Agents can only work with their own subagents and report to their parent.",
         },
         pluginNote: "Tools added by plugins also follow Enable tools",
         updateHostForGroups: "Update this host to configure individual tool groups",

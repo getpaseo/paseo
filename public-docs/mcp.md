@@ -15,7 +15,7 @@ category: Orchestration
 | Setting                              | Default | Purpose                                                       |
 | ------------------------------------ | ------- | ------------------------------------------------------------- |
 | `daemon.tools.enabled`               | `true`  | Give agents launched by Paseo access to its tools.            |
-| `daemon.tools.restrictAgentCreation` | `false` | Keep new subagents in the calling session's workspace.        |
+| `daemon.tools.restrictAgentCreation` | `false` | Scope delegated agent work to the calling session.            |
 | `daemon.tools.groups.orchestration`  | `true`  | Hosts, workspaces, agents, providers, scripts, and terminals. |
 | `daemon.tools.groups.schedules`      | `true`  | Schedules and heartbeats.                                     |
 | `daemon.tools.groups.changeRequests` | `true`  | Watching pull requests and merge requests.                    |
@@ -23,7 +23,7 @@ category: Orchestration
 
 In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, then expand it to turn each group on or off. Tools added by plugins follow **Enable tools**.
 
-Enable **Restrict new sub agents to parent session** to fix the placement of agent-created workers. The daemon enforces the setting when a session calls `create_agent`; placement fields disappear from refreshed tool catalogs. External MCP callers can still choose a workspace.
+Enable **Restrict new sub agents to parent session** to keep delegated work in the calling session's workspace. Agents can create subagents only in that workspace, discover and work with their own subagents, and explicitly report to their own parent in the same workspace. The daemon enforces the restriction immediately, including in existing agent sessions. HTTP MCP tool lists omit placement selectors; provider-native tools keep stable schemas and reject disallowed requests at execution time. External MCP callers, CLI commands, and standalone workspace management are unchanged.
 
 Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings to refresh the advertised tools.
 

@@ -70,6 +70,7 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
+  // COMPAT(restrictAgentCreation): added after v0.20.1, remove gate after 2027-06-07.
   const supportsRestrictAgentCreation = useHostFeature(serverId, "restrictAgentCreation");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const state = useMemo(
@@ -111,6 +112,7 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
   );
 
   if (!isConnected) return null;
+  const restrictionValue = config ? (config.tools?.restrictAgentCreation ?? false) : null;
 
   return (
     <AgentToolsRow
@@ -119,11 +121,7 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       supportsGroupControls={state.supportsGroupControls}
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
-      restrictAgentCreation={
-        supportsRestrictAgentCreation && config
-          ? (config.tools?.restrictAgentCreation ?? false)
-          : undefined
-      }
+      restrictAgentCreation={supportsRestrictAgentCreation ? restrictionValue : undefined}
       onRestrictAgentCreationChange={handleRestrictAgentCreationChange}
       isPending={mutation.isPending}
       error={mutation.error ? toErrorMessage(mutation.error) : null}
@@ -175,7 +173,7 @@ export function AgentToolsRow({
   supportsGroupControls: boolean;
   onEnabledChange: (enabled: boolean) => void;
   onGroupChange: (group: AgentToolGroupId, enabled: boolean) => void;
-  restrictAgentCreation?: boolean;
+  restrictAgentCreation?: boolean | null;
   onRestrictAgentCreationChange: (enabled: boolean) => void;
   disabled?: boolean;
   isPending?: boolean;
@@ -234,7 +232,12 @@ export function AgentToolsRow({
                 <Switch
                   value={restrictAgentCreation}
                   onValueChange={onRestrictAgentCreationChange}
-                  disabled={controlsDisabled || !enabled || !groups.orchestration}
+                  disabled={
+                    controlsDisabled ||
+                    !enabled ||
+                    !groups.orchestration ||
+                    restrictAgentCreation === null
+                  }
                   accessibilityLabel={t("settings.host.tools.restrictAgentCreation.title")}
                   testID="host-page-restrict-agent-creation-switch"
                 />

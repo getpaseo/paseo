@@ -13,7 +13,7 @@ nav: MCP 参考
 | 设置                                 | 默认值  | 用途                                        |
 | ------------------------------------ | ------- | ------------------------------------------- |
 | `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。    |
-| `daemon.tools.restrictAgentCreation` | `false` | 将新子 Agent 保留在调用会话的工作区中。     |
+| `daemon.tools.restrictAgentCreation` | `false` | 将委派给 Agent 的任务限定在调用会话内。     |
 | `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。 |
 | `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                            |
 | `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。        |
@@ -21,7 +21,7 @@ nav: MCP 参考
 
 在应用中，打开 **设置 → 主机 → 工具与提示词**。开启 **启用工具**，然后展开它来开关各个工具组。插件提供的工具同样受 **启用工具** 控制。
 
-开启 **将新子 Agent 限制在父会话中**，即可固定子 Agent 的位置。会话调用 `create_agent` 时，Daemon 会强制执行此设置；刷新工具列表后，位置参数将不再显示。外部 MCP 调用方仍可选择工作区。
+开启 **将新子 Agent 限制在父会话中**，即可将委派的任务保留在调用会话的工作区中。Agent 只能在该工作区创建子 Agent、查找自己的子 Agent 并与其协作，也可以直接向同一工作区中的父 Agent 汇报。Daemon 会立即强制执行此限制，包括已有的 Agent 会话。HTTP MCP 工具列表不再显示位置选择参数；Provider 原生工具保留稳定的参数定义，并在执行时拒绝不允许的请求。外部 MCP 调用方、CLI 命令和独立的工作区管理不受影响。
 
 根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent，以刷新工具列表。
 

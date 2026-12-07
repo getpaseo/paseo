@@ -3481,7 +3481,7 @@ export const fr: TranslationResources = {
         toolsTitle: "Outils des agents",
         restrictAgentCreation: {
           title: "Limiter les nouveaux sous-agents à la session parente",
-          hint: "Les nouveaux sous-agents utilisent toujours l’espace de travail de leur session d’origine. Les agents ne peuvent pas choisir un autre espace de travail ou hôte.",
+          hint: "Les nouveaux sous-agents restent dans l’espace de travail de leur session d’origine. Les agents ne peuvent travailler qu’avec leurs propres sous-agents et rendre compte à leur parent.",
         },
         pluginNote: "Les outils ajoutés par les plugins suivent aussi Activer les outils",
         updateHostForGroups: "Mettez à jour cet hôte pour configurer chaque groupe d'outils",

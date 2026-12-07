@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import { ensureValidJson } from "../../json-utils.js";
 import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
 import type { TargetUsageReport } from "../../plugins/usage-sources/index.js";
@@ -694,20 +695,24 @@ function resolveTerminalKeyToken({ key, literal, preamble }: TerminalKeyTokenInp
   );
 }
 
-export function createPaseoToolCatalog(options: PaseoToolHostDependencies): PaseoToolCatalog {
-  return createToolCatalog(options, options.callerAgentId ? "agent" : "top-level");
+export function createPaseoToolCatalog(
+  options: PaseoToolHostDependencies,
+  schemaMode: "native" | "http" = "native",
+): PaseoToolCatalog {
+  return createToolCatalog(options, options.callerAgentId ? "agent" : "top-level", schemaMode);
 }
 
 export function createPaseoAgentToolManifest(
   options: PaseoToolHostDependencies,
 ): Pick<PaseoToolCatalog, "tools"> {
   // Plugins register before a caller exists, but every execution uses an agent-bound catalog.
-  return { tools: createToolCatalog(options, "agent").tools };
+  return { tools: createToolCatalog(options, "agent", "native").tools };
 }
 
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
+  schemaMode: "native" | "http",
 ): PaseoToolCatalog {
   const {
     agentManager,
@@ -758,30 +763,83 @@ function createToolCatalog(
     if (!options.finishSubscriptions) throw new Error("Finish subscriptions are not configured");
     return options.finishSubscriptions();
   }
-  async function resolveToolAgentId(requestedId: string): Promise<string> {
+  // Agent identity and workspace come from the bound session, never from cwd or model input.
+  function resolveScopedCaller() {
+    if (!isSessionScopedOrchestration()) return null;
+    const caller = resolveCallerAgent();
+    if (!caller?.workspaceId) {
+      throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
+    }
+    return { caller, workspaceId: caller.workspaceId };
+  }
+
+  async function isScopedAgent(
+    agent: { id: string; workspaceId?: string | null; labels?: Record<string, string> },
+    scoped: NonNullable<ReturnType<typeof resolveScopedCaller>>,
+    allowParent = false,
+  ): Promise<boolean> {
+    if (agent.workspaceId !== scoped.workspaceId) return false;
+    const { caller } = scoped;
+    if (agent.id === caller.id) return true;
+    if (allowParent) {
+      // Let workers explicitly report to their own parent, without discovering sibling sessions.
+      const serverId = options.serverId ?? "self";
+      const parent = getParentAddressFromLabels(caller.labels, serverId);
+      if (parent?.serverId === serverId && parent.agentId === agent.id) return true;
+    }
+    return callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels });
+  }
+
+  async function collectKnownAgentIds(
+    liveAgents: ManagedAgent[],
+    scoped: ReturnType<typeof resolveScopedCaller>,
+    allowParent: boolean,
+  ): Promise<Set<string>> {
+    const storedRecords = scoped
+      ? await agentStorage.listByWorkspaces([scoped.workspaceId], { includeArchived: true })
+      : await agentStorage.listActive({ includeArchived: true });
+    const knownIds = new Set<string>();
+    const liveIds = new Set(liveAgents.map((agent) => agent.id));
+    for (const agent of liveAgents) {
+      if (!agent.internal && (!scoped || (await isScopedAgent(agent, scoped, allowParent)))) {
+        knownIds.add(agent.id);
+      }
+    }
+    for (const record of storedRecords) {
+      if (
+        !record.internal &&
+        (!scoped || !liveIds.has(record.id)) &&
+        (!scoped || (await isScopedAgent(record, scoped, allowParent)))
+      ) {
+        knownIds.add(record.id);
+      }
+    }
+
+    return knownIds;
+  }
+
+  async function resolveToolAgentId(requestedId: string, allowParent = false): Promise<string> {
     const trimmed = requestedId.trim();
     if (!trimmed) {
       throw new PaseoToolInputError("Agent ID cannot be empty");
     }
 
+    const scoped = resolveScopedCaller();
+    const assertInScope = async (agent: ManagedAgent | StoredAgentRecord) => {
+      if (scoped && !(await isScopedAgent(agent, scoped, allowParent))) {
+        throw new PaseoToolInputError(
+          "This host restricts orchestration to the calling session's workspace and subagents.",
+        );
+      }
+    };
     const liveAgents = agentManager.listAgents();
     const liveExact = liveAgents.find((agent) => !agent.internal && agent.id === trimmed);
     if (liveExact) {
+      await assertInScope(liveExact);
       return liveExact.id;
     }
 
-    const storedRecords = await agentStorage.listActive({ includeArchived: true });
-    const knownIds = new Set<string>();
-    for (const agent of liveAgents) {
-      if (!agent.internal) {
-        knownIds.add(agent.id);
-      }
-    }
-    for (const record of storedRecords) {
-      if (!record.internal) {
-        knownIds.add(record.id);
-      }
-    }
+    const knownIds = await collectKnownAgentIds(liveAgents, scoped, allowParent);
 
     if (knownIds.has(trimmed)) {
       return trimmed;
@@ -794,6 +852,10 @@ function createToolCatalog(
           return id;
         }
       }
+      if (scoped)
+        throw new PaseoToolInputError(
+          "Agent is not in the calling session's workspace and subagents",
+        );
       return trimmed;
     }
 
@@ -809,6 +871,10 @@ function createToolCatalog(
       );
     }
 
+    if (scoped)
+      throw new PaseoToolInputError(
+        "Agent is not in the calling session's workspace and subagents",
+      );
     return trimmed;
   }
 
@@ -894,16 +960,51 @@ function createToolCatalog(
     restrictAgentCreation: false,
   };
   // Native tool catalogs can outlive a settings change. Read the live setting before routing.
-  const isAgentCreationRestricted = () =>
+  const isSessionScopedOrchestration = () =>
     scope === "agent" &&
     (options.daemonConfigStore
       ? options.daemonConfigStore.get().tools?.restrictAgentCreation === true
       : toolsConfig.restrictAgentCreation);
+  // HTTP tools/list is rebuilt on each request. Native registrations can be shared by multiple
+  // sessions (OpenCode) or cached for a session's lifetime (OMP). Keep their definitions stable
+  // across live edits, and enforce the setting at execution time for both transports.
+  const hidePlacement = schemaMode === "http" && isSessionScopedOrchestration();
+  const scopedAgentTools = new Set([
+    "list_agents",
+    "send_agent_prompt",
+    "get_agent_status",
+    "get_agent_activity",
+  ]);
   function assertAgentCreationPlacement(input: Record<string, unknown>): void {
-    if (!isAgentCreationRestricted()) return;
-    if (["serverId", "workspaceId", "workspace", "relationship"].some((key) => key in input)) {
+    if (!isSessionScopedOrchestration()) return;
+    if (
+      [
+        "serverId",
+        "workspaceId",
+        "workspace",
+        "relationship",
+        "worktreeName",
+        "branchName",
+        "baseBranch",
+        "refName",
+        "githubPrNumber",
+      ].some((key) => input[key] !== undefined)
+    ) {
       throw new PaseoToolInputError(
-        "This host restricts agent creation to the calling session's workspace. Omit serverId, workspaceId, workspace, and relationship.",
+        "This host restricts agent creation to the calling session's workspace. Omit all placement fields (serverId, workspaceId, workspace, relationship, and legacy worktree fields).",
+      );
+    }
+  }
+  function assertScopedHostOperation(name: string, args: Record<string, unknown>): void {
+    if (name === "create_agent") assertAgentCreationPlacement(args);
+    if (
+      isSessionScopedOrchestration() &&
+      scopedAgentTools.has(name) &&
+      args.serverId !== undefined &&
+      args.serverId !== options.serverId
+    ) {
+      throw new PaseoToolInputError(
+        "This host restricts orchestration to the calling session's workspace. Omit serverId.",
       );
     }
   }
@@ -942,7 +1043,7 @@ function createToolCatalog(
           .optional()
           .describe("Destination server ID from list_hosts; omit for this host."),
       };
-      if (name !== "create_agent" || !isAgentCreationRestricted()) {
+      if (!hidePlacement || (name !== "create_agent" && !scopedAgentTools.has(name))) {
         config = {
           ...config,
           inputSchema:
@@ -950,9 +1051,12 @@ function createToolCatalog(
               ? original.extend(selector)
               : { ...(original as z.ZodRawShape), ...selector },
         };
+      } else if (!(original instanceof z.ZodObject)) {
+        // Preserve an explicitly supplied host selector for the live restriction check below.
+        config = { ...config, inputSchema: z.object(original as z.ZodRawShape).passthrough() };
       }
       handler = async (args, context) => {
-        if (name === "create_agent") assertAgentCreationPlacement(args);
+        assertScopedHostOperation(name, args);
         const { serverId, ...input } = args;
         const destination = serverId ?? options.serverId;
         let remoteNotification: FinishRegistration | undefined;
@@ -1497,11 +1601,13 @@ function createToolCatalog(
       .optional()
       .describe("Legacy feature values. Prefer settings.features."),
   };
-  const createAgentInputSchema = isAgentCreationRestricted()
-    ? z.object(agentToAgentInputSchema).omit({ workspaceId: true }).strict()
-    : z
-        .object(scope === "agent" ? agentToAgentInputSchema : canonicalTopLevelInputSchema)
-        .passthrough();
+  function describeCreateAgentInput() {
+    if (hidePlacement)
+      return z.object(agentToAgentInputSchema).omit({ workspaceId: true }).passthrough();
+    return z
+      .object(scope === "agent" ? agentToAgentInputSchema : canonicalTopLevelInputSchema)
+      .passthrough();
+  }
   const agentToAgentCreateAgentArgsSchema = z.object(agentToAgentInputSchema).strict();
   const legacyAgentToAgentCreateAgentArgsSchema = z.object(legacyAgentToAgentInputSchema).strict();
   const canonicalTopLevelCreateAgentArgsSchema = z.object(canonicalTopLevelInputSchema).strict();
@@ -1862,11 +1968,11 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        (isAgentCreationRestricted()
+        (hidePlacement
           ? "Create a subagent of the calling session in its current workspace. The host fixes the placement."
-          : "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace.") +
+          : "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Hosts may restrict agent-scoped placement; omit workspaceId and serverId to use the calling session.") +
         " Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider within your mode ceiling; omitting modeId or targeting providers with no modes requires an unattended caller or user. Do not guess; call list_providers and list_models first if uncertain.",
-      inputSchema: createAgentInputSchema,
+      inputSchema: describeCreateAgentInput(),
       outputSchema: {
         agentId: z.string(),
         type: AgentProviderEnum,
@@ -2255,7 +2361,7 @@ function createToolCatalog(
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior,
     }) => {
-      const agentId = await resolveToolAgentId(requestedAgentId);
+      const agentId = await resolveToolAgentId(requestedAgentId, true);
       if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
@@ -2413,7 +2519,7 @@ function createToolCatalog(
       },
     },
     async ({ agentId: requestedAgentId }) => {
-      const agentId = await resolveToolAgentId(requestedAgentId);
+      const agentId = await resolveToolAgentId(requestedAgentId, true);
       const snapshot = agentManager.getAgent(agentId);
       if (snapshot) {
         const structuredSnapshot = await projectLiveAgent(snapshot);
@@ -2446,7 +2552,9 @@ function createToolCatalog(
     "list_agents",
     {
       title: "List agents",
-      description: "List recent agents as compact metadata.",
+      description: hidePlacement
+        ? "List the calling session and its subagents in its workspace."
+        : "List recent agents as compact metadata. Hosts may restrict results to the calling session and its subagents.",
       inputSchema: {
         includeBackground: z.boolean().optional().default(false),
         includeArchived: z.boolean().optional().default(false),
@@ -2473,7 +2581,8 @@ function createToolCatalog(
       statuses,
       limit = 50,
     }) => {
-      const callerCwd = callerAgentId ? resolveCallerAgent()?.cwd : undefined;
+      const scoped = resolveScopedCaller();
+      const callerCwd = !scoped && callerAgentId ? resolveCallerAgent()?.cwd : undefined;
       const requestedCwd = cwd?.trim() ? expandUserPath(cwd) : callerCwd;
       if (!options.workspaceRegistry) throw new Error("Workspace registry is not configured");
       const directory = new AgentDirectory({
@@ -2489,10 +2598,29 @@ function createToolCatalog(
             new Set(providerSnapshotManager.listRegisteredProviderIds()),
           ),
       });
-      const agents = selectAgentListItems(
-        await directory.list({ includeBackground, includeArchived }),
-        { cwd: requestedCwd, statuses, sinceHours, limit },
-      );
+      const candidates = await directory.list({
+        includeBackground,
+        includeArchived,
+        ...(scoped ? { workspaceIds: [scoped.workspaceId] } : {}),
+      });
+      const visible = scoped
+        ? (
+            await Promise.all(
+              candidates.map(async (agent) => ({
+                agent,
+                visible: await isScopedAgent(agent, scoped),
+              })),
+            )
+          )
+            .filter((entry) => entry.visible)
+            .map((entry) => entry.agent)
+        : candidates;
+      const agents = selectAgentListItems(visible, {
+        cwd: requestedCwd,
+        statuses,
+        sinceHours,
+        limit,
+      });
 
       return {
         content: [],
@@ -3696,7 +3824,7 @@ function createToolCatalog(
       },
     },
     async ({ agentId: requestedAgentId, limit }) => {
-      const agentId = await resolveToolAgentId(requestedAgentId);
+      const agentId = await resolveToolAgentId(requestedAgentId, true);
       const source = await loadAgentHistory(agentId, {
         agentManager,
         agentStorage,
@@ -3769,9 +3897,13 @@ function createToolCatalog(
       },
     },
     async () => {
+      const scoped = resolveScopedCaller();
       const visibleAgents: ManagedAgent[] = [];
       for (const agent of agentManager.listAgents()) {
-        if (await callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels })) {
+        if (
+          (!scoped || agent.workspaceId === scoped.workspaceId) &&
+          (await callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels }))
+        ) {
           visibleAgents.push(agent);
         }
       }

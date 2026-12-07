@@ -256,7 +256,7 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     listen: "127.0.0.1:6767",
     hostnames: true | string[],   // legacy alias `allowedHosts` is migrated on load
     trustedProxies: true | string[], // defaults to ["loopback"]; Express proxy names/CIDRs
-    tools: { enabled: boolean, groups: { orchestration, schedules, changeRequests, browser: boolean } },
+    tools: { enabled: boolean, restrictAgentCreation: boolean, groups: { orchestration, schedules, changeRequests, browser: boolean } },
     mcp: { enabled: boolean, injectIntoAgents: boolean }, // legacy, read only when `tools` is absent
     git: { maxProcessesPerSecond: number, maxProcessConcurrency: number },
     appendSystemPrompt: string,    // appended to supported provider system/developer prompts
@@ -368,7 +368,7 @@ plugin tools; otherwise each group in `daemon.tools.groups` and then the provide
 When `daemon.tools` is absent, the daemon reads the legacy `daemon.mcp.injectIntoAgents` and
 `daemon.browserTools.enabled` fields. Provider and global policy are resolved when a
 session is created, resumed, imported, or reloaded, so configuration changes affect the next
-session rather than an already-running one.
+session rather than an already-running one. The session-scoped orchestration restriction is enforced live; native tool definitions remain stable so shared provider runtimes can admit sessions on either side of a settings change. See [agent lifecycle](agent-lifecycle.md#relationships).
 
 `agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/metadata-generation.md](../public-docs/metadata-generation.md#how-a-model-is-chosen).
 
