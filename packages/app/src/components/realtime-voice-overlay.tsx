@@ -108,7 +108,7 @@ export function RealtimeVoiceOverlay({
   );
 }
 
-export function LiveVoiceCaptions() {
+export function LiveVoiceCaptions({ visible }: { visible: boolean }) {
   const captions = useVoiceCaptions();
   const { t } = useTranslation();
   const { height } = useWindowDimensions();
@@ -118,7 +118,7 @@ export function LiveVoiceCaptions() {
   );
   const scroll = useRef<ScrollView>(null);
   const follow = useCallback(() => scroll.current?.scrollToEnd({ animated: false }), []);
-  if (!captions.length) return null;
+  if (!visible || !captions.length) return null;
   return (
     <ScrollView ref={scroll} onContentSizeChange={follow} style={transcriptStyle}>
       {captions.map((caption) => (

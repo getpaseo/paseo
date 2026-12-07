@@ -2446,7 +2446,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoFocusKey={autoFocusKey}
           textInputRef={textInputRef}
         />
-        {showRealtimeOverlay && <LiveVoiceCaptions />}
+        <LiveVoiceCaptions visible={showRealtimeOverlay} />
         <ComposerInputPresentation
           fullscreen={isFullscreen}
           controlSizing={controlSizing}
