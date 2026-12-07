@@ -31,6 +31,7 @@ import {
   isDelegatedAgent,
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
@@ -1145,13 +1146,23 @@ function shouldDetachFromArchivedParent(
 }
 
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
-  const patch: AgentLabelPatch = { [PARENT_AGENT_ID_LABEL]: null };
+  const patch: AgentLabelPatch = {
+    [PARENT_AGENT_ID_LABEL]: null,
+    [PARENT_SERVER_ID_LABEL]: null,
+  };
   for (const label of Object.keys(labels)) {
     if (isOpenAgentTabLabel(label)) {
       patch[label] = null;
     }
   }
   return patch;
+}
+
+function getParentServerIdFromLabels(
+  labels: Record<string, string> | null | undefined,
+): string | null {
+  const value = labels?.[PARENT_SERVER_ID_LABEL];
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
 /**
@@ -3973,10 +3984,7 @@ export class AgentManager {
           return;
         }
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
-          const detached = await this.detachAgentUnlocked(currentChild.id);
-          if (!detached.live) {
-            this.dispatchStoredAgentState(detached.record);
-          }
+          await this.detachAgentUnlocked(currentChild.id);
         } else if (this.agents.has(currentChild.id)) {
           await this.archiveAgentUnlocked(currentChild.id, parent.archivedAt);
         } else {
@@ -4423,6 +4431,9 @@ export class AgentManager {
     }
 
     const nextRecord = await this.writeStoredMetadata(agentId, { labels: patch });
+    if (!nextRecord.internal) {
+      this.dispatchStoredAgentState(nextRecord);
+    }
     return { record: nextRecord, live: false };
   }
 
@@ -4453,6 +4464,175 @@ export class AgentManager {
     previousParentAgentId: string | null;
   }> {
     return this.runLifecycleMutation(agentId, () => this.detachAgentUnlocked(agentId));
+  }
+
+  async setAgentParent(
+    agentId: string,
+    input: {
+      parentAgentId: string;
+      parentServerId?: string;
+      localServerId?: string;
+    },
+  ): Promise<{
+    record: StoredAgentRecord;
+    live: boolean;
+    previousParentAgentId: string | null;
+    parentAgentId: string;
+    parentServerId: string | null;
+  }> {
+    const parentAgentId = input.parentAgentId.trim();
+    if (!parentAgentId) {
+      throw new Error("Parent agent ID is required");
+    }
+    const normalizedParentServerId = input.parentServerId?.trim() || undefined;
+    const normalizedLocalServerId = input.localServerId?.trim() || undefined;
+    const isLocalParent =
+      !normalizedParentServerId ||
+      (normalizedLocalServerId !== undefined &&
+        normalizedParentServerId === normalizedLocalServerId);
+
+    if (isLocalParent && agentId === parentAgentId) {
+      throw new Error("Cannot attach an agent to itself");
+    }
+
+    const execute = () =>
+      this.setAgentParentUnlocked(agentId, {
+        parentAgentId,
+        parentServerId: normalizedParentServerId,
+        localServerId: normalizedLocalServerId,
+        isLocalParent,
+      });
+
+    if (isLocalParent) {
+      // Acquire per-agent lifecycle lanes in a canonical order so opposite
+      // concurrent reparent calls or concurrent parent archive cannot deadlock or race.
+      const [first, second] =
+        agentId < parentAgentId ? [agentId, parentAgentId] : [parentAgentId, agentId];
+      return this.runLifecycleMutation(first, () => this.runLifecycleMutation(second, execute));
+    }
+
+    return this.runLifecycleMutation(agentId, execute);
+  }
+
+  private async assertValidLocalParent(
+    registry: AgentStorage,
+    agentId: string,
+    parentAgentId: string,
+    localServerId: string | undefined,
+  ): Promise<void> {
+    const parentLive = this.agents.get(parentAgentId);
+    const parentStored = await registry.get(parentAgentId);
+    if (!parentLive && !parentStored) {
+      throw new Error(`Parent agent not found: ${parentAgentId}`);
+    }
+    if (parentStored?.archivedAt) {
+      throw new Error(`Cannot attach to an archived parent agent: ${parentAgentId}`);
+    }
+
+    // Walk ancestor links from the target parent to reject direct and indirect cycles.
+    const visited = new Set<string>([agentId]);
+    let cursor: string | null = parentAgentId;
+    while (cursor) {
+      if (visited.has(cursor)) {
+        throw new Error("Cannot set agent parent: relationship would create a cycle");
+      }
+      visited.add(cursor);
+      const nodeLive = this.agents.get(cursor);
+      const nodeStored = nodeLive ? null : await registry.get(cursor);
+      const nodeLabels = nodeLive?.labels ?? nodeStored?.labels;
+      if (!nodeLabels) {
+        return;
+      }
+      const nextParentServer = getParentServerIdFromLabels(nodeLabels);
+      if (nextParentServer && localServerId && nextParentServer !== localServerId) {
+        return;
+      }
+      cursor = getParentAgentIdFromLabels(nodeLabels);
+    }
+  }
+
+  private async setAgentParentUnlocked(
+    agentId: string,
+    input: {
+      parentAgentId: string;
+      parentServerId: string | undefined;
+      localServerId: string | undefined;
+      isLocalParent: boolean;
+    },
+  ): Promise<{
+    record: StoredAgentRecord;
+    live: boolean;
+    previousParentAgentId: string | null;
+    parentAgentId: string;
+    parentServerId: string | null;
+  }> {
+    const registry = this.requireRegistry();
+    const liveAgent = this.agents.get(agentId);
+    const storedRecord = await registry.get(agentId);
+    if (!liveAgent && !storedRecord) {
+      throw new Error(`Agent not found: ${agentId}`);
+    }
+    if (storedRecord?.archivedAt) {
+      throw new Error(`Cannot attach an archived agent: ${agentId}`);
+    }
+
+    if (input.isLocalParent) {
+      await this.assertValidLocalParent(
+        registry,
+        agentId,
+        input.parentAgentId,
+        input.localServerId,
+      );
+    }
+
+    const currentLabels = liveAgent?.labels ?? storedRecord!.labels;
+    const previousParentAgentId = getParentAgentIdFromLabels(currentLabels);
+    const previousParentServerId = getParentServerIdFromLabels(currentLabels);
+    const targetParentServerId = input.parentServerId ?? input.localServerId ?? null;
+
+    if (
+      previousParentAgentId === input.parentAgentId &&
+      previousParentServerId === targetParentServerId
+    ) {
+      const record = liveAgent
+        ? await this.persistAndReadRecord(registry, liveAgent)
+        : storedRecord!;
+      return {
+        record,
+        live: Boolean(liveAgent),
+        previousParentAgentId,
+        parentAgentId: input.parentAgentId,
+        parentServerId: targetParentServerId,
+      };
+    }
+
+    const patch: AgentLabelPatch = {
+      [PARENT_AGENT_ID_LABEL]: input.parentAgentId,
+      [PARENT_SERVER_ID_LABEL]: targetParentServerId,
+    };
+    const result = await this.writeLabels(agentId, patch);
+    if (!result.record) {
+      throw new Error(`Agent not found in storage after setAgentParent: ${agentId}`);
+    }
+    return {
+      record: result.record,
+      live: result.live,
+      previousParentAgentId,
+      parentAgentId: input.parentAgentId,
+      parentServerId: targetParentServerId,
+    };
+  }
+
+  private async persistAndReadRecord(
+    registry: AgentStorage,
+    liveAgent: ManagedAgent,
+  ): Promise<StoredAgentRecord> {
+    await this.persistSnapshot(liveAgent);
+    const record = await registry.get(liveAgent.id);
+    if (!record) {
+      throw new Error(`Agent not found in storage after setAgentParent: ${liveAgent.id}`);
+    }
+    return record;
   }
 
   private async detachAgentUnlocked(agentId: string): Promise<{

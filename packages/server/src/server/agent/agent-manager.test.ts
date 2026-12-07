@@ -47,7 +47,11 @@ import type {
 } from "../../services/change-request-source.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { projectTimelineRows } from "./timeline-projection.js";
-import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getOpenAgentTabLabel,
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
@@ -7677,6 +7681,156 @@ test("archiveAgent does not cascade to a detached former child", async () => {
 
   expect((await storage.get(parent.id))?.archivedAt).toEqual(expect.any(String));
   expect((await storage.get(child.id))?.archivedAt).toBeFalsy();
+});
+
+test("setAgentParent attaches a live agent, emits state, and round-trips cleanly with detachAgent", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-parent-live-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  const parent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Parent" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  const child = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Child" },
+    undefined,
+    { labels: { team: "infra" }, workspaceId: undefined },
+  );
+  const emittedLabels: Array<Record<string, string>> = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.id === child.id) {
+        emittedLabels.push(event.agent.labels);
+      }
+    },
+    { agentId: child.id, replayState: false },
+  );
+
+  const attached = await manager.setAgentParent(child.id, {
+    parentAgentId: parent.id,
+    localServerId: "srv_local",
+  });
+  await manager.flush();
+  unsubscribe();
+
+  expect(attached.live).toBe(true);
+  expect(attached.previousParentAgentId).toBeNull();
+  expect(attached.parentAgentId).toBe(parent.id);
+  expect(attached.parentServerId).toBe("srv_local");
+  expect(attached.record.labels).toEqual({
+    team: "infra",
+    [PARENT_AGENT_ID_LABEL]: parent.id,
+    [PARENT_SERVER_ID_LABEL]: "srv_local",
+  });
+  expect(emittedLabels).toContainEqual({
+    team: "infra",
+    [PARENT_AGENT_ID_LABEL]: parent.id,
+    [PARENT_SERVER_ID_LABEL]: "srv_local",
+  });
+
+  // Idempotent re-attach preserves labels without error.
+  const idempotent = await manager.setAgentParent(child.id, {
+    parentAgentId: parent.id,
+    localServerId: "srv_local",
+  });
+  expect(idempotent.previousParentAgentId).toBe(parent.id);
+
+  // Detach removes both parent agent and parent server labels.
+  const detached = await manager.detachAgent(child.id);
+  expect(detached.record.labels).toEqual({ team: "infra" });
+  expect((await storage.get(child.id))?.labels).toEqual({ team: "infra" });
+});
+
+test("setAgentParent reparents a stored-only agent and rejects self, cycles, missing, and archived targets", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-parent-guards-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  const a = await manager.createAgent({ provider: "codex", cwd: workdir, title: "A" }, undefined, {
+    workspaceId: undefined,
+  });
+  const b = await manager.createAgent({ provider: "codex", cwd: workdir, title: "B" }, undefined, {
+    workspaceId: undefined,
+  });
+  const c = await manager.createAgent({ provider: "codex", cwd: workdir, title: "C" }, undefined, {
+    workspaceId: undefined,
+  });
+  const archived = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Archived" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  await manager.archiveAgent(archived.id);
+  await manager.closeAgent(b.id);
+  await manager.closeAgent(c.id);
+
+  // Build A -> B -> C on stored agents.
+  const bAttached = await manager.setAgentParent(b.id, {
+    parentAgentId: a.id,
+    localServerId: "srv_local",
+  });
+  expect(bAttached.live).toBe(false);
+  expect(bAttached.record.labels[PARENT_AGENT_ID_LABEL]).toBe(a.id);
+
+  await manager.setAgentParent(c.id, {
+    parentAgentId: b.id,
+    localServerId: "srv_local",
+  });
+
+  // Self-attach rejected.
+  await expect(
+    manager.setAgentParent(a.id, { parentAgentId: a.id, localServerId: "srv_local" }),
+  ).rejects.toThrow("Cannot attach an agent to itself");
+
+  // Direct cycle (A under B) and indirect cycle (A under C) rejected.
+  await expect(
+    manager.setAgentParent(a.id, { parentAgentId: b.id, localServerId: "srv_local" }),
+  ).rejects.toThrow("would create a cycle");
+  await expect(
+    manager.setAgentParent(a.id, { parentAgentId: c.id, localServerId: "srv_local" }),
+  ).rejects.toThrow("would create a cycle");
+
+  // Missing parent, archived parent, and archived target rejected.
+  await expect(
+    manager.setAgentParent(a.id, { parentAgentId: "missing-agent", localServerId: "srv_local" }),
+  ).rejects.toThrow("Parent agent not found");
+  await expect(
+    manager.setAgentParent(a.id, { parentAgentId: archived.id, localServerId: "srv_local" }),
+  ).rejects.toThrow("Cannot attach to an archived parent agent");
+  await expect(
+    manager.setAgentParent(archived.id, { parentAgentId: a.id, localServerId: "srv_local" }),
+  ).rejects.toThrow("Cannot attach an archived agent");
+
+  // Reparent C directly under A succeeds and records previousParentAgentId = B.
+  const reparented = await manager.setAgentParent(c.id, {
+    parentAgentId: a.id,
+    localServerId: "srv_local",
+  });
+  expect(reparented.previousParentAgentId).toBe(b.id);
+  expect(reparented.record.labels[PARENT_AGENT_ID_LABEL]).toBe(a.id);
+
+  // Remote parent (different serverId) attaches without requiring local parent existence.
+  const remote = await manager.setAgentParent(c.id, {
+    parentAgentId: "remote-parent-1",
+    parentServerId: "srv_remote",
+    localServerId: "srv_local",
+  });
+  expect(remote.record.labels).toEqual({
+    [PARENT_AGENT_ID_LABEL]: "remote-parent-1",
+    [PARENT_SERVER_ID_LABEL]: "srv_remote",
+  });
 });
 
 test("runAgent persists finished attention and idle status without an external snapshot subscriber", async () => {

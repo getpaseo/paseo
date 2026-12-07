@@ -4216,6 +4216,26 @@ export class DaemonClientCore {
     }
   }
 
+  async setAgentParent(
+    agentId: string,
+    parentAgentId: string,
+    options?: { parentServerId?: string },
+  ): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.parent.set.response">({
+      message: {
+        type: "agent.parent.set.request",
+        agentId,
+        parentAgentId,
+        ...(options?.parentServerId !== undefined
+          ? { parentServerId: options.parentServerId }
+          : {}),
+      },
+    });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "setAgentParent rejected");
+    }
+  }
+
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },
