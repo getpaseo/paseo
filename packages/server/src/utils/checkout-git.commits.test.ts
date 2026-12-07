@@ -407,7 +407,13 @@ describe("listCheckoutCommits", () => {
     const { commits } = await listCheckoutCommits({ cwd: repoDir });
 
     expect(commits[0]?.files).toEqual([
-      { path: "renamed.txt", additions: 0, deletions: 0, status: "renamed" },
+      {
+        path: "renamed.txt",
+        oldPath: "original.txt",
+        additions: 0,
+        deletions: 0,
+        status: "renamed",
+      },
     ]);
   });
 
@@ -438,6 +444,7 @@ describe("listCheckoutCommits", () => {
       expect(movedCommit.files).toEqual([
         {
           path: "src/a.txt",
+          oldPath: "src/nested/a.txt",
           additions,
           deletions,
           status: "renamed",
@@ -513,4 +520,29 @@ it("announces a usable comparison base while checked out on the base branch", as
   if (!status.isGit || !status.comparisonBaseRef) throw new Error("Missing comparison base");
   const all = await getCheckoutDiff(cwd, { mode: "all", baseRef: status.comparisonBaseRef });
   expect(all.diff).toContain("+after");
+});
+
+it("preserves oldPath for renamed binary files in commit history", async () => {
+  const { repoDir } = initRepoOnMain();
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  writeFileSync(join(repoDir, "before.png"), pngBytes);
+  git(["add", "before.png"], repoDir);
+  commit(repoDir, "add image");
+
+  git(["mv", "before.png", "after.png"], repoDir);
+  commit(repoDir, "rename image");
+
+  const history = await listCheckoutCommits({ cwd: repoDir });
+  expect(history.commits[0]?.subject).toBe("rename image");
+  expect(history.commits[0]?.files).toEqual([
+    {
+      path: "after.png",
+      oldPath: "before.png",
+      additions: 0,
+      deletions: 0,
+      status: "renamed",
+    },
+  ]);
 });
