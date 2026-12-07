@@ -3,6 +3,8 @@ import { useFetchQuery } from "@/data/query";
 import { gitImageDiffQueryKey } from "@/git/query-keys";
 import { measureImage } from "@/components/zoomable-viewport/image-size";
 
+export type ImageDiffClient = Pick<DaemonClient, "readGitBlob" | "readFile">;
+
 export interface ImageDetails {
   uri: string;
   width: number;
@@ -13,7 +15,14 @@ export interface ImageDetails {
 export interface ImageDiffData {
   before: ImageDetails | null;
   after: ImageDetails | null;
+  beforeFailed: boolean;
+  afterFailed: boolean;
 }
+
+type SideFetchResult =
+  | { status: "ok"; image: ImageDetails }
+  | { status: "unavailable" }
+  | { status: "failed" };
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
@@ -37,43 +46,116 @@ async function resolveImageDimensions(uri: string): Promise<{ width: number; hei
   }
 }
 
-async function fetchBeforeImage(
-  client: DaemonClient,
+async function fetchGitBlobImage(
+  client: ImageDiffClient,
   cwd: string,
-  baseRef: string,
+  ref: string,
   path: string,
-): Promise<ImageDetails | null> {
-  const blobRes = await client.readGitBlob(cwd, baseRef, path);
-  if (blobRes.status !== "ok") return null;
-  const uri = `data:${blobRes.mimeType};base64,${blobRes.base64Data}`;
-  const dimensions = await resolveImageDimensions(uri);
-  return { uri, width: dimensions.width, height: dimensions.height, size: blobRes.size };
-}
-
-async function fetchAfterImage(
-  client: DaemonClient,
-  cwd: string,
-  path: string,
-  targetRef: string | undefined,
-): Promise<ImageDetails | null> {
-  if (targetRef) {
-    const blobRes = await client.readGitBlob(cwd, targetRef, path);
-    if (blobRes.status !== "ok") return null;
+): Promise<SideFetchResult> {
+  try {
+    const blobRes = await client.readGitBlob(cwd, ref, path);
+    if (blobRes.status === "missing" || blobRes.status === "too_large") {
+      return { status: "unavailable" };
+    }
+    if (blobRes.status !== "ok") {
+      return { status: "failed" };
+    }
     const uri = `data:${blobRes.mimeType};base64,${blobRes.base64Data}`;
     const dimensions = await resolveImageDimensions(uri);
-    return { uri, width: dimensions.width, height: dimensions.height, size: blobRes.size };
+    return {
+      status: "ok",
+      image: { uri, width: dimensions.width, height: dimensions.height, size: blobRes.size },
+    };
+  } catch (e) {
+    console.warn(`Failed to load git blob (${ref}:${path}):`, e);
+    return { status: "failed" };
+  }
+}
+
+async function fetchWorkingImage(
+  client: ImageDiffClient,
+  cwd: string,
+  path: string,
+): Promise<SideFetchResult> {
+  try {
+    const fileRes = await client.readFile(cwd, path);
+    if (!fileRes?.bytes) {
+      return { status: "failed" };
+    }
+    const base64 = uint8ArrayToBase64(fileRes.bytes);
+    const uri = `data:${fileRes.mime};base64,${base64}`;
+    const dimensions = await resolveImageDimensions(uri);
+    return {
+      status: "ok",
+      image: { uri, width: dimensions.width, height: dimensions.height, size: fileRes.size },
+    };
+  } catch (e) {
+    console.warn(`Failed to load working image (${path}):`, e);
+    return { status: "failed" };
+  }
+}
+
+export interface FetchImageDiffOptions {
+  client: ImageDiffClient;
+  cwd: string;
+  baseRef: string;
+  targetRef: string | undefined;
+  path: string;
+  oldPath: string;
+  isNew: boolean;
+  isDeleted: boolean;
+}
+
+export async function fetchImageDiffData({
+  client,
+  cwd,
+  baseRef,
+  targetRef,
+  path,
+  oldPath,
+  isNew,
+  isDeleted,
+}: FetchImageDiffOptions): Promise<ImageDiffData> {
+  let before: ImageDetails | null = null;
+  let after: ImageDetails | null = null;
+  let beforeFailed = false;
+  let afterFailed = false;
+
+  if (!isNew) {
+    const beforeResult = await fetchGitBlobImage(client, cwd, baseRef, oldPath || path);
+    if (beforeResult.status === "ok") {
+      before = beforeResult.image;
+    } else if (beforeResult.status === "failed") {
+      beforeFailed = true;
+    }
   }
 
-  const fileRes = await client.readFile(cwd, path);
-  if (!fileRes?.bytes) return null;
-  const base64 = uint8ArrayToBase64(fileRes.bytes);
-  const uri = `data:${fileRes.mime};base64,${base64}`;
-  const dimensions = await resolveImageDimensions(uri);
-  return { uri, width: dimensions.width, height: dimensions.height, size: fileRes.size };
+  if (!isDeleted) {
+    const afterResult = targetRef
+      ? await fetchGitBlobImage(client, cwd, targetRef, path)
+      : await fetchWorkingImage(client, cwd, path);
+    if (afterResult.status === "ok") {
+      after = afterResult.image;
+    } else if (afterResult.status === "failed") {
+      afterFailed = true;
+    }
+  }
+
+  return { before, after, beforeFailed, afterFailed };
+}
+
+export function isImageDiffImmutable(
+  data: ImageDiffData,
+  options: { isNew: boolean; isDeleted: boolean },
+): boolean {
+  if (data.beforeFailed || data.afterFailed) return false;
+  if (options.isNew) return data.after !== null;
+  if (options.isDeleted) return data.before !== null;
+  return data.before !== null || data.after !== null;
 }
 
 interface UseImageDiffQueryOptions {
-  client: DaemonClient | null;
+  client: ImageDiffClient | null;
   serverId: string;
   cwd: string;
   baseRef: string;
@@ -111,32 +193,21 @@ export function useImageDiffQuery({
     ),
     queryFn: async () => {
       if (!client) throw new Error("Daemon client unavailable");
-
-      let before: ImageDetails | null = null;
-      let after: ImageDetails | null = null;
-
-      if (!isNew) {
-        try {
-          before = await fetchBeforeImage(client, cwd, baseRef, oldPath || path);
-        } catch (e) {
-          console.warn("Failed to load before git blob:", e);
-        }
-      }
-
-      if (!isDeleted) {
-        try {
-          after = await fetchAfterImage(client, cwd, path, targetRef);
-        } catch (e) {
-          console.warn("Failed to load after image:", e);
-        }
-      }
-
-      return { before, after };
+      return fetchImageDiffData({
+        client,
+        cwd,
+        baseRef,
+        targetRef,
+        path,
+        oldPath,
+        isNew,
+        isDeleted,
+      });
     },
     enabled: Boolean(client) && Boolean(cwd),
-    // Only results with at least one loaded image are immutable; all-null
-    // results stay retryable on the next mount.
-    immutableWhen: (data) => data.before !== null || data.after !== null,
+    // Keep partial or total read failures retryable on the next mount so a
+    // transient timeout on one side does not freeze "Unavailable" in cache.
+    immutableWhen: (data) => isImageDiffImmutable(data, { isNew, isDeleted }),
     dataShape: "value" as const,
   });
 }
