@@ -1,8 +1,4 @@
-import {
-  connectGpuiDriver as connectDriverSdk,
-  type QueryMatch,
-  type TreeNode,
-} from "@react-native-gpui/driver";
+import type { QueryMatch, TreeNode } from "@react-native-gpui/driver";
 import { expect } from "vitest";
 
 export type DriverNode = TreeNode;
@@ -34,6 +30,7 @@ export async function connectGpuiDriver(options: {
   settleMs?: number;
 }): Promise<GpuiDriver> {
   const { endpoint, token, settleMs = 0 } = options;
+  const { connectGpuiDriver: connectDriverSdk } = await import("@react-native-gpui/driver");
   const client = await connectDriverSdk({ endpoint, token });
 
   if (settleMs > 0) {

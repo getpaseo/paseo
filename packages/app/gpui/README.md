@@ -278,7 +278,7 @@ xvfb-run -a -s '-screen 0 2560x1600x24' sh -c "
     --headed --bundle .artifacts/gpui/paseo.bundle --env RN_GPUI_DEV_MODE=0
   $AGENT_GPUI wait --idle
   $AGENT_GPUI snapshot -i
-  # Click an @eN ref from the snapshot above, or a stable #testID:
+  # Requires Search to be visible in the sidebar (default layout), or pick an @eN ref from snapshot -i:
   $AGENT_GPUI click '#sidebar-search'
   $AGENT_GPUI press Escape
   $AGENT_GPUI keydown Control
