@@ -1136,7 +1136,6 @@ function ResolvedWorkspaceDesktopTabsRow({
   const [exitFocusModeWidth, setExitFocusModeWidth] = useState<number>(0);
   const tabScrollBoundary = useHorizontalScrollBoundary();
   const { onContentSizeChange } = tabScrollBoundary;
-  const prioritizeActiveTab = isNative && !isCompact;
   const measurementCache = useContext(TabMeasurementCache);
   const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(measurementCache ?? []));
   useLayoutEffect(() => {
@@ -1296,12 +1295,10 @@ function ResolvedWorkspaceDesktopTabsRow({
     });
   }, [tabLabels, tabs, trackSnapshot]);
 
-  const activeTabIndex = displayedTabs.findIndex((item) => item.isActive);
-  const activeTab = useMemo(() => {
-    if (!prioritizeActiveTab || activeTabIndex < 0) return null;
-    return { index: activeTabIndex, maxWidth: TOUCH_ACTIVE_TAB_MAX_WIDTH };
-  }, [activeTabIndex, prioritizeActiveTab]);
-
+  const { activeTab, activeTabKey, prioritizeActiveTab } = useMemo(
+    () => resolveActiveTabFocus(displayedTabs, isCompact),
+    [displayedTabs, isCompact],
+  );
   const { layout } = useWorkspaceTabLayout({
     activeTab,
     tabLabelWidths: trackSnapshot?.labelWidths ?? [],
@@ -1309,10 +1306,6 @@ function ResolvedWorkspaceDesktopTabsRow({
     metrics: layoutMetrics,
     compact: isCompact,
   });
-  const activeTabKey = useMemo(
-    () => (activeTabIndex >= 0 ? tabKeyExtractor(displayedTabs[activeTabIndex]!) : null),
-    [activeTabIndex, displayedTabs],
-  );
   const tabsScrollRef = useWorkspaceTabsScroll(
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
@@ -1533,6 +1526,20 @@ function ResolvedWorkspaceDesktopTabsRow({
   );
 
   return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
+}
+
+function resolveActiveTabFocus(
+  displayedTabs: ResolvedWorkspaceDesktopTabRowItem[],
+  isCompact: boolean,
+) {
+  const prioritizeActiveTab = isNative && !isCompact;
+  const activeTabIndex = displayedTabs.findIndex((item) => item.isActive);
+  const activeTab =
+    prioritizeActiveTab && activeTabIndex >= 0
+      ? { index: activeTabIndex, maxWidth: TOUCH_ACTIVE_TAB_MAX_WIDTH }
+      : null;
+  const activeTabKey = activeTabIndex >= 0 ? tabKeyExtractor(displayedTabs[activeTabIndex]!) : null;
+  return { activeTab, activeTabKey, prioritizeActiveTab };
 }
 
 function useActiveTabReveal({
