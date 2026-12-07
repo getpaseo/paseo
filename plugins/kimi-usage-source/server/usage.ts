@@ -269,7 +269,7 @@ function kimiUsageFromPayload(payload: unknown): {
   for (const { id, label } of MONTHLY_WINDOWS) {
     const entry = KimiUsageEntrySchema.safeParse(usages?.[id]).data;
     if (entry?.used_ratio == null) continue;
-    const usedPct = Math.max(0, Math.min(100, entry.used_ratio * 100));
+    const usedPct = Math.max(0, Math.min(100, Math.round(entry.used_ratio * 10000) / 100));
     windows.push(
       windowFromUsedPct({
         id,
