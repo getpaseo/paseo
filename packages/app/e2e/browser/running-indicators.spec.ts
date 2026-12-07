@@ -131,6 +131,11 @@ test.describe("Running indicators", () => {
     test.setTimeout(180_000);
     const scene = await openIdleChatBesideRunningAgent(page);
     try {
+      // Once the chat has settled, nothing but rings is moving, so every frame drawn is a ring's.
+      // A 200 ms border-colour transition in the composer can still be running as the chat opens.
+      await expect
+        .poll(async () => new Set(await readAnimatingTargets(page)))
+        .toEqual(new Set(["status-ring"]));
       const animating = await readAnimatingTargets(page);
       const activity = await measureSteadyStateActivity({
         browser,
@@ -143,8 +148,6 @@ test.describe("Running indicators", () => {
         JSON.stringify({ animating, activity, angles }, null, 2),
       );
 
-      // Nothing but rings is moving, so every frame drawn is a ring's.
-      expect.soft(new Set(animating)).toEqual(new Set(["status-ring"]));
       expect
         .soft(activity.compositorFramesPerSecond)
         .toBeLessThan(RING_ONLY_FRAMES_PER_SECOND_BUDGET);

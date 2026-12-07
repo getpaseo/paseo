@@ -35,26 +35,42 @@ function frames(hz: number, count: number): number[] {
   return Array.from({ length: count }, (_, frame) => (frame * 1000) / hz);
 }
 
-// A driver that advances nothing by itself, so the test decides when it ends.
+// A driver that advances nothing by itself, so the test decides when each span ends and when the
+// native driver says where a stopped clock is.
 function heldDriver() {
+  const spansFromMs: number[] = [];
+  const reports: ((heldMs: number) => void)[] = [];
   let onEnd: ((result: { finished: boolean }) => void) | null = null;
   function end(finished: boolean) {
     const ended = onEnd;
     onEnd = null;
     ended?.({ finished });
   }
-  const driver: ClockDriver = {
-    start(ended) {
-      onEnd = ended;
-    },
-    stop: () => end(false),
-  };
   return {
-    drive: () => driver,
-    /** What the native driver does when two frames carry the same timestamp. */
+    drive(_elapsedMs: Animated.Value, fromMs: number): ClockDriver {
+      spansFromMs.push(fromMs);
+      return {
+        start(ended) {
+          onEnd = ended;
+        },
+        stop(onHeld) {
+          reports.push(onHeld);
+          end(false);
+        },
+      };
+    },
+    /** What the native driver reports when it has counted a whole span. */
     finish: () => end(true),
+    /** The native driver's answer to the oldest stop it has not answered. */
+    reportHeld: (heldMs: number) => reports.shift()?.(heldMs),
     running: () => onEnd !== null,
+    spansFromMs,
   };
+}
+
+// The clock stops after the commit that took its last indicator away.
+async function commit(): Promise<void> {
+  await Promise.resolve();
 }
 
 describe("indicator clock", () => {
@@ -109,7 +125,7 @@ describe("indicator clock", () => {
     const shimmerPeriodMs = shimmerSteps * STEP_MS;
     let nowMs = 0;
     const elapsedMs = new Animated.Value(0);
-    const clock = createIndicatorClock(elapsedMs, () => nowMs);
+    const clock = createIndicatorClock(elapsedMs, () => nowMs, heldDriver().drive);
     const stop = clock.run();
 
     // The shared clock has been running for a while when the shimmer appears.
@@ -143,35 +159,110 @@ describe("indicator clock", () => {
     expect(read(shimmer)).toBe(0);
   });
 
-  test("a clock the driver ends under a running indicator starts again at the current time", () => {
+  test("a span that ends under a running indicator is followed by one from where it ended", async () => {
     let nowMs = 0;
-    const elapsedMs = new Animated.Value(0);
     const driver = heldDriver();
-    const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
+    const clock = createIndicatorClock(new Animated.Value(0), () => nowMs, driver.drive);
     const stop = clock.run();
 
-    nowMs = 37_650;
+    // The JS thread hears about the end a few milliseconds after it.
+    nowMs = 600_012;
     driver.finish();
 
     expect(driver.running()).toBe(true);
-    expect(read(elapsedMs)).toBe(37_650);
+    expect(driver.spansFromMs).toEqual([0, 600_000]);
 
     stop();
+    await commit();
     expect(driver.running()).toBe(false);
   });
 
-  test("a clock that starts again keeps a cycle with its own phase on its first step", () => {
+  test("a stopped clock holds its time and counts on from it", async () => {
+    let nowMs = 0;
+    const driver = heldDriver();
+    const clock = createIndicatorClock(new Animated.Value(0), () => nowMs, driver.drive);
+
+    const stop = clock.run();
+    nowMs = 5000;
+    stop();
+    await commit();
+    expect(driver.running()).toBe(false);
+    // The native driver started counting a frame after the JS thread asked.
+    driver.reportHeld(4983);
+
+    nowMs = 90_000;
+    clock.run();
+
+    expect(driver.spansFromMs).toEqual([0, 4983]);
+  });
+
+  test("a clock restarted before the driver reports counts on from its own reading", async () => {
+    let nowMs = 0;
+    const driver = heldDriver();
+    const clock = createIndicatorClock(new Animated.Value(0), () => nowMs, driver.drive);
+
+    const stopFirst = clock.run();
+    nowMs = 5000;
+    stopFirst();
+    await commit();
+    const stopSecond = clock.run();
+    nowMs = 7000;
+    stopSecond();
+    await commit();
+    // The answer to the first stop arrives after the second.
+    driver.reportHeld(4983);
+    clock.run();
+
+    expect(driver.spansFromMs).toEqual([0, 5000, 7000]);
+  });
+
+  test("the clock keeps counting when one indicator takes over from another in a commit", async () => {
+    const driver = heldDriver();
+    const clock = createIndicatorClock(new Animated.Value(0), () => 0, driver.drive);
+
+    const stopChat = clock.run();
+    stopChat();
+    const stopSidebar = clock.run();
+    await commit();
+
+    expect(driver.running()).toBe(true);
+    expect(driver.spansFromMs).toEqual([0]);
+
+    stopSidebar();
+    await commit();
+    expect(driver.running()).toBe(false);
+  });
+
+  test("a cycle with its own phase on a stopped clock starts where the clock will count on", async () => {
+    let nowMs = 0;
+    const elapsedMs = new Animated.Value(0);
+    const driver = heldDriver();
+    const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
+    const stop = clock.run();
+    nowMs = 5000;
+    stop();
+    await commit();
+    driver.reportHeld(4983);
+
+    const shimmer = clock.cycle(41 * STEP_MS, { steps: 41, phase: "own" });
+    elapsedMs.setValue(4983);
+
+    expect(read(shimmer)).toBeLessThan(STEP_MS);
+  });
+
+  test("a cycle with its own phase starts at its first step in a later span too", () => {
     let nowMs = 0;
     const elapsedMs = new Animated.Value(0);
     const driver = heldDriver();
     const clock = createIndicatorClock(elapsedMs, () => nowMs, driver.drive);
     const stop = clock.run();
 
-    nowMs = 37_650;
+    nowMs = 600_012;
     driver.finish();
-    nowMs = 40_000;
+    // The second span started at 600 000 on the clock, 12 ms late on the JS thread.
+    nowMs = 640_012;
     const shimmer = clock.cycle(41 * STEP_MS, { steps: 41, phase: "own" });
-    elapsedMs.setValue(40_000);
+    elapsedMs.setValue(640_000);
     stop();
 
     expect(read(shimmer)).toBeLessThan(STEP_MS);

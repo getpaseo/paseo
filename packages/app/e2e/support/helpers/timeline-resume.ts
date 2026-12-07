@@ -175,6 +175,22 @@ export async function reopenWithFreshnessCheckUnanswered(
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
 }
 
+/** Reopens display-only history with the tail held until the app shows the outstanding update. */
+export async function reopenWithTimelineTailUnanswered({
+  page,
+  gate,
+  agentId,
+}: {
+  page: Page;
+  gate: DaemonWebSocketGate;
+  agentId: string;
+}): Promise<void> {
+  gate.holdTimelineResponses(agentId);
+  await page.reload();
+  await gate.waitForHeldTimelineResponse();
+  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
+}
+
 export async function answerFreshnessCheck(page: Page, gate: DaemonWebSocketGate): Promise<void> {
   gate.releaseHeldClientRequest();
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
@@ -327,7 +343,6 @@ export async function stopStreamingReply(agent: StreamingReplyAgent): Promise<st
 interface LoadingSurfaceRecord {
   loaderText: string[];
   spinnerYsByTestId: Record<string, number[]>;
-  sawUpdatingToast: boolean;
 }
 
 declare global {
@@ -340,7 +355,6 @@ function recordLoadingSurfaces(): void {
   const record: LoadingSurfaceRecord = {
     loaderText: [],
     spinnerYsByTestId: {},
-    sawUpdatingToast: false,
   };
   window.__loadingSurfaceRecord = record;
 
@@ -376,9 +390,6 @@ function recordLoadingSurfaces(): void {
         record.spinnerYsByTestId[testId] = list;
       }
     }
-    if (document.querySelector('[data-testid="agent-updating-toast"]') !== null) {
-      record.sawUpdatingToast = true;
-    }
   };
 
   const start = () => {
@@ -399,18 +410,20 @@ function recordLoadingSurfaces(): void {
 /** Records loading text, spinner Y positions, and any Updating messages toast from first paint. */
 export async function watchColdAndReloadLoadingSurfaces(page: Page): Promise<void> {
   await page.addInitScript(recordLoadingSurfaces);
+  await page.addInitScript(recordUpdatingToastTiming);
 }
 
-/** Asserts every loading surface stayed textless, unshifted, and free of Updating messages. */
+/** Checks loading geometry and verifies the toast waits for a slow daemon reply. */
 export async function expectCleanLoadingSurfaces(
   page: Page,
   gate: DaemonWebSocketGate,
   before: TimelineRequestCounts,
 ): Promise<void> {
-  await waitForNextPaint(page);
+  await gate.waitForServerMessage(TIMELINE_RESPONSE, before.fetches + 1);
+  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
+  await expectToastWaitedForTheDaemon(page);
   const record = await page.evaluate(() => window.__loadingSurfaceRecord as LoadingSurfaceRecord);
   expect(record.loaderText, "loading states must not render visible text").toEqual([]);
-  expect(record.sawUpdatingToast, "Updating messages must not flash after chat loads").toBe(false);
   for (const [testId, ys] of Object.entries(record.spinnerYsByTestId)) {
     expect(
       ys.length,

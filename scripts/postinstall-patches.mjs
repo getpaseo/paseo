@@ -9,7 +9,8 @@ import { join, relative } from "node:path";
 // the patch's node_modules/... paths relative to its working directory.
 const patchedPackages = [
   // Backport for expo-modules-core 57.0.23: https://github.com/expo/expo/pull/49634.
-  // Remove when the installed Expo SDK includes the Activity recreation fix.
+  // Also retain in-flight picker callbacks across same-process Activity recreation (#7557).
+  // Remove when the installed Expo SDK includes both Activity recreation fixes.
   {
     nodeModulesPath: "node_modules/expo-modules-core",
     patchPrefix: "expo-modules-core+",
@@ -49,7 +50,8 @@ const patchedPackages = [
   // Backport of https://github.com/software-mansion/react-native-reanimated/pull/10435
   // (Reanimated 4.7.1): skip synchronous Android prop updates for unmounted view tags
   // instead of throwing and printing a full stack trace on the UI thread per tag per event.
-  // Remove when the installed Reanimated is >= 4.7.1.
+  // Remove the Android hunk when the installed Reanimated is >= 4.7.1.
+  // The web hunks take a fresh exit snapshot before moving children into the clone (#11459).
   {
     nodeModulesPath: "node_modules/react-native-reanimated",
     patchPrefix: "react-native-reanimated+",
@@ -98,6 +100,14 @@ const patchedPackages = [
   {
     nodeModulesPath: "packages/app/node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",
+    cwd: "packages/app",
+  },
+  // Exports the package's context module as lucide-react-native/context so the app imports
+  // LucideProvider without loading the barrel that evaluates every icon. Remove when an installed
+  // release exports ./context.
+  {
+    nodeModulesPath: "packages/app/node_modules/lucide-react-native",
+    patchPrefix: "lucide-react-native+",
     cwd: "packages/app",
   },
   // Reconcile ResponderEventPlugin trackedTouchCount and ResponderTouchHistoryStore touchBank with

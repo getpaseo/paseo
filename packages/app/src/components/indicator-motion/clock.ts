@@ -1,11 +1,17 @@
 import { useEffect } from "react";
-import { Animated } from "react-native";
+import { Animated, Easing } from "react-native";
 
-// A decay that never slows is a clock: with a velocity of one unit per millisecond the value is the
-// time since it started. Decay is the one native-driven animation that computes its value from the
-// frame's timestamp instead of replaying a 60 fps recording, so the motion is exact at any refresh
-// rate and never loops.
-const CLOCK_CONFIG = { velocity: 1, deceleration: 1 - 1e-12, useNativeDriver: true };
+// The clock counts time in spans this long: a linear timing of one unit per millisecond, which the
+// native driver reads off the frame's timestamp. Only the end of a span comes back to the JS
+// thread, which starts the next one where that one ended.
+//
+// A decay that never slows would count without spans, but the driver ends a decay whose value did
+// not move between two frames, and two frames that carry the same millisecond are enough. A timing
+// has no such check.
+//
+// The timing is sent to the driver as one value for every 60th of a second, so a longer span costs
+// more each time the clock starts.
+const SPAN_MS = 10 * 60 * 1000;
 
 // The clock starts on a frame and advances a whole frame at a time, so at 60, 90 and 120 Hz a step
 // that is a whole number of frames long would turn over exactly on a frame, and rounding would
@@ -14,7 +20,8 @@ const CLOCK_CONFIG = { velocity: 1, deceleration: 1 - 1e-12, useNativeDriver: tr
 const STEP_LEAD = 1 / 8;
 
 /**
- * Milliseconds, counted on the UI thread by React Native's native animation driver.
+ * Milliseconds for which the clock has run, counted on the UI thread by React Native's native
+ * animation driver.
  *
  * Views bound to it are updated by the native driver directly. Nothing reaches the JS thread, React
  * does not render, and no shadow tree is committed — which is what a Reanimated shared value costs
@@ -37,50 +44,75 @@ export interface CycleOptions {
 export interface IndicatorClock {
   /** Where a cycle of `periodMs` currently is, as milliseconds into the cycle. */
   cycle(periodMs: number, options?: CycleOptions): Animated.AnimatedInterpolation<number>;
-  /** Runs the clock until the returned function is called. It restarts from zero when idle. */
+  /**
+   * Runs the clock until the returned function is called. A clock nobody runs holds its time, and
+   * counts on from it when it runs again, so a view bound to it stays where it stopped.
+   */
   run(): () => void;
 }
 
-/** What advances the clock's value until it is stopped. */
+/** What advances the clock's value through one span, or until it is stopped. */
 export interface ClockDriver {
   start(onEnd: (result: { finished: boolean }) => void): void;
-  stop(): void;
+  /** Stops counting, then reports the time the clock stopped at. */
+  stop(onHeld: (heldMs: number) => void): void;
 }
 
-function decayForever(elapsedMs: Animated.Value): ClockDriver {
-  return Animated.decay(elapsedMs, CLOCK_CONFIG);
+function countSpan(elapsedMs: Animated.Value, fromMs: number): ClockDriver {
+  const span = Animated.timing(elapsedMs, {
+    toValue: fromMs + SPAN_MS,
+    duration: SPAN_MS,
+    easing: Easing.linear,
+    useNativeDriver: true,
+  });
+  return {
+    start: (onEnd) => span.start(onEnd),
+    stop: (onHeld) => elapsedMs.stopAnimation(onHeld),
+  };
 }
 
 /**
- * `now` is the JS thread's view of the time the clock reads. The native driver starts the clock a
- * frame or two after `run()` is called, so a cycle with its own phase can start a step into its
- * pass, or a step before it; the run-in before the first position hides either.
+ * The native driver owns the clock's time: the JS thread never sets it, only starts and stops the
+ * counting. `now` lets the JS thread follow along. The native driver starts counting a frame or two
+ * after it is asked, so a cycle with its own phase can start a step into its pass, or a step
+ * before it; the run-in before the first position hides either.
  */
 export function createIndicatorClock(
   elapsedMs = new Animated.Value(0, { useNativeDriver: true }),
   now: () => number = () => performance.now(),
-  drive: (elapsedMs: Animated.Value) => ClockDriver = decayForever,
+  drive: (elapsedMs: Animated.Value, fromMs: number) => ClockDriver = countSpan,
 ): IndicatorClock {
   let runners = 0;
   let ticking: ClockDriver | null = null;
-  let startedAtMs = 0;
+  // While the clock counts: when, on the JS thread, it read zero.
+  let zeroAtMs = 0;
+  // While it does not: the time it holds.
+  let heldMs = 0;
+  let lastStopped: ClockDriver | null = null;
 
   function currentStepStartMs(stepMs: number): number {
-    if (!ticking) {
-      return 0;
-    }
-    return Math.floor((now() - startedAtMs) / stepMs) * stepMs;
+    const elapsed = ticking ? now() - zeroAtMs : heldMs;
+    return Math.floor(elapsed / stepMs) * stepMs;
   }
 
-  // The driver ends a decay whose value did not move between two frames, and two frames that carry
-  // the same millisecond are enough for that. Nothing tells the indicators, so the clock starts
-  // again where the time is now.
-  function tick() {
-    elapsedMs.setValue(now() - startedAtMs);
-    const driver = drive(elapsedMs);
+  function count(fromMs: number) {
+    zeroAtMs = now() - fromMs;
+    const driver = drive(elapsedMs, fromMs);
     ticking = driver;
     driver.start(({ finished }) => {
-      if (finished && ticking === driver) tick();
+      if (finished && ticking === driver) count(fromMs + SPAN_MS);
+    });
+  }
+
+  function hold() {
+    if (runners > 0 || !ticking) return;
+    const stopped = ticking;
+    ticking = null;
+    lastStopped = stopped;
+    // The JS thread's reading stands until the native driver reports its own.
+    heldMs = now() - zeroAtMs;
+    stopped.stop((reportedMs) => {
+      if (!ticking && lastStopped === stopped) heldMs = reportedMs;
     });
   }
 
@@ -99,16 +131,13 @@ export function createIndicatorClock(
     run() {
       runners += 1;
       if (!ticking) {
-        startedAtMs = now();
-        tick();
+        count(heldMs);
       }
       return () => {
         runners -= 1;
-        if (runners === 0) {
-          const stopped = ticking;
-          ticking = null;
-          stopped?.stop();
-        }
+        // One commit can take the last indicator away and bring another, as when a panel replaces
+        // another. Stopping after the commit keeps the clock counting through that.
+        if (runners === 0) queueMicrotask(hold);
       };
     },
   };

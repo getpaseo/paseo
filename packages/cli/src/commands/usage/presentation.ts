@@ -27,7 +27,8 @@ function problemText(problem: UsageProblem): string {
 
 function failureText(report: UsageReportEntry["report"]): string {
   if (report.status === "not_fetched") return "Not fetched yet. Run with --refresh to fetch it.";
-  if (report.status === "error") return report.error;
+  if (report.status === "error")
+    return report.retryAt ? `${report.error} Retrying at ${report.retryAt}.` : report.error;
   if (report.status === "unavailable") return problemText(report.problem);
   return "-";
 }

@@ -496,14 +496,7 @@ test("keeps the shared Find controls usable in a compact dark browser", async ({
 test.describe("terminal history with a finger", () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
 
-  test("scrolls history once per finger drag", async ({ page }) => {
-    await openPhoneTerminalHistory(page);
-    await expectSingleFingerScroll(page, 24);
-    await expectSingleFingerScroll(page, 1);
-    await expectMouseWheelScrollsHistory(page);
-  });
-
-  test("finger scrolling leaves terminal input unfocused until a tap", async ({ page }) => {
+  test("scrolls terminal history without focusing input until a tap", async ({ page }) => {
     await openPhoneTerminalHistory(page);
     await blurTerminalInput(page);
 
@@ -512,8 +505,14 @@ test.describe("terminal history with a finger", () => {
     await expectSingleFingerScroll(page, 1);
     await expect(input(page)).not.toBeFocused();
 
-    await tapTerminalScreen(page);
-    await expect(input(page)).toBeFocused();
+    await test.step("Tap the terminal to focus its input", async () => {
+      await tapTerminalScreen(page);
+      await expect(input(page)).toBeFocused();
+    });
+
+    await test.step("Scroll history with the mouse wheel", async () => {
+      await expectMouseWheelScrollsHistory(page);
+    });
   });
 
   test("finger scrolling keeps a floating keyboard's input focused", async ({ page }) => {
