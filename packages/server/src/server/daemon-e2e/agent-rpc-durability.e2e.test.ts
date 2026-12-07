@@ -37,6 +37,14 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
     const history = await client.fetchAgentHistory({
       requestId: "req-agent-rpc-history",
     });
+    // Count full history reads while leaving the daemon's real storage in use.
+    const storage = daemon.daemon.agentStorage;
+    const listAll = storage.listAll.bind(storage);
+    let historyReads = 0;
+    storage.listAll = () => {
+      historyReads += 1;
+      return listAll();
+    };
     const orphanAgent = await client.fetchAgent({
       requestId: "req-agent-rpc-detail",
       agentId: fixture.orphanAgentId,
@@ -65,6 +73,7 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
       archivedAt: ORPHAN_ARCHIVED_AT,
       project: null,
     });
+    expect(historyReads).toBe(0);
   } finally {
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
@@ -129,7 +138,7 @@ function seedStaleAgentFixture(): StaleAgentFixture {
   const orphanWorkspaceId = "c:\\Users\\paseo\\stale-project";
   const orphanProjectId = "proj-removed-agent-rpc";
   const healthyAgentId = "agent-healthy-rpc";
-  const orphanAgentId = "agent-orphan-rpc";
+  const orphanAgentId = "a41e87d0-3847-4e20-b8f0-9783be8a29aa";
 
   mkdirSync(projectsDir, { recursive: true });
   mkdirSync(agentsDir, { recursive: true });

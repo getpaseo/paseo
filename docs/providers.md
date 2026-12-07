@@ -442,6 +442,7 @@ const MY_PROVIDER_MODES: AgentProviderModeDefinition[] = [
     description: "Standard agent mode",
     icon: "ShieldCheck",
     colorTier: "safe",
+    permissionTier: "safe",
   },
   {
     id: "autonomous",
@@ -449,11 +450,14 @@ const MY_PROVIDER_MODES: AgentProviderModeDefinition[] = [
     description: "Runs without prompting",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
+    isUnattended: true,
   },
 ];
 ```
 
-Available `colorTier` values: `"safe"`, `"moderate"`, `"dangerous"`, `"planning"`.
+Available `permissionTier` values (lowest to highest security rank for MCP mode-ceiling checks): `"planning"`, `"safe"`, `"moderate"`, `"dangerous"`.
+Available `colorTier` values (display styling, independent of `permissionTier`): `"safe"`, `"moderate"`, `"dangerous"`, `"planning"`, or a `#rrggbb` hex color.
 Available `icon` values: `"ShieldCheck"`, `"ShieldAlert"`, `"ShieldOff"`.
 
 Then add to the `AGENT_PROVIDER_DEFINITIONS` array:
@@ -711,7 +715,7 @@ Tests use `isProviderAvailable(provider)` to skip when the binary or credentials
 
 **Auth patterns vary.** Some providers need API keys in env vars (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), some use OAuth tokens (`CLAUDE_CODE_OAUTH_TOKEN`), some use auth files (`~/.codex/auth.json`), and some handle auth entirely in their CLI binary (Copilot). Your `isAvailable()` method should check whatever is needed.
 
-**The manifest mode list and the agent class mode list are separate.** The manifest in `provider-manifest.ts` includes UI metadata (`icon`, `colorTier`). The agent class defines modes without UI metadata (just `id`, `label`, `description`). Keep them in sync.
+**The manifest mode list and the agent class mode list are separate.** The manifest in `provider-manifest.ts` includes UI and policy metadata (`icon`, `colorTier`, `permissionTier`, `isUnattended`). The agent class defines modes without that static metadata (just `id`, `label`, `description`). Keep them in sync.
 
 **`defaultCommand` is a tuple.** The first element is the binary name, the rest are default arguments. The base class uses this to find the executable and spawn the process.
 

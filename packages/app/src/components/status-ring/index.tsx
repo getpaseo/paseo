@@ -22,12 +22,12 @@ const turning = { transform: [{ rotate: rotation }] };
 
 /** Native running indicator. The native animation driver turns the quarter; see `clock.ts`. */
 export const StatusRing = memo(function StatusRing({ backdrop }: StatusRingProps) {
-  const moving = useIndicatorMotion();
-  useRunningClock(sharedIndicatorClock, moving);
+  const motion = useIndicatorMotion();
+  useRunningClock(sharedIndicatorClock, motion === "moving");
 
   return (
     <StatusRingFrame backdrop={backdrop}>
-      <Animated.View style={[rotatorStyles.rotator, moving && turning]}>
+      <Animated.View style={[rotatorStyles.rotator, motion !== "resting" && turning]}>
         <View style={styles.arc} />
       </Animated.View>
     </StatusRingFrame>

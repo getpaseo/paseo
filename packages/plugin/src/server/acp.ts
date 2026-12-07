@@ -71,6 +71,13 @@ export interface AcpOptions {
    */
   loadReplayQuietPeriodMs?: number;
   /**
+   * Predicate deciding whether a tool call belongs in the session's timeline, asked once per call
+   * on its first update. An excluded call still backs permission requests, but adds no timeline
+   * row, does not end the streamed message, does not clear `lastAssistantMessage`, and does not
+   * keep the turn open. Defaults to all tool calls.
+   */
+  includeToolCall?: (toolCall: AcpToolCallSnapshot) => boolean;
+  /**
    * Keep a turn open after `end_turn` while qualifying tool calls are still running,
    * settling once those tools finish and the agent finishes its follow-up reply.
    */

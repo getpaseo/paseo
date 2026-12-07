@@ -27,6 +27,7 @@ import {
   restoreViewedTimelineWithHeldResponse,
   restoreViewedTimelineWithLiveRowsFirst,
   reopenWithFreshnessCheckUnanswered,
+  reopenWithTimelineTailUnanswered,
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
@@ -180,7 +181,7 @@ test.describe("Agent timeline resume", () => {
     }
   });
 
-  test("cold opens and display-only cache reloads stay textless, steady, and free of Updating messages", async ({
+  test("cold opens and display-only cache reloads keep loading steady and reserve Updating messages for slow replies", async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -189,21 +190,21 @@ test.describe("Agent timeline resume", () => {
     try {
       await watchColdAndReloadLoadingSurfaces(page);
 
-      await test.step("cold open fetches one tail without flashing Updating messages", async () => {
+      await test.step("cold open fetches one tail without showing a premature toast", async () => {
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
         await openAgentTimeline(page, agent);
         await expectTimelinePromptVisible(page, agent.newestPrompt);
         await expectCleanLoadingSurfaces(page, gate, requests);
       });
 
-      await test.step("display-only cached reload settles quietly without Updating messages", async () => {
+      await test.step("display-only cached reload shows Updating messages until the overdue tail arrives", async () => {
         await scrollTimelineUntilOlderHistoryIsReachable(page, agent.firstOlderPagePrompt);
         await waitForDisplayOnlyTimelineCache(page, agent);
 
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
-        await page.reload();
+        await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
         await expectTimelinePromptVisible(page, agent.newestPrompt);
-        await waitForResumeAnswer(gate, requests);
+        gate.releaseHeldTimelineResponses();
         await expectCleanLoadingSurfaces(page, gate, requests);
       });
     } finally {

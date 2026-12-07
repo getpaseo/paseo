@@ -32,7 +32,11 @@ export async function discover(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<UsageAccount[]> {
   if (scope.kind === "session") {
-    if (scope.provider !== "opencode" || !scope.model?.startsWith("openrouter/")) return [];
+    if (
+      !["opencode", "pi", "omp"].includes(scope.provider) ||
+      !scope.model?.startsWith("openrouter/")
+    )
+      return [];
     return inputSchema.shape.meter.options.flatMap((meter) => {
       const { env: variable, label } = meters[meter];
       const hostValue = env[variable]?.trim();

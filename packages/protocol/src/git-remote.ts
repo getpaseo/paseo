@@ -84,7 +84,9 @@ export function parseGitRemoteLocation(remoteUrl: string): GitRemoteLocation | n
     return null;
   }
   const normalizedPath = normalizeRemotePath(path);
-  if (!isValidRemoteHost(host) || !normalizedPath) return null;
+  // URL already validates bracketed IPv6 literals. Keep the brackets for URL builders.
+  const validHost = host.startsWith("[") || isValidRemoteHost(host);
+  if (!validHost || !normalizedPath) return null;
 
   const protocol = parsed.protocol.toLowerCase();
   const port =

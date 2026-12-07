@@ -944,7 +944,17 @@
         "viewSource": "View source",
         "viewOnNpm": "View on npm",
         "sponsor": "Sponsor",
-        "sponsorOnGitHub": "Sponsor on GitHub"
+        "sponsorOnGitHub": "Sponsor on GitHub",
+        "sponsorPlatforms": {
+          "github": "Sponsor on GitHub",
+          "kofi": "Support on Ko-fi",
+          "buymeacoffee": "Buy Me a Coffee",
+          "opencollective": "Sponsor on Open Collective",
+          "patreon": "Support on Patreon",
+          "polar": "Sponsor on Polar",
+          "liberapay": "Donate on Liberapay",
+          "paypal": "Donate via PayPal"
+        }
       },
       "details": {
         "title": "Details",

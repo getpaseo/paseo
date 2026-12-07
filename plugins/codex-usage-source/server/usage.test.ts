@@ -117,6 +117,46 @@ test("coerces credit balance and marks a 96 percent window dangerous", async () 
   ]);
 });
 
+test.each([null, "", "   ", undefined])(
+  "omits credits balance when reported as %j instead of coercing to zero",
+  async (balance) => {
+    const report = await fetchUsage(authInput(fixtureHome), async () =>
+      Response.json({
+        plan_type: "business",
+        spend_control: {
+          individual_limit: { used_percent: 1, remaining_percent: 99, reset_at: 1795996800 },
+        },
+        credits: { balance },
+      }),
+    );
+
+    expect(report).toMatchObject({
+      status: "available",
+      planLabel: "business",
+      windows: [expect.objectContaining({ id: "individual_limit", usedPct: 1 })],
+      balances: [],
+    });
+  },
+);
+
+test("does not coerce null window metrics to zero or Unix epoch", async () => {
+  const report = await fetchUsage(authInput(fixtureHome), async () =>
+    Response.json({
+      rate_limit: {
+        primary_window: { used_percent: null, reset_at: null, limit_window_seconds: 18000 },
+      },
+      credits: { balance: "12.5" },
+    }),
+  );
+
+  expect(report.windows).toEqual([
+    expect.objectContaining({ id: "five_hour", usedPct: null, resetsAt: null }),
+  ]);
+  expect(report.balances).toEqual([
+    expect.objectContaining({ id: "credits", remaining: 12.5, unit: "credits", tone: "ok" }),
+  ]);
+});
+
 test("reports enterprise individual spend limit percentage and reset", async () => {
   const report = await fetchUsage(authInput(fixtureHome), async () =>
     Response.json({
@@ -159,6 +199,167 @@ test.each([
     });
   },
 );
+
+const businessIndividualLimit = {
+  unit: "credit",
+  used: "2500",
+  limit: "250000",
+  remaining: "247500",
+  used_percent: 1,
+  remaining_percent: 99,
+  reset_at: 1795996800,
+};
+
+async function usageWith(body: unknown) {
+  return fetchUsage(authInput(fixtureHome), async () => Response.json(body));
+}
+
+test("reports the Business individual limit as a window and a spend credits balance", async () => {
+  const report = await usageWith({
+    plan_type: "business",
+    spend_control: { individual_limit: businessIndividualLimit },
+  });
+
+  expect(report.status).toBe("available");
+  if (report.status !== "available") return;
+  expect(report.windows).toEqual([
+    expect.objectContaining({
+      id: "individual_limit",
+      label: "Individual spend limit",
+      usedPct: 1,
+    }),
+  ]);
+  expect(report.balances).toEqual([
+    {
+      id: "individual_limit_credits",
+      label: "Spend credits",
+      used: 2500,
+      remaining: 247500,
+      limit: 250000,
+      unit: "credits",
+      tone: "ok",
+    },
+  ]);
+  expect(report.balances?.[0]).not.toHaveProperty("resetsAt");
+});
+
+test("derives remaining spend credits from used and limit", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { unit: "credits", used: 260000, limit: 250000 } },
+  });
+
+  expect(report).toMatchObject({
+    balances: [
+      expect.objectContaining({ used: 260000, remaining: 0, limit: 250000, tone: "danger" }),
+    ],
+  });
+});
+
+test.each(["Credit", "CREDITS", " credits "])("recognizes the %j unit", async (unit) => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { ...businessIndividualLimit, unit } },
+  });
+  expect(report).toMatchObject({ balances: [expect.objectContaining({ unit: "credits" })] });
+});
+
+test("reports a usd individual limit only when the unit says usd", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { ...businessIndividualLimit, unit: "usd" } },
+  });
+  expect(report).toMatchObject({
+    balances: [
+      expect.objectContaining({ id: "individual_limit_usd", label: "Spend limit", unit: "usd" }),
+    ],
+  });
+});
+
+test.each([undefined, null, "", "tokens", "points", "constructor", "__proto__", "toString"])(
+  "omits the spend balance when the unit is %j",
+  async (unit) => {
+    const report = await usageWith({
+      spend_control: { individual_limit: { ...businessIndividualLimit, unit } },
+    });
+    expect(report).toMatchObject({
+      windows: [expect.objectContaining({ id: "individual_limit" })],
+      balances: [],
+    });
+  },
+);
+
+test("omits the spend balance when used, limit, and remaining are all missing", async () => {
+  const report = await usageWith({
+    spend_control: {
+      individual_limit: {
+        unit: "credit",
+        used: null,
+        limit: "",
+        remaining: null,
+        used_percent: 1,
+      },
+    },
+  });
+  expect(report).toMatchObject({ balances: [] });
+});
+
+test("keeps the prepaid credits balance next to the spend credits balance", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: businessIndividualLimit },
+    credits: { balance: "12.5" },
+  });
+  expect(report).toMatchObject({
+    balances: [
+      expect.objectContaining({ id: "credits", remaining: 12.5 }),
+      expect.objectContaining({ id: "individual_limit_credits", used: 2500 }),
+    ],
+  });
+});
+
+test("keeps the windows when the spend amounts or unit are unreadable", async () => {
+  const report = await usageWith({
+    spend_control: {
+      individual_limit: {
+        unit: 5,
+        used: "abc",
+        limit: "unlimited",
+        remaining: {},
+        used_percent: 1,
+      },
+    },
+  });
+  expect(report).toMatchObject({
+    windows: [expect.objectContaining({ id: "individual_limit", usedPct: 1 })],
+    balances: [],
+  });
+});
+
+test.each([false, true, [], [5]])("does not read %j as an amount", async (value) => {
+  const report = await usageWith({
+    plan_type: "business",
+    spend_control: {
+      individual_limit: { unit: "credit", used: value, limit: value, remaining: value },
+    },
+    credits: { balance: value },
+  });
+  expect(report).toMatchObject({ status: "available", balances: [] });
+});
+
+test("keeps the spend credits balance when only the limit is unreadable", async () => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { unit: "credit", used: "2500", limit: "unlimited" } },
+  });
+  expect(report).toMatchObject({
+    balances: [expect.objectContaining({ id: "individual_limit_credits", used: 2500 })],
+  });
+});
+
+test.each(["+5", ".5", "5."])("accepts the numeric string %j", async (value) => {
+  const report = await usageWith({
+    spend_control: { individual_limit: { used_percent: value } },
+  });
+  expect(report).toMatchObject({
+    windows: [expect.objectContaining({ id: "individual_limit", usedPct: Number(value) })],
+  });
+});
 
 test("omits individual spend limit without a percentage", async () => {
   const report = await fetchUsage(authInput(fixtureHome), async () =>
@@ -750,6 +951,51 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
       expect(
         await discover({ kind: "global" }, { ...lookup, env: { HOME: home, ...envOverride } }),
       ).toEqual([]);
+    }
+
+    // #11529: harmless flags on stock codex (e.g. --search, --no-alt-screen, -C) keep local usage auth.
+    for (const launch of [
+      { command: "codex", args: ["--search"], env: { HOME: home } },
+      {
+        command: "C:\\Users\\alice\\.local\\bin\\codex.exe",
+        args: ["--no-alt-screen", "-C", home],
+        env: { HOME: home },
+      },
+      {
+        command: "/opt/codex-nightly/codex",
+        args: ["--enable", "fast_mode", "--model", "gpt-5.4"],
+        env: { HOME: home },
+      },
+    ]) {
+      expect(
+        await discover({ kind: "session", provider: "codex", env: { HOME: home }, launch }, lookup),
+      ).toEqual([expect.objectContaining({ key: "default-acct" })]);
+      expect(await discover({ kind: "global", launch }, lookup)).toEqual([
+        expect.objectContaining({ key: "default-acct" }),
+      ]);
+    }
+
+    // Stock codex with account/config/provider-switching flags remains isolated.
+    for (const args of [
+      ["-c", "model_provider=azure"],
+      ["-cmodel_provider=azure"],
+      ["--config", "openai_base_url=https://proxy.example.test/v1"],
+      ["--config=profile=work"],
+      ["-p", "work"],
+      ["-pwork"],
+      ["--profile", "work"],
+      ["--profile=work"],
+      ["--oss"],
+      ["--local-provider", "ollama"],
+      ["--remote", "ws://127.0.0.1:9000"],
+      ["--remote-auth-token-env", "REMOTE_TOKEN"],
+      ["--startup-sign-out"],
+    ]) {
+      const launch = { command: "codex", args, env: { HOME: home } };
+      expect(
+        await discover({ kind: "session", provider: "codex", env: { HOME: home }, launch }, lookup),
+      ).toEqual([]);
+      expect(await discover({ kind: "global", launch }, lookup)).toEqual([]);
     }
   } finally {
     await rm(home, { recursive: true, force: true });
