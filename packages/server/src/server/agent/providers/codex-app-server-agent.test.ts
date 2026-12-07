@@ -1297,6 +1297,52 @@ process.stdin.on("data", (chunk) => {
 
 describe("Codex app-server provider", () => {
   test.each([
+    { persistSession: false, goalsEnabled: false },
+    { persistSession: true, goalsEnabled: true },
+  ])(
+    "exposes goals only for saved Codex sessions ($persistSession)",
+    async ({ persistSession, goalsEnabled }) => {
+      const appServer = createFakeCodexAppServer({
+        "skills/list": () => ({ data: [] }),
+      });
+      const launches: string[][] = [];
+      const client = new CodexAppServerAgentClient(
+        createTestLogger(),
+        {
+          command: {
+            mode: "replace",
+            argv: [process.execPath, "-e", 'console.log("codex-cli 0.171.0")', "--"],
+          },
+        },
+        {
+          appServerProcess: {
+            resolvePrefix: async () => ({ command: "codex", args: [] }),
+            spawn: ({ args }) => {
+              launches.push(args);
+              return appServer.child;
+            },
+          },
+        },
+      );
+      const session = await client.createSession(createConfig(), undefined, { persistSession });
+      try {
+        const commands = await session.listCommands();
+        expect({
+          launch: launches,
+          listed: commands.some((command) => command.name === "goal"),
+          handled: session.tryHandleOutOfBand("/goal review the changes") !== null,
+        }).toEqual({
+          launch: [goalsEnabled ? ["app-server", "--enable", "goals"] : ["app-server"]],
+          listed: goalsEnabled,
+          handled: goalsEnabled,
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
     ["0.114.0", "auto"],
     ["0.128.0", "auto-review"],
   ])("reads the wrapped Codex version %s to select the default mode", async (version, mode) => {
