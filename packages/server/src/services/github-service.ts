@@ -1182,6 +1182,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       resolved?: { value: string | null };
     }
   >();
+  const lastPollRemoteUrlByCwd = new Map<string, string>();
   const cache = new Map<string, CacheEntry>();
   const inFlight = new Map<string, InFlightCacheEntry>();
   const authByHost = new Map<string, { expiresAt: number }>();
@@ -1571,15 +1572,25 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     }
   }
 
-  function seedDirectGitHubIdentityFromRemoteUrl(cwd: string, remoteUrl: string | undefined): void {
-    if (!remoteUrl || options.resolveRepoHost || options.resolveRepoSlug) {
+  function syncPollRemoteUrlIdentity(cwd: string, remoteUrl: string | undefined): void {
+    if (!remoteUrl) {
+      return;
+    }
+    const previousRemoteUrl = lastPollRemoteUrlByCwd.get(cwd);
+    if (previousRemoteUrl && previousRemoteUrl !== remoteUrl) {
+      repoHostByCwd.delete(cwd);
+      repoSlugByCwd.delete(cwd);
+    }
+    lastPollRemoteUrlByCwd.set(cwd, remoteUrl);
+    if (options.resolveRepoHost || options.resolveRepoSlug) {
       return;
     }
     const location = parseGitRemoteLocation(remoteUrl);
     if (!location || !isGitHubHost(location.host)) {
       return;
     }
-    if (!repoHostByCwd.has(cwd)) {
+    const resolvedHost = repoHostByCwd.get(cwd)?.resolved;
+    if (!resolvedHost || resolvedHost.value !== null) {
       repoHostByCwd.set(cwd, {
         promise: Promise.resolve(null),
         expiresAt: null,
@@ -1587,7 +1598,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       });
     }
     const slug = parseGitHubRemoteIdentity(location.path)?.repo ?? null;
-    if (slug && !repoSlugByCwd.has(cwd)) {
+    const resolvedSlug = repoSlugByCwd.get(cwd)?.resolved;
+    if (slug && (!resolvedSlug || resolvedSlug.value?.toLowerCase() !== slug.toLowerCase())) {
       repoSlugByCwd.set(cwd, {
         promise: Promise.resolve(slug),
         expiresAt: null,
@@ -2264,6 +2276,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   ): Promise<void> {
     const resolved = await Promise.all(
       pending.map(async (item) => {
+        if (item.entry.target.retainCount <= 0) return null;
         const { host, owner, name } = item.entry;
         const url = `https://${host}/${owner.toLowerCase()}/${name.toLowerCase()}/pull/${item.node.number}`;
         const watch = watchedRequests.get(url)?.checks;
@@ -2376,6 +2389,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       status = built ? { ...built, forgeSpecific: { forge: "github", ...facts } } : null;
     }
     const cacheKey = getPollTargetKey(entry.target);
+    // Drop stale results from a poll target that was unsubscribed or replaced
+    // (e.g., origin changed while the wave was in flight).
+    if (entry.target.retainCount <= 0 || pollTargets.get(cacheKey) !== entry.target) {
+      return;
+    }
     // A direct or forced read can finish between this batch becoming due and
     // its checks query returning. Its cache write is newer than this cycle, so
     // converge on it instead of overwriting fresher data with the batch's.
@@ -3051,6 +3069,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     retainCurrentPullRequestStatusPoll(input) {
+      syncPollRemoteUrlIdentity(input.cwd, input.pollRemoteUrl);
       const key = getPollTargetKey(input);
       let target = pollTargets.get(key);
       if (!target) {
@@ -3069,7 +3088,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           errorCallbacks: new Set(),
         };
         pollTargets.set(key, target);
-        seedDirectGitHubIdentityFromRemoteUrl(input.cwd, input.pollRemoteUrl);
         // Warm the host and slug caches so the first poll flush can already
         // batch this target instead of taking the legacy per-target path.
         void resolveRepoHostCached(input.cwd).catch(() => {});
@@ -3160,6 +3178,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       // and the batch-poll repository identity instead of reusing stale ones.
       repoHostByCwd.delete(input.cwd);
       repoSlugByCwd.delete(input.cwd);
+      lastPollRemoteUrlByCwd.delete(input.cwd);
     },
 
     changeRequests: {

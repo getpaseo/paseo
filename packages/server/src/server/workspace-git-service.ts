@@ -3585,6 +3585,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           return;
         }
         if (resolution) {
+          this.ensureObservedForgeIdentity(target, remoteUrl, resolution);
           this.updateForgePrStatusPollForTarget(target, resolution);
           return;
         }
@@ -4209,6 +4210,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.reconcileForgeStateAfterGitRefresh(
       target,
       hadPreviousGit,
+      previousRemoteUrl,
       previousForgePrStatusPollKey,
       checkoutStatus.remoteUrl,
     );
@@ -4218,11 +4220,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private reconcileForgeStateAfterGitRefresh(
     target: WorkspaceGitTarget,
     hadPreviousGit: boolean,
+    previousRemoteUrl: string | null,
     previousForgePrStatusPollKey: string | null,
     remoteUrl: string | null,
   ): void {
+    const remoteChanged = hadPreviousGit && previousRemoteUrl !== remoteUrl;
+    if (remoteChanged) {
+      // Invalidate cached remote/host/slug state immediately on a remote change,
+      // even before the first forge poll has returned, so replacement polls never
+      // query the previous repository.
+      this.forgeResolver.invalidate(target.cwd);
+    }
     if (!remoteUrl) {
       target.latestForge = buildForgeUnavailableSnapshot();
+      target.latestForgeWeb = null;
       target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
       return;
     }
@@ -4233,10 +4244,70 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.restoreRetainedForgeWeb(target, remoteUrl, retained);
       return;
     }
+    if (remoteChanged) {
+      target.latestForge = buildForgeUnavailableSnapshot();
+      target.latestForgeWeb = null;
+      target.latestForgeLoadedAtMs = null;
+      if (target.listeners.size > 0) {
+        this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
+      }
+      return;
+    }
+    if (!hadPreviousGit) {
+      if (target.listeners.size > 0) {
+        this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
+      }
+      return;
+    }
     if (hadPreviousGit && previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
       target.latestForge = buildForgeUnavailableSnapshot();
       target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
     }
+  }
+
+  private seedForgeIdentityFromSyncResolution(target: WorkspaceGitTarget, remoteUrl: string): void {
+    const resolution = this.forgeResolver.resolveFromRemoteUrl(remoteUrl);
+    if (!resolution) {
+      return;
+    }
+    const nowMs = this.deps.now().getTime();
+    target.latestForgeWeb = forgeWebForResolution({
+      remoteUrl,
+      resolution,
+      previous: target.latestForgeWeb,
+      nowMs,
+    });
+    target.latestForge = {
+      ...(target.latestForge ?? buildForgeUnavailableSnapshot()),
+      forge: resolution.forge,
+    };
+  }
+
+  private ensureObservedForgeIdentity(
+    target: WorkspaceGitTarget,
+    remoteUrl: string,
+    resolution: ForgeResolution,
+  ): void {
+    const nowMs = this.deps.now().getTime();
+    const nextForgeWeb = forgeWebForResolution({
+      remoteUrl,
+      resolution,
+      previous: target.latestForgeWeb,
+      nowMs,
+    });
+    const forgeWebChanged = target.latestForgeWeb !== nextForgeWeb;
+    const needsForgeId = target.latestForge?.forge !== resolution.forge;
+    target.latestForgeWeb = nextForgeWeb;
+    if (needsForgeId) {
+      target.latestForge = {
+        ...(target.latestForge ?? buildForgeUnavailableSnapshot()),
+        forge: resolution.forge,
+      };
+    }
+    if (forgeWebChanged || needsForgeId) {
+      this.rememberSnapshot(target, this.combineSnapshot(target), { forceEmit: false });
+    }
+    this.queueForgeWebReferenceLookupIfDue(target);
   }
 
   private restoreRetainedForgeWeb(

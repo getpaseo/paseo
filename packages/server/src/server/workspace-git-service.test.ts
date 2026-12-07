@@ -3890,4 +3890,214 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     sub2.unsubscribe();
     await service.dispose();
   });
+
+  test("changing origin before the first poll returns queries the new GitHub repository", async () => {
+    const workspace = await createTemporaryFolder();
+    await mkdir(join(workspace, ".git"), { recursive: true });
+
+    let currentRemoteUrl = "https://github.com/acme/repo-a.git";
+    const releaseFirstQuery = createDeferred<void>();
+    const queriedRepos: string[] = [];
+
+    const realGitHubService = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      runner: async (args) => {
+        if (args[0] === "api" && args[1] === "graphql") {
+          const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+          const repoMatch = queryArg.match(/repository\(owner: "([^"]+)", name: "([^"]+)"\)/);
+          const repoSlug = repoMatch ? `${repoMatch[1]}/${repoMatch[2]}` : "unknown";
+          if (!queryArg.includes("statusCheckRollup")) {
+            queriedRepos.push(repoSlug);
+            if (queriedRepos.length === 1) {
+              await releaseFirstQuery.promise;
+            }
+          }
+          const data: Record<string, unknown> = {
+            rateLimit: { remaining: 4999, limit: 5000, resetAt: "2026-12-07T09:00:00Z" },
+          };
+          if (queryArg.includes("statusCheckRollup")) {
+            data.t0 = {
+              pullRequest: {
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            nodes: [
+                              { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            };
+            return { stdout: JSON.stringify({ data }), stderr: "" };
+          }
+          const num = repoSlug === "acme/repo-b" ? 202 : 101;
+          data.t0 = {
+            isFork: false,
+            autoMergeAllowed: true,
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            viewerDefaultMergeMethod: "SQUASH",
+            pullRequests: {
+              nodes: [
+                {
+                  number: num,
+                  url: `https://github.com/${repoSlug}/pull/${num}`,
+                  title: `PR in ${repoSlug}`,
+                  state: "OPEN",
+                  isDraft: false,
+                  mergedAt: null,
+                  baseRefName: "main",
+                  headRefName: "feat-shared",
+                  headRefOid: "abc123",
+                  headRepositoryOwner: { login: "acme" },
+                  mergeable: "MERGEABLE",
+                  mergeStateStatus: "CLEAN",
+                  reviewDecision: null,
+                  autoMergeRequest: null,
+                  viewerCanEnableAutoMerge: false,
+                  viewerCanDisableAutoMerge: false,
+                  viewerCanMergeAsAdmin: false,
+                  viewerCanUpdateBranch: false,
+                  isMergeQueueEnabled: false,
+                  isInMergeQueue: false,
+                },
+              ],
+            },
+          };
+          return { stdout: JSON.stringify({ data }), stderr: "" };
+        }
+        if (args[0] === "repo" && args[1] === "view") {
+          return {
+            stdout: JSON.stringify({ name: "repo-b", owner: { login: "acme" }, parent: null }),
+            stderr: "",
+          };
+        }
+        return { stdout: "{}", stderr: "" };
+      },
+    });
+
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: "feat-shared",
+          headSha: "abc123",
+          remoteUrl: currentRemoteUrl,
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: "feat-shared",
+        headSha: "abc123",
+        remoteUrl: currentRemoteUrl,
+        pullRequestLookupTarget: { headRef: "feat-shared" },
+      })),
+      forgeOverrides: { github: realGitHubService },
+    });
+
+    const snapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    const sub = service.registerWorkspace({ cwd: workspace }, (snap) => snapshots.push(snap));
+
+    // Wait until the first batched poll for repo-a is in flight (no forge result yet).
+    await settle(() => {
+      expect(queriedRepos).toEqual(["acme/repo-a"]);
+    });
+
+    // Change origin to repo-b before the first poll returns, then run a git-only config refresh.
+    currentRemoteUrl = "https://github.com/acme/repo-b.git";
+    await service.getSnapshot(workspace, {
+      force: true,
+      includeForge: false,
+      reason: "git-config-changed",
+    });
+
+    // Release the old repo-a wave; the replacement poll must query repo-b and never publish repo-a's PR.
+    releaseFirstQuery.resolve();
+    await settle(() => {
+      expect(queriedRepos).toEqual(["acme/repo-a", "acme/repo-b"]);
+      expect(snapshots.at(-1)?.forge.pullRequest?.url).toBe(
+        "https://github.com/acme/repo-b/pull/202",
+      );
+    });
+    expect(snapshots.some((snap) => snap.forge.pullRequest?.url?.includes("acme/repo-a"))).toBe(
+      false,
+    );
+
+    sub.unsubscribe();
+    await service.dispose();
+  });
+
+  test("cold detached-HEAD workspaces still publish forge identity and fork reference links", async () => {
+    const root = await createTemporaryFolder();
+    const directWs = join(root, "detached-direct");
+    const sshAliasWs = join(root, "detached-ssh-alias");
+    await mkdir(join(directWs, ".git"), { recursive: true });
+    await mkdir(join(sshAliasWs, ".git"), { recursive: true });
+
+    const getReferenceRepository = vi.fn(async ({ cwd }: { cwd: string }) =>
+      cwd === directWs ? "upstream/direct" : "upstream/alias",
+    );
+    const githubStub: ForgeService = {
+      ...createGitHubServiceStub(),
+      getReferenceRepository,
+    };
+
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: null,
+          headSha: "deadbeef",
+          remoteUrl:
+            cwd === directWs
+              ? "https://github.com/alice/direct.git"
+              : "git@github-work:alice/alias.git",
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: null,
+        headSha: "deadbeef",
+        remoteUrl:
+          cwd === directWs
+            ? "https://github.com/alice/direct.git"
+            : "git@github-work:alice/alias.git",
+        pullRequestLookupTarget: null,
+      })),
+      resolveSshHostname: async (host) => (host === "github-work" ? "github.com" : null),
+      forgeOverrides: { github: githubStub },
+    });
+
+    const directSnapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    const aliasSnapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    const directSub = service.registerWorkspace({ cwd: directWs }, (snap) =>
+      directSnapshots.push(snap),
+    );
+    const aliasSub = service.registerWorkspace({ cwd: sshAliasWs }, (snap) =>
+      aliasSnapshots.push(snap),
+    );
+
+    await settle(() => {
+      expect(directSnapshots.at(-1)?.forge.forge).toBe("github");
+      expect(directSnapshots.at(-1)?.forgeWeb).toEqual({
+        host: "github.com",
+        referenceRepository: "upstream/direct",
+      });
+      expect(aliasSnapshots.at(-1)?.forge.forge).toBe("github");
+      expect(aliasSnapshots.at(-1)?.forgeWeb).toEqual({
+        host: "github.com",
+        referenceRepository: "upstream/alias",
+      });
+    });
+
+    directSub.unsubscribe();
+    aliasSub.unsubscribe();
+    await service.dispose();
+  });
 });
