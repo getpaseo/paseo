@@ -52,10 +52,6 @@ rn-gpui-module = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-
 rn-gpui-autolink = { path = "autolink" }
 react-native-gpui = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-core-foundation-sys = "0.8.6"
-
 [target.'cfg(target_os = "linux")'.dependencies]
 image = { version = "0.25.1", default-features = false, features = ["png"] }
 

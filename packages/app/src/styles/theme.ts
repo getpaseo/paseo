@@ -670,9 +670,9 @@ export const OPACITY = {
 // (sans -> ui, mono -> mono). These seed the dynamic `fontFamily` theme token and
 // are the fallback an empty user-supplied family resolves to at apply time.
 //
-// macOS runs on GPUI, which looks the family up by name: "normal" matches no
-// font there and drops to GPUI's fallback fonts, while ".SystemUIFont" is
-// GPUI's name for San Francisco.
+// The macOS app runs on GPUI, which looks families up by name. "normal" matches
+// no macOS family and falls back to Helvetica. gpui::font_name_with_fallbacks
+// maps ".SystemUIFont" to ".AppleSystemUIFont" (San Francisco).
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
   macos: ".SystemUIFont",

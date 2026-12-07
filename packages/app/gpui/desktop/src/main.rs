@@ -1,7 +1,5 @@
 rn_gpui_module::include_specs!();
 
-#[cfg(target_os = "macos")]
-mod font_smoothing;
 mod services;
 
 fn main() {
@@ -20,9 +18,6 @@ fn main() {
     )
     .js_engine("v8")
     .dev_menu(true);
-    // Before `run_with`: gpui_apple reads this preference once, on the first glyph.
-    #[cfg(target_os = "macos")]
-    font_smoothing::antialiased();
     let app_id = config.app_id.clone();
     let config = config.configure_window(move |options| {
         // GPUI window options are public: titlebar, resizability, display,

@@ -101,16 +101,6 @@ jobs:
             node node_modules/react-native/cli.js package-desktop \
               --target app --out "$repo_root/.artifacts/gpui/macos/dist"
 
-      - name: Test macOS-only native code
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "15.0"
-          CARGO_BUILD_JOBS: "4"
-          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/macos/native-deps
-        run: |
-          CARGO_TARGET_DIR="$PWD/.artifacts/gpui/macos/target" \
-            cargo test --release --locked \
-              --manifest-path packages/app/gpui/desktop/Cargo.toml font_smoothing
-
       - name: Check Apple signing secrets
         id: signing_secrets
         env:
