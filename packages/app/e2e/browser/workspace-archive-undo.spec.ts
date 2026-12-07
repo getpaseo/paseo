@@ -197,7 +197,15 @@ test.describe("Workspace archive undo", () => {
         fillers.push(repo);
         fillerProjectIds.push((await openProjectViaDaemon(client, repo.path)).projectId);
       }
+      // The Archived group is the last thing in the list, so have it there before measuring.
+      await openProjectViaDaemon(client, tempRepo.path);
+      const earlier = await createWorktreeViaDaemon(client, {
+        cwd: tempRepo.path,
+        slug: `archive-toast-earlier-${Date.now()}`,
+      });
+      await archiveWorkspaceFromDaemon(client, earlier.workspaceDirectory);
       const worktree = await seedWorktree(page, "archive-toast-long-list");
+      await expect(page.getByTestId("sidebar-archived-section-header")).toBeVisible();
 
       const resting = await scrollSidebarListToEnd(page);
       const restingEndGap = resting.listBottom - resting.rowBottoms.at(-1)!;
