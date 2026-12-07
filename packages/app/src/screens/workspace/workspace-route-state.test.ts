@@ -35,6 +35,7 @@ function resolve(input: {
   helloRejection?: { reason: string; accepts: readonly string[]; message?: string } | null;
   hasHydratedWorkspaces?: boolean;
   hasRestoredCachedDirectory?: boolean;
+  isLookingUpArchive?: boolean;
   recovery?: WorkspaceRecoveryModel;
 }) {
   return resolveWorkspaceRouteState({
@@ -49,6 +50,7 @@ function resolve(input: {
     hasHydratedWorkspaces: input.hasHydratedWorkspaces ?? true,
     hasRestoredCachedDirectory: input.hasRestoredCachedDirectory ?? true,
     recovery: input.recovery ?? { kind: "checking" },
+    isLookingUpArchive: input.isLookingUpArchive ?? false,
   });
 }
 
@@ -145,6 +147,14 @@ describe("resolveWorkspaceRouteState", () => {
       waitingFor: "workspace",
     });
     expect(resolve({ recovery: { kind: "checking" } })).toEqual({
+      kind: "loading",
+      hostName: "Laptop",
+      waitingFor: "workspace",
+    });
+  });
+
+  it("does not call a workspace missing while its host is asked whether it is archived", () => {
+    expect(resolve({ recovery: { kind: "idle" }, isLookingUpArchive: true })).toEqual({
       kind: "loading",
       hostName: "Laptop",
       waitingFor: "workspace",

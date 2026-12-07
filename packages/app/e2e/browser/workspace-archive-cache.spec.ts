@@ -26,7 +26,8 @@ test.describe("Workspace archive cache coherence", () => {
       await archiveWorkspaceOutsideTheApp(workspace);
 
       await expectWorkspaceAbsentFromSidebar(page, workspace.workspaceId);
-      await expect(page.getByText("Workspace unavailable", { exact: true })).toBeVisible({
+      // The route offers the archived workspace back; the cached one never returns as live.
+      await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
         timeout: 30_000,
       });
     } finally {

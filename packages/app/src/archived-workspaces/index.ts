@@ -3,6 +3,7 @@ export {
   useArchivedWorkspace,
   useArchivedWorkspaces,
   type ArchivedWorkspaceList,
+  type ArchivedWorkspaceLookup,
 } from "./internal/use-archived-workspaces";
 export {
   ARCHIVED_WORKSPACES_LIST_LIMIT,

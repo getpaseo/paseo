@@ -170,6 +170,7 @@ import {
 } from "@/screens/workspace/workspace-route-state-views";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
+import { useArchivedWorkspace } from "@/archived-workspaces";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import {
@@ -730,6 +731,7 @@ function useResolvedWorkspaceRouteState(input: {
   workspace: WorkspaceDescriptor | null;
   hasHydratedWorkspaces: boolean;
   recovery: WorkspaceRecoveryModel;
+  isLookingUpArchive: boolean;
 }): WorkspaceRouteState {
   const hostSnapshot = useHostRuntimeSnapshot(input.serverId);
   const hasRestoredCachedDirectory = useSessionStore(
@@ -746,6 +748,7 @@ function useResolvedWorkspaceRouteState(input: {
         hasHydratedWorkspaces: input.hasHydratedWorkspaces,
         hasRestoredCachedDirectory,
         recovery: input.recovery,
+        isLookingUpArchive: input.isLookingUpArchive,
       }),
     [
       input.hostName,
@@ -756,16 +759,19 @@ function useResolvedWorkspaceRouteState(input: {
       input.hasHydratedWorkspaces,
       hasRestoredCachedDirectory,
       input.recovery,
+      input.isLookingUpArchive,
     ],
   );
 }
 
-function shouldInspectWorkspaceRecovery(
-  hasHydratedWorkspaces: boolean,
-  workspace: WorkspaceDescriptor | null,
-  pendingOpenTarget: WorkspaceTabTarget | null,
-): boolean {
-  return pendingOpenTarget?.kind === "agent" && hasHydratedWorkspaces && workspace === null;
+function shouldInspectWorkspaceRecovery(input: {
+  hasHydratedWorkspaces: boolean;
+  workspace: WorkspaceDescriptor | null;
+  pendingOpenTarget: WorkspaceTabTarget | null;
+  isArchived: boolean;
+}): boolean {
+  if (!input.hasHydratedWorkspaces || input.workspace !== null) return false;
+  return input.isArchived || input.pendingOpenTarget?.kind === "agent";
 }
 
 function WorkspaceScreenGateFrame({ children }: { children: ReactNode }) {
@@ -1175,14 +1181,20 @@ function WorkspaceScreenContent({
     hasHydratedWorkspaces,
     workspaceExists: workspaceDescriptor !== null,
   });
+  const archive = useArchivedWorkspace(
+    workspaceDescriptor
+      ? null
+      : { serverId: normalizedServerId, workspaceId: normalizedWorkspaceId },
+  );
   const workspaceRecovery = useWorkspaceRecovery({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
-    enabled: shouldInspectWorkspaceRecovery(
+    enabled: shouldInspectWorkspaceRecovery({
       hasHydratedWorkspaces,
-      workspaceDescriptor,
+      workspace: workspaceDescriptor,
       pendingOpenTarget,
-    ),
+      isArchived: archive.workspace !== null,
+    }),
   });
 
   const selectWorkspaceAgentVisibility = useMemo(
@@ -1274,6 +1286,7 @@ function WorkspaceScreenContent({
     workspace: workspaceDescriptor,
     hasHydratedWorkspaces,
     recovery: workspaceRecovery.state,
+    isLookingUpArchive: archive.pending,
   });
   const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({
     isCheckoutStatusLoading,

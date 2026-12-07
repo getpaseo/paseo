@@ -36,7 +36,7 @@ export function SidebarArchivedGroup({
     enabled: true,
   });
   const selection = useActiveWorkspaceSelection();
-  const open = useArchivedWorkspace(selection);
+  const { workspace: open } = useArchivedWorkspace(selection);
   const expanded = useSidebarCollapsedSectionsStore((state) => state.expandedArchived);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleArchivedExpanded);
   const group = useMemo(

@@ -46,6 +46,8 @@ export function resolveWorkspaceRouteState(input: {
   /** The host's cached directory has been read, so a workspace it holds is in the store. */
   hasRestoredCachedDirectory: boolean;
   recovery: WorkspaceRecoveryModel;
+  /** The host has not yet said whether it holds this workspace archived. */
+  isLookingUpArchive: boolean;
 }): WorkspaceRouteState {
   const helloRejection = input.helloRejection ?? null;
   if (input.workspace) {
@@ -88,6 +90,9 @@ export function resolveWorkspaceRouteState(input: {
     return { kind: "loading", hostName: input.hostName, waitingFor: "workspace" };
   }
   if (input.recovery.kind === "idle") {
+    if (input.isLookingUpArchive) {
+      return { kind: "loading", hostName: input.hostName, waitingFor: "workspace" };
+    }
     return { kind: "missing", hostName: input.hostName };
   }
 

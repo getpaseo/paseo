@@ -106,10 +106,17 @@ export function useArchivedWorkspaces(input: {
   };
 }
 
+export interface ArchivedWorkspaceLookup {
+  /** Null when the host does not hold it archived, or has not answered yet. */
+  workspace: ArchivedWorkspace | null;
+  /** The host has not answered yet. */
+  pending: boolean;
+}
+
 /** The workspace `ref` names, when its host has it archived. */
 export function useArchivedWorkspace(
   ref: { serverId: string; workspaceId: string } | null,
-): ArchivedWorkspace | null {
+): ArchivedWorkspaceLookup {
   const serverId = ref?.serverId ?? null;
   const workspaceId = ref?.workspaceId ?? null;
   const active = useSessionStore((state) =>
@@ -123,16 +130,17 @@ export function useArchivedWorkspace(
       workspaceId && !active ? connected.filter((host) => host.serverId === serverId) : NO_HOSTS,
     [active, connected, serverId, workspaceId],
   );
-  const { archives } = useHostArchives(hosts, {
+  const { archives, pending } = useHostArchives(hosts, {
     limit: 1,
     includeBackground: true,
     ...(workspaceId ? { workspaceId } : {}),
   });
-  return useMemo(
+  const workspace = useMemo(
     () =>
       mergeHostArchives({ hosts: archives, limit: 1 }).workspaces.find(
-        (workspace) => workspace.workspaceId === workspaceId,
+        (candidate) => candidate.workspaceId === workspaceId,
       ) ?? null,
     [archives, workspaceId],
   );
+  return { workspace, pending };
 }

@@ -81,6 +81,18 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "closed", []);
     });
 
+    await test.step("one without chats opens on the archived screen, reload included", async () => {
+      await toggleArchivedGroup(page);
+      await archivedRow(page, receipts).click();
+      await expect(page.getByTestId("workspace-recovery-action")).toBeVisible({ timeout: 30_000 });
+      await page.reload();
+      await expect(page.getByTestId("workspace-recovery-action")).toBeVisible({ timeout: 30_000 });
+
+      await liveRow(page, repo.workspaceId).click();
+      await toggleArchivedGroup(page);
+      await expectArchivedGroup(page, "closed", []);
+    });
+
     await test.step("a reload keeps it open or closed", async () => {
       await page.reload();
       await expectArchivedGroup(page, "closed", []);
