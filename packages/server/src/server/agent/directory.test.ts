@@ -139,7 +139,7 @@ test("scoped status queries retain cross-workspace parent context", async () => 
   ).not.toContain("parent");
 });
 
-test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and background", async () => {
+async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promise<void>) {
   const queryHome = await mkdtemp(join(tmpdir(), "agent-directory-query-"));
   try {
     const userHome = homedir();
@@ -265,16 +265,19 @@ test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and b
       isStoredProviderAvailable: () => true,
     });
 
-    // cwd expands ~/ (and ~\ on Windows) and matches descendants but not sibling prefix (sorted by updated_at desc)
+    await run(queryDir);
+  } finally {
+    await rm(queryHome, { recursive: true, force: true });
+  }
+}
+
+test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and background", async () => {
+  await withAgentQueryDirectory(async (queryDir) => {
+    // cwd expands ~/ and matches descendants but not sibling prefix (sorted by updated_at desc)
     const byCwd = await queryDir.queryAgents({ cwd: "~/dev/paseo" });
     expect(byCwd.entries.map((e) => e.agent.id)).toEqual(["ag-idle", "ag-running"]);
     expect(byCwd.totalCount).toBe(2);
     expect(byCwd.hasMore).toBe(false);
-    if (process.platform === "win32") {
-      expect(
-        (await queryDir.queryAgents({ cwd: "~\\dev\\paseo" })).entries.map((e) => e.agent.id),
-      ).toEqual(["ag-idle", "ag-running"]);
-    }
 
     // workspaceId filter
     expect(
@@ -302,10 +305,18 @@ test("queryAgents filters by workspaceId, cwd, statuses, labels, archived, and b
     expect(
       (await queryDir.queryAgents({ query: "Other Repo" })).entries.map((e) => e.agent.id),
     ).toEqual(["ag-sibling"]);
-  } finally {
-    await rm(queryHome, { recursive: true, force: true });
-  }
+  });
 });
+
+test.runIf(process.platform === "win32")(
+  "queryAgents expands ~\\ backslash home prefix on Windows",
+  async () => {
+    await withAgentQueryDirectory(async (queryDir) => {
+      const byBackslashCwd = await queryDir.queryAgents({ cwd: "~\\dev\\paseo" });
+      expect(byBackslashCwd.entries.map((e) => e.agent.id)).toEqual(["ag-idle", "ag-running"]);
+    });
+  },
+);
 
 test("queryAgents defaults to updated_at desc with cursor pagination without query and ranks by match class then recency with query", async () => {
   const sortHome = await mkdtemp(join(tmpdir(), "agent-directory-sort-"));

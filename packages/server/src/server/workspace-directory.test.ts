@@ -1590,15 +1590,10 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(
       (await directory.queryWorkspaces({ query: "live-branch-match" })).workspaces.map((w) => w.id),
     ).toEqual(["wks_live_branch"]);
-    // Normalized cwd match expanding ~/ (and ~\ on Windows) while avoiding sibling prefix match (paseo vs paseo-other)
+    // Normalized cwd match expanding ~/ while avoiding sibling prefix match (paseo vs paseo-other)
     expect(
       (await directory.queryWorkspaces({ cwd: "~/dev/paseo" })).workspaces.map((w) => w.id),
     ).toEqual(["wks_meta"]);
-    if (process.platform === "win32") {
-      expect(
-        (await directory.queryWorkspaces({ cwd: "~\\dev\\paseo" })).workspaces.map((w) => w.id),
-      ).toEqual(["wks_meta"]);
-    }
     // fetch_workspaces_request also honors filter.cwd and populates pageInfo.totalCount
     const rpc = await directory.listFetchEntries({
       type: "fetch_workspaces_request",
@@ -1610,6 +1605,39 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(rpc.pageInfo.totalCount).toBe(1);
     expect(rpc.pageInfo.hasMore).toBe(false);
   });
+
+  test.runIf(process.platform === "win32")(
+    "expands ~\\ backslash home prefix in Windows workspace cwd filters",
+    async () => {
+      const home = homedir();
+      const directory = makeQueryWorkspaceHarness({
+        projects: [prjAlpha],
+        workspaces: [
+          createPersistedWorkspaceRecord({
+            workspaceId: "wks_win_meta",
+            projectId: prjAlpha.projectId,
+            cwd: join(home, "dev", "paseo", "wt-meta"),
+            kind: "worktree",
+            displayName: "wt-meta",
+            createdAt: "2026-06-01T10:00:00.000Z",
+            updatedAt: "2026-06-01T10:00:00.000Z",
+          }),
+          createPersistedWorkspaceRecord({
+            workspaceId: "wks_win_other",
+            projectId: prjAlpha.projectId,
+            cwd: join(home, "dev", "paseo-other"),
+            kind: "worktree",
+            displayName: "other",
+            createdAt: "2026-06-02T10:00:00.000Z",
+            updatedAt: "2026-06-02T10:00:00.000Z",
+          }),
+        ],
+      });
+
+      const matched = await directory.queryWorkspaces({ cwd: "~\\dev\\paseo" });
+      expect(matched.workspaces.map((w) => w.id)).toEqual(["wks_win_meta"]);
+    },
+  );
 
   test("listFetchEntries preserves query match-class order across cursor pages and hydrates only the requested page", async () => {
     const builtIds: string[] = [];
