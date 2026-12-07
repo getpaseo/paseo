@@ -5,7 +5,6 @@ import {
 import type { ScheduleCadence } from "@getpaseo/protocol/schedule/types";
 
 interface CronDateParts {
-  year: number;
   minute: number;
   hour: number;
   dayOfMonth: number;
@@ -13,19 +12,10 @@ interface CronDateParts {
   dayOfWeek: number;
 }
 
-function startOfNextMinute(date: Date): Date {
-  return new Date(
-    Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-      date.getUTCHours(),
-      date.getUTCMinutes() + 1,
-      0,
-      0,
-    ),
-  );
-}
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+// Leap years and weekdays repeat every 400 years in the Gregorian calendar.
+const GREGORIAN_CYCLE_DAYS = 146_097;
 
 function assertValidTimeZone(timeZone: string): void {
   try {
@@ -36,9 +26,8 @@ function assertValidTimeZone(timeZone: string): void {
 }
 
 function createCronDatePartsReader(timeZone: string | undefined): (date: Date) => CronDateParts {
-  if (timeZone === undefined) {
+  if (timeZone === undefined || timeZone === "UTC") {
     return (date: Date) => ({
-      year: date.getUTCFullYear(),
       minute: date.getUTCMinutes(),
       hour: date.getUTCHours(),
       dayOfMonth: date.getUTCDate(),
@@ -72,7 +61,6 @@ function createCronDatePartsReader(timeZone: string | undefined): (date: Date) =
     const dayOfMonth = Number.parseInt(values.day, 10);
 
     return {
-      year,
       minute: Number.parseInt(values.minute, 10),
       hour: Number.parseInt(values.hour, 10),
       dayOfMonth,
@@ -104,60 +92,46 @@ export function computeNextRunAt(cadence: ScheduleCadence, after: Date): Date {
   const cron = parseCronExpression(cadence.expression);
   const hasWildcardDay = cron.dayOfMonth.isWildcard || cron.dayOfWeek.isWildcard;
   const readDateParts = createCronDatePartsReader(cadence.timezone);
-  const weekdaySource = cadence.expression.trim().split(/\s+/)[4];
-  // Use a leap year so February 29 remains possible. Leave restricted weekdays
-  // to the day-field matching below.
-  if (weekdaySource.startsWith("*")) {
-    const months = Array.from({ length: 12 }, (_, index) => index + 1);
-    const hasPossibleDate = months.some((month) => {
-      if (!cron.month.matches(month)) {
-        return false;
-      }
-      const maxDay = new Date(Date.UTC(2000, month, 0)).getUTCDate();
-      const days = Array.from({ length: maxDay }, (_, index) => index + 1);
-      return days.some((day) => cron.dayOfMonth.matches(day));
-    });
-    if (!hasPossibleDate) {
-      throw new Error(`Unable to compute next run time for cron expression: ${cadence.expression}`);
-    }
-  }
-  // A skipped century leap year can put the next February 29 eight years away.
-  const limit = 8 * 366 * 24 * 60;
-  let cursor = startOfNextMinute(after);
-
-  for (let index = 0; index < limit; index += 1) {
-    const { minute, hour, dayOfMonth, month, dayOfWeek } = readDateParts(cursor);
+  const matchesDate = (month: number, dayOfMonth: number, dayOfWeek: number): boolean => {
     const dayOfMonthMatches = cron.dayOfMonth.matches(dayOfMonth);
     const dayOfWeekMatches = cron.dayOfWeek.matches(dayOfWeek);
-    const bothDaysMatch = dayOfMonthMatches && dayOfWeekMatches;
-    const eitherDayMatches = dayOfMonthMatches || dayOfWeekMatches;
-    const dayMatches = hasWildcardDay ? bothDaysMatch : eitherDayMatches;
+    const dayMatches = hasWildcardDay
+      ? dayOfMonthMatches && dayOfWeekMatches
+      : dayOfMonthMatches || dayOfWeekMatches;
+    return cron.month.matches(month) && dayMatches;
+  };
 
+  const matchesUtcDate = (time: number): boolean => {
+    const date = new Date(time);
+    return matchesDate(date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCDay());
+  };
+
+  const firstMinute = (Math.floor(after.getTime() / MINUTE_MS) + 1) * MINUTE_MS;
+  const firstDay = Math.floor(firstMinute / DAY_MS) * DAY_MS;
+  const limit = firstDay + (GREGORIAN_CYCLE_DAYS + 2) * DAY_MS;
+  const usesUtc = cadence.timezone === undefined || cadence.timezone === "UTC";
+
+  for (let day = firstDay; day < limit; day += DAY_MS) {
+    // A time zone can shift a UTC instant into the previous or next calendar date.
+    // Filter whole UTC days here, then check actual wall-clock times for DST gaps and folds.
     if (
-      cron.minute.matches(minute) &&
-      cron.hour.matches(hour) &&
-      cron.month.matches(month) &&
-      dayMatches
+      !matchesUtcDate(day) &&
+      (usesUtc || (!matchesUtcDate(day - DAY_MS) && !matchesUtcDate(day + DAY_MS)))
     ) {
-      return cursor;
-    }
-
-    if (!cron.month.matches(month)) {
-      const { year } = readDateParts(cursor);
-      let nextMonth = month;
-      while (!cron.month.matches((nextMonth % 12) + 1)) {
-        nextMonth += 1;
-      }
-      // Start before the first local day, including positive UTC offsets.
-      const nextMonthStart = Date.UTC(year, nextMonth, 1) - 24 * 60 * 60_000;
-      const nextTime = Math.max(cursor.getTime() + 60_000, nextMonthStart);
-      const skippedMinutes = (nextTime - cursor.getTime()) / 60_000;
-      index += skippedMinutes - 1;
-      cursor = new Date(nextTime);
       continue;
     }
 
-    cursor = new Date(cursor.getTime() + 60_000);
+    for (let time = Math.max(day, firstMinute); time < day + DAY_MS; time += MINUTE_MS) {
+      const cursor = new Date(time);
+      const { minute, hour, dayOfMonth, month, dayOfWeek } = readDateParts(cursor);
+      if (
+        cron.minute.matches(minute) &&
+        cron.hour.matches(hour) &&
+        matchesDate(month, dayOfMonth, dayOfWeek)
+      ) {
+        return cursor;
+      }
+    }
   }
 
   throw new Error(`Unable to compute next run time for cron expression: ${cadence.expression}`);

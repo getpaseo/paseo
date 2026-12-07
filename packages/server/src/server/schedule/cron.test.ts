@@ -79,6 +79,16 @@ describe("schedule cron cadence", () => {
     expect(second.toISOString()).toBe("2026-11-01T06:30:00.000Z");
   });
 
+  test.each([
+    ["0 0 */31 4 1", "2030-04-01T00:00:00.000Z", "2041-04-01T00:00:00.000Z"],
+    ["0 0 29 2 */7", "2032-02-29T00:00:00.000Z", "2060-02-29T00:00:00.000Z"],
+    ["0 0 29 2 */7", "2088-02-29T00:00:00.000Z", "2128-02-29T00:00:00.000Z"],
+  ])("advances sparse cron %s after %s", (expression, firstRun, nextRun) => {
+    const cadence = { type: "cron", expression, timezone: "UTC" } as const;
+
+    expect(computeNextRunAt(cadence, new Date(firstRun)).toISOString()).toBe(nextRun);
+  });
+
   test("finds a leap day beyond the following year", () => {
     const next = computeNextRunAt(
       { type: "cron", expression: "0 0 29 2 *" },
