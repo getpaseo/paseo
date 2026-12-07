@@ -1,3 +1,5 @@
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
 import { realpathSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -7,6 +9,7 @@ import { connectDaemonClient } from "./daemon-client-loader";
 import { getServerId } from "./server-id";
 import { withProjectOwnership } from "./project-ownership";
 import { switchWorkspaceViaSidebar } from "./workspace-ui";
+import { createWsTextFrameDecoder } from "./ws-frames";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 type WorkspaceSetupDaemonClient = Pick<
@@ -337,25 +340,61 @@ export function observeSetupPanelTraffic(page: Page) {
   let legacySetupDemand = false;
   const outputWorkspaces: string[] = [];
   page.on("websocket", (socket) => {
+    const decodeSent = createWsTextFrameDecoder();
+    const decodeReceived = createWsTextFrameDecoder();
     socket.on("framesent", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
+      const text = decodeSent(payload);
+      if (text === null) return;
+      let frame: {
+        type?: unknown;
+        message?: {
+          type?: unknown;
+          subscriptionId?: string;
+          workspaceId?: string;
+          events?: string[];
+        };
+      };
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
       if (frame.type !== "session") return;
-      if (frame.message?.type === "subscription.release.request")
+      if (
+        frame.message?.type === "subscription.release.request" &&
+        typeof frame.message.subscriptionId === "string"
+      )
         releases.add(frame.message.subscriptionId);
-      if (frame.message?.type === "workspace.setup.subscribe.request")
+      if (
+        frame.message?.type === "workspace.setup.subscribe.request" &&
+        typeof frame.message.workspaceId === "string"
+      )
         requests.push(frame.message.workspaceId);
       if (
         frame.message?.type === "session.events.set_subscription.request" &&
-        frame.message.events.includes("workspace_setup_progress")
+        frame.message.events?.includes("workspace_setup_progress")
       )
         legacySetupDemand = true;
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
+      const text = decodeReceived(payload);
+      if (text === null) return;
+      let frame: {
+        type?: unknown;
+        message?: {
+          type?: unknown;
+          payload?: { workspaceId: string; subscriptionId: string };
+        };
+      };
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
       if (frame.type !== "session") return;
-      if (frame.message?.type === "workspace.setup.subscribe.response")
+      if (frame.message?.type === "workspace.setup.subscribe.response" && frame.message.payload)
         subscriptions.push(frame.message.payload);
-      if (frame.message?.type === "workspace_setup_progress")
+      if (frame.message?.type === "workspace_setup_progress" && frame.message.payload)
         outputWorkspaces.push(frame.message.payload.workspaceId);
     });
   });
@@ -379,4 +418,22 @@ export function observeSetupPanelTraffic(page: Page) {
 
 export function setupCommandOutput(detail: { commands: Array<{ log: string }> }): string {
   return detail.commands.map((command) => command.log).join("\n");
+}
+
+/** Hold this isolated daemon's terminal worker so script exit cannot race a layout change. */
+export async function pauseWorkspaceTerminalWorker(terminalId: string): Promise<() => void> {
+  const home = process.env.E2E_PASEO_HOME;
+  if (!home) throw new Error("Missing isolated E2E home");
+  const directory = path.join(home, "terminal-worker");
+  for (const name of await readdir(directory)) {
+    if (!name.endsWith(".json")) continue;
+    const record = JSON.parse(await readFile(path.join(directory, name), "utf8")) as {
+      pid: number;
+      terminals: Array<{ id: string }>;
+    };
+    if (!record.terminals.some((terminal) => terminal.id === terminalId)) continue;
+    process.kill(record.pid, "SIGSTOP");
+    return () => process.kill(record.pid, "SIGCONT");
+  }
+  throw new Error(`No isolated terminal worker owns ${terminalId}`);
 }

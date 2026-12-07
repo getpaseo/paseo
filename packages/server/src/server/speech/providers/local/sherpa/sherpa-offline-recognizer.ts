@@ -1,24 +1,46 @@
-import { existsSync } from "node:fs";
 import type pino from "pino";
 
+import { assertSherpaModelFileExists, joinSherpaModelPath } from "../worker-paths.js";
+import { engineFiles, type SttEngine } from "./model-catalog.js";
 import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
 
-function assertFileExists(filePath: string, label: string): void {
-  if (!existsSync(filePath)) {
-    throw new Error(`Missing ${label}: ${filePath}`);
+// Each engine family takes its own block under sherpa's modelConfig.
+function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, unknown> {
+  const file = (name: string) => joinSherpaModelPath(modelDir, name);
+  switch (engine.family) {
+    case "transducer":
+      return {
+        transducer: {
+          encoder: file(engine.encoder),
+          decoder: file(engine.decoder),
+          joiner: file(engine.joiner),
+        },
+        modelType: "nemo_transducer",
+      };
+    case "whisper":
+      // An empty language makes Whisper detect the spoken language.
+      return {
+        whisper: {
+          encoder: file(engine.encoder),
+          decoder: file(engine.decoder),
+          language: "",
+          task: "transcribe",
+        },
+      };
+    case "sense_voice":
+      return {
+        senseVoice: { model: file(engine.model), language: "", useInverseTextNormalization: 1 },
+      };
+    case "dolphin":
+      return { dolphin: { model: file(engine.model) } };
+    case "nemo_ctc":
+      return { nemoCtc: { model: file(engine.model) } };
   }
 }
 
-export interface SherpaOfflineRecognizerModel {
-  kind: "nemo_transducer";
-  encoder: string;
-  decoder: string;
-  joiner: string;
-  tokens: string;
-}
-
 export interface SherpaOfflineRecognizerConfig {
-  model: SherpaOfflineRecognizerModel;
+  modelDir: string;
+  engine: SttEngine;
   numThreads?: number;
   provider?: "cpu";
   debug?: 0 | 1;
@@ -26,6 +48,8 @@ export interface SherpaOfflineRecognizerConfig {
   featureDim?: number;
   decodingMethod?: "greedy_search";
   maxActivePaths?: number;
+  loadNative?: () => Pick<ReturnType<typeof loadSherpaOnnxNode>, "OfflineRecognizer">;
+  fileExists?: (filePath: string) => boolean;
 }
 
 interface SherpaOfflineRecognizerNative {
@@ -54,12 +78,15 @@ export class SherpaOfflineRecognizerEngine {
       component: "offline-recognizer",
     });
 
-    assertFileExists(config.model.encoder, "offline encoder");
-    assertFileExists(config.model.decoder, "offline decoder");
-    assertFileExists(config.model.joiner, "offline joiner");
-    assertFileExists(config.model.tokens, "tokens");
+    for (const name of engineFiles(config.engine)) {
+      assertSherpaModelFileExists(
+        joinSherpaModelPath(config.modelDir, name),
+        `${config.engine.family} model file`,
+        config.fileExists,
+      );
+    }
 
-    const sherpa = loadSherpaOnnxNode();
+    const sherpa = (config.loadNative ?? loadSherpaOnnxNode)();
 
     const recognizerConfig = {
       featConfig: {
@@ -67,13 +94,8 @@ export class SherpaOfflineRecognizerEngine {
         featureDim: config.featureDim ?? 80,
       },
       modelConfig: {
-        transducer: {
-          encoder: config.model.encoder,
-          decoder: config.model.decoder,
-          joiner: config.model.joiner,
-        },
-        tokens: config.model.tokens,
-        modelType: "nemo_transducer",
+        ...buildModelConfig(config.modelDir, config.engine),
+        tokens: joinSherpaModelPath(config.modelDir, config.engine.tokens),
         numThreads: config.numThreads ?? 1,
         provider: config.provider ?? "cpu",
         debug: config.debug ?? 0,

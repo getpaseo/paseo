@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
 import type { ForgeService } from "../services/forge-service.js";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
 import type {
   PersistedProjectRecord,
@@ -548,7 +549,7 @@ test("renames an eligible unnamed branch-off worktree once on first agent contex
   );
 
   expect(created.worktree.branchName).toBe("dazzling-yak");
-  expect(readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
+  expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 2,
     firstAgentBranchAutoName: {
       status: "pending",
@@ -575,7 +576,7 @@ test("renames an eligible unnamed branch-off worktree once on first agent contex
     branchName: "renamed-from-agent-context",
   });
   expect(branchAfterFirst).toBe("renamed-from-agent-context");
-  expect(readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
+  expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 2,
     firstAgentBranchAutoName: {
       status: "attempted",
@@ -675,6 +676,40 @@ test("renames the branch even when the app supplies a random placeholder slug", 
   expect(branchAfter).toBe("renamed-from-prompt");
 });
 
+test("keeps a branch the caller named instead of renaming it from the first agent context", async () => {
+  const { repoDir, tempDir } = createGitRepo();
+  cleanupPaths.push(tempDir);
+
+  const created = await createPaseoWorktree(
+    {
+      cwd: repoDir,
+      worktreeSlug: "dazzling-yak",
+      branchName: "pas-101-slow-sidebar",
+      firstAgentContext: { prompt: "Investigate the failing login flow" },
+
+      paseoHome: path.join(tempDir, ".paseo"),
+    },
+    createDeps(),
+  );
+
+  expect(created.worktree.branchName).toBe("pas-101-slow-sidebar");
+  await expect(
+    attemptFirstAgentBranchAutoName({
+      cwd: created.worktree.worktreePath,
+      firstAgentContext: { prompt: "Investigate the failing login flow" },
+      generateBranchNameFromContext: async () => "must-not-rename",
+    }),
+  ).resolves.toEqual({ attempted: false, renamed: false, branchName: null });
+  expect(
+    execFileSync("git", ["branch", "--show-current"], {
+      cwd: created.worktree.worktreePath,
+      stdio: "pipe",
+    })
+      .toString()
+      .trim(),
+  ).toBe("pas-101-slow-sidebar");
+});
+
 test("renames the branch from a github_pr attachment when no prompt is supplied", async () => {
   const { repoDir, tempDir } = createGitRepo();
   cleanupPaths.push(tempDir);
@@ -762,7 +797,7 @@ test("leaves the branch alone when generated branch text is invalid", async () =
       .toString()
       .trim(),
   ).toBe("dazzling-yak");
-  expect(readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
+  expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 2,
     firstAgentBranchAutoName: {
       status: "attempted",
@@ -794,11 +829,12 @@ test("does not mark checkout branch worktrees as eligible for first-agent rename
   // baseRefName must be the repo's default branch, not the checked-out branch
   // itself — otherwise the diff panel compares the branch against itself and
   // always shows no changes.
-  expect(readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
+  expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 1,
     baseRefName: "main",
+    baseRef: "refs/heads/main",
   });
-  expect(created.workspace.baseBranch).toBe("main");
+  expect(created.workspace.baseBranch).toBe("refs/heads/main");
   await expect(
     attemptFirstAgentBranchAutoName({
       cwd: created.worktree.worktreePath,
@@ -831,7 +867,7 @@ test("does not mark GitHub PR checkout worktrees as eligible for first-agent ren
     createDeps(),
   );
 
-  expect(readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
+  expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 1,
     baseRefName: "main",
   });
@@ -1047,15 +1083,118 @@ test.skipIf(isPlatform("win32"))(
   },
 );
 
+test("passes untrusted: true to worktree.create.after and workspace.create.after for cross-repository checkouts and false for normal workspaces", async () => {
+  const { repoDir, tempDir } = createGitHubPrRemoteRepo();
+  cleanupPaths.push(tempDir);
+
+  const worktreeAfterPayloads: unknown[] = [];
+  const workspaceAfterPayloads: unknown[] = [];
+  const lifecycle: PluginLifecycle = {
+    wait: async (_name, payload) => {
+      worktreeAfterPayloads.push(payload);
+    },
+    emit: (name, event) => {
+      if (name === "workspace.create.after") {
+        workspaceAfterPayloads.push(event);
+      }
+    },
+    before: async (_name, request) => request,
+  };
+
+  const deps = createDeps({ lifecycle });
+  deps.github.getPullRequestCheckoutTarget = async ({ number }) => ({
+    number,
+    baseRefName: "main",
+    headRefName: `pr-${number}`,
+    headOwnerLogin: "fork-owner",
+    headRepositorySshUrl: null,
+    headRepositoryUrl: "https://github.com/fork-owner/repo.git",
+    isCrossRepository: true,
+    checkoutRefs: [{ remoteName: "origin", remoteRef: `refs/pull/${number}/head` }],
+  });
+
+  // 1. Cross-repository PR checkout -> untrusted: true
+  const forkCheckout = await createPaseoWorktree(
+    {
+      cwd: repoDir,
+      action: "checkout",
+      checkoutSource: { kind: "change_request", forge: "github", number: 123 },
+      paseoHome: path.join(tempDir, ".paseo"),
+    },
+    deps,
+  );
+  expect(forkCheckout.created).toBe(true);
+
+  // 2. Normal branch-off worktree -> untrusted: false
+  const normalWorktree = await createPaseoWorktree(
+    {
+      cwd: repoDir,
+      branchName: "feature/trusted",
+      worktreeSlug: "feature-trusted",
+      paseoHome: path.join(tempDir, ".paseo"),
+    },
+    deps,
+  );
+  expect(normalWorktree.created).toBe(true);
+
+  // 3. Normal local directory workspace -> untrusted: false
+  const localWorkspace = await deps.workspaceProvisioning.createWorkspaceForDirectory(repoDir);
+
+  const matchesRepoDir = createRealpathAwarePathMatcher(repoDir);
+  expect(worktreeAfterPayloads).toEqual([
+    {
+      worktree: {
+        path: forkCheckout.worktree.worktreePath,
+        branch: forkCheckout.worktree.branchName,
+        sourceCheckout: expect.any(String),
+        untrusted: true,
+      },
+    },
+    {
+      worktree: {
+        path: normalWorktree.worktree.worktreePath,
+        branch: normalWorktree.worktree.branchName,
+        sourceCheckout: expect.any(String),
+        untrusted: false,
+      },
+    },
+  ]);
+  for (const payload of worktreeAfterPayloads as { worktree: { sourceCheckout: string } }[]) {
+    expect(matchesRepoDir(payload.worktree.sourceCheckout)).toBe(true);
+  }
+  expect(workspaceAfterPayloads).toEqual([
+    {
+      workspace: expect.objectContaining({
+        id: forkCheckout.workspace.workspaceId,
+        untrusted: true,
+      }),
+    },
+    {
+      workspace: expect.objectContaining({
+        id: normalWorktree.workspace.workspaceId,
+        untrusted: false,
+      }),
+    },
+    {
+      workspace: expect.objectContaining({
+        id: localWorkspace.workspaceId,
+        untrusted: false,
+      }),
+    },
+  ]);
+});
+
 interface TestDeps extends CreatePaseoWorktreeDeps {
   projects: Map<string, PersistedProjectRecord>;
   workspaces: Map<string, PersistedWorkspaceRecord>;
+  workspaceProvisioning: ReturnType<typeof createWorkspaceProvisioningService>;
 }
 
 function createDeps(options?: {
   events?: string[];
   projects?: Map<string, PersistedProjectRecord>;
   workspaces?: Map<string, PersistedWorkspaceRecord>;
+  lifecycle?: PluginLifecycle;
 }): TestDeps {
   const events = options?.events ?? [];
   const projects = options?.projects ?? new Map<string, PersistedProjectRecord>();
@@ -1092,7 +1231,8 @@ function createDeps(options?: {
   const workspaceRegistry: WorkspaceRegistry = {
     initialize: async () => {},
     existsOnDisk: async () => true,
-    list: async () => Array.from(workspaces.values()),
+    listAll: async () => Array.from(workspaces.values()),
+    listActive: async () => Array.from(workspaces.values()).filter((record) => !record.archivedAt),
     get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
     update: async (workspaceId, updater) => {
       const workspace = workspaces.get(workspaceId);
@@ -1115,15 +1255,18 @@ function createDeps(options?: {
   };
   const workspaceGitService = createWorkspaceGitServiceStub();
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
     workspaceGitService,
     isDirectory: async () => true,
     logger: createTestLogger(),
+    lifecycle: options?.lifecycle,
   });
 
   return {
     github: createGitHubServiceStub(),
+    lifecycle: options?.lifecycle,
     projects,
     workspaces,
     workspaceGitService,
@@ -1255,7 +1398,6 @@ function createWorkspaceGitServiceStub(): WorkspaceGitService {
         throw new Error("Create worktree requires a git repository");
       }
     },
-    resolveDefaultBranch: async () => "main",
     refresh: async () => {},
     requestWorkingTreeWatch: async (cwd) => ({
       repoRoot: cwd,

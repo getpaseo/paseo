@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, expect, test } from "vitest";
-import { type CheckoutSnapshotFacts, getCheckoutRefDerivedState } from "./checkout-git.js";
+import {
+  type CheckoutSnapshotFacts,
+  getCheckoutRefDerivedState,
+  getCheckoutSnapshotFacts,
+} from "./checkout-git.js";
 import {
   startGitCommandMetrics,
   stopGitCommandMetrics,
@@ -63,9 +67,11 @@ function seedFeatureCheckout(): {
       branchRemoteName: "origin",
       branchMergeRef: "refs/heads/main",
       upstreamStatus: {
+        state: "tracked",
         ref: "refs/remotes/origin/main",
         aheadBehind: { ahead: 0, behind: 0 },
       },
+      pushTarget: { kind: "upstream", remoteName: "origin", headRef: "main" },
       pullRequestLookupTarget: { headRef: "feature" },
     },
   };
@@ -105,9 +111,11 @@ function seedMainCheckout(): {
       branchRemoteName: "origin",
       branchMergeRef: "refs/heads/main",
       upstreamStatus: {
+        state: "tracked",
         ref: "refs/remotes/origin/main",
         aheadBehind: { ahead: 1, behind: 0 },
       },
+      pushTarget: { kind: "upstream", remoteName: "origin", headRef: "main" },
       pullRequestLookupTarget: { headRef: "main" },
     },
   };
@@ -127,6 +135,7 @@ test("one comparison refresh updates a shared base and upstream ref", async () =
 
   expect(result.aheadBehind).toEqual({ ahead: 1, behind: 0 });
   expect(result.upstreamStatus).toEqual({
+    state: "tracked",
     ref: "refs/remotes/origin/main",
     aheadBehind: { ahead: 1, behind: 0 },
   });
@@ -154,6 +163,7 @@ test("an upstream move refreshes the main checkout shortstat", async () => {
     aheadBehind: null,
     diffStat: null,
     upstreamStatus: {
+      state: "tracked",
       ref: "refs/remotes/origin/main",
       aheadBehind: { ahead: 0, behind: 0 },
     },
@@ -166,7 +176,7 @@ test("an origin move refreshes an untracked main checkout shortstat", async () =
     ...seeded.facts,
     branchRemoteName: null,
     branchMergeRef: null,
-    upstreamStatus: null,
+    upstreamStatus: { state: "none" as const },
   };
   git(seeded.cwd, [
     "update-ref",
@@ -181,5 +191,33 @@ test("an origin move refreshes an untracked main checkout shortstat", async () =
       { aheadBehind: null, diffStat: { additions: 1, deletions: 0 } },
       new Set(["origin/main"]),
     ),
-  ).toEqual({ aheadBehind: null, diffStat: null, upstreamStatus: null });
+  ).toEqual({ aheadBehind: null, diffStat: null, upstreamStatus: { state: "none" } });
+});
+
+test("a fetch that moves the tracked default branch ahead makes the main checkout behind", async () => {
+  const { cwd } = seedMainCheckout();
+  git(cwd, ["reset", "--quiet", "--hard", "origin/main"]);
+  git(cwd, ["config", "branch.main.remote", "origin"]);
+  git(cwd, ["config", "branch.main.merge", "refs/heads/main"]);
+  const facts = await getCheckoutSnapshotFacts(cwd);
+  if (!facts.isGit) throw new Error("expected a Git checkout");
+  git(cwd, [
+    "update-ref",
+    "refs/remotes/origin/main",
+    git(cwd, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote"]),
+  ]);
+
+  const result = await getCheckoutRefDerivedState(
+    cwd,
+    facts,
+    { aheadBehind: null, diffStat: null },
+    new Set(["origin/main"]),
+  );
+
+  expect(result.aheadBehind).toBeNull();
+  expect(result.upstreamStatus).toEqual({
+    state: "tracked",
+    ref: "refs/remotes/origin/main",
+    aheadBehind: { ahead: 0, behind: 1 },
+  });
 });

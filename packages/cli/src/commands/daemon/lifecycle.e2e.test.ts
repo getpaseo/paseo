@@ -13,14 +13,31 @@ import { connectToDaemon } from "../../utils/client.js";
 const repo = fileURLToPath(new URL("../../../../..", import.meta.url));
 const cli = path.join(repo, "packages/cli/dist/index.js");
 
+// Reserved ports come from below every OS's ephemeral range (Linux starts at
+// 32768, macOS and Windows at 49152). A port from port 0 is ephemeral, and the
+// OS may give it to another process between the reservation and the daemon's
+// listen. A port from this range is never handed out that way.
+const reservedPorts = { first: 20_000, count: 12_000 };
+
 async function port() {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const value = (server.address() as net.AddressInfo).port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (value === 6767 || value === 6768) throw new Error("Unsafe test port");
-  return value;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const value = reservedPorts.first + Math.floor(Math.random() * reservedPorts.count);
+    if (await isFree(value)) return value;
+  }
+  throw new Error("No free test port");
 }
+
+function isFree(value: number) {
+  return new Promise<boolean>((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen(value, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
+// Port zero lets the daemon bind its own port, with no gap for another
+// process to take a reserved one. Use it when the test needs no fixed port.
+const ownPort = "127.0.0.1:0";
 
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "paseo lifecycle "));
@@ -201,7 +218,7 @@ test("local status uses the credential and reports the server id of a password-p
   const f = await fixture();
   const home = f.homes[0]!;
   try {
-    await f.configure(home, `127.0.0.1:${await port()}`);
+    await f.configure(home, ownPort);
     const configPath = path.join(home, "config.json");
     const config = JSON.parse(await readFile(configPath, "utf8"));
     config.daemon.auth = { password: await hashDaemonPassword("secret") };
@@ -415,7 +432,7 @@ test("empty explicit selectors never select the ambient daemon or create local s
   const f = await fixture();
   const home = f.homes[0]!;
   try {
-    await f.configure(home, `127.0.0.1:${await port()}`);
+    await f.configure(home, ownPort);
     await f.ok(["start", "--home", home]);
     const before = await f.liveStatus(home);
     for (const args of [
@@ -489,8 +506,8 @@ test("raw log following subscribes to a stored agent that exists only in B", asy
   const [a, b] = f.homes as [string, string];
   let follower: ReturnType<typeof spawn> | undefined;
   try {
-    await f.configure(a, `127.0.0.1:${await port()}`);
-    await f.configure(b, `127.0.0.1:${await port()}`);
+    await f.configure(a, ownPort);
+    await f.configure(b, ownPort);
     const agentId = "4de8b157-7614-4c38-b189-e50e57fb9498";
     const now = new Date().toISOString();
     await mkdir(path.join(b, "agents"));

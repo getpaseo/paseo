@@ -1,4 +1,7 @@
-import { resolve as resolvePath } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
+import { createContext, runInContext } from "node:vm";
 
 import { describe, expect, test, vi } from "vitest";
 import type {
@@ -7,20 +10,30 @@ import type {
   BrowserAutomationDialogEvent,
   BrowserAutomationExecuteRequest,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import type { BrowserWorkspaceScope } from "../browser-webviews/registry.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
-import type { BrowserRegistry, TabContents, TabImage } from "./service.js";
+import type {
+  AutomationExecutionContext,
+  BrowserRegistry,
+  TabContents,
+  TabImage,
+} from "./service.js";
 import { executeAutomationCommand } from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 const BROWSER_A = "11111111-1111-4111-8111-111111111111";
 const BROWSER_B = "22222222-2222-4222-8222-222222222222";
+const SERVER_A = "server-a";
+const SERVER_B = "server-b";
 const WORKSPACE_A = "workspace-a";
 const WORKSPACE_B = "workspace-b";
+const DEFAULT_CONTEXT: AutomationExecutionContext = { serverId: SERVER_A, uploadRoot: null };
 
 class FakeImage implements TabImage {
   public constructor(
     private readonly bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]),
     private readonly size = { width: 640, height: 480 },
+    private readonly alpha = 255,
   ) {}
 
   public toPNG(): Uint8Array {
@@ -30,7 +43,13 @@ class FakeImage implements TabImage {
   public getSize(): { width: number; height: number } {
     return this.size;
   }
+
+  public toBitmap(): Uint8Array {
+    return new Uint8Array([0, 0, 0, 0, 10, 20, 30, this.alpha]);
+  }
 }
+
+const UNPAINTED_FULL_PAGE_PNG = "unpaintedPng";
 
 class FakeTab implements TabContents {
   public withFrameProduction<T>(capture: () => Promise<T>): Promise<T> {
@@ -76,6 +95,7 @@ class FakeTab implements TabContents {
   public fullPageScreenshotThrows = false;
   public fullPageScreenshotErrorMessage = "UnknownVizError";
   public fullPageCaptureFailuresBeforeSuccess = 0;
+  public fullPageUnpaintedCapturesBeforePainted = 0;
   public layoutMetrics = {
     cssLayoutViewport: { clientWidth: 390, clientHeight: 844 },
     cssContentSize: { width: 390, height: 1200 },
@@ -86,6 +106,11 @@ class FakeTab implements TabContents {
   public canNavigateBack = true;
   public canNavigateForward = false;
   public keypressTargetEditable = false;
+  public focusAcceptsTarget = true;
+  public focusGuardMode: "none" | "ready" | "composing" | "unavailable" = "none";
+  public focusGuardEvents: string[] = [];
+  public failFocusEmulation = false;
+  public failMousePress = false;
 
   public constructor(
     public readonly id: number,
@@ -141,7 +166,7 @@ class FakeTab implements TabContents {
       return { x: 640, y: 400 };
     }
     if (code.includes("element.focus({ preventScroll: true })")) {
-      return { editable: this.keypressTargetEditable };
+      return { focused: this.focusAcceptsTarget, editable: this.keypressTargetEditable };
     }
     if (code.includes("__PASEO_BROWSER_EVALUATE__")) {
       if (this.evaluateScriptThrows) {
@@ -190,6 +215,11 @@ class FakeTab implements TabContents {
     this.actions.push("invalidate");
   }
 
+  public decodePng(png: Uint8Array): TabImage {
+    const unpainted = Buffer.from(png).equals(Buffer.from(UNPAINTED_FULL_PAGE_PNG, "base64"));
+    return new FakeImage(png, { width: 390, height: 1200 }, unpainted ? 0 : 255);
+  }
+
   public getConsoleMessages(): BrowserAutomationConsoleLogEntry[] {
     return this.consoleMessages;
   }
@@ -206,6 +236,16 @@ class FakeTab implements TabContents {
   ): Promise<unknown> {
     this.actions.push(`debug:${command}`);
     this.debugCommands.push({ command, ...(params ? { params } : {}) });
+    if (command === "Emulation.setFocusEmulationEnabled" && this.failFocusEmulation) {
+      throw new Error("Emulation domain unavailable");
+    }
+    if (
+      command === "Input.dispatchMouseEvent" &&
+      params?.type === "mousePressed" &&
+      this.failMousePress
+    ) {
+      throw new Error("mousePressed failed");
+    }
     if (command === "Page.getLayoutMetrics") {
       return this.layoutMetrics;
     }
@@ -216,6 +256,10 @@ class FakeTab implements TabContents {
       }
       if (this.fullPageScreenshotThrows) {
         throw new Error(this.fullPageScreenshotErrorMessage);
+      }
+      if (this.fullPageUnpaintedCapturesBeforePainted > 0) {
+        this.fullPageUnpaintedCapturesBeforePainted -= 1;
+        return { data: UNPAINTED_FULL_PAGE_PNG };
       }
       return { data: this.fullPageScreenshotData };
     }
@@ -234,6 +278,24 @@ class FakeTab implements TabContents {
 
   public async insertText(text: string): Promise<void> {
     this.insertedText.push(text);
+  }
+
+  public async guardPointerFocus() {
+    if (this.focusGuardMode === "none" || this.focusGuardMode === "ready") {
+      this.focusGuardEvents.push("acquire");
+      return {
+        status: "ready" as const,
+        release: () => {
+          this.focusGuardEvents.push("release");
+        },
+      };
+    }
+    if (this.focusGuardMode === "composing") {
+      this.focusGuardEvents.push("composing");
+      return { status: "composing" as const };
+    }
+    this.focusGuardEvents.push("unavailable");
+    return { status: "unavailable" as const };
   }
 
   public waitForCaptureStart(count: number): Promise<void> {
@@ -265,37 +327,49 @@ class FakeTab implements TabContents {
 }
 
 class FakeRegistry implements BrowserRegistry {
-  private readonly tabs = new Map<string, { workspaceId: string; tab: FakeTab }>();
-  private readonly activeBrowserIdsByWorkspace = new Map<string, string>();
+  private readonly tabs = new Map<string, { scope: BrowserWorkspaceScope; tab: FakeTab }>();
+  private readonly activeBrowserIdsByScope = new Map<string, string>();
 
-  public register(browserId: string, workspaceId: string, tab: FakeTab): void {
-    this.tabs.set(browserId, { workspaceId, tab });
+  public register(
+    browserId: string,
+    workspaceId: string,
+    tab: FakeTab,
+    serverId: string = SERVER_A,
+  ): void {
+    this.tabs.set(browserId, { scope: { serverId, workspaceId }, tab });
   }
 
-  public setActiveBrowser(workspaceId: string, browserId: string): void {
-    this.activeBrowserIdsByWorkspace.set(workspaceId, browserId);
+  public setActiveBrowser(
+    workspaceId: string,
+    browserId: string,
+    serverId: string = SERVER_A,
+  ): void {
+    this.activeBrowserIdsByScope.set(this.scopeKey({ serverId, workspaceId }), browserId);
   }
 
-  public listRegisteredBrowserIds(): string[] {
-    return Array.from(this.tabs.keys());
-  }
-
-  public listRegisteredBrowserIdsForWorkspace(workspaceId: string): string[] {
+  public listRegisteredBrowserIdsForWorkspace(scope: BrowserWorkspaceScope): string[] {
     return Array.from(this.tabs.entries())
-      .filter((entry) => entry[1].workspaceId === workspaceId)
-      .map((entry) => entry[0]);
+      .filter(
+        ([, entry]) =>
+          entry.scope.serverId === scope.serverId && entry.scope.workspaceId === scope.workspaceId,
+      )
+      .map(([browserId]) => browserId);
   }
 
   public getTabContents(browserId: string): TabContents | null {
     return this.tabs.get(browserId)?.tab ?? null;
   }
 
-  public getBrowserWorkspaceId(browserId: string): string | null {
-    return this.tabs.get(browserId)?.workspaceId ?? null;
+  public getBrowserScope(browserId: string): BrowserWorkspaceScope | null {
+    return this.tabs.get(browserId)?.scope ?? null;
   }
 
-  public getWorkspaceActiveBrowserId(workspaceId: string): string | null {
-    return this.activeBrowserIdsByWorkspace.get(workspaceId) ?? null;
+  public getWorkspaceActiveBrowserId(scope: BrowserWorkspaceScope): string | null {
+    return this.activeBrowserIdsByScope.get(this.scopeKey(scope)) ?? null;
+  }
+
+  private scopeKey(scope: BrowserWorkspaceScope): string {
+    return JSON.stringify([scope.serverId, scope.workspaceId]);
   }
 }
 
@@ -305,17 +379,29 @@ class BrowserAutomationHarness {
   public readonly tab = new FakeTab(1, "https://a.test/form", "Fixture");
 
   public constructor() {
-    this.registry.register(BROWSER_A, WORKSPACE_A, this.tab);
-    this.registry.setActiveBrowser(WORKSPACE_A, BROWSER_A);
+    this.registry.register(BROWSER_A, WORKSPACE_A, this.tab, SERVER_A);
+    this.registry.setActiveBrowser(WORKSPACE_A, BROWSER_A, SERVER_A);
   }
 
   public async execute(
     command: BrowserAutomationCommand,
-    input: { requestId?: string; workspaceId?: string; cwd?: string } = {},
+    input: {
+      requestId?: string;
+      workspaceId?: string;
+      cwd?: string;
+      serverId?: string;
+      uploadRoot?: string | null;
+    } = {},
   ) {
-    return executeAutomationCommand(automationRequest(command, input), this.registry, {
-      snapshotEngine: this.snapshotEngine,
-    });
+    return executeAutomationCommand(
+      automationRequest(command, input),
+      this.registry,
+      {
+        serverId: input.serverId ?? SERVER_A,
+        uploadRoot: input.uploadRoot ?? null,
+      },
+      { snapshotEngine: this.snapshotEngine },
+    );
   }
 
   public async snapshot() {
@@ -434,6 +520,54 @@ function containsScript(tab: FakeTab, ...parts: string[]): boolean {
   return tab.scripts.some((script) => parts.every((part) => script.includes(part)));
 }
 
+/**
+ * A browser whose tab runs the network script the host injects against `performance`, the way a
+ * page runs it, so the test sees what the script reads from Chromium's timing entries.
+ */
+function browserWithTimingEntries(entries: { resource: unknown[]; navigation: unknown[] }) {
+  const browser = new BrowserAutomationHarness();
+  const fakeAnswer = browser.tab.executeJavaScript.bind(browser.tab);
+  const page = createContext({
+    performance: {
+      getEntriesByType: (type: string) =>
+        type === "navigation" ? entries.navigation : entries.resource,
+    },
+  });
+  browser.tab.executeJavaScript = async (script: string) =>
+    script.includes("performance.getEntriesByType")
+      ? runInContext(script, page)
+      : fakeAnswer(script);
+  return browser;
+}
+
+/**
+ * Runs the script the host injects into a page the way Chromium runs it on a page whose Content
+ * Security Policy omits 'unsafe-eval': injected code runs, but code in the page cannot turn a
+ * string into code (eval, new Function). Node's vm refuses string code generation the same way.
+ */
+function pageRunningInjectedScripts(input: {
+  allowEval: boolean;
+  globals?: Record<string, unknown>;
+}) {
+  const page = createContext(
+    { document: { title: "Fixture" }, ...input.globals },
+    { codeGeneration: { strings: input.allowEval, wasm: input.allowEval } },
+  );
+  return (script: string): unknown => runInContext(script, page);
+}
+
+/** A browser whose tab runs the evaluate script in `page`; its other scripts keep the fake answers. */
+function browserEvaluatingIn(page: (script: string) => unknown) {
+  const browser = new BrowserAutomationHarness();
+  const fakeAnswer = browser.tab.executeJavaScript.bind(browser.tab);
+  browser.tab.executeJavaScript = async (script: string) => {
+    if (!script.includes("__PASEO_BROWSER_EVALUATE__")) return fakeAnswer(script);
+    browser.tab.scripts.push(script);
+    return page(script);
+  };
+  return browser;
+}
+
 function requireSnapshotRefs(result: Awaited<ReturnType<BrowserAutomationHarness["snapshot"]>>) {
   expect(result).toEqual({
     requestId: "req-snapshot",
@@ -460,38 +594,76 @@ function requireSnapshotRefs(result: Awaited<ReturnType<BrowserAutomationHarness
 }
 
 describe("executeAutomationCommand", () => {
-  test("list tabs without a workspace reports every live registered tab", () => {
+  test.each([
+    {
+      label: "list_tabs",
+      command: { command: "list_tabs", args: {} } as BrowserAutomationCommand,
+    },
+    {
+      label: "snapshot",
+      command: { command: "snapshot", args: { browserId: BROWSER_A } } as BrowserAutomationCommand,
+    },
+    {
+      label: "evaluate",
+      command: {
+        command: "evaluate",
+        args: { browserId: BROWSER_A, function: "() => document.title" },
+      } as BrowserAutomationCommand,
+    },
+    {
+      label: "click",
+      command: {
+        command: "click",
+        args: { browserId: BROWSER_A, ref: "@e1" },
+      } as BrowserAutomationCommand,
+    },
+    {
+      label: "upload",
+      command: {
+        command: "upload",
+        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["a.txt"] },
+      } as BrowserAutomationCommand,
+    },
+  ])("$label fails closed with browser_denied when workspaceId is omitted", async ({ command }) => {
     const registry = new FakeRegistry();
-    registry.register(BROWSER_A, WORKSPACE_A, new FakeTab(1, "https://a.test", "A"));
-    registry.register(BROWSER_B, WORKSPACE_B, new FakeTab(2, "https://b.test", "B"));
+    registry.register(BROWSER_A, WORKSPACE_A, new FakeTab(1, "https://a.test", "A"), SERVER_A);
 
-    const result = executeAutomationCommand(
-      automationRequest(
-        { command: "list_tabs", args: {} },
-        { requestId: "req-list", workspaceId: "" },
-      ),
+    const result = await executeAutomationCommand(
+      automationRequest(command, { requestId: "req-missing-ws", workspaceId: "" }),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
-      requestId: "req-list",
+      requestId: "req-missing-ws",
+      ok: false,
+      error: {
+        code: "browser_denied",
+        message: expect.stringMatching(/workspace/i),
+        retryable: false,
+      },
+    });
+  });
+
+  test("isolates tabs across servers even when workspaceId matches", async () => {
+    const registry = new FakeRegistry();
+    registry.register(BROWSER_A, WORKSPACE_A, new FakeTab(1, "https://a.test", "A"), SERVER_A);
+    registry.register(BROWSER_B, WORKSPACE_A, new FakeTab(2, "https://b.test", "B"), SERVER_B);
+
+    const listed = await executeAutomationCommand(
+      automationRequest({ command: "list_tabs", args: {} }, { requestId: "req-list-b" }),
+      registry,
+      { serverId: SERVER_B, uploadRoot: null },
+    );
+    expect(listed).toEqual({
+      requestId: "req-list-b",
       ok: true,
       result: {
         command: "list_tabs",
         tabs: [
           {
-            browserId: BROWSER_A,
-            workspaceId: WORKSPACE_A,
-            url: "https://a.test",
-            title: "A",
-            isActive: false,
-            isLoading: false,
-            canGoBack: true,
-            canGoForward: false,
-          },
-          {
             browserId: BROWSER_B,
-            workspaceId: WORKSPACE_B,
+            workspaceId: WORKSPACE_A,
             url: "https://b.test",
             title: "B",
             isActive: false,
@@ -500,6 +672,24 @@ describe("executeAutomationCommand", () => {
             canGoForward: false,
           },
         ],
+      },
+    });
+
+    const crossHostSnapshot = await executeAutomationCommand(
+      automationRequest(
+        { command: "snapshot", args: { browserId: BROWSER_A } },
+        { requestId: "req-cross-host" },
+      ),
+      registry,
+      { serverId: SERVER_B, uploadRoot: null },
+    );
+    expect(crossHostSnapshot).toEqual({
+      requestId: "req-cross-host",
+      ok: false,
+      error: {
+        code: "browser_tab_not_found",
+        message: `No browser tab found for ID: ${BROWSER_A}`,
+        retryable: false,
       },
     });
   });
@@ -516,6 +706,7 @@ describe("executeAutomationCommand", () => {
     const result = executeAutomationCommand(
       automationRequest({ command: "list_tabs", args: {} }, { requestId: "req-live" }),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -543,6 +734,7 @@ describe("executeAutomationCommand", () => {
     const result = executeAutomationCommand(
       automationRequest({ command: "list_tabs", args: {} }, { requestId: "req-empty" }),
       new FakeRegistry(),
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -562,6 +754,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-snapshot" },
       ),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -587,6 +780,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-snapshot" },
       ),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -638,6 +832,10 @@ describe("executeAutomationCommand", () => {
       result: { command: "click", browserId: BROWSER_A, ref: "@e1", x: 40, y: 30 },
     });
     expect(browser.tab.debugCommands).toEqual([
+      {
+        command: "Emulation.setFocusEmulationEnabled",
+        params: { enabled: true },
+      },
       {
         command: "Input.dispatchMouseEvent",
         params: { type: "mouseMoved", x: 40, y: 30, button: "none", modifiers: 0 },
@@ -698,6 +896,7 @@ describe("executeAutomationCommand", () => {
       result: { command: "click", browserId: BROWSER_A, ref: "@e1", x: 40, y: 30 },
     });
     expect(browser.tab.debugCommands.map((entry) => entry.params)).toEqual([
+      { enabled: true },
       { type: "mouseMoved", x: 40, y: 30, button: "none", modifiers: 10 },
       {
         type: "mousePressed",
@@ -908,13 +1107,14 @@ describe("executeAutomationCommand", () => {
       },
     });
     expect(browser.tab.debugCommands.map((entry) => entry.command)).toEqual([
+      "Emulation.setFocusEmulationEnabled",
       "Input.dispatchMouseEvent",
       "Input.dispatchMouseEvent",
       "Input.dispatchMouseEvent",
       "Input.dispatchMouseEvent",
       "Input.dispatchMouseEvent",
     ]);
-    expect(browser.tab.debugCommands.at(1)?.params).toMatchObject({
+    expect(browser.tab.debugCommands.at(2)?.params).toMatchObject({
       type: "mousePressed",
       x: 100,
       y: 50,
@@ -1094,7 +1294,7 @@ describe("executeAutomationCommand", () => {
     });
   });
 
-  test("type writes trusted text into a ref", async () => {
+  test("type focuses a ref in DOM without CDP mousePressed before inserting text", async () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.snapshotNodes = formElements();
 
@@ -1109,12 +1309,10 @@ describe("executeAutomationCommand", () => {
       ok: true,
       result: { command: "type", browserId: BROWSER_A, ref: "@e1", x: 40, y: 30 },
     });
+    expect(containsScript(browser.tab, "element.focus({ preventScroll: true })")).toBe(true);
+    expect(containsScript(browser.tab, "setSelectionRange")).toBe(true);
     expect(browser.tab.insertedText).toEqual(["Ada"]);
-    expect(browser.tab.debugCommands.map((entry) => entry.command)).toEqual([
-      "Input.dispatchMouseEvent",
-      "Input.dispatchMouseEvent",
-      "Input.dispatchMouseEvent",
-    ]);
+    expect(browser.tab.debugCommands).toEqual([]);
   });
 
   test("type inserts text through the tab, not the window-wide debugger input", async () => {
@@ -1194,29 +1392,36 @@ describe("executeAutomationCommand", () => {
     expect(browser.tab.debugCommands).toEqual([]);
   });
 
-  test("keypress reports unsupported when focusing an editable ref requires unavailable CDP", async () => {
+  test("keypress focuses an editable ref in DOM without CDP mousePressed before the trusted key", async () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.snapshotNodes = formElements();
-    browser.tab.keypressTargetEditable = true;
 
     requireSnapshotRefs(await browser.snapshot());
     Object.defineProperty(browser.tab, "sendDebugCommand", { value: undefined });
 
-    await expect(
-      browser.execute({
-        command: "keypress",
-        args: { browserId: BROWSER_A, ref: "@e1", key: "Enter" },
-      }),
-    ).resolves.toEqual({
-      requestId: "req-keypress",
-      ok: false,
-      error: {
-        code: "browser_unsupported",
-        message: "browser_keypress requires trusted browser input",
-        retryable: false,
-      },
+    const action = await browser.execute({
+      command: "keypress",
+      args: { browserId: BROWSER_A, ref: "@e1", key: "Enter" },
     });
-    expect(browser.tab.inputEvents).toEqual([]);
+
+    expect(action).toEqual({
+      requestId: "req-keypress",
+      ok: true,
+      result: { command: "keypress", browserId: BROWSER_A, key: "Enter", ref: "@e1", x: 40, y: 30 },
+    });
+    expect(containsScript(browser.tab, "element.focus({ preventScroll: true })")).toBe(true);
+    expect(browser.tab.inputEvents).toEqual([
+      {
+        type: "keyDown",
+        keyCode: "Enter",
+        skipIfUnhandled: true,
+      },
+      {
+        type: "keyUp",
+        keyCode: "Enter",
+        skipIfUnhandled: true,
+      },
+    ]);
   });
 
   test("navigate loads the requested HTTP URL in the explicit tab", async () => {
@@ -1265,6 +1470,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-back" },
       ),
       browser.registry,
+      DEFAULT_CONTEXT,
     );
     const forward = await executeAutomationCommand(
       automationRequest(
@@ -1272,6 +1478,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-forward" },
       ),
       browser.registry,
+      DEFAULT_CONTEXT,
     );
     const reload = await executeAutomationCommand(
       automationRequest(
@@ -1279,6 +1486,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-reload" },
       ),
       browser.registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(back).toEqual({
@@ -1400,6 +1608,72 @@ describe("executeAutomationCommand", () => {
             startTime: 3,
             duration: 4,
             transferSize: 123,
+          },
+        ],
+      },
+    });
+  });
+
+  test("logs reports the HTTP status the browser recorded, and none it did not", async () => {
+    const timing = (name: string, initiatorType: string, responseStatus?: number) => ({
+      name,
+      initiatorType,
+      startTime: 1,
+      duration: 2,
+      transferSize: 3,
+      ...(responseStatus === undefined ? {} : { responseStatus }),
+    });
+    const browser = browserWithTimingEntries({
+      resource: [
+        timing("https://a.test/api/orders", "fetch", 404),
+        // Chromium reports 0 for a cross-origin response that sends no Timing-Allow-Origin.
+        timing("https://cdn.test/lib.js", "script", 0),
+        // A browser without the field.
+        timing("https://a.test/old.css", "css"),
+      ],
+      navigation: [timing("https://a.test/form", "navigation", 200)],
+    });
+
+    const result = await browser.execute({ command: "logs", args: { browserId: BROWSER_A } });
+
+    expect(result).toEqual({
+      requestId: "req-logs",
+      ok: true,
+      result: {
+        command: "logs",
+        browserId: BROWSER_A,
+        console: [],
+        network: [
+          {
+            url: "https://a.test/api/orders",
+            type: "fetch",
+            status: 404,
+            startTime: 1,
+            duration: 2,
+            transferSize: 3,
+          },
+          {
+            url: "https://cdn.test/lib.js",
+            type: "script",
+            startTime: 1,
+            duration: 2,
+            transferSize: 3,
+          },
+          {
+            url: "https://a.test/old.css",
+            type: "css",
+            startTime: 1,
+            duration: 2,
+            transferSize: 3,
+          },
+          {
+            url: "https://a.test/form",
+            method: "GET",
+            type: "navigation",
+            status: 200,
+            startTime: 1,
+            duration: 2,
+            transferSize: 3,
           },
         ],
       },
@@ -1558,6 +1832,99 @@ describe("executeAutomationCommand", () => {
     expect(containsScript(browser.tab, "resultJson.slice(0, 79000)")).toBe(true);
   });
 
+  describe.each([
+    { page: "allows eval", allowEval: true },
+    { page: "forbids eval (its Content Security Policy omits 'unsafe-eval')", allowEval: false },
+  ])("evaluate on a page that $page", ({ allowEval }) => {
+    const evaluate = (browser: BrowserAutomationHarness, source: string) =>
+      browser.execute({
+        command: "evaluate",
+        args: { browserId: BROWSER_A, function: source },
+      });
+
+    test("runs the function and returns its result as JSON", async () => {
+      const browser = browserEvaluatingIn(pageRunningInjectedScripts({ allowEval }));
+
+      expect(await evaluate(browser, "() => document.title")).toEqual({
+        requestId: "req-evaluate",
+        ok: true,
+        result: {
+          command: "evaluate",
+          browserId: BROWSER_A,
+          resultJson: '"Fixture"',
+          truncated: false,
+        },
+      });
+    });
+
+    test("awaits an async function", async () => {
+      const browser = browserEvaluatingIn(pageRunningInjectedScripts({ allowEval }));
+
+      const result = await evaluate(
+        browser,
+        "async () => { await Promise.resolve(); return 6 * 7; }",
+      );
+
+      expect(result).toMatchObject({ ok: true, result: { resultJson: "42" } });
+    });
+
+    test("resolves names against the page's globals, never the wrapper's own", async () => {
+      const globals = {
+        element: "page element",
+        args: "page args",
+        value: "page value",
+        resultJson: "page json",
+        userFunction: "page function",
+        __paseoEvaluate: "page wrapper",
+        readFunction: "page reader",
+      };
+      const browser = browserEvaluatingIn(pageRunningInjectedScripts({ allowEval, globals }));
+
+      const result = await evaluate(
+        browser,
+        "() => [element, args, value, resultJson, userFunction, __paseoEvaluate, readFunction]",
+      );
+
+      expect(result).toMatchObject({
+        ok: true,
+        result: { resultJson: JSON.stringify(Object.values(globals)) },
+      });
+    });
+
+    test("reports what the function throws", async () => {
+      const browser = browserEvaluatingIn(pageRunningInjectedScripts({ allowEval }));
+
+      expect(await evaluate(browser, "() => { throw new Error('boom'); }")).toMatchObject({
+        ok: false,
+        error: { code: "browser_unknown_error", message: "boom" },
+      });
+    });
+
+    test("reports an expression that is not a function", async () => {
+      const browser = browserEvaluatingIn(pageRunningInjectedScripts({ allowEval }));
+
+      expect(await evaluate(browser, "document.title")).toMatchObject({
+        ok: false,
+        error: {
+          code: "browser_unknown_error",
+          message: "browser_evaluate input must evaluate to a function.",
+        },
+      });
+    });
+
+    test("reports a syntax error with the compiler's own message, without touching the page", async () => {
+      const browser = browserEvaluatingIn(pageRunningInjectedScripts({ allowEval }));
+
+      const result = await evaluate(browser, "() => {");
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "browser_unknown_error", message: expect.stringMatching(/^Unexpected /) },
+      });
+      expect(containsScript(browser.tab, "__PASEO_BROWSER_EVALUATE__")).toBe(false);
+    });
+  });
+
   test("screenshot captures the painted viewport", async () => {
     const browser = new BrowserAutomationHarness();
 
@@ -1697,6 +2064,7 @@ describe("executeAutomationCommand", () => {
         args: { browserId: BROWSER_A },
       }),
       registry,
+      DEFAULT_CONTEXT,
     );
     await firstTab.waitForCaptureStart(1);
 
@@ -1709,6 +2077,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-screenshot-2" },
       ),
       registry,
+      DEFAULT_CONTEXT,
     );
     await Promise.resolve();
 
@@ -1827,6 +2196,56 @@ describe("executeAutomationCommand", () => {
     }
   });
 
+  test("screenshot with fullPage waits for a CDP image with painted pixels", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.fullPageUnpaintedCapturesBeforePainted = 1;
+
+      const resultPromise = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A, fullPage: true },
+      });
+      await vi.advanceTimersByTimeAsync(200);
+
+      await expect(resultPromise).resolves.toMatchObject({
+        ok: true,
+        result: { command: "screenshot", dataBase64: "fullPagePng" },
+      });
+      expect(
+        browser.tab.debugCommands.filter((entry) => entry.command === "Page.captureScreenshot"),
+      ).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("screenshot with fullPage returns no-frame when the page never paints", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.fullPageUnpaintedCapturesBeforePainted = Number.POSITIVE_INFINITY;
+
+      const resultPromise = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A, fullPage: true },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await expect(resultPromise).resolves.toEqual({
+        requestId: "req-screenshot",
+        ok: false,
+        error: {
+          code: "screenshot_no_frame",
+          message: "The tab has not painted yet. Retry the screenshot.",
+          retryable: true,
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("screenshot with fullPage surfaces ordinary CDP capture errors", async () => {
     const browser = new BrowserAutomationHarness();
     browser.tab.fullPageScreenshotThrows = true;
@@ -1845,133 +2264,379 @@ describe("executeAutomationCommand", () => {
     ]);
   });
 
-  test("upload resolves workspace files before setting them on the file input", async () => {
-    const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
-    const workspaceRoot = resolvePath("/workspace/project");
+  test("upload resolves regular workspace files inside uploadRoot, including subdirectory cwd", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-test-"));
+    try {
+      const workspaceRoot = joinPath(tempRoot, "workspace");
+      const subDir = joinPath(workspaceRoot, "packages", "web");
+      mkdirSync(joinPath(subDir, "uploads"), { recursive: true });
+      const filePath = joinPath(subDir, "uploads", "a.txt");
+      writeFileSync(filePath, "hello");
+      const canonicalFilePath = realpathSync(filePath);
 
-    await browser.snapshot();
-    const result = await browser.execute(
-      {
-        command: "upload",
-        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
-      },
-      { cwd: workspaceRoot },
-    );
-
-    expect(result).toEqual({
-      requestId: "req-upload",
-      ok: true,
-      result: {
-        command: "upload",
-        browserId: BROWSER_A,
-        ref: "@e1",
-        filePaths: [resolvePath(workspaceRoot, "uploads/a.txt")],
-      },
-    });
-    expect(browser.tab.debugCommands).toEqual([
-      {
-        command: "Runtime.evaluate",
-        params: {
-          expression: expect.stringContaining('"@e1"'),
-          objectGroup: "paseo-browser-automation",
-          returnByValue: false,
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = [
+        {
+          role: "textbox",
+          tagName: "input",
+          name: "Upload",
+          ref: "@e1",
         },
-      },
-      { command: "DOM.describeNode", params: { objectId: "object-1" } },
-      {
-        command: "DOM.setFileInputFiles",
-        params: { backendNodeId: 2, files: [resolvePath(workspaceRoot, "uploads/a.txt")] },
-      },
-    ]);
+      ];
+
+      await browser.snapshot();
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
+        },
+        { cwd: subDir, uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toEqual({
+        requestId: "req-upload",
+        ok: true,
+        result: {
+          command: "upload",
+          browserId: BROWSER_A,
+          ref: "@e1",
+          filePaths: [canonicalFilePath],
+        },
+      });
+      expect(browser.tab.debugCommands).toEqual([
+        {
+          command: "Runtime.evaluate",
+          params: {
+            expression: expect.stringContaining('"@e1"'),
+            objectGroup: "paseo-browser-automation",
+            returnByValue: false,
+          },
+        },
+        { command: "DOM.describeNode", params: { objectId: "object-1" } },
+        {
+          command: "DOM.setFileInputFiles",
+          params: { backendNodeId: 2, files: [canonicalFilePath] },
+        },
+      ]);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
-  test("upload denies paths outside the agent workspace", async () => {
+  test("upload rejects symlinks escaping uploadRoot, outside cwd, directories, and missing files", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-containment-"));
+    try {
+      const workspaceRoot = joinPath(tempRoot, "workspace");
+      const outsideDir = joinPath(tempRoot, "outside");
+      mkdirSync(joinPath(workspaceRoot, "subdir"), { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+      const outsideFile = joinPath(outsideDir, "outside.txt");
+      writeFileSync(outsideFile, "outside-content");
+      const escapeLink = joinPath(workspaceRoot, "escape-link.txt");
+      symlinkSync(outsideFile, escapeLink);
+
+      const cases: Array<{ label: string; cwd?: string; filePaths: string[] }> = [
+        {
+          label: "symlink pointing outside uploadRoot",
+          cwd: workspaceRoot,
+          filePaths: ["escape-link.txt"],
+        },
+        {
+          label: "relative traversal outside uploadRoot",
+          cwd: workspaceRoot,
+          filePaths: ["../outside/outside.txt"],
+        },
+        { label: "cwd outside uploadRoot", cwd: outsideDir, filePaths: ["outside.txt"] },
+        { label: "directory path", cwd: workspaceRoot, filePaths: ["subdir"] },
+        { label: "missing file", cwd: workspaceRoot, filePaths: ["does-not-exist.txt"] },
+      ];
+
+      for (const testCase of cases) {
+        const browser = new BrowserAutomationHarness();
+        browser.tab.snapshotNodes = [
+          {
+            role: "textbox",
+            tagName: "input",
+            name: "Upload",
+            ref: "@e1",
+          },
+        ];
+
+        await browser.snapshot();
+        const result = await browser.execute(
+          {
+            command: "upload",
+            args: { browserId: BROWSER_A, ref: "@e1", filePaths: testCase.filePaths },
+          },
+          { cwd: testCase.cwd, uploadRoot: workspaceRoot },
+        );
+
+        expect(result, testCase.label).toEqual({
+          requestId: "req-upload",
+          ok: false,
+          error: {
+            code: "browser_unsupported",
+            message: "browser_upload only accepts files inside the agent workspace.",
+            retryable: false,
+          },
+        });
+        expect(
+          browser.tab.debugCommands.some((entry) => entry.command === "DOM.setFileInputFiles"),
+          testCase.label,
+        ).toBe(false);
+      }
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("upload fails closed when uploadRoot is null without calling DOM.setFileInputFiles", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-null-root-"));
+    try {
+      const localFile = joinPath(tempRoot, "local.txt");
+      writeFileSync(localFile, "local");
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = [
+        {
+          role: "textbox",
+          tagName: "input",
+          name: "Upload",
+          ref: "@e1",
+        },
+      ];
+
+      await browser.snapshot();
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e1", filePaths: [localFile] },
+        },
+        { cwd: tempRoot, uploadRoot: null },
+      );
+
+      expect(result).toEqual({
+        requestId: "req-upload",
+        ok: false,
+        error: {
+          code: "browser_unsupported",
+          message: expect.stringMatching(/local/i),
+          retryable: false,
+        },
+      });
+      expect(
+        browser.tab.debugCommands.some((entry) => entry.command === "DOM.setFileInputFiles"),
+      ).toBe(false);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("click and drag bracket CDP pointer presses with focus guard and release on failure", async () => {
     const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
-    const workspaceRoot = resolvePath("/workspace/project");
+    browser.tab.snapshotNodes = formElements();
+    browser.tab.focusGuardMode = "ready";
+    browser.tab.failFocusEmulation = true;
 
-    await browser.snapshot();
-    const result = await browser.execute(
-      {
-        command: "upload",
-        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["../secret.txt"] },
-      },
-      { cwd: workspaceRoot },
-    );
+    requireSnapshotRefs(await browser.snapshot());
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+    expect(click).toMatchObject({ ok: true, result: { command: "click", ref: "@e4" } });
+    expect(browser.tab.focusGuardEvents).toEqual(["acquire", "release"]);
 
-    expect(result).toEqual({
-      requestId: "req-upload",
+    browser.tab.focusGuardEvents = [];
+    browser.tab.failMousePress = true;
+    await expect(
+      browser.execute({
+        command: "drag",
+        args: { browserId: BROWSER_A, sourceRef: "@e4", targetRef: "@e5" },
+      }),
+    ).rejects.toThrow("mousePressed failed");
+    expect(browser.tab.focusGuardEvents).toEqual(["acquire", "release"]);
+  });
+
+  test("click refuses pointer input with retryable browser_denied while the user is IME-composing", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    browser.tab.focusGuardMode = "composing";
+
+    requireSnapshotRefs(await browser.snapshot());
+    const click = await browser.execute({
+      command: "click",
+      args: { browserId: BROWSER_A, ref: "@e4" },
+    });
+
+    expect(click).toEqual({
+      requestId: "req-click",
       ok: false,
       error: {
-        code: "browser_unsupported",
-        message: "browser_upload only accepts files inside the agent workspace.",
-        retryable: false,
+        code: "browser_denied",
+        message: expect.stringContaining("input method"),
+        retryable: true,
       },
     });
-    expect(browser.tab.debugCommands).toEqual([
-      {
-        command: "Runtime.evaluate",
-        params: {
-          expression: expect.stringContaining('"@e1"'),
-          objectGroup: "paseo-browser-automation",
-          returnByValue: false,
-        },
-      },
-      { command: "DOM.describeNode", params: { objectId: "object-1" } },
-    ]);
+    expect(browser.tab.debugCommands).toEqual([]);
   });
 
-  test("upload reports missing cwd before setting files on the file input", async () => {
+  test("drag fails closed with retryable browser_timeout when the focus guard is unavailable", async () => {
     const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
+    browser.tab.snapshotNodes = formElements();
+    browser.tab.focusGuardMode = "unavailable";
 
-    await browser.snapshot();
+    requireSnapshotRefs(await browser.snapshot());
+    const drag = await browser.execute({
+      command: "drag",
+      args: { browserId: BROWSER_A, sourceRef: "@e4", targetRef: "@e5" },
+    });
+
+    expect(drag).toEqual({
+      requestId: "req-drag",
+      ok: false,
+      error: {
+        code: "browser_timeout",
+        message: expect.stringContaining("keyboard focus"),
+        retryable: true,
+      },
+    });
+    expect(browser.tab.debugCommands).toEqual([]);
+  });
+
+  test("type DOM focus script positions caret at the end of inputs, textareas, and contenteditable", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    requireSnapshotRefs(await browser.snapshot());
+
+    await browser.execute({
+      command: "type",
+      args: { browserId: BROWSER_A, ref: "@e1", text: "!" },
+    });
+    const focusScript = browser.tab.scripts.find((script) =>
+      script.includes("element.focus({ preventScroll: true })"),
+    );
+    expect(focusScript).toBeDefined();
+
+    // Verify <input> caret placement at end.
+    const inputCalls: unknown[] = [];
+    const inputDoc: { activeElement: unknown } = { activeElement: null };
+    const inputElement = {
+      isConnected: true,
+      tagName: "INPUT",
+      value: "hello",
+      ownerDocument: inputDoc,
+      getAttribute: (name: string) => (name === "type" ? "text" : null),
+      focus: (opts: unknown) => {
+        inputCalls.push(["focus", opts]);
+        inputDoc.activeElement = inputElement;
+      },
+      setSelectionRange: (start: number, end: number) => inputCalls.push(["range", start, end]),
+    };
+    const inputResult = runInContext(
+      focusScript!,
+      createContext({
+        window: {
+          __PASEO_BROWSER_AUTOMATION__: {
+            resolve: () => ({ ok: true, element: inputElement }),
+          },
+        },
+      }),
+    );
+    expect(inputResult).toEqual({ focused: true });
+    expect(inputCalls).toEqual([
+      ["focus", { preventScroll: true }],
+      ["range", 5, 5],
+    ]);
+
+    // Verify contenteditable caret collapse to end.
+    const rangeCalls: unknown[] = [];
+    const range = {
+      selectNodeContents: (el: unknown) => rangeCalls.push(["selectNodeContents", el]),
+      collapse: (toStart: boolean) => rangeCalls.push(["collapse", toStart]),
+    };
+    const selection = {
+      removeAllRanges: () => rangeCalls.push(["removeAllRanges"]),
+      addRange: (r: unknown) => rangeCalls.push(["addRange", r]),
+    };
+    const editableDoc: {
+      activeElement: unknown;
+      createRange: () => typeof range;
+      defaultView: { getSelection: () => typeof selection };
+    } = {
+      activeElement: null,
+      createRange: () => range,
+      defaultView: { getSelection: () => selection },
+    };
+    const editableDiv = {
+      isConnected: true,
+      tagName: "DIV",
+      isContentEditable: true,
+      focus: (opts: unknown) => {
+        rangeCalls.push(["focus", opts]);
+        editableDoc.activeElement = editableDiv;
+      },
+      ownerDocument: editableDoc,
+    };
+    const editableResult = runInContext(
+      focusScript!,
+      createContext({
+        window: {
+          __PASEO_BROWSER_AUTOMATION__: {
+            resolve: () => ({ ok: true, element: editableDiv }),
+          },
+        },
+      }),
+    );
+    expect(editableResult).toEqual({ focused: true });
+    expect(rangeCalls).toEqual([
+      ["focus", { preventScroll: true }],
+      ["selectNodeContents", editableDiv],
+      ["collapse", false],
+      ["removeAllRanges"],
+      ["addRange", range],
+    ]);
+
+    // Verify non-focusable element reports focused: false rather than silently succeeding.
+    const unfocusableDoc = { activeElement: null };
+    const unfocusable = {
+      isConnected: true,
+      tagName: "DIV",
+      focus: () => {},
+      ownerDocument: unfocusableDoc,
+    };
+    const unfocusableResult = runInContext(
+      focusScript!,
+      createContext({
+        window: {
+          __PASEO_BROWSER_AUTOMATION__: {
+            resolve: () => ({ ok: true, element: unfocusable }),
+          },
+        },
+      }),
+    );
+    expect(unfocusableResult).toEqual({ focused: false });
+  });
+
+  test("type fails clearly without inserting text when the ref element refuses DOM focus", async () => {
+    const browser = new BrowserAutomationHarness();
+    browser.tab.snapshotNodes = formElements();
+    browser.tab.focusAcceptsTarget = false;
+    requireSnapshotRefs(await browser.snapshot());
+
     const result = await browser.execute({
-      command: "upload",
-      args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
+      command: "type",
+      args: { browserId: BROWSER_A, ref: "@e1", text: "Ada" },
     });
 
     expect(result).toEqual({
-      requestId: "req-upload",
+      requestId: "req-type",
       ok: false,
       error: {
-        code: "browser_unsupported",
-        message: "browser_upload requires request cwd",
-        retryable: false,
+        code: "browser_timeout",
+        message:
+          "Browser element @e1 did not accept focus for typing. Click it first and try again.",
+        retryable: true,
       },
     });
-    expect(browser.tab.debugCommands).toEqual([
-      {
-        command: "Runtime.evaluate",
-        params: {
-          expression: expect.stringContaining('"@e1"'),
-          objectGroup: "paseo-browser-automation",
-          returnByValue: false,
-        },
-      },
-      { command: "DOM.describeNode", params: { objectId: "object-1" } },
-    ]);
+    expect(browser.tab.insertedText).toEqual([]);
   });
 });

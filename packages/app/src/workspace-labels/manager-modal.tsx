@@ -7,7 +7,7 @@ import {
   type ReactElement,
 } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { Pencil } from "lucide-react-native";
+import Pencil from "lucide-react-native/icons/pencil";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   workspaceLabelKey,
@@ -17,10 +17,9 @@ import {
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { HostFilter } from "@/components/hosts/host-filter";
 import { Button } from "@/components/ui/button";
-import type { FieldControlSize } from "@/components/ui/control-geometry";
+import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -146,7 +145,6 @@ export function WorkspaceLabelManagerModal({
           <Button
             // Red belongs to the confirm dialog, not to the surface that opens it — docs/design.md.
             variant="outline"
-            size="md"
             disabled={disabled}
             onPress={remove}
             testID="workspace-label-manager-delete"
@@ -154,7 +152,6 @@ export function WorkspaceLabelManagerModal({
             {t("workspaceLabels.manage.delete")}
           </Button>
           <Button
-            size="md"
             style={styles.saveButton}
             disabled={disabled || !state.dirty}
             loading={state.pending}
@@ -193,6 +190,7 @@ export function WorkspaceLabelManagerModal({
               selectedHost={state.serverId}
               onSelectHost={selectHost}
               includeAllHost={false}
+              hang
               triggerTestID="workspace-label-manager-host"
               hostOptionTestID={managerHostOptionTestID}
             />
@@ -246,12 +244,12 @@ function WorkspaceLabelManagerRow({
   onEdit: (label: WorkspaceLabelDefinition) => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const edit = useCallback(() => onEdit(label), [label, onEdit]);
-  const revealed = isHovered || isNative || isCompact;
+  const revealed = isHovered || revealsWithoutHover;
   const editStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.rowEdit,
@@ -310,7 +308,7 @@ function WorkspaceLabelEditView({
   onSubmit: () => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const size: FieldControlSize = useIsCompactFormFactor() ? "md" : "sm";
+  const size: ControlSize = "md";
   return (
     <>
       <Field label={t("workspaceLabels.manage.name")}>

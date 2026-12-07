@@ -7,13 +7,13 @@ import {
   type PressableStateCallbackType,
   type TargetedEvent,
 } from "react-native";
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import {
   createControlGeometry,
   resolveControlInteractionStyles,
-  type FieldControlSize,
+  type ControlSize,
 } from "@/components/ui/control-geometry";
 import { Field } from "@/components/ui/form-field";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -55,7 +55,7 @@ export interface SelectFieldProps<TValue> {
   searchable?: boolean;
   searchPlaceholder?: string;
   title?: string;
-  size?: FieldControlSize;
+  size?: ControlSize;
   getValueKey?: (value: TValue) => string;
   renderOption?: (input: SelectFieldRenderOptionInput<TValue>) => ReactElement;
   triggerLeading?: ReactNode;
@@ -75,7 +75,7 @@ export interface SelectFieldTriggerProps {
   disabled?: boolean;
   loading?: boolean;
   leading?: ReactNode;
-  size?: FieldControlSize;
+  size?: ControlSize;
   testID?: string;
 }
 
@@ -297,6 +297,7 @@ export function SelectField<TValue>({
           disabled={disabled}
           accessibilityRole="button"
           accessibilityLabel={`${label} (${displayLabel})`}
+          style={styles.pressable}
           testID={triggerTestID}
         >
           {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
@@ -345,6 +346,10 @@ const styles = StyleSheet.create((theme) => {
   const geometry = createControlGeometry(theme);
 
   return {
+    pressable: {
+      outlineWidth: 0,
+      outlineColor: "transparent",
+    },
     trigger: {
       flexDirection: "row",
       alignItems: "center",
