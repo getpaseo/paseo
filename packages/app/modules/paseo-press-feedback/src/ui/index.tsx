@@ -23,27 +23,23 @@ export function useWorkspaceRowPress({
   // react-native-web holds press-in back 50ms unless told otherwise. A docked row that opens on
   // mouse-down cannot wait; a touch-first screen keeps the hold so a scroll start paints no fill.
   const delayPressIn = commitsPressOnPointerDown && docked && !touchFirst ? 0 : undefined;
-  // Set when this press already opened the row on press-down, so its release does not open it again.
-  const openedOnPressDown = useRef(false);
+  /** Opens the row when this press commits on press-down. Returns whether it did. */
   const handlePressIn = useCallback(
-    (event: GestureResponderEvent) => {
+    (event: GestureResponderEvent): boolean => {
       const panel = usePanelStore.getState();
-      openedOnPressDown.current = acceptsWorkspaceRowPressDown({
+      const opensNow = acceptsWorkspaceRowPressDown({
         commitsOnPointerDown: commitsPressOnPointerDown,
         mouse: isMousePress(event),
         sidebar: panel.layout.leftSidebar,
       });
-      if (openedOnPressDown.current) onPress();
+      if (opensNow) onPress();
+      return opensNow;
     },
     [onPress],
   );
   const handlePress = useCallback(() => {
     const cancelled = didLongPressRef?.current ?? false;
     if (didLongPressRef) didLongPressRef.current = false;
-    if (openedOnPressDown.current) {
-      openedOnPressDown.current = false;
-      return;
-    }
     const panel = usePanelStore.getState();
     acceptWorkspaceRowPress({
       cancelled,

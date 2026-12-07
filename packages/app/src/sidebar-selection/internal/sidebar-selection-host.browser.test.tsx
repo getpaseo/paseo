@@ -417,6 +417,36 @@ describe("sidebar workspace row presses on the docked sidebar", () => {
     expect(navigatedKeys).toEqual(["srv:a", "srv:b"]);
   });
 
+  it("does not start selecting when Shift is held only at release", () => {
+    mountHost(["a", "b"].map(makeEntry));
+    dockSidebar();
+
+    const init = pointerInit(row("a"), 0);
+    act(() => mouse(row("a")).down());
+    expect(navigatedKeys).toEqual(["srv:a"]);
+    act(() => {
+      row("a").dispatchEvent(new MouseEvent("mouseup", { ...init, shiftKey: true }));
+      row("a").dispatchEvent(new MouseEvent("click", { ...init, shiftKey: true }));
+    });
+    expect(useSidebarSelectionStore.getState().active).toBe(false);
+    expect(navigatedKeys).toEqual(["srv:a"]);
+  });
+
+  it("opens on Cmd/Ctrl+click after an earlier press ended away from its row", async () => {
+    mountHost(["a", "b"].map(makeEntry));
+    dockSidebar();
+
+    act(() => mouse(row("a")).down());
+    act(() => {
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    });
+    expect(navigatedKeys).toEqual(["srv:a"]);
+
+    // Cmd/Ctrl+click starts no press, so nothing owes it a suppressed release.
+    await userEvent.click(row("a"), { modifiers: [MOD_KEY] });
+    expect(navigatedKeys).toEqual(["srv:a", "srv:a"]);
+  });
+
   it("opens the row from the keyboard on release", async () => {
     mountHost(["a", "b"].map(makeEntry));
     dockSidebar();

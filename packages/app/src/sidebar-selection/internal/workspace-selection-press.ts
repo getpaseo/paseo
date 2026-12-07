@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import type { GestureResponderEvent } from "react-native";
 import { readPressModifiers } from "@/keyboard";
 import { useSidebarSelectionStore } from "./selection-store";
@@ -9,9 +9,9 @@ interface WorkspaceSelectionPressInput {
   onNavigate: () => void;
   /**
    * The row's press-in when it opens on press-down. It runs for the same presses that navigate on
-   * release and decides itself whether this one opens the row now.
+   * release and decides itself whether this one opens the row now, returning true when it did.
    */
-  onNavigatePressIn?: (event: GestureResponderEvent) => void;
+  onNavigatePressIn?: (event: GestureResponderEvent) => boolean;
   /** The row's normal press-in: start the long-press drag gesture. */
   onPressIn?: (event: GestureResponderEvent) => void;
 }
@@ -25,7 +25,10 @@ interface WorkspaceSelectionPressInput {
  *   or Cmd/Ctrl+clicks toggle one row without navigating.
  *
  * - A plain press-in outside select mode offers the row's `onNavigatePressIn` first, so a docked
- *   sidebar can open the row on mouse-down. Shift and select-mode presses never reach it.
+ *   sidebar can open the row on mouse-down. Shift and select-mode presses never reach it. The
+ *   release of a press that already opened the row does nothing, whatever modifiers are held by
+ *   then. Cmd/Ctrl+click starts no press, so it is never that release and a press that ended away
+ *   from its row cannot swallow it.
  *
  * Selecting presses never consult the row's long-press flag. They never arm the long-press
  * gesture, a native long press already cancels the press, and react-native-web gives Ctrl+click
@@ -37,9 +40,14 @@ export function useWorkspaceSelectionPress({
   onNavigatePressIn,
   onPressIn,
 }: WorkspaceSelectionPressInput) {
+  const openedOnPressDown = useRef(false);
+
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       const modifiers = readPressModifiers(event);
+      const alreadyOpened = openedOnPressDown.current;
+      openedOnPressDown.current = false;
+      if (alreadyOpened && !modifiers.mod) return;
       const store = useSidebarSelectionStore.getState();
       if (!store.active && (!modifiers.shift || modifiers.mod)) {
         onNavigate();
@@ -53,6 +61,7 @@ export function useWorkspaceSelectionPress({
 
   const handlePressIn = useCallback(
     (event: GestureResponderEvent) => {
+      openedOnPressDown.current = false;
       const modifiers = readPressModifiers(event);
       const isSelectionMode = useSidebarSelectionStore.getState().active;
       const entersSelection = !isSelectionMode && modifiers.shift && !modifiers.mod;
@@ -62,7 +71,7 @@ export function useWorkspaceSelectionPress({
         return;
       }
       if (!isSelectionMode) {
-        onNavigatePressIn?.(event);
+        openedOnPressDown.current = onNavigatePressIn?.(event) ?? false;
         onPressIn?.(event);
       }
     },
