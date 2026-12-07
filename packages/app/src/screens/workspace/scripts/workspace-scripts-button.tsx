@@ -1,9 +1,11 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
-import { getIsElectron } from "@/constants/platform";
-import { readHostBrowserRouting } from "@/desktop/browser/proxy";
-import { invokeWorkspacePortForward } from "@/desktop/workspace-port-forward";
+import {
+  invokeWorkspacePortForward,
+  resolveWorkspacePortForwardTarget,
+  type WorkspacePortForwardTarget,
+} from "@/desktop/workspace-port-forward";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { useToast } from "@/contexts/toast-context";
 import type { GestureResponderEvent } from "react-native";
@@ -192,11 +194,7 @@ function ServiceLocalLinkRow({
   );
 }
 
-function ServiceForwardControls({
-  target,
-}: {
-  target: Parameters<typeof invokeWorkspacePortForward>[1];
-}): ReactElement {
+function ServiceForwardControls({ target }: { target: WorkspacePortForwardTarget }): ReactElement {
   const { t } = useTranslation();
   const toast = useToast();
   const client = useQueryClient();
@@ -553,25 +551,6 @@ interface ScriptRowProps {
   onOpenUrlInBrowserTab?: (url: string) => void;
 }
 
-function resolveForwardTarget(
-  script: ScriptRowProps["script"],
-  { serverId, workspaceId }: WorkspaceScriptActions,
-) {
-  if (
-    !serverId ||
-    !workspaceId ||
-    script.type !== "service" ||
-    script.lifecycle !== "running" ||
-    !script.port ||
-    !script.terminalId ||
-    !getIsElectron()
-  )
-    return null;
-  const routing = readHostBrowserRouting(serverId);
-  if (routing.kind !== "remote" || routing.support !== "supported") return null;
-  return { serverId, workspaceId, port: script.port, terminalId: script.terminalId };
-}
-
 function ScriptRow({
   script,
   liveTerminalIdSet,
@@ -585,7 +564,7 @@ function ScriptRow({
   const localLink = actions.resolveLocalLink(script);
   const liveTerminalId =
     script.terminalId && liveTerminalIdSet.has(script.terminalId) ? script.terminalId : null;
-  const forwardTarget = resolveForwardTarget(script, actions);
+  const forwardTarget = resolveWorkspacePortForwardTarget(script, actions);
   const showExitBadge = !isRunning && exitCode !== null;
   const showTunnelSection =
     actions.supportsTunnels && script.type === "service" && isRunning && script.port !== null;

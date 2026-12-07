@@ -117,7 +117,6 @@ vi.mock("react-native-unistyles", () => ({
 }));
 
 vi.mock("@/constants/platform", () => ({
-  getIsElectron: () => false,
   isNative: false,
   isWeb: true,
 }));
@@ -580,6 +579,7 @@ describe("WorkspaceScriptsButton", () => {
 
     const row = requireRow("dev");
     expect(row.textContent).toContain("localhost:57483");
+    expect(row.textContent).not.toContain("Forward to this computer");
     expect(row.querySelector('[data-testid="workspace-scripts-route-dev"]')).toBeNull();
 
     const copyButton = row.querySelector('[data-testid="workspace-scripts-copy-dev"]');
