@@ -19,6 +19,7 @@ import {
 } from "../support/helpers/composer-control-density";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 
 const SETTLE_MS = 300;
@@ -237,6 +238,107 @@ test.describe("Folded model control on a phone", () => {
       });
     } finally {
       await session.cleanup();
+    }
+  });
+
+  test("collapses a profiled session's profile label to its icon before squeezing the model label", async ({
+    page,
+  }) => {
+    const profile = {
+      id: "agent_profile_phone_density",
+      name: "Team Lead",
+      icon: "compass",
+      color: "blue",
+      provider: "mock",
+      model: "ten-second-stream",
+      modeId: "load-test",
+    };
+    const seed = await seedAgentProfiles([profile]);
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-density-profiled-",
+      title: "Profiled label priority chat",
+      model: "ten-second-stream",
+      modeId: "load-test",
+      profileId: profile.id,
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expectComposerVisible(page);
+
+      const measureAt = async (width: number) => {
+        await page.setViewportSize({ width, height: 844 });
+        await page.waitForTimeout(250);
+        return page.evaluate(() => {
+          const visible = (node: Element) => node.getClientRects().length > 0;
+          const toolbar = Array.from(
+            document.querySelectorAll('[data-testid="agent-controls-toolbar"]'),
+          ).find(visible);
+          const profileBtn = Array.from(
+            document.querySelectorAll('[data-testid="profile-control"]'),
+          ).find(visible);
+          const profileLabel = Array.from(
+            document.querySelectorAll('[data-testid="profile-control-label"]'),
+          ).find(visible);
+          const modelBtn = Array.from(
+            document.querySelectorAll('[data-testid="combined-model-selector"]'),
+          ).find(visible);
+          const modelLabel = Array.from(
+            document.querySelectorAll('[data-testid="combined-model-selector-model-label"]'),
+          ).find(visible);
+          const toolbarRect = toolbar?.getBoundingClientRect();
+          const profileRect = profileBtn?.getBoundingClientRect();
+          const modelRect = modelBtn?.getBoundingClientRect();
+          const modelLabelRect = modelLabel?.getBoundingClientRect();
+          return {
+            hasProfileLabel: Boolean(profileLabel),
+            modelShown: Boolean(modelLabel),
+            modelText: modelLabel?.textContent ?? "",
+            modelLabelWidth: modelLabelRect ? Math.round(modelLabelRect.width) : 0,
+            profileWidth: profileRect ? Math.round(profileRect.width) : 0,
+            modelWidth: modelRect ? Math.round(modelRect.width) : 0,
+            bothWithinToolbar: Boolean(
+              toolbarRect &&
+              profileRect &&
+              modelRect &&
+              profileRect.width >= 32 &&
+              modelRect.width >= 32 &&
+              modelRect.right <= toolbarRect.right + 1,
+            ),
+          };
+        });
+      };
+
+      // At 480px, both "Team Lead" and a two-word model label ("Ten second…") fit side by side.
+      const widePhone = await measureAt(480);
+      expect(widePhone.bothWithinToolbar).toBe(true);
+      expect(widePhone.hasProfileLabel).toBe(true);
+      expect(widePhone.modelLabelWidth).toBeGreaterThanOrEqual(56);
+      expect(widePhone.modelText.startsWith("Ten second")).toBe(true);
+
+      // Across portrait phone widths (412px, 390px, 360px) and with a long profile name, the
+      // profile collapses to its icon so the model label stays >= 56px ("Ten second…"), and at
+      // 320px both controls drop to tappable icons inside the toolbar.
+      for (const name of ["Team Lead", "Senior Frontend Reviewer"]) {
+        await session.client.patchDaemonConfig({
+          agentProfiles: [{ ...profile, name }],
+        });
+        for (const width of [412, 390, 360]) {
+          const phone = await measureAt(width);
+          expect(phone.bothWithinToolbar, `${name} within toolbar at ${width}px`).toBe(true);
+          expect(phone.hasProfileLabel, `${name} icon-only at ${width}px`).toBe(false);
+          expect(phone.modelShown, `${name} model shown at ${width}px`).toBe(true);
+          expect(phone.modelLabelWidth, `${name} model width at ${width}px`).toBeGreaterThanOrEqual(
+            56,
+          );
+          expect(phone.modelText.startsWith("Ten second"), `${name} text at ${width}px`).toBe(true);
+        }
+        const narrowPhone = await measureAt(320);
+        expect(narrowPhone.bothWithinToolbar, `${name} within toolbar at 320px`).toBe(true);
+        expect(narrowPhone.hasProfileLabel, `${name} icon-only at 320px`).toBe(false);
+      }
+    } finally {
+      await session.cleanup();
+      await seed.restore();
     }
   });
 });

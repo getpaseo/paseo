@@ -935,6 +935,30 @@ export async function expectComposerProfileAndModel(
 ): Promise<void> {
   await expectComposerProfile(page, input.profileName);
   await expectComposerModel(page, input.modelLabel);
+  const composer = visibleComposer(page);
+  const toolbar = composer.getByTestId("agent-controls-toolbar");
+  const profileButton = composer.getByTestId("profile-control");
+  const modelButton = composer.getByTestId("combined-model-selector");
+  await expect
+    .poll(async () => {
+      const [toolbarBox, profileBox, modelBox] = await Promise.all([
+        toolbar.boundingBox(),
+        profileButton.boundingBox(),
+        modelButton.boundingBox(),
+      ]);
+      if (!toolbarBox || !profileBox || !modelBox) return false;
+      const withinToolbar =
+        profileBox.width >= 28 &&
+        modelBox.width >= 28 &&
+        modelBox.x + modelBox.width <= toolbarBox.x + toolbarBox.width + 1;
+      const compactModelLabel = composer.getByTestId("combined-model-selector-model-label");
+      if ((await compactModelLabel.count()) > 0 && (await compactModelLabel.isVisible())) {
+        const labelBox = await compactModelLabel.boundingBox();
+        return withinToolbar && Boolean(labelBox && labelBox.width >= 50);
+      }
+      return withinToolbar;
+    })
+    .toBe(true);
 }
 
 export async function applyProfileFromControl(page: Page, name: string): Promise<void> {
