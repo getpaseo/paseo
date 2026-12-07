@@ -110,6 +110,7 @@ describe("voice runtime", () => {
       connect: async (exchange) => expect(await exchange("test offer")).toBe("test answer"),
       close: vi.fn(),
       setMuted: vi.fn(),
+      interrupt: vi.fn(),
     };
     const { runtime, engine } = createRuntime({
       getServerInfo: () => info,
@@ -120,8 +121,16 @@ describe("voice runtime", () => {
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1", "test offer");
     expect(engine.startCapture).not.toHaveBeenCalled();
     expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+    runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(engine.play).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+    runtime.onTurnEvent("server-1", "agent-1", "turn_completed");
+    expect(runtime.getSnapshot().isVoiceMode).toBe(true);
     runtime.toggleMute();
     expect(call.setMuted).toHaveBeenCalledWith(true);
+    runtime.interruptSpeech();
+    expect(call.interrupt).toHaveBeenCalledTimes(1);
     await runtime.stopVoice();
     expect(call.close).toHaveBeenCalledTimes(1);
     expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);

@@ -1,3 +1,4 @@
+import { buildGptVoiceContext } from "./session/voice/gpt-voice-context.js";
 import { isVoiceModeEnabled } from "./speech/speech-config-resolver.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -1542,10 +1543,30 @@ export class Session {
               isVoiceModeEnabled({ env: process.env, persisted })
             );
           },
-          runVoiceRequest: async (agentId, text) => {
-            const result = await this.agentManager.runAgent(agentId, text);
-            return result.canceled ? "The agent turn was canceled." : result.finalText;
+          readGptVoiceContext: async (agentId) => {
+            const page = await this.agentManager.fetchTimeline(agentId, {
+              limit: 64,
+              direction: "tail",
+            });
+            return buildGptVoiceContext(page.rows.map((row) => row.item));
           },
+          runVoiceRequest: async (agentId, text, reportProgress) => {
+            const unsubscribe = this.agentManager.subscribe(
+              (update) => {
+                if (update.type !== "agent_stream" || update.event.type !== "timeline") return;
+                const item = update.event.item;
+                if (item.type === "tool_call" && item.status === "running") reportProgress();
+              },
+              { agentId, replayState: false },
+            );
+            try {
+              const result = await this.agentManager.runAgent(agentId, text);
+              return result.canceled ? "The agent turn was canceled." : result.finalText;
+            } finally {
+              unsubscribe();
+            }
+          },
+
           sendSpokenInput: async (agentId, text) => {
             await this.handleSendAgentMessage(
               agentId,

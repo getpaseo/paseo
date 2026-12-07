@@ -43,6 +43,7 @@ export interface VoiceRuntimeSnapshot {
   isMuted: boolean;
   activeServerId: string | null;
   activeAgentId: string | null;
+  canInterruptSpeech?: boolean;
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -146,6 +147,7 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isVoiceMode === right.isVoiceMode &&
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
+    left.canInterruptSpeech === right.canInterruptSpeech &&
     left.activeServerId === right.activeServerId &&
     left.activeAgentId === right.activeAgentId
   );
@@ -178,6 +180,7 @@ export interface VoiceRuntime {
   stopVoice(): Promise<void>;
   destroy(): Promise<void>;
   toggleMute(): void;
+  interruptSpeech(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
@@ -441,6 +444,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
   function canPlayCue(): boolean {
     return (
+      !directCall &&
       state.snapshot.isVoiceMode &&
       state.snapshot.phase === "waiting" &&
       !state.telemetry.isSpeaking
@@ -782,6 +786,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         });
 
         closeDirectCall();
+        stopCue();
         if (createDirectCall && serverInfo?.capabilities?.voice?.gptLiveWebRtc) {
           await deps.engine.stopCapture();
           const call = createDirectCall(
@@ -818,6 +823,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isVoiceSwitching: false,
           phase: "listening",
           isMuted: directCall ? false : deps.engine.isMuted(),
+          canInterruptSpeech: Boolean(directCall),
         }));
       } catch (error) {
         if (enabledCurrentVoiceMode) {
@@ -870,6 +876,10 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       telemetryListeners.clear();
       captionListeners.clear();
       sessions.clear();
+    },
+
+    interruptSpeech() {
+      directCall?.interrupt();
     },
 
     toggleMute() {

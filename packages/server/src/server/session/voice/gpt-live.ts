@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { WebSocket } from "ws";
+import type { GptVoiceHistoryItem } from "./gpt-voice-context.js";
 
 const callEndpoint =
   "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas";
@@ -26,12 +27,17 @@ const delegation = z.object({
 });
 
 export interface GptLiveCallbacks {
-  delegate: (prompt: string) => Promise<string>;
+  delegate: (prompt: string, reportProgress: () => void) => Promise<string>;
   play: (pcm: Buffer) => void;
   disconnected: () => void;
+  onProtocolError?: (code: string) => void;
 }
 
-async function createVoiceCall(offer: string, signal: AbortSignal) {
+async function createVoiceCall(
+  offer: string,
+  signal: AbortSignal,
+  context?: readonly GptVoiceHistoryItem[],
+) {
   const configDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   const credential = await readFile(join(configDir, "auth.json"), "utf8")
     .then((content) => credentialSchema.parse(JSON.parse(content))["openai-codex"])
@@ -45,6 +51,13 @@ async function createVoiceCall(offer: string, signal: AbortSignal) {
     "ChatGPT-Account-Id": credential.accountId,
     "OpenAI-Alpha": "quicksilver=v2",
   };
+  const instructions =
+    "You are the voice interface for the selected Paseo conversation. The initial items are the existing conversation. Answer questions about the existing conversation directly. Delegate actions and questions that require fresh workspace information. Stay in the conversation while work runs, acknowledge updates briefly, and speak the final result.";
+  const initialItems = context?.map(({ role, text }) => ({
+    type: "message",
+    role,
+    content: [{ type: role === "assistant" ? "output_text" : "input_text", text }],
+  }));
   const response = await fetch(callEndpoint, {
     method: "POST",
     redirect: "error",
@@ -55,8 +68,8 @@ async function createVoiceCall(offer: string, signal: AbortSignal) {
       session: {
         model,
         delegation: { type: "client" },
-        instructions:
-          "You are the voice interface for the selected Paseo conversation. Delegate every request for workspace information or action to the client. Speak the agent's result concisely.",
+        instructions,
+        ...(initialItems?.length ? { initial_items: initialItems } : {}),
       },
     }),
   });
@@ -80,21 +93,35 @@ function handleDelegation(delegate: GptLiveCallbacks["delegate"], send: (event: 
       .trim();
     if (!prompt || seen.has(id)) return;
     seen.add(id);
-    const text = await delegate(prompt).catch(
+    const append = (channel: "commentary" | "speakable", text: string) =>
+      send(
+        JSON.stringify({
+          type: "delegation.context.append",
+          delegation_item_id: id,
+          channel,
+          content: [{ type: "input_text", text }],
+        }),
+      );
+    let lastProgress = 0;
+    const reportProgress = () => {
+      if (Date.now() - lastProgress < 15000) return;
+      lastProgress = Date.now();
+      append(
+        "commentary",
+        "The agent is working with tools. Keep listening for follow-up requests.",
+      );
+    };
+    const text = await delegate(prompt, reportProgress).catch(
       () => "The agent could not complete that request. Check the conversation in Paseo.",
     );
-    send(
-      JSON.stringify({
-        type: "delegation.context.append",
-        delegation_item_id: id,
-        channel: "speakable",
-        content: [{ type: "input_text", text }],
-      }),
+    append(
+      "speakable",
+      text.trim().slice(0, 12000) || "The agent finished without a text response.",
     );
   };
 }
 
-function parseVoiceEvent(data: string): { type?: string } {
+function parseVoiceEvent(data: string): { type?: string; error?: { code?: unknown } } {
   try {
     const event: unknown = JSON.parse(data);
     if (event && typeof event === "object") return event;
@@ -108,9 +135,10 @@ export async function openDirectGptLive(
   offer: string,
   callbacks: Omit<GptLiveCallbacks, "play">,
   signal: AbortSignal,
+  context?: readonly GptVoiceHistoryItem[],
 ) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
-  const { answer, callId, headers } = await createVoiceCall(offer, deadline);
+  const { answer, callId, headers } = await createVoiceCall(offer, deadline, context);
   if (!callId || !/^[a-zA-Z0-9_-]+$/.test(callId))
     throw new Error("OpenAI did not return a valid voice call ID.");
   deadline.throwIfAborted();
@@ -135,8 +163,10 @@ export async function openDirectGptLive(
     if (closing) return;
     const event = parseVoiceEvent(data.toString());
     if (event.type === "error") {
-      callbacks.disconnected();
-      close();
+      const code = event.error?.code;
+      callbacks.onProtocolError?.(
+        typeof code === "string" && /^[a-z0-9_-]+$/i.test(code) ? code : "unknown",
+      );
       return;
     }
     void handle(event);
@@ -158,7 +188,11 @@ export async function openDirectGptLive(
   }
 }
 
-export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSignal) {
+export async function openGptLive(
+  callbacks: GptLiveCallbacks,
+  signal: AbortSignal,
+  context?: readonly GptVoiceHistoryItem[],
+) {
   const { default: rtc } = await import("@roamhq/wrtc").catch(() => {
     throw new Error("GPT voice requires the WebRTC runtime on this host.");
   });
@@ -245,7 +279,7 @@ export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSign
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
     if (!offer.sdp) throw new Error("Could not create a GPT voice offer.");
-    const { answer } = await createVoiceCall(offer.sdp, deadline);
+    const { answer } = await createVoiceCall(offer.sdp, deadline, context);
     await peer.setRemoteDescription({ type: "answer", sdp: answer });
     await new Promise<void>((resolve, reject) => {
       const abort = () => reject(new Error("GPT voice connection timed out or was canceled."));

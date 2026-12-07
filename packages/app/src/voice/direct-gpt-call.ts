@@ -1,6 +1,7 @@
 export interface DirectGptCall {
   close(): void;
   setMuted(muted: boolean): void;
+  interrupt(): void;
   connect(exchange: (offer: string) => Promise<string | undefined>): Promise<void>;
 }
 

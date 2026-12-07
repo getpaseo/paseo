@@ -1,3 +1,4 @@
+import type { GptVoiceHistoryItem } from "./gpt-voice-context.js";
 import { openDirectGptLive, openGptLive, type GptLiveCallbacks } from "./gpt-live.js";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
@@ -129,7 +130,8 @@ export interface VoiceSessionHost {
     options?: { requireVoiceSpeak?: boolean },
   ): Promise<ManagedAgent>;
   gptLiveEnabled?: () => boolean;
-  runVoiceRequest?: (agentId: string, text: string) => Promise<string>;
+  readGptVoiceContext?: (agentId: string) => Promise<GptVoiceHistoryItem[]>;
+  runVoiceRequest?: (agentId: string, text: string, reportProgress: () => void) => Promise<string>;
   sendSpokenInput(agentId: string, text: string): Promise<void>;
   interruptAgentIfRunning(agentId: string): Promise<void>;
   hasActiveAgentRun(agentId: string | null): boolean;
@@ -374,11 +376,12 @@ export class VoiceSession {
       this.liveController = controller;
       try {
         await this.host.loadAgent(id);
+        const context = await this.host.readGptVoiceContext?.(id);
         const callbacks: GptLiveCallbacks = {
-          delegate: async (text) => {
+          delegate: async (text, reportProgress) => {
             if (controller.signal.aborted || !this.host.runVoiceRequest)
               throw new Error("Voice call ended");
-            return this.host.runVoiceRequest(id, text);
+            return this.host.runVoiceRequest(id, text, reportProgress);
           },
           play: (pcm) =>
             this.host.emit({
@@ -391,6 +394,8 @@ export class VoiceSession {
                 isLastChunk: true,
               },
             }),
+          onProtocolError: (code) =>
+            this.sessionLogger.warn({ code }, "GPT voice control event rejected"),
           disconnected: () => {
             if (this.liveController !== controller) return;
             controller.abort();
@@ -414,9 +419,9 @@ export class VoiceSession {
           },
         };
         const direct = sdpOffer
-          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal)
+          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal, context)
           : undefined;
-        const call = direct ?? (await openGptLive(callbacks, controller.signal));
+        const call = direct ?? (await openGptLive(callbacks, controller.signal, context));
         sdpAnswer = direct?.answer;
         if (controller.signal.aborted || this.closed) {
           call.close();

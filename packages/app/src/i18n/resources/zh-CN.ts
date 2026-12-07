@@ -2351,6 +2351,7 @@ export const zhCN: TranslationResources = {
   realtimeVoice: {
     captionYou: "你",
     actions: {
+      interrupt: "打断语音回复",
       mute: "静音 realtime voice",
       unmute: "取消静音 realtime voice",
       stop: "停止 realtime voice 并中断 turn",

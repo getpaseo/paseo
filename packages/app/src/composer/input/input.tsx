@@ -60,7 +60,7 @@ import * as Haptics from "expo-haptics";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
-import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
+import { LiveVoiceCaptions, RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -655,6 +655,8 @@ function MessageInputOverlay({
     | {
         isMuted: boolean;
         isVoiceSwitching: boolean;
+        canInterruptSpeech?: boolean;
+        interruptSpeech: () => void;
         toggleMute: () => void;
       }
     | null
@@ -693,6 +695,7 @@ function MessageInputOverlay({
     return (
       <RealtimeVoiceOverlay
         isMuted={voice.isMuted}
+        onInterrupt={voice.canInterruptSpeech ? voice.interruptSpeech : undefined}
         isSwitching={voice.isVoiceSwitching}
         onToggleMute={voice.toggleMute}
         onStop={onRealtimeVoiceStop}
@@ -2443,6 +2446,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoFocusKey={autoFocusKey}
           textInputRef={textInputRef}
         />
+        {showRealtimeOverlay && <LiveVoiceCaptions />}
         <ComposerInputPresentation
           fullscreen={isFullscreen}
           controlSizing={controlSizing}
