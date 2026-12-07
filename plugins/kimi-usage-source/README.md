@@ -16,6 +16,33 @@ An unreachable, expired, or rejected login stays visible with its own problem la
 hiding the other cards. Paseo does not refresh tokens: an expired access token is reported as
 `expired`, and a 401/403 as `rejected`.
 
+## Provider: one Kimi Code entry
+
+The same plugin also registers a **Kimi Code** provider (`id: kimi`, label `Kimi Code`, launched
+as `kimi acp`), so both CLI homes appear as model rows inside one selector entry instead of one
+provider per home:
+
+| Account key | Label  | Home                 |
+| ----------- | ------ | -------------------- |
+| `a`         | Kimi A | `$HOME/.kimi-code`   |
+| `b`         | Kimi B | `$HOME/.kimi-code-b` |
+
+- Each base model — `kimi-code/k3`, `kimi-code/k3.1-pro`, `kimi-code/k3.1-pro-highspeed` — is
+  listed once per account as `<baseModelId>@<accountKey>`. Thinking options, default thinking
+  option, context window and aliases come from the CLI catalog.
+- Other models the CLI advertises are dropped, so the selector never offers a row with no account
+  home behind it.
+- On `session.open` the `@<accountKey>` suffix is stripped before the CLI sees the model id, and
+  `KIMI_CODE_HOME` is set to that account's home. Every other variable in the session env is
+  preserved.
+- The catalog cache key is namespaced (`kimi-code-multi:v1`), so the daemon does not reuse the
+  native `kimi` catalog.
+
+The usage cards and the provider share the same homes, but not the same lookup: the cards come
+from discovery, while the provider's home table is fixed. Remove any `agents.providers.kimi` or
+`agents.providers.kimi-b` override from `config.json`; a config provider with the same id shadows
+this one.
+
 ## Multiple accounts
 
 `discover` resolves Kimi homes in this order:

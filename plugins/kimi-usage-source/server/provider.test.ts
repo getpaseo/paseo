@@ -1,0 +1,232 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test, vi } from "vitest";
+import type {
+  ProviderCatalog,
+  ProviderConnection,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+import { buildKimiCatalog, CACHE_KEY_NAMESPACE, wrapKimiProvider } from "./provider.js";
+
+const HOME = homedir();
+const HOME_A = join(HOME, ".kimi-code");
+const HOME_B = join(HOME, ".kimi-code-b");
+
+function fakeDelegate(): {
+  registration: ProviderRegistration;
+  connections: ProviderConnection[];
+} {
+  const connections: ProviderConnection[] = [];
+  const registration: ProviderRegistration = {
+    id: "kimi",
+    label: "Kimi Code",
+    async connect() {
+      const base: ProviderConnection = {
+        version: 1,
+        capabilities: [],
+        onEvent: () => () => {},
+        send: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+      };
+      connections.push(base);
+      return base;
+    },
+  };
+  return { registration, connections };
+}
+
+const connectRequest = { versions: [1], capabilities: [] };
+
+function openSession(model: string, env: Record<string, string> = {}) {
+  return {
+    type: "session.open" as const,
+    requestId: "r1",
+    sessionId: "s1",
+    config: {
+      cwd: process.cwd(),
+      env,
+      model,
+      persist: false,
+    },
+    history: "skip" as const,
+  };
+}
+
+describe("session.open model rewrite and env injection", () => {
+  test("B: forwards native base model and B home; keeps outer suffixed id in caller state", async () => {
+    const delegate = fakeDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const connection = await provider.connect(connectRequest);
+
+    const sent = openSession("kimi-code/k3.1-pro@b", { FOO: "1" });
+    await connection.send(sent);
+
+    const base = delegate.connections[0];
+    expect(base.send).toHaveBeenCalledTimes(1);
+    const forwarded = (base.send as unknown as vi.Mock).mock.calls[0][0];
+
+    expect(forwarded.config.model).toBe("kimi-code/k3.1-pro");
+    expect(forwarded.config.env.KIMI_CODE_HOME).toBe(HOME_B);
+    expect(forwarded.config.env.FOO).toBe("1");
+    // The caller's original input keeps the suffixed selection id.
+    expect(sent.config.model).toBe("kimi-code/k3.1-pro@b");
+    expect(sent.config.env.KIMI_CODE_HOME).toBeUndefined();
+
+    await connection.close();
+    await provider.dispose();
+  });
+
+  test("A: forwards native base model and A home", async () => {
+    const delegate = fakeDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const connection = await provider.connect(connectRequest);
+
+    const sent = openSession("kimi-code/k3@a");
+    await connection.send(sent);
+
+    const base = delegate.connections[0];
+    const forwarded = (base.send as unknown as vi.Mock).mock.calls[0][0];
+    expect(forwarded.config.model).toBe("kimi-code/k3");
+    expect(forwarded.config.env.KIMI_CODE_HOME).toBe(HOME_A);
+
+    await connection.close();
+    await provider.dispose();
+  });
+
+  test("non-open input passes through unchanged", async () => {
+    const delegate = fakeDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const connection = await provider.connect(connectRequest);
+
+    const prompt = {
+      type: "session.prompt" as const,
+      sessionId: "s1",
+      prompt: { clientMessageId: "m1", delivery: "auto", input: { type: "message", content: [] } },
+    };
+
+    await connection.send(prompt);
+    const base = delegate.connections[0];
+    expect(base.send).toHaveBeenCalledWith(prompt);
+
+    await connection.close();
+    await provider.dispose();
+  });
+
+  test("dispose closes every still-open tracked connection", async () => {
+    const delegate = fakeDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const first = await provider.connect(connectRequest);
+    await provider.connect(connectRequest);
+
+    await first.close();
+    await provider.dispose();
+
+    expect(delegate.connections[0].close).toHaveBeenCalled();
+    expect(delegate.connections[1].close).toHaveBeenCalled();
+  });
+});
+
+describe("catalog expansion transformer", () => {
+  const peerCatalog: ProviderCatalog = {
+    modes: [{ id: "default", label: "Default" }],
+    defaultMode: "default",
+    defaultModel: "kimi-code/k3.1-pro",
+    models: [
+      { id: "kimi-code/k3", label: "K3", thinkingOptions: [{ id: "fast", label: "Fast" }] },
+      {
+        id: "kimi-code/k3.1-pro",
+        label: "K3.1 Pro",
+        contextWindowMaxTokens: 256000,
+        thinkingOptions: [{ id: "think", label: "Think", isDefault: true }],
+        defaultThinkingOptionId: "think",
+      },
+      { id: "kimi-code/k3.1-pro-highspeed", label: "K3.1 Pro Highspeed" },
+      { id: "kimi-code/k2.8", label: "K2.8" },
+      { id: "kimi-code/k2.7", label: "K2.7" },
+      { id: "kimi-code/k3-256k", label: "K3 256K" },
+    ],
+  };
+
+  test("emits exactly the controlled 3×2 A/B rows", () => {
+    const out = buildKimiCatalog(peerCatalog);
+    const ids = out.models.map((model) => model.id);
+
+    expect(ids).toEqual([
+      "kimi-code/k3@a",
+      "kimi-code/k3@b",
+      "kimi-code/k3.1-pro@a",
+      "kimi-code/k3.1-pro@b",
+      "kimi-code/k3.1-pro-highspeed@a",
+      "kimi-code/k3.1-pro-highspeed@b",
+    ]);
+  });
+
+  test("drops non-controlled peer models with no account home", () => {
+    const out = buildKimiCatalog(peerCatalog);
+    const ids = out.models.map((model) => model.id);
+
+    expect(ids).not.toContain("kimi-code/k2.8");
+    expect(ids).not.toContain("kimi-code/k2.7");
+    expect(ids).not.toContain("kimi-code/k3-256k");
+    for (const model of out.models) {
+      expect(model.metadata?.account).toBeDefined();
+      expect(model.metadata?.home).toBeDefined();
+    }
+  });
+
+  test("first A row is the default; other rows are not flagged", () => {
+    const out = buildKimiCatalog(peerCatalog);
+    expect(out.models[0].isDefault).toBe(true);
+    expect(out.models.slice(1).every((model) => model.isDefault === undefined)).toBe(true);
+  });
+
+  test("preserves peer thinking options, default thinking option and context window", () => {
+    const out = buildKimiCatalog(peerCatalog);
+    const proB = out.models.find((model) => model.id === "kimi-code/k3.1-pro@b")!;
+
+    expect(proB.thinkingOptions).toEqual(peerCatalog.models[1].thinkingOptions);
+    expect(proB.defaultThinkingOptionId).toBe("think");
+    expect(proB.contextWindowMaxTokens).toBe(256000);
+    expect(proB.label).toBe("K3.1 Pro");
+    expect(proB.aliases).toEqual(["kimi-code/k3.1-pro"]);
+    expect(proB.metadata).toMatchObject({ account: "b", base: "kimi-code/k3.1-pro" });
+  });
+
+  test("keeps modes and remaps a controlled default model onto its A row", () => {
+    const out = buildKimiCatalog(peerCatalog);
+    expect(out.modes).toEqual(peerCatalog.modes);
+    expect(out.defaultMode).toBe("default");
+    expect(out.defaultModel).toBe("kimi-code/k3.1-pro@a");
+  });
+
+  test("uncontrolled peer default model falls back to the first A row", () => {
+    const out = buildKimiCatalog({ ...peerCatalog, defaultModel: "kimi-code/k2.8" });
+    expect(out.defaultModel).toBe("kimi-code/k3@a");
+  });
+});
+
+describe("catalog cache key isolation", () => {
+  test("prefixes the delegate key with the fixed namespace and delegates the call", async () => {
+    const delegateKeySpy = vi.fn(async () => "delegate-key");
+    const delegate: ProviderRegistration = {
+      id: "kimi",
+      label: "Kimi Code",
+      getCatalogCacheKey: delegateKeySpy,
+    };
+    const provider = wrapKimiProvider(delegate);
+
+    const key = await provider.getCatalogCacheKey?.({});
+
+    expect(delegateKeySpy).toHaveBeenCalledTimes(1);
+    expect(key).toBe(`${CACHE_KEY_NAMESPACE}:delegate-key`);
+  });
+
+  test("falls back to a default segment when the delegate exposes no key", async () => {
+    const delegate: ProviderRegistration = { id: "kimi", label: "Kimi Code" };
+    const provider = wrapKimiProvider(delegate);
+
+    const key = await provider.getCatalogCacheKey?.({});
+
+    expect(key).toBe(`${CACHE_KEY_NAMESPACE}:default`);
+  });
+});
