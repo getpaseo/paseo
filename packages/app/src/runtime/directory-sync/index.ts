@@ -200,6 +200,8 @@ export class DirectorySync {
   private scriptStatusSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
   private readonly abortSessionWaits = new Set<() => void>();
   private cacheLoad: Promise<void> | null = null;
+  private readonly agentCacheLoads = new Map<string, Promise<void>>();
+  private readonly workspaceCacheLoads = new Map<string, Promise<void>>();
   private cacheAccepted = false;
   private revision = 0;
   private workspaceRevision = 0;
@@ -529,15 +531,28 @@ export class DirectorySync {
     return this.requestDemandRefresh(true);
   }
 
-  async loadCachedAgent(agentId: string): Promise<void> {
-    if (!this.checkpoints) return;
-    if (useSessionStore.getState().sessions[this.serverId]?.agents.has(agentId)) return;
-    const token = this.agents.captureCache(agentId);
-    const agent = await this.checkpoints.readAgent(this.serverId, agentId);
-    if (!agent) return;
-    const session = useSessionStore.getState().sessions[this.serverId];
-    if (!session || session.agents.has(agentId)) return;
-    this.agents.commitCachedAgent(token, agent);
+  loadCachedAgent(agentId: string): Promise<void> {
+    if (!this.checkpoints) return Promise.resolve();
+    if (useSessionStore.getState().sessions[this.serverId]?.agents.has(agentId)) {
+      return Promise.resolve();
+    }
+    const existing = this.agentCacheLoads.get(agentId);
+    if (existing) return existing;
+    const checkpoints = this.checkpoints;
+    const load = (async () => {
+      const token = this.agents.captureCache(agentId);
+      const agent = await checkpoints.readAgent(this.serverId, agentId);
+      if (!agent) return;
+      const session = useSessionStore.getState().sessions[this.serverId];
+      if (!session || session.agents.has(agentId)) return;
+      this.agents.commitCachedAgent(token, agent);
+    })().finally(() => {
+      if (this.agentCacheLoads.get(agentId) === load) {
+        this.agentCacheLoads.delete(agentId);
+      }
+    });
+    this.agentCacheLoads.set(agentId, load);
+    return load;
   }
 
   async prepareAgentRoute(agentId: string): Promise<void> {
@@ -550,16 +565,29 @@ export class DirectorySync {
     await this.loadCachedWorkspace(workspaceId);
   }
 
-  private async loadCachedWorkspace(workspaceId: string): Promise<void> {
-    if (!this.checkpoints) return;
-    if (useSessionStore.getState().sessions[this.serverId]?.workspaces.has(workspaceId)) return;
-    const revision = this.workspaceRevision;
-    const cached = await this.checkpoints.readWorkspace(this.serverId, workspaceId);
-    if (!cached) return;
-    if (this.workspaceRevision !== revision) return;
-    const session = useSessionStore.getState().sessions[this.serverId];
-    if (!session) return;
-    this.workspaces.commitCachedWorkspace(cached.workspace, cached.project);
+  private loadCachedWorkspace(workspaceId: string): Promise<void> {
+    if (!this.checkpoints) return Promise.resolve();
+    if (useSessionStore.getState().sessions[this.serverId]?.workspaces.has(workspaceId)) {
+      return Promise.resolve();
+    }
+    const existing = this.workspaceCacheLoads.get(workspaceId);
+    if (existing) return existing;
+    const checkpoints = this.checkpoints;
+    const load = (async () => {
+      const revision = this.workspaceRevision;
+      const cached = await checkpoints.readWorkspace(this.serverId, workspaceId);
+      if (!cached) return;
+      if (this.workspaceRevision !== revision) return;
+      const session = useSessionStore.getState().sessions[this.serverId];
+      if (!session) return;
+      this.workspaces.commitCachedWorkspace(cached.workspace, cached.project);
+    })().finally(() => {
+      if (this.workspaceCacheLoads.get(workspaceId) === load) {
+        this.workspaceCacheLoads.delete(workspaceId);
+      }
+    });
+    this.workspaceCacheLoads.set(workspaceId, load);
+    return load;
   }
 
   private loadCachedDirectory(): Promise<void> {

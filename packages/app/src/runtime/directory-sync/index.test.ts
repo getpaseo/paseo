@@ -493,6 +493,81 @@ describe("DirectorySync session readiness", () => {
     directory.dispose();
   });
 
+  it("shares in-flight agent and workspace cache reads across concurrent route preparations", async () => {
+    const serverId = "coalesced-agent-route";
+    serverIds.add(serverId);
+    const client = new FakeDirectoryClient();
+    const cachedAgent = createAgent(serverId, "agent-1");
+    const cachedWorkspace = normalizeWorkspaceDescriptor({
+      id: "workspace-1",
+      projectId: "project-1",
+      projectDisplayName: "Paseo",
+      projectRootPath: "/repo",
+      workspaceDirectory: "/repo",
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: "main",
+      status: "done",
+      statusEnteredAt: null,
+      activityAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+    cachedAgent.workspaceId = cachedWorkspace.id;
+    let agentReads = 0;
+    let workspaceReads = 0;
+    let resolveAgent!: (value: typeof cachedAgent | undefined) => void;
+    let resolveWorkspace!: (value: { workspace: typeof cachedWorkspace } | undefined) => void;
+    const directory = new DirectorySync(
+      serverId,
+      {
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      {
+        readAgent: () => {
+          agentReads += 1;
+          return new Promise((resolve) => {
+            resolveAgent = resolve;
+          });
+        },
+        readWorkspace: () => {
+          workspaceReads += 1;
+          return new Promise((resolve) => {
+            resolveWorkspace = resolve;
+          });
+        },
+        readDirectory: async () => ({
+          agents: new Map(),
+          workspaces: new Map(),
+          projects: new Map(),
+        }),
+        commitDirectoryMutations: () => undefined,
+      },
+    );
+    useSessionStore.getState().initializeSession(serverId, client as unknown as DaemonClient, 1);
+
+    const first = directory.prepareAgentRoute(cachedAgent.id);
+    const second = directory.prepareAgentRoute(cachedAgent.id);
+    expect(agentReads).toBe(1);
+    expect(workspaceReads).toBe(0);
+
+    resolveAgent(cachedAgent);
+    await expect.poll(() => workspaceReads).toBe(1);
+    expect(agentReads).toBe(1);
+
+    resolveWorkspace({ workspace: cachedWorkspace });
+    await Promise.all([first, second]);
+    expect(agentReads).toBe(1);
+    expect(workspaceReads).toBe(1);
+    const session = useSessionStore.getState().sessions[serverId];
+    expect(session?.agents.get(cachedAgent.id)).toEqual(cachedAgent);
+    expect(session?.workspaces.get(cachedWorkspace.id)).toEqual(cachedWorkspace);
+    directory.dispose();
+  });
+
   it("persists accepted script status updates through the directory owner", async () => {
     const serverId = "script-status-owner";
     serverIds.add(serverId);

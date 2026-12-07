@@ -219,4 +219,36 @@ describe("notification open", () => {
     expect(source.acknowledged).toEqual(["one"]);
     stop();
   });
+
+  it("prepares overlapping taps in parallel while dispatching them in delivery order", async () => {
+    let finishFirstPrepare = () => {};
+    const prepared: string[] = [];
+    const firstPreparation = new Promise<void>((resolve) => {
+      finishFirstPrepare = resolve;
+    });
+    const { source, agents, router } = setup(
+      () => Promise.resolve(),
+      (target) => {
+        if (target.kind !== "agent") return;
+        prepared.push(target.agentId);
+        return target.agentId === "agent" ? firstPreparation : Promise.resolve();
+      },
+    );
+    const stop = router.start();
+    await flush();
+    source.tap({ id: "two", data: { serverId: "host", agentId: "second" } });
+    await flush();
+    expect(prepared).toEqual(["agent", "second"]);
+    expect(agents).toEqual([]);
+    expect(source.acknowledged).toEqual([]);
+
+    finishFirstPrepare();
+    await flush();
+    expect(agents).toEqual([
+      { serverId: "host", agentId: "agent" },
+      { serverId: "host", agentId: "second" },
+    ]);
+    expect(source.acknowledged).toEqual(["one", "two"]);
+    stop();
+  });
 });
