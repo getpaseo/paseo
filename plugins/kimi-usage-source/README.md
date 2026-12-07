@@ -87,27 +87,51 @@ one row per login, with `kimi-code-b` visible as its own card.
 
 ## Keeping tokens fresh
 
-Kimi Code access tokens are short-lived (15 minutes) and Paseo only reads them. The CLI refreshes
-its own store while it runs, so logins stay fresh while you use the agent. A machine with no
-recent CLI activity eventually shows an `expired` card; opening the CLI once clears it.
+Kimi Code access tokens live for 15 minutes, and Paseo never refreshes or writes a login store:
+it reports the card as `expired` until the CLI renews the token. The CLI refreshes its own store
+on any real run, and `kimi login` renews the stored token silently while the session is still
+valid — no browser, no prompt.
 
-For unattended machines, run `kimi login` on a timer — an existing refresh token is renewed
-without prompting, and if interactive authentication is ever needed the device code lands in the
-log. Save this as `$HOME/.local/bin/refresh-kimi-logins.sh` and make it executable:
+A timer is the unattended fix. The script below covers **every** Kimi home it finds
+(`~/.kimi-code`, `~/.kimi-code-b`, `~/.kimi-code-*`, ...), reads the newest `expires_at` in each
+home, and calls the CLI only when five minutes or less remain, so new homes are picked up without
+editing the script. Save it as `$HOME/.local/bin/refresh-kimi-logins.sh` and `chmod +x` it:
 
 ```bash
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -u
 KIMI="$HOME/.kimi-code/bin/kimi"
 LOG="$HOME/Library/Logs/kimi-refresh.log"
+LIMIT=30
+[ -x "$KIMI" ] || exit 0
 mkdir -p "$(dirname "$LOG")"
-for home in "$HOME/.kimi-code" "$HOME/.kimi-code-b"; do
-  echo "$(date -u +%FT%TZ) refreshing $home" >>"$LOG"
-  KIMI_CODE_HOME="$home" "$KIMI" login >>"$LOG" 2>&1 || echo "login failed for $home" >>"$LOG"
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG"; }
+run_limited() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$LIMIT" "$@"; else
+    /usr/bin/perl -e 'alarm $ARGV[0]; exec @ARGV[1..$#ARGV]' "$LIMIT" "$@"
+  fi
+}
+for home in "$HOME"/.kimi-code "$HOME"/.kimi-code-*; do
+  [ -d "$home" ] || continue
+  compgen -G "$home/credentials/*.json" >/dev/null || continue
+  left=$(python3 - "$home" <<'PY'
+import glob, json, os, sys, time
+best = 0
+for f in glob.glob(os.path.join(sys.argv[1], "credentials", "*.json")):
+    try:
+        best = max(best, int(json.load(open(f)).get("expires_at") or 0))
+    except Exception:
+        continue
+print(best - int(time.time()))
+PY
+)
+  if [ "${left:--1}" -gt 300 ] 2>/dev/null; then log "[${home##*/}] ${left}s left, skipped"; continue; fi
+  out=$(KIMI_CODE_HOME="$home" run_limited "$KIMI" login 2>&1); code=$?
+  log "[${home##*/}] exit=$code ${out//$'\n'/ | }"
 done
 ```
 
-Install a LaunchAgent that runs it every 10 minutes (`launchd` needs absolute paths, so the
+Install a LaunchAgent that runs it every ten minutes (`launchd` needs absolute paths, so the
 heredoc expands `$HOME` while writing the plist):
 
 ```bash
@@ -121,20 +145,23 @@ cat >"$HOME/Library/LaunchAgents/com.paseo.kimi-refresh.plist" <<EOF
   <key>ProgramArguments</key><array><string>$HOME/.local/bin/refresh-kimi-logins.sh</string></array>
   <key>StartInterval</key><integer>600</integer>
   <key>RunAtLoad</key><true/>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/kimi-refresh.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/kimi-refresh.log</string>
 </dict>
 </plist>
 EOF
-launchctl unload "$HOME/Library/LaunchAgents/com.paseo.kimi-refresh.plist" 2>/dev/null || true
-launchctl load "$HOME/Library/LaunchAgents/com.paseo.kimi-refresh.plist"
-tail -f "$HOME/Library/Logs/kimi-refresh.log"
+launchctl bootout "gui/$(id -u)/com.paseo.kimi-refresh" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.paseo.kimi-refresh.plist"
+launchctl kickstart -k "gui/$(id -u)/com.paseo.kimi-refresh"
 ```
+
+The log shows one line per home per run (`skipped`, `exit=0 Logged in ...`, or the device code if
+re-authentication is needed). The timer runs while the Mac is awake; after sleep, `launchd`
+catches up on wake.
 
 ## Limitations and troubleshooting
 
-- **Card shows `expired`.** The access token went stale. Run `kimi` once in that home, or wait for
-  the refresh job; Paseo will not touch the store itself.
+- **Card shows `expired`.** The refresh timer has not run yet, is not installed, or the Mac was
+  asleep. Check `$HOME/Library/Logs/kimi-refresh.log`; if the login itself is dead, run `kimi login`
+  once in that home. Paseo never writes the store itself, so the timer is what clears the card.
 - **Do not log the same account into two homes.** Both homes then share one refresh token, and
   every refresh rotates it — the other home gets logged out on its next use. Use one home per
   account.
