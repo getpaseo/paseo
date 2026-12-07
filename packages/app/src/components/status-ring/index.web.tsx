@@ -23,7 +23,7 @@ const TURNING: IndicatorLoop = {
 
 /** Web running indicator. The browser's compositor turns the quarter; see `loop.web.ts`. */
 export const StatusRing = memo(function StatusRing({ backdrop }: StatusRingProps) {
-  const moving = useIndicatorMotion();
+  const moving = useIndicatorMotion() === "moving";
   const rotatorRef = useIndicatorLoop(moving ? TURNING : null);
 
   return (

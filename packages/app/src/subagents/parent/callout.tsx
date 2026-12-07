@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { CornerUpLeft } from "lucide-react-native";
+import CornerUpLeft from "lucide-react-native/icons/corner-up-left";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { StatusIcon } from "@/components/status-icon";

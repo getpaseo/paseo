@@ -16,6 +16,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocale, useLocalizePath } from "~/i18n";
 import { AuthorAvatar } from "./author-link";
+import { FundingButton } from "./funding-button";
 import { categoryHref, pluginOwnerHref } from "./links";
 import { PluginContentLink } from "./overview";
 import { ScorecardGlanceCard } from "./plugin-scorecard";
@@ -340,23 +341,9 @@ function SidebarAuthorCard({
 
       {fundingLinks.length > 0 ? (
         <div className="mt-3.5 flex flex-col gap-2">
-          {fundingLinks.map((entry) => {
-            const sponsorLabel =
-              entry.label ??
-              (entry.platform === "github"
-                ? t("plugins.detail.actions.sponsorOnGitHub")
-                : t("plugins.detail.actions.sponsor"));
-            return (
-              <PluginContentLink
-                key={entry.url}
-                href={entry.url}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#d8847b]/25 bg-[#d8847b]/[0.08] px-3 py-2 text-xs font-medium text-[#efb0a9] transition-colors hover:border-[#d8847b]/40 hover:bg-[#d8847b]/[0.14]"
-              >
-                <Heart className="h-3.5 w-3.5" aria-hidden />
-                {sponsorLabel}
-              </PluginContentLink>
-            );
-          })}
+          {fundingLinks.map((entry) => (
+            <FundingButton key={entry.url} entry={entry} t={t} />
+          ))}
         </div>
       ) : null}
     </div>

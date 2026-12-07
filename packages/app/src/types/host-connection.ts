@@ -2,6 +2,9 @@ import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
   normalizeLoopbackToLocalhost,
+  parseHostPort,
+  serializeConnectionUri,
+  serializeRelayConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
 } from "@getpaseo/protocol/daemon-endpoints";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@getpaseo/protocol/host-connection-schema";
 import {
   DEFAULT_SSH_DAEMON_PORT,
+  serializeSshTransportUri,
   validatePort,
   validateSshHost,
 } from "@getpaseo/protocol/ssh-transport";
@@ -294,6 +298,15 @@ function hasProfileChanged(input: {
   );
 }
 
+export interface UpsertHostConnectionResult {
+  profiles: HostProfile[];
+  /**
+   * True when inserting the connection replaced a previously saved relay daemon key,
+   * indicating a new cryptographic daemon identity for that host.
+   */
+  identityReplaced: boolean;
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
@@ -301,7 +314,7 @@ export function upsertHostConnectionInProfiles(input: {
   connection: HostConnection;
   password?: string;
   now?: string;
-}): HostProfile[] {
+}): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
   if (!serverId) {
     throw new Error("serverId is required");
@@ -339,7 +352,7 @@ export function upsertHostConnectionInProfiles(input: {
       createdAt: now,
       updatedAt: now,
     };
-    return [...existing, profile];
+    return { profiles: [...existing, profile], identityReplaced: false };
   }
 
   const matchedProfiles = matchingIndexes.map((index) => existing[index]);
@@ -381,7 +394,7 @@ export function upsertHostConnectionInProfiles(input: {
   });
 
   if (!changed) {
-    return existing;
+    return { profiles: existing, identityReplaced };
   }
 
   const nextProfile: HostProfile = {
@@ -400,7 +413,7 @@ export function upsertHostConnectionInProfiles(input: {
   const matchingIndexSet = new Set(matchingIndexes);
   const next = existing.filter((_daemon, index) => !matchingIndexSet.has(index));
   next.splice(firstIndex, 0, nextProfile);
-  return next;
+  return { profiles: next, identityReplaced };
 }
 
 export function connectionFromListen(listen: string): HostConnection | null {
@@ -444,6 +457,45 @@ export function connectionFromListen(listen: string): HostConnection | null {
     };
   } catch {
     return null;
+  }
+}
+
+/**
+ * The host connection string (`@getpaseo/protocol/host-target` grammar) that dials
+ * this connection, or null for a routed connection, which has no address of its own.
+ */
+export function hostConnectionUri(connection: HostConnection, serverId: string): string | null {
+  switch (connection.type) {
+    case "directTcp":
+      return serializeConnectionUri({
+        ...parseHostPort(connection.endpoint),
+        useTls: connection.useTls ?? false,
+      });
+    case "directSocket":
+      return `unix://${connection.path}`;
+    case "directPipe":
+      return `pipe://${connection.path}`;
+    case "remoteSsh":
+      return serializeSshTransportUri(connection);
+    case "relay":
+      if (!serverId || !connection.daemonPublicKeyB64) return null;
+      return serializeRelayConnectionUri({
+        offer: {
+          v: 2,
+          serverId,
+          daemonPublicKeyB64: connection.daemonPublicKeyB64,
+          relay: {
+            endpoint: connection.relayEndpoint,
+            useTls:
+              connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          },
+          ...(connection.minimumSecurityMode
+            ? { minimumSecurityMode: connection.minimumSecurityMode }
+            : {}),
+        },
+      });
+    case "routed":
+      return null;
   }
 }
 

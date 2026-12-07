@@ -4,10 +4,15 @@ import {
   PluginListingIndexSchema,
   PluginRegistryIndexSchema,
   PublishedPluginDetailSchema,
+  normalizePluginFundingPlatform,
   pluginAuthorCount,
+  pluginFirstMediaImage,
   pluginFundingLinks,
+  pluginHasMediaUrl,
   pluginHealthScore,
   pluginHealthTone,
+  pluginLocalizedMedia,
+  pluginLocalizedText,
   pluginMediaKind,
   pluginReleasesUrl,
   pluginReportBugUrl,
@@ -69,6 +74,20 @@ describe("plugin listing translations", () => {
 
   it("keeps per-language name and description, each optional", () => {
     const translations = { "zh-CN": { description: "深色主题。" } };
+    const index = PluginRegistryIndexSchema.parse({
+      ...LEGACY_INDEX,
+      plugins: [{ ...LEGACY_PLUGIN, translations }],
+    });
+    expect(index.plugins[0].translations).toEqual(translations);
+  });
+
+  it("keeps optional per-language media arrays while older readers ignore them", () => {
+    const translations = {
+      "zh-CN": {
+        description: "深色主题。",
+        media: ["https://cdn.example.com/zh-preview.png", "https://cdn.example.com/zh-demo.mp4"],
+      },
+    };
     const index = PluginRegistryIndexSchema.parse({
       ...LEGACY_INDEX,
       plugins: [{ ...LEGACY_PLUGIN, translations }],
@@ -224,6 +243,57 @@ describe("plugin registry helpers", () => {
     ).toHaveLength(2);
   });
 
+  it("normalizes funding platforms across aliases and URLs and deduplicates links", () => {
+    expect(normalizePluginFundingPlatform("GITHUB", "https://github.com/sponsors/acme")).toBe(
+      "github",
+    );
+    expect(normalizePluginFundingPlatform("KO_FI")).toBe("kofi");
+    expect(normalizePluginFundingPlatform("BUY_ME_A_COFFEE")).toBe("buymeacoffee");
+    expect(normalizePluginFundingPlatform("bmc")).toBe("buymeacoffee");
+    expect(normalizePluginFundingPlatform("OPEN_COLLECTIVE")).toBe("opencollective");
+    expect(normalizePluginFundingPlatform("patreon")).toBe("patreon");
+    expect(normalizePluginFundingPlatform("polar.sh")).toBe("polar");
+    expect(normalizePluginFundingPlatform("liberapay")).toBe("liberapay");
+    expect(normalizePluginFundingPlatform("CUSTOM", "https://www.paypal.com/paypalme/acme")).toBe(
+      "paypal",
+    );
+    expect(normalizePluginFundingPlatform(undefined, "https://paypal.me/acme")).toBe("paypal");
+    expect(normalizePluginFundingPlatform("individual", "https://ko-fi.com/acme")).toBe("kofi");
+    expect(normalizePluginFundingPlatform("CUSTOM", "https://ifdian.net/a/xrsec")).toBeUndefined();
+    expect(
+      normalizePluginFundingPlatform(undefined, "https://example.com/sponsor"),
+    ).toBeUndefined();
+    expect(
+      normalizePluginFundingPlatform("constructor", "https://example.com/sponsor"),
+    ).toBeUndefined();
+    expect(normalizePluginFundingPlatform("toString", "https://ko-fi.com/acme")).toBe("kofi");
+
+    expect(
+      pluginFundingLinks({
+        funding: [
+          { platform: "GITHUB", url: "https://github.com/sponsors/Acme/", label: "  Sponsor  " },
+          { platform: "github", url: "https://www.github.com/sponsors/acme" },
+          { platform: "CUSTOM", url: "https://www.paypal.com/paypalme/acme" },
+          { platform: "CUSTOM", url: "https://ifdian.net/a/xrsec" },
+          { url: "https://buymeacoff.ee/acme", label: "   " },
+          { url: "https://example.com/#/donate/alice" },
+          { url: "https://example.com/#/donate/bob" },
+          { url: "https://example.com:8443/donate" },
+          { url: "https://example.com/donate" },
+        ],
+      }),
+    ).toEqual([
+      { url: "https://github.com/sponsors/Acme/", platform: "github", label: "Sponsor" },
+      { url: "https://www.paypal.com/paypalme/acme", platform: "paypal" },
+      { url: "https://ifdian.net/a/xrsec" },
+      { url: "https://buymeacoff.ee/acme", platform: "buymeacoffee" },
+      { url: "https://example.com/#/donate/alice" },
+      { url: "https://example.com/#/donate/bob" },
+      { url: "https://example.com:8443/donate" },
+      { url: "https://example.com/donate" },
+    ]);
+  });
+
   it("never fabricates a passing review when scorecard data is absent", () => {
     expect(pluginScorecardGlance({})).toEqual({});
     expect(pluginReviewNoteCount({})).toBe(0);
@@ -319,5 +389,92 @@ describe("plugin registry helpers", () => {
         url: "https://github.com/acme/theme/commit/0123456789abcdef0123456789abcdef01234567",
       },
     ]);
+  });
+
+  it("resolves localized listing text and media with exact -> base tag -> default fallback and keeps English default", () => {
+    const enImg = "https://cdn.example.com/en-1.png";
+    const enVid = "https://cdn.example.com/en-demo.mp4";
+    const zhCnImg = "https://cdn.example.com/zh-cn.png";
+    const frImg = "https://cdn.example.com/fr.png";
+    const frCaVid = "https://cdn.example.com/fr-ca.mp4";
+    const translated = {
+      ...LEGACY_PLUGIN,
+      media: [enVid, enImg],
+      translations: {
+        en: {
+          name: "Ignored English",
+          description: "Ignored description",
+          media: ["https://cdn.example.com/should-not-win.png"],
+        },
+        "zh-CN": { name: "简体名称", media: [zhCnImg] },
+        fr: { name: "Français", media: [frImg] },
+        "fr-CA": { media: [frCaVid] },
+        ja: { description: "日本語", media: [] },
+      },
+    };
+
+    expect(pluginLocalizedText(translated, "en")).toEqual({
+      name: "Acme theme",
+      description: "A dark theme.",
+    });
+    expect(pluginLocalizedText(translated, "en-US")).toEqual({
+      name: "Acme theme",
+      description: "A dark theme.",
+    });
+    expect(pluginLocalizedText(translated, "fr-CA")).toEqual({
+      name: "Français",
+      description: "A dark theme.",
+    });
+
+    expect(pluginLocalizedMedia(translated, "en")).toEqual([enVid, enImg]);
+    expect(pluginLocalizedMedia(translated, "en-US")).toEqual([enVid, enImg]);
+    expect(pluginLocalizedMedia(translated, "zh-CN")).toEqual([zhCnImg]);
+    expect(pluginLocalizedMedia(translated, "fr-BE")).toEqual([frImg]);
+    expect(pluginLocalizedMedia(translated, "ja")).toEqual([enVid, enImg]);
+    expect(pluginLocalizedMedia(translated, "ko")).toEqual([enVid, enImg]);
+    expect(
+      pluginLocalizedMedia(
+        {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: {
+            "zh-CN": { media: [] },
+            zh: { media: [zhCnImg] },
+          },
+        },
+        "zh-CN",
+      ),
+    ).toEqual([enImg]);
+
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "en" })).toBe(enImg);
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "zh-CN" })).toBe(zhCnImg);
+    expect(pluginFirstMediaImage({ plugin: translated, locale: "fr-CA" })).toBe(enImg);
+    expect(
+      pluginFirstMediaImage({
+        plugin: {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: { "zh-CN": { media: ["data:image/png;base64,AAAA", zhCnImg] } },
+        },
+        locale: "zh-CN",
+        isAllowedUrl: (url) => url.startsWith("https://"),
+      }),
+    ).toBe(zhCnImg);
+    expect(
+      pluginFirstMediaImage({
+        plugin: {
+          ...LEGACY_PLUGIN,
+          media: [enImg],
+          translations: { "zh-CN": { media: ["./relative.png"] } },
+        },
+        locale: "zh-CN",
+        isAllowedUrl: (url) => url.startsWith("https://"),
+      }),
+    ).toBe(enImg);
+
+    expect(pluginHasMediaUrl(translated, enImg)).toBe(true);
+    expect(pluginHasMediaUrl(translated, zhCnImg)).toBe(true);
+    expect(pluginHasMediaUrl(translated, frCaVid)).toBe(true);
+    expect(pluginHasMediaUrl(translated, "https://cdn.example.com/other.png")).toBe(false);
   });
 });
