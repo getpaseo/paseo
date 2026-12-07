@@ -272,16 +272,21 @@ inside `xvfb-run` and drive the UI by `@eN` ref or `#testID`:
 ```sh
 AGENT_GPUI="npx --prefix packages/app/gpui agent-gpui --session paseo-qa"
 xvfb-run -a -s '-screen 0 2560x1600x24' sh -c "
+  set -e
+  trap '$AGENT_GPUI close >/dev/null 2>&1 || true' EXIT
   $AGENT_GPUI open packages/app/gpui/desktop/target/debug/react-native-gpui-paseo-gpui \
-    --headed --bundle .artifacts/gpui/paseo.bundle --env RN_GPUI_DEV_MODE=0 &&
-  $AGENT_GPUI wait --idle &&
-  $AGENT_GPUI snapshot -i &&
-  $AGENT_GPUI click @e108 &&
-  $AGENT_GPUI keydown Control && $AGENT_GPUI press Tab && $AGENT_GPUI keyup Control &&
-  $AGENT_GPUI logs --limit 20 &&
-  $AGENT_GPUI perf &&
-  $AGENT_GPUI screenshot .artifacts/gpui/qa.png &&
-  $AGENT_GPUI close
+    --headed --bundle .artifacts/gpui/paseo.bundle --env RN_GPUI_DEV_MODE=0
+  $AGENT_GPUI wait --idle
+  $AGENT_GPUI snapshot -i
+  # Click an @eN ref from the snapshot above, or a stable #testID:
+  $AGENT_GPUI click '#sidebar-search'
+  $AGENT_GPUI press Escape
+  $AGENT_GPUI keydown Control
+  $AGENT_GPUI press Tab
+  $AGENT_GPUI keyup Control
+  $AGENT_GPUI logs --limit 20
+  $AGENT_GPUI perf
+  $AGENT_GPUI screenshot .artifacts/gpui/qa.png
 "
 ```
 
