@@ -931,6 +931,103 @@
     "back": "Plugins",
     "reportBug": "Report a bug",
     "source": "Source",
+    "detail": {
+      "tabs": {
+        "overview": "Overview",
+        "scorecard": "Scorecard",
+        "updates": "Updates"
+      },
+      "actions": {
+        "more": "More plugin actions",
+        "pluginGroup": "Plugin",
+        "authorLinksGroup": "Author links",
+        "viewSource": "View source",
+        "viewOnNpm": "View on npm",
+        "sponsor": "Sponsor",
+        "sponsorOnGitHub": "Sponsor on GitHub",
+        "sponsorPlatforms": {
+          "github": "Sponsor on GitHub",
+          "kofi": "Support on Ko-fi",
+          "buymeacoffee": "Buy Me a Coffee",
+          "opencollective": "Sponsor on Open Collective",
+          "patreon": "Support on Patreon",
+          "polar": "Sponsor on Polar",
+          "liberapay": "Donate on Liberapay",
+          "paypal": "Donate via PayPal"
+        }
+      },
+      "details": {
+        "title": "Details",
+        "version": "Version",
+        "compatibility": "Compatibility",
+        "platforms": "Platforms",
+        "license": "License",
+        "published": "Published",
+        "updated": "Updated",
+        "platformNames": {
+          "desktop": "Desktop",
+          "web": "Web",
+          "ios": "iOS",
+          "android": "Android",
+          "mobile": "Mobile"
+        }
+      },
+      "author": {
+        "title": "Author",
+        "morePlugins_one": "{{count}} plugin",
+        "morePlugins_other": "{{count}} plugins"
+      },
+      "scorecard": {
+        "notice": "Automated and AI-assisted review of version {{version}}. A passing review is not a security guarantee — inspect what a plugin accesses before installing.",
+        "reviewPolicy": "Review policy",
+        "health": "Health",
+        "review": "Review",
+        "healthGrades": {
+          "excellent": "Excellent",
+          "good": "Good",
+          "fair": "Fair",
+          "low": "Low"
+        },
+        "reviewStatuses": {
+          "passed": "Passed",
+          "passed_with_notes": "Passed with notes",
+          "unreviewed": "Unreviewed"
+        },
+        "signals": {
+          "hygiene": "Hygiene",
+          "maintenance": "Maintenance",
+          "responsiveness": "Responsiveness",
+          "adoption": "Adoption"
+        },
+        "groups": {
+          "notes": "Review notes",
+          "passed": "Passed",
+          "capabilities": "Capabilities & Access"
+        },
+        "noIssues": "No issues found in review of version {{version}}.",
+        "notesCount_one": "{{count}} note found in review of version {{version}}.",
+        "notesCount_other": "{{count}} notes found in review of version {{version}}.",
+        "unreviewedSummary": "This version has not completed a full structured review yet.",
+        "reviewPr": "Review PR",
+        "baselineOnlyTitle": "Reviewed on {{date}}",
+        "baselineOnlyBody": "This listing passed registry review before structured scorecards were enabled. Detailed health and capability breakdowns appear on the next registry publish."
+      },
+      "updates": {
+        "currentPin": "Current pin",
+        "githubRelease": "GitHub release",
+        "commitSnapshot": "Commit snapshot",
+        "npmPackage": "npm package",
+        "reviewPr": "Review",
+        "viewReleases": "View all releases on GitHub",
+        "viewSource": "View repository history",
+        "showingCount_one": "{{count}} published registry revision",
+        "showingCount_other": "{{count}} published registry revisions"
+      },
+      "related": {
+        "title": "Related plugins",
+        "browseAll": "Browse all plugins"
+      }
+    },
     "screenshot": "{{name}} screenshot {{index}}",
     "video": "{{name}} video {{index}}",
     "previous": "Previous",

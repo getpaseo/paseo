@@ -99,6 +99,12 @@ buildNpmPackage {
   buildPhase = ''
     runHook preBuild
 
+    # npm ci runs with --ignore-scripts, so the root postinstall that applies
+    # patches/ never runs. The web bundle imports modules those patches add
+    # (lucide-react-native/context). The script spawns patch-package by name,
+    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
+
     # Native deps (terminal emulation; libuv-linked on Linux)
     npm rebuild node-pty
 

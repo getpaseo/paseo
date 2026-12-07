@@ -39,7 +39,7 @@ import {
   resolveChildWindowChromeCorners,
   type WindowChromeCorners,
 } from "@/utils/desktop-window";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { type TabDropPreview } from "@/components/split-container-tab-drop-preview";
 import { SplitDropZone, type SplitDropZoneHover } from "@/components/split-drop-zone";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
@@ -54,6 +54,8 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import {
   collectAllPanes,
   createDefaultLayout,
+  resolveGroupSizes,
+  resolveMainSplitTree,
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
   type SplitNode,
@@ -80,7 +82,7 @@ interface SplitContainerProps {
   uiTabs: WorkspaceTab[];
   hoveredCloseTabKey: string | null;
   setHoveredCloseTabKey: Dispatch<SetStateAction<string | null>>;
-  closingTabIds: Set<string>;
+  closingTabIds: ReadonlySet<string>;
   onNavigateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
@@ -205,7 +207,7 @@ export function SplitContainer({
   );
 
   const mainRoot = useMemo(
-    () => removePaneFromSplitTree(layout.root, explorerSidebarPaneId),
+    () => resolveMainSplitTree(layout.root, explorerSidebarPaneId),
     [layout.root, explorerSidebarPaneId],
   );
   const workspaceHasMultiplePanes = Boolean(mainRoot && hasMultipleVisiblePanes(mainRoot));
@@ -250,13 +252,7 @@ export function SplitContainer({
   const renderRoot = useMemo(() => wrapRootPaneForStableMount(splitRoot.root), [splitRoot.root]);
   const panesShareWorkspaceHeader = hasMultipleVisiblePanes(splitRoot.root);
   const sharedCompactHeader = useMemo(
-    () =>
-      panesShareWorkspaceHeader ? (
-        <WindowChromeSafeArea placement="inline">
-          <TitlebarDragRegion />
-          {renderCompactHeader(null)}
-        </WindowChromeSafeArea>
-      ) : null,
+    () => (panesShareWorkspaceHeader ? renderCompactHeader(null) : null),
     [panesShareWorkspaceHeader, renderCompactHeader],
   );
   return (
@@ -459,11 +455,10 @@ function SplitNodeView({
   );
   const groupChildren = node.kind === "group" ? node.group.children : EMPTY_SPLIT_NODES;
   // Dragged sizes live per group id, apart from the layout tree, and a group keeps its id when
-  // panes are added or removed. They only apply while they still have one entry per child;
-  // otherwise the dividers past the end of the list could not move.
-  const layoutGroupSizes = node.kind === "group" ? node.group.sizes : EMPTY_SPLIT_SIZES;
+  // panes are added or removed. A list of the wrong length would leave the dividers past its end
+  // unable to move.
   const groupSizes =
-    storedGroupSizes?.length === groupChildren.length ? storedGroupSizes : layoutGroupSizes;
+    node.kind === "group" ? resolveGroupSizes(node.group, storedGroupSizes) : EMPTY_SPLIT_SIZES;
   const visibleFlex = useMemo(
     () => resolveVisibleGroupFlex(groupChildren, groupSizes, maximizedPaneId),
     [groupChildren, groupSizes, maximizedPaneId],
@@ -790,25 +785,18 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   const createNewTab = useCallback(() => onCreateNewTab({ paneId }), [onCreateNewTab, paneId]);
   useWorkspaceNewTabKeyboardAction({
-    handlerName: "workspace-chrome-new-tab",
     ownsKeyboardShortcuts: isFocused && isWorkspaceFocused,
-    normalizedServerId,
-    normalizedWorkspaceId,
-    paneId,
     createNewTab,
   });
   const compactHeader = useMemo(
     () =>
-      ownsWorkspaceHeader ? (
-        <WindowChromeSafeArea placement="inline">
-          <TitlebarDragRegion />
-          {renderCompactHeader({
+      ownsWorkspaceHeader
+        ? renderCompactHeader({
             tabs: paneTabs,
             activeTabKey: activeTabDescriptor?.key ?? "",
             actions: compactHeaderActions,
-          })}
-        </WindowChromeSafeArea>
-      ) : null,
+          })
+        : null,
     [
       ownsWorkspaceHeader,
       renderCompactHeader,
@@ -828,43 +816,44 @@ const SplitPaneView = memo(function SplitPaneView({
         <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
           {ownsWorkspaceHeader ? renderMainHeader?.() : null}
           <WindowChromeRegion corners={focusModeEnabled ? "both" : "none"}>
-            <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
-              <TitlebarDragRegion />
-              <WorkspaceDesktopTabsRow
-                paneId={pane.id}
-                isFocused={isFocused && isWorkspaceFocused}
-                tabs={desktopTabRowItems}
-                normalizedServerId={normalizedServerId}
-                normalizedWorkspaceId={normalizedWorkspaceId}
-                setHoveredCloseTabKey={setHoveredCloseTabKey}
-                onNavigateTab={onNavigateTab}
-                onCloseTab={onCloseTab}
-                onCopyResumeCommand={onCopyResumeCommand}
-                onCopyAgentId={onCopyAgentId}
-                onCopyTerminalId={onCopyTerminalId}
-                onReloadAgent={onReloadAgent}
-                onRenameTab={onRenameTab}
-                onCloseTabsToLeft={handleCloseTabsToLeft}
-                onCloseTabsToRight={handleCloseTabsToRight}
-                onCloseOtherTabs={handleCloseOtherTabs}
-                onCreateNewTab={onCreateNewTab}
-                onReorderTabs={handleReorderTabs}
-                ownsKeyboardShortcuts={false}
-                externalDndContext
-                activeDragTabId={activeDragTabId}
-                tabDropPreviewIndex={
-                  tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
-                }
-                showPaneSplitActions={!focusModeEnabled}
-                showPaneMaximizeAction={workspaceHasMultiplePanes && !focusModeEnabled}
-                paneMaximized={paneId === maximizedPaneId}
-                onTogglePaneMaximized={handleTogglePaneMaximized}
-                onSplitRight={handleSplitRight}
-                onSplitDown={handleSplitDown}
-                focusModeEnabled={Boolean(focusModeEnabled)}
-                onExitFocusMode={onExitFocusMode}
-              />
-            </WindowChromeSafeArea>
+            <TitlebarDragSurface style={styles.paneTabsDragSurface}>
+              <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
+                <WorkspaceDesktopTabsRow
+                  paneId={pane.id}
+                  isFocused={isFocused && isWorkspaceFocused}
+                  tabs={desktopTabRowItems}
+                  normalizedServerId={normalizedServerId}
+                  normalizedWorkspaceId={normalizedWorkspaceId}
+                  setHoveredCloseTabKey={setHoveredCloseTabKey}
+                  onNavigateTab={onNavigateTab}
+                  onCloseTab={onCloseTab}
+                  onCopyResumeCommand={onCopyResumeCommand}
+                  onCopyAgentId={onCopyAgentId}
+                  onCopyTerminalId={onCopyTerminalId}
+                  onReloadAgent={onReloadAgent}
+                  onRenameTab={onRenameTab}
+                  onCloseTabsToLeft={handleCloseTabsToLeft}
+                  onCloseTabsToRight={handleCloseTabsToRight}
+                  onCloseOtherTabs={handleCloseOtherTabs}
+                  onCreateNewTab={onCreateNewTab}
+                  onReorderTabs={handleReorderTabs}
+                  ownsKeyboardShortcuts={false}
+                  externalDndContext
+                  activeDragTabId={activeDragTabId}
+                  tabDropPreviewIndex={
+                    tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
+                  }
+                  showPaneSplitActions={!focusModeEnabled}
+                  showPaneMaximizeAction={workspaceHasMultiplePanes && !focusModeEnabled}
+                  paneMaximized={paneId === maximizedPaneId}
+                  onTogglePaneMaximized={handleTogglePaneMaximized}
+                  onSplitRight={handleSplitRight}
+                  onSplitDown={handleSplitDown}
+                  focusModeEnabled={Boolean(focusModeEnabled)}
+                  onExitFocusMode={onExitFocusMode}
+                />
+              </WindowChromeSafeArea>
+            </TitlebarDragSurface>
           </WindowChromeRegion>
         </AdaptiveWorkspaceChrome>
 
@@ -910,34 +899,6 @@ function wrapRootPaneForStableMount(node: SplitNode): SplitNode {
   };
 }
 
-function removePaneFromSplitTree(node: SplitNode, paneId: string | null): SplitNode | null {
-  if (!paneId) {
-    return node;
-  }
-  if (node.kind === "pane") {
-    return node.pane.id === paneId ? null : node;
-  }
-
-  const children = node.group.children.flatMap((child) => {
-    const nextChild = removePaneFromSplitTree(child, paneId);
-    return nextChild ? [nextChild] : [];
-  });
-  if (children.length === 0) {
-    return null;
-  }
-  if (children.length === 1) {
-    return children[0] ?? null;
-  }
-  return {
-    kind: "group",
-    group: {
-      ...node.group,
-      children,
-      sizes: children.map(() => 1 / children.length),
-    },
-  };
-}
-
 const styles = StyleSheet.create((theme) => ({
   workspaceShell: {
     flex: 1,
@@ -974,6 +935,10 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
     overflow: "hidden",
+  },
+  paneTabsDragSurface: {
+    position: "relative",
+    minWidth: 0,
   },
   paneTabs: {
     position: "relative",

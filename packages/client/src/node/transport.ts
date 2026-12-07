@@ -1,7 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { Agent } from "node:http";
 import { WebSocket } from "ws";
-import { parseHostTarget, type HostTarget } from "@getpaseo/protocol/host-target";
+import {
+  isLocalHostTarget,
+  localListenOfHostTarget,
+  parseHostTarget,
+  type HostTarget,
+  type HostTransportSpec,
+} from "@getpaseo/protocol/host-target";
 import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import { createWebSocketTransportFactory } from "../daemon-client-websocket-transport.js";
 import type {
@@ -14,58 +21,164 @@ import { createSshTunnel, type SshTunnel } from "./ssh-tunnel.js";
 
 export interface HostTransportOptions {
   webSocketAgent?: (url: string) => Agent | undefined;
+  /** Environment for the `ssh` child of ssh:// hosts; defaults to this process's environment. */
+  sshEnv?: NodeJS.ProcessEnv;
+  /**
+   * Reads the credential of the daemon on this machine listening on `listen`.
+   * A routed spec's origin session authenticates with it when `via` dials that address.
+   */
+  localCredential?: (listen: string) => string | null | Promise<string | null>;
+  /** How long a routed spec's origin session may take to connect. */
+  connectTimeoutMs?: number;
 }
 
-/** A factory owns one attempt, including a fresh SSH process and its teardown. */
+type DaemonTransportAttempt = Parameters<DaemonTransportFactory>[0];
+
+interface AttemptScope {
+  readonly closed: boolean;
+  /** Runs `cleanup` when the attempt closes, most recent first; at once if it already closed. */
+  defer(cleanup: () => void): void;
+}
+
+/**
+ * A transport whose inner transport opens asynchronously. Handlers attach before
+ * it exists; closing at any point runs the attempt's deferred cleanups once.
+ */
+function deferredTransport(
+  { local }: { local: boolean },
+  open: (
+    scope: AttemptScope,
+  ) => Promise<{ transport: DaemonTransport; describeError?: (error: unknown) => unknown } | null>,
+): DaemonTransport {
+  const opens = new Set<() => void>();
+  const closes = new Set<(event?: unknown) => void>();
+  const errors = new Set<(event?: unknown) => void>();
+  const messages = new Set<(data: unknown, binary: boolean) => void>();
+  const cleanups: (() => void)[] = [];
+  let closed = false;
+  let closeEvent: unknown;
+  let transport: DaemonTransport | undefined;
+  const runCleanups = () => {
+    for (const cleanup of cleanups.splice(0).toReversed()) cleanup();
+  };
+  const close = (code?: number, reason?: string) => {
+    if (closed) return;
+    closed = true;
+    try {
+      transport?.close(code, reason);
+    } finally {
+      try {
+        runCleanups();
+      } finally {
+        for (const handler of closes) handler(closeEvent);
+      }
+    }
+  };
+  const scope: AttemptScope = {
+    get closed() {
+      return closed;
+    },
+    defer(cleanup) {
+      cleanups.push(cleanup);
+      if (closed) runCleanups();
+    },
+  };
+  // Open inside a microtask so the handlers below attach before Node runs its nextTick queue.
+  // A connect that fails synchronously (EHOSTDOWN, EHOSTUNREACH) emits its socket error from
+  // that queue. If a reconnect timer opens the socket, the error runs ahead of promise callbacks
+  // and finds no `error` listener, and the daemon crashes.
+  void Promise.resolve()
+    .then(() => open(scope))
+    .then((opened) => {
+      if (!opened) return;
+      const { describeError = (error: unknown) => error } = opened;
+      transport = opened.transport;
+      transport.onOpen(() => {
+        if (!closed) for (const handler of opens) handler();
+      });
+      transport.onClose((event) => {
+        closeEvent = event;
+        close();
+      });
+      transport.onError((error) => {
+        if (closed) return;
+        const failure = describeError(error);
+        for (const handler of errors) handler(failure);
+        close();
+      });
+      transport.onMessage((data, binary) => {
+        if (!closed) for (const handler of messages) handler(data, binary);
+      });
+      return undefined;
+    })
+    .catch((error: unknown) => {
+      if (closed) return;
+      const failure = error instanceof Error ? error : new Error("Host transport failed");
+      for (const handler of errors) handler(failure);
+      close();
+    });
+  return {
+    get supportsDrain() {
+      return transport?.supportsDrain;
+    },
+    get maxFrameBytes() {
+      return transport?.maxFrameBytes;
+    },
+    local,
+    send(data) {
+      if (closed || !transport) throw new Error("Host transport is unavailable");
+      return transport.send(data);
+    },
+    close,
+    onOpen(handler) {
+      opens.add(handler);
+      return () => opens.delete(handler);
+    },
+    onClose(handler) {
+      closes.add(handler);
+      return () => closes.delete(handler);
+    },
+    onError(handler) {
+      errors.add(handler);
+      return () => errors.delete(handler);
+    },
+    onMessage(handler) {
+      messages.add(handler);
+      return () => messages.delete(handler);
+    },
+  };
+}
+
+/**
+ * A factory owns one attempt, including a fresh SSH process — or, for a routed
+ * spec, a fresh origin session — and its teardown.
+ */
 export function createHostTransportFactory(
-  connection: string,
+  connection: HostTransportSpec,
   budget = new HostTransportBudget(),
   options: HostTransportOptions = {},
 ): DaemonTransportFactory {
+  if (typeof connection !== "string")
+    return createRoutedTransportFactory(connection, budget, options);
   const target = parseHostTarget(connection);
   // Rises to "protected" once the daemon negotiates it, so a later attempt
   // cannot be downgraded to legacy endpoint security.
   let securityFloor: SecurityMode | undefined =
     target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
-  return (attemptOptions) => {
-    const opens = new Set<() => void>();
-    const closes = new Set<(event?: unknown) => void>();
-    const errors = new Set<(event?: unknown) => void>();
-    const messages = new Set<(data: unknown, binary: boolean) => void>();
-    let closed = false;
-    let closeEvent: unknown;
-    let transport: DaemonTransport | undefined;
-    let teardown = () => {};
-    let disposeSocket = () => {};
-    let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
-    let sshTunnel: SshTunnel | null = null;
-    const close = (code?: number, reason?: string) => {
-      if (closed) return;
-      closed = true;
-      try {
-        transport?.close(code, reason);
-      } finally {
-        try {
-          disposeSocket();
-          teardown();
-        } finally {
-          for (const handler of closes) handler(closeEvent);
-        }
-      }
-    };
-    void (async () => {
+  const local = isLocalHostTarget(target);
+  return (attemptOptions) =>
+    deferredTransport({ local }, async (scope) => {
+      let sshTunnel: SshTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {
-        const tunnel = await createSshTunnel(target.ssh);
+        const tunnel = await createSshTunnel(target.ssh, { env: options.sshEnv });
         sshTunnel = tunnel;
-        teardown = () => tunnel.close();
+        scope.defer(() => tunnel.close());
         socketTarget = parseHostTarget(tunnel.endpoint) as Extract<HostTarget, { kind: "socket" }>;
       } else socketTarget = target;
-      if (closed) {
-        teardown();
-        return;
-      }
+      if (scope.closed) return null;
       const socketPath = socketTarget.socketPath?.replace(/^~(?=\/)/, homedir());
+      let assertOutboundCapacity = (bytes: number) => budget.assertCapacity(bytes);
       let factory = createWebSocketTransportFactory((url, socketOptions) => {
         const socket = new WebSocket(
           socketPath && url.startsWith("ws+unix:") ? `ws+unix://${socketPath}:/ws` : url,
@@ -77,7 +190,7 @@ export function createHostTransportFactory(
             maxPayload: 100 * 1024 * 1024,
           },
         );
-        disposeSocket = () => socket.terminate();
+        scope.defer(() => socket.terminate());
         assertOutboundCapacity = (bytes) => {
           if (socket.bufferedAmount + bytes > 128 * 1024 * 1024) {
             throw Object.assign(new Error("Host socket buffer limit reached"), {
@@ -124,10 +237,7 @@ export function createHostTransportFactory(
         // Load relay E2EE crypto lazily so local TCP/Unix/SSH clients never import @getpaseo/relay.
         const { createRelayE2eeTransportFactory } =
           await import("../daemon-client-relay-e2ee-transport.js");
-        if (closed) {
-          teardown();
-          return;
-        }
+        if (scope.closed) return null;
         factory = createRelayE2eeTransportFactory({
           baseFactory: factory,
           daemonPublicKeyB64: socketTarget.offer.daemonPublicKeyB64,
@@ -139,19 +249,11 @@ export function createHostTransportFactory(
           assertOutboundCapacity: (bytes) => assertOutboundCapacity(bytes),
         });
       }
-      transport = factory({ ...attemptOptions, url: socketTarget.url });
-      transport.onOpen(() => {
-        if (!closed) for (const handler of opens) handler();
-      });
-      transport.onClose((event) => {
-        closeEvent = event;
-        close();
-      });
-      transport.onError((error) => {
-        if (closed) return;
-        const detail = sshTunnel?.failureDetail() ?? "";
-        const failure =
-          /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
+      return {
+        transport: factory({ ...attemptOptions, url: socketTarget.url }),
+        describeError: (error) => {
+          const detail = sshTunnel?.failureDetail() ?? "";
+          return /permission denied|authentication failed|host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
             detail,
           )
             ? Object.assign(
@@ -161,44 +263,54 @@ export function createHostTransportFactory(
                 { code: "authentication_failed" },
               )
             : error;
-        for (const handler of errors) handler(failure);
-        close();
-      });
-      transport.onMessage((data, binary) => {
-        if (!closed) for (const handler of messages) handler(data, binary);
-      });
-    })().catch(() => {
-      for (const handler of errors) handler(new Error("Host transport failed"));
-      close();
+        },
+      };
     });
-    return {
-      get supportsDrain() {
-        return transport?.supportsDrain;
-      },
-      get maxFrameBytes() {
-        return transport?.maxFrameBytes;
-      },
-      send(data) {
-        if (closed || !transport) throw new Error("Host transport is unavailable");
-        return transport.send(data);
-      },
-      close,
-      onOpen(handler) {
-        opens.add(handler);
-        return () => opens.delete(handler);
-      },
-      onClose(handler) {
-        closes.add(handler);
-        return () => closes.delete(handler);
-      },
-      onError(handler) {
-        errors.add(handler);
-        return () => errors.delete(handler);
-      },
-      onMessage(handler) {
-        messages.add(handler);
-        return () => messages.delete(handler);
-      },
-    };
-  };
+}
+
+/**
+ * A routed host has no address of its own: each attempt opens a client session
+ * to the origin daemon at `via`, then a host channel from the origin to `serverId`.
+ */
+function createRoutedTransportFactory(
+  spec: Exclude<HostTransportSpec, string>,
+  budget: HostTransportBudget,
+  options: HostTransportOptions,
+): DaemonTransportFactory {
+  const listen = localListenOfHostTarget(parseHostTarget(spec.via));
+  const { localCredential } = options;
+  return (attemptOptions: DaemonTransportAttempt) =>
+    deferredTransport({ local: false }, async (scope) => {
+      // The full client loads the AOT protocol validator, so only routed specs import it.
+      const { createHostChannelTransport, createHostClient } = await import("./index.js");
+      if (scope.closed) return null;
+      const origin = createHostClient(
+        spec.via,
+        {
+          clientId: `host-route-${randomUUID()}`,
+          reconnect: { enabled: false },
+          ...(options.connectTimeoutMs !== undefined
+            ? { connectTimeoutMs: options.connectTimeoutMs }
+            : {}),
+          ...(options.webSocketAgent ? { webSocketAgent: options.webSocketAgent } : {}),
+          ...(options.sshEnv ? { sshEnv: options.sshEnv } : {}),
+          ...(spec.originPassword ? { password: spec.originPassword } : {}),
+          ...(listen && localCredential
+            ? { localCredential: async () => (await localCredential(listen)) ?? undefined }
+            : {}),
+        },
+        budget,
+      );
+      scope.defer(() => void origin.close().catch(() => undefined));
+      await origin.connect();
+      if (scope.closed) return null;
+      return {
+        transport: createHostChannelTransport(
+          origin,
+          spec.serverId,
+          randomUUID(),
+          null,
+        )(attemptOptions),
+      };
+    });
 }
