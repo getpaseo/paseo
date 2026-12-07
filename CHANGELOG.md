@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.1 - 2026-12-07
+
+### Fixed
+
+- Fixed Docker installs failing to list Paseo MCP tools due to mismatched `zod` versions across published packages ([#12399](https://github.com/getpaseo/paseo/pull/12399))
+
 ## 0.20.0 - 2026-12-07
 
 - **LaTeX math formulas:** Inline and display LaTeX math now renders by default in chats, plans, file previews and pull requests on desktop, web and mobile. ([#11966](https://github.com/getpaseo/paseo/pull/11966))

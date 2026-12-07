@@ -1,0 +1,4 @@
+Fixed
+- Fixed Docker installs failing to list Paseo MCP tools due to mismatched zod versions across published packages
+
+Full notes: https://paseo.sh/changelog
