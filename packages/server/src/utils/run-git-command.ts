@@ -57,6 +57,8 @@ export interface GitCommandOptions {
   logger?: Pick<Logger, "trace">;
   timeout?: number;
   maxOutputBytes?: number;
+  /** Raise it when a caller reads stderr as data. The default keeps only a diagnostic preview. */
+  maxStderrBytes?: number;
   acceptExitCodes?: number[];
 }
 
@@ -329,6 +331,7 @@ function executeGitCommand<Output>(
       gitRuntimeMetrics.start(runtimeMetric);
       const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
       const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+      const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_LIMIT;
       const acceptExitCodes = options.acceptExitCodes ?? [0];
       const command = formatGitCommand(args);
       const envOverlay = mergeEnvOverlays(
@@ -490,10 +493,10 @@ function executeGitCommand<Output>(
       });
 
       stderr.on("data", (chunk: Buffer | string) => {
-        if (settled || stderrBytes >= DEFAULT_STDERR_LIMIT) return;
+        if (settled || stderrBytes >= maxStderrBytes) return;
 
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        const remainingBytes = DEFAULT_STDERR_LIMIT - stderrBytes;
+        const remainingBytes = maxStderrBytes - stderrBytes;
 
         if (buffer.length > remainingBytes) {
           stderrChunks.push(buffer.subarray(0, remainingBytes));

@@ -951,14 +951,20 @@ describe("runQuarantinedGitFetch: Git older than 2.41 with a broken transfer", (
 });
 
 describe("runQuarantinedGitFetch: Git older than 2.41 with a rejected ref", () => {
-  test("still applies the accepted updates and reports the rejection", async () => {
+  test.each([0, 80])("applies the accepted updates after pruning %i branches", async (pruned) => {
     const fx = await createFixture();
     await fx.git(fx.work, ["checkout", "-q", "-b", "feat"]);
     await fx.commit(fx.work, "f1.txt", "f1\n");
     await fx.git(fx.work, ["checkout", "-q", "main"]);
-    await fx.pushWork("feat");
     await fx.git(fx.clone, ["config", "remote.origin.fetch", "refs/heads/*:refs/remotes/origin/*"]);
+    // 80 prune rows print before the rejection and exceed the runner's default stderr preview.
+    const stale = Array.from({ length: pruned }, (_, index) => `stale-branch-${index}`);
+    for (const name of stale) await fx.git(fx.work, ["branch", name, "main"]);
+    await fx.pushWork("feat", ...stale);
     await runQuarantinedGitFetch(fetchOptions(fx));
+    for (const name of stale) {
+      await fx.git(fx.root, ["--git-dir", fx.remote, "branch", "-D", name]);
+    }
     const featBefore = (await remoteTrackingRefs(fx))["refs/remotes/origin/feat"];
     await fx.commit(fx.work, "b.txt", "two\n");
     await fx.git(fx.work, ["checkout", "-q", "feat"]);

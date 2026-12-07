@@ -35,7 +35,7 @@ export interface QuarantinedGitFetchDeps {
 const STAGE_PREFIX = "tmp_objdir-paseo-fetch-";
 const STAGE_NAME = /^tmp_objdir-paseo-fetch-([0-9a-f]{8})-(\d+)-([0-9a-f]{8})-[A-Za-z0-9]{6}$/;
 const ORPHAN_MIN_AGE_MS = 60_000;
-const PORCELAIN_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const FETCH_REPORT_MAX_BYTES = 64 * 1024 * 1024;
 const QUIET_CONFIG = [
   "-c",
   "maintenance.auto=false",
@@ -180,7 +180,7 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<void> {
     cwd: options.cwd,
     timeout: options.timeout,
     acceptExitCodes: [0, 1],
-    maxOutputBytes: PORCELAIN_MAX_OUTPUT_BYTES,
+    maxOutputBytes: FETCH_REPORT_MAX_BYTES,
     envOverlay: stageEnvOverlay(staged),
   });
   if (result.truncated || result.signal !== null) {
@@ -211,6 +211,8 @@ async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<void> {
     cwd: options.cwd,
     timeout: options.timeout,
     acceptExitCodes: [0, 1],
+    // The ref summary is on stderr, and a rejection can follow any number of prune rows.
+    maxStderrBytes: FETCH_REPORT_MAX_BYTES,
     envOverlay: stageEnvOverlay(staged),
   });
   // Exit 1 with a `!` row is a partial success: promote, and the live fetch below repeats Git's
@@ -233,7 +235,8 @@ function fetchFailure(result: GitCommandResult): Error {
 }
 
 function stderrSuffix(stderr: string): string {
-  const text = stderr.trim();
+  // Git prints the cause last.
+  const text = stderr.trim().slice(-2048);
   return text ? `\n${text}` : "";
 }
 
