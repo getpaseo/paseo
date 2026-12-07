@@ -37,6 +37,7 @@ export function resolveCommitDiffFile(
   }
   return {
     path: file.path,
+    ...(file.oldPath ? { oldPath: file.oldPath } : {}),
     isNew: file.status === "added",
     isDeleted: file.status === "deleted",
     additions: file.additions,

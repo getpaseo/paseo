@@ -2878,6 +2878,7 @@ export const CheckoutGithubSetAutoMergeRequestSchema = z.object({
 
 const CheckoutCommitFileSchema = z.object({
   path: z.string(),
+  oldPath: z.string().optional(),
   additions: z.number(),
   deletions: z.number(),
   status: z.enum(["added", "modified", "deleted", "renamed"]).optional(),

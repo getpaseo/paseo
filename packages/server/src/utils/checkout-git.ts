@@ -2750,6 +2750,28 @@ function mapNameStatusLetter(letter: string): CheckoutCommitFileStatus | undefin
   }
 }
 
+function recordRawCommitFileStatus({
+  field,
+  fields,
+  statuses,
+  oldPaths,
+}: {
+  field: string;
+  fields: Iterator<string, undefined>;
+  statuses: Map<string, CheckoutCommitFileStatus>;
+  oldPaths: Map<string, string>;
+}): void {
+  const letter = field[field.lastIndexOf(" ") + 1];
+  const oldPath = letter === "R" || letter === "C" ? fields.next().value : undefined;
+  const path = fields.next().value;
+  const status = mapNameStatusLetter(letter);
+  if (!path || !status) return;
+  statuses.set(path, status);
+  if (letter === "R" && oldPath) {
+    oldPaths.set(path, oldPath);
+  }
+}
+
 // Git writes the commit header, raw status records, then numstat records.
 // Consume path fields with their record so their contents cannot be mistaken
 // for a new commit header or Git's human-readable rename notation.
@@ -2757,6 +2779,7 @@ function parseCheckoutCommitRecords(stdout: string): ParsedCheckoutCommit[] {
   const fields = stdout.split(COMMIT_FIELD_SEPARATOR).values();
   const commits: ParsedCheckoutCommit[] = [];
   const statuses = new Map<string, CheckoutCommitFileStatus>();
+  const oldPaths = new Map<string, string>();
   let commit: ParsedCheckoutCommit | undefined;
   for (const field of fields) {
     if (field.startsWith(COMMIT_RECORD_SEPARATOR)) {
@@ -2770,24 +2793,23 @@ function parseCheckoutCommitRecords(stdout: string): ParsedCheckoutCommit[] {
       };
       commits.push(commit);
       statuses.clear();
+      oldPaths.clear();
       continue;
     }
     if (!commit || !field) continue;
     // Git separates the header from the first raw record with a newline.
     if (field.startsWith(":") || field.startsWith("\n:")) {
-      const letter = field[field.lastIndexOf(" ") + 1];
-      if (letter === "R" || letter === "C") fields.next();
-      const path = fields.next().value;
-      const status = mapNameStatusLetter(letter);
-      if (path && status) statuses.set(path, status);
+      recordRawCommitFileStatus({ field, fields, statuses, oldPaths });
       continue;
     }
     const entry = readNumstatEntry(field, fields);
     if (entry?.stat) {
       const { path, stat } = entry;
       const status = statuses.get(path);
+      const oldPath = oldPaths.get(path);
       commit.files.push({
         path,
+        ...(oldPath ? { oldPath } : {}),
         additions: stat.additions,
         deletions: stat.deletions,
         ...(status ? { status } : {}),

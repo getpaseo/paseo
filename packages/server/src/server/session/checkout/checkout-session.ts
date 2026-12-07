@@ -344,7 +344,17 @@ export class CheckoutSession {
     const { cwd, ref, path, requestId, maxBytes } = msg;
 
     try {
-      assertSafeGitRef(ref, "commit");
+      // Allow a single trailing `^` so CommitDiffPanel can read `<sha>^` first-parent blobs
+      // while still rejecting chained traversal (`^^`, `~`) and leading `-` option flags.
+      const baseRef = ref.endsWith("^") ? ref.slice(0, -1) : ref;
+      if (baseRef.length === 0 || baseRef.startsWith("-")) {
+        throw new Error(`Invalid commit: ${ref}`);
+      }
+      try {
+        assertSafeGitRef(baseRef, "commit");
+      } catch {
+        throw new Error(`Invalid commit: ${ref}`);
+      }
       if (path.length === 0 || isAbsolute(path) || path.split(/[\\/]/).includes("..")) {
         throw new Error(`Invalid path: ${path}`);
       }
