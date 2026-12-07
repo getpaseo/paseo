@@ -104,7 +104,14 @@ definition, no longer eligible to begin.
 ## Integration rules
 
 - Callers request semantic targets through `panel-store`; they never write shared values.
-- Gesture behavior comes from the four explicit hooks in `mobile-panels/gestures.ts`.
+- Gesture behavior comes from the explicit hooks in `mobile-panels/gestures.ts`.
+- A horizontal scroller keeps the touches that start on it: no panel opens or closes under it. Use
+  `ScrollView` or `FlatList` from `components/ui/scroll-view` with `horizontal`; plugins get the same
+  components from `@getpaseo/plugin/client/ui`. An `Animated.ScrollView` puts
+  `usePanelAwareHorizontalScrollGesture` on its own `GestureDetector`. The gesture blocks the
+  provider's pans and the nearest explorer close pan. Browsers scroll an overflow container
+  themselves and cancel the page's pointer stream, so the web `ScrollView` needs no gesture. The diff
+  document's scroller differs on purpose: at its leading edge it waits for the explorer close pan.
 - Navigation gestures accept touch pointers only. Mouse and pen fail at touch-down, so dragging a
   mouse to select text on a hybrid laptop never moves a panel. Browsers without a touch screen
   (`hooks/pointer-capabilities`) never enable them.
@@ -146,9 +153,10 @@ definition, no longer eligible to begin.
 - Panels whose gesture wrapper already owns visibility use `RetainedPanelActivity` to provide the
   same active signal without adding another layout root. Persistent animations, timers, polling, and
   shared clocks must subscribe to that signal and stop when their final visible consumer leaves.
-- Synchronized step animations use one wall-clock-aligned source. Register a local shared value only
-  while its retained panel is active so hidden animated styles remain mounted without receiving clock
-  updates. Do not give every instance its own loop or leave hidden styles subscribed to the source.
+- Synchronized step animations use one source. Do not give every instance its own loop. A hidden
+  instance stops running the source and keeps its place, because the active signal changes after the
+  panel has slid into view; see
+  [running-indicators.md](running-indicators.md#hidden-panels).
 - Retention order and render order are separate concerns. LRU metadata may change on every switch;
   keyed retained roots must keep a stable sibling order. Moving large retained roots triggered Fabric
   Differ failures (`addViewAt` / `removeViewAt` view reuse) on Android.

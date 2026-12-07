@@ -1,4 +1,4 @@
-import { PackagePlus } from "lucide-react-native";
+import PackagePlus from "lucide-react-native/icons/package-plus";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";

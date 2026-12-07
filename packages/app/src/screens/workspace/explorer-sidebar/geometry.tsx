@@ -25,6 +25,7 @@ import {
 import type { ExplorerGeometryInput, ExplorerGeometry } from "./geometry-types";
 export function useExplorerGeometry({
   width,
+  minWidth,
   containerWidth,
   overlay,
   resizeEnabled,
@@ -78,6 +79,7 @@ export function useExplorerGeometry({
           resizeWidth.value = resolveExplorerSidebarWidth({
             requestedWidth: startWidth.value - event.translationX,
             containerWidth,
+            minWidth,
           });
         })
         .onEnd((_event, success) => {
@@ -99,6 +101,7 @@ export function useExplorerGeometry({
       onResize,
       containerWidth,
       resizePressed,
+      minWidth,
       overlay,
       resize,
       resizeWidth,

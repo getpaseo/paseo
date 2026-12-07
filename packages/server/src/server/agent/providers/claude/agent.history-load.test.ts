@@ -8,6 +8,9 @@ import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestPaseoDaemon } from "../../../test-utils/paseo-daemon.js";
+import { AgentManager } from "../../agent-manager.js";
+import { createStoredAgentTimeline } from "../../timeline/index.js";
+import { openTestTimelineDatabase } from "../../timeline/testing.js";
 import type { ClaudeRewindSdk } from "./rewind.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDirSync } from "./project-dir.js";
@@ -17,8 +20,9 @@ import type { ClaudeQueryFactory } from "./query.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 
 /**
- * A resumed Claude agent whose transcript is missing or unreadable opens with an empty timeline.
- * The daemon log at its default level has to say which, and where it looked.
+ * A resumed Claude agent whose transcript is missing (`ENOENT`) opens with an empty timeline.
+ * An unreadable transcript (`EISDIR`, `EACCES`, I/O error) must reject so `AgentManager` does not
+ * latch an empty timeline into `paseo.db`, while logging where it looked.
  */
 
 const SESSION_ID = "history-load-session";
@@ -97,6 +101,136 @@ describe("ClaudeAgentSession persisted history load", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  test("replays the chosen answer as readable text in a completed Claude question", async () => {
+    const question =
+      "We are choosing a rollout plan for a sample project with three possible launch environments and a tight review schedule. Which environment should receive the first rollout before we invite the rest of the team?";
+    const questions = [
+      {
+        question,
+        header: "Rollout",
+        multiSelect: false,
+        options: [
+          { label: "Staging", description: "Run integration checks." },
+          { label: "Preview", description: "Review the change." },
+          { label: "Production", description: "Release to the team." },
+        ],
+      },
+    ];
+    const callId = "toolu_question";
+    const transcript = [
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: callId, name: "AskUserQuestion", input: { questions } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: callId,
+              content: `Your questions have been answered: "${question}"="Preview". You can now continue with these answers in mind.`,
+            },
+          ],
+        },
+        toolUseResult: { questions, answers: { [question]: "Preview" } },
+      },
+    ];
+    const file = transcriptPath();
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, transcript.map((record) => JSON.stringify(record)).join("\n"));
+
+    const session = await resume();
+    try {
+      const timeline = [];
+      for await (const event of session.streamHistory()) {
+        if (event.type === "timeline") timeline.push(event.item);
+      }
+      expect(timeline).toContainEqual({
+        type: "tool_call",
+        name: "AskUserQuestion",
+        callId,
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: question, text: `${question}\nPreview` },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resumes many records within a chunk-sized event-loop turn budget", async () => {
+    const count = 3_072;
+    const text = "🙂".repeat(128);
+    const entries = Array.from({ length: count }, (_, index) =>
+      JSON.stringify({ type: "assistant", message: { content: `${index}:${text}` } }),
+    );
+    entries.splice(count / 2, 0, JSON.stringify({ type: "system", subtype: "compact_boundary" }));
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(transcriptPath(), entries.join("\n"));
+
+    let turns = 0;
+    let ticker: NodeJS.Immediate;
+    function tick() {
+      turns++;
+      const deadline = performance.now() + 2;
+      while (performance.now() < deadline) {}
+      ticker = setImmediate(tick);
+    }
+    ticker = setImmediate(tick);
+
+    const session = await resume().finally(() => clearImmediate(ticker));
+
+    try {
+      const messages = [];
+      for await (const event of session.streamHistory()) {
+        if (event.type === "timeline" && event.item.type === "assistant_message") {
+          messages.push(event.item.text);
+        }
+      }
+      expect(messages).toEqual(Array.from({ length: count }, (_, index) => `${index}:${text}`));
+      expect(turns).toBeLessThan(count);
+    } finally {
+      await session.close();
+    }
+  }, 30_000);
+
+  test("yields during replay of a dense window with an expensive consumer", async () => {
+    const file = transcriptPath();
+    const count = 500;
+    const record = JSON.stringify({ type: "assistant", message: { content: "saved reply" } });
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, (record + "\n").repeat(count));
+
+    await withClaudeReplayHistory(file, async (history) => {
+      let turns = 0;
+      let ticker: NodeJS.Immediate | undefined;
+      function tick() {
+        turns++;
+        ticker = setImmediate(tick);
+      }
+
+      let entries = 0;
+      try {
+        for await (const _entry of history.parentEntries) {
+          // Start counting after the read so only yields within the window count.
+          ticker ??= setImmediate(tick);
+          const deadline = performance.now() + 1;
+          while (performance.now() < deadline) {}
+          entries++;
+        }
+      } finally {
+        if (ticker) clearImmediate(ticker);
+      }
+      expect(entries).toBe(count);
+      expect(turns).toBeGreaterThanOrEqual(20);
+    });
   });
 
   test("serves unrelated health requests while resuming 32 MiB of ordered history", async () => {
@@ -584,8 +718,13 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
-  test("logs the resolved transcript path when the transcript does not exist", async () => {
-    await (await resume()).close();
+  test("logs the resolved transcript path and returns empty history when the transcript does not exist", async () => {
+    const session = await resume();
+    try {
+      expect(await Array.fromAsync(session.streamHistory())).toEqual([]);
+    } finally {
+      await session.close();
+    }
 
     expect(records).toContainEqual(
       expect.objectContaining({
@@ -597,11 +736,44 @@ describe("ClaudeAgentSession persisted history load", () => {
     );
   });
 
-  test("logs a warning with the error when the transcript cannot be read", async () => {
+  test("skips a corrupt or truncated JSON line without failing transcript replay", async () => {
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(
+      transcriptPath(),
+      [
+        JSON.stringify({ type: "user", uuid: "u1", message: { content: "before glitch" } }),
+        '{"type":"assistant","message":{"content":"truncated',
+        JSON.stringify({ type: "assistant", uuid: "a1", message: { content: "after glitch" } }),
+      ].join("\n"),
+    );
+
+    const session = await resume();
+    try {
+      const history = await Array.fromAsync(session.streamHistory());
+      expect(history).toEqual([
+        {
+          type: "timeline",
+          provider: "claude",
+          timestamp: undefined,
+          item: { type: "user_message", text: "before glitch", messageId: "u1" },
+        },
+        {
+          type: "timeline",
+          provider: "claude",
+          timestamp: undefined,
+          item: { type: "assistant_message", text: "after glitch", messageId: "a1" },
+        },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("rejects and logs a warning when the transcript cannot be read", async () => {
     // A directory at the transcript path exists but cannot be read as a file.
     mkdirSync(transcriptPath(), { recursive: true });
 
-    await (await resume()).close();
+    await expect(resume()).rejects.toThrow(/EISDIR/);
 
     expect(records).toContainEqual(
       expect.objectContaining({
@@ -612,6 +784,230 @@ describe("ClaudeAgentSession persisted history load", () => {
         err: expect.objectContaining({ message: expect.stringContaining("EISDIR") }),
       }),
     );
+  });
+
+  test("leaves agent unregistered with no paseo.db row on unreadable transcript, then imports full history on retry", async () => {
+    const database = openTestTimelineDatabase();
+    const timeline = createStoredAgentTimeline(database);
+    const client = new ClaudeAgentClient({
+      logger: pino({ level: "info" }, { write: (line: string) => records.push(JSON.parse(line)) }),
+      queryFactory: () => {
+        throw new Error("history load must not start a query");
+      },
+      resolveBinary: async () => process.execPath,
+      resolveVersion: async () => "2.1.220",
+    });
+    const manager = new AgentManager({
+      clients: { claude: client },
+      logger: pino({ level: "silent" }),
+      timeline,
+    });
+
+    // Make the transcript path unreadable (directory -> EISDIR on all platforms).
+    mkdirSync(transcriptPath(), { recursive: true });
+    const agentId = "00000000-0000-4000-8000-000000000001";
+    const handle = { provider: "claude" as const, sessionId: SESSION_ID };
+
+    try {
+      await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
+        /EISDIR/,
+      );
+
+      expect(manager.getAgent(agentId)).toBeNull();
+      expect(await manager.hasStoredHistory(agentId)).toBe(false);
+      expect(
+        database.read((sql) =>
+          sql.all("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?", agentId),
+        ),
+      ).toEqual([]);
+
+      // Restore a readable transcript and retry: full history must now import cleanly.
+      rmSync(transcriptPath(), { recursive: true, force: true });
+      writeFileSync(
+        transcriptPath(),
+        [
+          JSON.stringify({ type: "user", uuid: "u1", message: { content: "hello" } }),
+          JSON.stringify({ type: "assistant", uuid: "a1", message: { content: "world" } }),
+        ].join("\n"),
+      );
+
+      await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
+      expect(await manager.hasStoredHistory(agentId)).toBe(true);
+      const items = await manager.getTimeline(agentId);
+      expect(items).toEqual([
+        { type: "user_message", text: "hello", messageId: "u1" },
+        { type: "assistant_message", text: "world", messageId: "a1" },
+      ]);
+    } finally {
+      await manager.closeAgent(agentId).catch(() => undefined);
+    }
+  });
+
+  // chmod does not remove read access on Windows, or for root.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "propagates EACCES on unreadable transcript without latching empty history, then succeeds on retry",
+    async () => {
+      const database = openTestTimelineDatabase();
+      const timeline = createStoredAgentTimeline(database);
+      const client = new ClaudeAgentClient({
+        logger: pino(
+          { level: "info" },
+          { write: (line: string) => records.push(JSON.parse(line)) },
+        ),
+        queryFactory: () => {
+          throw new Error("history load must not start a query");
+        },
+        resolveBinary: async () => process.execPath,
+        resolveVersion: async () => "2.1.220",
+      });
+      const manager = new AgentManager({
+        clients: { claude: client },
+        logger: pino({ level: "silent" }),
+        timeline,
+      });
+
+      mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+      writeFileSync(
+        transcriptPath(),
+        [
+          JSON.stringify({ type: "user", uuid: "u1", message: { content: "secret prompt" } }),
+          JSON.stringify({ type: "assistant", uuid: "a1", message: { content: "secret reply" } }),
+        ].join("\n"),
+      );
+      chmodSync(transcriptPath(), 0o000);
+
+      const agentId = "00000000-0000-4000-8000-000000000002";
+      const handle = { provider: "claude" as const, sessionId: SESSION_ID };
+
+      try {
+        await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
+          /EACCES/,
+        );
+
+        expect(manager.getAgent(agentId)).toBeNull();
+        expect(await manager.hasStoredHistory(agentId)).toBe(false);
+
+        chmodSync(transcriptPath(), 0o600);
+
+        await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
+        expect(await manager.hasStoredHistory(agentId)).toBe(true);
+        const items = await manager.getTimeline(agentId);
+        expect(items).toEqual([
+          { type: "user_message", text: "secret prompt", messageId: "u1" },
+          { type: "assistant_message", text: "secret reply", messageId: "a1" },
+        ]);
+      } finally {
+        chmodSync(transcriptPath(), 0o600);
+        await manager.closeAgent(agentId).catch(() => undefined);
+      }
+    },
+  );
+
+  test("rejects waiting readers and resets history readiness when rebind transcript load fails, then succeeds on retry", async () => {
+    const entries = [
+      { type: "user", uuid: "u1", message: { content: "first" } },
+      { type: "assistant", uuid: "a1", message: { content: "first reply" } },
+      { type: "user", uuid: "u2", message: { content: "second" } },
+    ];
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+
+    const forkId = "retryable-fork";
+    const forkFile = path.join(path.dirname(transcriptPath()), `${forkId}.jsonl`);
+    // Make the forked transcript unreadable on the initial rebind read.
+    mkdirSync(forkFile, { recursive: true });
+
+    let releaseRetirement!: () => void;
+    const retirementGate = new Promise<void>((resolve) => {
+      releaseRetirement = resolve;
+    });
+    let retirementStarted!: () => void;
+    const retiring = new Promise<void>((resolve) => {
+      retirementStarted = resolve;
+    });
+    let pendingRead: ((value: unknown) => void) | undefined;
+    let firstQuery = true;
+    const queryFactory = ((input) => {
+      if (!firstQuery) return replyFactory("live reply")(input);
+      firstQuery = false;
+      const messages = [
+        { type: "assistant", uuid: "before-rebind", message: { content: "before rebind" } },
+        { type: "result", subtype: "success", total_cost_usd: 0 },
+      ];
+      return {
+        async next() {
+          const value = messages.shift();
+          if (value) return { done: false, value };
+          return new Promise((resolve) => {
+            pendingRead = resolve;
+          });
+        },
+        close() {
+          pendingRead?.({ done: true, value: undefined });
+        },
+        async return() {
+          retirementStarted();
+          await retirementGate;
+          return { done: true, value: undefined };
+        },
+        async supportedCommands() {
+          return [];
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+    }) as ClaudeQueryFactory;
+
+    const session = await resume(queryFactory, {
+      async forkSession() {
+        return { sessionId: forkId };
+      },
+    });
+    try {
+      await Array.fromAsync(session.streamHistory());
+      await collectSessionTurnEvents(session, "before rewind");
+
+      const rewind = session.revertConversation!({ messageId: "u2" });
+      await retiring;
+      // Attach a reader while rebind is in flight; it must receive the EISDIR error, not [].
+      const waitingRead = Array.fromAsync(session.streamHistory());
+      releaseRetirement();
+      await rewind;
+      await expect(waitingRead).rejects.toThrow(/EISDIR/);
+
+      // A subsequent read while still unreadable also rejects (no empty latching).
+      await expect(Array.fromAsync(session.streamHistory())).rejects.toThrow(/EISDIR/);
+
+      // Restoring the transcript lets a retry on the same session load full forked history.
+      rmSync(forkFile, { recursive: true, force: true });
+      writeFileSync(
+        forkFile,
+        entries
+          .slice(0, 2)
+          .map((entry) => JSON.stringify(entry))
+          .join("\n"),
+      );
+
+      const retried = await Array.fromAsync(session.streamHistory());
+      expect(retried).toEqual([
+        {
+          type: "timeline",
+          provider: "claude",
+          timestamp: undefined,
+          item: { type: "user_message", text: "first", messageId: "u1" },
+        },
+        {
+          type: "timeline",
+          provider: "claude",
+          timestamp: undefined,
+          item: { type: "assistant_message", text: "first reply", messageId: "a1" },
+        },
+      ]);
+    } finally {
+      releaseRetirement();
+      await session.close();
+    }
   });
 
   test("replays a message steered into a running turn as the user's message", async () => {
@@ -700,16 +1096,85 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
+  test.each(["return", "throw"])(
+    "replays oversized records and closes every source after callback %s",
+    async (exit) => {
+      const parent = transcriptPath();
+      const directory = path.join(parent.slice(0, -".jsonl".length), "subagents");
+      const child = path.join(directory, "agent-child.jsonl");
+      const workflow = path.join(directory, "workflows", "wf_test", "agent-child.jsonl");
+      const notification = {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "task-id",
+        status: "completed",
+      };
+      const result = {
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "tool-id", content: "é".repeat(600 * 1024) },
+          ],
+        },
+      };
+      const parentRecords = [notification, result, notification];
+      const childRecords = parentRecords.map((entry) => ({
+        ...entry,
+        isSidechain: true,
+        agentId: "child",
+      }));
+      mkdirSync(path.dirname(workflow), { recursive: true });
+      writeFileSync(parent, parentRecords.map((entry) => JSON.stringify(entry)).join("\n"));
+      writeFileSync(child, childRecords.map((entry) => JSON.stringify(entry)).join("\n"));
+      writeFileSync(workflow, childRecords.map((entry) => JSON.stringify(entry)).join("\n"));
+
+      const sources: AsyncIterable<unknown>[] = [];
+      const failure = new Error("consumer failed");
+      const replay = withClaudeReplayHistory(parent, async (history) => {
+        const parentEntries = await Array.fromAsync(history.parentEntries);
+        const firstId = expect.stringMatching(/^task_notification_.*_1$/);
+        const secondId = expect.stringMatching(/^task_notification_.*_2$/);
+        expect(parentEntries).toEqual([
+          { ...notification, notificationId: firstId },
+          result,
+          { ...notification, notificationId: secondId },
+        ]);
+        const [first, , last] = parentEntries;
+        const childEntries = history.subagents[0]!.entries;
+        const workflowEntries = history.workflowEntriesByRunId.get("wf_test")!;
+        sources.push(history.parentEntries, childEntries, workflowEntries);
+        const expectedChildEntries = [
+          { ...childRecords[0], notificationId: first!.notificationId },
+          childRecords[1],
+          { ...childRecords[2], notificationId: last!.notificationId },
+        ];
+        expect(await Array.fromAsync(childEntries)).toEqual(expectedChildEntries);
+        expect(await Array.fromAsync(workflowEntries)).toEqual(expectedChildEntries);
+        expect(await Array.fromAsync(history.parentEntries)).toEqual(parentEntries);
+        if (exit === "throw") throw failure;
+      });
+      if (exit === "throw") await expect(replay).rejects.toBe(failure);
+      else await replay;
+
+      // Reading again probes whether replay released each descriptor when the callback ended.
+      for (const source of sources) {
+        await expect(source[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+          code: "EBADF",
+        });
+      }
+    },
+  );
+
   // chmod does not remove read access on Windows, or for root.
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "logs a warning with the error when Claude's project folders cannot be listed",
+    "rejects and logs a warning with the error when Claude's project folders cannot be listed",
     async () => {
       // The transcript is not under cwd's folder, so the lookup lists the other project folders.
       mkdirSync(path.join(configDir, "projects"), { recursive: true });
       chmodSync(path.join(configDir, "projects"), 0o000);
 
       try {
-        await (await resume()).close();
+        await expect(resume()).rejects.toThrow(/EACCES/);
       } finally {
         chmodSync(path.join(configDir, "projects"), 0o755);
       }

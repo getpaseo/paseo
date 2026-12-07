@@ -10,7 +10,10 @@ import type {
   DaemonClient,
   WorkspaceLabelListPayload,
 } from "@getpaseo/client/internal/daemon-client";
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  SessionOutboundMessage,
+  WorkspaceDescriptorPayload,
+} from "@getpaseo/protocol/messages";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -20,7 +23,7 @@ import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snap
 import { deriveProjectPlacementFromCwd } from "@/utils/project-placement";
 import { selectWorkspaceDirectoryServerIds } from "@/stores/session-store-hooks/selectors";
 import { useWorkspaceLabels } from "@/workspace-labels";
-import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
+import type { DirectoryCheckpoint, DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import {
   DirectoryRefreshSupersededError,
   DirectorySync,
@@ -70,10 +73,29 @@ class FakeDirectoryClient {
     return () => handlers.delete(registered);
   }
 
+  private readonly rawListeners = new Set<(message: SessionOutboundMessage) => void>();
+  private readonly replyWaiters = new Map<string, () => void>();
+
+  subscribeRawMessages(handler: (message: SessionOutboundMessage) => void): () => void {
+    this.rawListeners.add(handler);
+    return () => this.rawListeners.delete(handler);
+  }
+
+  /** Resolves when a reply carrying `requestId` arrives, after every listener saw it. */
+  awaitReply(requestId: string): Promise<void> {
+    return new Promise((resolve) => this.replyWaiters.set(requestId, resolve));
+  }
+
   emit<TType extends SessionOutboundMessage["type"]>(
     message: Extract<SessionOutboundMessage, { type: TType }>,
   ): void {
+    for (const listener of this.rawListeners) listener(message);
     for (const handler of this.handlers.get(message.type) ?? []) handler(message);
+    if (!("payload" in message)) return;
+    const requestId = (message.payload as { requestId?: unknown }).requestId;
+    if (typeof requestId !== "string") return;
+    this.replyWaiters.get(requestId)?.();
+    this.replyWaiters.delete(requestId);
   }
 
   holdWorkspaceFetch(): (result: WorkspaceFetchResult) => void {
@@ -219,7 +241,6 @@ function createDirectory(
   const client = new FakeDirectoryClient();
   client.supportsWorkspaceLabels = options?.workspaceLabels === true;
   const directory = new DirectorySync(serverId, {
-    onAgentStoppedRunning: () => undefined,
     markAgentLoading: () => undefined,
     markAgentReady: () => undefined,
     markAgentError: () => undefined,
@@ -291,6 +312,74 @@ afterEach(() => {
 });
 
 describe("DirectorySync session readiness", () => {
+  function createCachedDirectory(
+    serverId: string,
+    readDirectory: DirectoryCheckpointStorage["readDirectory"] | null,
+  ): DirectorySync {
+    serverIds.add(serverId);
+    const directory = new DirectorySync(
+      serverId,
+      {
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      readDirectory
+        ? {
+            readAgent: async () => undefined,
+            readWorkspace: async () => undefined,
+            readDirectory,
+            commitDirectoryMutations: () => undefined,
+          }
+        : undefined,
+    );
+    useSessionStore.getState().initializeSession(serverId, null, 0);
+    return directory;
+  }
+
+  const hasRestoredCachedDirectory = (serverId: string) =>
+    useSessionStore.getState().sessions[serverId]?.hasRestoredCachedDirectory;
+
+  it("records the cached directory as restored once its read settles, even when it is empty", async () => {
+    let finishRead: (
+      value: Awaited<ReturnType<DirectoryCheckpointStorage["readDirectory"]>>,
+    ) => void = () => undefined;
+    const read = new Promise<Awaited<ReturnType<DirectoryCheckpointStorage["readDirectory"]>>>(
+      (resolve) => {
+        finishRead = resolve;
+      },
+    );
+    const directory = createCachedDirectory("restoring-empty-cache", () => read);
+
+    const restored = directory.restoreCachedDirectory();
+    expect(hasRestoredCachedDirectory("restoring-empty-cache")).toBe(false);
+
+    finishRead({ agents: new Map(), workspaces: new Map(), projects: new Map() });
+    await restored;
+    expect(hasRestoredCachedDirectory("restoring-empty-cache")).toBe(true);
+    directory.dispose();
+  });
+
+  it("records the cached directory as restored when its read fails", async () => {
+    const directory = createCachedDirectory("failed-cache-read", async () => {
+      throw new Error("storage unavailable");
+    });
+
+    await directory.restoreCachedDirectory().catch(() => undefined);
+
+    expect(hasRestoredCachedDirectory("failed-cache-read")).toBe(true);
+    directory.dispose();
+  });
+
+  it("records a host without cache storage as restored", async () => {
+    const directory = createCachedDirectory("no-cache-storage", null);
+
+    await directory.restoreCachedDirectory();
+
+    expect(hasRestoredCachedDirectory("no-cache-storage")).toBe(true);
+    directory.dispose();
+  });
+
   it("restores the cached directory before network demand", async () => {
     const serverId = "offline-cached-directory";
     serverIds.add(serverId);
@@ -320,7 +409,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -376,7 +464,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -414,7 +501,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -711,7 +797,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -793,7 +878,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -853,7 +937,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -916,7 +999,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -1003,7 +1085,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -1048,7 +1129,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -1100,7 +1180,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -1225,7 +1304,6 @@ describe("DirectorySync session readiness", () => {
     const directory = new DirectorySync(
       serverId,
       {
-        onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
         markAgentError: () => undefined,
@@ -1609,7 +1687,6 @@ it("fills every cached workspace beneath live updates received during the SQLite
   const directory = new DirectorySync(
     serverId,
     {
-      onAgentStoppedRunning: () => {},
       markAgentLoading: () => {},
       markAgentReady: () => {},
       markAgentError: () => {},
@@ -1665,6 +1742,186 @@ it("fills every cached workspace beneath live updates received during the SQLite
   directory.dispose();
   await cache.flush();
   database.close();
+});
+
+/**
+ * A host whose cache was damaged before the eviction fix: workspaces survived, project rows did not,
+ * and a version 1 checkpoint still claims the project directory is current. The daemon holds
+ * projects A and B; renaming A is its update at `renameSeq`.
+ */
+async function createDamagedLegacyProjectDirectory(serverId: string, renameSeq: number) {
+  serverIds.add(serverId);
+  const { cache, database, storage, reopen, holdRead } = createSqliteCache();
+  cache.setHosts([serverId]);
+  const workspacePayload = (id: string, projectId: string): WorkspaceDescriptorPayload => ({
+    id,
+    projectId,
+    projectDisplayName: projectId,
+    projectRootPath: `/repo/${projectId}`,
+    workspaceDirectory: `/repo/${projectId}`,
+    projectKind: "git",
+    workspaceKind: "local_checkout",
+    name: id,
+    status: "done",
+    statusEnteredAt: null,
+    activityAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+  });
+  const project = (projectId: string, projectDisplayName: string) => ({
+    projectId,
+    projectDisplayName,
+    projectRootPath: `/repo/${projectId}`,
+    projectKind: "git" as const,
+  });
+  const workspaceEntries = [workspacePayload("wa", "A"), workspacePayload("wb", "B")];
+  cache.replaceDirectoryBaseline(serverId, {
+    agents: new Map(),
+    workspaces: new Map(
+      workspaceEntries.map((entry) => [entry.id, normalizeWorkspaceDescriptor(entry)]),
+    ),
+    projects: new Map(),
+  });
+  await cache.flush();
+  await storage.apply({
+    deletes: [],
+    upserts: [
+      {
+        serverId,
+        kind: "checkpoint",
+        id: "singleton",
+        payload: JSON.stringify({
+          version: 1,
+          cursors: { projects: { generation: "g", afterSeq: renameSeq - 1 } },
+        }),
+      },
+    ],
+  });
+  const reopened = reopen();
+  reopened.setHosts([serverId]);
+  const client = new FakeDirectoryClient();
+  let failNextProjectRequest = false;
+  client.listProjects = async (options?: unknown): Promise<ProjectListResult> => {
+    client.lastProjectOptions = options;
+    if (failNextProjectRequest) {
+      failNextProjectRequest = false;
+      throw new Error("Request timed out");
+    }
+    const resumesAfterRename =
+      (options as { sync?: { afterSeq?: number } } | undefined)?.sync?.afterSeq === renameSeq;
+    return resumesAfterRename
+      ? {
+          requestId: "projects",
+          projects: [],
+          sync: { generation: "g", headSeq: renameSeq, mode: "changes", removals: [] },
+        }
+      : {
+          requestId: "projects",
+          projects: [project("A", "Renamed"), project("B", "B")],
+          sync: { generation: "g", headSeq: renameSeq, mode: "snapshot", removals: [] },
+        };
+  };
+  client.fetchWorkspaces = async (): Promise<WorkspaceFetchResult> => ({
+    requestId: "workspaces",
+    entries: workspaceEntries,
+    emptyProjects: [],
+    pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+    sync: { generation: "g", headSeq: 2, mode: "snapshot", removals: [] },
+  });
+  const directory = new DirectorySync(
+    serverId,
+    {
+      markAgentLoading: () => {},
+      markAgentReady: () => {},
+      markAgentError: () => {},
+    },
+    reopened,
+  );
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true, directorySync: true, projectList: true },
+  });
+  directory.connectionChanged({
+    client: client as unknown as DaemonClient,
+    status: "online",
+    source: { clientGeneration: 1, connectionEpoch: 1 },
+  });
+  return {
+    client,
+    directory,
+    holdRead,
+    failNextProjectRequest: () => {
+      failNextProjectRequest = true;
+    },
+    renameProjectA: () =>
+      client.emit({
+        type: "project.update",
+        payload: {
+          kind: "upsert",
+          project: project("A", "Renamed"),
+          generation: "g",
+          seq: renameSeq,
+        },
+      }),
+    sessionProjectIds: () =>
+      [...useSessionStore.getState().sessions[serverId].projects.keys()].sort(),
+    persistedProjectIds: async () => {
+      await reopened.flush();
+      const restarted = reopen();
+      restarted.setHosts([serverId]);
+      return [...(await restarted.readDirectory(serverId)).projects.keys()].sort();
+    },
+    close: async () => {
+      directory.dispose();
+      await reopened.flush();
+      database.close();
+    },
+  };
+}
+
+it("re-syncs every project when a project update lands while an untrusted cache loads", async () => {
+  const damaged = await createDamagedLegacyProjectDirectory("untrusted-checkpoint-race", 6);
+  try {
+    let renamed = false;
+    damaged.holdRead(async () => {
+      if (renamed) return;
+      renamed = true;
+      damaged.renameProjectA();
+    });
+
+    damaged.directory.setDemand({}, true);
+    await damaged.directory.refreshDemand();
+
+    expect(renamed).toBe(true);
+    expect(damaged.client.lastProjectOptions).toEqual({ sync: {} });
+    expect(damaged.sessionProjectIds()).toEqual(["A", "B"]);
+    expect(await damaged.persistedProjectIds()).toEqual(["A", "B"]);
+  } finally {
+    await damaged.close();
+  }
+});
+
+it("re-syncs every project when a project update lands after the first sync fails", async () => {
+  const damaged = await createDamagedLegacyProjectDirectory("failed-first-sync", 3);
+  try {
+    damaged.failNextProjectRequest();
+    damaged.directory.setDemand({}, true);
+    await expect(damaged.directory.refreshDemand()).rejects.toThrow("Request timed out");
+
+    damaged.renameProjectA();
+    await damaged.directory.refreshDemand();
+
+    expect(damaged.client.lastProjectOptions).toEqual({ sync: {} });
+    expect(damaged.sessionProjectIds()).toEqual(["A", "B"]);
+    expect(await damaged.persistedProjectIds()).toEqual(["A", "B"]);
+  } finally {
+    await damaged.close();
+  }
 });
 
 function createWorkspaceLabelDirectory(serverId: string) {
@@ -1862,7 +2119,6 @@ it.each(["before", "during", "before-metadata", "damaged"] as const)(
     };
     client.projectResult = projectResult;
     const callbacks = {
-      onAgentStoppedRunning: () => {},
       markAgentLoading: () => {},
       markAgentReady: () => {},
       markAgentError: () => {},
@@ -1961,3 +2217,241 @@ it.each(["before", "during", "before-metadata", "damaged"] as const)(
     }
   },
 );
+
+it("batches a burst of 200 workspace_update frames into one mergeWorkspaces commit and one checkpoint write", async () => {
+  const serverId = "workspace-update-burst-batching";
+  serverIds.add(serverId);
+  const client = new FakeDirectoryClient();
+  const checkpointWrites: Array<{
+    mutations: readonly DirectoryReplicaMutation[];
+    checkpoint: DirectoryCheckpoint | undefined;
+  }> = [];
+  const directory = new DirectorySync(
+    serverId,
+    {
+      markAgentLoading: () => {},
+      markAgentReady: () => {},
+      markAgentError: () => {},
+    },
+    {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: async () => ({
+        agents: new Map(),
+        workspaces: new Map(),
+        projects: new Map(),
+      }),
+      commitDirectoryMutations: (_serverId, mutations, checkpoint) => {
+        checkpointWrites.push({ mutations: [...mutations], checkpoint });
+      },
+    },
+  );
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true, directorySync: true },
+  });
+  directory.connectionChanged({
+    client: client as unknown as DaemonClient,
+    status: "online",
+    source: { clientGeneration: 1, connectionEpoch: 1 },
+  });
+  directory.setDemand({}, true);
+  await directory.refreshDemand();
+
+  let workspaceStoreCommits = 0;
+  let lastWorkspacesMap = useSessionStore.getState().sessions[serverId]?.workspaces;
+  const unsubscribeStore = useSessionStore.subscribe((state) => {
+    const nextMap = state.sessions[serverId]?.workspaces;
+    if (nextMap !== lastWorkspacesMap) {
+      lastWorkspacesMap = nextMap;
+      workspaceStoreCommits += 1;
+    }
+  });
+  checkpointWrites.length = 0;
+
+  try {
+    for (let index = 0; index < 200; index += 1) {
+      client.emit({
+        type: "workspace_update",
+        payload: {
+          kind: "upsert",
+          workspace: {
+            ...createWorkspaceEntry(`ws-burst-${index}`),
+            name: `Workspace ${index}`,
+          },
+          generation: "gen-burst",
+          seq: index + 1,
+        },
+      });
+    }
+
+    await expect
+      .poll(() => useSessionStore.getState().sessions[serverId]?.workspaces.size)
+      .toBe(200);
+
+    expect(workspaceStoreCommits).toBe(1);
+    expect(checkpointWrites).toHaveLength(1);
+    expect(checkpointWrites[0]?.mutations).toHaveLength(200);
+    expect(checkpointWrites[0]?.checkpoint?.workspaces).toEqual({
+      generation: "gen-burst",
+      afterSeq: 200,
+    });
+    expect(
+      useSessionStore.getState().sessions[serverId]?.workspaces.get("ws-burst-199")?.name,
+    ).toBe("Workspace 199");
+  } finally {
+    unsubscribeStore();
+    directory.dispose();
+  }
+});
+
+it("coalesces duplicate upserts and removals within a single workspace_update batch in arrival order", async () => {
+  const serverId = "workspace-update-batch-ordering";
+  serverIds.add(serverId);
+  const client = new FakeDirectoryClient();
+  const checkpointWrites: Array<{
+    mutations: readonly DirectoryReplicaMutation[];
+    checkpoint: DirectoryCheckpoint | undefined;
+  }> = [];
+  const directory = new DirectorySync(
+    serverId,
+    {
+      markAgentLoading: () => {},
+      markAgentReady: () => {},
+      markAgentError: () => {},
+    },
+    {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: async () => ({
+        agents: new Map(),
+        workspaces: new Map(),
+        projects: new Map(),
+      }),
+      commitDirectoryMutations: (_serverId, mutations, checkpoint) => {
+        checkpointWrites.push({ mutations: [...mutations], checkpoint });
+      },
+    },
+  );
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true, directorySync: true },
+  });
+  directory.connectionChanged({
+    client: client as unknown as DaemonClient,
+    status: "online",
+    source: { clientGeneration: 1, connectionEpoch: 1 },
+  });
+  directory.setDemand({}, true);
+  await directory.refreshDemand();
+  checkpointWrites.length = 0;
+
+  try {
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: { ...createWorkspaceEntry("ws-1"), name: "v1" },
+        generation: "gen-ord",
+        seq: 1,
+      },
+    });
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: { ...createWorkspaceEntry("ws-1"), name: "v2" },
+        generation: "gen-ord",
+        seq: 2,
+      },
+    });
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: { ...createWorkspaceEntry("ws-2"), name: "ephemeral" },
+        generation: "gen-ord",
+        seq: 3,
+      },
+    });
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "remove",
+        id: "ws-2",
+        generation: "gen-ord",
+        seq: 4,
+      },
+    });
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: { ...createWorkspaceEntry("ws-3"), name: "kept" },
+        generation: "gen-ord",
+        seq: 5,
+      },
+    });
+
+    await expect
+      .poll(() => useSessionStore.getState().sessions[serverId]?.workspaces.get("ws-3")?.name)
+      .toBe("kept");
+
+    const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
+    expect(workspaces?.get("ws-1")?.name).toBe("v2");
+    expect(workspaces?.has("ws-2")).toBe(false);
+    expect(workspaces?.get("ws-3")?.name).toBe("kept");
+    expect(checkpointWrites).toHaveLength(1);
+    expect(checkpointWrites[0]?.checkpoint?.workspaces).toEqual({
+      generation: "gen-ord",
+      afterSeq: 5,
+    });
+  } finally {
+    directory.dispose();
+  }
+});
+
+it("applies workspace updates the host sent before a reply by the time the reply resolves", async () => {
+  const serverId = "workspace-update-before-reply";
+  const { client, directory } = createDirectory(serverId);
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true, directorySync: true },
+  });
+  directory.setDemand({}, true);
+  await directory.refreshDemand();
+
+  try {
+    const restored = client.awaitReply("restore-1");
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: createWorkspaceEntry("ws-restored"),
+        generation: "gen-restore",
+        seq: 1,
+      },
+    });
+    client.emit({
+      type: "workspace.recovery.restore.response",
+      payload: { requestId: "restore-1", workspaceId: "ws-restored", accepted: true, error: null },
+    });
+    await restored;
+
+    expect(useSessionStore.getState().sessions[serverId]?.workspaces.has("ws-restored")).toBe(true);
+  } finally {
+    directory.dispose();
+  }
+});
