@@ -64,8 +64,8 @@
   "dependencies": {
     "@getpaseo/protocol": "0.20.0",
     "@getpaseo/relay": "0.20.0",
-    "ws": "^8.20.0",
-    "zod": "^4.4.3"
+    "ws": "8.20.0",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",
