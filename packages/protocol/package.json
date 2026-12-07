@@ -45,8 +45,8 @@
     "pretest": "npm run generate:validators"
   },
   "dependencies": {
-    "semver": "^7.8.5",
-    "zod": "^4.4.3"
+    "semver": "7.8.5",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",
