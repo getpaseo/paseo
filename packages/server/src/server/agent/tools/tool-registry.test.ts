@@ -76,6 +76,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
         enableVoiceTools: true,
         toolsConfig: {
           enabled: true,
+          restrictAgentCreation: false,
           groups: {
             orchestration: true,
             schedules: true,
@@ -157,6 +158,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       callerAgentId: "agent-1",
       toolsConfig: {
         enabled: true,
+        restrictAgentCreation: false,
         groups: {
           orchestration: false,
           schedules: true,
@@ -187,6 +189,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
         enableVoiceTools: true,
         toolsConfig: {
           enabled: true,
+          restrictAgentCreation: false,
           groups: {
             orchestration: false,
             schedules: false,
@@ -207,6 +210,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
         enableVoiceTools: true,
         toolsConfig: {
           enabled: false,
+          restrictAgentCreation: false,
           groups: {
             orchestration: true,
             schedules: true,
@@ -226,6 +230,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
         enableVoiceTools: true,
         toolsConfig: {
           enabled: true,
+          restrictAgentCreation: false,
           groups: {
             orchestration: true,
             schedules: true,
@@ -250,6 +255,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       createMinimalDeps({
         toolsConfig: {
           enabled: true,
+          restrictAgentCreation: false,
           groups: {
             orchestration: true,
             schedules: true,

@@ -70,6 +70,7 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
+  const supportsRestrictAgentCreation = useHostFeature(serverId, "restrictAgentCreation");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const state = useMemo(
     () => resolveAgentToolsState({ config, supportsToolsConfig }),
@@ -102,6 +103,13 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
     [mutation, supportsToolsConfig],
   );
 
+  const handleRestrictAgentCreationChange = useCallback(
+    (restrictAgentCreation: boolean) => {
+      mutation.mutate({ tools: { restrictAgentCreation } });
+    },
+    [mutation],
+  );
+
   if (!isConnected) return null;
 
   return (
@@ -111,6 +119,12 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       supportsGroupControls={state.supportsGroupControls}
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
+      restrictAgentCreation={
+        supportsRestrictAgentCreation && config
+          ? (config.tools?.restrictAgentCreation ?? false)
+          : undefined
+      }
+      onRestrictAgentCreationChange={handleRestrictAgentCreationChange}
       isPending={mutation.isPending}
       error={mutation.error ? toErrorMessage(mutation.error) : null}
     />
@@ -150,6 +164,8 @@ export function AgentToolsRow({
   supportsGroupControls,
   onEnabledChange,
   onGroupChange,
+  restrictAgentCreation,
+  onRestrictAgentCreationChange,
   disabled,
   isPending,
   error,
@@ -159,6 +175,8 @@ export function AgentToolsRow({
   supportsGroupControls: boolean;
   onEnabledChange: (enabled: boolean) => void;
   onGroupChange: (group: AgentToolGroupId, enabled: boolean) => void;
+  restrictAgentCreation?: boolean;
+  onRestrictAgentCreationChange: (enabled: boolean) => void;
   disabled?: boolean;
   isPending?: boolean;
   error?: string | null;
@@ -202,6 +220,22 @@ export function AgentToolsRow({
           onGroupChange={onGroupChange}
         />
       ))}
+      {restrictAgentCreation !== undefined && (
+        <View style={!enabled || !groups.orchestration ? styles.disabledGroup : undefined}>
+          <SettingsRow
+            label={t("settings.host.tools.restrictAgentCreation.title")}
+            hint={t("settings.host.tools.restrictAgentCreation.hint")}
+          >
+            <Switch
+              value={restrictAgentCreation}
+              onValueChange={onRestrictAgentCreationChange}
+              disabled={controlsDisabled || !enabled || !groups.orchestration}
+              accessibilityLabel={t("settings.host.tools.restrictAgentCreation.title")}
+              testID="host-page-restrict-agent-creation-switch"
+            />
+          </SettingsRow>
+        </View>
+      )}
       <View style={styles.noteRow}>
         <Text style={settingsStyles.rowHint}>
           {supportsGroupControls

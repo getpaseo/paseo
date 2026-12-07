@@ -82,6 +82,8 @@ Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, an
 
 Agent-scoped creation always creates your subagent. On your own host, omit `workspaceId` to use your current workspace. On another host, first list or create a workspace with that `serverId`, then pass its `workspaceId` and the same `serverId` to `create_agent`. Placement never changes parentage.
 
+If the host restricts agent creation to the current workspace, omit both `workspaceId` and `serverId`. The tool creates the worker under your session in your workspace.
+
 Detach is an explicit user action in the subagents track, not an agent tool. A cross-workspace child remains your subagent even though it also appears as a normal tab in its workspace.
 
 Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false` when you want explicit reporting or no completion callback.

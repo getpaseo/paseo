@@ -891,7 +891,22 @@ function createToolCatalog(
   const toolsConfig: ResolvedDaemonToolsConfig = options.toolsConfig ?? {
     enabled: true,
     groups: normalizeDaemonToolGroups(undefined, options.browserToolsEnabled),
+    restrictAgentCreation: false,
   };
+  // Native tool catalogs can outlive a settings change. Read the live setting before routing.
+  const isAgentCreationRestricted = () =>
+    scope === "agent" &&
+    (options.daemonConfigStore
+      ? options.daemonConfigStore.get().tools?.restrictAgentCreation === true
+      : toolsConfig.restrictAgentCreation);
+  function assertAgentCreationPlacement(input: Record<string, unknown>): void {
+    if (!isAgentCreationRestricted()) return;
+    if (["serverId", "workspaceId", "workspace", "relationship"].some((key) => key in input)) {
+      throw new PaseoToolInputError(
+        "This host restricts agent creation to the calling session's workspace. Omit serverId, workspaceId, workspace, and relationship.",
+      );
+    }
+  }
   const registerTool = (
     name: BuiltInToolName,
     config: PaseoToolConfig,
@@ -927,14 +942,18 @@ function createToolCatalog(
           .optional()
           .describe("Destination server ID from list_hosts; omit for this host."),
       };
-      config = {
-        ...config,
-        inputSchema:
-          original instanceof z.ZodObject
-            ? original.extend(selector)
-            : { ...(original as z.ZodRawShape), ...selector },
-      };
-      handler = async ({ serverId, ...input }, context) => {
+      if (name !== "create_agent" || !isAgentCreationRestricted()) {
+        config = {
+          ...config,
+          inputSchema:
+            original instanceof z.ZodObject
+              ? original.extend(selector)
+              : { ...(original as z.ZodRawShape), ...selector },
+        };
+      }
+      handler = async (args, context) => {
+        if (name === "create_agent") assertAgentCreationPlacement(args);
+        const { serverId, ...input } = args;
         const destination = serverId ?? options.serverId;
         let remoteNotification: FinishRegistration | undefined;
         const operationContext =
@@ -1478,9 +1497,11 @@ function createToolCatalog(
       .optional()
       .describe("Legacy feature values. Prefer settings.features."),
   };
-  const createAgentInputSchema = z
-    .object(scope === "agent" ? agentToAgentInputSchema : canonicalTopLevelInputSchema)
-    .passthrough();
+  const createAgentInputSchema = isAgentCreationRestricted()
+    ? z.object(agentToAgentInputSchema).omit({ workspaceId: true }).strict()
+    : z
+        .object(scope === "agent" ? agentToAgentInputSchema : canonicalTopLevelInputSchema)
+        .passthrough();
   const agentToAgentCreateAgentArgsSchema = z.object(agentToAgentInputSchema).strict();
   const legacyAgentToAgentCreateAgentArgsSchema = z.object(legacyAgentToAgentInputSchema).strict();
   const canonicalTopLevelCreateAgentArgsSchema = z.object(canonicalTopLevelInputSchema).strict();
@@ -1841,7 +1862,10 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider within your mode ceiling; omitting modeId or targeting providers with no modes requires an unattended caller or user. Do not guess; call list_providers and list_models first if uncertain.",
+        (isAgentCreationRestricted()
+          ? "Create a subagent of the calling session in its current workspace. The host fixes the placement."
+          : "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace.") +
+        " Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider within your mode ceiling; omitting modeId or targeting providers with no modes requires an unattended caller or user. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),

@@ -3440,6 +3440,10 @@ export const ar: TranslationResources = {
       tools: {
         instructionsTitle: "التعليمات",
         toolsTitle: "أدوات الوكلاء",
+        restrictAgentCreation: {
+          title: "إبقاء الوكلاء الفرعيين في مساحة العمل الحالية",
+          hint: "يستخدم الوكلاء الفرعيون الجدد دائمًا مساحة عمل الجلسة التي أنشأتهم. لا يمكن للوكلاء اختيار مساحة عمل أو مضيف آخر.",
+        },
         pluginNote: "الأدوات التي تضيفها الإضافات تتبع أيضًا خيار تمكين الأدوات",
         updateHostForGroups: "حدّث هذا المضيف لضبط مجموعات الأدوات الفردية",
         groups: {

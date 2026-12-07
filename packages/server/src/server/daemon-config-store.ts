@@ -35,6 +35,7 @@ interface SupportedMutableConfigPatch {
   mcp?: { injectIntoAgents?: boolean };
   tools?: {
     enabled?: boolean;
+    restrictAgentCreation?: boolean;
     groups?: {
       orchestration?: boolean;
       schedules?: boolean;
@@ -302,6 +303,7 @@ const RELOADABLE_PATHS = [
   "daemon.mcp.enabled",
   "daemon.mcp.injectIntoAgents",
   "daemon.tools.enabled",
+  "daemon.tools.restrictAgentCreation",
   "daemon.tools.groups.orchestration",
   "daemon.tools.groups.schedules",
   "daemon.tools.groups.changeRequests",
@@ -335,6 +337,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.mcp.enabled", "mcp.enabled"],
   ["daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"],
   ["daemon.tools.enabled", "tools.enabled"],
+  ["daemon.tools.restrictAgentCreation", "tools.restrictAgentCreation"],
   ["daemon.tools.groups.orchestration", "tools.groups.orchestration"],
   ["daemon.tools.groups.schedules", "tools.groups.schedules"],
   ["daemon.tools.groups.changeRequests", "tools.groups.changeRequests"],
@@ -461,6 +464,7 @@ function syncToolsConfigOnMerged(
   const nextTools = {
     enabled: patch.tools?.enabled ?? patch.mcp?.injectIntoAgents ?? currentTools.enabled,
     groups: mergePatchedToolGroups(currentTools.groups, patch),
+    restrictAgentCreation: patch.tools?.restrictAgentCreation ?? currentTools.restrictAgentCreation,
   };
   merged.tools = nextTools;
   // COMPAT(legacyToolsConfig): added in v0.18.2, keep legacy wire fields synced for older clients.
@@ -476,6 +480,9 @@ function mergeToolsDaemonPatch(
     next.tools = {
       ...next.tools,
       ...(patch.tools.enabled !== undefined ? { enabled: patch.tools.enabled } : {}),
+      ...(patch.tools.restrictAgentCreation !== undefined
+        ? { restrictAgentCreation: patch.tools.restrictAgentCreation }
+        : {}),
       ...(patch.tools.groups ? { groups: { ...next.tools?.groups, ...patch.tools.groups } } : {}),
     };
   }
@@ -514,6 +521,9 @@ function pickToolsPatch(
   };
   const picked: NonNullable<SupportedMutableConfigPatch["tools"]> = {
     ...(tools.enabled !== undefined ? { enabled: tools.enabled } : {}),
+    ...(tools.restrictAgentCreation !== undefined
+      ? { restrictAgentCreation: tools.restrictAgentCreation }
+      : {}),
     ...(Object.keys(groups).length > 0 ? { groups } : {}),
   };
   return Object.keys(picked).length > 0 ? { tools: picked } : {};

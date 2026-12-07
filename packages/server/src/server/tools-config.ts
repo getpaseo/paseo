@@ -6,6 +6,7 @@ export type ResolvedDaemonToolGroups = Record<BuiltInToolGroup, boolean>;
 export interface ResolvedDaemonToolsConfig {
   enabled: boolean;
   groups: ResolvedDaemonToolGroups;
+  restrictAgentCreation: boolean;
 }
 
 export function normalizeDaemonToolGroups(
@@ -29,11 +30,11 @@ export function resolveDaemonToolsFromMutableConfig(
     config.tools?.enabled ??
     (config.mcp.enabled !== false && config.mcp.injectIntoAgents !== false);
   const groups = normalizeDaemonToolGroups(config.tools?.groups, config.browserTools?.enabled);
-  return { enabled, groups };
+  return { enabled, groups, restrictAgentCreation: config.tools?.restrictAgentCreation ?? false };
 }
 
 export function resolveDaemonToolsFromConfigOptions(options: {
-  tools?: { enabled?: boolean; groups?: MutableDaemonToolGroups };
+  tools?: { enabled?: boolean; groups?: MutableDaemonToolGroups; restrictAgentCreation?: boolean };
   mcpEnabled?: boolean;
   mcpInjectIntoAgents?: boolean;
   browserToolsEnabled?: boolean;
@@ -43,5 +44,5 @@ export function resolveDaemonToolsFromConfigOptions(options: {
     options.tools?.enabled ??
     (options.mcpEnabled !== false && options.mcpInjectIntoAgents !== false);
   const groups = normalizeDaemonToolGroups(options.tools?.groups, options.browserToolsEnabled);
-  return { enabled, groups };
+  return { enabled, groups, restrictAgentCreation: options.tools?.restrictAgentCreation ?? false };
 }

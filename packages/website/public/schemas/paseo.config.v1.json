@@ -76,6 +76,9 @@
             "enabled": {
               "type": "boolean"
             },
+            "restrictAgentCreation": {
+              "type": "boolean"
+            },
             "groups": {
               "type": "object",
               "properties": {

@@ -25,6 +25,7 @@ import { z } from "zod";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
 import { PaseoToolInputError } from "./tools/types.js";
+import { createPaseoToolCatalog } from "./tools/paseo-tools.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
@@ -1633,6 +1634,115 @@ describe("create_agent MCP tool", () => {
     workspace: { kind: "existing" as const, workspaceId, ...(cwd ? { cwd } : {}) },
   });
   const ensureWorkspaceForCreate = async () => "workspace-created";
+
+  it("keeps new workers under the calling session when agent creation is restricted", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-restricted-creation-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: {
+        claude: new HeldTurnAgentClient("claude", false),
+        codex: new HeldTurnAgentClient("codex", false),
+      },
+      registry: storage,
+      logger,
+    });
+    let config = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: true },
+      tools: { enabled: true, restrictAgentCreation: false },
+    });
+    const input = {
+      title: "Child",
+      provider: "codex/gpt-5.4",
+      initialPrompt: "Do work",
+      notifyOnFinish: false,
+    };
+    try {
+      const createParent = () =>
+        agentManager.createAgent(
+          { provider: "claude", cwd: existingCwd, modeId: "bypassPermissions" },
+          undefined,
+          { workspaceId: "wks_shared" },
+        );
+      const otherParent = await createParent();
+      const parent = await createParent();
+      const deps = {
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: parent.id,
+        daemonConfigStore: { get: () => config },
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      };
+      // Native providers can retain a previously advertised catalog while settings change.
+      const nativeCatalog = createPaseoToolCatalog(deps);
+      config = MutableDaemonConfigSchema.parse({
+        ...config,
+        tools: { enabled: true, restrictAgentCreation: true },
+      });
+      for (const placement of [
+        { workspaceId: "wks_other" },
+        { serverId: "srv_other", workspaceId: "wks_other" },
+        detachedCurrentWorkspace(),
+      ]) {
+        await expect(
+          nativeCatalog.executeTool("create_agent", { ...input, ...placement }),
+        ).rejects.toThrow("restricts agent creation to the calling session's workspace");
+      }
+      const server = await createAgentMcpServer(deps);
+      const client = await connectInMemoryMcpClient(server);
+      try {
+        const { tools } = await client.listTools();
+        const creation = tools.find((tool) => tool.name === "create_agent")!;
+        expect(creation.inputSchema.properties).not.toHaveProperty("workspaceId");
+        expect(creation.inputSchema.properties).not.toHaveProperty("serverId");
+
+        for (const placement of [
+          { workspaceId: "wks_other" },
+          { workspaceId: "wks_shared" },
+          { serverId: "srv_other", workspaceId: "wks_other" },
+          detachedCurrentWorkspace(),
+          detachedDirectoryWorkspace(existingCwd),
+          { labels: { [PARENT_AGENT_ID_LABEL]: otherParent.id } },
+        ]) {
+          const rejected = await client.callTool({
+            name: "create_agent",
+            arguments: { ...input, ...placement },
+          });
+          expect(rejected.isError).toBe(true);
+        }
+        expect(
+          agentManager
+            .listAgents()
+            .map((agent) => agent.id)
+            .sort(),
+        ).toEqual([otherParent.id, parent.id].sort());
+
+        const created = await client.callTool({ name: "create_agent", arguments: input });
+        const childId = z.object({ agentId: z.string() }).parse(created.structuredContent).agentId;
+        expect(agentManager.getAgent(childId)).toMatchObject({
+          provider: "codex",
+          cwd: existingCwd,
+          workspaceId: "wks_shared",
+          labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        });
+        const nativeCreated = await nativeCatalog.executeTool("create_agent", input);
+        const nativeChildId = z
+          .object({ agentId: z.string() })
+          .parse(nativeCreated.structuredContent).agentId;
+        expect(agentManager.getAgent(nativeChildId)).toMatchObject({
+          provider: "codex",
+          cwd: existingCwd,
+          workspaceId: "wks_shared",
+          labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        });
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
 
   it("requires a concise title no longer than 60 characters", async () => {
     const { agentManager, agentStorage } = createTestDeps();

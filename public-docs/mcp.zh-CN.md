@@ -13,6 +13,7 @@ nav: MCP 参考
 | 设置                                 | 默认值  | 用途                                        |
 | ------------------------------------ | ------- | ------------------------------------------- |
 | `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。    |
+| `daemon.tools.restrictAgentCreation` | `false` | 将新子 Agent 保留在调用会话的工作区中。     |
 | `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。 |
 | `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                            |
 | `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。        |
@@ -20,7 +21,9 @@ nav: MCP 参考
 
 在应用中，打开 **设置 → 主机 → 工具与提示词**。开启 **启用工具**，然后展开它来开关各个工具组。插件提供的工具同样受 **启用工具** 控制。
 
-根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent。
+开启 **将子 Agent 保留在当前工作区**，即可固定子 Agent 的位置。会话调用 `create_agent` 时，Daemon 会强制执行此设置；刷新工具列表后，位置参数将不再显示。外部 MCP 调用方仍可选择工作区。
+
+根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent，以刷新工具列表。
 
 如果没有 `daemon.tools`，Paseo 会读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。
 
@@ -75,7 +78,7 @@ nav: MCP 参考
 工作区决定工作在哪里进行；Agent 的父子关系决定工作归谁所有。
 
 - 不带 `workspaceId` 调用 `create_agent` 的 Agent，会在它自己的工作区中得到一个子 Agent。
-- 传入 `workspaceId` 会把子 Agent 放到另一个工作区，但不会让它脱离父 Agent。
+- 未限制位置时，传入 `workspaceId` 会把子 Agent 放到另一个工作区，但不会让它脱离父 Agent。
 - 没有工作区的顶层 MCP 调用方会得到一个新的本地工作区。
 - 需要 worktree 隔离、特定分支或 Pull Request 检出时，请先创建工作区。
 

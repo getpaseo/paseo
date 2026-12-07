@@ -25,13 +25,16 @@ function Harness({
   initialEnabled = true,
   initialGroups = DEFAULT_AGENT_TOOL_GROUPS,
   supportsGroupControls = true,
+  supportsRestrictAgentCreation = true,
 }: {
   initialEnabled?: boolean;
   initialGroups?: AgentToolGroupsState;
   supportsGroupControls?: boolean;
+  supportsRestrictAgentCreation?: boolean;
 }) {
   const [enabled, setEnabled] = useState(initialEnabled);
   const [groups, setGroups] = useState<AgentToolGroupsState>(initialGroups);
+  const [restrictAgentCreation, setRestrictAgentCreation] = useState(false);
 
   const handleGroupChange = useCallback((group: AgentToolGroupId, next: boolean) => {
     setGroups((current) => ({ ...current, [group]: next }));
@@ -46,6 +49,8 @@ function Harness({
           supportsGroupControls={supportsGroupControls}
           onEnabledChange={setEnabled}
           onGroupChange={handleGroupChange}
+          restrictAgentCreation={supportsRestrictAgentCreation ? restrictAgentCreation : undefined}
+          onRestrictAgentCreationChange={setRestrictAgentCreation}
         />
       </SettingsCard>
     </I18nextProvider>
@@ -130,7 +135,7 @@ describe("AgentToolsRow collapsible behavior", () => {
   });
 
   it("shows only Browser and an update hint on older daemons without daemonToolsConfig", () => {
-    mount({ supportsGroupControls: false });
+    mount({ supportsGroupControls: false, supportsRestrictAgentCreation: false });
 
     act(() => {
       expandButton().click();
@@ -140,8 +145,25 @@ describe("AgentToolsRow collapsible behavior", () => {
     expect(byTestId("host-page-tool-group-orchestration")).toBeNull();
     expect(byTestId("host-page-tool-group-schedules")).toBeNull();
     expect(byTestId("host-page-tool-group-changeRequests")).toBeNull();
+    expect(byTestId("host-page-restrict-agent-creation-switch")).toBeNull();
     expect(document.body.textContent).toContain(
       "Update this host to configure individual tool groups",
     );
+  });
+
+  it("saves the subagent placement choice and disables the control when orchestration is off", () => {
+    mount();
+    act(() => expandButton().click());
+    const restriction = byTestId("host-page-restrict-agent-creation-switch")!;
+    const orchestration = byTestId("host-page-tool-group-orchestration-switch")!;
+    expect(restriction.getAttribute("aria-checked")).toBe("false");
+    act(() => restriction.click());
+    expect(restriction.getAttribute("aria-checked")).toBe("true");
+    act(() => orchestration.click());
+    expect(restriction.getAttribute("aria-disabled")).toBe("true");
+    expect(restriction.getAttribute("aria-checked")).toBe("true");
+    act(() => orchestration.click());
+    expect(restriction.getAttribute("aria-disabled")).not.toBe("true");
+    expect(restriction.getAttribute("aria-checked")).toBe("true");
   });
 });

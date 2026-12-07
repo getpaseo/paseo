@@ -3366,6 +3366,10 @@ export const zhCN: TranslationResources = {
       tools: {
         instructionsTitle: "指令",
         toolsTitle: "代理工具",
+        restrictAgentCreation: {
+          title: "将子 Agent 保留在当前工作区",
+          hint: "新子 Agent 始终使用调用会话的工作区，Agent 无法选择其他工作区或主机。",
+        },
         pluginNote: "插件提供的工具同样受“启用工具”开关控制",
         updateHostForGroups: "更新此 Host 以单独配置各个工具组",
         groups: {

@@ -15,6 +15,7 @@ category: Orchestration
 | Setting                              | Default | Purpose                                                       |
 | ------------------------------------ | ------- | ------------------------------------------------------------- |
 | `daemon.tools.enabled`               | `true`  | Give agents launched by Paseo access to its tools.            |
+| `daemon.tools.restrictAgentCreation` | `false` | Keep new subagents in the calling session's workspace.        |
 | `daemon.tools.groups.orchestration`  | `true`  | Hosts, workspaces, agents, providers, scripts, and terminals. |
 | `daemon.tools.groups.schedules`      | `true`  | Schedules and heartbeats.                                     |
 | `daemon.tools.groups.changeRequests` | `true`  | Watching pull requests and merge requests.                    |
@@ -22,7 +23,9 @@ category: Orchestration
 
 In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, then expand it to turn each group on or off. Tools added by plugins follow **Enable tools**.
 
-Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings.
+Enable **Keep subagents in the current workspace** to fix the placement of agent-created workers. The daemon enforces the setting when a session calls `create_agent`; placement fields disappear from refreshed tool catalogs. External MCP callers can still choose a workspace.
+
+Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings to refresh the advertised tools.
 
 If `daemon.tools` is absent, Paseo reads the older `daemon.mcp.injectIntoAgents` and `daemon.browserTools.enabled` settings.
 
@@ -83,7 +86,7 @@ that can access the host through a shell.
 Workspaces decide where work happens; agent parentage decides who owns the work.
 
 - An agent that calls `create_agent` without a `workspaceId` gets a subagent in its own workspace.
-- Passing a `workspaceId` places that subagent in another workspace without detaching it from its parent.
+- When placement restrictions are off, passing a `workspaceId` places that subagent in another workspace without detaching it from its parent.
 - A top-level MCP caller without a workspace gets a new local workspace.
 - Create a workspace first when you need worktree isolation, a specific branch, or a pull request checkout.
 

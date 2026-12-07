@@ -263,6 +263,7 @@ export const MutableDaemonToolsConfigSchema = z
   .object({
     enabled: z.boolean(),
     groups: MutableDaemonToolGroupsSchema.optional(),
+    restrictAgentCreation: z.boolean().optional(),
   })
   .passthrough();
 
@@ -270,6 +271,7 @@ export const MutableDaemonToolsConfigPatchSchema = z
   .object({
     enabled: z.boolean().optional(),
     groups: MutableDaemonToolGroupsSchema.optional(),
+    restrictAgentCreation: z.boolean().optional(),
   })
   .passthrough();
 
@@ -4290,6 +4292,8 @@ export const ServerInfoStatusPayloadSchema = z
         usageSources: z.boolean().optional(),
         // COMPAT(daemonToolsConfig): added in v0.18.2, remove gate after 2027-06-01.
         daemonToolsConfig: z.boolean().optional(),
+        // COMPAT(restrictAgentCreation): added after v0.20.1, remove gate after 2027-06-07.
+        restrictAgentCreation: z.boolean().optional(),
         // COMPAT(providerInstallation): added in v0.17.0, remove gate after 2027-05-13.
         providerInstallation: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.

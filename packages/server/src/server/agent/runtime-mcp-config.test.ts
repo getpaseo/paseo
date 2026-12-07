@@ -48,4 +48,28 @@ describe("withRuntimePaseoMcpServer", () => {
 
     expect(result.mcpServers).toBeUndefined();
   });
+
+  test("replaces an earlier session's injected connection with the current caller identity", () => {
+    const old = withRuntimePaseoMcpServer({
+      config: BASE_CONFIG,
+      agentId: "old-session",
+      mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+      mcpAuthToken: null,
+    });
+    const current = withRuntimePaseoMcpServer({
+      config: old,
+      agentId: "current-session",
+      mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+      mcpAuthToken: null,
+    });
+
+    expect(current.mcpServers?.paseo).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=current-session",
+    });
+    expect(old.mcpServers?.paseo).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=old-session",
+    });
+  });
 });
