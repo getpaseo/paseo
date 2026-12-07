@@ -2,6 +2,7 @@ import { test, expect, type Page } from "../support/fixtures";
 import { clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
 import { renameModalInput, renameModalSubmit } from "../support/helpers/rename";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
+import { expectTerminalCloseControl, terminalTab } from "../support/helpers/workspace-tabs";
 
 async function fetchTerminalTitle(
   workspace: SeededWorkspace,
@@ -50,10 +51,6 @@ async function readClipboard(page: Page): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-function terminalTab(page: Page, terminalId: string) {
-  return page.getByTestId(`workspace-tab-terminal_${terminalId}`).first();
-}
-
 async function copyTerminalId(page: Page, terminalId: string): Promise<void> {
   const tab = terminalTab(page, terminalId);
   await expect(tab).toBeVisible({ timeout: 15_000 });
@@ -79,7 +76,7 @@ async function renameTerminalTab(page: Page, terminalId: string, title: string):
   await expect(input).toHaveCount(0, { timeout: 15_000 });
 }
 
-test("terminal context menu copies its ID and persists a renamed title", async ({
+test("terminal tab copies its ID, saves its new title, and hides its close button after rename", async ({
   context,
   page,
 }) => {
@@ -98,14 +95,22 @@ test("terminal context menu copies its ID and persists a renamed title", async (
       await expect.poll(() => readClipboard(page)).toBe(createdTerminalId);
     });
 
-    await test.step("rename the same terminal and read back its saved title", async () => {
-      await renameTerminalTab(page, createdTerminalId, "My Renamed Terminal");
-      await expect(terminalTab(page, createdTerminalId)).toContainText("My Renamed Terminal", {
+    await test.step("hovering the tab reveals its close button", async () => {
+      await terminalTab(page, createdTerminalId).hover();
+      await expectTerminalCloseControl(page, createdTerminalId, "shown");
+    });
+
+    const newTitle = "ci";
+    await test.step("rename the tab and verify that the close button hides", async () => {
+      await renameTerminalTab(page, createdTerminalId, newTitle);
+      await expectTerminalCloseControl(page, createdTerminalId, "hidden");
+    });
+
+    await test.step("verify the displayed and saved title", async () => {
+      await expect(terminalTab(page, createdTerminalId)).toContainText(newTitle, {
         timeout: 15_000,
       });
-      await expect
-        .poll(() => fetchTerminalTitle(workspace, createdTerminalId))
-        .toBe("My Renamed Terminal");
+      await expect.poll(() => fetchTerminalTitle(workspace, createdTerminalId)).toBe(newTitle);
     });
   } finally {
     await cleanupTerminal(workspace, terminalId);
