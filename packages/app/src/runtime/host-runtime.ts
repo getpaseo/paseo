@@ -3156,6 +3156,10 @@ export class HostRuntimeStore {
     return earliestServerId;
   }
 
+  ensureConnected(serverId: string, options?: { verify?: boolean }): void {
+    this.controllers.get(serverId)?.ensureConnected(options);
+  }
+
   ensureConnectedAll(options?: { verify?: boolean }): void {
     for (const controller of this.controllers.values()) {
       controller.ensureConnected(options);

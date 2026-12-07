@@ -92,6 +92,7 @@ interface NotificationOpenRouterDeps {
   openPlugin?: (
     target: Extract<NotificationOpenTarget, { kind: "plugin" }>,
   ) => void | Promise<void>;
+  prepareTarget?: (target: NotificationOpenTarget) => void | Promise<void>;
   whenReadyToNavigate: () => Promise<void>;
 }
 
@@ -101,8 +102,17 @@ export function createNotificationOpenRouter(deps: NotificationOpenRouterDeps) {
   async function receive(tap: NotificationTap) {
     if (handledIds.has(tap.id)) return;
     handledIds.add(tap.id);
-    await deps.whenReadyToNavigate();
     const target = parseNotificationOpenTarget(tap.data);
+    const preparation =
+      target && deps.prepareTarget
+        ? Promise.resolve()
+            .then(() => deps.prepareTarget?.(target))
+            .catch(() => undefined)
+        : undefined;
+    await deps.whenReadyToNavigate();
+    if (preparation) {
+      await preparation;
+    }
     if (target?.kind === "agent") {
       deps.openAgent({ serverId: target.serverId, agentId: target.agentId });
     } else if (target?.kind === "terminal") {
