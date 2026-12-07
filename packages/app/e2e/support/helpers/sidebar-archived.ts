@@ -47,7 +47,7 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
 }
 
 interface RequestFrame {
-  message?: { type?: string; requestId?: string; query?: string };
+  message?: { type?: string; requestId?: string; query?: string; workspaceId?: string };
 }
 
 type HostRequest = NonNullable<RequestFrame["message"]>;
@@ -90,6 +90,16 @@ export async function failArchiveSearch(page: Page, query: string): Promise<void
     page,
     (request) => request.type === "workspace.archive.list.request" && request.query === query,
     "Test archive search failure.",
+  );
+}
+
+/** The host fails every question about whether it holds one workspace archived. */
+export async function failArchiveLookup(page: Page, workspaceId: string): Promise<void> {
+  await failHostRequests(
+    page,
+    (request) =>
+      request.type === "workspace.archive.list.request" && request.workspaceId === workspaceId,
+    "Test archive lookup failure.",
   );
 }
 

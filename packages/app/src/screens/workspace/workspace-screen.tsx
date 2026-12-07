@@ -170,7 +170,7 @@ import {
 } from "@/screens/workspace/workspace-route-state-views";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
-import { useArchivedWorkspace } from "@/archived-workspaces";
+import { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "@/archived-workspaces";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import {
@@ -768,10 +768,12 @@ function shouldInspectWorkspaceRecovery(input: {
   hasHydratedWorkspaces: boolean;
   workspace: WorkspaceDescriptor | null;
   pendingOpenTarget: WorkspaceTabTarget | null;
-  isArchived: boolean;
+  archive: ArchivedWorkspaceLookup;
 }): boolean {
   if (!input.hasHydratedWorkspaces || input.workspace !== null) return false;
-  return input.isArchived || input.pendingOpenTarget?.kind === "agent";
+  // A lookup the host failed leaves the question open, and inspection can ask it again.
+  if (input.archive.workspace !== null || input.archive.failed) return true;
+  return input.pendingOpenTarget?.kind === "agent";
 }
 
 function WorkspaceScreenGateFrame({ children }: { children: ReactNode }) {
@@ -1193,7 +1195,7 @@ function WorkspaceScreenContent({
       hasHydratedWorkspaces,
       workspace: workspaceDescriptor,
       pendingOpenTarget,
-      isArchived: archive.workspace !== null,
+      archive,
     }),
   });
 

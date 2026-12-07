@@ -24,7 +24,7 @@ function useStableItems<T>(items: T[]): T[] {
 function useHostArchives(
   hosts: ArchiveHostClient[],
   request: HostArchiveRequest,
-): { archives: HostArchive[]; pending: boolean; error: string | null } {
+): { archives: HostArchive[]; pending: boolean; error: string | null; failed: boolean } {
   const results = useFetchQueries(
     hosts.map(({ serverId, client }) => ({
       queryKey: [...archivedWorkspacesQueryKey(serverId), request],
@@ -46,6 +46,8 @@ function useHostArchives(
     archives,
     pending: results.some((result) => result.isLoading || result.isPlaceholderData),
     error: failure ? toArchiveErrorMessage(failure) : null,
+    // `error` clears while a host is asked again; this holds until it answers.
+    failed: results.some((result) => result.data === undefined && result.errorUpdatedAt > 0),
   };
 }
 
@@ -111,6 +113,8 @@ export interface ArchivedWorkspaceLookup {
   workspace: ArchivedWorkspace | null;
   /** The host has not answered yet. */
   pending: boolean;
+  /** The host could not say. The workspace may or may not be archived. */
+  failed: boolean;
 }
 
 /** The workspace `ref` names, when its host has it archived. */
@@ -130,7 +134,7 @@ export function useArchivedWorkspace(
       workspaceId && !active ? connected.filter((host) => host.serverId === serverId) : NO_HOSTS,
     [active, connected, serverId, workspaceId],
   );
-  const { archives, pending } = useHostArchives(hosts, {
+  const { archives, pending, failed } = useHostArchives(hosts, {
     limit: 1,
     includeBackground: true,
     ...(workspaceId ? { workspaceId } : {}),
@@ -142,5 +146,5 @@ export function useArchivedWorkspace(
       ) ?? null,
     [archives, workspaceId],
   );
-  return { workspace, pending };
+  return { workspace, pending, failed };
 }

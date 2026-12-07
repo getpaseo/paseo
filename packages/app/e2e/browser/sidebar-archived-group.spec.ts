@@ -26,6 +26,7 @@ import {
   expectArchivedGroup,
   expectArchivedList,
   expectArchivedMarkOnEveryRow,
+  failArchiveLookup,
   failArchiveSearch,
   failFirstUnarchive,
   expectArchiveTimeOnEveryRow,
@@ -218,6 +219,21 @@ test.describe("Sidebar Archived group", () => {
         { timeout: 30_000 },
       );
     });
+  });
+
+  test("a workspace without chats still opens when the host fails the archive lookup", async ({
+    page,
+  }) => {
+    const repo = await seedCleanRepo("Still working");
+    const receipts = await repo.addWorkspace("Receipt export");
+    await archiveInOrder(repo.client, [receipts]);
+    await failArchiveLookup(page, receipts);
+
+    await page.goto(buildHostWorkspaceRoute(getServerId(), receipts));
+
+    await expect(archivedWorkspaceName(page)).toHaveText("Receipt export", { timeout: 60_000 });
+    await unarchiveButton(page).click();
+    await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
   });
 
   test("a phone closes the sidebar to show the archived workspace that was tapped", async ({
