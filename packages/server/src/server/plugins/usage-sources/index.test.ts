@@ -3337,3 +3337,170 @@ test("grace-deadline timer promotes and announces a sustained error even when no
     vi.useRealTimers();
   }
 });
+
+test("grace-deadline timer still promotes and announces when retryAt precedes the 30m deadline and no poll runs", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let nextResult: unknown = {
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+    };
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000);
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async () => [{ key: "work", input: "work" }],
+      fetch: async () => nextResult,
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    await registry.listReports();
+    vi.advanceTimersByTime(5 * MIN);
+    // First-strike retry 6m out (< 30m grace window), then no polls arrive.
+    const retryAt = new Date(Date.now() + 6 * MIN).toISOString();
+    nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+    const [deferred] = await registry.listReports();
+    expect(deferred?.report.status).toBe("available");
+
+    vi.advanceTimersByTime(30 * MIN);
+    expect(announced).toHaveLength(1);
+    expect(announced[0]?.report).toEqual({
+      status: "error",
+      error: "Rate limited by Claude.",
+      retryAt,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an empty offline discovery miss is retried once online discovery identifies the account", async () => {
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  let verifiedOnline = false;
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1"
+          ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+          : null,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) => {
+      if (scope.kind === "session" && scope.offline && !verifiedOnline) return [];
+      return [{ key: "new-acct", input: "new-acct" }];
+    },
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+    }),
+  });
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+
+  // Initial host poll caches the new account; simulate offline miss before online verification.
+  await registry.listReports();
+  await registry.observeUsage("agent-1", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 40, remainingPct: 60, tone: "ok" }],
+  });
+  expect(announced).toEqual([]);
+
+  // Once online discovery verifies the token, the next live observation from the same agent succeeds.
+  verifiedOnline = true;
+  now += 60_000;
+  await registry.observeUsage("agent-1", {
+    sourceId: "claude",
+    windows: [
+      { id: "five_hour", label: "Session", usedPct: 90, remainingPct: 10, tone: "warning" },
+    ],
+  });
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "claude:new-acct",
+    report: { status: "available", windows: [{ id: "five_hour", usedPct: 90 }] },
+  });
+});
+
+test("an agent login's promoted error does not broadcast over a healthy multi-login host report for the same account", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let loginAFailing = false;
+    const registry = new UsageSourceRegistry(
+      () => Date.now(),
+      300_000,
+      { warn: () => {} },
+      {
+        hasAgent: (id) => id === "agent-1",
+        usageSession: (id) =>
+          id === "agent-1"
+            ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+            : null,
+      },
+    );
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async (scope) =>
+        scope.kind === "global"
+          ? [
+              { key: "acct", input: "login-a", harness: "Claude" },
+              { key: "acct", input: "login-b", harness: "Pi" },
+            ]
+          : [{ key: "acct", input: "login-a", harness: "Claude" }],
+      fetch: async (input) => {
+        if (input === "login-a" && loginAFailing) {
+          return {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: new Date(Date.now() + 60 * MIN).toISOString(),
+          };
+        }
+        return {
+          status: "available",
+          windows: [
+            { id: "five_hour", label: "Session", usedPct: 20, remainingPct: 80, tone: "ok" },
+          ],
+        };
+      },
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    // Seed both host (login-a + login-b) and agent (login-a only) caches while healthy.
+    await registry.listReports();
+    await registry.listReports({ agentId: "agent-1" });
+
+    // Login A starts failing; host falls back to Login B (healthy), agent enters cooldown.
+    vi.advanceTimersByTime(5 * MIN);
+    loginAFailing = true;
+    const [hostReport] = await registry.listReports();
+    const [agentReport] = await registry.listReports({ agentId: "agent-1" });
+    expect(hostReport?.report.status).toBe("available");
+    expect(hostReport?.refreshDeferred).toBeUndefined();
+    expect(agentReport?.report.status).toBe("available");
+    expect(agentReport?.refreshDeferred).toBeDefined();
+
+    // After 30m, agent's grace timer promotes agent's cache entry to error, but must NOT broadcast
+    // an error that would clobber the healthy host report.
+    vi.advanceTimersByTime(30 * MIN);
+    expect(announced).toEqual([]);
+    const [agentAfterGrace] = await registry.listReports({ agentId: "agent-1" });
+    expect(agentAfterGrace?.report.status).toBe("error");
+  } finally {
+    vi.useRealTimers();
+  }
+});

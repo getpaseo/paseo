@@ -268,12 +268,24 @@ export class UsageSourceRegistry {
         offline: true,
       },
     });
+    const entry = { sessionKey: session.sessionKey, reports };
     if (!bySource) {
       bySource = new Map();
       this.observedAgents.set(agentId, bySource);
     }
-    bySource.set(sourceId, { sessionKey: session.sessionKey, reports });
-    return reports;
+    bySource.set(sourceId, entry);
+    try {
+      const resolved = await reports;
+      // Retry empty offline discovery results (e.g. rotated token before next online discovery)
+      // instead of caching the miss for the rest of the agent session.
+      if (resolved.size === 0 && bySource.get(sourceId) === entry) {
+        bySource.delete(sourceId);
+      }
+      return resolved;
+    } catch (error) {
+      if (bySource.get(sourceId) === entry) bySource.delete(sourceId);
+      throw error;
+    }
   }
 
   private mergeObservation(id: string, observation: UsageObservation): void {
@@ -300,9 +312,19 @@ export class UsageSourceRegistry {
         const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
         this.cache.set(cacheKey, { ...cached, entry: next });
         this.successful.set(cacheKey, lastSuccessful);
-        this.announce(next);
+        if (!this.hasHealthyCacheForId(id, cacheKey)) this.announce(next);
       }
     }
+  }
+
+  private hasHealthyCacheForId(id: string, excludeCacheKey: string): boolean {
+    for (const [key, cached] of this.cache) {
+      if (key === excludeCacheKey || cached.entry.id !== id) continue;
+      if (cached.entry.report.status === "available" && !cached.entry.refreshDeferred) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private promoteCachedIfGraceElapsed(
@@ -345,7 +367,6 @@ export class UsageSourceRegistry {
     const activeBackoff = this.backoff.get(cacheKey);
     if (!activeBackoff) return;
     const graceExpiresAt = activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS;
-    if (graceExpiresAt >= activeBackoff.retryAt) return;
     const delay = Math.max(0, graceExpiresAt - this.now());
     const timer = setTimeout(() => {
       this.backoffTimers.delete(cacheKey);
@@ -353,7 +374,9 @@ export class UsageSourceRegistry {
       if (!cached) return;
       const now = this.now();
       const updated = this.promoteCachedIfGraceElapsed(cacheKey, cached, now);
-      if (updated !== cached) this.announce(updated.entry);
+      if (updated !== cached && !this.hasHealthyCacheForId(updated.entry.id, cacheKey)) {
+        this.announce(updated.entry);
+      }
     }, delay);
     timer.unref?.();
     this.backoffTimers.set(cacheKey, timer);
