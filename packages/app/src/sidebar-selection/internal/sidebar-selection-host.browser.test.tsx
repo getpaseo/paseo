@@ -447,6 +447,34 @@ describe("sidebar workspace row presses on the docked sidebar", () => {
     expect(navigatedKeys).toEqual(["srv:a", "srv:a"]);
   });
 
+  it("leaves a Cmd/Ctrl press to open on release", () => {
+    // react-native-web starts a press for Cmd (macOS) but not for Ctrl, so the router is driven
+    // directly to cover the platform where the modifier press does reach it.
+    const calls: string[] = [];
+    let router: ReturnType<typeof useWorkspaceSelectionPress> | null = null;
+    function RouterProbe() {
+      router = useWorkspaceSelectionPress({
+        workspaceKey: "srv:a",
+        onNavigate: () => calls.push("navigate"),
+        onNavigatePressIn: () => {
+          calls.push("navigate on press-in");
+          return true;
+        },
+      });
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => root?.render(<RouterProbe />));
+
+    const modFlag = MOD_KEY === "Meta" ? "metaKey" : "ctrlKey";
+    const modPress = { nativeEvent: { type: "mousedown", [modFlag]: true } } as never;
+    act(() => router?.onPressIn(modPress));
+    act(() => router?.onPress(modPress));
+    expect(calls).toEqual(["navigate"]);
+  });
+
   it("opens the row from the keyboard on release", async () => {
     mountHost(["a", "b"].map(makeEntry));
     dockSidebar();

@@ -25,10 +25,10 @@ interface WorkspaceSelectionPressInput {
  *   or Cmd/Ctrl+clicks toggle one row without navigating.
  *
  * - A plain press-in outside select mode offers the row's `onNavigatePressIn` first, so a docked
- *   sidebar can open the row on mouse-down. Shift and select-mode presses never reach it. The
- *   release of a press that already opened the row does nothing, whatever modifiers are held by
- *   then. Cmd/Ctrl+click starts no press, so it is never that release and a press that ended away
- *   from its row cannot swallow it.
+ *   sidebar can open the row on mouse-down. Shift, Cmd/Ctrl and select-mode presses never reach
+ *   it. The release of a press that already opened the row does nothing, except that a Cmd/Ctrl
+ *   release still navigates: react-native-web gives Ctrl+click no press-in, so a press that ended
+ *   away from its row would otherwise leave a flag that swallows the next Ctrl+click.
  *
  * Selecting presses never consult the row's long-press flag. They never arm the long-press
  * gesture, a native long press already cancels the press, and react-native-web gives Ctrl+click
@@ -71,7 +71,8 @@ export function useWorkspaceSelectionPress({
         return;
       }
       if (!isSelectionMode) {
-        openedOnPressDown.current = onNavigatePressIn?.(event) ?? false;
+        // Cmd/Ctrl+click is the peek-and-roll gesture: it opens on release, as it always has.
+        openedOnPressDown.current = !modifiers.mod && (onNavigatePressIn?.(event) ?? false);
         onPressIn?.(event);
       }
     },
