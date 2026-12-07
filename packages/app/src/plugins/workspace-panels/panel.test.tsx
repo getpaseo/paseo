@@ -303,6 +303,14 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
       });
     });
     expect(mounted.container.textContent).toBe("a1|7|c2|2");
+
+    await act(async () => {
+      useSessionStore.getState().setAgents(SERVER_ID, new Map());
+      pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+
+    expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
   });
 
   it("shows unavailable when a restored tab target fails the current params schema", async () => {
@@ -363,12 +371,15 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
       }};
     })`);
 
-    pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
-
     const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
     const opened = layout.open({ panelId: "decision" });
     const mounted = mountTab(opened.tabId);
     await mounted.render();
+
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
 
     const allow = mounted.container.querySelector('[data-testid="plugin-panel-execution-allow"]');
     expect(allow).toBeInstanceOf(HTMLElement);

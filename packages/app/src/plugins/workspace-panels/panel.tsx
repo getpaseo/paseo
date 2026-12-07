@@ -192,6 +192,9 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
     pluginExecutionApprovals.setDecision(serverId, target.pluginId, "approved");
   }, [serverId, target.pluginId]);
 
+  if (!workspaceExists || (target.context === "agent" && !agentExists)) {
+    return <PluginPanelUnavailable />;
+  }
   if (decision === "declined") {
     return (
       <View style={styles.unavailable}>
@@ -204,14 +207,11 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       </View>
     );
   }
-  if (!plugin || !contribution || !workspaceExists) {
+  if (!plugin || !contribution) {
     return <PluginPanelUnavailable />;
   }
   if (!client) {
     return <PluginPanelUnavailable message="Plugin host is offline." />;
-  }
-  if (contribution.context === "agent" && !agentExists) {
-    return <PluginPanelUnavailable />;
   }
 
   return (
