@@ -46,10 +46,10 @@ async function readWindowPixel({ page, evaluateMain, point, screenshotPath }) {
   );
 }
 
-async function expectPaintedAboveRedPage(input, label) {
+async function expectPaintedAbovePage(input, label, colorWithoutIt) {
   await expect
     .poll(() => readWindowPixel(input), { message: `${label} is hidden behind the web page` })
-    .not.toEqual(PAGE_RED);
+    .not.toEqual(colorWithoutIt);
 }
 
 async function expectBrowserTakesPointer(page, browserId) {
@@ -158,7 +158,7 @@ export async function runBrowserTabDragRegression({
       x: surfaceBounds.x + surfaceBounds.width * 0.75,
       y: surfaceBounds.y + surfaceBounds.height * 0.8,
     };
-    await expectPaintedAboveRedPage(
+    await expectPaintedAbovePage(
       {
         page,
         evaluateMain,
@@ -166,15 +166,18 @@ export async function runBrowserTabDragRegression({
         screenshotPath: path.join(artifactDir, "tab-drag-over-browser.png"),
       },
       "the drop highlight",
+      PAGE_RED,
     );
     const untouchedPoint = { x: surfaceBounds.x + surfaceBounds.width * 0.25, y: highlightPoint.y };
     await expect
       .poll(() => readWindowPixel({ page, evaluateMain, point: untouchedPoint }))
       .toEqual(PAGE_RED);
     const ghost = await boundsOf(page.getByTestId("workspace-tab-drag-ghost"), "drag ghost");
-    await expectPaintedAboveRedPage(
+    // The ghost sits on the highlight, so compare with the highlight's color, not the page's.
+    await expectPaintedAbovePage(
       { page, evaluateMain, point: { x: ghost.x + 4, y: ghost.y + ghost.height / 2 } },
       "the dragged tab",
+      await readWindowPixel({ page, evaluateMain, point: highlightPoint }),
     );
     expect(
       await readGuestJson(call, browserId, "() => window.__dragPointerEvents"),
@@ -186,6 +189,10 @@ export async function runBrowserTabDragRegression({
     await expect(rails).toHaveCount(2);
     await expect(rails.last().getByTestId(`workspace-tab-agent_${agentId}`)).toBeVisible();
     await expectBrowserTakesPointer(page, browserId);
+    expect(
+      await readGuestJson(call, browserId, "() => window.__dragPointerEvents"),
+      "the web page received the release that ended the tab drag",
+    ).not.toContain("pointerup");
 
     // Dropping in the middle of the page moves the tab back and leaves one pane.
     await startTabDrag(page, agentTab);
