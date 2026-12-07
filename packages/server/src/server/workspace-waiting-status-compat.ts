@@ -5,7 +5,7 @@ function withoutWaiting(workspace: WorkspaceDescriptorPayload): WorkspaceDescrip
 }
 
 /**
- * COMPAT(workspaceWaitingStatus): added in v0.19.3, remove after 2027-06-06 once client floor >= v0.19.3.
+ * COMPAT(workspaceWaitingStatus): added in v0.21.0, remove after 2027-06-06 once client floor >= v0.21.0.
  *
  * Older clients reject a workspace whose `status` is "waiting" and drop it from lists and updates.
  * They showed this state as "running" before it had its own value, so they get "running".
