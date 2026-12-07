@@ -363,36 +363,40 @@ test("Windows taskkill failure falls back to killing the child", async () => {
         return true;
       },
     };
+    const calls: unknown[] = [];
     const exec: typeof execCommand = async (command, args, options) => {
-      expect([command, args, options]).toEqual([
-        "taskkill.exe",
-        ["/PID", "123", "/T", "/F"],
-        { shell: false, timeout: 5000 },
-      ]);
+      calls.push([command, args, options]);
       throw Object.assign(new Error("child already exited"), { code: 1 });
     };
     await expect(
       terminateProcessWith(child, "SIGTERM", { platform: "win32", exec }),
     ).resolves.toBeUndefined();
+    expect(calls).toEqual([
+      ["taskkill.exe", ["/PID", "123", "/T", "/F"], { shell: false, timeout: 5000 }],
+    ]);
     expect(signals).toEqual(["SIGTERM"]);
   }
 });
 
 test("Windows termination skips a child that already exited", async () => {
+  const calls: string[] = [];
   const child = {
     pid: 123,
     exitCode: 0,
     signalCode: null,
     kill: () => {
+      calls.push("kill");
       throw new Error("unexpected kill");
     },
   };
   const exec: typeof execCommand = async () => {
+    calls.push("taskkill");
     throw new Error("unexpected taskkill");
   };
   await expect(
     terminateProcessWith(child, "SIGKILL", { platform: "win32", exec }),
   ).resolves.toBeUndefined();
+  expect(calls).toEqual([]);
 });
 
 test.runIf(process.platform === "win32")(
