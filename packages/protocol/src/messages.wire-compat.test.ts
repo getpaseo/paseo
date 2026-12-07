@@ -217,6 +217,64 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("rewind operations are opt-in and older fetch responses still parse", () => {
+    expect(
+      WSHelloMessageSchema.parse({
+        type: "hello",
+        clientId: "capable-client",
+        clientType: "mobile",
+        protocolVersion: 1,
+        capabilities: { timeline_rewind_operations: true },
+      }).capabilities,
+    ).toEqual({ timeline_rewind_operations: true });
+
+    const rewind = {
+      type: "agent.timeline.rewind",
+      payload: {
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(rewind)).toEqual(rewind);
+
+    const page = {
+      requestId: "fetch-1",
+      agentId: "agent-1",
+      agent: null,
+      direction: "after",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 14, nextSeq: 15 },
+      startCursor: { epoch: "epoch-1", seq: 13 },
+      endCursor: { epoch: "epoch-1", seq: 14 },
+      hasOlder: true,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+    const withRetirements = { ...page, retirements: [{ seq: 12, retireFromSeq: 7 }] };
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "fetch_agent_timeline_response",
+        payload: withRetirements,
+      }),
+    ).toMatchObject({ payload: { retirements: [{ seq: 12, retireFromSeq: 7 }] } });
+    // A daemon before rewind operations sends no retirements.
+    const older = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: page,
+    });
+    expect(older.type === "fetch_agent_timeline_response" && older.payload.retirements).toBe(
+      undefined,
+    );
+  });
+
   test("server info strips unknown legacy features while accepting former turn identity", () => {
     const parsed = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
@@ -573,6 +631,29 @@ test("usage login errors are additive and older reports still parse", () => {
   expect(SessionOutboundMessageSchema.parse(oldMessage)).toEqual(oldMessage);
   expect(SessionOutboundMessageSchema.parse(newMessage)).toEqual(newMessage);
   expect(legacy.parse(newMessage)).toEqual(oldMessage);
+
+  // A failure's retry time is additive: older clients still see the failure and its text.
+  const rateLimited = {
+    status: "error",
+    error: "Rate limited by Claude. Try again in 5m.",
+    retryAt: "2026-10-05T00:05:00.000Z",
+  };
+  const retryMessage = {
+    ...oldMessage,
+    payload: {
+      ...oldMessage.payload,
+      report: {
+        ...entry,
+        report: rateLimited,
+        loginErrors: [{ harness: "Claude", report: rateLimited }],
+      },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(retryMessage)).toEqual(retryMessage);
+  expect(legacy.parse(retryMessage).payload.report.report).toEqual({
+    status: "error",
+    error: rateLimited.error,
+  });
 });
 
 test("usage entries accept older failures and additive successful snapshots", () => {
@@ -798,5 +879,82 @@ describe("provider metrics", () => {
         turnMetrics: [{ label: "Cache", value: "82%", tone: "sparkly" }],
       }).success,
     ).toBe(false);
+  });
+
+  test("send_agent_message_response accepts messageId while older apps ignore it", () => {
+    const withMessageId = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-1",
+        agentId: "agent-1",
+        accepted: true,
+        deliveryStatus: "queued" as const,
+        messageId: "msg-1",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
+
+    const legacyPayload = z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      deliveryStatus: z.literal("queued").optional(),
+      error: z.string().nullable(),
+    });
+    expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
+  });
+});
+
+describe("daemon tools config wire compatibility", () => {
+  const baseConfig = {
+    mcp: { enabled: true, injectIntoAgents: true },
+    browserTools: { enabled: false },
+  };
+  const tools = {
+    enabled: true,
+    groups: {
+      orchestration: true,
+      schedules: true,
+      changeRequests: true,
+      browser: false,
+    },
+  };
+
+  test("new apps read daemon.tools and daemonToolsConfig feature from a new daemon", () => {
+    const parsed = MutableDaemonConfigSchema.parse({ ...baseConfig, tools });
+    expect(parsed.tools).toEqual(tools);
+
+    const serverInfo = ServerInfoStatusPayloadSchema.parse({
+      status: "server_info",
+      serverId: "srv_1",
+      features: { daemonToolsConfig: true },
+    });
+    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
+  });
+
+  test("new apps accept configs from older daemons that omit tools and daemonToolsConfig", () => {
+    const parsed = MutableDaemonConfigSchema.parse(baseConfig);
+    expect(parsed.tools).toBeUndefined();
+    expect(parsed.mcp.injectIntoAgents).toBe(true);
+    expect(parsed.browserTools.enabled).toBe(false);
+  });
+
+  test("patches accept both unified tools patches and legacy mcp/browserTools patches", () => {
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        tools: { enabled: false, groups: { browser: true } },
+      }).tools,
+    ).toEqual({ enabled: false, groups: { browser: true } });
+
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: true },
+      }),
+    ).toMatchObject({
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: true },
+    });
   });
 });

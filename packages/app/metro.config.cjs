@@ -17,7 +17,26 @@ const customWebPlatform = (process.env.PASEO_WEB_PLATFORM ?? "")
   .toLowerCase();
 
 const config = getDefaultConfig(projectRoot);
-config.cacheVersion = isWatchdogBuild ? "watchdog" : "standard";
+if (!config.resolver.assetExts.includes("woff2")) {
+  config.resolver.assetExts.push("woff2");
+}
+// The suffix invalidates transform caches written before inline requires.
+config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires`;
+
+// Inline requires: a named, default or namespace import becomes a `require` at each use, so a
+// module evaluates when the code that uses it first runs, not when the bundle loads. Cold start
+// then evaluates what the first screen renders instead of the whole app. A bare `import "x"`
+// stays eager and in source order; `index.ts` lists the startup side effects that way. A
+// module whose only purpose is an import-time side effect stops running once nothing
+// references it: start that work explicitly from `index.ts`.
+const getDefaultTransformOptions = config.transformer.getTransformOptions;
+config.transformer.getTransformOptions = async (...args) => {
+  const options = await getDefaultTransformOptions(...args);
+  return {
+    ...options,
+    transform: { ...options.transform, inlineRequires: true },
+  };
+};
 const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 
 // Keep app exports deterministic across dev machines and CI. Metro's Watchman

@@ -97,6 +97,20 @@ try {
     assert.strictEqual(inspectedJson.target.config.model, "gpt-5.4");
     assert.strictEqual(inspectedJson.target.config.thinkingOptionId, "high");
 
+    const updated = await ctx.paseo([
+      "schedule",
+      "update",
+      createdJson.id,
+      "--model",
+      "gpt-5.4-mini",
+      "--json",
+    ]);
+    assert.strictEqual(updated.exitCode, 0, updated.stderr);
+    assert.deepStrictEqual(JSON.parse(updated.stdout).target.config, {
+      ...inspectedJson.target.config,
+      model: "gpt-5.4-mini",
+    });
+
     const deleted = await ctx.paseo(["schedule", "delete", createdJson.id, "--json"]);
     assert.strictEqual(deleted.exitCode, 0, deleted.stderr);
     console.log("schedule provider/model syntax works\n");
@@ -293,6 +307,24 @@ try {
     assert.strictEqual(created.exitCode, 0, created.stderr);
     const createdJson = JSON.parse(created.stdout);
     assert.strictEqual(createdJson.target, "agent:0000000");
+
+    const human = await ctx.paseo(["schedule", "ls"]);
+    assert.strictEqual(human.exitCode, 0, human.stderr);
+    assert.match(human.stderr, /1 hidden.*--all/);
+
+    const alias = await ctx.paseo(["--format", "cli", "schedule", "ls"]);
+    assert.strictEqual(alias.exitCode, 0, alias.stderr);
+    assert.match(alias.stderr, /1 hidden.*--all/);
+
+    const all = await ctx.paseo(["schedule", "ls", "--all", "--json"]);
+    assert.strictEqual(all.exitCode, 0, all.stderr);
+    assert(
+      JSON.parse(all.stdout).some(
+        (row: { id: string; target: string }) =>
+          row.id === createdJson.id && row.target === createdJson.target,
+      ),
+      all.stdout,
+    );
 
     const deleted = await ctx.paseo(["schedule", "delete", createdJson.id, "--json"]);
     assert.strictEqual(deleted.exitCode, 0, deleted.stderr);

@@ -15,6 +15,8 @@ export interface WorktreeArchiveResult {
   name: string;
   status: "archived";
   removedAgents: string[];
+  removedDirectory?: boolean;
+  directoryLeftBehind?: { path: string; reason: string };
 }
 
 /** Schema for archive command output */
@@ -23,6 +25,8 @@ export const archiveSchema: OutputSchema<WorktreeArchiveResult> = {
   columns: [
     { header: "NAME", field: "name" },
     { header: "STATUS", field: "status" },
+    { header: "RETAINED PATH", field: (item) => item.directoryLeftBehind?.path },
+    { header: "REASON", field: (item) => item.directoryLeftBehind?.reason },
     {
       header: "REMOVED AGENTS",
       field: (item) => (item.removedAgents.length > 0 ? item.removedAgents.join(", ") : "-"),
@@ -33,6 +37,7 @@ export const archiveSchema: OutputSchema<WorktreeArchiveResult> = {
 export interface WorktreeArchiveOptions extends CommandOptions {
   host?: string;
   cwd?: string;
+  force?: boolean;
 }
 
 export type WorktreeArchiveCommandResult = SingleResult<WorktreeArchiveResult>;
@@ -78,40 +83,12 @@ export async function runArchiveCommandWithDeps(
   }
 
   try {
-    // Get the list of worktrees first to resolve the name
-    const listResponse = await client.getPaseoWorktreeList({ cwd });
-
-    if (listResponse.error) {
-      const error: CommandError = {
-        code: "WORKTREE_LIST_FAILED",
-        message: `Failed to list worktrees: ${listResponse.error.message}`,
-      };
-      throw error;
-    }
-
-    // Find the worktree by name or branch
-    const worktree = listResponse.worktrees.find((wt) => {
-      const name = path.basename(wt.worktreePath);
-      return name === nameArg || wt.branchName === nameArg;
-    });
-
-    if (!worktree) {
-      const error: CommandError = {
-        code: "WORKTREE_NOT_FOUND",
-        message: `Worktree not found: ${nameArg}`,
-        details: 'Use "paseo worktree ls" to list available worktrees',
-      };
-      throw error;
-    }
-
-    // Archive the worktree. scope:"worktree" archives every active workspace on
-    // the directory and then removes the directory (Paseo-owned gated).
+    const worktreePath = await resolveWorktreePath(client, cwd, nameArg);
     const response = await client.archivePaseoWorktree({
-      worktreePath: worktree.worktreePath,
+      worktreePath,
       scope: "worktree",
+      force: options.force,
     });
-
-    await client.close();
 
     if (response.error) {
       const error: CommandError = {
@@ -121,7 +98,7 @@ export async function runArchiveCommandWithDeps(
       throw error;
     }
 
-    const worktreeName = path.basename(worktree.worktreePath) || nameArg;
+    const worktreeName = basename(worktreePath) || nameArg;
 
     return {
       type: "single",
@@ -129,12 +106,12 @@ export async function runArchiveCommandWithDeps(
         name: worktreeName,
         status: "archived",
         removedAgents: response.removedAgents ?? [],
+        removedDirectory: response.removedDirectory,
+        directoryLeftBehind: response.directoryLeftBehind,
       },
       schema: archiveSchema,
     };
   } catch (err) {
-    await client.close().catch(() => {});
-
     // Re-throw CommandError as-is
     if (err && typeof err === "object" && "code" in err) {
       throw err;
@@ -146,5 +123,45 @@ export async function runArchiveCommandWithDeps(
       message: `Failed to archive worktree: ${message}`,
     };
     throw error;
+  } finally {
+    await client.close().catch(() => {});
   }
+}
+
+async function resolveWorktreePath(
+  client: DaemonClient,
+  cwd: string,
+  name: string,
+): Promise<string> {
+  if (path.posix.isAbsolute(name) || path.win32.isAbsolute(name)) return name;
+
+  const listResponse = await client.getPaseoWorktreeList({ cwd });
+
+  if (listResponse.error) {
+    const error: CommandError = {
+      code: "WORKTREE_LIST_FAILED",
+      message: `Failed to list worktrees: ${listResponse.error.message}`,
+    };
+    throw error;
+  }
+
+  const worktree = listResponse.worktrees.find(
+    (entry) => basename(entry.worktreePath) === name || entry.branchName === name,
+  );
+
+  if (!worktree) {
+    const error: CommandError = {
+      code: "WORKTREE_NOT_FOUND",
+      message: `Worktree not found: ${name}`,
+      details: 'Use "paseo worktree ls" to list available worktrees',
+    };
+    throw error;
+  }
+  return worktree.worktreePath;
+}
+
+function basename(worktreePath: string): string {
+  return path.posix.isAbsolute(worktreePath)
+    ? path.posix.basename(worktreePath)
+    : path.win32.basename(worktreePath);
 }

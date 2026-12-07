@@ -83,23 +83,6 @@ vi.mock("react-native", async (importOriginal) => {
   };
 });
 
-vi.mock("lucide-react-native", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("lucide-react-native")>();
-  const icon = (name: string) => {
-    const Icon = () => React.createElement("span", { "data-icon": name });
-    Icon.displayName = name;
-    return Icon;
-  };
-  return {
-    ...actual,
-    ChevronRight: icon("ChevronRight"),
-    MoreVertical: icon("MoreVertical"),
-    ExternalLink: icon("ExternalLink"),
-    Pencil: icon("Pencil"),
-    FolderGit2: icon("FolderGit2"),
-  };
-});
-
 vi.mock("expo-router", () => ({
   router: { push },
 }));

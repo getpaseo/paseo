@@ -1,21 +1,15 @@
 /**
- * The command center's tabs, in the order Tab walks them. All shows every kind of result; each
- * other tab shows one kind.
+ * The command center's root tabs, in the order Tab walks them. All shows every kind of top-level
+ * result; Workspaces and Actions focus on one kind. Scoped lists like Search files and Switch
+ * model open as sub-lists rather than tabs.
  */
-const COMMAND_CENTER_TABS = ["all", "workspaces", "files", "actions"] as const;
+const COMMAND_CENTER_TABS = ["all", "workspaces", "actions"] as const;
 
 export type CommandCenterTab = (typeof COMMAND_CENTER_TABS)[number];
 
-/**
- * The tabs on offer, in the order Tab walks them. Files searches the open workspace, so it is
- * offered only when a workspace is open; without one, All lists no files either.
- */
-export function availableCommandCenterTabs(context: {
-  hasWorkspace: boolean;
-}): readonly CommandCenterTab[] {
-  return context.hasWorkspace
-    ? COMMAND_CENTER_TABS
-    : COMMAND_CENTER_TABS.filter((tab) => tab !== "files");
+/** The tabs on offer, in the order Tab walks them. */
+export function availableCommandCenterTabs(): readonly CommandCenterTab[] {
+  return COMMAND_CENTER_TABS;
 }
 
 /** The tab to show for a requested one: itself when on offer, otherwise All. */

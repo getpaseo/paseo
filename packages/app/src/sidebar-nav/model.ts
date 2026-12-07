@@ -53,14 +53,14 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
 }
 
 /**
- * Shortcut action ids (`resolveShortcutKeysForAction`) for the builtins that have one.
+ * Action ids whose shortcut badge the builtins show, for the builtins that have one.
  * Both the sidebar row and the Appearance settings row read the badge from here so the
  * two never disagree about which shortcut belongs to which item.
  */
 const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
-  "new-workspace": "new-workspace",
+  "new-workspace": "paseo/workspace.new",
   history: null,
-  search: "toggle-command-center",
+  search: "paseo/command-center.toggle",
   schedules: null,
   usage: null,
 };
