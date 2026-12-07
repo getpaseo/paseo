@@ -155,6 +155,26 @@ describe("GPUI release babel config", () => {
     expect(code).not.toContain("rotatorStyles)");
   });
 
+  test("subscribes and resolves saved module-level styles such as headerIconSlotStyle across imports", () => {
+    const code = transformReleaseModule(
+      `
+      import React from "react";
+      import { View } from "react-native";
+      import { headerIconSlotStyle } from "./header-toggle-button";
+
+      export function HeaderIconBadge({ children }: { children: React.ReactNode }) {
+        return <View style={headerIconSlotStyle.slot}>{children}</View>;
+      }
+    `,
+      "../src/components/headers/header-icon-badge.tsx",
+    );
+
+    expect(code).toContain("__useStyleSubscription");
+    expect(code).toContain("__resolveStyle");
+    expect(code).toMatch(/__useStyleSubscription\)\(.*headerIconSlotStyle/);
+    expect(code).toMatch(/__resolveStyle\)\(.*headerIconSlotStyle\.slot\)/);
+  });
+
   test("leaves plain non-unistyles files untouched", () => {
     const code = transformReleaseModule(`
       import React from "react";

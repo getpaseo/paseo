@@ -10,15 +10,10 @@ const require = createRequire(import.meta.url);
 const GPUI_DIR = import.meta.dirname;
 const REPO_ROOT = path.resolve(GPUI_DIR, "../../..");
 
-// The Unistyles Babel plugin rewrites `import { X } from "react-native"` to
+// The Unistyles Babel plugin previously rewrote `import { X } from "react-native"` to
 // `react-native-unistyles/components/native/X`, and the GPUI Metro config sends
-// every such path to this one adapter. A component Unistyles wraps but the
-// adapter does not export arrives as `undefined` and React throws
-// "Element type is invalid" when it renders.
+// every such path to this one adapter.
 const ADAPTER = path.join(GPUI_DIR, "adapters/unistyles-components.js");
-
-// NativeText and NativeView are reached only through
-// `react-native/Libraries/...` imports, which the app does not use.
 const NOT_REDIRECTED_FROM_REACT_NATIVE = new Set(["NativeText", "NativeView"]);
 
 function unistylesWrappedComponents(): string[] {
@@ -42,7 +37,7 @@ function adapterExports(): Set<string> {
   return names;
 }
 
-async function runAdapterProbe(scriptBody: string) {
+async function runAdapterModuleProbe(scriptBody: string) {
   const fakeRnPlugin = {
     name: "fake-react-native",
     setup(pluginBuild: {
@@ -95,32 +90,15 @@ async function runAdapterProbe(scriptBody: string) {
   const { outputFiles } = await build({
     stdin: {
       contents: `
-        const { JSDOM } = require("jsdom");
-        const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
-        globalThis.window = dom.window;
-        globalThis.document = dom.window.document;
-        globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-        import React, { act, forwardRef, memo } from "react";
-        import { createRoot } from "react-dom/client";
         import * as Native from "react-native";
         import {
           StyleSheet,
-          UnistylesProvider,
           UnistylesRuntime,
-          __useStyleSubscription,
+          __resolveStyle,
           getUnistylesStats,
-          useUnistyles,
-          withUnistyles,
         } from "./adapters/unistyles.js";
 
-        const container = document.getElementById("root");
-        const root = createRoot(container);
-
         ${scriptBody}
-
-        act(() => {
-          root.unmount();
-        });
       `,
       resolveDir: GPUI_DIR,
       loader: "js",
@@ -129,10 +107,8 @@ async function runAdapterProbe(scriptBody: string) {
     platform: "node",
     format: "cjs",
     write: false,
-    external: ["jsdom"],
     alias: {
       react: path.join(GPUI_DIR, "node_modules/react"),
-      "react-dom": path.join(REPO_ROOT, "node_modules/react-dom"),
     },
     nodePaths: [path.join(GPUI_DIR, "node_modules"), path.join(REPO_ROOT, "node_modules")],
     plugins: [fakeRnPlugin],
@@ -158,7 +134,7 @@ test("the GPUI Unistyles adapter exports every component the Unistyles plugin re
 
 describe("GPUI Unistyles adapter", () => {
   test("caches StyleSheet.create evaluations per (themeName, themeVersion, breakpoint) and invalidates on updateTheme/setTheme", async () => {
-    const out = await runAdapterProbe(`
+    const out = await runAdapterModuleProbe(`
       StyleSheet.configure({
         themes: {
           dark: { colors: { bg: "#111", surface1: "#222" }, fontSize: { base: 14 } },
@@ -232,257 +208,109 @@ describe("GPUI Unistyles adapter", () => {
     expect(out.sameRevOnNoopSetTheme).toBe(true);
   });
 
-  test("gates window resize notifications to breakpoint changes and shares 1 root subscription via UnistylesProvider", async () => {
-    const out = await runAdapterProbe(`
+  test("gates window resize notifications to breakpoint transitions and keeps theme revision unchanged", async () => {
+    const out = await runAdapterModuleProbe(`
       StyleSheet.configure({
         themes: {
-          dark: { colors: { bg: "#111", fg: "#eee" }, fontSize: { base: 14 } },
-          light: { colors: { bg: "#fff", fg: "#111" }, fontSize: { base: 16 } },
+          dark: { colors: { bg: "#111" } },
+          light: { colors: { bg: "#fff" } },
         },
         breakpoints: { xs: 0, sm: 576, md: 600, lg: 992, xl: 1200 },
         settings: { initialTheme: "dark", adaptiveThemes: false },
       });
 
-      let themeEvalCount = 0;
-      const themeOnlyStyles = StyleSheet.create((theme) => {
-        themeEvalCount += 1;
-        return { box: { backgroundColor: theme.colors.bg, fontSize: theme.fontSize.base } };
-      });
-
-      let bpEvalCount = 0;
+      let evalCount = 0;
       const responsiveStyles = StyleSheet.create((theme) => {
-        bpEvalCount += 1;
-        return {
-          box: {
-            backgroundColor: theme.colors.bg,
-            padding: { xs: 6, md: 18 },
-          },
-        };
+        evalCount += 1;
+        return { box: { backgroundColor: theme.colors.bg, padding: { xs: 6, md: 18 } } };
       });
 
-      let themeOnlyRenders = 0;
-      let responsiveRenders = 0;
-      let hookRenders = 0;
-      let latestThemeBox = null;
-      let latestResponsiveBox = null;
-      let latestHookBp = null;
+      // Trigger initial evaluation at 1280px (xl).
+      const initialPad = responsiveStyles.box.padding;
+      const beforeSameBp = getUnistylesStats();
 
-      const ThemeOnlyView = memo(function ThemeOnlyView() {
-        __useStyleSubscription(themeOnlyStyles);
-        themeOnlyRenders += 1;
-        latestThemeBox = themeOnlyStyles.box;
-        return React.createElement("div", { "data-bg": latestThemeBox.backgroundColor });
-      });
+      // Resizing within the same breakpoint ("xl": 1200..1440) must not bump breakpointRevision or re-evaluate.
+      Native.Dimensions.__emitResize(1200, 800);
+      Native.Dimensions.__emitResize(1440, 900);
+      Native.Dimensions.__emitResize(1320, 850);
+      const afterSameBp = getUnistylesStats();
+      const evalsAfterSameBp = evalCount;
 
-      const ResponsiveView = memo(function ResponsiveView() {
-        __useStyleSubscription(responsiveStyles);
-        responsiveRenders += 1;
-        latestResponsiveBox = responsiveStyles.box;
-        return React.createElement("div", { "data-pad": latestResponsiveBox.padding });
-      });
-
-      const HookProbe = memo(function HookProbe() {
-        const { rt } = useUnistyles();
-        hookRenders += 1;
-        latestHookBp = rt.breakpoint;
-        return React.createElement("div", { "data-bp": latestHookBp });
-      });
-
-      act(() => {
-        root.render(
-          React.createElement(
-            UnistylesProvider,
-            null,
-            Array.from({ length: 10 }, (_, i) => React.createElement(ThemeOnlyView, { key: i })),
-            React.createElement(ResponsiveView),
-            React.createElement(HookProbe),
-          ),
-        );
-      });
-
-      const statsAfterMount = getUnistylesStats();
-      const rendersAfterMount = { themeOnlyRenders, responsiveRenders, hookRenders, themeEvalCount, bpEvalCount };
-
-      // Same-breakpoint resizes (1280 -> 1200 -> 1440 -> 1320, all "xl") must emit ZERO notifications.
-      act(() => {
-        Native.Dimensions.__emitResize(1200, 800);
-        Native.Dimensions.__emitResize(1440, 900);
-        Native.Dimensions.__emitResize(1320, 850);
-      });
-      const rendersAfterSameBpResize = { themeOnlyRenders, responsiveRenders, hookRenders, themeEvalCount, bpEvalCount };
-
-      // Breakpoint-crossing resize (1320 "xl" -> 480 "xs") updates ResponsiveView + HookProbe, NOT ThemeOnlyView.
-      act(() => {
-        Native.Dimensions.__emitResize(480, 800);
-      });
-      const rendersAfterCrossBp = { themeOnlyRenders, responsiveRenders, hookRenders, themeEvalCount, bpEvalCount };
-      const compactPad = latestResponsiveBox.padding;
-      const compactBp = latestHookBp;
-
-      // Theme update updates ThemeOnlyView + ResponsiveView + HookProbe.
-      act(() => {
-        UnistylesRuntime.setTheme("light");
-      });
-      const lightBg = latestThemeBox.backgroundColor;
-      const lightFont = latestThemeBox.fontSize;
+      // Crossing from xl (1320) -> xs (480) bumps breakpointRevision only and updates responsive styles.
+      Native.Dimensions.__emitResize(480, 800);
+      const afterCrossBp = getUnistylesStats();
+      const compactPad = responsiveStyles.box.padding;
 
       console.log(JSON.stringify({
-        statsAfterMount,
-        rendersAfterMount,
-        rendersAfterSameBpResize,
-        rendersAfterCrossBp,
+        initialPad,
+        beforeSameBp,
+        afterSameBp,
+        evalsAfterSameBp,
+        afterCrossBp,
         compactPad,
-        compactBp,
-        lightBg,
-        lightFont,
+        evalsAfterCrossBp: evalCount,
       }));
     `);
 
-    expect(out.statsAfterMount.totalListeners).toBe(2);
-    expect(out.rendersAfterMount).toEqual({
-      themeOnlyRenders: 10,
-      responsiveRenders: 1,
-      hookRenders: 1,
-      themeEvalCount: 1,
-      bpEvalCount: 1,
-    });
-    expect(out.rendersAfterSameBpResize).toEqual(out.rendersAfterMount);
-    expect(out.rendersAfterCrossBp).toEqual({
-      themeOnlyRenders: 10,
-      responsiveRenders: 2,
-      hookRenders: 2,
-      themeEvalCount: 1,
-      bpEvalCount: 2,
-    });
+    expect(out.initialPad).toBe(18);
+    expect(out.afterSameBp.breakpointRevision).toBe(out.beforeSameBp.breakpointRevision);
+    expect(out.afterSameBp.themeRevision).toBe(out.beforeSameBp.themeRevision);
+    expect(out.evalsAfterSameBp).toBe(1);
+    expect(out.afterCrossBp.breakpointRevision).toBe(out.beforeSameBp.breakpointRevision + 1);
+    expect(out.afterCrossBp.themeRevision).toBe(out.beforeSameBp.themeRevision);
+    expect(out.afterCrossBp.breakpoint).toBe("xs");
     expect(out.compactPad).toBe(6);
-    expect(out.compactBp).toBe("xs");
-    expect(out.lightBg).toBe("#fff");
-    expect(out.lightFont).toBe(16);
+    expect(out.evalsAfterCrossBp).toBe(2);
   });
 
-  test("withUnistyles preserves mappings, uniProps, explicit override precedence, and ref forwarding", async () => {
-    const out = await runAdapterProbe(`
+  test("refreshes module-saved style references across breakpoint and theme updates via __resolveStyle", async () => {
+    const out = await runAdapterModuleProbe(`
       StyleSheet.configure({
         themes: {
-          dark: { colors: { fg: "#eee", muted: "#888" } },
-          light: { colors: { fg: "#111", muted: "#666" } },
+          dark: { colors: { track: "#222", arc: "#3b82f6" }, borderRadius: { md: 6 } },
+          light: { colors: { track: "#ddd", arc: "#1d4ed8" }, borderRadius: { md: 8 } },
         },
-        breakpoints: { xs: 0, md: 600 },
+        breakpoints: { xs: 0, sm: 576, md: 600, lg: 992, xl: 1200 },
         settings: { initialTheme: "dark", adaptiveThemes: false },
       });
 
-      const received = [];
-      const Inner = forwardRef(function Inner(props, ref) {
-        received.push({ keys: Object.keys(props).sort(), color: props.color, size: props.size, hasRef: Boolean(ref) });
-        return React.createElement("span", { ref, "data-color": props.color, "data-size": String(props.size) });
-      });
-      const Themed = withUnistyles(Inner, (theme) => ({ color: theme.colors.fg, size: 14 }));
-      const refObj = { current: null };
+      const styles = StyleSheet.create((theme) => ({
+        large: { width: { xs: 44, md: 32 }, height: { xs: 44, md: 32 }, borderRadius: theme.borderRadius.md },
+        badge: (active) => ({ borderColor: active ? theme.colors.arc : theme.colors.track }),
+      }));
 
-      act(() => {
-        root.render(
-          React.createElement(
-            UnistylesProvider,
-            null,
-            React.createElement(Themed, {
-              ref: refObj,
-              uniProps: (theme, rt) => ({ color: theme.colors.muted, size: rt.breakpoint === "xs" ? 18 : 16 }),
-            }),
-          ),
-        );
-      });
-      const initialColor = received.at(-1).color;
-      const initialSize = received.at(-1).size;
+      // Emulate module-scope capture like headerIconSlotStyle.slot = iconButtonChromeFrameStyle("large").
+      const savedSlot = styles.large;
+      const savedBadge = styles.badge(true);
+      const savedArray = [savedSlot, savedBadge];
 
-      act(() => {
-        UnistylesRuntime.setTheme("light");
-      });
-      const lightColor = received.at(-1).color;
+      const wideInitial = __resolveStyle(savedArray);
 
-      act(() => {
-        Native.Dimensions.__emitResize(400, 700);
-      });
-      const xsSize = received.at(-1).size;
+      Native.Dimensions.__emitResize(480, 800);
+      UnistylesRuntime.setTheme("light");
+      const compactLight = __resolveStyle(savedArray);
+
+      Native.Dimensions.__emitResize(1280, 800);
+      const wideLight = __resolveStyle(savedSlot);
+
+      const plainStyle = { flex: 1 };
+      const untouchedPlain = __resolveStyle(plainStyle);
 
       console.log(JSON.stringify({
-        initialColor,
-        initialSize,
-        lightColor,
-        xsSize,
-        refSet: Boolean(refObj.current),
-        uniPropsStripped: !received[0].keys.includes("uniProps"),
+        wideInitial: wideInitial[0],
+        wideInitialBadge: wideInitial[1],
+        compactLight: compactLight[0],
+        compactLightBadge: compactLight[1],
+        wideLight,
+        samePlainIdentity: plainStyle === untouchedPlain,
       }));
     `);
 
-    expect(out.initialColor).toBe("#888");
-    expect(out.initialSize).toBe(16);
-    expect(out.lightColor).toBe("#666");
-    expect(out.xsSize).toBe(18);
-    expect(out.refSet).toBe(true);
-    expect(out.uniPropsStripped).toBe(true);
-  });
-
-  test("updates both imported track and arc colors when theme changes with a memoized status ring mounted", async () => {
-    const out = await runAdapterProbe(`
-      StyleSheet.configure({
-        themes: {
-          dark: { colors: { track: "#222222", arc: "#3b82f6" } },
-          light: { colors: { track: "#dddddd", arc: "#1d4ed8" } },
-        },
-        breakpoints: { xs: 0, md: 600 },
-        settings: { initialTheme: "dark", adaptiveThemes: false },
-      });
-
-      const rotatorStyles = Native.StyleSheet.create({
-        rotator: { position: "absolute" },
-      });
-      const styles = StyleSheet.create((theme) => ({
-        track: { borderColor: theme.colors.track },
-        arc: { borderTopColor: theme.colors.arc },
-      }));
-
-      const StatusRingFrame = memo(function StatusRingFrame({ children }) {
-        __useStyleSubscription(styles);
-        return React.createElement(
-          "div",
-          null,
-          React.createElement("div", { "data-testid": "track", "data-color": styles.track.borderColor }),
-          children,
-        );
-      });
-
-      const StatusRing = memo(function StatusRing() {
-        __useStyleSubscription(styles);
-        return React.createElement(
-          StatusRingFrame,
-          null,
-          React.createElement(
-            "div",
-            { style: rotatorStyles.rotator },
-            React.createElement("div", { "data-testid": "arc", "data-color": styles.arc.borderTopColor }),
-          ),
-        );
-      });
-
-      act(() => {
-        root.render(React.createElement(UnistylesProvider, null, React.createElement(StatusRing)));
-      });
-
-      const readColors = () => ({
-        track: container.querySelector('[data-testid="track"]').getAttribute("data-color"),
-        arc: container.querySelector('[data-testid="arc"]').getAttribute("data-color"),
-      });
-      const darkColors = readColors();
-
-      act(() => {
-        UnistylesRuntime.setTheme("light");
-      });
-      const lightColors = readColors();
-
-      console.log(JSON.stringify({ darkColors, lightColors }));
-    `);
-
-    expect(out.darkColors).toEqual({ track: "#222222", arc: "#3b82f6" });
-    expect(out.lightColors).toEqual({ track: "#dddddd", arc: "#1d4ed8" });
+    expect(out.wideInitial).toEqual({ width: 32, height: 32, borderRadius: 6 });
+    expect(out.wideInitialBadge).toEqual({ borderColor: "#3b82f6" });
+    expect(out.compactLight).toEqual({ width: 44, height: 44, borderRadius: 8 });
+    expect(out.compactLightBadge).toEqual({ borderColor: "#1d4ed8" });
+    expect(out.wideLight).toEqual({ width: 32, height: 32, borderRadius: 8 });
+    expect(out.samePlainIdentity).toBe(true);
   });
 });

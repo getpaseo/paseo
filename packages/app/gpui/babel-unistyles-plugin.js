@@ -86,76 +86,127 @@ function nodeReferencesAny(node, names) {
   return found;
 }
 
+function nodeContainsJsxOrHook(node) {
+  if (!node) return false;
+  let found = false;
+  t.traverseFast(node, (child) => {
+    if (found) return;
+    if (t.isJSXElement(child) || t.isJSXFragment(child)) {
+      found = true;
+      return;
+    }
+    if (t.isCallExpression(child) && isHookOrComponentCall(child.callee)) {
+      found = true;
+    }
+  });
+  return found;
+}
+
 function isLowercaseHelperName(name) {
   return Boolean(name) && !COMPONENT_OR_HOOK_NAME.test(name);
 }
 
-function collectAstDeclarationStyles(body, styleSheetLocalNames, localStyleBindings) {
-  for (const stmt of body) {
-    const declNode = t.isExportNamedDeclaration(stmt) ? stmt.declaration : stmt;
-    if (!declNode) continue;
+function classifyAstVariable(declarator, styleSheetLocalNames, localStyleBindings) {
+  if (!t.isIdentifier(declarator.id) || !declarator.init) return null;
+  const name = declarator.id.name;
+  if (localStyleBindings.has(name)) return null;
 
-    if (t.isVariableDeclaration(declNode)) {
-      for (const declarator of declNode.declarations) {
-        if (!t.isIdentifier(declarator.id) || !declarator.init) continue;
-        const name = declarator.id.name;
-        const isSheet = isStyleSheetCreateNode(declarator.init, styleSheetLocalNames);
-        const isAlias =
-          t.isIdentifier(declarator.init) && localStyleBindings.has(declarator.init.name);
-        const isHelper =
-          isLowercaseHelperName(name) &&
-          (t.isArrowFunctionExpression(declarator.init) ||
-            t.isFunctionExpression(declarator.init)) &&
-          nodeReferencesAny(declarator.init, localStyleBindings);
-        if (isSheet || isAlias || isHelper) {
-          localStyleBindings.add(name);
-        }
+  const init = declarator.init;
+  if (isStyleSheetCreateNode(init, styleSheetLocalNames)) {
+    return { name, kind: "sheet" };
+  }
+  if (t.isIdentifier(init) && localStyleBindings.has(init.name)) {
+    return { name, kind: localStyleBindings.get(init.name) };
+  }
+  if (!isLowercaseHelperName(name) || !nodeReferencesAny(init, localStyleBindings)) {
+    return null;
+  }
+  if (t.isArrowFunctionExpression(init) || t.isFunctionExpression(init)) {
+    return nodeContainsJsxOrHook(init) ? null : { name, kind: "helper" };
+  }
+  return nodeContainsJsxOrHook(init) ? null : { name, kind: "saved" };
+}
+
+function applyStatementStyleBindings(stmt, styleSheetLocalNames, localStyleBindings) {
+  const declNode = t.isExportNamedDeclaration(stmt) ? stmt.declaration : stmt;
+  if (!declNode) return false;
+
+  let added = false;
+  if (t.isVariableDeclaration(declNode)) {
+    for (const declarator of declNode.declarations) {
+      const match = classifyAstVariable(declarator, styleSheetLocalNames, localStyleBindings);
+      if (match) {
+        localStyleBindings.set(match.name, match.kind);
+        added = true;
       }
-    } else if (t.isFunctionDeclaration(declNode)) {
-      const name = declNode.id?.name;
-      if (isLowercaseHelperName(name) && nodeReferencesAny(declNode.body, localStyleBindings)) {
-        localStyleBindings.add(name);
+    }
+    return added;
+  }
+
+  if (t.isFunctionDeclaration(declNode)) {
+    const name = declNode.id?.name;
+    if (
+      isLowercaseHelperName(name) &&
+      !localStyleBindings.has(name) &&
+      !nodeContainsJsxOrHook(declNode.body) &&
+      nodeReferencesAny(declNode.body, localStyleBindings)
+    ) {
+      localStyleBindings.set(name, "helper");
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectAstDeclarationStyles(body, styleSheetLocalNames, localStyleBindings) {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const stmt of body) {
+      if (applyStatementStyleBindings(stmt, styleSheetLocalNames, localStyleBindings)) {
+        changed = true;
       }
     }
   }
 }
 
-function addExportedReExports(stmt, filePath, appRoot, visited, exportedNames) {
+function addExportedReExports(stmt, filePath, appRoot, visited, exportedKinds) {
   const source = stmt.source?.value;
   if (!source || !isLocalImport(source)) return;
   const resolved = resolveLocalModulePath(source, filePath, appRoot);
   if (!resolved) return;
   const targetExports = collectFileUnistylesExports(resolved, appRoot, visited);
   if (t.isExportAllDeclaration(stmt)) {
-    for (const name of targetExports) exportedNames.add(name);
+    for (const [name, kind] of targetExports) exportedKinds.set(name, kind);
     return;
   }
   for (const spec of stmt.specifiers) {
     if (!t.isExportSpecifier(spec) || spec.exportKind === "type") continue;
-    if (targetExports.has(spec.local.name) && t.isIdentifier(spec.exported)) {
-      exportedNames.add(spec.exported.name);
+    const kind = targetExports.get(spec.local.name);
+    if (kind && t.isIdentifier(spec.exported)) {
+      exportedKinds.set(spec.exported.name, kind);
     }
   }
 }
 
-function addNamedDeclarationExports(stmt, localStyleBindings, exportedNames) {
+function addNamedDeclarationExports(stmt, localStyleBindings, exportedKinds) {
   if (t.isVariableDeclaration(stmt.declaration)) {
     for (const d of stmt.declaration.declarations) {
-      if (t.isIdentifier(d.id) && localStyleBindings.has(d.id.name)) {
-        exportedNames.add(d.id.name);
+      if (t.isIdentifier(d.id)) {
+        const kind = localStyleBindings.get(d.id.name);
+        if (kind) exportedKinds.set(d.id.name, kind);
       }
     }
   } else if (t.isFunctionDeclaration(stmt.declaration)) {
     const name = stmt.declaration.id?.name;
-    if (name && localStyleBindings.has(name)) exportedNames.add(name);
+    const kind = name ? localStyleBindings.get(name) : null;
+    if (name && kind) exportedKinds.set(name, kind);
   }
   for (const spec of stmt.specifiers) {
-    if (
-      t.isExportSpecifier(spec) &&
-      localStyleBindings.has(spec.local.name) &&
-      t.isIdentifier(spec.exported)
-    ) {
-      exportedNames.add(spec.exported.name);
+    if (!t.isExportSpecifier(spec)) continue;
+    const kind = localStyleBindings.get(spec.local.name);
+    if (kind && t.isIdentifier(spec.exported)) {
+      exportedKinds.set(spec.exported.name, kind);
     }
   }
 }
@@ -167,24 +218,64 @@ function addStatementExports(
   visited,
   styleSheetLocalNames,
   localStyleBindings,
-  exportedNames,
+  exportedKinds,
 ) {
   if (t.isExportAllDeclaration(stmt) || (t.isExportNamedDeclaration(stmt) && stmt.source)) {
-    addExportedReExports(stmt, filePath, appRoot, visited, exportedNames);
+    addExportedReExports(stmt, filePath, appRoot, visited, exportedKinds);
     return;
   }
   if (t.isExportDefaultDeclaration(stmt)) {
     const decl = stmt.declaration;
-    if (
-      isStyleSheetCreateNode(decl, styleSheetLocalNames) ||
-      (t.isIdentifier(decl) && localStyleBindings.has(decl.name))
-    ) {
-      exportedNames.add("default");
+    if (isStyleSheetCreateNode(decl, styleSheetLocalNames)) {
+      exportedKinds.set("default", "sheet");
+    } else if (t.isIdentifier(decl) && localStyleBindings.has(decl.name)) {
+      exportedKinds.set("default", localStyleBindings.get(decl.name));
     }
     return;
   }
   if (t.isExportNamedDeclaration(stmt) && stmt.exportKind !== "type") {
-    addNamedDeclarationExports(stmt, localStyleBindings, exportedNames);
+    addNamedDeclarationExports(stmt, localStyleBindings, exportedKinds);
+  }
+}
+
+function copyMatchingSpecifiers(specifiers, targetExports, localStyleBindings) {
+  for (const spec of specifiers) {
+    if (spec.importKind === "type") continue;
+    let importedName = null;
+    if (t.isImportDefaultSpecifier(spec)) {
+      importedName = "default";
+    } else if (t.isImportSpecifier(spec) && t.isIdentifier(spec.imported)) {
+      importedName = spec.imported.name;
+    }
+    if (!importedName) continue;
+    const kind = targetExports.get(importedName);
+    if (kind) localStyleBindings.set(spec.local.name, kind);
+  }
+}
+
+function collectAstImports(
+  body,
+  filePath,
+  appRoot,
+  visited,
+  styleSheetLocalNames,
+  localStyleBindings,
+) {
+  for (const stmt of body) {
+    if (!t.isImportDeclaration(stmt) || stmt.importKind === "type") continue;
+    const source = stmt.source.value;
+    if (source === "react-native-unistyles") {
+      addValueImportSpecifiers(stmt.specifiers, (n) => n === "StyleSheet", styleSheetLocalNames);
+      continue;
+    }
+    if (!isLocalImport(source)) continue;
+    const target = resolveLocalModulePath(source, filePath, appRoot);
+    if (!target) continue;
+    copyMatchingSpecifiers(
+      stmt.specifiers,
+      collectFileUnistylesExports(target, appRoot, visited),
+      localStyleBindings,
+    );
   }
 }
 
@@ -193,40 +284,34 @@ function collectFileUnistylesExports(filePath, appRoot, visited = new Set()) {
   try {
     stat = fs.statSync(filePath);
   } catch {
-    return new Set();
+    return new Map();
   }
 
   const cached = moduleExportCache.get(filePath);
   if (cached && cached.mtimeMs === stat.mtimeMs) return cached.exports;
-  if (visited.has(filePath)) return new Set();
+  if (visited.has(filePath)) return new Map();
   visited.add(filePath);
 
   const code = fs.readFileSync(filePath, "utf8");
   if (!code.includes("StyleSheet") && !/\bfrom\s+["'](?:\.|@\/)/.test(code)) {
-    const empty = new Set();
+    const empty = new Map();
     moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: empty });
     return empty;
   }
 
   const ast = parser.parse(code, { sourceType: "module", plugins: ["typescript", "jsx"] });
   const styleSheetLocalNames = new Set();
-  const localStyleBindings = new Set();
-  const exportedNames = new Set();
+  const localStyleBindings = new Map();
+  const exportedKinds = new Map();
 
-  for (const stmt of ast.program.body) {
-    if (!t.isImportDeclaration(stmt) || stmt.importKind === "type") continue;
-    const source = stmt.source.value;
-    if (source === "react-native-unistyles") {
-      addValueImportSpecifiers(stmt.specifiers, (n) => n === "StyleSheet", styleSheetLocalNames);
-    } else if (isLocalImport(source)) {
-      const target = resolveLocalModulePath(source, filePath, appRoot);
-      if (target) {
-        const targetExports = collectFileUnistylesExports(target, appRoot, visited);
-        addResolvedImportSpecifiers(stmt.specifiers, targetExports, localStyleBindings);
-      }
-    }
-  }
-
+  collectAstImports(
+    ast.program.body,
+    filePath,
+    appRoot,
+    visited,
+    styleSheetLocalNames,
+    localStyleBindings,
+  );
   collectAstDeclarationStyles(ast.program.body, styleSheetLocalNames, localStyleBindings);
   for (const stmt of ast.program.body) {
     addStatementExports(
@@ -236,12 +321,12 @@ function collectFileUnistylesExports(filePath, appRoot, visited = new Set()) {
       visited,
       styleSheetLocalNames,
       localStyleBindings,
-      exportedNames,
+      exportedKinds,
     );
   }
 
-  moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: exportedNames });
-  return exportedNames;
+  moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: exportedKinds });
+  return exportedKinds;
 }
 
 function isHookOrComponentCall(callee) {
@@ -364,26 +449,25 @@ function addValueImportSpecifiers(specifiers, filterFn, targetSet) {
   }
 }
 
-function addResolvedImportSpecifiers(specifiers, exportedStyles, targetSet) {
+function recordResolvedImportKinds(specifiers, exportedKinds, styleBindings, derivedStyleBindings) {
   for (const spec of specifiers) {
     if (spec.importKind === "type") continue;
+    let kind = null;
     if (t.isImportDefaultSpecifier(spec)) {
-      if (exportedStyles.has("default")) targetSet.add(spec.local.name);
-      continue;
+      kind = exportedKinds.get("default") ?? null;
+    } else if (t.isImportSpecifier(spec) && t.isIdentifier(spec.imported)) {
+      kind = exportedKinds.get(spec.imported.name) ?? null;
     }
-    if (
-      t.isImportSpecifier(spec) &&
-      t.isIdentifier(spec.imported) &&
-      exportedStyles.has(spec.imported.name)
-    ) {
-      targetSet.add(spec.local.name);
-    }
+    if (!kind) continue;
+    styleBindings.add(spec.local.name);
+    if (kind !== "sheet") derivedStyleBindings.add(spec.local.name);
   }
 }
 
 function collectProgramImports(programPath, currentFile, appRoot) {
   const styleSheetLocalNames = new Set();
   const styleBindings = new Set();
+  const derivedStyleBindings = new Set();
   let existingUnistylesImport = null;
 
   for (const stmtPath of programPath.get("body")) {
@@ -399,8 +483,13 @@ function collectProgramImports(programPath, currentFile, appRoot) {
     } else if (isLocalImport(source)) {
       const resolvedTarget = resolveLocalModulePath(source, currentFile, appRoot);
       if (resolvedTarget) {
-        const exportedStyles = collectFileUnistylesExports(resolvedTarget, appRoot);
-        addResolvedImportSpecifiers(stmtPath.node.specifiers, exportedStyles, styleBindings);
+        const exportedKinds = collectFileUnistylesExports(resolvedTarget, appRoot);
+        recordResolvedImportKinds(
+          stmtPath.node.specifiers,
+          exportedKinds,
+          styleBindings,
+          derivedStyleBindings,
+        );
       } else {
         addValueImportSpecifiers(
           stmtPath.node.specifiers,
@@ -411,7 +500,7 @@ function collectProgramImports(programPath, currentFile, appRoot) {
     }
   }
 
-  return { existingUnistylesImport, styleSheetLocalNames, styleBindings };
+  return { existingUnistylesImport, styleSheetLocalNames, styleBindings, derivedStyleBindings };
 }
 
 function classifyNamedFunction(name, fnPath, localHelpers, candidateTargets) {
@@ -421,7 +510,7 @@ function classifyNamedFunction(name, fnPath, localHelpers, candidateTargets) {
     return;
   }
   if (HOOK_CALL_PATTERN.test(name) || containsReactRenderOrHook(fnPath)) {
-    candidateTargets.push(fnPath);
+    candidateTargets.push({ fnPath, name });
   }
 }
 
@@ -429,6 +518,7 @@ function inspectVariableDeclaration(
   varDeclPath,
   styleSheetLocalNames,
   styleBindings,
+  derivedStyleBindings,
   localHelpers,
   candidateTargets,
 ) {
@@ -443,12 +533,22 @@ function inspectVariableDeclaration(
     }
 
     const unwrapped = unwrapReactComponentCall(initPath);
-    if (!unwrapped) continue;
+    if (!unwrapped) {
+      if (
+        isLowercaseHelperName(id.name) &&
+        !nodeContainsJsxOrHook(initPath.node) &&
+        nodeReferencesAny(initPath.node, styleBindings)
+      ) {
+        styleBindings.add(id.name);
+        derivedStyleBindings.add(id.name);
+      }
+      continue;
+    }
 
     if (COMPONENT_OR_HOOK_NAME.test(id.name)) {
       const isHook = HOOK_CALL_PATTERN.test(id.name);
       if (unwrapped.wrapped || isHook || containsReactRenderOrHook(unwrapped.fnPath)) {
-        candidateTargets.push(unwrapped.fnPath);
+        candidateTargets.push({ fnPath: unwrapped.fnPath, name: id.name });
       }
     } else if (!unwrapped.wrapped) {
       localHelpers.set(id.name, unwrapped.fnPath);
@@ -456,7 +556,12 @@ function inspectVariableDeclaration(
   }
 }
 
-function collectProgramTargets(programPath, styleSheetLocalNames, styleBindings) {
+function collectProgramTargets(
+  programPath,
+  styleSheetLocalNames,
+  styleBindings,
+  derivedStyleBindings,
+) {
   const localHelpers = new Map();
   const candidateTargets = [];
 
@@ -468,6 +573,7 @@ function collectProgramTargets(programPath, styleSheetLocalNames, styleBindings)
         stmtPath,
         styleSheetLocalNames,
         styleBindings,
+        derivedStyleBindings,
         localHelpers,
         candidateTargets,
       );
@@ -480,6 +586,7 @@ function collectProgramTargets(programPath, styleSheetLocalNames, styleBindings)
           decl,
           styleSheetLocalNames,
           styleBindings,
+          derivedStyleBindings,
           localHelpers,
           candidateTargets,
         );
@@ -487,13 +594,15 @@ function collectProgramTargets(programPath, styleSheetLocalNames, styleBindings)
     } else if (stmtPath.isExportDefaultDeclaration()) {
       const decl = stmtPath.get("declaration");
       if (decl.isFunctionDeclaration()) {
-        const name = decl.node.id?.name;
+        const name = decl.node.id?.name ?? null;
         const isHook = Boolean(name && HOOK_CALL_PATTERN.test(name));
-        if (isHook || containsReactRenderOrHook(decl)) candidateTargets.push(decl);
+        if (isHook || containsReactRenderOrHook(decl)) {
+          candidateTargets.push({ fnPath: decl, name });
+        }
       } else {
         const unwrapped = unwrapReactComponentCall(decl);
         if (unwrapped && (unwrapped.wrapped || containsReactRenderOrHook(unwrapped.fnPath))) {
-          candidateTargets.push(unwrapped.fnPath);
+          candidateTargets.push({ fnPath: unwrapped.fnPath, name: null });
         }
       }
     }
@@ -543,7 +652,55 @@ function buildHelperStyleDeps(localHelpers, styleBindings, programScope) {
   return { helperNames, helperStyleDeps };
 }
 
-function injectStyleSubscription(fnPath, useSubId, usedStyles, resolveStyleDepsForPath) {
+function resolveDerivedReferencesInFn(fnPath, derivedStyleBindings, programPath) {
+  const referenced = collectReferencedNames(fnPath, derivedStyleBindings, programPath.scope);
+  if (referenced.size === 0) return null;
+
+  const tracked = new Set(referenced);
+  fnPath.traverse({
+    VariableDeclarator(varPath) {
+      if (t.isIdentifier(varPath.node.id) && varPath.node.init) {
+        if (nodeReferencesAny(varPath.node.init, tracked)) {
+          tracked.add(varPath.node.id.name);
+        }
+      }
+    },
+  });
+  return tracked;
+}
+
+function wrapDerivedStyleAttributes(fnPath, trackedNames, ensureResolveImport) {
+  fnPath.traverse({
+    JSXAttribute(attrPath) {
+      if (!t.isJSXIdentifier(attrPath.node.name)) return;
+      const attrName = attrPath.node.name.name;
+      if (attrName !== "style" && attrName !== "contentContainerStyle") return;
+      const valPath = attrPath.get("value");
+      if (!valPath.isJSXExpressionContainer()) return;
+      const exprPath = valPath.get("expression");
+      if (!exprPath || exprPath.isJSXEmptyExpression()) return;
+      if (!nodeReferencesAny(exprPath.node, trackedNames)) return;
+
+      const resolveId = ensureResolveImport();
+      if (
+        exprPath.isCallExpression() &&
+        t.isIdentifier(exprPath.node.callee, { name: resolveId.name })
+      ) {
+        return;
+      }
+      exprPath.replaceWith(t.callExpression(t.cloneNode(resolveId), [exprPath.node]));
+    },
+  });
+}
+
+function injectStyleSubscription(
+  fnPath,
+  useSubId,
+  usedStyles,
+  resolveStyleDepsForPath,
+  derivedTracked,
+  ensureResolveImport,
+) {
   const revId = fnPath.scope.generateUidIdentifier("gpuiStyleRev");
 
   if (!fnPath.get("body").isBlockStatement()) {
@@ -572,6 +729,10 @@ function injectStyleSubscription(fnPath, useSubId, usedStyles, resolveStyleDepsF
       }
     },
   });
+
+  if (derivedTracked) {
+    wrapDerivedStyleAttributes(fnPath, derivedTracked, ensureResolveImport);
+  }
 }
 
 module.exports = function paseoGpuiUnistylesPlugin() {
@@ -583,12 +744,17 @@ module.exports = function paseoGpuiUnistylesPlugin() {
           const ctx = resolveAppSourceContext(state);
           if (!ctx) return;
 
-          const { existingUnistylesImport, styleSheetLocalNames, styleBindings } =
-            collectProgramImports(programPath, ctx.resolvedFile, ctx.appRoot);
+          const {
+            existingUnistylesImport,
+            styleSheetLocalNames,
+            styleBindings,
+            derivedStyleBindings,
+          } = collectProgramImports(programPath, ctx.resolvedFile, ctx.appRoot);
           const { localHelpers, candidateTargets } = collectProgramTargets(
             programPath,
             styleSheetLocalNames,
             styleBindings,
+            derivedStyleBindings,
           );
           if (styleBindings.size === 0 || candidateTargets.length === 0) return;
 
@@ -607,32 +773,46 @@ module.exports = function paseoGpuiUnistylesPlugin() {
             return direct;
           };
 
-          let subFnId = null;
-          const ensureSubscriptionImport = () => {
-            if (subFnId) return subFnId;
-            subFnId = programPath.scope.generateUidIdentifier("gpuiUseStyleSub");
-            const specifier = t.importSpecifier(subFnId, t.identifier("__useStyleSubscription"));
-            if (existingUnistylesImport) {
-              existingUnistylesImport.node.specifiers.push(specifier);
+          let unistylesImportDecl = existingUnistylesImport;
+          const importIds = Object.create(null);
+          const ensureUnistylesHelper = (exportName, hint) => {
+            if (importIds[exportName]) return importIds[exportName];
+            const id = programPath.scope.generateUidIdentifier(hint);
+            const specifier = t.importSpecifier(id, t.identifier(exportName));
+            if (unistylesImportDecl) {
+              unistylesImportDecl.node.specifiers.push(specifier);
             } else {
-              programPath.unshiftContainer(
+              const [inserted] = programPath.unshiftContainer(
                 "body",
                 t.importDeclaration([specifier], t.stringLiteral("react-native-unistyles")),
               );
+              unistylesImportDecl = inserted;
             }
-            return subFnId;
+            importIds[exportName] = id;
+            return id;
           };
 
-          for (const fnPath of candidateTargets) {
-            const usedStyles = resolveStyleDepsForPath(fnPath);
-            if (usedStyles.size > 0) {
-              injectStyleSubscription(
-                fnPath,
-                ensureSubscriptionImport(),
-                usedStyles,
-                resolveStyleDepsForPath,
-              );
-            }
+          const ensureSubscriptionImport = () =>
+            ensureUnistylesHelper("__useStyleSubscription", "gpuiUseStyleSub");
+          const ensureResolveImport = () =>
+            ensureUnistylesHelper("__resolveStyle", "gpuiResolveStyle");
+
+          for (const target of candidateTargets) {
+            const usedStyles = resolveStyleDepsForPath(target.fnPath);
+            if (usedStyles.size === 0) continue;
+            const derivedTracked = resolveDerivedReferencesInFn(
+              target.fnPath,
+              derivedStyleBindings,
+              programPath,
+            );
+            injectStyleSubscription(
+              target.fnPath,
+              ensureSubscriptionImport(),
+              usedStyles,
+              resolveStyleDepsForPath,
+              derivedTracked,
+              ensureResolveImport,
+            );
           }
         },
       },
