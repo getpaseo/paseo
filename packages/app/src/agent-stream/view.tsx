@@ -75,6 +75,7 @@ import {
   useAgentUserMessageExpansion,
 } from "@/components/user-message/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
+import { OpenUiToolCall } from "@/openui/tool-call";
 import { createStreamPresentation } from "./presentation";
 import { isGroupableToolCall } from "@/tool-calls/detail-level/grouping";
 import {
@@ -876,6 +877,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           ) {
             return (
               <SpeakMessage message={data.detail.input} timestamp={item.timestamp.getTime()} />
+            );
+          }
+
+          // render_ui 有专属渲染：它返回的是一段 OpenUI Lang，通用工具卡片只能显示文本。
+          if (data.name === "render_ui") {
+            return (
+              <OpenUiToolCall
+                input={data.detail.type === "unknown" ? data.detail.input : undefined}
+                error={data.error}
+              />
             );
           }
 
