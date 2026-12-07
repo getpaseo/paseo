@@ -1,5 +1,3 @@
-const path = require("node:path");
-
 // One GPUI bundle runs on macOS, Linux and Windows, so `Platform.OS` is the host
 // the runtime reports, and @react-native-gpui/core turns Metro's platform
 // inlining off. babel-preset-expo still folds `Platform.OS` to the Metro
@@ -9,8 +7,8 @@ function keepRuntimePlatformOS() {
   return {
     name: "paseo-gpui-runtime-platform-os",
     visitor: {
-      MemberExpression(memberPath) {
-        if (memberPath.matchesPattern("Platform.OS")) memberPath.skip();
+      MemberExpression(path) {
+        if (path.matchesPattern("Platform.OS")) path.skip();
       },
     },
   };
@@ -22,7 +20,7 @@ module.exports = function (api) {
     presets: [[require.resolve("babel-preset-expo"), { unstable_transformImportMeta: true }]],
     plugins: [
       keepRuntimePlatformOS,
-      [require.resolve("./babel-unistyles-plugin"), { root: path.resolve(__dirname, "../src") }],
+      [require.resolve("react-native-unistyles/plugin"), { root: "../src" }],
     ],
   };
 };

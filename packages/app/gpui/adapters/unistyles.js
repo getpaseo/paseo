@@ -1,15 +1,14 @@
-import React, { createContext, forwardRef, use, useSyncExternalStore } from "react";
+import React, { createContext, use, useSyncExternalStore } from "react";
 import * as Native from "react-native";
 
 // GPUI has Fabric but no Nitro/Unistyles shadow-tree bindings. StyleSheet.create
-// caches resolved plain style objects per (themeName, themeVersion, breakpoint)
-// and notifies subscribed React components through split theme/breakpoint
-// contexts instead of wrapping every RN primitive in a GpuiThemed Fiber.
-const SHEET_DEPS = Symbol("paseo.gpui.sheetDeps");
+// caches resolved styles per (themeName, themeVersion, breakpoint), Dimensions
+// emits only on breakpoint transitions, and <UnistylesProvider> drives updates
+// through React Context so mounted primitives register 0 module listeners.
 const RESOLVE_STYLE = Symbol("paseo.gpui.resolveStyle");
+const SHEET_DEPS = Symbol("paseo.gpui.sheetDeps");
 const UNSET = Symbol("paseo.gpui.unset");
 const MAX_DYNAMIC_STYLE_CACHE = 64;
-const containerDepsCache = new WeakMap();
 
 const themeListeners = new Set();
 const breakpointListeners = new Set();
@@ -28,10 +27,6 @@ let configured = false;
 let themeRevision = 0;
 let breakpointRevision = 0;
 
-function getThemeVersion(name) {
-  return themeVersions[name] ?? 0;
-}
-
 function resolveBreakpoint(width) {
   for (let i = sortedBreakpoints.length - 1; i >= 0; i -= 1) {
     if (sortedBreakpoints[i][1] <= width) return sortedBreakpoints[i][0];
@@ -49,21 +44,25 @@ function emitBreakpoint() {
   for (const listener of breakpointListeners) listener();
 }
 
-const subscribeTheme = (listener) => {
+const subscribeTheme = (listener) => (
+  themeListeners.add(listener), () => themeListeners.delete(listener)
+);
+const subscribeBreakpoint = (listener) => (
+  breakpointListeners.add(listener), () => breakpointListeners.delete(listener)
+);
+const subscribeAll = (listener) => {
   themeListeners.add(listener);
-  return () => themeListeners.delete(listener);
-};
-
-const subscribeBreakpoint = (listener) => {
   breakpointListeners.add(listener);
-  return () => breakpointListeners.delete(listener);
+  return () => {
+    themeListeners.delete(listener);
+    breakpointListeners.delete(listener);
+  };
 };
-
 const getThemeSnapshot = () => themeRevision;
 const getBreakpointSnapshot = () => breakpointRevision;
+const getAllSnapshot = () => themeRevision + breakpointRevision * 1048576;
 
 const theme = () => themes[themeName];
-
 const runtime = (tracker) => ({
   get themeName() {
     return themeName;
@@ -86,10 +85,9 @@ const runtime = (tracker) => ({
 
 Native.Dimensions.addEventListener("change", ({ window }) => {
   if (!configured) return;
-  const width = window?.width ?? Native.Dimensions.get("window").width;
-  const nextBreakpoint = resolveBreakpoint(width);
-  if (nextBreakpoint !== activeBreakpoint) {
-    activeBreakpoint = nextBreakpoint;
+  const next = resolveBreakpoint(window?.width ?? Native.Dimensions.get("window").width);
+  if (next !== activeBreakpoint) {
+    activeBreakpoint = next;
     emitBreakpoint();
   }
 });
@@ -106,28 +104,6 @@ Native.Appearance.addChangeListener(({ colorScheme }) => {
   if (themeChanged || schemeChanged) emitTheme();
 });
 
-function isBreakpointMap(value, keys) {
-  if (keys.length === 0) return false;
-  for (let i = 0; i < keys.length; i += 1) {
-    if (!(keys[i] in breakpoints)) return false;
-  }
-  return true;
-}
-
-function pickBreakpointValue(value, keys, width, depState) {
-  let bestKey;
-  let bestMin = -Infinity;
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
-    const min = breakpoints[key];
-    if (min <= width && min >= bestMin) {
-      bestMin = min;
-      bestKey = key;
-    }
-  }
-  return bestKey === undefined ? undefined : resolveResponsive(value[bestKey], width, depState);
-}
-
 function resolveResponsive(value, width, depState) {
   if (Array.isArray(value)) {
     let next = null;
@@ -140,19 +116,28 @@ function resolveResponsive(value, width, depState) {
     }
     return next ?? value;
   }
-  if (!value || typeof value !== "object") return value;
-  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) {
+    return value;
+  }
   const keys = Object.keys(value);
-  if (isBreakpointMap(value, keys)) {
+  if (keys.length > 0 && keys.every((k) => k in breakpoints)) {
     if (depState) depState.usesBreakpoint = true;
-    return pickBreakpointValue(value, keys, width, depState);
+    let bestKey;
+    let bestMin = -Infinity;
+    for (let i = 0; i < keys.length; i += 1) {
+      const min = breakpoints[keys[i]];
+      if (min <= width && min >= bestMin) {
+        bestMin = min;
+        bestKey = keys[i];
+      }
+    }
+    return bestKey === undefined ? undefined : resolveResponsive(value[bestKey], width, depState);
   }
   let next = null;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    const item = value[key];
-    const resolved = resolveResponsive(item, width, depState);
-    if (resolved !== item) {
+    const resolved = resolveResponsive(value[key], width, depState);
+    if (resolved !== value[key]) {
       if (!next) next = { ...value };
       next[key] = resolved;
     }
@@ -160,90 +145,73 @@ function resolveResponsive(value, width, depState) {
   return next ?? value;
 }
 
-function canCacheArgs(args) {
-  if (args.length > 2) return false;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    const type = typeof arg;
-    if (
-      arg !== null &&
-      type !== "string" &&
-      type !== "number" &&
-      type !== "boolean" &&
-      type !== "undefined"
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function tagResolvedStyle(styleObj, resolveLatest, sheetDeps) {
   if (!styleObj || typeof styleObj !== "object" || Array.isArray(styleObj)) return styleObj;
   if (Object.prototype.hasOwnProperty.call(styleObj, RESOLVE_STYLE)) return styleObj;
-  Object.defineProperty(styleObj, RESOLVE_STYLE, { value: resolveLatest });
-  Object.defineProperty(styleObj, SHEET_DEPS, { value: sheetDeps });
-  return styleObj;
+  const target = Object.isExtensible(styleObj) ? styleObj : { ...styleObj };
+  Object.defineProperty(target, RESOLVE_STYLE, { value: resolveLatest });
+  Object.defineProperty(target, SHEET_DEPS, { value: sheetDeps });
+  return target;
+}
+
+function cacheKeyForArgs(args) {
+  if (args.length === 0) return "__0";
+  if (args.length > 2) return null;
+  for (let i = 0; i < args.length; i += 1) {
+    const t = typeof args[i];
+    if (
+      args[i] !== null &&
+      t !== "string" &&
+      t !== "number" &&
+      t !== "boolean" &&
+      t !== "undefined"
+    ) {
+      return null;
+    }
+  }
+  return args.length === 1
+    ? `${typeof args[0]}:${String(args[0])}`
+    : `${typeof args[0]}:${String(args[0])}\u0000${typeof args[1]}:${String(args[1])}`;
 }
 
 function wrapDynamicStyleFn(fn, width, depState, resolveKeyFn, sheetDeps) {
   const callCache = new Map();
   return (...args) => {
     const resolveLatest = () => resolveKeyFn()(...args);
-    if (!canCacheArgs(args)) {
-      return tagResolvedStyle(
-        resolveResponsive(fn(...args), width, depState),
-        resolveLatest,
-        sheetDeps,
-      );
-    }
-    let cacheKey;
-    if (args.length === 0) {
-      cacheKey = "__0";
-    } else if (args.length === 1) {
-      cacheKey = `${typeof args[0]}:${String(args[0])}`;
-    } else {
-      cacheKey = `${typeof args[0]}:${String(args[0])}\u0000${typeof args[1]}:${String(args[1])}`;
-    }
-    if (callCache.has(cacheKey)) return callCache.get(cacheKey);
+    const cacheKey = cacheKeyForArgs(args);
+    if (cacheKey !== null && callCache.has(cacheKey)) return callCache.get(cacheKey);
     const resolved = tagResolvedStyle(
       resolveResponsive(fn(...args), width, depState),
       resolveLatest,
       sheetDeps,
     );
-    if (callCache.size < MAX_DYNAMIC_STYLE_CACHE) callCache.set(cacheKey, resolved);
+    if (cacheKey !== null && callCache.size < MAX_DYNAMIC_STYLE_CACHE) {
+      callCache.set(cacheKey, resolved);
+    }
     return resolved;
   };
 }
 
-function inspectStyleDeps(target, flags) {
-  if (!target) return;
-  const direct = target[SHEET_DEPS];
-  if (direct) {
-    if (direct.theme) flags.theme = true;
-    if (direct.breakpoint) flags.breakpoint = true;
-    return;
-  }
-  if (typeof target === "function") {
+function inspectStyle(value, flags) {
+  if (!value) return false;
+  if (typeof value === "function") {
     flags.theme = true;
-    return;
+    flags.breakpoint = true;
+    return true;
   }
-  if (typeof target !== "object") return;
-  let cached = containerDepsCache.get(target);
-  if (!cached) {
-    cached = { theme: false, breakpoint: false };
-    const values = Object.values(target);
-    for (let i = 0; i < values.length; i += 1) {
-      const childDeps = values[i]?.[SHEET_DEPS];
-      if (childDeps) {
-        if (childDeps.theme) cached.theme = true;
-        if (childDeps.breakpoint) cached.breakpoint = true;
-      }
-    }
-    containerDepsCache.set(target, cached);
+  if (typeof value !== "object") return false;
+  const deps = value[SHEET_DEPS];
+  if (deps) {
+    if (deps.theme) flags.theme = true;
+    if (deps.breakpoint) flags.breakpoint = true;
+    return Boolean(value[RESOLVE_STYLE]);
   }
-  if (cached.theme) flags.theme = true;
-  if (cached.breakpoint) flags.breakpoint = true;
+  if (!Array.isArray(value)) return false;
+  let hasHandle = false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (inspectStyle(value[i], flags)) hasHandle = true;
+  }
+  return hasHandle;
 }
 
 export function resolveStyle(value) {
@@ -262,6 +230,11 @@ export function resolveStyle(value) {
   return next ?? value;
 }
 
+function resolvePropStyle(value) {
+  if (typeof value === "function") return (...args) => resolveStyle(value(...args));
+  return value ? resolveStyle(value) : value;
+}
+
 export { resolveStyle as __resolveStyle };
 
 export function UnistylesProvider({ children }) {
@@ -277,19 +250,6 @@ export function UnistylesProvider({ children }) {
     React.createElement(BreakpointRevisionContext.Provider, { value: bpRev }, children),
   );
 }
-
-export function useGpuiStyleSubscription(...sheets) {
-  const flags = { theme: false, breakpoint: false };
-  for (let i = 0; i < sheets.length; i += 1) {
-    inspectStyleDeps(sheets[i], flags);
-  }
-  let rev = 0;
-  if (flags.theme) rev += use(ThemeRevisionContext) ?? 0;
-  if (flags.breakpoint) rev += (use(BreakpointRevisionContext) ?? 0) * 1048576;
-  return rev;
-}
-
-export { useGpuiStyleSubscription as __useStyleSubscription };
 
 export function getUnistylesStats() {
   return {
@@ -356,19 +316,23 @@ export const StyleSheet = {
     const isFactory = typeof factory === "function";
     const usesTheme = isFactory && factory.length > 0;
     const readsRuntime = isFactory && factory.length >= 2;
-    const depState = {
-      theme: usesTheme,
-      usesBreakpoint: !configured,
-    };
+    const depState = { theme: usesTheme, usesBreakpoint: false, rtUsesBreakpoint: false };
     const sheetDeps = {
       get theme() {
         return usesTheme;
       },
       get breakpoint() {
-        return depState.usesBreakpoint;
+        return depState.usesBreakpoint || !configured;
       },
     };
-
+    const keyStaticDeps = {
+      get theme() {
+        return usesTheme;
+      },
+      get breakpoint() {
+        return depState.rtUsesBreakpoint || !configured;
+      },
+    };
     let cachedThemeName = UNSET;
     let cachedThemeVersion = -1;
     let cachedBreakpoint = UNSET;
@@ -377,8 +341,7 @@ export const StyleSheet = {
     let cachedResolved = null;
 
     const evaluate = () => {
-      const curThemeVersion = getThemeVersion(themeName);
-      const curBreakpoint = activeBreakpoint;
+      const curThemeVersion = themeVersions[themeName] ?? 0;
       if (
         cachedResolved !== null &&
         cachedConfigured === configured &&
@@ -386,29 +349,42 @@ export const StyleSheet = {
           (cachedThemeName === themeName &&
             cachedThemeVersion === curThemeVersion &&
             (!readsRuntime || cachedColorScheme === currentColorScheme))) &&
-        (!depState.usesBreakpoint || cachedBreakpoint === curBreakpoint)
+        (!depState.usesBreakpoint || cachedBreakpoint === activeBreakpoint)
       ) {
         return cachedResolved;
       }
-
-      const rtTracker = readsRuntime ? depState : null;
+      const rtTracker = readsRuntime
+        ? {
+            set usesBreakpoint(v) {
+              if (v) {
+                depState.rtUsesBreakpoint = true;
+                depState.usesBreakpoint = true;
+              }
+            },
+          }
+        : null;
       const raw = isFactory ? factory(theme(), runtime(rtTracker)) : factory;
       const width = Native.Dimensions.get("window").width;
       const resolved = Object.create(null);
-      const keys = Object.keys(raw);
-      for (let i = 0; i < keys.length; i += 1) {
-        const key = keys[i];
+      for (const key of Object.keys(raw)) {
         const value = raw[key];
         const resolveKeyFn = () => evaluate()[key];
-        resolved[key] =
-          typeof value === "function"
-            ? wrapDynamicStyleFn(value, width, depState, resolveKeyFn, sheetDeps)
-            : tagResolvedStyle(resolveResponsive(value, width, depState), resolveKeyFn, sheetDeps);
+        if (typeof value === "function") {
+          resolved[key] = wrapDynamicStyleFn(value, width, depState, resolveKeyFn, sheetDeps);
+        } else {
+          const entryTracker = { usesBreakpoint: false };
+          const item = resolveResponsive(value, width, entryTracker);
+          if (entryTracker.usesBreakpoint) depState.usesBreakpoint = true;
+          const deps = entryTracker.usesBreakpoint ? sheetDeps : keyStaticDeps;
+          resolved[key] =
+            usesTheme || entryTracker.usesBreakpoint || !configured
+              ? tagResolvedStyle(item, resolveKeyFn, deps)
+              : item;
+        }
       }
-
       cachedThemeName = themeName;
       cachedThemeVersion = curThemeVersion;
-      cachedBreakpoint = curBreakpoint;
+      cachedBreakpoint = activeBreakpoint;
       cachedColorScheme = currentColorScheme;
       cachedConfigured = configured;
       cachedResolved = resolved;
@@ -417,10 +393,7 @@ export const StyleSheet = {
 
     const initial = evaluate();
     const sheet = {};
-    Object.defineProperty(sheet, SHEET_DEPS, { value: sheetDeps });
-    const keys = Object.keys(initial);
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i];
+    for (const key of Object.keys(initial)) {
       Object.defineProperty(sheet, key, {
         enumerable: true,
         get() {
@@ -434,28 +407,77 @@ export const StyleSheet = {
 
 // Existing consumers retain this API; new app code should use style factories.
 export function useUnistyles() {
-  use(ThemeRevisionContext);
-  use(BreakpointRevisionContext);
+  const themeRev = use(ThemeRevisionContext);
+  const bpRev = use(BreakpointRevisionContext);
+  if (themeRev === null || bpRev === null) {
+    // Fallback for standalone unit tests rendered outside <UnistylesProvider>.
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
+    useSyncExternalStore(subscribeAll, getAllSnapshot, getAllSnapshot);
+  }
   return { theme: theme(), rt: runtime() };
 }
 
+function renderThemed(Component, mappings, props) {
+  const { uniProps, ...rest } = props;
+  const t = theme();
+  const rt = runtime();
+  const merged = {
+    ...(mappings ? mappings(t, rt) : undefined),
+    ...(uniProps ? uniProps(t, rt) : undefined),
+    ...rest,
+  };
+  if (merged.style) merged.style = resolvePropStyle(merged.style);
+  if (merged.contentContainerStyle) {
+    merged.contentContainerStyle = resolvePropStyle(merged.contentContainerStyle);
+  }
+  return React.createElement(Component, merged);
+}
+
+function GpuiThemedFallback({ Component, mappings, componentProps }) {
+  useSyncExternalStore(subscribeAll, getAllSnapshot, getAllSnapshot);
+  return renderThemed(Component, mappings, componentProps);
+}
+
 export function withUnistyles(Component, mappings) {
-  const Wrapped = forwardRef(function GpuiThemed(props, ref) {
-    use(ThemeRevisionContext);
-    use(BreakpointRevisionContext);
-    const { uniProps, ...rest } = props;
-    const t = theme();
-    const rt = runtime();
-    const mapped = mappings ? mappings(t, rt) : undefined;
-    const uni = uniProps ? uniProps(t, rt) : undefined;
-    const merged = { ...mapped, ...uni, ...rest, ref };
-    if (merged.style) merged.style = resolveStyle(merged.style);
-    if (merged.contentContainerStyle) {
-      merged.contentContainerStyle = resolveStyle(merged.contentContainerStyle);
+  return function GpuiThemed(props) {
+    if (!mappings && !("uniProps" in props)) {
+      const flags = { theme: false, breakpoint: false };
+      const hasStyle = inspectStyle(props.style, flags);
+      const hasContentStyle = inspectStyle(props.contentContainerStyle, flags);
+      if (!hasStyle && !hasContentStyle) return React.createElement(Component, props);
+
+      const themeRev = flags.theme ? use(ThemeRevisionContext) : 0;
+      const bpRev = flags.breakpoint ? use(BreakpointRevisionContext) : 0;
+      if (themeRev === null || bpRev === null) {
+        return React.createElement(GpuiThemedFallback, {
+          Component,
+          mappings,
+          componentProps: props,
+        });
+      }
+      const nextStyle = resolvePropStyle(props.style);
+      const nextContentStyle = resolvePropStyle(props.contentContainerStyle);
+      if (nextStyle === props.style && nextContentStyle === props.contentContainerStyle) {
+        return React.createElement(Component, props);
+      }
+      const nextProps = { ...props };
+      if (nextStyle !== props.style) nextProps.style = nextStyle;
+      if (nextContentStyle !== props.contentContainerStyle) {
+        nextProps.contentContainerStyle = nextContentStyle;
+      }
+      return React.createElement(Component, nextProps);
     }
-    return React.createElement(Component, merged);
-  });
-  return Wrapped;
+    const themeRev = use(ThemeRevisionContext);
+    const bpRev = use(BreakpointRevisionContext);
+    if (themeRev === null || bpRev === null) {
+      return React.createElement(GpuiThemedFallback, {
+        Component,
+        mappings,
+        componentProps: props,
+      });
+    }
+    return renderThemed(Component, mappings, props);
+  };
 }
 
 export const createUnistylesElement = withUnistyles;
