@@ -16,6 +16,7 @@ import {
   expectArchivedGroup,
   expectArchivedList,
   failArchiveSearch,
+  failFirstRestore,
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
   liveRow,
@@ -46,6 +47,7 @@ test.describe("Sidebar Archived group", () => {
     const repo = await seedCleanRepo("Still working");
     const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
     const receipts = await repo.addWorkspace("Receipt export");
+    await failFirstRestore(page);
     await gotoAppShell(page);
 
     await test.step("nothing archived, no group", async () => {
@@ -84,6 +86,12 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "closed", []);
       await toggleArchivedGroup(page);
       await page.reload();
+      await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
+    });
+
+    await test.step("a restore the host refuses says why and leaves the row to retry", async () => {
+      await restoreFromRowMenu(page, billing);
+      await expect(page.getByTestId("app-toast-message")).toHaveText("Test restore failure.");
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
     });
 

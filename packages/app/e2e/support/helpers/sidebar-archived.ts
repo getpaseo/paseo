@@ -46,18 +46,24 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
   }
 }
 
-interface ArchiveListFrame {
+interface RequestFrame {
   message?: { type?: string; requestId?: string; query?: string };
 }
 
-/** The host answers every archive request except a search for `query`, which it fails. */
-export async function failArchiveSearch(page: Page, query: string): Promise<void> {
+type HostRequest = NonNullable<RequestFrame["message"]>;
+
+/** The host answers everything except the requests `fails` picks, which get `error`. */
+async function failHostRequests(
+  page: Page,
+  fails: (request: HostRequest) => boolean,
+  error: string,
+): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => ws.send(message));
     ws.onMessage((message) => {
-      const request = parseWsJsonFrame<ArchiveListFrame>(message)?.message;
-      if (request?.type !== "workspace.archive.list.request" || request.query !== query) {
+      const request = parseWsJsonFrame<RequestFrame>(message)?.message;
+      if (!request || !fails(request)) {
         server.send(message);
         return;
       }
@@ -69,7 +75,7 @@ export async function failArchiveSearch(page: Page, query: string): Promise<void
             payload: {
               requestId: request.requestId,
               requestType: request.type,
-              error: "Test archive search failure.",
+              error,
               code: "transport",
             },
           },
@@ -77,6 +83,27 @@ export async function failArchiveSearch(page: Page, query: string): Promise<void
       );
     });
   });
+}
+
+export async function failArchiveSearch(page: Page, query: string): Promise<void> {
+  await failHostRequests(
+    page,
+    (request) => request.type === "workspace.archive.list.request" && request.query === query,
+    "Test archive search failure.",
+  );
+}
+
+export async function failFirstRestore(page: Page): Promise<void> {
+  let failed = false;
+  await failHostRequests(
+    page,
+    (request) => {
+      if (failed || request.type !== "workspace.recovery.restore.request") return false;
+      failed = true;
+      return true;
+    },
+    "Test restore failure.",
+  );
 }
 
 export async function archiveInOrder(
