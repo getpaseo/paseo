@@ -376,7 +376,8 @@ interface CommandCenterArchive {
   searchPending: boolean;
   /** The archived list is still on its way. */
   listPending: boolean;
-  listError: string | null;
+  /** Why a host's archived workspaces are missing. */
+  error: string | null;
   /** Says the archived list was cut, when it was. */
   footnote: string | undefined;
 }
@@ -413,7 +414,7 @@ function useCommandCenterArchive(input: {
     matchedByHost: search.matchedByHost,
     searchPending: search.pending,
     listPending: input.listing && list.pending,
-    listError: list.error,
+    error: input.listing ? list.error : search.error,
     footnote,
   };
 }
@@ -690,7 +691,7 @@ function useCommandCenterState(
     rows: projection.rows,
     offsets: projection.offsets,
     fileSearchLoading,
-    searchError: fileSearchError ?? archived.listError,
+    searchError: fileSearchError ?? archived.error,
     archivedListPending: archived.listPending,
     close,
     requestClose,

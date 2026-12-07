@@ -26,6 +26,8 @@ export interface ArchivedWorkspaceSearch {
   matchedByHost: boolean;
   /** Still searching for the current query, debounce included. */
   pending: boolean;
+  /** Why a host did not answer. Its workspaces are missing from the results. */
+  error: string | null;
 }
 
 function useActiveWorkspaceIds(enabled: boolean): ActiveWorkspaceIdsByServer {
@@ -85,7 +87,7 @@ function useArchivedWorkspacesFromHistory(
     [activeIds, enabled, history.agents],
   );
   const matchedByHost = search === trimmed && !history.isLoading && !history.isPreviousResults;
-  return { workspaces, matchedByHost, pending: enabled && !matchedByHost };
+  return { workspaces, matchedByHost, pending: enabled && !matchedByHost, error: null };
 }
 
 /**
@@ -112,5 +114,5 @@ export function useArchivedWorkspaceSearch(
     [enabled, inferred.workspaces, listed.workspaces],
   );
   const pending = enabled && (listed.pending || inferred.pending);
-  return { workspaces, matchedByHost: !pending, pending };
+  return { workspaces, matchedByHost: !pending, pending, error: listed.error };
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
 import { expect, metroTest, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { expectCommandCenterSublist } from "../support/helpers/command-center";
+import { expectCommandCenterSublist, openCommandCenter } from "../support/helpers/command-center";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
@@ -133,6 +133,16 @@ test.describe("Sidebar Archived group", () => {
       { timeout: 30_000 },
     );
     await expect(panel.getByText("No matches", { exact: true })).toHaveCount(0);
+
+    await test.step("main search says the same when the host cannot be asked", async () => {
+      await page.keyboard.press("Escape");
+      await openCommandCenter(page);
+      await panel.getByTestId("command-center-input").fill("task 3");
+      await expect(panel.getByTestId("command-center-search-error")).toHaveText(
+        "Error: Test archive search failure.",
+        { timeout: 30_000 },
+      );
+    });
   });
 
   test("opening a group at the bottom of the list scrolls its rows into view", async ({ page }) => {
