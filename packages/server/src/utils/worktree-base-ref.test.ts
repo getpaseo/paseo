@@ -11,6 +11,10 @@ import {
   resolveRepositoryDefaultBaseRef,
 } from "./worktree-base-ref.js";
 
+function allowConnectionReset(error: NodeJS.ErrnoException): void {
+  if (error.code !== "ECONNRESET") throw error;
+}
+
 describe("worktree base refs", () => {
   let dir: string;
   let repo: string;
@@ -242,6 +246,7 @@ describe("worktree base refs", () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {
       sockets.push(socket);
+      socket.on("error", allowConnectionReset);
       socket.resume();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
