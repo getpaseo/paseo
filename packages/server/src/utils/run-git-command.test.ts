@@ -12,6 +12,7 @@ interface FakeSpawnBehavior {
   spawnError?: Error;
   stderrData?: Buffer | string;
   stdoutData?: Buffer | string;
+  stdoutDelayMs?: number;
 }
 
 interface FakeSpawnController {
@@ -43,6 +44,8 @@ class FakeChildProcess extends EventEmitter {
   public readonly pid = undefined;
   public readonly stderr = new EventEmitter();
   public readonly stdout = new EventEmitter();
+  public exitCode: number | null = null;
+  public signalCode: NodeJS.Signals | null = null;
   public killed = false;
   public killSignals: NodeJS.Signals[] = [];
   public closed = false;
@@ -104,7 +107,7 @@ class FakeChildProcess extends EventEmitter {
       this.schedule(() => {
         if (this.closed) return;
         this.stdout.emit("data", stdoutData);
-      }, 0);
+      }, this.behavior.stdoutDelayMs ?? 0);
     }
 
     const stderrData = this.behavior.stderrData;
@@ -166,6 +169,8 @@ class FakeChildProcess extends EventEmitter {
     if (this.exited) return;
 
     this.exited = true;
+    this.exitCode = exitCode;
+    this.signalCode = signal;
     fakeSpawnController.activeCount -= 1;
     this.emit("exit", exitCode, signal);
   }
@@ -436,6 +441,20 @@ describe("runGitCommand", () => {
     expect(result.stderr).toBe("");
     expect(fakeSpawnController.processes[0]?.killed).toBe(true);
     expect(fakeSpawnController.processes[0]?.killSignals).toEqual(["SIGKILL"]);
+  });
+
+  it("times out if a descendant holds stdout open after the launcher exits", async () => {
+    const { runGitCommand } = await loadRunGitCommand(1);
+    enqueueSpawnBehaviors({
+      exitDelayMs: 0,
+      closeDelayMs: 5000,
+      stdoutDelayMs: 20,
+      stdoutData: "too much",
+    });
+
+    await expect(
+      runGitCommand(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+    ).rejects.toThrow("Git command timed out after 100ms");
   });
 
   it("rejects process errors and frees the limiter for the next command", async () => {

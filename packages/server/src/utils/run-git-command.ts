@@ -441,7 +441,6 @@ function executeGitCommand<Output>(
       }
 
       const terminate = () => {
-        if (timer) clearTimeout(timer);
         return (termination ??= terminateWithTreeKill(child, {
           gracefulSignal: "SIGKILL",
           forceSignal: "SIGKILL",

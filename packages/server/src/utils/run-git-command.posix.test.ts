@@ -169,34 +169,45 @@ describe("runGitCommand repository discovery", () => {
   });
 });
 
-describe("runGitCommand process tree", () => {
-  it.each(["timeout", "truncation"])(
-    "stops a helper before settling on %s",
-    async (reason) => {
-      const repo = makeTempRepo();
-      const marker = path.join(repo, "marker");
-      const script = path.join(repo, "helper.sh");
-      writeFileSync(
-        script,
-        `#!/bin/sh
-(sleep 1; touch "${marker}") >/dev/null 2>&1 &
+function startHelper(repo: string, maxOutputBytes: number, timeout: number) {
+  const marker = path.join(repo, "marker");
+  const ready = path.join(repo, "ready");
+  const gate = path.join(repo, "gate");
+  const script = path.join(repo, "helper.sh");
+  writeFileSync(
+    script,
+    `#!/bin/sh
+(while [ ! -f "${gate}" ]; do sleep 0.05; done; touch "${marker}") >/dev/null 2>&1 &
+touch "${ready}"
 printf 'too much output'
-exec sleep 4
+exec sleep 10
 `,
-      );
-      const command = runGitCommand(["-c", `alias.paseo-helper=!sh '${script}'`, "paseo-helper"], {
-        cwd: repo,
-        timeout: reason === "timeout" ? 400 : 2500,
-        maxOutputBytes: reason === "truncation" ? 1 : 1000,
-      });
-      if (reason === "timeout") {
-        await expect(command).rejects.toThrow("timed out");
-      } else {
-        await expect(command).resolves.toMatchObject({ truncated: true });
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      expect(existsSync(marker)).toBe(false);
-    },
-    10000,
   );
+  const command = runGitCommand(["-c", `alias.paseo-helper=!sh '${script}'`, "paseo-helper"], {
+    cwd: repo,
+    timeout,
+    maxOutputBytes,
+  });
+  return { command, marker, ready, gate };
+}
+
+async function expectHelperStopped(helper: ReturnType<typeof startHelper>) {
+  expect(existsSync(helper.ready)).toBe(true);
+  writeFileSync(helper.gate, "");
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(existsSync(helper.marker)).toBe(false);
+}
+
+describe("runGitCommand process tree", () => {
+  it("stops a helper before rejecting on timeout", async () => {
+    const helper = startHelper(makeTempRepo(), 1000, 2000);
+    await expect(helper.command).rejects.toThrow("timed out");
+    await expectHelperStopped(helper);
+  }, 10000);
+
+  it("stops a helper before returning truncated output", async () => {
+    const helper = startHelper(makeTempRepo(), 1, 5000);
+    await expect(helper.command).resolves.toMatchObject({ truncated: true });
+    await expectHelperStopped(helper);
+  }, 10000);
 });
