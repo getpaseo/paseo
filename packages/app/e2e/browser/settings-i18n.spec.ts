@@ -56,11 +56,14 @@ test("Settings language selector translates the sidebar Workspaces header to Fre
     await openSettingsSection(page, "general");
     await page.getByRole("button", { name: "System", exact: true }).click();
     await page.getByRole("menuitem", { name: "Français - French", exact: true }).click();
-    await expect(page.getByText("Envoi par défaut", { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Paramètres" })).toBeVisible();
 
     await gotoAppShell(page);
     await expect(workspacesTitle).toHaveText("Espaces de travail", { timeout: 30_000 });
-    await expect(page.getByLabel("Préférences d’affichage", { exact: true })).toBeVisible();
+    const displayPreferences = page.getByLabel("Préférences d’affichage", { exact: true });
+    await expect(displayPreferences).toBeVisible();
+    await displayPreferences.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Préférences d’affichage");
   } finally {
     await workspace.cleanup();
   }
