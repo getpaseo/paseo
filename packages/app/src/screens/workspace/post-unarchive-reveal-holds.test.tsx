@@ -4,35 +4,35 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import {
-  createPostRestoreRevealHolds,
-  type PostRestoreRevealHolds,
-  PostRestoreRevealHoldsProvider,
-  usePostRestoreRevealHold,
-} from "./post-restore-reveal-holds";
+  createPostUnarchiveRevealHolds,
+  type PostUnarchiveRevealHolds,
+  PostUnarchiveRevealHoldsProvider,
+  usePostUnarchiveRevealHold,
+} from "./post-unarchive-reveal-holds";
 
 function Chrome({ pending }: { pending: boolean }) {
-  usePostRestoreRevealHold(pending);
+  usePostUnarchiveRevealHold(pending);
   return null;
 }
 
 function Workspace(props: {
-  holds: PostRestoreRevealHolds | null;
+  holds: PostUnarchiveRevealHolds | null;
   pending: boolean;
   onScreen: boolean;
   mounted?: boolean;
 }) {
   return (
-    <PostRestoreRevealHoldsProvider holds={props.holds}>
+    <PostUnarchiveRevealHoldsProvider holds={props.holds}>
       <RetainedPanelActivity active={props.onScreen}>
         {props.mounted === false ? null : <Chrome pending={props.pending} />}
       </RetainedPanelActivity>
-    </PostRestoreRevealHoldsProvider>
+    </PostUnarchiveRevealHoldsProvider>
   );
 }
 
-describe("post-restore reveal holds", () => {
+describe("post-unarchive reveal holds", () => {
   it("holds the reveal while on-screen chrome is pending and releases when it settles", () => {
-    const holds = createPostRestoreRevealHolds();
+    const holds = createPostUnarchiveRevealHolds();
     const view = render(<Workspace holds={holds} pending onScreen />);
     expect(holds.isHeld()).toBe(true);
 
@@ -41,20 +41,20 @@ describe("post-restore reveal holds", () => {
   });
 
   it("does not hold for chrome in a hidden pane", () => {
-    const holds = createPostRestoreRevealHolds();
+    const holds = createPostUnarchiveRevealHolds();
     render(<Workspace holds={holds} pending onScreen={false} />);
     expect(holds.isHeld()).toBe(false);
   });
 
   it("releases when pending chrome unmounts", () => {
-    const holds = createPostRestoreRevealHolds();
+    const holds = createPostUnarchiveRevealHolds();
     const view = render(<Workspace holds={holds} pending onScreen />);
     view.rerender(<Workspace holds={holds} pending onScreen mounted={false} />);
     expect(holds.isHeld()).toBe(false);
   });
 
   it("releases when the handoff ends and the provider stops offering holds", () => {
-    const holds = createPostRestoreRevealHolds();
+    const holds = createPostUnarchiveRevealHolds();
     const view = render(<Workspace holds={holds} pending onScreen />);
     view.rerender(<Workspace holds={null} pending onScreen />);
     expect(holds.isHeld()).toBe(false);

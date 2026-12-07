@@ -542,19 +542,14 @@ export const ptBR: TranslationResources = {
       hostOffline: "{{hostName}} está offline",
       cannotReachHost: "Não é possível acessar {{hostName}}",
       hostStatus: "Status do host: {{status}}",
-      needsHostUpgrade: "Atualize o host para restaurar este workspace",
+      needsHostUpgrade: "Atualize o host para desarquivar este workspace",
       manageHost: "Gerenciar host",
       recovery: {
-        archivedTitle: "Workspace arquivado",
-        restoreDescription:
-          "Restaure {{workspaceName}} para voltar aos seus agentes. A worktree usará a branch {{branch}}.",
-        restoreWithoutBranchDescription: "Restaure {{workspaceName}} para voltar aos seus agentes.",
-        unarchiveDescription:
-          "{{workspaceName}} está arquivado. Desarquive-o para abri-lo novamente.",
-        restoreAction: "Restaurar",
+        archived: "Arquivado",
+        archivedAgo: "Arquivado {{time}}",
+        branch: "Branch",
         unarchiveAction: "Desarquivar",
-        restoringTitle: "Restaurando workspace",
-        restoringAction: "Restaurando...",
+        unarchivingAction: "Desarquivando...",
         unavailableTitle: "Workspace indisponível",
         checkFailedTitle: "Não foi possível verificar o workspace",
       },
@@ -1426,8 +1421,8 @@ export const ptBR: TranslationResources = {
     },
     archived: {
       title: "Arquivados",
-      restore: "Restaurar",
-      restoring: "Restaurando",
+      unarchive: "Desarquivar",
+      unarchiving: "Desarquivando",
     },
     pinned: {
       title: "Fixados",

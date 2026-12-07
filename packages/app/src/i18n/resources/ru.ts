@@ -542,20 +542,14 @@ export const ru: TranslationResources = {
       hostOffline: "{{hostName}} не в сети",
       cannotReachHost: "Не удаётся связаться с {{hostName}}",
       hostStatus: "Статус хоста: {{status}}",
-      needsHostUpgrade: "Обновите хост, чтобы восстановить это рабочее пространство",
+      needsHostUpgrade: "Обновите хост, чтобы разархивировать это рабочее пространство",
       manageHost: "Управление хостом",
       recovery: {
-        archivedTitle: "Рабочая область в архиве",
-        restoreDescription:
-          "Восстановите «{{workspaceName}}», чтобы вернуться к его агентам. Worktree будет использовать ветку {{branch}}.",
-        restoreWithoutBranchDescription:
-          "Восстановите «{{workspaceName}}», чтобы вернуться к его агентам.",
-        unarchiveDescription:
-          "Рабочее пространство «{{workspaceName}}» находится в архиве. Разархивируйте его, чтобы снова открыть.",
-        restoreAction: "Восстановить",
+        archived: "В архиве",
+        archivedAgo: "В архиве: {{time}}",
+        branch: "Ветка",
         unarchiveAction: "Разархивировать",
-        restoringTitle: "Восстановление рабочего пространства",
-        restoringAction: "Восстановление...",
+        unarchivingAction: "Разархивирование...",
         unavailableTitle: "Рабочая область недоступна",
         checkFailedTitle: "Не удалось проверить рабочее пространство",
       },
@@ -1419,8 +1413,8 @@ export const ru: TranslationResources = {
     },
     archived: {
       title: "Архив",
-      restore: "Восстановить",
-      restoring: "Восстановление",
+      unarchive: "Разархивировать",
+      unarchiving: "Разархивирование",
     },
     pinned: {
       title: "Закреплённые",

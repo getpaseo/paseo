@@ -52,7 +52,7 @@ export function resolveWorkspaceRouteState(input: {
   const helloRejection = input.helloRejection ?? null;
   if (input.workspace) {
     if (input.connectionStatus === "online") {
-      if (input.recovery.kind === "recoverable" && input.recovery.phase === "restoring") {
+      if (input.recovery.kind === "recoverable" && input.recovery.phase === "unarchiving") {
         return { kind: "archived", hostName: input.hostName, recovery: input.recovery };
       }
       return { kind: "ready" };
@@ -113,7 +113,7 @@ export function resolveWorkspaceRouteState(input: {
       return {
         kind: "recoveryUnavailable",
         hostName: input.hostName,
-        message: "Update Paseo to recover this workspace.",
+        message: "Update Paseo to unarchive this workspace.",
       };
     case "inspectionFailed":
       return {

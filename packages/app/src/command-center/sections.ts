@@ -121,11 +121,10 @@ function archivedListSection(input: CommandCenterSectionsInput): CommandCenterRe
     id: "archived-workspaces",
     band: PINNED_SECTION_BAND,
     rank: 0,
-    // `map` copies before sorting: Hermes has no `toSorted`.
-    results: input
-      .rankWorkspaces(input.archivedWorkspaces, input.query, { keepUnmatched: true })
-      .map((result) => Object.assign({}, result, { inArchivedList: true }))
-      .sort(byLatestActivity),
+    // `Array.from` copies before sorting: Hermes has no `toSorted`.
+    results: Array.from(
+      input.rankWorkspaces(input.archivedWorkspaces, input.query, { keepUnmatched: true }),
+    ).sort(byLatestActivity),
     footnote: input.archivedFootnote,
   };
 }

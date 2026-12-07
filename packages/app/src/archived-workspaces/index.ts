@@ -10,5 +10,5 @@ export {
   useArchivedWorkspaceSearch,
   type ArchivedWorkspaceSearch,
 } from "./internal/use-archived-workspace-search";
-export { openArchivedWorkspace, restoreArchivedWorkspace } from "./internal/actions";
+export { openArchivedWorkspace, unarchiveWorkspace } from "./internal/actions";
 export { toArchiveErrorMessage } from "./internal/errors";

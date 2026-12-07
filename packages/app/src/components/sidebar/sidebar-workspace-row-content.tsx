@@ -7,6 +7,7 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import Folder from "lucide-react-native/icons/folder";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import Monitor from "lucide-react-native/icons/monitor";
+import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
@@ -141,6 +142,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered,
   isLoading,
   isCreating = false,
+  isArchived = false,
   showArchiveIndicator = false,
   isSelectionMode = false,
   isBulkSelected = false,
@@ -161,6 +163,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered: boolean;
   isLoading: boolean;
   isCreating?: boolean;
+  /** Marks the row of an archived workspace. Needs the project icon as its leading visual. */
+  isArchived?: boolean;
   /** Dims the row's status, title, and metadata while keeping the trailing spinner crisp. */
   showArchiveIndicator?: boolean;
   isSelectionMode?: boolean;
@@ -180,23 +184,14 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   // The workspace carries label names; their colors live in its host's catalog, so the row is
   // where the two meet — the meta line is handed finished definitions.
   const labels = useWorkspaceLabelDefinitions(workspace.serverId, workspace.labels);
-  const workspaceBranchTextStyle = useMemo(
-    () => [
-      styles.workspaceBranchText,
-      (isHovered || isBulkSelected) && styles.workspaceBranchTextHovered,
-      isCreating && styles.workspaceBranchTextCreating,
-      showArchiveIndicator && styles.workspaceBranchTextArchiving,
-    ],
-    [isHovered, isBulkSelected, isCreating, showArchiveIndicator],
-  );
-  const leadingWrapperStyle = useMemo(
-    () => [styles.leadingVisualWrapper, showArchiveIndicator && styles.archivingDimmed],
-    [showArchiveIndicator],
-  );
-  const metaWrapperStyle = useMemo(
-    () => (showArchiveIndicator ? styles.archivingDimmed : undefined),
-    [showArchiveIndicator],
-  );
+  const { titleStyle, leadingStyle, metaStyle } = useRowTextStyles({
+    isHovered,
+    isBulkSelected,
+    isCreating,
+    isArchived,
+    backdrop,
+    isArchiving: showArchiveIndicator,
+  });
 
   let leadingVisual: ReactNode;
   if (isSelectionMode) {
@@ -212,6 +207,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
         statusBucket={workspace.statusBucket}
         backdrop={backdrop}
         loading={isLoading}
+        archived={isArchived}
         testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
       />
     );
@@ -229,14 +225,14 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        <View style={leadingWrapperStyle}>{leadingVisual}</View>
+        <View style={leadingStyle}>{leadingVisual}</View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (
               <View style={styles.workspaceTitleEditorSlot}>{titleEditor}</View>
             ) : (
               <Text
-                style={workspaceBranchTextStyle}
+                style={titleStyle}
                 numberOfLines={1}
                 testID={`sidebar-workspace-title-${workspace.workspaceKey}`}
               >
@@ -250,7 +246,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               {children}
             </WorkspaceTitleTrailing>
           </View>
-          <View style={metaWrapperStyle}>
+          <View style={metaStyle}>
             <WorkspaceMetaRow
               backdrop={backdrop}
               currentBranch={workspace.currentBranch}
@@ -272,6 +268,40 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     </View>
   );
 });
+
+/** How the row's state weighs its title, leading visual and meta line. */
+function useRowTextStyles({
+  isHovered,
+  isBulkSelected,
+  isCreating,
+  isArchived,
+  backdrop,
+  isArchiving,
+}: {
+  isHovered: boolean;
+  isBulkSelected: boolean;
+  isCreating: boolean;
+  isArchived: boolean;
+  backdrop: SidebarSurfaceBackdrop;
+  isArchiving: boolean;
+}) {
+  const highlighted = isHovered || isBulkSelected;
+  const receded = isArchived && archivedRowRecedes(backdrop);
+  return useMemo(
+    () => ({
+      titleStyle: [
+        styles.workspaceBranchText,
+        highlighted && styles.workspaceBranchTextHovered,
+        isCreating && styles.workspaceBranchTextCreating,
+        receded && archivedMarkStyles.receded,
+        isArchiving && styles.workspaceBranchTextArchiving,
+      ],
+      leadingStyle: [styles.leadingVisualWrapper, isArchiving && styles.archivingDimmed],
+      metaStyle: [receded && archivedMarkStyles.receded, isArchiving && styles.archivingDimmed],
+    }),
+    [highlighted, isCreating, receded, isArchiving],
+  );
+}
 
 /** The right end of the title line: the waiting count, then the slot for the time or diff. */
 function WorkspaceTitleTrailing({

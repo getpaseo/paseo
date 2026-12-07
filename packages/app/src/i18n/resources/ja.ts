@@ -543,19 +543,14 @@ export const ja: TranslationResources = {
       hostOffline: "{{hostName}}はオフラインです",
       cannotReachHost: "{{hostName}}に到達できません",
       hostStatus: "ホストの状態: {{status}}",
-      needsHostUpgrade: "このワークスペースを復元するにはホストを更新してください",
+      needsHostUpgrade: "このワークスペースのアーカイブを解除するにはホストを更新してください",
       manageHost: "ホストを管理",
       recovery: {
-        archivedTitle: "ワークスペースはアーカイブ済みです",
-        restoreDescription:
-          "{{workspaceName}} を復元してエージェントに戻ります。worktree ではブランチ {{branch}} を使用します。",
-        restoreWithoutBranchDescription: "{{workspaceName}} を復元してエージェントに戻ります。",
-        unarchiveDescription:
-          "{{workspaceName}} はアーカイブされています。再度開くにはアーカイブを解除してください。",
-        restoreAction: "復元",
+        archived: "アーカイブ済み",
+        archivedAgo: "アーカイブ: {{time}}",
+        branch: "ブランチ",
         unarchiveAction: "アーカイブを解除",
-        restoringTitle: "ワークスペースを復元中",
-        restoringAction: "復元中...",
+        unarchivingAction: "アーカイブを解除中...",
         unavailableTitle: "ワークスペースを利用できません",
         checkFailedTitle: "ワークスペースを確認できませんでした",
       },
@@ -1414,8 +1409,8 @@ export const ja: TranslationResources = {
     },
     archived: {
       title: "アーカイブ済み",
-      restore: "復元",
-      restoring: "復元中",
+      unarchive: "アーカイブを解除",
+      unarchiving: "アーカイブを解除中",
     },
     pinned: {
       title: "固定済み",

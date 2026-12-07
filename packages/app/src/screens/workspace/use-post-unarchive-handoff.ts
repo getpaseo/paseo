@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
-  createPostRestoreRevealHolds,
-  type PostRestoreRevealHolds,
-  usePostRestoreRevealHeld,
-} from "@/screens/workspace/post-restore-reveal-holds";
+  createPostUnarchiveRevealHolds,
+  type PostUnarchiveRevealHolds,
+  usePostUnarchiveRevealHeld,
+} from "@/screens/workspace/post-unarchive-reveal-holds";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
@@ -11,8 +11,8 @@ import type { ViewedTimelineStatus } from "@/timeline/viewed-timeline-sync";
 
 type ArchivedWorkspaceRouteState = Extract<WorkspaceRouteState, { kind: "archived" }>;
 
-const POST_RESTORE_HANDOFF_TIMEOUT_MS = 2_500;
-const POST_RESTORE_LAYOUT_SETTLE_FRAMES = 3;
+const POST_UNARCHIVE_HANDOFF_TIMEOUT_MS = 2_500;
+const POST_UNARCHIVE_LAYOUT_SETTLE_FRAMES = 3;
 const EMPTY_SHEETS: readonly { tab: { target: { kind: string; agentId?: string } } }[] = [];
 
 export function areAutoOpenAgentTabsReconciled(input: {
@@ -67,21 +67,21 @@ export function canSyncVisibleAgents(
   }
 }
 
-export interface PostRestoreHandoffState {
+export interface PostUnarchiveHandoffState {
   scopeKey: string;
   archivedState: ArchivedWorkspaceRouteState;
 }
 
-export function nextPostRestoreHandoff(input: {
-  current: PostRestoreHandoffState | null;
+export function nextPostUnarchiveHandoff(input: {
+  current: PostUnarchiveHandoffState | null;
   scopeKey: string;
   routeState: WorkspaceRouteState;
-}): PostRestoreHandoffState | null {
+}): PostUnarchiveHandoffState | null {
   const { current, scopeKey, routeState } = input;
   if (
     routeState.kind === "archived" &&
     routeState.recovery.kind === "recoverable" &&
-    routeState.recovery.phase === "restoring"
+    routeState.recovery.phase === "unarchiving"
   ) {
     if (current !== null && current.scopeKey === scopeKey) {
       return current;
@@ -95,8 +95,8 @@ export function nextPostRestoreHandoff(input: {
   return current;
 }
 
-export function resolvePostRestoreDisplayedRouteState(input: {
-  handoff: PostRestoreHandoffState | null;
+export function resolvePostUnarchiveDisplayedRouteState(input: {
+  handoff: PostUnarchiveHandoffState | null;
   scopeKey: string;
   hasActiveWorkspace: boolean;
   hasHydratedWorkspaceLayoutStore: boolean;
@@ -128,11 +128,11 @@ export function resolvePostRestoreDisplayedRouteState(input: {
     isRevealHeld,
     routeState,
   } = input;
-  const isRestoringNow =
-    routeState.kind === "archived" && routeState.recovery.phase === "restoring";
+  const isUnarchivingNow =
+    routeState.kind === "archived" && routeState.recovery.phase === "unarchiving";
   const hasActiveHandoff = handoff !== null && handoff.scopeKey === scopeKey;
   const isWaitingForHandoffReveal =
-    hasActiveHandoff && !isRestoringNow && hasActiveWorkspace && routeState.kind === "ready";
+    hasActiveHandoff && !isUnarchivingNow && hasActiveWorkspace && routeState.kind === "ready";
   const hasReconciledTabs =
     hasHydratedWorkspaceLayoutStore && hasHydratedAgents && hasReconciledAutoOpenAgentTabs;
   // Wait for every visible agent pane's authoritative tail sync and viewedTimelineSync catch-up
@@ -156,11 +156,11 @@ export function resolvePostRestoreDisplayedRouteState(input: {
 }
 
 /**
- * Holds the `Restoring...` recovery gate across the brief handoff after the daemon marks
+ * Holds the `Unarchiving...` recovery gate across the brief handoff after the daemon marks
  * a workspace active while tabs reconcile, tab labels measure, and visible agent panes'
- * timelines catch up, so the UI cuts in one frame from `Restoring...` to the settled workspace.
+ * timelines catch up, so the UI cuts in one frame from `Unarchiving...` to the settled workspace.
  */
-export function usePostRestoreWorkspaceRouteState(input: {
+export function usePostUnarchiveWorkspaceRouteState(input: {
   serverId: string;
   workspaceId: string;
   persistenceKey: string | null;
@@ -176,7 +176,7 @@ export function usePostRestoreWorkspaceRouteState(input: {
   paneFocusSuspended: boolean;
 }): {
   displayedRouteState: WorkspaceRouteState;
-  revealHolds: PostRestoreRevealHolds;
+  revealHolds: PostUnarchiveRevealHolds;
   isHoldingHandoff: boolean;
   isPaneRouteFocused: boolean;
   effectivePaneFocusSuspended: boolean;
@@ -198,12 +198,12 @@ export function usePostRestoreWorkspaceRouteState(input: {
   } = input;
 
   const scopeKey = `${serverId}:${workspaceId}`;
-  const [handoff, setHandoff] = useState<PostRestoreHandoffState | null>(null);
-  const [mountedHandoff, setMountedHandoff] = useState<PostRestoreHandoffState | null>(null);
-  const [revealHolds] = useState(createPostRestoreRevealHolds);
-  const isRevealHeld = usePostRestoreRevealHeld(revealHolds);
+  const [handoff, setHandoff] = useState<PostUnarchiveHandoffState | null>(null);
+  const [mountedHandoff, setMountedHandoff] = useState<PostUnarchiveHandoffState | null>(null);
+  const [revealHolds] = useState(createPostUnarchiveRevealHolds);
+  const isRevealHeld = usePostUnarchiveRevealHeld(revealHolds);
 
-  const reconciledHandoff = nextPostRestoreHandoff({ current: handoff, scopeKey, routeState });
+  const reconciledHandoff = nextPostUnarchiveHandoff({ current: handoff, scopeKey, routeState });
   if (reconciledHandoff !== handoff) {
     setHandoff(reconciledHandoff);
   }
@@ -271,7 +271,7 @@ export function usePostRestoreWorkspaceRouteState(input: {
     isWaitingForHandoffReveal,
     isHandoffReadyToMount,
     isHandoffReadyToRelease,
-  } = resolvePostRestoreDisplayedRouteState({
+  } = resolvePostUnarchiveDisplayedRouteState({
     handoff: reconciledHandoff,
     scopeKey,
     hasActiveWorkspace,
@@ -300,13 +300,13 @@ export function usePostRestoreWorkspaceRouteState(input: {
     if (isHandoffReadyToRelease) {
       // Chrome that waits on its own layout (tab label measurement) holds the reveal explicitly.
       // The frames let stream row ResizeObservers commit and any underfilled history fetch start.
-      return scheduleAnimationFrames(POST_RESTORE_LAYOUT_SETTLE_FRAMES, () => {
+      return scheduleAnimationFrames(POST_UNARCHIVE_LAYOUT_SETTLE_FRAMES, () => {
         setHandoff(null);
       });
     }
     const timer = setTimeout(() => {
       setHandoff(null);
-    }, POST_RESTORE_HANDOFF_TIMEOUT_MS);
+    }, POST_UNARCHIVE_HANDOFF_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [isHandoffReadyToRelease, isWaitingForHandoffReveal]);
 

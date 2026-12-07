@@ -50,7 +50,7 @@ function useHostArchives(
 }
 
 /**
- * Drops workspaces this client already lists as active, so a restored one leaves at once
+ * Drops workspaces this client already lists as active, so an unarchived one leaves at once
  * instead of when its host's archive is next read.
  */
 function useStillArchived(workspaces: ArchivedWorkspace[]): ArchivedWorkspace[] {

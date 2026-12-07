@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
 import { expect, metroTest, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { expectCommandCenterSublist, openCommandCenter } from "../support/helpers/command-center";
+import {
+  expectCommandCenterSublist,
+  openCommandCenter,
+  openCommandCenterWithShortcut,
+} from "../support/helpers/command-center";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
@@ -15,17 +19,19 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedList,
+  expectArchivedMarkOnEveryRow,
   failArchiveSearch,
-  failFirstRestore,
+  failFirstUnarchive,
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
   liveRow,
-  restoreFromContextMenu,
-  restoreFromRowMenu,
+  unarchiveFromContextMenu,
+  unarchiveFromRowMenu,
   seedRepo,
   toggleArchivedGroup,
   type SeededRepo,
 } from "../support/helpers/sidebar-archived";
+import { archivedWorkspaceName, unarchiveButton } from "../support/helpers/workspace-recovery";
 
 test.describe("Sidebar Archived group", () => {
   test.describe.configure({ timeout: 180_000 });
@@ -43,11 +49,11 @@ test.describe("Sidebar Archived group", () => {
     for (const repo of repos.splice(0)) await repo.cleanup();
   });
 
-  test("lists what was archived, keeps the open one in sight, and restores", async ({ page }) => {
+  test("lists what was archived, keeps the open one in sight, and unarchives", async ({ page }) => {
     const repo = await seedCleanRepo("Still working");
     const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
     const receipts = await repo.addWorkspace("Receipt export");
-    await failFirstRestore(page);
+    await failFirstUnarchive(page);
     await gotoAppShell(page);
 
     await test.step("nothing archived, no group", async () => {
@@ -69,6 +75,7 @@ test.describe("Sidebar Archived group", () => {
       await toggleArchivedGroup(page);
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
       await expectArchiveTimeOnEveryRow(page, 2);
+      await expectArchivedMarkOnEveryRow(page, 2);
     });
 
     await test.step("closed, it keeps only the archived workspace on screen", async () => {
@@ -101,20 +108,69 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
     });
 
-    await test.step("a restore the host refuses says why and leaves the row to retry", async () => {
-      await restoreFromRowMenu(page, billing);
-      await expect(page.getByTestId("app-toast-message")).toHaveText("Test restore failure.");
+    await test.step("an unarchive the host refuses says why and leaves the row to retry", async () => {
+      await unarchiveFromRowMenu(page, billing);
+      await expect(page.getByTestId("app-toast-message")).toHaveText("Test unarchive failure.");
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
     });
 
-    await test.step("restoring returns the workspace, and the last one takes the group", async () => {
-      await restoreFromRowMenu(page, billing);
+    await test.step("unarchiving returns the workspace, and the last one takes the group", async () => {
+      await unarchiveFromRowMenu(page, billing);
       await expect(liveRow(page, billing)).toBeVisible({ timeout: 30_000 });
       await expectArchivedGroup(page, "open", ["Receipt export"]);
 
-      await restoreFromContextMenu(page, receipts);
+      await unarchiveFromContextMenu(page, receipts);
       await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
       await expect(archivedHeader(page)).toHaveCount(0);
+    });
+  });
+
+  test("Enter unarchives from the archived screen, never with the press that opened it", async ({
+    page,
+  }) => {
+    const repo = await seedCleanRepo("Still working");
+    const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
+    const receipts = await repo.addWorkspace("Receipt export");
+    await archiveInOrder(repo.client, [billing, receipts]);
+    await gotoAppShell(page);
+
+    await test.step("the Enter that picks a search result, held, does not unarchive", async () => {
+      await expect(liveRow(page, repo.workspaceId)).toBeVisible({ timeout: 30_000 });
+      await openCommandCenterWithShortcut(page);
+      const panel = page.getByTestId("command-center-panel");
+      await panel.getByTestId("command-center-input").fill("Receipt export");
+      await expectArchivedList(panel, ["Receipt export"]);
+      await page.keyboard.down("Enter");
+      await expect(archivedWorkspaceName(page)).toHaveText("Receipt export", { timeout: 30_000 });
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await expect(unarchiveButton(page)).toContainText("Unarchive");
+      await expect(liveRow(page, receipts)).toHaveCount(0);
+    });
+
+    await test.step("the next press does", async () => {
+      await page.keyboard.press("Enter");
+      await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
+    });
+
+    await test.step("a control the user tabs to keeps its own Enter", async () => {
+      await toggleArchivedGroup(page);
+      await archivedRow(page, billing).click();
+      await expect(archivedWorkspaceName(page)).toHaveText("Billing cleanup", { timeout: 30_000 });
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(archivedRow(page, billing)).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(unarchiveButton(page)).toContainText("Unarchive");
+      await expect(liveRow(page, billing)).toHaveCount(0);
+    });
+
+    await test.step("a clicked sidebar row keeps focus, and Enter still unarchives", async () => {
+      await page.reload();
+      await expect(archivedWorkspaceName(page)).toHaveText("Billing cleanup", { timeout: 30_000 });
+      await archivedRow(page, billing).click();
+      await page.keyboard.press("Enter");
+      await expect(liveRow(page, billing)).toBeVisible({ timeout: 30_000 });
     });
   });
 
@@ -135,6 +191,7 @@ test.describe("Sidebar Archived group", () => {
     const panel = page.getByTestId("command-center-panel");
     await expectCommandCenterSublist(panel, "Archived workspaces", "Search archived workspaces...");
     await expectArchivedList(panel, latestFirst);
+    await expect(panel.getByText("Archived", { exact: true })).toHaveCount(latestFirst.length);
 
     await panel.getByTestId("command-center-input").fill("task 2");
     await expectArchivedList(panel, ["Finished task 2"]);

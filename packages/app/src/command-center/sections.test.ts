@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CommandCenterContribution, CommandCenterSublist } from "./contributions";
 import type { CommandCenterFileResult, CommandCenterWorkspaceResult } from "./results";
 import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
-import { projectCommandCenterRows, showsArchivedBadge } from "./results";
+import { projectCommandCenterRows } from "./results";
 import { buildCommandCenterSections } from "./sections";
 import type { CommandCenterTab } from "./tabs";
 import { createWorkspaceRanker } from "./workspace-search";
@@ -312,28 +312,5 @@ describe("command center archived workspaces list", () => {
     });
 
     expect(rows.at(-1)).toBe("# Showing the latest 200");
-  });
-
-  it("does not badge each row as archived, which the list's title already says", () => {
-    const badged = (query: string, active: CommandCenterSublist | null) =>
-      buildCommandCenterSections({
-        tab: "workspaces",
-        sublist: active,
-        query,
-        rankWorkspaces: createWorkspaceRanker(),
-        workspaces,
-        archivedWorkspaces,
-        archivedMatchedByHost: true,
-        showBackground: false,
-        currentWorkspaceId: null,
-        contributions,
-        files: [],
-        titles: { recentWorkspaces: "Recent", workspaces: "Workspaces", files: "Files" },
-      })
-        .flatMap((section) => section.results)
-        .filter((result) => result.kind === "workspace" && showsArchivedBadge(result)).length;
-
-    expect(badged("receipts", null)).toBeGreaterThan(0);
-    expect(badged("receipts", sublist)).toBe(0);
   });
 });

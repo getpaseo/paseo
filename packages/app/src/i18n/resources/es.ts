@@ -543,19 +543,14 @@ export const es: TranslationResources = {
       hostOffline: "{{hostName}}está desconectado",
       cannotReachHost: "No se puede alcanzar{{hostName}}",
       hostStatus: "Estado deHost:{{status}}",
-      needsHostUpgrade: "Actualiza tu host para restaurar este espacio de trabajo",
+      needsHostUpgrade: "Actualiza tu host para desarchivar este espacio de trabajo",
       manageHost: "Administrar host",
       recovery: {
-        archivedTitle: "Espacio de trabajo archivado",
-        restoreDescription:
-          "Restaura {{workspaceName}} para volver a sus agentes. Su worktree usará la rama {{branch}}.",
-        restoreWithoutBranchDescription: "Restaura {{workspaceName}} para volver a sus agentes.",
-        unarchiveDescription:
-          "{{workspaceName}} está archivado. Desarchívalo para volver a abrirlo.",
-        restoreAction: "Restaurar",
+        archived: "Archivado",
+        archivedAgo: "Archivado {{time}}",
+        branch: "Rama",
         unarchiveAction: "Desarchivar",
-        restoringTitle: "Restaurando espacio de trabajo",
-        restoringAction: "Restaurando...",
+        unarchivingAction: "Desarchivando...",
         unavailableTitle: "Espacio de trabajo no disponible",
         checkFailedTitle: "No se pudo comprobar el espacio de trabajo",
       },
@@ -1436,8 +1431,8 @@ export const es: TranslationResources = {
     },
     archived: {
       title: "Archivados",
-      restore: "Restaurar",
-      restoring: "Restaurando",
+      unarchive: "Desarchivar",
+      unarchiving: "Desarchivando",
     },
     pinned: {
       title: "Anclados",

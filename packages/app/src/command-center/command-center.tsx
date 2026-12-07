@@ -42,7 +42,7 @@ import {
   useArchivedWorkspaceSearch,
   type ArchivedWorkspace,
 } from "@/archived-workspaces";
-import { ArchivedBadge } from "@/components/archived-badge";
+import { ArchivedBadge } from "@/components/archived-mark";
 import { StatusIcon } from "@/components/status-icon";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -104,7 +104,6 @@ import { createWorkspaceRanker } from "./workspace-search";
 import {
   joinSubtitleParts,
   projectCommandCenterRows,
-  showsArchivedBadge,
   type CommandCenterFileResult,
   type CommandCenterListRow,
   type CommandCenterResult,
@@ -955,7 +954,7 @@ function WorkspaceResultContent({
           ) : null}
         </View>
       </View>
-      {showsArchivedBadge(result) ? <ArchivedBadge /> : null}
+      {result.archived ? <ArchivedBadge /> : null}
     </View>
   );
 }

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  restoreArchivedWorkspace,
+  unarchiveFromArchivedScreen,
   expectCommittedFile,
   expectCommittedFileAfterReload,
 } from "../support/helpers/workspace-recovery";
@@ -112,10 +112,11 @@ test.describe("Worktree restore", () => {
     await openSessions(page);
     await expectSessionRowNotArchived(page, seeded.agent.title);
     await page.getByTestId(`agent-row-${getServerId()}-${seeded.agent.id}`).click();
-    await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+    await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page.getByTestId("workspace-recovery-action")).toHaveText("Restore");
+    await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchive");
+    await expect(page.getByTestId("workspace-archived-branch")).toContainText("Branch");
     return seeded;
   }
 
@@ -125,10 +126,11 @@ test.describe("Worktree restore", () => {
     const openAgent = encodeURIComponent(`agent:${seeded.agent.id}`);
 
     await page.goto(`${workspaceRoute}?open=${openAgent}`);
-    await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+    await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page.getByTestId("workspace-recovery-action")).toHaveText("Restore");
+    await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchive");
+    await expect(page.getByTestId("workspace-archived-branch")).toContainText("Branch");
     return seeded;
   }
 
@@ -261,7 +263,7 @@ test.describe("Worktree restore", () => {
     try {
       await page.getByTestId("workspace-recovery-action").click();
 
-      await expect(page.getByText("Restoring workspace", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchiving...");
       await expect
         .poll(() => existsSync(worktree.workspaceDirectory), { timeout: 30_000 })
         .toBe(true);
@@ -314,7 +316,7 @@ test.describe("Worktree restore", () => {
     await openSessions(page);
     await page.getByTestId(`agent-row-${getServerId()}-${firstAgent.id}`).click();
 
-    await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+    await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
       timeout: 30_000,
     });
     await page.getByTestId("workspace-recovery-action").click();
@@ -391,17 +393,16 @@ test.describe("Worktree restore", () => {
     await waitForSidebarHydration(page);
     await openSessions(page);
     await page.getByTestId(`agent-row-${getServerId()}-${agent.id}`).click();
-    await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible();
-    await expect(
-      page.getByText("Restore Sample workspace to return to its agents.", { exact: true }),
-    ).toBeVisible();
+    await expect(page.getByTestId("workspace-archived-name")).toBeVisible();
+    await expect(page.getByTestId("workspace-archived-name")).toHaveText("Sample workspace");
+    await expect(page.getByTestId("workspace-archived-branch")).toHaveCount(0);
     await captureBranchlessRestoreStep(page, "01-restore-workspace.png");
 
-    await page.getByRole("button", { name: "Restore", exact: true }).click();
+    await page.getByTestId("workspace-recovery-action").click();
     await expect
       .poll(() => existsSync(backingWorktree.workspaceDirectory), { timeout: 30_000 })
       .toBe(true);
-    await expect(page.getByRole("button", { name: "Unarchive", exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("workspace-recovery-action")).toHaveCount(0);
     await expect.poll(() => fetchAgentArchivedAt(client, agent.id)).toBeNull();
     await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable();
     await captureBranchlessRestoreStep(page, "03-agent-ready.png");
@@ -427,9 +428,9 @@ test.describe("Worktree restore", () => {
     try {
       await page.getByTestId("workspace-recovery-action").click();
       await expect(page.getByTestId("workspace-recovery-error")).toHaveText(
-        "The source repository needed to restore this worktree no longer exists.",
+        "The source repository needed to unarchive this workspace no longer exists.",
       );
-      await expect(page.getByTestId("workspace-recovery-action")).toHaveText("Retry");
+      await expect(page.getByTestId("workspace-recovery-action")).toContainText("Retry");
       expect(existsSync(worktree.workspaceDirectory)).toBe(false);
     } finally {
       await rename(displacedProjectPath, tempRepo.path);
@@ -521,7 +522,7 @@ async function archiveCommittedWorkspace(
 
 async function restoreCommittedWorkspace(page: Page, route: string): Promise<void> {
   await page.goto(route);
-  await restoreArchivedWorkspace(page);
+  await unarchiveFromArchivedScreen(page);
 }
 
 async function expectRestoredCommitDiff(page: Page): Promise<void> {

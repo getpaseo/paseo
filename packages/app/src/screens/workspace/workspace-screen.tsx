@@ -158,12 +158,12 @@ import {
 } from "@/screens/workspace/workspace-route-state";
 import {
   canSyncVisibleAgents,
-  usePostRestoreWorkspaceRouteState,
-} from "@/screens/workspace/use-post-restore-handoff";
+  usePostUnarchiveWorkspaceRouteState,
+} from "@/screens/workspace/use-post-unarchive-handoff";
 import {
-  type PostRestoreRevealHolds,
-  PostRestoreRevealHoldsProvider,
-} from "@/screens/workspace/post-restore-reveal-holds";
+  type PostUnarchiveRevealHolds,
+  PostUnarchiveRevealHoldsProvider,
+} from "@/screens/workspace/post-unarchive-reveal-holds";
 import {
   renderWorkspaceRouteGate,
   WorkspaceLoading,
@@ -1484,7 +1484,7 @@ function WorkspaceScreenContent({
     isHoldingHandoff,
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
-  } = usePostRestoreWorkspaceRouteState({
+  } = usePostUnarchiveWorkspaceRouteState({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
     persistenceKey,
@@ -2858,11 +2858,12 @@ function WorkspaceScreenContent({
   const workspaceScreenGate = renderWorkspaceRouteGate({
     serverId: normalizedServerId,
     state: displayedWorkspaceRouteState,
+    isRouteFocused,
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
       onDismissMissingWorkspace: handleDismissMissingWorkspace,
-      onRecoverWorkspace: workspaceRecovery.restore,
+      onUnarchiveWorkspace: workspaceRecovery.unarchive,
       onRetryRecoveryInspection: workspaceRecovery.retryInspection,
     },
   });
@@ -3491,7 +3492,7 @@ function WorkspaceScreenContent({
   );
 
   return (
-    <PostRestoreOverlayShell
+    <PostUnarchiveOverlayShell
       isHoldingHandoff={isHoldingHandoff}
       revealHolds={revealHolds}
       overlay={gatedWorkspaceScreen}
@@ -3510,12 +3511,12 @@ function WorkspaceScreenContent({
       >
         {renderedWorkspaceScreen}
       </WorkspaceMarkdownLinks>
-    </PostRestoreOverlayShell>
+    </PostUnarchiveOverlayShell>
   );
 }
 
-/** Keeps mounted workspace chrome hidden beneath the restoring gate during layout settle. */
-function PostRestoreOverlayShell({
+/** Keeps mounted workspace chrome hidden beneath the unarchiving gate during layout settle. */
+function PostUnarchiveOverlayShell({
   isHoldingHandoff,
   revealHolds,
   overlay,
@@ -3524,7 +3525,7 @@ function PostRestoreOverlayShell({
   children,
 }: {
   isHoldingHandoff: boolean;
-  revealHolds: PostRestoreRevealHolds;
+  revealHolds: PostUnarchiveRevealHolds;
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
@@ -3532,17 +3533,19 @@ function PostRestoreOverlayShell({
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postRestoreOverlayHost}>
+    <View style={styles.postUnarchiveOverlayHost}>
       {showContent ? (
         <View
           style={
-            isHoldingHandoff ? styles.postRestoreHiddenContent : styles.postRestoreVisibleContent
+            isHoldingHandoff
+              ? styles.postUnarchiveHiddenContent
+              : styles.postUnarchiveVisibleContent
           }
           pointerEvents={isHoldingHandoff ? "none" : "auto"}
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <PostRestoreRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
+          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
             <WorkspaceContentProviders
               key={workspaceKey}
               workspaceKey={workspaceKey}
@@ -3550,10 +3553,10 @@ function PostRestoreOverlayShell({
             >
               {children}
             </WorkspaceContentProviders>
-          </PostRestoreRevealHoldsProvider>
+          </PostUnarchiveRevealHoldsProvider>
         </View>
       ) : null}
-      {overlay ? <View style={styles.postRestoreOverlay}>{overlay}</View> : null}
+      {overlay ? <View style={styles.postUnarchiveOverlay}>{overlay}</View> : null}
     </View>
   );
 }
@@ -3785,23 +3788,23 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
   },
-  postRestoreOverlayHost: {
+  postUnarchiveOverlayHost: {
     flex: 1,
     minHeight: 0,
     position: "relative",
     // Isolate the overlay stacking context so the left sidebar overlay stays above gated screens on web.
     zIndex: 0,
   },
-  postRestoreVisibleContent: {
+  postUnarchiveVisibleContent: {
     flex: 1,
     minHeight: 0,
   },
-  postRestoreHiddenContent: {
+  postUnarchiveHiddenContent: {
     flex: 1,
     minHeight: 0,
     ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
   },
-  postRestoreOverlay: {
+  postUnarchiveOverlay: {
     ...StyleSheet.absoluteFill,
     zIndex: 1,
     backgroundColor: theme.colors.surface0,

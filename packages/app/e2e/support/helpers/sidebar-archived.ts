@@ -93,7 +93,7 @@ export async function failArchiveSearch(page: Page, query: string): Promise<void
   );
 }
 
-export async function failFirstRestore(page: Page): Promise<void> {
+export async function failFirstUnarchive(page: Page): Promise<void> {
   let failed = false;
   await failHostRequests(
     page,
@@ -102,7 +102,7 @@ export async function failFirstRestore(page: Page): Promise<void> {
       failed = true;
       return true;
     },
-    "Test restore failure.",
+    "Test unarchive failure.",
   );
 }
 
@@ -151,17 +151,23 @@ export async function expectArchiveTimeOnEveryRow(page: Page, count: number): Pr
   ).toHaveText(Array(count).fill("now"));
 }
 
-export async function restoreFromRowMenu(page: Page, workspaceId: string): Promise<void> {
+export async function expectArchivedMarkOnEveryRow(page: Page, count: number): Promise<void> {
+  await expect(
+    page.getByTestId("sidebar-archived-group").getByTestId("project-archived-badge"),
+  ).toHaveCount(count);
+}
+
+export async function unarchiveFromRowMenu(page: Page, workspaceId: string): Promise<void> {
   const key = `${getServerId()}:${workspaceId}`;
   await archivedRow(page, workspaceId).hover();
   await page.getByTestId(`sidebar-archived-kebab-${key}`).click();
-  await page.getByTestId(`sidebar-archived-menu-restore-${key}`).click();
+  await page.getByTestId(`sidebar-archived-menu-unarchive-${key}`).click();
 }
 
-export async function restoreFromContextMenu(page: Page, workspaceId: string): Promise<void> {
+export async function unarchiveFromContextMenu(page: Page, workspaceId: string): Promise<void> {
   const key = `${getServerId()}:${workspaceId}`;
   await archivedRow(page, workspaceId).click({ button: "right" });
-  await page.getByTestId(`sidebar-archived-context-restore-${key}`).click();
+  await page.getByTestId(`sidebar-archived-context-unarchive-${key}`).click();
 }
 
 /** The titles the command center's archived list shows, top to bottom. */

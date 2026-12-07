@@ -527,7 +527,7 @@ test.describe("Workspace archive undo", () => {
       await waitForSidebarHydration(page);
       await openSessions(page);
       await page.getByTestId(`agent-row-${getServerId()}-${agent1.id}`).click();
-      await expect(page.getByTestId("workspace-recovery-action")).toHaveText("Unarchive", {
+      await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchive", {
         timeout: 30_000,
       });
 

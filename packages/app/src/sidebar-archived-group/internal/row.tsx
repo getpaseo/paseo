@@ -6,8 +6,8 @@ import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import {
   openArchivedWorkspace,
-  restoreArchivedWorkspace,
   toArchiveErrorMessage,
+  unarchiveWorkspace,
   type ArchivedWorkspace,
 } from "@/archived-workspaces";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -51,7 +51,7 @@ const triggerIconProps = densityIconProps("sm", mutedMapping);
 const triggerIconHoveredProps = densityIconProps("sm", (theme: Theme) => ({
   color: theme.colors.foreground,
 }));
-const restoreLeadingIcon = <ThemedArchiveRestore size={14} uniProps={mutedMapping} />;
+const unarchiveLeadingIcon = <ThemedArchiveRestore size={14} uniProps={mutedMapping} />;
 const NO_LABELS: string[] = [];
 
 function renderTriggerIcon({ hovered }: { hovered?: boolean }) {
@@ -62,7 +62,7 @@ function triggerStyle({ hovered = false }: PressableStateCallbackType & { hovere
   return [styles.trigger, hovered && styles.triggerHovered];
 }
 
-/** An archived workspace row has no status: what it shows on the right is when it was archived. */
+/** An archived workspace row has no status: the archive mark takes its place. */
 function toRowSubject(
   workspace: ArchivedWorkspace,
   projectViewKey: string,
@@ -82,16 +82,16 @@ function toRowSubject(
   };
 }
 
-function useRestore(workspace: ArchivedWorkspace) {
+function useUnarchive(workspace: ArchivedWorkspace) {
   const toast = useToast();
-  const [restoring, setRestoring] = useState(false);
-  const restore = useCallback(() => {
-    setRestoring(true);
-    restoreArchivedWorkspace(workspace)
+  const [unarchiving, setUnarchiving] = useState(false);
+  const unarchive = useCallback(() => {
+    setUnarchiving(true);
+    unarchiveWorkspace(workspace)
       .catch((error: unknown) => toast.error(toArchiveErrorMessage(error)))
-      .finally(() => setRestoring(false));
+      .finally(() => setUnarchiving(false));
   }, [toast, workspace]);
-  return { restoring, restore };
+  return { unarchiving, unarchive };
 }
 
 /** The archive time, and the menu that overlays it. */
@@ -99,23 +99,23 @@ function ArchivedRowTrailing({
   workspace,
   backdrop,
   isHovered,
-  restoring,
-  onRestore,
+  unarchiving,
+  onUnarchive,
 }: {
   workspace: ArchivedWorkspace;
   backdrop: SidebarSurfaceBackdrop;
   isHovered: boolean;
-  restoring: boolean;
-  onRestore: () => void;
+  unarchiving: boolean;
+  onUnarchive: () => void;
 }) {
   const { t } = useTranslation();
   const revealsWithoutHover = useRevealsWithoutHover();
-  const kebab = useOpenKebabMenuVisibility((isHovered || revealsWithoutHover) && !restoring);
+  const kebab = useOpenKebabMenuVisibility((isHovered || revealsWithoutHover) && !unarchiving);
   return (
     <SidebarWorkspaceTrailingActionSlot reserveWidth>
       {/* A touch screen shows the menu all the time, so the time steps aside for it. */}
       <View style={revealsWithoutHover ? styles.timeBesideMenu : undefined}>
-        <SidebarWorkspaceTrailingActionBase presentation={restoring ? "hidden" : "visible"}>
+        <SidebarWorkspaceTrailingActionBase presentation={unarchiving ? "hidden" : "visible"}>
           <WorkspaceTimestamp enteredAt={workspace.archivedAt} backdrop={backdrop} />
         </SidebarWorkspaceTrailingActionBase>
       </View>
@@ -123,10 +123,14 @@ function ArchivedRowTrailing({
         visible={kebab.showKebab}
         scrimBackdrop={isHovered && !revealsWithoutHover ? backdrop : undefined}
         workspaceKey={workspace.key}
-        showArchiveIndicator={restoring}
-        indicatorLabel={t("sidebar.archived.restoring")}
+        showArchiveIndicator={unarchiving}
+        indicatorLabel={t("sidebar.archived.unarchiving")}
       >
-        <ArchivedRowMenu workspaceKey={workspace.key} onRestore={onRestore} {...kebab.menuProps} />
+        <ArchivedRowMenu
+          workspaceKey={workspace.key}
+          onUnarchive={onUnarchive}
+          {...kebab.menuProps}
+        />
       </SidebarWorkspaceTrailingActionOverlay>
     </SidebarWorkspaceTrailingActionSlot>
   );
@@ -134,12 +138,12 @@ function ArchivedRowTrailing({
 
 function ArchivedRowMenu({
   workspaceKey,
-  onRestore,
+  onUnarchive,
   open,
   onOpenChange,
 }: {
   workspaceKey: string;
-  onRestore: () => void;
+  onUnarchive: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -157,11 +161,11 @@ function ArchivedRowMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" width={200} sheetTitle={t("sidebar.workspace.actions.menu")}>
         <DropdownMenuItem
-          leading={restoreLeadingIcon}
-          onSelect={onRestore}
-          testID={`sidebar-archived-menu-restore-${workspaceKey}`}
+          leading={unarchiveLeadingIcon}
+          onSelect={onUnarchive}
+          testID={`sidebar-archived-menu-unarchive-${workspaceKey}`}
         >
-          {t("sidebar.archived.restore")}
+          {t("sidebar.archived.unarchive")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -186,7 +190,7 @@ export function ArchivedRow({
   const [pointerInside, setPointerInside] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [isHighlighted, setIsHighlighted] = useState(false);
-  const { restoring, restore } = useRestore(workspace);
+  const { unarchiving, unarchive } = useUnarchive(workspace);
   const isHovered = pointerInside && !contextMenuOpen;
 
   const handlePointerEnter = useCallback(() => setPointerInside(true), []);
@@ -203,20 +207,21 @@ export function ArchivedRow({
     () => [styles.row, isHovered && styles.rowHovered, selected && styles.rowSelected],
     [isHovered, selected],
   );
-  const accessibilityLabel = resolveSidebarWorkspaceAccessibilityLabel({
+  const rowLabel = resolveSidebarWorkspaceAccessibilityLabel({
     workspace: subject,
     workspaceTitleSource,
     leadingProjectName: projectName,
     hostBadgeLabel: hostBadge?.label,
     t,
   });
+  const accessibilityLabel = `${rowLabel}, ${t("agentList.badges.archived")}`;
 
   return (
     <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
       <ContextMenu open={contextMenuOpen} onOpenChange={setContextMenuOpen}>
         <ContextMenuTrigger
           enabledOnMobile={false}
-          disabled={restoring}
+          disabled={unarchiving}
           accessibilityRole="button"
           accessibilityLabel={accessibilityLabel}
           aria-selected={selected}
@@ -234,24 +239,25 @@ export function ArchivedRow({
             backdrop={backdrop}
             isHovered={isHovered}
             isLoading={false}
-            showArchiveIndicator={restoring}
+            isArchived
+            showArchiveIndicator={unarchiving}
           >
             <ArchivedRowTrailing
               workspace={workspace}
               backdrop={backdrop}
               isHovered={isHovered}
-              restoring={restoring}
-              onRestore={restore}
+              unarchiving={unarchiving}
+              onUnarchive={unarchive}
             />
           </SidebarWorkspaceRowContent>
         </ContextMenuTrigger>
         <ContextMenuContent align="start" width={200}>
           <ContextMenuItem
-            leading={restoreLeadingIcon}
-            onSelect={restore}
-            testID={`sidebar-archived-context-restore-${workspace.key}`}
+            leading={unarchiveLeadingIcon}
+            onSelect={unarchive}
+            testID={`sidebar-archived-context-unarchive-${workspace.key}`}
           >
-            {t("sidebar.archived.restore")}
+            {t("sidebar.archived.unarchive")}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
