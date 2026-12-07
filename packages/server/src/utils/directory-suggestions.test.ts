@@ -713,7 +713,13 @@ describe("home search with excluded discovery paths", () => {
     rmSync(homeDir, { recursive: true, force: true });
   });
 
-  function searchHome(query: string) {
+  function searchHome(
+    query: string,
+    options?: {
+      excludedDiscoveryPaths?: readonly string[];
+      excludedDiscoverySuffixes?: readonly string[];
+    },
+  ) {
     return searchDirectoryEntries({
       root: homeDir,
       query,
@@ -724,7 +730,8 @@ describe("home search with excluded discovery paths", () => {
       rootAliases: ["~"],
       blankQueryBehavior: "none",
       confidentResultScanThreshold: 5_000,
-      excludedDiscoveryPaths: [libraryDir],
+      excludedDiscoveryPaths: options?.excludedDiscoveryPaths ?? [libraryDir],
+      excludedDiscoverySuffixes: options?.excludedDiscoverySuffixes ?? [],
     }).then((entries) => entries.map((entry) => entry.path));
   }
 
@@ -759,6 +766,144 @@ describe("home search with excluded discovery paths", () => {
       path.join(libraryDir, "sub"),
     ]);
     await expect(searchHome("~/Library/su")).resolves.toEqual([path.join(libraryDir, "sub")]);
+  });
+
+  it("skips directories with excluded discovery suffixes while still resolving explicit paths", async () => {
+    const appDir = path.join(homeDir, "Tool.app");
+    const appContents = path.join(appDir, "Contents");
+    const nestedMatch = path.join(appContents, "match-inside-app");
+    mkdirSync(nestedMatch, { recursive: true });
+
+    const searchWithSuffixes = async (query: string) => {
+      const entries = await searchDirectoryEntries({
+        root: homeDir,
+        query,
+        pathFormat: "absolute",
+        includeDirectories: true,
+        includeFiles: false,
+        pathQueryPolicy: "rooted",
+        rootAliases: ["~"],
+        blankQueryBehavior: "none",
+        excludedDiscoverySuffixes: [".app"],
+      });
+      return entries.map((entry) => entry.path);
+    };
+
+    await expect(searchWithSuffixes("match-inside-app")).resolves.toEqual([]);
+    await expect(searchWithSuffixes("~/Tool.app/Contents/match-inside-app")).resolves.toEqual([
+      nestedMatch,
+    ]);
+    await expect(searchWithSuffixes("~/Tool.app/")).resolves.toEqual([appDir, appContents]);
+  });
+
+  it("lists nested bundles when explicitly browsing inside an excluded bundle", async () => {
+    const frameworks = path.join(homeDir, "Tool.app", "Contents", "Frameworks");
+    const framework = path.join(frameworks, "Kit.framework");
+    mkdirSync(path.join(framework, "Resources"), { recursive: true });
+
+    await expect(
+      searchHome("~/Tool.app/Contents/Frameworks/", {
+        excludedDiscoverySuffixes: [".app", ".framework"],
+      }),
+    ).resolves.toEqual([frameworks, framework]);
+    await expect(
+      searchHome("~/Tool.app/Contents/Frameworks/Ki", {
+        excludedDiscoverySuffixes: [".app", ".framework"],
+      }),
+    ).resolves.toEqual([framework]);
+  });
+
+  // POSIX-only: creates and follows a symlink fixture.
+  it.skipIf(isWindows)(
+    "does not discover an excluded bundle through a directory symlink",
+    async () => {
+      const appContents = path.join(homeDir, "Tool.app", "Contents");
+      const link = path.join(homeDir, "Shortcut");
+      mkdirSync(path.join(appContents, "match-inside-app"), { recursive: true });
+      symlinkSync(appContents, link, "dir");
+
+      await expect(
+        searchHome("match-inside-app", {
+          excludedDiscoveryPaths: [],
+          excludedDiscoverySuffixes: [".app"],
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        searchHome("match-inside-app", {
+          excludedDiscoverySuffixes: [".app"],
+        }),
+      ).resolves.toEqual([]);
+      await expect(
+        searchHome("~/Shortcut/", {
+          excludedDiscoverySuffixes: [".app"],
+        }),
+      ).resolves.toEqual([link, path.join(link, "match-inside-app")]);
+    },
+  );
+
+  it("stops scanning immediately when the abort signal is triggered", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      searchDirectoryEntries({
+        root: homeDir,
+        query: "projects",
+        pathFormat: "absolute",
+        includeDirectories: true,
+        includeFiles: false,
+        pathQueryPolicy: "rooted",
+        rootAliases: ["~"],
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it("stops traversing remaining branches when aborted mid-search", async () => {
+    const abortHomeDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "dir-mid-abort-")));
+    const branchCount = 20;
+    for (let index = 0; index < branchCount; index += 1) {
+      mkdirSync(path.join(abortHomeDir, `branch-${index}`, "level-1", "level-2", "target-match"), {
+        recursive: true,
+      });
+    }
+
+    const controller = new AbortController();
+    let fsRequests = 0;
+    // Wait until prepareSearchInput (realpath + stat) and the root readdir have run so the abort
+    // fires only after directory traversal is actively descending into child branches.
+    const abortAfterFsRequests = 4;
+    const hook = createHook({
+      init(_asyncId, type) {
+        if (type !== "FSREQPROMISE" && type !== "FSREQCALLBACK") return;
+        fsRequests += 1;
+        if (fsRequests === abortAfterFsRequests) {
+          controller.abort();
+        }
+      },
+    });
+    hook.enable();
+    try {
+      await expect(
+        searchDirectoryEntries({
+          root: abortHomeDir,
+          query: "target-match",
+          pathFormat: "absolute",
+          includeDirectories: true,
+          includeFiles: false,
+          pathQueryPolicy: "rooted",
+          rootAliases: ["~"],
+          signal: controller.signal,
+        }),
+      ).resolves.toEqual([]);
+    } finally {
+      hook.disable();
+      rmSync(abortHomeDir, { recursive: true, force: true });
+    }
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(fsRequests).toBeGreaterThanOrEqual(abortAfterFsRequests);
+    expect(fsRequests).toBeLessThan(branchCount);
   });
 });
 
@@ -838,6 +983,34 @@ describe("rooted queries with a typed parent", () => {
     const results = await searchAbsoluteDirectoryPaths({ homeDir, query: "~/Developer/pasta" });
 
     expect(results[0]).toBe(path.join(homeDir, "Developer", "pasta"));
+  });
+
+  it("lists only direct children when browsing an existing rooted directory ending in a separator", async () => {
+    mkdirSync(path.join(homeDir, "Developer", "pasta", "deep-nested"), { recursive: true });
+    mkdirSync(path.join(homeDir, "Developer", "beta"));
+
+    await expect(searchAbsoluteDirectoryPaths({ homeDir, query: "~/Developer/" })).resolves.toEqual(
+      [
+        path.join(homeDir, "Developer"),
+        path.join(homeDir, "Developer", "beta"),
+        path.join(homeDir, "Developer", "pasta"),
+      ],
+    );
+  });
+
+  it("treats a leading full-width tilde the same as an ASCII tilde", async () => {
+    mkdirSync(path.join(homeDir, "Developer", "pasta", "deep-nested"), { recursive: true });
+
+    await expect(searchAbsoluteDirectoryPaths({ homeDir, query: "～" })).resolves.toEqual([
+      path.join(homeDir, "Archive"),
+      path.join(homeDir, "Developer"),
+    ]);
+    await expect(
+      searchAbsoluteDirectoryPaths({ homeDir, query: "～/Developer/" }),
+    ).resolves.toEqual([path.join(homeDir, "Developer"), path.join(homeDir, "Developer", "pasta")]);
+    await expect(
+      searchAbsoluteDirectoryPaths({ homeDir, query: "～/Developer/pas" }),
+    ).resolves.toEqual(await searchAbsoluteDirectoryPaths({ homeDir, query: "~/Developer/pas" }));
   });
 });
 
