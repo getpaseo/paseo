@@ -2731,6 +2731,7 @@ export const es: TranslationResources = {
       resettingNow: "se restablece ahora",
       resetsIn: "se restablece en {{duration}}",
       retryingIn: "Se reintentará en {{duration}}",
+      deferredRetry: "Límite de solicitudes · reintento en {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Límite alcanzado",

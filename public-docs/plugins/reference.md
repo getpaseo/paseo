@@ -814,7 +814,8 @@ metadata or JWT claims. Pi and OMP logins remain discoverable when expired. OMP 
 
 `usage.list_reports` discovers accounts for the requested agent. A host-wide request discovers
 the defaults and revisits the agents whose usage Paseo has already queried. A request with report
-IDs fetches known reports using their existing discovery inputs. Reports are cached for five minutes.
+IDs fetches known reports using their existing discovery inputs. Reports are cached for five minutes
+by default; automatic sources can set `cacheTtlMs` to choose a different cache window.
 Set `forceRefresh` to bypass that cache. Entries carry `id`, `account.label`, and `fetchedAt`.
 Failed accounts also carry optional
 `loginErrors` entries with `harness` and each login's failed `report`. Clients gate the feature

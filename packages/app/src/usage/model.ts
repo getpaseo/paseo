@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
 import { usageCopy } from "./copy";
-import { formatRetryLabel } from "./format";
+import { formatDeferredRetryLabel, formatRetryLabel } from "./format";
 import type { UsageDisplayAs } from "./preferences";
 import type {
   AvailableUsageReport,
@@ -79,6 +79,14 @@ export function replaceReport(
   );
 }
 
+/** Marks a deferred report as explicitly refreshed by the user so the card acknowledges it. */
+export function acknowledgeDeferredRefresh(entry: UsageReportEntry): UsageReportEntry {
+  if (entry.report.status === "available" && entry.refreshDeferred) {
+    return { ...entry, deferredRefreshAcknowledged: true };
+  }
+  return entry;
+}
+
 /**
  * The later-fetched of two copies of one report. A list request's copies were fetched when it
  * started, so a Refresh that lands while it streams is newer than what the request still delivers.
@@ -86,7 +94,16 @@ export function replaceReport(
 function laterFetched(shown: UsageReportEntry, arriving: UsageReportEntry): UsageReportEntry {
   const shownAt = Date.parse(shown.fetchedAt);
   const arrivingAt = Date.parse(arriving.fetchedAt);
-  return shownAt > arrivingAt || (shownAt === arrivingAt && shown.forecastStale) ? shown : arriving;
+  if (shownAt > arrivingAt || (shownAt === arrivingAt && shown.forecastStale)) return shown;
+  if (
+    shown.deferredRefreshAcknowledged &&
+    !arriving.deferredRefreshAcknowledged &&
+    arriving.report.status === "available" &&
+    arriving.refreshDeferred
+  ) {
+    return { ...arriving, deferredRefreshAcknowledged: true };
+  }
+  return arriving;
 }
 
 /**
@@ -125,10 +142,15 @@ export function nextUsagePollDelayMs(input: {
   let failed = false;
   let retryAt = Number.POSITIVE_INFINITY;
   for (const entry of input.reports ?? []) {
-    if (entry.report.status !== "error" || entry.refresh === "manual") continue;
-    const waitsUntil = entry.report.retryAt ? Date.parse(entry.report.retryAt) : Number.NaN;
-    if (waitsUntil > input.now) retryAt = Math.min(retryAt, waitsUntil);
-    else failed = true;
+    if (entry.refresh === "manual") continue;
+    if (entry.report.status === "error") {
+      const waitsUntil = entry.report.retryAt ? Date.parse(entry.report.retryAt) : Number.NaN;
+      if (waitsUntil > input.now) retryAt = Math.min(retryAt, waitsUntil);
+      else failed = true;
+    } else if (entry.report.status === "available" && entry.refreshDeferred) {
+      const waitsUntil = Date.parse(entry.refreshDeferred.retryAt);
+      if (waitsUntil > input.now) retryAt = Math.min(retryAt, waitsUntil);
+    }
   }
   const interval = failed ? input.errorIntervalMs : input.intervalMs;
   const scheduled = input.updatedAt <= 0 ? interval : interval - (input.now - input.updatedAt);
@@ -307,25 +329,56 @@ export function resolveUsageSnapshot(entry: UsageReportEntry): UsageSnapshot | n
 
 /** Current outcome owns messages; only a successful poll owns values and freshness. */
 export function resolveUsageReport(entry: UsageReportEntry, t: TFunction, now = Date.now()) {
-  const notFetched = entry.report.status === "not_fetched";
   const snapshot = resolveUsageSnapshot(entry);
   const messages = usageFailureMessages(entry, t, now);
-  const forecastAt =
-    snapshot && !snapshot.retained && !entry.forecastStale
-      ? (snapshot.report.observedAt ?? snapshot.successfulAt)
-      : null;
+  const deferredRetryAt =
+    entry.report.status === "available" ? (entry.refreshDeferred?.retryAt ?? null) : null;
+  const notice = usageNotice(entry, deferredRetryAt, t, now);
+  if (!snapshot) {
+    return {
+      forecastAt: null,
+      windows: [],
+      balances: [],
+      details: [],
+      planLabel: null,
+      successfulAt: null,
+      retained: false,
+      messages,
+      deferredRetryAt,
+      notice,
+    };
+  }
+  const { report } = snapshot;
   return {
-    forecastAt,
-    windows: snapshot?.report.windows ?? [],
-    balances: snapshot?.report.balances ?? [],
-    details: snapshot?.report.details ?? [],
-    planLabel: snapshot?.report.planLabel ?? null,
-    successfulAt: snapshot?.successfulAt ?? null,
-    retained: snapshot?.retained ?? false,
+    forecastAt:
+      !snapshot.retained && !entry.forecastStale
+        ? (report.observedAt ?? snapshot.successfulAt)
+        : null,
+    windows: report.windows,
+    balances: report.balances ?? [],
+    details: report.details ?? [],
+    planLabel: report.planLabel ?? null,
+    successfulAt: snapshot.successfulAt,
+    retained: snapshot.retained,
     messages,
-    /** Guidance that is not a failure, such as asking for the first Refresh of a manual report. */
-    notice: notFetched ? t("providerUsage.notFetched", { source: entry.sourceLabel }) : null,
+    deferredRetryAt,
+    notice,
   };
+}
+
+function usageNotice(
+  entry: UsageReportEntry,
+  deferredRetryAt: string | null,
+  t: TFunction,
+  now: number,
+): string | null {
+  if (entry.report.status === "not_fetched") {
+    return t("providerUsage.notFetched", { source: entry.sourceLabel });
+  }
+  if (deferredRetryAt && entry.deferredRefreshAcknowledged) {
+    return formatDeferredRetryLabel(deferredRetryAt, now, t);
+  }
+  return null;
 }
 
 /** Why the latest attempt failed, one line per login; empty unless it failed. */

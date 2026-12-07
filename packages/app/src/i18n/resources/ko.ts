@@ -2688,6 +2688,7 @@ export const ko: TranslationResources = {
       resettingNow: "지금 재설정 중",
       resetsIn: "{{duration}} 후 재설정",
       retryingIn: "{{duration}} 후 다시 시도",
+      deferredRetry: "요청 한도 초과 · {{duration}} 후 다시 시도",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "한도에 도달함",

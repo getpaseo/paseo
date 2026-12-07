@@ -2874,3 +2874,357 @@ test("overlapping agent usage lookups across a model switch do not erase the new
   expect(targeted.map((entry) => entry.id)).toEqual(["omp:codex"]);
   expect(fetches).toBe(0);
 });
+
+test("per-source cacheTtlMs overrides the default registry TTL without affecting other sources", async () => {
+  let now = 0;
+  let fastFetches = 0;
+  let slowFetches = 0;
+  const registry = new UsageSourceRegistry(() => now, 300_000);
+  registry.register(
+    source({
+      id: "fast",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        fastFetches += 1;
+        return { status: "available", windows: [] };
+      },
+    }),
+  );
+  registry.register({
+    ...source({
+      id: "slow",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        slowFetches += 1;
+        return { status: "available", windows: [] };
+      },
+    }),
+    cacheTtlMs: 900_000,
+  });
+
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 1, slowFetches: 1 });
+
+  now = 300_000;
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 2, slowFetches: 1 });
+
+  now = 899_999;
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 3, slowFetches: 1 });
+
+  now = 900_000;
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 3, slowFetches: 2 });
+
+  // Explicit forceRefresh still bypasses the longer per-source TTL.
+  await registry.listReports({ reportIds: ["slow:acct"], forceRefresh: true });
+  expect(slowFetches).toBe(3);
+});
+
+test("scheduled retryAt failures stay calm and available for 30m with cached data, then promote to error without an extra vendor call", async () => {
+  const MIN = 60_000;
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  let fetches = 0;
+  let nextResult: unknown = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 20, remainingPct: 80, tone: "ok" }],
+  };
+  const registry = new UsageSourceRegistry(() => now, 300_000);
+  registry.register({
+    ...source({
+      id: "claude",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        fetches += 1;
+        return nextResult;
+      },
+    }),
+    cacheTtlMs: 15 * MIN,
+  });
+
+  const readOne = async (options?: Parameters<UsageSourceRegistry["listReports"]>[0]) => {
+    const [entry] = await registry.listReports(options);
+    expect(entry).toBeDefined();
+    return entry!;
+  };
+
+  const t0 = now;
+  const initial = await readOne();
+  expect(initial.report.status).toBe("available");
+  expect(initial.successfulAt).toBe(new Date(t0).toISOString());
+  expect(initial.refreshDeferred).toBeUndefined();
+  expect(fetches).toBe(1);
+
+  // 15m: first 429 (+5m wait -> t0 + 20m). Stays available with honest successfulAt + refreshDeferred.
+  now = t0 + 15 * MIN;
+  const retry1 = new Date(t0 + 20 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry1 };
+  const deferred1 = await readOne();
+  expect(fetches).toBe(2);
+  expect(deferred1).toMatchObject({
+    fetchedAt: new Date(t0 + 15 * MIN).toISOString(),
+    successfulAt: new Date(t0).toISOString(),
+    refreshDeferred: { reason: "Rate limited by Claude.", retryAt: retry1 },
+    report: {
+      status: "available",
+      windows: [{ id: "five_hour", usedPct: 20 }],
+    },
+  });
+  expect(deferred1.lastSuccessful).toBeUndefined();
+  expect(deferred1.loginErrors).toBeUndefined();
+
+  // Polling before retry1 serves cache without calling vendor.
+  now = t0 + 17 * MIN;
+  await registry.listReports();
+  expect(fetches).toBe(2);
+
+  // Explicit Refresh during cooldown reaches source (which returns same retryAt) and stays deferred.
+  now = t0 + 18 * MIN;
+  const forced = await readOne({ reportIds: ["claude:acct"], forceRefresh: true });
+  expect(fetches).toBe(3);
+  expect(forced.report.status).toBe("available");
+  expect(forced.fetchedAt).toBe(new Date(t0 + 18 * MIN).toISOString());
+  expect(forced.successfulAt).toBe(new Date(t0).toISOString());
+  expect(forced.refreshDeferred).toEqual({ reason: "Rate limited by Claude.", retryAt: retry1 });
+
+  // 20m: second 429 (+15m wait -> t0 + 35m). Elapsed from backoffStartedAt (15m) is 5m < 30m.
+  now = t0 + 20 * MIN;
+  const retry2 = new Date(t0 + 35 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry2 };
+  const deferred2 = await readOne();
+  expect(fetches).toBe(4);
+  expect(deferred2.report.status).toBe("available");
+  expect(deferred2.refreshDeferred).toEqual({
+    reason: "Rate limited by Claude.",
+    retryAt: retry2,
+  });
+
+  // 35m: third 429 (+30m wait -> t0 + 65m). Elapsed is 20m < 30m, so still transient at 35m.
+  now = t0 + 35 * MIN;
+  const retry3 = new Date(t0 + 65 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry3 };
+  const deferred3 = await readOne();
+  expect(fetches).toBe(5);
+  expect(deferred3.report.status).toBe("available");
+  expect(deferred3.refreshDeferred).toEqual({
+    reason: "Rate limited by Claude.",
+    retryAt: retry3,
+  });
+
+  // 44m59s (29m59s since backoffStartedAt): still transient, no extra vendor call.
+  now = t0 + 45 * MIN - 1_000;
+  const stillDeferred = await readOne();
+  expect(fetches).toBe(5);
+  expect(stillDeferred.report.status).toBe("available");
+  expect(stillDeferred.refreshDeferred).toBeDefined();
+
+  // 45m (30m since backoffStartedAt, while retry3 is still 20m away): promotes to error WITHOUT calling vendor!
+  now = t0 + 45 * MIN;
+  const sustained = await readOne();
+  expect(fetches).toBe(5);
+  expect(sustained).toMatchObject({
+    report: { status: "error", error: "Rate limited by Claude.", retryAt: retry3 },
+    lastSuccessful: {
+      fetchedAt: new Date(t0).toISOString(),
+      report: { status: "available", windows: [{ id: "five_hour", usedPct: 20 }] },
+    },
+  });
+  expect(sustained.refreshDeferred).toBeUndefined();
+
+  // Still waits until retry3 before calling vendor again.
+  now = t0 + 65 * MIN - 1_000;
+  await registry.listReports();
+  expect(fetches).toBe(5);
+
+  // 65m: vendor recovers -> available without refreshDeferred, backoff reset.
+  now = t0 + 65 * MIN;
+  nextResult = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 45, remainingPct: 55, tone: "ok" }],
+  };
+  const recovered = await readOne();
+  expect(fetches).toBe(6);
+  expect(recovered.report).toMatchObject({
+    status: "available",
+    windows: [{ id: "five_hour", usedPct: 45 }],
+  });
+  expect(recovered.refreshDeferred).toBeUndefined();
+  expect(recovered.successfulAt).toBe(new Date(t0 + 65 * MIN).toISOString());
+
+  // 80m: a later 429 starts a fresh 30m transient window.
+  now = t0 + 80 * MIN;
+  const retry4 = new Date(t0 + 85 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry4 };
+  const freshDeferred = await readOne();
+  expect(fetches).toBe(7);
+  expect(freshDeferred.report.status).toBe("available");
+  expect(freshDeferred.refreshDeferred).toEqual({
+    reason: "Rate limited by Claude.",
+    retryAt: retry4,
+  });
+});
+
+test("unscheduled errors (no retryAt) emit error immediately even with cached data", async () => {
+  let now = 0;
+  let nextResult: unknown = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 20, remainingPct: 80 }],
+  };
+  const registry = new UsageSourceRegistry(() => now, 300_000);
+  registry.register(
+    source({
+      id: "claude",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => nextResult,
+    }),
+  );
+
+  await registry.listReports();
+  now = 300_000;
+  nextResult = { status: "error", error: "Claude usage API returned 500" };
+  const [failed] = await registry.listReports();
+  expect(failed?.report).toEqual({ status: "error", error: "Claude usage API returned 500" });
+  expect(failed?.refreshDeferred).toBeUndefined();
+  expect(failed?.lastSuccessful?.report.windows[0]?.usedPct).toBe(20);
+});
+
+test("observeUsage keeps updating windows during transient backoff and sustained error without clearing backoff or calling other sources", async () => {
+  const MIN = 60_000;
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  const t0 = now;
+  const discoveredScopes: Array<{ sourceId: string; scope: unknown }> = [];
+  let nextResult: unknown = {
+    status: "available",
+    windows: [
+      { id: "five_hour", label: "Session", usedPct: 10, remainingPct: 90, tone: "ok" },
+      { id: "weekly", label: "Weekly", usedPct: 30, remainingPct: 70, tone: "ok" },
+    ],
+  };
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "claude-agent",
+      usageSession: (id) =>
+        id === "claude-agent"
+          ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+          : null,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) => {
+      discoveredScopes.push({ sourceId: "claude", scope });
+      return [{ key: "work", input: "work" }];
+    },
+    fetch: async () => nextResult,
+  });
+  registry.register({
+    id: "other",
+    label: "Other",
+    discover: async (scope) => {
+      discoveredScopes.push({ sourceId: "other", scope });
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+
+  // Before any report is cached, observeUsage does not even call discover.
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 15, remainingPct: 85 }],
+  });
+  expect(discoveredScopes).toEqual([]);
+
+  // Seed initial report.
+  await registry.listReports();
+  discoveredScopes.length = 0;
+
+  // Enter transient backoff at t0 + 5m (retryAt at t0 + 50m so 30m grace expires before retryAt).
+  now = t0 + 5 * MIN;
+  const retryAt = new Date(t0 + 50 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+  const [deferred] = await registry.listReports();
+  expect(deferred?.report.status).toBe("available");
+  expect(deferred?.refreshDeferred).toEqual({ reason: "Rate limited by Claude.", retryAt });
+  discoveredScopes.length = 0;
+
+  // Live observation during transient backoff: routes offline ONLY to claude, updates bars, keeps refreshDeferred.
+  now = t0 + 10 * MIN;
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 42, remainingPct: 58, tone: "ok" }],
+  });
+  expect(discoveredScopes).toEqual([
+    {
+      sourceId: "claude",
+      scope: {
+        kind: "session",
+        provider: "claude",
+        model: undefined,
+        env: { HOME: "/work" },
+        launch: undefined,
+        offline: true,
+      },
+    },
+  ]);
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "claude:work",
+    fetchedAt: new Date(t0 + 10 * MIN).toISOString(),
+    successfulAt: new Date(t0 + 10 * MIN).toISOString(),
+    refreshDeferred: { reason: "Rate limited by Claude.", retryAt },
+    report: {
+      status: "available",
+      windows: [
+        { id: "five_hour", usedPct: 42 },
+        { id: "weekly", usedPct: 30 },
+      ],
+    },
+  });
+
+  // 30m after backoffStartedAt (t0 + 35m): promotes to sustained error WITH the observed 42% retained!
+  now = t0 + 35 * MIN;
+  const [sustained] = await registry.listReports();
+  expect(sustained?.report).toEqual({ status: "error", error: "Rate limited by Claude.", retryAt });
+  expect(sustained?.lastSuccessful).toMatchObject({
+    fetchedAt: new Date(t0 + 10 * MIN).toISOString(),
+    report: {
+      status: "available",
+      windows: [
+        { id: "five_hour", usedPct: 42 },
+        { id: "weekly", usedPct: 30 },
+      ],
+    },
+  });
+
+  // Live observation during sustained error: updates lastSuccessful and announces, keeping error status.
+  now = t0 + 40 * MIN;
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 68, remainingPct: 32, tone: "ok" }],
+  });
+  expect(announced).toHaveLength(2);
+  expect(announced[1]).toMatchObject({
+    id: "claude:work",
+    fetchedAt: new Date(t0 + 40 * MIN).toISOString(),
+    report: { status: "error", error: "Rate limited by Claude.", retryAt },
+    lastSuccessful: {
+      fetchedAt: new Date(t0 + 40 * MIN).toISOString(),
+      report: {
+        status: "available",
+        windows: [
+          { id: "five_hour", usedPct: 68 },
+          { id: "weekly", usedPct: 30 },
+        ],
+      },
+    },
+  });
+});

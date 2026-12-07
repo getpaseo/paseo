@@ -2644,6 +2644,7 @@ export const zhCN: TranslationResources = {
       resettingNow: "正在重置",
       resetsIn: "将在 {{duration}}后重置",
       retryingIn: "将在 {{duration}}后重试",
+      deferredRetry: "触发限流 · 将在 {{duration}}后重试",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "已达到上限",
