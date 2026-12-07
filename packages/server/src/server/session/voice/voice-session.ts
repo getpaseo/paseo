@@ -1,4 +1,4 @@
-import { openGptLive } from "./gpt-live.js";
+import { openDirectGptLive, openGptLive, type GptLiveCallbacks } from "./gpt-live.js";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import type pino from "pino";
@@ -178,7 +178,7 @@ export class VoiceSession {
   private readonly onIdle: (() => void) | undefined;
   private processingPhase: ProcessingPhase = "idle";
 
-  private liveCall: Awaited<ReturnType<typeof openGptLive>> | null = null;
+  private liveCall: { close(): void; append?(audio: string, format: string): void } | null = null;
   private liveController: AbortController | null = null;
   private isVoiceMode = false;
   private speechInProgress = false;
@@ -354,60 +354,70 @@ export class VoiceSession {
     return null;
   }
 
-  private usesGptVoice(enabled: boolean): boolean {
-    return enabled && !!this.host.gptLiveEnabled?.();
+  private usesGptVoice(enabled: boolean, sdpOffer?: string): boolean {
+    if (!enabled) return false;
+    const gptVoice = this.host.gptLiveEnabled?.() === true;
+    if (sdpOffer && !gptVoice) throw new Error("GPT voice is disabled for this host.");
+    return gptVoice;
   }
 
-  private async enableGptVoice(agentId?: string, requestId?: string): Promise<void> {
+  private async enableGptVoice(
+    agentId?: string,
+    requestId?: string,
+    sdpOffer?: string,
+  ): Promise<void> {
     const id = this.parseVoiceTargetAgentId(agentId ?? "", "GPT voice");
-    if (!this.liveCall || this.voiceModeAgentId !== id) {
+    let sdpAnswer: string | undefined;
+    if (sdpOffer || !this.liveCall || this.voiceModeAgentId !== id) {
       await this.disableVoiceModeForActiveAgent(true);
       const controller = new AbortController();
       this.liveController = controller;
       try {
         await this.host.loadAgent(id);
-        const call = await openGptLive(
-          {
-            delegate: async (text) => {
-              if (controller.signal.aborted || !this.host.runVoiceRequest)
-                throw new Error("Voice call ended");
-              return this.host.runVoiceRequest(id, text);
-            },
-            play: (pcm) =>
-              this.host.emit({
-                type: "audio_output",
-                payload: {
-                  audio: pcm.toString("base64"),
-                  format: "pcm",
-                  id: "gpt-" + uuidv4(),
-                  isVoiceMode: true,
-                  isLastChunk: true,
-                },
-              }),
-            disconnected: () => {
-              if (this.liveController !== controller) return;
-              controller.abort();
-              this.liveCall = null;
-              this.isVoiceMode = false;
-              this.voiceModeAgentId = null;
-              this.host.emit({
-                type: "activity_log",
-                payload: {
-                  id: uuidv4(),
-                  timestamp: new Date(),
-                  type: "error",
-                  content: "GPT voice disconnected. Start voice mode to reconnect.",
-                },
-              });
-              this.host.emit({
-                type: "voice_input_state",
-                payload: { isSpeaking: false, endedAgentId: id },
-              });
-              this.onIdle?.();
-            },
+        const callbacks: GptLiveCallbacks = {
+          delegate: async (text) => {
+            if (controller.signal.aborted || !this.host.runVoiceRequest)
+              throw new Error("Voice call ended");
+            return this.host.runVoiceRequest(id, text);
           },
-          controller.signal,
-        );
+          play: (pcm) =>
+            this.host.emit({
+              type: "audio_output",
+              payload: {
+                audio: pcm.toString("base64"),
+                format: "pcm",
+                id: "gpt-" + uuidv4(),
+                isVoiceMode: true,
+                isLastChunk: true,
+              },
+            }),
+          disconnected: () => {
+            if (this.liveController !== controller) return;
+            controller.abort();
+            this.liveCall = null;
+            this.isVoiceMode = false;
+            this.voiceModeAgentId = null;
+            this.host.emit({
+              type: "activity_log",
+              payload: {
+                id: uuidv4(),
+                timestamp: new Date(),
+                type: "error",
+                content: "GPT voice disconnected. Start voice mode to reconnect.",
+              },
+            });
+            this.host.emit({
+              type: "voice_input_state",
+              payload: { isSpeaking: false, endedAgentId: id },
+            });
+            this.onIdle?.();
+          },
+        };
+        const direct = sdpOffer
+          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal)
+          : undefined;
+        const call = direct ?? (await openGptLive(callbacks, controller.signal));
+        sdpAnswer = direct?.answer;
         if (controller.signal.aborted || this.closed) {
           call.close();
           throw new Error("Voice call ended");
@@ -423,22 +433,34 @@ export class VoiceSession {
     if (requestId)
       this.emit({
         type: "set_voice_mode_response",
-        payload: { requestId, enabled: true, agentId: id, accepted: true, error: null },
+        payload: {
+          requestId,
+          enabled: true,
+          agentId: id,
+          accepted: true,
+          error: null,
+          ...(sdpAnswer ? { sdpAnswer } : {}),
+        },
       });
   }
 
   /**
    * Handle voice mode toggle
    */
-  async handleSetVoiceMode(enabled: boolean, agentId?: string, requestId?: string): Promise<void> {
+  async handleSetVoiceMode(
+    enabled: boolean,
+    agentId?: string,
+    requestId?: string,
+    sdpOffer?: string,
+  ): Promise<void> {
     const startedAt = Date.now();
     try {
       this.sessionLogger.info(
         { enabled, requestedAgentId: agentId ?? null, requestId: requestId ?? null },
         "set_voice_mode started",
       );
-      if (this.usesGptVoice(enabled)) {
-        await this.enableGptVoice(agentId, requestId);
+      if (this.usesGptVoice(enabled, sdpOffer)) {
+        await this.enableGptVoice(agentId, requestId, sdpOffer);
         return;
       }
       if (enabled) {
@@ -856,7 +878,7 @@ export class VoiceSession {
     }
 
     if (this.liveCall) {
-      this.liveCall.append(msg.audio, msg.format);
+      this.liveCall.append?.(msg.audio, msg.format);
       return;
     }
     await this.handleTraditionalAudioChunk(msg);

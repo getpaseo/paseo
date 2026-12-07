@@ -219,9 +219,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   useEffect(() => {
     const unregister = voiceRuntime?.registerSession({
       serverId,
-      setVoiceMode: async (enabled, agentId) => {
+      setVoiceMode: async (enabled, agentId, sdpOffer) => {
         if (!client) {
           throw new Error(t("common.errors.daemonUnavailable"));
+        }
+        if (sdpOffer) {
+          const result = await client.setVoiceMode(enabled, agentId, sdpOffer);
+          return result.sdpAnswer;
         }
         await client.setVoiceMode(enabled, agentId);
       },

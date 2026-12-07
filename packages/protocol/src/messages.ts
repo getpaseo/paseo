@@ -1313,6 +1313,7 @@ export const WorkspaceArchiveUndoRequestSchema = z.object({
 export const SetVoiceModeMessageSchema = z.object({
   type: z.literal("set_voice_mode"),
   enabled: z.boolean(),
+  sdpOffer: z.string().min(1).max(65536).optional(),
   agentId: z.string().optional(),
   requestId: z.string().optional(),
 });
@@ -2670,6 +2671,7 @@ export const WorkspaceArchiveUndoResponseSchema = z.object({
 export const SetVoiceModeResponseMessageSchema = z.object({
   type: z.literal("set_voice_mode_response"),
   payload: z.object({
+    sdpAnswer: z.string().min(1).max(65536).optional(),
     requestId: z.string(),
     enabled: z.boolean(),
     agentId: z.string().nullable(),
@@ -4206,6 +4208,7 @@ export const ServerCapabilityStateSchema = z.object({
 });
 
 export const ServerVoiceCapabilitiesSchema = z.object({
+  gptLiveWebRtc: z.boolean().optional(),
   dictation: ServerCapabilityStateSchema,
   voice: ServerCapabilityStateSchema,
 });

@@ -46,6 +46,7 @@ export interface SpeechReadinessSnapshot {
     error: string | null;
   };
   realtimeVoice: SpeechReadinessState;
+  gptLiveWebRtc?: boolean;
   dictation: SpeechReadinessState;
   voiceFeature: SpeechReadinessState;
 }
@@ -430,6 +431,7 @@ export function createSpeechService(
         inProgress: backgroundDownloadInProgress,
         error: backgroundDownloadError,
       },
+      gptLiveWebRtc: speechConfig?.gptLive === true,
       realtimeVoice: {
         ...realtimeVoice,
       },

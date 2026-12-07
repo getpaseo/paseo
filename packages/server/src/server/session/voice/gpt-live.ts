@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { WebSocket } from "ws";
 
 const callEndpoint =
   "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas";
@@ -30,7 +31,7 @@ export interface GptLiveCallbacks {
   disconnected: () => void;
 }
 
-export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSignal) {
+async function createVoiceCall(offer: string, signal: AbortSignal) {
   const configDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
   const credential = await readFile(join(configDir, "auth.json"), "utf8")
     .then((content) => credentialSchema.parse(JSON.parse(content))["openai-codex"])
@@ -39,6 +40,125 @@ export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSign
     });
   if (credential.expires <= Date.now())
     throw new Error("Open Pi on this host to renew your ChatGPT sign-in.");
+  const headers = {
+    Authorization: "Bearer " + credential.access,
+    "ChatGPT-Account-Id": credential.accountId,
+    "OpenAI-Alpha": "quicksilver=v2",
+  };
+  const response = await fetch(callEndpoint, {
+    method: "POST",
+    redirect: "error",
+    signal,
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sdp: offer,
+      session: {
+        model,
+        delegation: { type: "client" },
+        instructions:
+          "You are the voice interface for the selected Paseo conversation. Delegate every request for workspace information or action to the client. Speak the agent's result concisely.",
+      },
+    }),
+  });
+  if (!response.ok)
+    throw new Error("OpenAI could not start GPT voice (HTTP " + response.status + ").");
+  const location = response.headers.get("location");
+  const callId = location?.split("?")[0].split("/").at(-1);
+  return { answer: await response.text(), callId, headers };
+}
+
+function handleDelegation(delegate: GptLiveCallbacks["delegate"], send: (event: string) => void) {
+  const seen = new Set<string>();
+  return async (event: unknown) => {
+    const request = delegation.safeParse(event);
+    if (!request.success) return;
+    const { id, content } = request.data.item;
+    const prompt = content
+      .filter((part) => part.type === "input_text")
+      .map((part) => part.text ?? "")
+      .join("")
+      .trim();
+    if (!prompt || seen.has(id)) return;
+    seen.add(id);
+    const text = await delegate(prompt).catch(
+      () => "The agent could not complete that request. Check the conversation in Paseo.",
+    );
+    send(
+      JSON.stringify({
+        type: "delegation.context.append",
+        delegation_item_id: id,
+        channel: "speakable",
+        content: [{ type: "input_text", text }],
+      }),
+    );
+  };
+}
+
+function parseVoiceEvent(data: string): { type?: string } {
+  try {
+    const event: unknown = JSON.parse(data);
+    if (event && typeof event === "object") return event;
+  } catch {
+    // Ignore malformed events.
+  }
+  return {};
+}
+
+export async function openDirectGptLive(
+  offer: string,
+  callbacks: Omit<GptLiveCallbacks, "play">,
+  signal: AbortSignal,
+) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
+  const { answer, callId, headers } = await createVoiceCall(offer, deadline);
+  if (!callId || !/^[a-zA-Z0-9_-]+$/.test(callId))
+    throw new Error("OpenAI did not return a valid voice call ID.");
+  deadline.throwIfAborted();
+  const socket = new WebSocket("wss://api.openai.com/v1/live/" + callId, {
+    headers,
+    handshakeTimeout: 10000,
+  });
+  let closing = false;
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    signal.removeEventListener("abort", close);
+    if (socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({ type: "session.close" }));
+    socket.close();
+  };
+  signal.addEventListener("abort", close, { once: true });
+  const handle = handleDelegation(callbacks.delegate, (event) => {
+    if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
+  });
+  socket.on("message", (data) => {
+    if (closing) return;
+    const event = parseVoiceEvent(data.toString());
+    if (event.type === "error") {
+      callbacks.disconnected();
+      close();
+      return;
+    }
+    void handle(event);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("close", () => reject(new Error("GPT voice sideband closed before connecting.")));
+      socket.once("error", () => reject(new Error("Could not connect GPT voice to Paseo.")));
+    });
+    socket.on("error", () => close());
+    socket.once("close", () => {
+      if (!signal.aborted) callbacks.disconnected();
+    });
+    return { answer, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSignal) {
   const { default: rtc } = await import("@roamhq/wrtc").catch(() => {
     throw new Error("GPT voice requires the WebRTC runtime on this host.");
   });
@@ -49,7 +169,6 @@ export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSign
   const channel = peer.createDataChannel("oai-events");
   let sink: InstanceType<typeof rtc.nonstandard.RTCAudioSink> | undefined;
   let closed = false;
-  const seen = new Set<string>();
   // The app sends 16 kHz mono PCM in bursts. libwebrtc consumes a frame every 10 ms.
   let input = Buffer.alloc(0);
   const silence = new Int16Array(160);
@@ -108,72 +227,26 @@ export async function openGptLive(callbacks: GptLiveCallbacks, signal: AbortSign
       ready.reject(new Error("GPT voice disconnected."));
       if (!closed) callbacks.disconnected();
     });
+    const handle = handleDelegation(callbacks.delegate, (event) => {
+      if (!closed && channel.readyState === "open") channel.send(event);
+    });
     channel.addEventListener("message", ({ data }) => {
       if (closed || typeof data !== "string") return;
-      let event;
-      try {
-        event = JSON.parse(data);
-      } catch {
-        return;
-      }
+      const event = parseVoiceEvent(data);
       if (event.type === "session.started") ready.resolve();
       if (event.type === "error") {
         ready.reject(new Error("OpenAI rejected the voice session."));
         callbacks.disconnected();
         return;
       }
-      const request = delegation.safeParse(event);
-      if (!request.success) return;
-      const { id, content } = request.data.item;
-      const prompt = content
-        .filter((x) => x.type === "input_text")
-        .map((x) => x.text ?? "")
-        .join("")
-        .trim();
-      if (!prompt || seen.has(id)) return;
-      seen.add(id);
-      void callbacks
-        .delegate(prompt)
-        .catch(() => "The agent could not complete that request. Check the conversation in Paseo.")
-        .then((text) => {
-          if (!closed && channel.readyState === "open")
-            channel.send(
-              JSON.stringify({
-                type: "delegation.context.append",
-                delegation_item_id: id,
-                channel: "speakable",
-                content: [{ type: "input_text", text }],
-              }),
-            );
-          return undefined;
-        });
+      void handle(event);
     });
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    const response = await fetch(callEndpoint, {
-      method: "POST",
-      redirect: "error",
-      signal: deadline,
-      headers: {
-        Authorization: "Bearer " + credential.access,
-        "ChatGPT-Account-Id": credential.accountId,
-        "Content-Type": "application/json",
-        "OpenAI-Alpha": "quicksilver=v2",
-      },
-      body: JSON.stringify({
-        sdp: offer.sdp,
-        session: {
-          model,
-          delegation: { type: "client" },
-          instructions:
-            "You are the voice interface for the selected Paseo conversation. Delegate every request for workspace information or action to the client. Speak the agent's result concisely.",
-        },
-      }),
-    });
-    if (!response.ok)
-      throw new Error("OpenAI could not start GPT voice (HTTP " + response.status + ").");
-    await peer.setRemoteDescription({ type: "answer", sdp: await response.text() });
+    if (!offer.sdp) throw new Error("Could not create a GPT voice offer.");
+    const { answer } = await createVoiceCall(offer.sdp, deadline);
+    await peer.setRemoteDescription({ type: "answer", sdp: answer });
     await new Promise<void>((resolve, reject) => {
       const abort = () => reject(new Error("GPT voice connection timed out or was canceled."));
       if (deadline.aborted) return abort();

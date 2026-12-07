@@ -5305,11 +5305,16 @@ export class DaemonClientCore {
   // Audio / Voice
   // ============================================================================
 
-  async setVoiceMode(enabled: boolean, agentId?: string): Promise<SetVoiceModePayload> {
+  async setVoiceMode(
+    enabled: boolean,
+    agentId?: string,
+    sdpOffer?: string,
+  ): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "set_voice_mode",
       enabled,
+      ...(sdpOffer ? { sdpOffer } : {}),
       ...(agentId ? { agentId } : {}),
       requestId,
     });

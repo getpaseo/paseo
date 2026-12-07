@@ -1,3 +1,4 @@
+import { createDirectGptCall, type DirectGptCall } from "./direct-gpt-call";
 import { Buffer } from "buffer";
 import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
@@ -51,7 +52,7 @@ export interface VoiceRuntimeTelemetrySnapshot {
 
 export interface VoiceSessionAdapter {
   serverId: string;
-  setVoiceMode(enabled: boolean, agentId?: string): Promise<void>;
+  setVoiceMode(enabled: boolean, agentId?: string, sdpOffer?: string): Promise<void | string>;
   sendVoiceAudioChunk(audioData: string, mimeType: string): Promise<void>;
   audioPlayed(chunkId: string): Promise<void>;
   abortRequest(): Promise<void>;
@@ -61,6 +62,7 @@ export interface VoiceSessionAdapter {
 export interface VoiceRuntimeDeps {
   engine: AudioEngine;
   getServerInfo(serverId: string): DaemonServerInfo | null;
+  createDirectCall?: typeof createDirectGptCall;
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
   loadThinkingCue(): Promise<ThinkingCue>;
@@ -541,7 +543,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     }));
   }
 
+  const createDirectCall = deps.createDirectCall ?? createDirectGptCall;
+  let directCall: DirectGptCall | undefined;
+  function closeDirectCall(): void {
+    directCall?.close();
+    directCall = undefined;
+  }
+
   async function performLocalStop(): Promise<void> {
+    closeDirectCall();
     stopCue();
     uploader.reset();
     resetPlaybackState();
@@ -625,13 +635,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
       if (!connected) {
         state.transportReady = false;
+        if (directCall) void performLocalStop();
         return;
       }
       void resyncVoiceMode(serverId);
     },
 
     handleCapturePcm(chunk) {
-      if (!state.snapshot.isVoiceMode || state.snapshot.isMuted) {
+      if (directCall || !state.snapshot.isVoiceMode || state.snapshot.isMuted) {
         return;
       }
       uploader.pushPcmChunk(chunk);
@@ -751,15 +762,29 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           console.warn("[VoiceRuntime] Failed to activate keep-awake:", error);
         });
 
-        await deps.engine.initialize();
-        await session.adapter.setVoiceMode(true, agentId);
-        enabledCurrentVoiceMode = true;
-        await deps.engine.startCapture();
+        closeDirectCall();
+        if (createDirectCall && serverInfo?.capabilities?.voice?.gptLiveWebRtc) {
+          await deps.engine.stopCapture();
+          const call = createDirectCall(() => {
+            if (directCall === call) void api.stopVoice().catch(() => undefined);
+          });
+          directCall = call;
+          await call.connect(async (offer) => {
+            const answer = await session.adapter.setVoiceMode(true, agentId, offer);
+            enabledCurrentVoiceMode = true;
+            return answer || undefined;
+          });
+        } else {
+          await deps.engine.initialize();
+          await session.adapter.setVoiceMode(true, agentId);
+          enabledCurrentVoiceMode = true;
+          await deps.engine.startCapture();
+        }
         if (state.generation !== generation) {
           return;
         }
 
-        state.transportReady = true;
+        state.transportReady = !directCall;
         state.turnInProgress = false;
         uploader.reset();
         resetCaptureTelemetry();
@@ -768,7 +793,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isVoiceMode: true,
           isVoiceSwitching: false,
           phase: "listening",
-          isMuted: deps.engine.isMuted(),
+          isMuted: directCall ? false : deps.engine.isMuted(),
         }));
       } catch (error) {
         if (enabledCurrentVoiceMode) {
@@ -790,6 +815,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }));
 
       try {
+        closeDirectCall();
         stopCue();
         uploader.reset();
         state.transportReady = false;
@@ -822,7 +848,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     toggleMute() {
-      const nextMuted = deps.engine.toggleMute();
+      const nextMuted = directCall ? !state.snapshot.isMuted : deps.engine.toggleMute();
+      directCall?.setMuted(nextMuted);
       if (nextMuted) {
         uploader.reset();
         resetCaptureTelemetry();
