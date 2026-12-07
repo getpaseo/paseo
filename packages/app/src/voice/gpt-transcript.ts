@@ -28,15 +28,20 @@ export function updateVoiceCaptions(
   const caption = parseCaption(event);
   if (!caption) return captions;
   const last = captions.at(-1);
-  if (last?.speaker === caption.speaker && !last.final) {
-    return [
-      ...captions.slice(0, -1),
-      {
+  const finalTurn = event?.type === "turn.done";
+  const index = finalTurn
+    ? captions.findLastIndex((entry) => entry.speaker === caption.speaker)
+    : captions.length - 1;
+  const previous = captions[index];
+  if (previous?.speaker === caption.speaker) {
+    if (finalTurn && previous.final && previous.text === caption.text) return captions;
+    if (!previous.final) {
+      return captions.with(index, {
         ...caption,
-        id: last.id,
-        text: event?.type === "turn.done" ? caption.text : last.text + caption.text,
-      },
-    ];
+        id: previous.id,
+        text: finalTurn ? caption.text : previous.text + caption.text,
+      });
+    }
   }
   return [...captions.slice(-29), { ...caption, id: (last?.id ?? 0) + 1 }];
 }

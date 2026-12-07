@@ -565,6 +565,35 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     if (captions.length) setCaptions([]);
   }
 
+  async function connectDirectVoice(
+    session: RuntimeSessionState,
+    agentId: string,
+    generation: number,
+  ): Promise<void> {
+    if (!createDirectCall) return;
+    await deps.engine.stopCapture();
+    if (state.generation !== generation) return;
+    const call = createDirectCall(
+      () => {
+        if (directCall === call && state.generation === generation)
+          void api.stopVoice().catch(() => undefined);
+      },
+      (payload) => {
+        if (directCall === call) setCaptions(updateVoiceCaptions(captions, payload));
+      },
+    );
+    directCall = call;
+    try {
+      await call.connect(async (offer) => {
+        if (state.generation !== generation) throw new Error("GPT voice call was superseded.");
+        const answer = await session.adapter.setVoiceMode(true, agentId, offer);
+        return answer || undefined;
+      });
+    } finally {
+      if (state.generation !== generation) call.close();
+    }
+  }
+
   async function performLocalStop(): Promise<void> {
     closeDirectCall();
     stopCue();
@@ -759,6 +788,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       const generation = state.generation + 1;
       let enabledCurrentVoiceMode = false;
       state.generation = generation;
+      closeDirectCall();
+      stopCue();
       state.transportReady = false;
       patchSnapshot((prev) => ({
         ...prev,
@@ -785,28 +816,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           console.warn("[VoiceRuntime] Failed to activate keep-awake:", error);
         });
 
-        closeDirectCall();
-        stopCue();
+        if (state.generation !== generation) return;
         if (createDirectCall && serverInfo?.capabilities?.voice?.gptLiveWebRtc) {
-          await deps.engine.stopCapture();
-          const call = createDirectCall(
-            () => {
-              if (directCall === call) void api.stopVoice().catch(() => undefined);
-            },
-            (payload) => {
-              if (directCall === call) setCaptions(updateVoiceCaptions(captions, payload));
-            },
-          );
-          directCall = call;
-          await call.connect(async (offer) => {
-            const answer = await session.adapter.setVoiceMode(true, agentId, offer);
-            enabledCurrentVoiceMode = true;
-            return answer || undefined;
-          });
+          enabledCurrentVoiceMode = true;
+          await connectDirectVoice(session, agentId, generation);
         } else {
           await deps.engine.initialize();
-          await session.adapter.setVoiceMode(true, agentId);
           enabledCurrentVoiceMode = true;
+          await session.adapter.setVoiceMode(true, agentId);
           await deps.engine.startCapture();
         }
         if (state.generation !== generation) {
@@ -826,6 +843,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           canInterruptSpeech: Boolean(directCall),
         }));
       } catch (error) {
+        if (state.generation !== generation) return;
         if (enabledCurrentVoiceMode) {
           await session.adapter.setVoiceMode(false).catch(() => undefined);
         }

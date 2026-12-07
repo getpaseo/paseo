@@ -136,6 +136,42 @@ describe("voice runtime", () => {
     expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);
   });
 
+  it("leaves a newer call active when a superseded SDP exchange fails", async () => {
+    const adapter = createSessionAdapter();
+    const info = createServerInfo();
+    if (!info.capabilities?.voice) throw new Error("Missing voice capabilities");
+    info.capabilities.voice.gptLiveWebRtc = true;
+    let rejectOld!: (error: Error) => void;
+    const old = {
+      connect: vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            rejectOld = reject;
+          }),
+      ),
+      close: vi.fn(),
+      setMuted: vi.fn(),
+      interrupt: vi.fn(),
+    } satisfies DirectGptCall;
+    const next: DirectGptCall = {
+      ...old,
+      connect: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn(),
+    };
+    const create = vi.fn().mockReturnValueOnce(old).mockReturnValueOnce(next);
+    const { runtime } = createRuntime({ getServerInfo: () => info, createDirectCall: create });
+    runtime.registerSession(adapter);
+    const starting = runtime.startVoice("server-1", "agent-1");
+    await vi.waitFor(() => expect(old.connect).toHaveBeenCalled());
+    await runtime.startVoice("server-1", "agent-2");
+    rejectOld(new Error("Superseded call closed"));
+    await starting;
+    expect(old.close).toHaveBeenCalled();
+    expect(next.close).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({ isVoiceMode: true, activeAgentId: "agent-2" });
+    expect(adapter.setVoiceMode).not.toHaveBeenCalledWith(false);
+  });
+
   it("starts voice when adapter is ready", async () => {
     const adapter = createSessionAdapter();
     const { runtime, engine } = createRuntime();

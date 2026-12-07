@@ -17,7 +17,7 @@ export function createVoicePlaybackGate(setOutputEnabled: (enabled: boolean) => 
     receive(event: PlaybackEvent) {
       if (
         event.type === "input_audio_buffer.speech_started" ||
-        event.type === "input_transcript.added"
+        (event.type === "turn.created" && event.turn?.role === "user")
       ) {
         interrupt();
       }

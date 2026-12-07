@@ -80,9 +80,14 @@ async function createVoiceCall(
   return { answer: await response.text(), callId, headers };
 }
 
-function handleDelegation(delegate: GptLiveCallbacks["delegate"], send: (event: string) => void) {
+export function createGptVoiceDelegationHandler(
+  delegate: GptLiveCallbacks["delegate"],
+  send: (event: string) => void,
+) {
   const seen = new Set<string>();
-  return async (event: unknown) => {
+  let pending = 0;
+  let tail = Promise.resolve();
+  return (event: unknown) => {
     const request = delegation.safeParse(event);
     if (!request.success) return;
     const { id, content } = request.data.item;
@@ -102,22 +107,34 @@ function handleDelegation(delegate: GptLiveCallbacks["delegate"], send: (event: 
           content: [{ type: "input_text", text }],
         }),
       );
-    let lastProgress = 0;
-    const reportProgress = () => {
-      if (Date.now() - lastProgress < 15000) return;
-      lastProgress = Date.now();
-      append(
-        "commentary",
-        "The agent is working with tools. Keep listening for follow-up requests.",
-      );
+    if (pending++)
+      append("commentary", "The agent will handle this request after its current work.");
+    const run = async () => {
+      let lastProgress = 0;
+      const reportProgress = () => {
+        if (Date.now() - lastProgress < 15000) return;
+        lastProgress = Date.now();
+        append("commentary", "The agent is working. Keep listening for follow-up requests.");
+      };
+      const heartbeat = setInterval(reportProgress, 20000);
+      try {
+        const text = await delegate(prompt, reportProgress);
+        append(
+          "speakable",
+          text.trim().slice(0, 12000) || "The agent finished without a text response.",
+        );
+      } catch {
+        append(
+          "speakable",
+          "The agent could not complete that request. Check the conversation in Paseo.",
+        );
+      } finally {
+        clearInterval(heartbeat);
+        pending--;
+      }
     };
-    const text = await delegate(prompt, reportProgress).catch(
-      () => "The agent could not complete that request. Check the conversation in Paseo.",
-    );
-    append(
-      "speakable",
-      text.trim().slice(0, 12000) || "The agent finished without a text response.",
-    );
+    tail = tail.then(run);
+    return tail;
   };
 }
 
@@ -156,7 +173,7 @@ export async function openDirectGptLive(
     socket.close();
   };
   signal.addEventListener("abort", close, { once: true });
-  const handle = handleDelegation(callbacks.delegate, (event) => {
+  const handle = createGptVoiceDelegationHandler(callbacks.delegate, (event) => {
     if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
   });
   socket.on("message", (data) => {
@@ -261,7 +278,7 @@ export async function openGptLive(
       ready.reject(new Error("GPT voice disconnected."));
       if (!closed) callbacks.disconnected();
     });
-    const handle = handleDelegation(callbacks.delegate, (event) => {
+    const handle = createGptVoiceDelegationHandler(callbacks.delegate, (event) => {
       if (!closed && channel.readyState === "open") channel.send(event);
     });
     channel.addEventListener("message", ({ data }) => {

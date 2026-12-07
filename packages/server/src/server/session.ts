@@ -1545,7 +1545,7 @@ export class Session {
           },
           readGptVoiceContext: async (agentId) => {
             const page = await this.agentManager.fetchTimeline(agentId, {
-              limit: 64,
+              limit: 256,
               direction: "tail",
             });
             return buildGptVoiceContext(page.rows.map((row) => row.item));
