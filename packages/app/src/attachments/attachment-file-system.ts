@@ -1,5 +1,6 @@
 import { File } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
+import { readFileHandleBytes } from "@/attachments/file-handle-bytes";
 
 export type AttachmentFileInfo =
   | { exists: true; isDirectory: boolean; size: number | null }
@@ -46,7 +47,7 @@ export function createExpoAttachmentFileSystem(): AttachmentFileSystem {
       });
     },
     async readBytes(uri) {
-      return await new File(uri).bytes();
+      return await readFileHandleBytes(new File(uri).open());
     },
     async delete(uri, options) {
       await FileSystem.deleteAsync(uri, options);
