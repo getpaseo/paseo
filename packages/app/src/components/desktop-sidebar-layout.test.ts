@@ -211,6 +211,58 @@ describe("desktop sidebar layout", () => {
     ).toBe(false);
   });
 
+  it("overlays app navigation instead of docking it beside a compact touch workspace", () => {
+    // OnePlus Open inner screen: docking would leave a 400-point touch workspace.
+    expect(
+      canDesktopAppSidebarShare({
+        contentMinimumWidth: 0,
+        requestedSidebarWidth: 320,
+        viewportWidth: 698,
+        controlSizing: "touch",
+      }),
+    ).toBe(false);
+    expect(
+      canDesktopAppSidebarShare({
+        contentMinimumWidth: 0,
+        requestedSidebarWidth: 320,
+        viewportWidth: 698,
+        controlSizing: "pointer",
+      }),
+    ).toBe(true);
+  });
+
+  it("docks app navigation beside a touch workspace that stays past the compact breakpoint", () => {
+    expect(
+      canDesktopAppSidebarShare({
+        contentMinimumWidth: 0,
+        requestedSidebarWidth: 320,
+        viewportWidth: 920,
+        controlSizing: "touch",
+      }),
+    ).toBe(true);
+    expect(
+      canDesktopAppSidebarShare({
+        contentMinimumWidth: 0,
+        requestedSidebarWidth: 320,
+        viewportWidth: 919,
+        controlSizing: "touch",
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a live fold division docked whatever the workspace width", () => {
+    expect(
+      resolveDesktopSidebarVisibility({
+        chromeEnabled: true,
+        isCompactLayout: false,
+        isMounted: true,
+        isOpen: false,
+        canShare: false,
+        divisionLayout: { sidebarWidth: 337, gap: 24, contentWidth: 337 },
+      }),
+    ).toBe(true);
+  });
+
   it("imposes no content minimum outside settings", () => {
     expect(resolveDesktopAppContentMinimum({ isSettingsRoute: false })).toBe(0);
     expect(

@@ -12,6 +12,7 @@ import {
   MIN_TREE_RAIL_WIDTH,
   MIN_SIDEBAR_WIDTH,
   migratePanelState,
+  opensAgentListAsOverlay,
   PanelPersistedStateSchema,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
@@ -183,17 +184,17 @@ export const usePanelStore = create<PanelState>()(
             : dockAgentListPatch(state),
         ),
 
-      openAgentListForLayout: ({ isCompact }) =>
+      openAgentListForLayout: (input) =>
         set((state) => {
-          if (isCompact) {
+          if (opensAgentListAsOverlay(state, input)) {
             return setMobilePanelTargetPatch(state, "agent-list");
           }
           return state.desktop.agentListOpen ? state : dockAgentListPatch(state);
         }),
 
-      closeAgentListForLayout: ({ isCompact }) =>
+      closeAgentListForLayout: (input) =>
         set((state) => {
-          if (isCompact) {
+          if (opensAgentListAsOverlay(state, input)) {
             return setMobilePanelTargetPatch(state, "agent");
           }
           return state.desktop.agentListOpen
@@ -201,9 +202,9 @@ export const usePanelStore = create<PanelState>()(
             : state;
         }),
 
-      toggleAgentListForLayout: ({ isCompact }) =>
+      toggleAgentListForLayout: (input) =>
         set((state) => {
-          if (isCompact) {
+          if (opensAgentListAsOverlay(state, input)) {
             return setMobilePanelTargetPatch(
               state,
               state.mobilePanel.target === "agent-list" ? "agent" : "agent-list",
@@ -219,7 +220,8 @@ export const usePanelStore = create<PanelState>()(
           const mobilePanel = reconcileMobilePanel(state.mobilePanel, layout);
           const layoutUnchanged =
             state.layout.isCompact === layout.isCompact &&
-            state.layout.leftSidebar === layout.leftSidebar;
+            state.layout.leftSidebar === layout.leftSidebar &&
+            state.layout.dockFits === layout.dockFits;
           return mobilePanel === state.mobilePanel && layoutUnchanged
             ? state
             : { mobilePanel, layout };

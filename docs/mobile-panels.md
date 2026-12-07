@@ -11,7 +11,10 @@ They are one interaction, not two independent drawers. The implementation lives 
 
 Wide layouts reuse `agent-list` for the navigation overlay. When the left dock is collapsed or
 yields its width, a touch swipe reveals the same sidebar over the workspace at the resolved sidebar
-width. The workspace does not move, and the saved dock preference does not change.
+width. The workspace does not move, and the saved dock preference does not change. Touch-sized
+layouts dock the sidebar only beside a workspace at least `md` wide, so an unfolded foldable or an
+iPad mini in portrait overlays it instead. Where the dock has no room, app chrome publishes
+`dockFits: false` and the header toggle opens the overlay rather than the dock preference.
 
 ## Ownership
 

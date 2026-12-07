@@ -125,6 +125,35 @@ it("discards obsolete checkout selection while preserving other panel preference
   expect(state.sidebarWidth).toBe(400);
 });
 
+describe("panel-store sidebar toggle without room for the dock", () => {
+  const overlayOnly = { isCompact: false, leftSidebar: "overlay", dockFits: false } as const;
+
+  it("opens and closes the overlay instead of the dock preference", () => {
+    usePanelStore.getState().showMobileAgent();
+    usePanelStore.getState().closeDesktopAgentList();
+    usePanelStore.getState().applyPanelLayout(overlayOnly);
+
+    usePanelStore.getState().toggleAgentListForLayout({ isCompact: false });
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+    expect(usePanelStore.getState().desktop.agentListOpen).toBe(false);
+    expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: false })).toBe(true);
+
+    usePanelStore.getState().toggleAgentListForLayout({ isCompact: false });
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: false })).toBe(false);
+  });
+
+  it("still docks a collapsed sidebar when the dock fits", () => {
+    usePanelStore.getState().showMobileAgent();
+    usePanelStore.getState().closeDesktopAgentList();
+    usePanelStore.getState().applyPanelLayout({ ...overlayOnly, dockFits: true });
+
+    usePanelStore.getState().toggleAgentListForLayout({ isCompact: false });
+    expect(usePanelStore.getState().desktop.agentListOpen).toBe(true);
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+  });
+});
+
 describe("panel-store wide navigation overlay", () => {
   it("subscribes with the current selection and observes future commands until unsubscribe", () => {
     usePanelStore.getState().showMobileAgent();

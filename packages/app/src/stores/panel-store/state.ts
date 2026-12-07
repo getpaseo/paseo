@@ -32,11 +32,24 @@ export type LeftSidebarPresentation = "overlay" | "dock" | "hidden" | "suspended
 /** The panels app chrome presents, which decide the mobile panel targets that can stay selected. */
 export interface PanelLayout extends PanelLayoutInput {
   leftSidebar: LeftSidebarPresentation;
+  /** A wide layout has room to dock the sidebar beside the workspace. */
+  dockFits?: boolean;
 }
 
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
   desktop: DesktopSidebarState;
+  layout?: PanelLayout;
+}
+
+/**
+ * Opening the sidebar shows the overlay on compact layouts, and on wide layouts whose dock has no
+ * room beside the workspace; otherwise it docks. Toggling the dock preference there would change
+ * nothing on screen.
+ */
+export function opensAgentListAsOverlay(state: PanelCoreState, input: PanelLayoutInput): boolean {
+  if (input.isCompact) return true;
+  return state.layout?.leftSidebar === "overlay" && state.layout.dockFits === false;
 }
 
 function clampNumber(value: number, min: number, max: number): number {
@@ -55,7 +68,9 @@ export function clampTreeRailWidth(width: number): number {
 }
 
 export function selectIsAgentListOpen(state: PanelCoreState, input: PanelLayoutInput): boolean {
-  return input.isCompact ? state.mobilePanel.target === "agent-list" : state.desktop.agentListOpen;
+  return opensAgentListAsOverlay(state, input)
+    ? state.mobilePanel.target === "agent-list"
+    : state.desktop.agentListOpen;
 }
 
 /**

@@ -1,4 +1,5 @@
 import { EXPLORER_WORKSPACE_MIN_WIDTH } from "@/components/explorer-sidebar-layout";
+import type { ControlSizing } from "@/components/ui/control-geometry";
 import { SETTINGS_DESKTOP_SPLIT_MIN_WIDTH } from "@/constants/layout";
 import {
   MAX_SIDEBAR_WIDTH,
@@ -8,6 +9,12 @@ import {
 import type { DesktopDivisionLayout } from "@/window-layout";
 
 const MIN_DESKTOP_CENTER_WIDTH = 400;
+/**
+ * The `md` breakpoint. Touch-sized controls beside a docked sidebar need a workspace at least
+ * this wide; narrower, it is a phone layout squeezed next to navigation, so the sidebar overlays
+ * the workspace instead. An unfolded foldable such as the OnePlus Open (698 points) lands here.
+ */
+const TOUCH_DOCKED_WORKSPACE_MIN_WIDTH = 600;
 
 export function resolveDesktopSidebarVisibility(input: {
   chromeEnabled: boolean;
@@ -119,14 +126,19 @@ export function canDesktopAppSidebarShare(input: {
   contentMinimumWidth: number;
   requestedSidebarWidth: number;
   viewportWidth: number;
+  controlSizing?: ControlSizing;
 }): boolean {
+  const workspaceMinimumWidth =
+    input.controlSizing === "touch"
+      ? Math.max(input.contentMinimumWidth, TOUCH_DOCKED_WORKSPACE_MIN_WIDTH)
+      : input.contentMinimumWidth;
   return (
     input.viewportWidth -
       resolveDesktopSidebarWidth({
         requestedWidth: input.requestedSidebarWidth,
         viewportWidth: input.viewportWidth,
       }) >=
-    input.contentMinimumWidth
+    workspaceMinimumWidth
   );
 }
 
