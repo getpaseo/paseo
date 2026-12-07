@@ -1,13 +1,14 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import Mic from "lucide-react-native/icons/mic";
 import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import { useVoiceTelemetry } from "@/contexts/voice-context";
+import { useVoiceCaptions, useVoiceTelemetry } from "@/contexts/voice-context";
+import { AppearanceText as Text } from "@/appearance/text";
 import { VolumeMeter } from "./volume-meter";
 
 interface RealtimeVoiceOverlayProps {
@@ -43,53 +44,81 @@ export function RealtimeVoiceOverlay({
     [isSwitching],
   );
   return (
-    <View style={styles.container}>
-      <View style={styles.meterContainer}>
-        <VolumeMeter
-          volume={volume}
-          isMuted={isMuted}
-          isSpeaking={isSpeaking}
-          orientation="horizontal"
-        />
-      </View>
+    <View>
+      <LiveVoiceCaptions />
+      <View style={styles.container}>
+        <View style={styles.meterContainer}>
+          <VolumeMeter
+            volume={volume}
+            isMuted={isMuted}
+            isSpeaking={isSpeaking}
+            orientation="horizontal"
+          />
+        </View>
 
-      <View style={styles.actionsContainer}>
-        <Pressable
-          onPress={onToggleMute}
-          disabled={isSwitching}
-          accessibilityRole="button"
-          accessibilityLabel={
-            isMuted ? t("realtimeVoice.actions.unmute") : t("realtimeVoice.actions.mute")
-          }
-          style={muteButtonStyle}
-        >
-          {isMuted ? (
-            <MicOff size={theme.iconSize.lg} color={theme.colors.palette.white} strokeWidth={2.5} />
-          ) : (
-            <Mic size={theme.iconSize.lg} color={theme.colors.foreground} strokeWidth={2.5} />
-          )}
-        </Pressable>
+        <View style={styles.actionsContainer}>
+          <Pressable
+            onPress={onToggleMute}
+            disabled={isSwitching}
+            accessibilityRole="button"
+            accessibilityLabel={
+              isMuted ? t("realtimeVoice.actions.unmute") : t("realtimeVoice.actions.mute")
+            }
+            style={muteButtonStyle}
+          >
+            {isMuted ? (
+              <MicOff
+                size={theme.iconSize.lg}
+                color={theme.colors.palette.white}
+                strokeWidth={2.5}
+              />
+            ) : (
+              <Mic size={theme.iconSize.lg} color={theme.colors.foreground} strokeWidth={2.5} />
+            )}
+          </Pressable>
 
-        <Pressable
-          onPress={onStop}
-          disabled={isSwitching}
-          accessibilityRole="button"
-          accessibilityLabel={t("realtimeVoice.actions.stop")}
-          style={stopButtonStyle}
-        >
-          {isSwitching ? (
-            <LoadingSpinner size="small" color={theme.colors.palette.white} />
-          ) : (
-            <Square
-              size={theme.iconSize.lg}
-              color={theme.colors.palette.white}
-              fill={theme.colors.palette.white}
-              strokeWidth={2.5}
-            />
-          )}
-        </Pressable>
+          <Pressable
+            onPress={onStop}
+            disabled={isSwitching}
+            accessibilityRole="button"
+            accessibilityLabel={t("realtimeVoice.actions.stop")}
+            style={stopButtonStyle}
+          >
+            {isSwitching ? (
+              <LoadingSpinner size="small" color={theme.colors.palette.white} />
+            ) : (
+              <Square
+                size={theme.iconSize.lg}
+                color={theme.colors.palette.white}
+                fill={theme.colors.palette.white}
+                strokeWidth={2.5}
+              />
+            )}
+          </Pressable>
+        </View>
       </View>
     </View>
+  );
+}
+
+function LiveVoiceCaptions() {
+  const captions = useVoiceCaptions();
+  const { t } = useTranslation();
+  const scroll = useRef<ScrollView>(null);
+  const follow = useCallback(() => scroll.current?.scrollToEnd({ animated: false }), []);
+  if (!captions.length) return null;
+  return (
+    <ScrollView ref={scroll} onContentSizeChange={follow} style={styles.captions}>
+      {captions.map((caption) => (
+        <Text key={caption.id} style={styles.caption}>
+          <Text style={styles.captionSpeaker}>
+            {caption.speaker === "user" ? t("realtimeVoice.captionYou") : "GPT"}
+            {"  "}
+          </Text>
+          {caption.text.trim()}
+        </Text>
+      ))}
+    </ScrollView>
   );
 }
 
@@ -106,6 +135,21 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
+  },
+  captions: {
+    maxHeight: 112,
+    marginBottom: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    backgroundColor: theme.colors.surface1,
+    borderRadius: theme.borderRadius.xl,
+  },
+  caption: {
+    color: theme.colors.foreground,
+    paddingVertical: theme.spacing[1],
+  },
+  captionSpeaker: {
+    color: theme.colors.mutedForeground,
+    fontWeight: "600",
   },
   meterContainer: {
     flex: 1,

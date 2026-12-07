@@ -3,7 +3,10 @@ import { setAudioModeAsync } from "expo-audio";
 import { mediaDevices, RTCPeerConnection } from "react-native-webrtc";
 import type { DirectGptCall } from "./direct-gpt-call";
 
-export function createDirectGptCall(onDisconnect: () => void): DirectGptCall {
+export function createDirectGptCall(
+  onDisconnect: () => void,
+  onTranscript: (payload: string) => void,
+): DirectGptCall {
   const peer = new RTCPeerConnection();
   const channel = peer.createDataChannel("oai-events");
   let stopTracks: (() => void) | undefined;
@@ -22,6 +25,9 @@ export function createDirectGptCall(onDisconnect: () => void): DirectGptCall {
   };
   peer.addEventListener("connectionstatechange", () => {
     if (!closed && connected && peer.connectionState === "failed") onDisconnect();
+  });
+  channel.addEventListener("message", ({ data }) => {
+    if (!closed && typeof data === "string") onTranscript(data);
   });
   channel.addEventListener("close", () => {
     if (!closed && connected) onDisconnect();

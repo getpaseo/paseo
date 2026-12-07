@@ -82,6 +82,18 @@ export function useVoiceOptional(): VoiceContextValue | null {
   }, [snapshot, runtime]);
 }
 
+const emptyCaptions = [] as const;
+const getEmptyCaptions = () => emptyCaptions;
+
+export function useVoiceCaptions() {
+  const runtime = useContext(VoiceRuntimeContext);
+  return useSyncExternalStore(
+    runtime?.subscribeCaptions ?? noopSubscribe,
+    runtime?.getCaptions ?? getEmptyCaptions,
+    getEmptyCaptions,
+  );
+}
+
 export function useVoiceTelemetry() {
   const telemetry = useVoiceTelemetryOptional();
   if (!telemetry) {

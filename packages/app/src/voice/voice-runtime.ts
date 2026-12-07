@@ -1,3 +1,4 @@
+import { updateVoiceCaptions, type VoiceCaption } from "./gpt-transcript";
 import { createDirectGptCall, type DirectGptCall } from "./direct-gpt-call";
 import { Buffer } from "buffer";
 import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -164,6 +165,8 @@ function telemetryEqual(
 export interface VoiceRuntime {
   subscribe(listener: () => void): () => void;
   getSnapshot(): VoiceRuntimeSnapshot;
+  subscribeCaptions(listener: () => void): () => void;
+  getCaptions(): readonly VoiceCaption[];
   subscribeTelemetry(listener: () => void): () => void;
   getTelemetrySnapshot(): VoiceRuntimeTelemetrySnapshot;
   registerSession(adapter: VoiceSessionAdapter): () => void;
@@ -188,6 +191,13 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   const instanceId = nextVoiceRuntimeInstanceId++;
   const listeners = new Set<() => void>();
   const telemetryListeners = new Set<() => void>();
+  const captionListeners = new Set<() => void>();
+  let captions: readonly VoiceCaption[] = [];
+  function setCaptions(next: readonly VoiceCaption[]): void {
+    if (next === captions) return;
+    captions = next;
+    for (const listener of captionListeners) listener();
+  }
   const sessions = new Map<string, RuntimeSessionState>();
   const state: RuntimeState = {
     snapshot: INITIAL_SNAPSHOT,
@@ -548,6 +558,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   function closeDirectCall(): void {
     directCall?.close();
     directCall = undefined;
+    if (captions.length) setCaptions([]);
   }
 
   async function performLocalStop(): Promise<void> {
@@ -602,6 +613,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       telemetryListeners.add(listener);
       return () => {
         telemetryListeners.delete(listener);
+      };
+    },
+
+    getCaptions: () => captions,
+    subscribeCaptions(listener) {
+      captionListeners.add(listener);
+      return () => {
+        captionListeners.delete(listener);
       };
     },
 
@@ -765,9 +784,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         closeDirectCall();
         if (createDirectCall && serverInfo?.capabilities?.voice?.gptLiveWebRtc) {
           await deps.engine.stopCapture();
-          const call = createDirectCall(() => {
-            if (directCall === call) void api.stopVoice().catch(() => undefined);
-          });
+          const call = createDirectCall(
+            () => {
+              if (directCall === call) void api.stopVoice().catch(() => undefined);
+            },
+            (payload) => {
+              if (directCall === call) setCaptions(updateVoiceCaptions(captions, payload));
+            },
+          );
           directCall = call;
           await call.connect(async (offer) => {
             const answer = await session.adapter.setVoiceMode(true, agentId, offer);
@@ -844,6 +868,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       await deps.engine.destroy();
       listeners.clear();
       telemetryListeners.clear();
+      captionListeners.clear();
       sessions.clear();
     },
 

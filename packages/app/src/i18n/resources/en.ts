@@ -2408,6 +2408,7 @@ export const en = {
     },
   },
   realtimeVoice: {
+    captionYou: "You",
     actions: {
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",

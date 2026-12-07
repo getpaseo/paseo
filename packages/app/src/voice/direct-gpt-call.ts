@@ -5,5 +5,6 @@ export interface DirectGptCall {
 }
 
 // Metro resolves the native implementation on iOS and Android.
-export const createDirectGptCall: ((onDisconnect: () => void) => DirectGptCall) | undefined =
-  undefined;
+export const createDirectGptCall:
+  | ((onDisconnect: () => void, onTranscript: (payload: string) => void) => DirectGptCall)
+  | undefined = undefined;

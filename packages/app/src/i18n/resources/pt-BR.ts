@@ -2418,6 +2418,7 @@ export const ptBR: TranslationResources = {
     },
   },
   realtimeVoice: {
+    captionYou: "Você",
     actions: {
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",

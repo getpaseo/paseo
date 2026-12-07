@@ -2436,6 +2436,7 @@ export const es: TranslationResources = {
     },
   },
   realtimeVoice: {
+    captionYou: "Tú",
     actions: {
       mute: "Silenciar voz en tiempo real",
       unmute: "Activar voz en tiempo real",
