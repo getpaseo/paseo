@@ -12,7 +12,13 @@ import {
   type LayoutChangeEvent,
   type PressableStateCallbackType,
 } from "react-native";
-import Animated, { runOnJS, useAnimatedReaction } from "react-native-reanimated";
+import Animated, {
+  runOnJS,
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useDerivedValue,
+  type SharedValue,
+} from "react-native-reanimated";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import KeyboardIcon from "lucide-react-native/icons/keyboard";
 import KeyboardOffIcon from "lucide-react-native/icons/keyboard-off";
@@ -24,7 +30,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { hasSoftwareKeyboard } from "@/keyboard";
-import { useKeyboardShiftStyle } from "@/keyboard/shift";
+import { useKeyboardShift, useKeyboardShiftStyle } from "@/keyboard/shift";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
@@ -81,6 +87,7 @@ import {
 } from "@/terminal/runtime/terminal-stream-controller";
 import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-restore-options";
 import { usePanelStore } from "@/stores/panel-store";
+import { useTabletopSplit } from "@/window-layout";
 import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import { useSessionStore } from "@/stores/session-store";
 import { toXtermTheme } from "@/utils/to-xterm-theme";
@@ -318,9 +325,15 @@ export function TerminalPane({
   const mobileView = usePanelStore((state) => state.mobilePanel.target);
   const showMobileAgentList = usePanelStore((state) => state.showMobileAgentList);
   const swipeGesturesEnabled = isMobile;
+  const keyboardPaddingEnabled = hasSoftwareKeyboard || isMobile;
   const { shift: keyboardShift, style: keyboardPaddingStyle } = useKeyboardShiftStyle({
     mode: "padding",
-    enabled: hasSoftwareKeyboard || isMobile,
+    enabled: keyboardPaddingEnabled,
+  });
+  const tabletop = useTerminalTabletop({
+    showVirtualKeyBar,
+    keyboardPaddingEnabled,
+    keyboardShift,
   });
   const [keyboardInset, setKeyboardInset] = useState(0);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
@@ -1260,7 +1273,11 @@ export function TerminalPane({
   }
 
   return (
-    <Animated.View style={containerStyle}>
+    <Animated.View
+      ref={tabletop.surfaceRef}
+      onLayout={tabletop.onSurfaceLayout}
+      style={containerStyle}
+    >
       <FileDropZone style={styles.outputContainer}>
         <TerminalFileDropSink onFiles={handleDroppedFiles} />
         <View style={styles.terminalGestureContainer}>
@@ -1331,8 +1348,14 @@ export function TerminalPane({
         </View>
       ) : null}
 
+      <TerminalTabletopFold active={tabletop.active} style={tabletop.foldStyle} />
+
       {showVirtualKeyBar ? (
-        <View style={styles.keyboardContainer} testID="terminal-virtual-keyboard">
+        <View
+          style={styles.keyboardContainer}
+          onLayout={tabletop.onKeyBarLayout}
+          testID="terminal-virtual-keyboard"
+        >
           <View
             style={styles.keyboardRows}
             onLayout={handleKeyBarLayout}
@@ -1351,6 +1374,92 @@ export function TerminalPane({
           </View>
         </View>
       ) : null}
+
+      <TerminalTabletopDeck
+        active={tabletop.active}
+        style={tabletop.deckSpaceStyle}
+        onPress={requestTerminalFocus}
+      />
+    </Animated.View>
+  );
+}
+
+/**
+ * Folded like a laptop, the output stays above the fold and the key bar rests below it. The deck
+ * under the key bar is where the keyboard opens, so the output keeps its rows until the keyboard
+ * is taller than that space. A keyboard that will not fit under the key bar would leave the key
+ * bar on the crease, so the key bar moves above the fold for as long as that keyboard is open.
+ */
+function useTerminalTabletop(input: {
+  showVirtualKeyBar: boolean;
+  keyboardPaddingEnabled: boolean;
+  keyboardShift: SharedValue<number>;
+}) {
+  const { showVirtualKeyBar, keyboardPaddingEnabled, keyboardShift } = input;
+  const { bottomInset, layoutShift } = useKeyboardShift();
+  const surface = useTabletopSplit();
+  const [keyBarHeight, setKeyBarHeight] = useState(0);
+  const onKeyBarLayout = useCallback((event: LayoutChangeEvent) => {
+    setKeyBarHeight(event.nativeEvent.layout.height);
+  }, []);
+  const gap = surface.split?.gap ?? 0;
+  const deckHeight = surface.split?.deckHeight ?? 0;
+  const controlsHeight = showVirtualKeyBar ? keyBarHeight : 0;
+  // `layoutShift` only changes when the keyboard starts or stops moving, so the key bar picks a
+  // side of the fold once per motion instead of jumping across it mid-animation.
+  const keyBarFitsBelow = useDerivedValue(() => {
+    const settledPadding = keyboardPaddingEnabled ? bottomInset.value + layoutShift.value : 0;
+    return deckHeight - controlsHeight - settledPadding >= 0;
+  }, [controlsHeight, deckHeight, keyboardPaddingEnabled]);
+  const foldStyle = useAnimatedStyle(() => ({ height: keyBarFitsBelow.value ? gap : 0 }), [gap]);
+  const deckSpaceStyle = useAnimatedStyle(() => {
+    const keyboardPadding = keyboardPaddingEnabled ? bottomInset.value + keyboardShift.value : 0;
+    const below = keyBarFitsBelow.value ? deckHeight - controlsHeight : deckHeight + gap;
+    return { height: Math.max(0, below - keyboardPadding) };
+  }, [controlsHeight, deckHeight, gap, keyboardPaddingEnabled]);
+  return {
+    active: surface.split !== null,
+    surfaceRef: surface.ref,
+    onSurfaceLayout: surface.onLayout,
+    onKeyBarLayout,
+    foldStyle,
+    deckSpaceStyle,
+  };
+}
+
+function TerminalTabletopFold({
+  active,
+  style,
+}: {
+  active: boolean;
+  style: ReturnType<typeof useAnimatedStyle>;
+}) {
+  return active ? <Animated.View style={style} testID="terminal-tabletop-fold" /> : null;
+}
+
+// Plain style: these views mount and unmount as the fold changes, which also changes the window
+// size; Unistyles-registered nodes do not belong in that commit.
+const TABLETOP_DECK_TARGET_STYLE = { flex: 1 } as const;
+
+function TerminalTabletopDeck({
+  active,
+  style,
+  onPress,
+}: {
+  active: boolean;
+  style: ReturnType<typeof useAnimatedStyle>;
+  onPress: () => void;
+}) {
+  if (!active) return null;
+  return (
+    <Animated.View style={style} testID="terminal-tabletop-deck">
+      {/* The empty deck is where the keyboard opens; tapping it opens the keyboard. */}
+      <Pressable
+        style={TABLETOP_DECK_TARGET_STYLE}
+        onPress={onPress}
+        accessible={false}
+        importantForAccessibility="no"
+      />
     </Animated.View>
   );
 }

@@ -117,3 +117,65 @@ export function resolveDesktopDivisionLayout(input: {
   if (sidebarWidth <= 0 || contentWidth <= 0) return null;
   return { sidebarWidth, gap: division.width, contentWidth };
 }
+
+/** A horizontal division across the window, in window points: the tabletop posture. */
+export interface TabletopFold {
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The division of a device folded like a laptop: one horizontal division that spans the window.
+ * Vertical divisions are book folds and go to `resolveDesktopDivisionLayout` instead.
+ */
+export function resolveTabletopFold(input: {
+  geometry: WindowLayout | null;
+  windowWidth: number;
+  windowHeight: number;
+}): TabletopFold | null {
+  const { geometry, windowWidth, windowHeight } = input;
+  if (
+    !geometry ||
+    Math.abs(geometry.bounds.width - windowWidth) > 0.5 ||
+    Math.abs(geometry.bounds.height - windowHeight) > 0.5
+  )
+    return null;
+  const divisions = geometry.divisions.filter(
+    (frame) =>
+      frame.height > 0 &&
+      frame.width > frame.height &&
+      frame.width >= windowWidth / 2 &&
+      frame.y > 0 &&
+      frame.y + frame.height < windowHeight,
+  );
+  if (divisions.length !== 1) return null;
+  return { top: divisions[0].y, bottom: divisions[0].y + divisions[0].height };
+}
+
+/** A surface split by the tabletop fold: what it shows above the fold and the deck below. */
+export interface TabletopSplit {
+  /** From the surface's top to the fold. */
+  upperHeight: number;
+  /** The fold itself, which holds no content. */
+  gap: number;
+  /** From the fold to the surface's bottom. */
+  deckHeight: number;
+}
+
+/** Below these, a half is too small to use and the surface keeps its normal flow. */
+export const TABLETOP_MIN_UPPER_HEIGHT = 160;
+export const TABLETOP_MIN_DECK_HEIGHT = 120;
+
+/** Where the fold crosses a surface measured in window points, or null when it doesn't split it. */
+export function resolveTabletopSplit(input: {
+  fold: TabletopFold | null;
+  surfaceTop: number;
+  surfaceHeight: number;
+}): TabletopSplit | null {
+  const { fold, surfaceTop, surfaceHeight } = input;
+  if (!fold || surfaceHeight <= 0) return null;
+  const upperHeight = fold.top - surfaceTop;
+  const deckHeight = surfaceTop + surfaceHeight - fold.bottom;
+  if (upperHeight < TABLETOP_MIN_UPPER_HEIGHT || deckHeight < TABLETOP_MIN_DECK_HEIGHT) return null;
+  return { upperHeight, gap: fold.bottom - fold.top, deckHeight };
+}

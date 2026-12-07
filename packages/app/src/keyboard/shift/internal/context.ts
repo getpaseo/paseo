@@ -57,3 +57,8 @@ export function useKeyboardShift(): KeyboardShiftContextValue {
   }
   return context;
 }
+
+/** The keyboard's target shift as React state; see `KeyboardTargetShiftContext`. */
+export function useKeyboardTargetShift(): number {
+  return useContext(KeyboardTargetShiftContext);
+}

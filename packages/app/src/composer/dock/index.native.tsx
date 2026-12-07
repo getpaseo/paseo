@@ -16,7 +16,11 @@ import Animated, {
   useAnimatedReaction,
   type SharedValue,
 } from "react-native-reanimated";
-import { useKeyboardShift } from "@/keyboard/shift";
+import {
+  useKeyboardShift,
+  useKeyboardTargetShift,
+  useSettledKeyboardHeight,
+} from "@/keyboard/shift";
 import {
   resolveCenteredClearance,
   resolveComposerBottomPlacement,
@@ -25,6 +29,7 @@ import {
   type ComposerCapacity,
 } from "./internal/capacity";
 import { SPACING } from "@/styles/theme";
+import { useTabletopSplit } from "@/window-layout";
 
 const ViewportSizing = createContext<SharedValue<ComposerCapacity | undefined> | null>(null);
 
@@ -194,8 +199,65 @@ function useInlineSlotReservation(fullscreen: boolean) {
   );
   const spacerStyle = useMemo(() => ({ height }), [height]);
   return {
+    height,
     measureSlot,
     spacer: fullscreen ? <View style={spacerStyle} /> : null,
+  };
+}
+
+/**
+ * Folded like a laptop, the conversation reads above the fold and the composer rests just below
+ * it, where the keyboard opens. Each view moves only once the keyboard reaches it: the composer
+ * first rises into the fold, then both rise together. A keyboard taller than the space under the
+ * composer would leave it on the crease, so the composer rises above the fold instead and the
+ * conversation makes room for it. Without a fold the composer keeps its resting padding and
+ * keyboard gap.
+ */
+function useTabletopDock(input: {
+  enabled: boolean;
+  composerHeight: number;
+  safeAreaBottom: number;
+  placement: { restingPadding: number; keyboardGap: number };
+}) {
+  const { enabled, composerHeight, safeAreaBottom, placement } = input;
+  const surface = useTabletopSplit(enabled);
+  const split = enabled ? surface.split : null;
+  // The target leads an opening keyboard; the settled height holds a closing one until it is gone.
+  const keyboardShift = Math.max(
+    useKeyboardTargetShift(),
+    useSettledKeyboardHeight() - safeAreaBottom,
+  );
+  const deckStyle = useMemo(
+    () => (split ? { height: split.gap + split.deckHeight, paddingTop: split.gap } : null),
+    [split],
+  );
+  if (!split) {
+    return {
+      surface,
+      deckStyle,
+      conversation: { bottomClearance: 0, keyboardGap: placement.keyboardGap },
+      composer: { bottomClearance: 0, keyboardGap: placement.keyboardGap },
+      restingPadding: placement.restingPadding,
+    };
+  }
+  const composerClearance = Math.max(
+    0,
+    split.deckHeight - composerHeight - safeAreaBottom - SPACING[4],
+  );
+  const aboveFold = keyboardShift > composerClearance;
+  // Above the fold: rise over the keyboard's first points to rest on the fold, hold there until
+  // the keyboard reaches the fold, then ride it.
+  const aboveFoldLift = composerHeight + split.gap;
+  return {
+    surface,
+    deckStyle,
+    conversation: aboveFold
+      ? { bottomClearance: composerClearance + aboveFoldLift, keyboardGap: composerHeight }
+      : { bottomClearance: composerClearance + split.gap, keyboardGap: 0 },
+    composer: aboveFold
+      ? { bottomClearance: composerClearance + aboveFoldLift, keyboardGap: aboveFoldLift }
+      : { bottomClearance: composerClearance, keyboardGap: 0 },
+    restingPadding: SPACING[2],
   };
 }
 
@@ -226,6 +288,12 @@ export function ComposerDock({
   // Preserve the existing centered form's visual balance on tablets.
   const bottomInset = centered ? HEADER_INNER_HEIGHT + 24 : 0;
   const conversationReservation = useInlineSlotReservation(fullscreen);
+  const tabletop = useTabletopDock({
+    enabled: !centered && !fullscreen,
+    composerHeight: conversationReservation.height,
+    safeAreaBottom: insets.bottom,
+    placement,
+  });
   const fullscreenSurface = [
     themedStyles.fullscreenComposer,
     {
@@ -289,8 +357,13 @@ export function ComposerDock({
       keyboardGap={placement.keyboardGap}
       fullscreen={fullscreen}
     >
-      <View style={dockStyles.surface}>
-        <KeyboardTranslateView style={dockStyles.surface} keyboardGap={placement.keyboardGap}>
+      <View
+        ref={tabletop.surface.ref}
+        onLayout={tabletop.surface.onLayout}
+        collapsable={false}
+        style={dockStyles.surface}
+      >
+        <KeyboardTranslateView style={dockStyles.surface} {...tabletop.conversation}>
           <View
             testID="composer-dock-content"
             collapsable={false}
@@ -306,30 +379,38 @@ export function ComposerDock({
           </View>
         </KeyboardTranslateView>
         {conversationReservation.spacer}
-        <KeyboardTranslateView
-          style={fullscreen ? StyleSheet.absoluteFill : dockStyles.composer}
-          enabled={!fullscreen}
-          keyboardGap={placement.keyboardGap}
-        >
-          <ComposerViewportContent
-            style={fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer}
-            onLayout={conversationReservation.measureSlot}
+        <View pointerEvents="box-none" style={composerDeckStyle(fullscreen, tabletop.deckStyle)}>
+          <KeyboardTranslateView
+            style={fullscreen ? StyleSheet.absoluteFill : dockStyles.composer}
+            enabled={!fullscreen}
+            {...tabletop.composer}
           >
-            <View
-              style={
-                fullscreen
-                  ? fullscreenSurface
-                  : [dockStyles.composer, { paddingBottom: placement.restingPadding }]
-              }
+            <ComposerViewportContent
+              style={fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer}
+              onLayout={conversationReservation.measureSlot}
             >
-              {composer}
-            </View>
-          </ComposerViewportContent>
-        </KeyboardTranslateView>
+              <View
+                style={
+                  fullscreen
+                    ? fullscreenSurface
+                    : [dockStyles.composer, { paddingBottom: tabletop.restingPadding }]
+                }
+              >
+                {composer}
+              </View>
+            </ComposerViewportContent>
+          </KeyboardTranslateView>
+        </View>
       </View>
       {overlay}
     </ComposerViewport>
   );
+}
+
+/** Fullscreen fills the dock; a tabletop deck holds the composer below the fold. */
+function composerDeckStyle(fullscreen: boolean, deckStyle: ViewProps["style"] | null) {
+  if (fullscreen) return StyleSheet.absoluteFill;
+  return deckStyle ?? dockStyles.passthrough;
 }
 
 // Plain React Native styles: these land on Reanimated views, which must not carry
@@ -339,6 +420,8 @@ const dockStyles = StyleSheet.create({
   surface: { flex: 1 },
   content: { flex: 1, justifyContent: "flex-end" },
   composer: { width: "100%", flexShrink: 1 },
+  // The composer's normal flow when no tabletop deck holds it; fullscreen fills the dock instead.
+  passthrough: { flexShrink: 1 },
   // Yoga applies minHeight after maxHeight, so this fills the viewport over the
   // inline cap that ComposerViewportContent keeps animating.
   fullscreenSurface: { flex: 1, minHeight: "100%" },

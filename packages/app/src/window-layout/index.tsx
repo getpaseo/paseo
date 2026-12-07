@@ -12,7 +12,14 @@ export {
   resolveWorkspaceActionPlacement,
   resolveWorkspaceBarActions,
 } from "./model";
-export type { DesktopDivisionLayout, TopBand, WindowLayout, WindowLayoutRect } from "./model";
+export { useTabletopSplit } from "./tabletop";
+export type {
+  DesktopDivisionLayout,
+  TabletopSplit,
+  TopBand,
+  WindowLayout,
+  WindowLayoutRect,
+} from "./model";
 
 export function WindowLayoutProvider({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets();

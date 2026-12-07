@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  resolveDesktopDivisionLayout,
   resolveSafeAreaInsets,
+  resolveTabletopFold,
+  resolveTabletopSplit,
   resolveTopBand,
   type WindowLayout,
   type WindowLayoutRect,
@@ -151,5 +154,92 @@ describe("resolveTopBand", () => {
 
   it("is null before the native layout arrives", () => {
     expect(resolveTopBand(duo.systemTop, null)).toBeNull();
+  });
+});
+
+// An unfolded OnePlus Open inner screen (2268×2440 px at 3.25) is 698×751 points. Half-opened,
+// Android reports a zero-width crease that the native probe widens to a 24-point division.
+const openPortrait = { width: 698, height: 751 };
+const openLandscape = { width: 751, height: 698 };
+
+function foldLayout(size: { width: number; height: number }, divisions: WindowLayoutRect[]) {
+  return layout({ bounds: { x: 0, y: 0, ...size }, divisions });
+}
+
+describe("resolveTabletopFold", () => {
+  const crease = { x: 0, y: 337, width: 751, height: 24 };
+
+  it("reads a horizontal division across the window as the tabletop fold", () => {
+    expect(
+      resolveTabletopFold({
+        geometry: foldLayout(openLandscape, [crease]),
+        windowWidth: openLandscape.width,
+        windowHeight: openLandscape.height,
+      }),
+    ).toEqual({ top: 337, bottom: 361 });
+  });
+
+  it("leaves a vertical book fold to the desktop division layout", () => {
+    const book = foldLayout(openPortrait, [{ x: 337, y: 0, width: 24, height: 751 }]);
+    const window = { windowWidth: openPortrait.width, windowHeight: openPortrait.height };
+    expect(resolveTabletopFold({ geometry: book, ...window })).toBeNull();
+    expect(
+      resolveDesktopDivisionLayout({ geometry: book, ...window, leftInset: 0, rightInset: 0 }),
+    ).toEqual({ sidebarWidth: 337, gap: 24, contentWidth: 337 });
+  });
+
+  it("is null while the device lies flat and reports no division", () => {
+    expect(
+      resolveTabletopFold({
+        geometry: foldLayout(openLandscape, []),
+        windowWidth: openLandscape.width,
+        windowHeight: openLandscape.height,
+      }),
+    ).toBeNull();
+  });
+
+  it("is null when the geometry belongs to a previous window size", () => {
+    expect(
+      resolveTabletopFold({
+        geometry: foldLayout(openLandscape, [crease]),
+        windowWidth: openPortrait.width,
+        windowHeight: openPortrait.height,
+      }),
+    ).toBeNull();
+  });
+
+  it("ignores a division that only covers part of the window width", () => {
+    expect(
+      resolveTabletopFold({
+        geometry: foldLayout(openLandscape, [{ x: 0, y: 337, width: 200, height: 24 }]),
+        windowWidth: openLandscape.width,
+        windowHeight: openLandscape.height,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("resolveTabletopSplit", () => {
+  const fold = { top: 337, bottom: 361 };
+
+  it("measures what a surface shows above the fold and the deck below it", () => {
+    // A workspace pane below a 56-point header that reaches the window's bottom edge.
+    expect(resolveTabletopSplit({ fold, surfaceTop: 56, surfaceHeight: 642 })).toEqual({
+      upperHeight: 281,
+      gap: 24,
+      deckHeight: 337,
+    });
+  });
+
+  it("keeps the normal flow when the surface ends above the fold", () => {
+    expect(resolveTabletopSplit({ fold, surfaceTop: 56, surfaceHeight: 250 })).toBeNull();
+  });
+
+  it("keeps the normal flow when too little of the surface sits above the fold", () => {
+    expect(resolveTabletopSplit({ fold, surfaceTop: 250, surfaceHeight: 448 })).toBeNull();
+  });
+
+  it("is null without a fold", () => {
+    expect(resolveTabletopSplit({ fold: null, surfaceTop: 0, surfaceHeight: 698 })).toBeNull();
   });
 });

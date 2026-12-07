@@ -197,6 +197,32 @@ REACT_NATIVE_PACKAGER_HOSTNAME=localhost \
 
 This is the Android counterpart of the iOS local-simulator flow in [development.md](development.md): on iOS the simulator shares the Mac's loopback so `localhost:<port>` works directly; on Android you need `10.0.2.2` or `adb reverse`.
 
+## Foldables
+
+`modules/paseo-window-layout` reads the window's fold from Jetpack WindowManager and publishes it
+as the same `divisions` the iOS probe sends, so `src/window-layout` lays out Android foldables and
+iPhone Duo with one model. A fold divides the window only while it separates content:
+
+| Posture                    | Division   | Layout                                                                                                                                         |
+| -------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Closed (outer display)     | none       | Compact.                                                                                                                                       |
+| Open flat                  | none       | Compact or wide by width.                                                                                                                      |
+| Half-opened, vertical fold | vertical   | Book: the sidebar takes the leading page and the workspace the trailing page.                                                                  |
+| Half-opened, horizontal    | horizontal | Tabletop: the conversation and terminal output stay above the fold; the composer and terminal key bar rest below it, where the keyboard opens. |
+
+A flexible display reports its crease as a zero-width line. The probe widens it to a 24-point
+division so no text or control lands on the crease. In tabletop, a keyboard taller than the space
+under the composer or key bar would push it onto the crease, so it moves above the fold until that
+keyboard closes.
+
+Try postures on a foldable AVD such as `pixel_9_pro_fold`: `adb emu sensor set hinge-angle0 90`
+half-opens it, `180` opens it and `0` closes it. Lock the rotation to landscape for tabletop:
+
+```bash
+adb shell settings put system accelerometer_rotation 0
+adb shell settings put system user_rotation 1
+```
+
 ## Scroll view corrections
 
 `modules/paseo-scroll` replaces React Native's vertical scroll view with `PaseoScrollView`, which
