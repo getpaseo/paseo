@@ -1115,6 +1115,59 @@ test("a plugin session keeps an unclosed child until a retried close releases it
   );
 });
 
+test("a plugin session hides teardown events from a close that succeeds", async () => {
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close") return false;
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "teardown", text: "Teardown noise" },
+        });
+        return false;
+      },
+    },
+    async (session) => {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await session.close();
+      expect(JSON.stringify(events)).not.toContain("Teardown noise");
+    },
+  );
+});
+
+test("a plugin session delivers events held during a close that fails", async () => {
+  let failClose = true;
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close" || !failClose) return false;
+        failClose = false;
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "during-close", text: "Reply during close" },
+        });
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "close failed" },
+        });
+        return true;
+      },
+    },
+    async (session) => {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await expect(session.close()).rejects.toThrow("close failed");
+      expect(JSON.stringify(events)).toContain("Reply during close");
+      expect(await pluginMessages(session)).toContain("Reply during close");
+      await session.close();
+    },
+  );
+});
+
 test("a plugin session whose close failed rejects prompts and configuration as stale until a retried close succeeds", async () => {
   await withPluginRewindSession(failFirstClose(), async (session, harness) => {
     const prompts = () => harness.inputs.filter((input) => input.type === "session.prompt");

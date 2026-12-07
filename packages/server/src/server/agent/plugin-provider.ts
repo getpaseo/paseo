@@ -1526,6 +1526,7 @@ class PluginAgentSession implements AgentSession {
   private currentTurnId: string | null = null;
   private closed = false;
   private closePromise: Promise<void> | null = null;
+  private heldDuringClose: AgentStreamEvent[] | null = null;
   private replay: {
     persistence: ProviderPersistence;
     config: ProviderConfigState;
@@ -1721,23 +1722,35 @@ class PluginAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     if (this.closed) return;
-    this.closePromise ??= this.closeInternal().catch((error) => {
-      this.closePromise = null;
-      throw error;
-    });
+    if (!this.closePromise) {
+      this.heldDuringClose = [];
+      this.closePromise = this.closeInternal().catch((error) => {
+        this.closePromise = null;
+        this.releaseHeldEvents();
+        throw error;
+      });
+    }
     await this.closePromise;
   }
 
-  // The session stays live, listeners included, until the provider confirms it released the
-  // native session. A failed close can then be retried without losing the agent's stream.
+  // The session stays bound until the provider confirms it released the native session, so a
+  // failed close can be retried. Events the provider sends while closing are teardown noise when
+  // the close succeeds, and are real history when it fails, so they wait for the outcome.
   private async closeInternal(): Promise<void> {
     await this.replaying?.catch(() => undefined);
     await this.bridge.close();
     await this.clearBinding();
     this.replay = null;
+    this.heldDuringClose = null;
     this.listeners.clear();
     this.onClose();
     this.closed = true;
+  }
+
+  private releaseHeldEvents(): void {
+    const held = this.heldDuringClose ?? [];
+    this.heldDuringClose = null;
+    for (const event of held) this.emit(event);
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -2263,6 +2276,10 @@ class PluginAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
+    if (this.heldDuringClose) {
+      this.heldDuringClose.push(event);
+      return;
+    }
     for (const listener of this.listeners) listener(event);
   }
 }
