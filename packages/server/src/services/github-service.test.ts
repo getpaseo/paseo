@@ -10,6 +10,7 @@ import {
   GITHUB_POLL_ALIGNMENT_MS,
   computeGithubNextInterval,
   createGitHubService,
+  listGitHubRemoteOwners,
   parseStatusCheckRollup,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
@@ -1607,6 +1608,225 @@ describe("ForgeService", () => {
     expect(runner.calls[3]?.args[3]).toContain(
       't0: repository(owner: "upstream", name: "widgets")',
     );
+
+    subscription?.unsubscribe();
+    service.dispose?.();
+  });
+
+  it("prefers an open upstream-head PR over a closed fork-head PR on the same repo in batched polls", async () => {
+    const parent = { owner: { login: "upstream" }, name: "widgets" };
+    const closedForkHead = batchPollPrNodeJson({
+      number: 10,
+      url: "https://github.com/upstream/widgets/pull/10",
+      state: "CLOSED",
+      isDraft: true,
+      mergedAt: null,
+      headRefName: "feat-a",
+      headRefOid: "oid-old",
+      headRepositoryOwner: { login: "forkowner" },
+    });
+    const openUpstreamHead = batchPollPrNodeJson({
+      number: 11,
+      url: "https://github.com/upstream/widgets/pull/11",
+      state: "OPEN",
+      mergedAt: null,
+      headRefName: "feat-a",
+      headRefOid: "oid-new",
+      headRepositoryOwner: { login: "upstream" },
+    });
+    const runner = createScriptedRunner([
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([], { owner: { login: "forkowner" }, isFork: true, parent }),
+      }),
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([openUpstreamHead, closedForkHead], {
+          owner: { login: "upstream" },
+        }),
+        origin0: { defaultBranchRef: { name: "main" } },
+      }),
+      batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+    ]);
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "forkowner/widgets",
+      resolveRepoRemoteOwners: async () => [],
+      now: () => 0,
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+
+    const subscription = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-a",
+      headRef: "feat-a",
+      headSha: "oid-old",
+      onStatus: (status) => statuses.push(status),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+
+    expect(statuses).toEqual([
+      expect.objectContaining({ number: 11, repoOwner: "upstream", state: "open" }),
+    ]);
+
+    subscription?.unsubscribe();
+    service.dispose?.();
+  });
+
+  it.each([
+    {
+      name: "prefers an open upstream-head PR over a closed tracked-fork PR",
+      forkState: "CLOSED",
+      upstreamState: "OPEN",
+      headRepositoryOwner: "forkowner",
+      remoteOwners: [],
+      expectedNumber: 11,
+    },
+    {
+      name: "prefers an open configured-remote fork PR over a closed upstream PR",
+      forkState: "OPEN",
+      upstreamState: "CLOSED",
+      headRepositoryOwner: undefined,
+      remoteOwners: [{ host: "github.com", owner: "forkowner" }],
+      expectedNumber: 10,
+    },
+    {
+      name: "keeps the primary owner's open PR when both fork and upstream have open PRs",
+      forkState: "OPEN",
+      upstreamState: "OPEN",
+      headRepositoryOwner: "forkowner",
+      remoteOwners: [],
+      expectedNumber: 10,
+    },
+  ])(
+    "batched same-repo selection: $name",
+    async ({ forkState, upstreamState, headRepositoryOwner, remoteOwners, expectedNumber }) => {
+      const forkPr = batchPollPrNodeJson({
+        number: 10,
+        url: "https://github.com/upstream/widgets/pull/10",
+        state: forkState,
+        mergedAt: null,
+        updatedAt: "2026-08-01T12:00:00Z",
+        headRefName: "feat-a",
+        headRepositoryOwner: { login: "forkowner" },
+      });
+      const upstreamPr = batchPollPrNodeJson({
+        number: 11,
+        url: "https://github.com/upstream/widgets/pull/11",
+        state: upstreamState,
+        mergedAt: null,
+        updatedAt: "2026-08-02T12:00:00Z",
+        headRefName: "feat-a",
+        headRepositoryOwner: { login: "upstream" },
+      });
+      const runner = createScriptedRunner([
+        batchPollStatusJson({
+          t0: batchPollRepositoryJson([upstreamPr, forkPr], { owner: { login: "upstream" } }),
+        }),
+        batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+      ]);
+      const service = createGitHubService({
+        ttlMs: 0,
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+        resolveRepoHost: async () => null,
+        resolveRepoSlug: async () => "upstream/widgets",
+        resolveRepoRemoteOwners: async () => remoteOwners,
+        now: () => 0,
+      });
+      const statuses: Array<CurrentPullRequestStatus | null> = [];
+
+      const subscription = service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-a",
+        headRef: "feat-a",
+        ...(headRepositoryOwner ? { headRepositoryOwner } : {}),
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await flushMicrotasks();
+
+      expect(statuses).toEqual([
+        expect.objectContaining({ number: expectedNumber, state: "open" }),
+      ]);
+
+      subscription?.unsubscribe();
+      service.dispose?.();
+    },
+  );
+
+  it("reloads configured remote owners for retained batch polls after invalidation and expiry", async () => {
+    let now = 0;
+    let remoteOwners: Array<{ host: string; owner: string }> = [];
+    const closedUpstreamPr = batchPollPrNodeJson({
+      number: 11,
+      url: "https://github.com/upstream/widgets/pull/11",
+      state: "CLOSED",
+      mergedAt: null,
+      headRefName: "feat-a",
+      headRepositoryOwner: { login: "upstream" },
+    });
+    const openForkPr = batchPollPrNodeJson({
+      number: 10,
+      url: "https://github.com/upstream/widgets/pull/10",
+      state: "OPEN",
+      mergedAt: null,
+      headRefName: "feat-a",
+      headRepositoryOwner: { login: "forkowner" },
+    });
+    const pollPayload = () =>
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([closedUpstreamPr, openForkPr], {
+          owner: { login: "upstream" },
+        }),
+      });
+    const runner = createScriptedRunner([
+      pollPayload(),
+      batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+      pollPayload(),
+      batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+      pollPayload(),
+      batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+    ]);
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "upstream/widgets",
+      resolveRepoRemoteOwners: async () => remoteOwners,
+      now: () => now,
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+
+    const subscription = service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/ws-a",
+      headRef: "feat-a",
+      onStatus: (status) => statuses.push(status),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    expect(statuses.at(-1)).toMatchObject({ number: 11, state: "closed" });
+
+    // An empty remote-owner read expires after 60s; the next batch tick reloads it automatically.
+    remoteOwners = [{ host: "github.com", owner: "forkowner" }];
+    now = EXPECTED_GITHUB_SLOW_POLL_MS;
+    await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+    await flushMicrotasks();
+    expect(statuses.at(-1)).toMatchObject({ number: 10, state: "open" });
+
+    // Invalidation also refreshes retained targets when remotes change again.
+    remoteOwners = [];
+    service.invalidate({ cwd: "/ws-a" });
+    await flushMicrotasks();
+
+    now += EXPECTED_GITHUB_SLOW_POLL_MS;
+    await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+    await flushMicrotasks();
+    now += GITHUB_POLL_ALIGNMENT_MS;
+    await vi.advanceTimersByTimeAsync(GITHUB_POLL_ALIGNMENT_MS);
+    await flushMicrotasks();
+    expect(statuses.at(-1)).toMatchObject({ number: 11, state: "closed" });
 
     subscription?.unsubscribe();
     service.dispose?.();
@@ -3697,6 +3917,245 @@ describe("ForgeService", () => {
     }
   });
 
+  it("prefers an open upstream-head PR over a closed fork-head PR on the same repo in fork direct reads", async () => {
+    const closedForkHead = currentPullRequestJson({
+      number: 10,
+      url: "https://github.com/acme/app/pull/10",
+      state: "CLOSED",
+      isDraft: true,
+      mergedAt: null,
+      headRefOid: "old-head",
+      headRepositoryOwner: { login: "alice" },
+    });
+    const openUpstreamHead = currentPullRequestJson({
+      number: 11,
+      url: "https://github.com/acme/app/pull/11",
+      state: "OPEN",
+      mergedAt: null,
+      headRefOid: "new-head",
+      headRepositoryOwner: { login: "acme" },
+    });
+    const runner = createScriptedRunner([
+      closedForkHead,
+      JSON.stringify({
+        owner: { login: "alice" },
+        name: "app",
+        parent: { owner: { login: "acme" }, name: "app" },
+      }),
+      JSON.stringify([{ number: 10, state: "closed", head: { sha: "old-head" } }]),
+      JSON.stringify([{ number: 11, state: "open", head: { sha: "new-head" } }]),
+      openUpstreamHead,
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+      headSha: "old-head",
+    });
+
+    expect(status).toMatchObject({ number: 11, repoOwner: "acme", state: "open" });
+  });
+
+  it("searches other configured remote owners in fork direct reads when fork and parent have no open PR", async () => {
+    const closedForkHead = currentPullRequestJson({
+      number: 10,
+      url: "https://github.com/acme/app/pull/10",
+      state: "CLOSED",
+      mergedAt: null,
+      headRefOid: "old-head",
+      headRepositoryOwner: { login: "alice" },
+    });
+    const openAltForkHead = currentPullRequestJson({
+      number: 12,
+      url: "https://github.com/acme/app/pull/12",
+      state: "OPEN",
+      mergedAt: null,
+      headRefOid: "new-head",
+      headRepositoryOwner: { login: "bob" },
+    });
+    const runner = createScriptedRunner([
+      closedForkHead,
+      JSON.stringify({
+        owner: { login: "alice" },
+        name: "app",
+        parent: { owner: { login: "acme" }, name: "app" },
+      }),
+      JSON.stringify([{ number: 10, state: "closed", head: { sha: "old-head" } }]),
+      "[]",
+      JSON.stringify([{ number: 12, state: "open", head: { sha: "new-head" } }]),
+      openAltForkHead,
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoRemoteOwners: async () => [
+        { host: "github.com", owner: "alice" },
+        { host: "github.com", owner: "bob" },
+      ],
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+      headSha: "old-head",
+    });
+
+    expect(status).toMatchObject({ number: 12, repoOwner: "acme", state: "open" });
+  });
+
+  it("resolves SSH host aliases and skips temporary PR remotes in listGitHubRemoteOwners", async () => {
+    const repoDir = mkdtempSync(join(tmpdir(), "paseo-gh-remote-owners-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repoDir });
+      execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], {
+        cwd: repoDir,
+      });
+      execFileSync("git", ["remote", "add", "fork", "git@github-work:alice/app.git"], {
+        cwd: repoDir,
+      });
+      execFileSync("git", ["remote", "add", "paseo-pr-99", "git@github.com:stranger/app.git"], {
+        cwd: repoDir,
+      });
+
+      const owners = await listGitHubRemoteOwners(repoDir, async (alias) =>
+        alias === "github-work" ? "github.com" : null,
+      );
+
+      expect(owners).toEqual([
+        { host: "github.com", owner: "acme" },
+        { host: "github.com", owner: "alice" },
+      ]);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers an open alternate-owner PR on the same repo in listed direct reads", async () => {
+    const closedForkHead = JSON.parse(
+      currentPullRequestJson({
+        number: 10,
+        url: "https://github.com/acme/app/pull/10",
+        state: "CLOSED",
+        mergedAt: null,
+        headRepositoryOwner: { login: "alice" },
+      }),
+    );
+    const openUpstreamHead = JSON.parse(
+      currentPullRequestJson({
+        number: 11,
+        url: "https://github.com/acme/app/pull/11",
+        state: "OPEN",
+        mergedAt: null,
+        headRepositoryOwner: { login: "acme" },
+      }),
+    );
+    const upstreamRunner = createScriptedRunner([
+      JSON.stringify(closedForkHead),
+      JSON.stringify([openUpstreamHead, closedForkHead]),
+    ]);
+    const upstreamService = createGitHubService({
+      runner: upstreamRunner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoSlug: async () => "acme/app",
+      resolveRepoRemoteOwners: async () => [],
+    });
+    expect(
+      await upstreamService.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feature/fork",
+        headRepositoryOwner: "alice",
+      }),
+    ).toMatchObject({ number: 11, state: "open" });
+
+    const closedUpstreamHead = { ...openUpstreamHead, state: "CLOSED" };
+    const openForkHead = { ...closedForkHead, state: "OPEN" };
+    const forkRemoteRunner = createScriptedRunner([
+      JSON.stringify(closedUpstreamHead),
+      JSON.stringify({ owner: { login: "acme" }, name: "app", parent: null }),
+      JSON.stringify([closedUpstreamHead, openForkHead]),
+    ]);
+    const forkRemoteService = createGitHubService({
+      runner: forkRemoteRunner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/app",
+      resolveRepoRemoteOwners: async () => [{ host: "github.com", owner: "alice" }],
+    });
+    expect(
+      await forkRemoteService.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feature/fork",
+      }),
+    ).toMatchObject({ number: 10, state: "open" });
+  });
+
+  it("reads an older open fork PR ahead of newer closed attempts on the same branch", async () => {
+    const checkoutSha = "3333333333333333333333333333333333333333";
+    const viewed: number[] = [];
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api") {
+        if (!args[1]?.includes("head=forkOwner%3A")) {
+          return { stdout: "[]", stderr: "" };
+        }
+        return {
+          stdout: JSON.stringify([
+            { number: 50, state: "closed", head: { sha: checkoutSha } },
+            { number: 49, state: "closed", head: { sha: "4".repeat(40) } },
+            { number: 48, state: "closed", head: { sha: "8".repeat(40) } },
+            { number: 47, state: "open", head: { sha: "7".repeat(40) } },
+          ]),
+          stderr: "",
+        };
+      }
+      if (args[0] === "pr" && args[1] === "view" && /^\d+$/.test(args[2] ?? "")) {
+        const number = Number(args[2]);
+        viewed.push(number);
+        return {
+          stdout: currentPullRequestJson({
+            number,
+            url: `https://github.com/parentOwner/parentRepo/pull/${number}`,
+            state: number === 47 ? "OPEN" : "CLOSED",
+            mergedAt: null,
+            headRefOid: number === 50 ? checkoutSha : `${number}`.repeat(20),
+            headRepositoryOwner: { login: "forkOwner" },
+          }),
+          stderr: "",
+        };
+      }
+      throw noPullRequestError(args);
+    };
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+      headSha: checkoutSha,
+    });
+
+    expect(status).toMatchObject({ number: 47, state: "open" });
+    expect(viewed).toContain(47);
+    expect(viewed).toHaveLength(3);
+  });
+
   it("resolves fork PR heads to the parent repository when gh pr view returns a stale branch match", async () => {
     const runner = createScriptedRunner([
       currentPullRequestJson({
@@ -3780,6 +4239,9 @@ describe("ForgeService", () => {
         };
       }
       if (args[0] === "api") {
+        if (!args[1]?.includes("head=forkOwner%3A")) {
+          return { stdout: "[]", stderr: "" };
+        }
         // Newest first, and the checkout is sitting on the oldest attempt.
         return {
           stdout: JSON.stringify([

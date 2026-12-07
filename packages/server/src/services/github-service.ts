@@ -487,6 +487,7 @@ const GitHubRepoViewSchema = GitHubDefaultBranchSchema.extend({
 const ForkPullRequestRefsSchema = z.array(
   z.object({
     number: z.number(),
+    state: z.string().optional(),
     head: z
       .object({ sha: z.string().catch("") })
       .nullable()
@@ -966,6 +967,11 @@ interface CacheEntry {
   cwd: string;
 }
 
+interface GitHubRemoteOwnerEntry {
+  host: string;
+  owner: string;
+}
+
 interface GitHubServiceDependencies {
   runner: GitHubCommandRunner;
   resolveGhPath: CachedCliPathResolver;
@@ -988,6 +994,11 @@ interface GitHubServiceDependencies {
    * host included, which `resolveRepoSlug` leaves to `gh`.
    */
   resolveOriginRepository: (cwd: string) => Promise<string | null>;
+  /**
+   * Non-ephemeral GitHub remote owners configured in the workspace, used to
+   * recognize a user's fork/upstream PRs on the same repository.
+   */
+  resolveRepoRemoteOwners: (cwd: string) => Promise<GitHubRemoteOwnerEntry[]>;
 }
 
 export interface GitHubCommandRunnerOptions {
@@ -1082,6 +1093,7 @@ interface CreateGitHubServiceOptions {
   resolveRepoHost?: (cwd: string) => Promise<string | null>;
   resolveRepoSlug?: (cwd: string) => Promise<string | null>;
   resolveOriginRepository?: (cwd: string) => Promise<string | null>;
+  resolveRepoRemoteOwners?: (cwd: string) => Promise<GitHubRemoteOwnerEntry[]>;
 }
 
 type PullRequestCheckRunNode = z.infer<typeof PullRequestCheckRunNodeSchema>;
@@ -1156,6 +1168,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     resolveRepoHost: options.resolveRepoHost ?? resolveGitHubEnterpriseHost,
     resolveRepoSlug: options.resolveRepoSlug ?? resolveGitHubSlugFromOrigin,
     resolveOriginRepository: options.resolveOriginRepository ?? resolveOriginRepositoryPath,
+    resolveRepoRemoteOwners: options.resolveRepoRemoteOwners ?? listGitHubRemoteOwners,
   };
   // A resolved enterprise host is cached permanently; a null resolution (no
   // host, or the auth probe said no) expires so `gh auth login --hostname`
@@ -1180,6 +1193,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       promise: Promise<string | null>;
       expiresAt: number | null;
       resolved?: { value: string | null };
+    }
+  >();
+  const repoRemoteOwnersByCwd = new Map<
+    string,
+    {
+      promise: Promise<GitHubRemoteOwnerEntry[]>;
+      expiresAt: number | null;
+      resolved?: { value: GitHubRemoteOwnerEntry[] };
     }
   >();
   const cache = new Map<string, CacheEntry>();
@@ -1363,6 +1384,67 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return entry.resolved
       ? { settled: true, value: entry.resolved.value }
       : { settled: false, value: null };
+  }
+
+  function resolveRepoRemoteOwnersCached(cwd: string): Promise<GitHubRemoteOwnerEntry[]> {
+    const cachedOwners = repoRemoteOwnersByCwd.get(cwd);
+    if (cachedOwners && (cachedOwners.expiresAt === null || deps.now() < cachedOwners.expiresAt)) {
+      return cachedOwners.promise;
+    }
+    const entry: {
+      promise: Promise<GitHubRemoteOwnerEntry[]>;
+      expiresAt: number | null;
+      resolved?: { value: GitHubRemoteOwnerEntry[] };
+    } = {
+      promise: deps
+        .resolveRepoRemoteOwners(cwd)
+        .then((owners) => {
+          if (repoRemoteOwnersByCwd.get(cwd) === entry) {
+            entry.resolved = { value: owners };
+            if (owners.length === 0) {
+              entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
+            }
+          }
+          return owners;
+        })
+        .catch(() => {
+          if (repoRemoteOwnersByCwd.get(cwd) === entry) {
+            entry.resolved = { value: [] };
+            entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
+          }
+          return [];
+        }),
+      expiresAt: null,
+      ...(cachedOwners?.resolved ? { resolved: cachedOwners.resolved } : {}),
+    };
+    repoRemoteOwnersByCwd.set(cwd, entry);
+    return entry.promise;
+  }
+
+  function warmRepoRemoteOwnersIfStale(cwd: string): void {
+    const entry = repoRemoteOwnersByCwd.get(cwd);
+    if (!entry || (entry.expiresAt !== null && deps.now() >= entry.expiresAt)) {
+      void resolveRepoRemoteOwnersCached(cwd);
+    }
+  }
+
+  function getSettledRemoteOwnersForHost(cwd: string, host: string): string[] {
+    warmRepoRemoteOwnersIfStale(cwd);
+    const owners = repoRemoteOwnersByCwd.get(cwd)?.resolved?.value ?? [];
+    return owners
+      .filter((ownerEntry) => matchesGitHubHost(ownerEntry.host, host))
+      .map((ownerEntry) => ownerEntry.owner);
+  }
+
+  async function resolveRemoteOwners(cwd: string): Promise<string[]> {
+    const [host, owners] = await Promise.all([
+      resolveRepoHostCached(cwd).catch(() => null),
+      resolveRepoRemoteOwnersCached(cwd),
+    ]);
+    const targetHost = host ?? "github.com";
+    return owners
+      .filter((entry) => matchesGitHubHost(entry.host, targetHost))
+      .map((entry) => entry.owner);
   }
 
   async function run(
@@ -1579,6 +1661,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         continue;
       }
       const key = host.value ?? "github.com";
+      warmRepoRemoteOwnersIfStale(target.cwd);
       const group = batchGroups.get(key) ?? [];
       group.push({
         target,
@@ -2090,8 +2173,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   ): BatchPollPrNode | null {
     // Prefer the canonical owner from the response: the origin slug can carry
     // stale casing or a pre-transfer owner that repository() redirects from.
-    const selfOwner = (repository.owner?.login ?? entry.owner).toLowerCase();
-    const headRepositoryOwner = entry.target.headRepositoryOwner ?? entry.headRepositoryOwner;
+    const selfOwner = repository.owner?.login ?? entry.owner;
+    const headRepositoryOwner =
+      entry.target.headRepositoryOwner ?? entry.headRepositoryOwner ?? selfOwner;
+    const alternateHeadRepositoryOwners = [
+      selfOwner,
+      ...getSettledRemoteOwnersForHost(entry.target.cwd, entry.host),
+    ];
     const nodeByCandidate = new Map<ResolvedPullRequestCandidate, BatchPollPrNode>();
     const candidates: ResolvedPullRequestCandidate[] = [];
     for (const node of repository.pullRequests.nodes) {
@@ -2102,13 +2190,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (!candidate) {
         continue;
       }
-      // pullRequests(headRefName:) also matches forks whose branch shares the
-      // name. Without a fork-owner hint the workspace branch lives in this
-      // repository, so only self-owned heads are real candidates (mirrors
-      // `gh pr view` resolving the current branch's own PR).
-      if (!headRepositoryOwner && candidate.headRepositoryOwner?.toLowerCase() !== selfOwner) {
-        continue;
-      }
       nodeByCandidate.set(candidate, node);
       candidates.push(candidate);
     }
@@ -2117,6 +2198,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       headRef: entry.target.headRef,
       headSha: entry.target.headSha,
       headRepositoryOwner,
+      alternateHeadRepositoryOwners,
     });
     return match ? (nodeByCandidate.get(match) ?? null) : null;
   }
@@ -2460,6 +2542,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             headRepositoryOwner: input.headRepositoryOwner,
             currentBranch: input.currentBranch,
             resolveOriginRepo: () => resolveRepoSlugCached(input.cwd),
+            resolveRemoteOwners: () => resolveRemoteOwners(input.cwd),
             run,
           });
           return addCurrentPullRequestGithubFacts({ cwd: input.cwd, status, run });
@@ -2914,6 +2997,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         // batch this target instead of taking the legacy per-target path.
         void resolveRepoHostCached(input.cwd).catch(() => {});
         void resolveRepoSlugCached(input.cwd);
+        void resolveRepoRemoteOwnersCached(input.cwd);
       }
 
       const isNewlyRetained = target.retainCount === 0;
@@ -2971,6 +3055,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       // and the batch-poll repository identity instead of reusing stale ones.
       repoHostByCwd.delete(input.cwd);
       repoSlugByCwd.delete(input.cwd);
+      repoRemoteOwnersByCwd.delete(input.cwd);
+      for (const target of pollTargets.values()) {
+        if (target.cwd === input.cwd && target.retainCount > 0) {
+          void resolveRepoRemoteOwnersCached(input.cwd);
+          break;
+        }
+      }
     },
 
     changeRequests: {
@@ -3316,6 +3407,7 @@ function isGitHubRateLimitError(error: unknown): boolean {
 async function loadCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
     resolveOriginRepo(): Promise<string | null>;
+    resolveRemoteOwners(): Promise<string[]>;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
@@ -3339,6 +3431,8 @@ async function loadCurrentPullRequestView(
 async function resolveCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
     readRepo(): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
+    resolveOriginRepo(): Promise<string | null>;
+    resolveRemoteOwners(): Promise<string[]>;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
@@ -3369,6 +3463,7 @@ async function resolveCurrentPullRequestView(
       return resolveForkPullRequestView({
         ...options,
         forkOwner,
+        parentOwner,
         viewMatch,
         repo: `${parentOwner}/${parentName}`,
       });
@@ -3376,16 +3471,66 @@ async function resolveCurrentPullRequestView(
     headRepositoryOwner = forkOwner;
   }
 
+  return resolveListedPullRequestView({
+    ...options,
+    headRepositoryOwner,
+    explicitHeadRepositoryOwner: options.headRepositoryOwner,
+    viewCandidate,
+  });
+}
+
+async function resolveListedPullRequestView(
+  options: CurrentPullRequestLookup & {
+    headRepositoryOwner: string;
+    explicitHeadRepositoryOwner?: string;
+    viewCandidate: ResolvedPullRequestCandidate | null;
+    resolveOriginRepo(): Promise<string | null>;
+    resolveRemoteOwners(): Promise<string[]>;
+    run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+  },
+): Promise<CurrentPullRequestStatus | null> {
   const candidates = await listCurrentPullRequestCandidates({
     cwd: options.cwd,
     headRef: options.headRef,
     run: options.run,
   });
-  const match = pickPullRequestCandidate({
-    candidates: viewMatch ? [...candidates, viewMatch] : candidates,
+  const combinedCandidates = options.viewCandidate
+    ? [...candidates, options.viewCandidate]
+    : candidates;
+  const repoOwners: string[] = [];
+  if (options.explicitHeadRepositoryOwner) {
+    for (const candidate of combinedCandidates) {
+      if (candidate.status.repoOwner) {
+        repoOwners.push(candidate.status.repoOwner);
+      }
+    }
+    const originRepo = await options.resolveOriginRepo();
+    const originOwner = originRepo?.split("/")[0];
+    if (originOwner) {
+      repoOwners.push(originOwner);
+    }
+  }
+  const initialMatch = pickPullRequestCandidate({
+    candidates: combinedCandidates,
     headRef: options.headRef,
     headSha: options.headSha,
-    headRepositoryOwner,
+    headRepositoryOwner: options.headRepositoryOwner,
+    alternateHeadRepositoryOwners: repoOwners,
+  });
+  if (initialMatch?.status.state === "open") {
+    return initialMatch.status;
+  }
+
+  const remoteOwners = await options.resolveRemoteOwners();
+  if (remoteOwners.length === 0) {
+    return initialMatch?.status ?? null;
+  }
+  const match = pickPullRequestCandidate({
+    candidates: combinedCandidates,
+    headRef: options.headRef,
+    headSha: options.headSha,
+    headRepositoryOwner: options.headRepositoryOwner,
+    alternateHeadRepositoryOwners: [...repoOwners, ...remoteOwners],
   });
   return match?.status ?? null;
 }
@@ -3403,13 +3548,111 @@ async function resolveForkPullRequestView(options: {
   headRef: string;
   headSha?: string;
   forkOwner: string;
+  parentOwner: string;
+  viewMatch: ResolvedPullRequestCandidate | null;
+  repo: string;
+  resolveRemoteOwners(): Promise<string[]>;
+  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+}): Promise<CurrentPullRequestStatus | null> {
+  const forkCandidates = await loadForkPullRequestCandidates({
+    ...options,
+    headOwner: options.forkOwner,
+  });
+  const baseCandidates = [...forkCandidates, ...(options.viewMatch ? [options.viewMatch] : [])];
+  const initialMatch = pickPullRequestCandidate({
+    candidates: baseCandidates,
+    headRef: options.headRef,
+    headSha: options.headSha,
+    headRepositoryOwner: options.forkOwner,
+    alternateHeadRepositoryOwners: [options.parentOwner],
+  });
+  if (initialMatch?.status.state === "open") {
+    return initialMatch.status;
+  }
+
+  // A branch originally opened from a fork can be re-opened directly from a
+  // branch on the parent repository or another configured remote with the same
+  // name (closing the original fork PR).
+  const parentCandidates =
+    options.parentOwner.toLowerCase() !== options.forkOwner.toLowerCase()
+      ? await loadForkPullRequestCandidates({
+          ...options,
+          headOwner: options.parentOwner,
+        })
+      : [];
+  const parentCombined = [...baseCandidates, ...parentCandidates];
+  const parentMatch = pickPullRequestCandidate({
+    candidates: parentCombined,
+    headRef: options.headRef,
+    headSha: options.headSha,
+    headRepositoryOwner: options.forkOwner,
+    alternateHeadRepositoryOwners: [options.parentOwner],
+  });
+  if (parentMatch?.status.state === "open") {
+    return parentMatch.status;
+  }
+
+  const seenOwners = new Set([options.forkOwner.toLowerCase(), options.parentOwner.toLowerCase()]);
+  const extraOwners: string[] = [];
+  for (const owner of await options.resolveRemoteOwners()) {
+    const normalized = owner.toLowerCase();
+    if (seenOwners.has(normalized)) continue;
+    seenOwners.add(normalized);
+    extraOwners.push(owner);
+  }
+  if (extraOwners.length === 0) {
+    return parentMatch?.status ?? null;
+  }
+
+  const extraCandidates = (
+    await Promise.all(
+      extraOwners.map((headOwner) =>
+        loadForkPullRequestCandidates({
+          ...options,
+          headOwner,
+        }),
+      ),
+    )
+  ).flat();
+  const match = pickPullRequestCandidate({
+    candidates: [...parentCombined, ...extraCandidates],
+    headRef: options.headRef,
+    headSha: options.headSha,
+    headRepositoryOwner: options.forkOwner,
+    alternateHeadRepositoryOwners: [options.parentOwner, ...extraOwners],
+  });
+  return match?.status ?? null;
+}
+
+async function loadForkPullRequestCandidates(options: {
+  cwd: string;
+  headRef: string;
+  headSha?: string;
+  headOwner: string;
   viewMatch: ResolvedPullRequestCandidate | null;
   repo: string;
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
-}): Promise<CurrentPullRequestStatus | null> {
-  const numbers = await listForkPullRequestNumbers(options);
+}): Promise<ResolvedPullRequestCandidate[]> {
+  const numbers = await listForkPullRequestNumbers({
+    cwd: options.cwd,
+    headRef: options.headRef,
+    headSha: options.headSha,
+    forkOwner: options.headOwner,
+    repo: options.repo,
+    run: options.run,
+  });
+  const toFetch = numbers.filter((number) => {
+    const view = options.viewMatch?.status;
+    return !(
+      view &&
+      view.number === number &&
+      view.repoOwner &&
+      view.repoName &&
+      `${view.repoOwner}/${view.repoName}`.toLowerCase() === options.repo.toLowerCase()
+    );
+  });
   const candidates = await Promise.all(
-    numbers.map((number) =>
+    toFetch.map((number) =>
       tryCurrentPullRequestView({
         cwd: options.cwd,
         headRef: options.headRef,
@@ -3418,25 +3661,17 @@ async function resolveForkPullRequestView(options: {
       }),
     ),
   );
-  const match = pickPullRequestCandidate({
-    candidates: [
-      ...candidates.filter(
-        (candidate): candidate is ResolvedPullRequestCandidate =>
-          candidate !== null && candidate.headRepositoryOwner === options.forkOwner,
-      ),
-      ...(options.viewMatch ? [options.viewMatch] : []),
-    ],
-    headRef: options.headRef,
-    headSha: options.headSha,
-  });
-  return match?.status ?? null;
+  const expectedHeadOwner = options.headOwner.toLowerCase();
+  return candidates.filter(
+    (candidate): candidate is ResolvedPullRequestCandidate =>
+      candidate !== null && candidate.headRepositoryOwner?.toLowerCase() === expectedHeadOwner,
+  );
 }
 
 // The endpoint answers with the fork branch's pull requests, newest first, so
-// a branch reused for several attempts can carry the checkout's head commit on
-// an older one. Those are read first, and the rest of the window is filled
-// newest-first, so the full read stays bounded without dropping the attempt the
-// checkout is actually sitting on.
+// a branch reused for several attempts can carry an open PR or the checkout's
+// head commit on an older one. Open requests are read first, then attempts at
+// the checked-out head commit, and the rest of the window is filled newest-first.
 async function listForkPullRequestNumbers(options: {
   cwd: string;
   headRef: string;
@@ -3457,10 +3692,18 @@ async function listForkPullRequestNumbers(options: {
     cwd: options.cwd,
     emptyFallback: "[]",
   });
+  function isOpen(ref: (typeof refs)[number]): boolean {
+    return ref.state?.toLowerCase() === "open";
+  }
   function carriesHeadSha(ref: (typeof refs)[number]): boolean {
     return options.headSha !== undefined && ref.head?.sha === options.headSha;
   }
-  return [...refs.filter(carriesHeadSha), ...refs.filter((ref) => !carriesHeadSha(ref))]
+  return [
+    ...refs.filter((ref) => isOpen(ref) && carriesHeadSha(ref)),
+    ...refs.filter((ref) => isOpen(ref) && !carriesHeadSha(ref)),
+    ...refs.filter((ref) => !isOpen(ref) && carriesHeadSha(ref)),
+    ...refs.filter((ref) => !isOpen(ref) && !carriesHeadSha(ref)),
+  ]
     .slice(0, FORK_PR_VIEW_LIMIT)
     .map((ref) => ref.number);
 }
@@ -3616,6 +3859,63 @@ async function resolveOriginRepositoryPath(cwd: string): Promise<string | null> 
   }
   const location = parseGitRemoteLocation(stdout.trim());
   return location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
+}
+
+export async function listGitHubRemoteOwners(
+  cwd: string,
+  resolveSshHost: (alias: string) => Promise<string | null> = resolveSshHostname,
+): Promise<GitHubRemoteOwnerEntry[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await runGitCommand(["config", "--get-regexp", "^remote\\..+\\.url$"], {
+      cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+      acceptExitCodes: [0, 1],
+    }));
+  } catch {
+    return [];
+  }
+  const seen = new Set<string>();
+  const resolvedSshHosts = new Map<string, string>();
+  const owners: GitHubRemoteOwnerEntry[] = [];
+  for (const line of stdout.split("\n")) {
+    const [key, url] = line.trim().split(/\s+/u);
+    if (!key || !url) continue;
+    const remoteName = key.slice("remote.".length, -".url".length);
+    // Skip Paseo-created PR checkout remotes so reviewing another contributor's
+    // PR never treats their fork owner as an owner of this checkout's branches.
+    if (remoteName.startsWith("paseo-pr-")) continue;
+    const location = parseGitRemoteLocation(url);
+    if (!location) continue;
+    const identity = parseGitHubRemoteIdentity(location.path);
+    if (!identity) continue;
+    let host = location.host;
+    if (!isGitHubHost(host) && (location.transport === "scp" || location.transport === "ssh")) {
+      const aliasKey = host.toLowerCase();
+      let resolved = resolvedSshHosts.get(aliasKey);
+      if (resolved === undefined) {
+        resolved = (await resolveSshHost(host)) ?? host;
+        resolvedSshHosts.set(aliasKey, resolved);
+      }
+      host = resolved;
+    }
+    const normalizedHost = host.toLowerCase();
+    const dedupeKey = `${normalizedHost}\n${identity.owner.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    owners.push({ host: normalizedHost, owner: identity.owner });
+  }
+  return owners;
+}
+
+function matchesGitHubHost(remoteHost: string, targetHost: string): boolean {
+  const normalizedTarget = targetHost.toLowerCase();
+  const normalizedRemote = remoteHost.toLowerCase();
+  if (normalizedRemote === normalizedTarget) {
+    return true;
+  }
+  return normalizedTarget === "github.com" && isGitHubHost(normalizedRemote);
 }
 
 async function listRemotesForRepository(cwd: string, repo: string): Promise<string[]> {
@@ -3824,18 +4124,37 @@ function pickPullRequestCandidate(options: {
   headRef: string;
   headSha?: string;
   headRepositoryOwner?: string;
+  alternateHeadRepositoryOwners?: string[];
 }): ResolvedPullRequestCandidate | null {
+  const expectedOwner = options.headRepositoryOwner?.toLowerCase();
+  const alternateOwners = expectedOwner
+    ? new Set(
+        (options.alternateHeadRepositoryOwners ?? [])
+          .map((owner) => owner.toLowerCase())
+          .filter((owner) => owner !== expectedOwner),
+      )
+    : null;
   const matching = options.candidates.filter((candidate) => {
     if (!isCandidateForHeadRef(candidate, options.headRef)) {
       return false;
     }
-    if (!options.headRepositoryOwner) {
+    if (!expectedOwner) {
       return true;
     }
-    return candidate.headRepositoryOwner === options.headRepositoryOwner;
+    const candidateOwner = candidate.headRepositoryOwner?.toLowerCase();
+    if (candidateOwner === expectedOwner) {
+      return true;
+    }
+    if (!candidateOwner || !alternateOwners?.has(candidateOwner)) {
+      return false;
+    }
+    return (
+      candidate.status.state === "open" ||
+      (options.headSha !== undefined && candidate.headSha === options.headSha)
+    );
   });
   matching.sort((left, right) =>
-    comparePullRequestCandidatePreference(left, right, options.headSha),
+    comparePullRequestCandidatePreference(left, right, options.headSha, expectedOwner),
   );
   return matching[0] ?? null;
 }
@@ -3844,15 +4163,28 @@ function comparePullRequestCandidatePreference(
   left: ResolvedPullRequestCandidate,
   right: ResolvedPullRequestCandidate,
   headSha?: string,
+  preferredHeadRepositoryOwner?: string,
 ): number {
   const stateRank = getPullRequestStateRank(left.status) - getPullRequestStateRank(right.status);
   if (stateRank !== 0) {
     return stateRank;
   }
+  const leftPreferredOwner =
+    preferredHeadRepositoryOwner !== undefined &&
+    left.headRepositoryOwner?.toLowerCase() === preferredHeadRepositoryOwner;
+  const rightPreferredOwner =
+    preferredHeadRepositoryOwner !== undefined &&
+    right.headRepositoryOwner?.toLowerCase() === preferredHeadRepositoryOwner;
+  if (left.status.state === "open" && leftPreferredOwner !== rightPreferredOwner) {
+    return leftPreferredOwner ? -1 : 1;
+  }
   const leftExact = headSha !== undefined && left.headSha === headSha;
   const rightExact = headSha !== undefined && right.headSha === headSha;
   if (leftExact !== rightExact) {
     return leftExact ? -1 : 1;
+  }
+  if (leftPreferredOwner !== rightPreferredOwner) {
+    return leftPreferredOwner ? -1 : 1;
   }
   return (
     (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "") ||
