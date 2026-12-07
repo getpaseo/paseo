@@ -659,8 +659,8 @@ interface WorkspaceGitTarget {
   forgeWebLookupEntry: ForgeWebEntry | null;
   /** The remote the forge snapshot was last refreshed for; null until the first forge refresh. */
   forgeRefreshedForRemote: { remoteUrl: string | null } | null;
-  /** Retained snapshot from before release grace, used to preserve forge state if Git is unchanged on reconnect. */
-  retainedSnapshot: WorkspaceGitRuntimeSnapshot | null;
+  /** Retained snapshot and forge-web state from before release grace, used to preserve forge state if Git is unchanged on reconnect. */
+  retainedSnapshot: RetainedWorkspaceSnapshot | null;
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
   latestSnapshotLoadedAtMs: number | null;
   latestFacts: CheckoutSnapshotFacts | null;
@@ -681,6 +681,7 @@ interface WorkspaceGitTarget {
 interface RetainedWorkspaceSnapshot {
   generation: number;
   snapshot: WorkspaceGitRuntimeSnapshot;
+  forgeWeb: ForgeWebEntry | null;
 }
 
 type RepoFetchState =
@@ -1595,7 +1596,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       forgeWebLookupEntry: null,
       forgeRefreshedForRemote: null,
       latestForgeLoadedAtMs: null,
-      retainedSnapshot: retained?.snapshot ?? null,
+      retainedSnapshot: retained ?? null,
       latestSnapshot: null,
       latestSnapshotLoadedAtMs: null,
       latestFacts: null,
@@ -3473,7 +3474,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.updateForgePrStatusPollForTarget(target);
   }
 
-  private updateForgePrStatusPollForTarget(target: WorkspaceGitTarget): void {
+  private updateForgePrStatusPollForTarget(
+    target: WorkspaceGitTarget,
+    resolvedOverride?: ForgeResolution,
+  ): void {
     if (!this.isActiveObservedWorkspaceTarget(target)) {
       this.stopForgePrStatusPollForTarget(target);
       return;
@@ -3485,7 +3489,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
-    const resolution = this.forgeResolver.resolveFromRemoteUrl(git.remoteUrl);
+    const resolution = resolvedOverride ?? this.forgeResolver.resolveFromRemoteUrl(git.remoteUrl);
     if (!resolution) {
       this.stopForgePrStatusPollForTarget(target);
       this.probeForgeForObservationTarget(target, git.remoteUrl);
@@ -3581,7 +3585,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           return;
         }
         if (resolution) {
-          this.updateForgePrStatusPollForTarget(target);
+          this.updateForgePrStatusPollForTarget(target, resolution);
           return;
         }
         if (target.latestForgeLoadedAtMs === null) {
@@ -3967,6 +3971,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           forceEmit:
             request.force || (request.emitUnchanged === true && request.movedRemoteRefs.size > 0),
         });
+        this.queueForgeWebReferenceLookupIfDue(target);
         failure = null;
       } catch (error) {
         failure = { error };
@@ -4221,11 +4226,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
       return;
     }
-    const retainedSnapshot = !hadPreviousGit ? target.retainedSnapshot : null;
-    if (retainedSnapshot && retainedSnapshotMatchesGit(retainedSnapshot, target.latestGit)) {
-      target.latestForge = retainedSnapshot.forge;
+    const retained = !hadPreviousGit ? target.retainedSnapshot : null;
+    if (retained && retainedSnapshotMatchesGit(retained.snapshot, target.latestGit)) {
+      target.latestForge = retained.snapshot.forge;
       target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
-      this.restoreRetainedForgeWeb(target, remoteUrl, retainedSnapshot.forgeWeb);
+      this.restoreRetainedForgeWeb(target, remoteUrl, retained);
       return;
     }
     if (hadPreviousGit && previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
@@ -4237,9 +4242,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private restoreRetainedForgeWeb(
     target: WorkspaceGitTarget,
     remoteUrl: string,
-    forgeWeb: WorkspaceGitRuntimeSnapshot["forgeWeb"],
+    retained: RetainedWorkspaceSnapshot,
   ): void {
-    if (!forgeWeb || target.latestForgeWeb) {
+    if (target.latestForgeWeb) {
+      return;
+    }
+    if (retained.forgeWeb && retained.forgeWeb.remoteUrl === remoteUrl) {
+      target.latestForgeWeb = retained.forgeWeb;
+      return;
+    }
+    if (!retained.snapshot.forgeWeb) {
       return;
     }
     const resolution = this.forgeResolver.resolveFromRemoteUrl(remoteUrl);
@@ -4249,8 +4261,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.latestForgeWeb = {
       remoteUrl,
       remoteKey: `${resolution.forge}\0${remoteUrl}`,
-      forgeWeb,
-      retryAtMs: null,
+      forgeWeb: retained.snapshot.forgeWeb,
+      retryAtMs: resolution.service.getReferenceRepository ? this.deps.now().getTime() : null,
     };
   }
 
@@ -4381,6 +4393,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.queueForgeWebReferenceLookup(target);
   }
 
+  private queueForgeWebReferenceLookupIfDue(target: WorkspaceGitTarget): void {
+    if (target.latestForgeWeb?.retryAtMs != null) {
+      this.queueForgeWebReferenceLookup(target);
+    }
+  }
+
   private queueForgeWebReferenceLookup(target: WorkspaceGitTarget): void {
     const lookup = this.resolveForgeWebReferenceIfDue(target)
       .catch((error) => {
@@ -4456,7 +4474,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     ) {
       return;
     }
-    this.retainedSnapshots.set(target.cwd, { generation: target.generation, snapshot });
+    const retainedForgeWeb =
+      target.latestForgeWeb && target.latestForgeWeb.remoteUrl === snapshot.git.remoteUrl
+        ? target.latestForgeWeb
+        : null;
+    this.retainedSnapshots.set(target.cwd, {
+      generation: target.generation,
+      snapshot,
+      forgeWeb: retainedForgeWeb,
+    });
   }
 
   private rememberSnapshot(

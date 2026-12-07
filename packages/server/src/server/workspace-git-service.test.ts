@@ -9,6 +9,7 @@ import path, { join } from "node:path";
 import type pino from "pino";
 import { ForgeAuthenticationError, ForgeCliMissingError } from "../services/forge-cli-command.js";
 import type { ForgeService } from "../services/forge-service.js";
+import { createGitHubService } from "../services/github-service.js";
 import type {
   CheckoutSnapshotFacts,
   CheckoutStatusGit,
@@ -3601,6 +3602,292 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
 
     okSub.unsubscribe();
     failSub.unsubscribe();
+    await service.dispose();
+  });
+
+  test("cold-start SSH alias hydration uses the resolved forge host for web links", async () => {
+    const root = await createTemporaryFolder();
+    const ws1 = join(root, "ws-1");
+    const ws2 = join(root, "ws-2");
+    await mkdir(join(ws1, ".git"), { recursive: true });
+    await mkdir(join(ws2, ".git"), { recursive: true });
+
+    const retainedPollsByCwd = new Map<
+      string,
+      {
+        cwd: string;
+        onStatus?: (status: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]) => void;
+      }
+    >();
+    const githubStub: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll: vi.fn((input) => {
+        retainedPollsByCwd.set(input.cwd, input);
+        return { unsubscribe: vi.fn() };
+      }),
+    };
+
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: "feat-ssh",
+          remoteUrl: "git@github-work:acme/repo.git",
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: "feat-ssh",
+        remoteUrl: "git@github-work:acme/repo.git",
+        pullRequestLookupTarget: { headRef: "feat-ssh" },
+      })),
+      resolveSshHostname: async (host) => (host === "github-work" ? "github.com" : null),
+      forgeOverrides: { github: githubStub },
+    });
+
+    const snapshots1: WorkspaceGitRuntimeSnapshot[] = [];
+    const sub1 = service.registerWorkspace({ cwd: ws1 }, (snap) => snapshots1.push(snap));
+    await settle(() => {
+      expect(retainedPollsByCwd.has(ws1)).toBe(true);
+    });
+    retainedPollsByCwd.get(ws1)?.onStatus?.(null);
+
+    await settle(() => {
+      expect(snapshots1.at(-1)?.forgeWeb?.host).toBe("github.com");
+    });
+
+    // A second workspace using the same SSH alias also gets github.com on sync resolution.
+    const snapshots2: WorkspaceGitRuntimeSnapshot[] = [];
+    const sub2 = service.registerWorkspace({ cwd: ws2 }, (snap) => snapshots2.push(snap));
+    await settle(() => {
+      expect(retainedPollsByCwd.has(ws2)).toBe(true);
+    });
+    retainedPollsByCwd.get(ws2)?.onStatus?.(null);
+
+    await settle(() => {
+      expect(snapshots2.at(-1)?.forgeWeb?.host).toBe("github.com");
+    });
+
+    sub1.unsubscribe();
+    sub2.unsubscribe();
+    await service.dispose();
+  });
+
+  test("reconnect past release grace preserves unresolved fork parent retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const workspace = await createTemporaryFolder();
+      await mkdir(join(workspace, ".git"), { recursive: true });
+      let nowMs = 10_000;
+      let refAttempt = 0;
+      const getReferenceRepository = vi.fn(async () => {
+        refAttempt += 1;
+        if (refAttempt === 1) {
+          throw new Error("transient network error");
+        }
+        return "upstream/repo";
+      });
+      const retainedPolls: Array<{
+        cwd: string;
+        onStatus?: (status: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]) => void;
+      }> = [];
+      const githubStub: ForgeService = {
+        ...createGitHubServiceStub(),
+        getReferenceRepository,
+        retainCurrentPullRequestStatusPoll: vi.fn((input) => {
+          retainedPolls.push(input);
+          return { unsubscribe: vi.fn() };
+        }),
+      };
+
+      const service = createService(
+        {
+          now: () => new Date(nowMs),
+          getCheckoutStatus: vi.fn(async (cwd: string) =>
+            createCheckoutStatus(cwd, {
+              currentBranch: "feat-fork",
+              headSha: "abc123",
+              remoteUrl: "https://github.com/alice/repo.git",
+            }),
+          ),
+          getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+            ...createCheckoutSnapshotFacts(cwd),
+            currentBranch: "feat-fork",
+            headSha: "abc123",
+            remoteUrl: "https://github.com/alice/repo.git",
+            pullRequestLookupTarget: { headRef: "feat-fork" },
+          })),
+          forgeOverrides: { github: githubStub },
+        },
+        { releaseGraceMs: 90_000 },
+      );
+
+      // First connection: PR poll succeeds, but fork parent lookup fails (retry scheduled at +60s).
+      const snapshots1: WorkspaceGitRuntimeSnapshot[] = [];
+      const sub1 = service.registerWorkspace({ cwd: workspace }, (snap) => snapshots1.push(snap));
+      await vi.waitFor(() => {
+        expect(retainedPolls).toHaveLength(1);
+      });
+      retainedPolls[0]?.onStatus?.(null);
+      await vi.waitFor(() => {
+        expect(getReferenceRepository).toHaveBeenCalledTimes(1);
+        expect(snapshots1.at(-1)?.forgeWeb).toEqual({ host: "github.com" });
+      });
+
+      // Disconnect and wait past 90s release grace (which also passes the 60s retry backoff).
+      sub1.unsubscribe();
+      nowMs += 95_000;
+      await vi.advanceTimersByTimeAsync(95_000);
+
+      // Reconnect with unchanged Git: restored forgeWeb must retry and resolve upstream/repo.
+      const snapshots2: WorkspaceGitRuntimeSnapshot[] = [];
+      const sub2 = service.registerWorkspace({ cwd: workspace }, (snap) => snapshots2.push(snap));
+      await vi.waitFor(() => {
+        expect(getReferenceRepository).toHaveBeenCalledTimes(2);
+        expect(snapshots2.at(-1)?.forgeWeb).toEqual({
+          host: "github.com",
+          referenceRepository: "upstream/repo",
+        });
+      });
+
+      sub2.unsubscribe();
+      await service.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("cold registerWorkspace hydrates real GitHub PR badges automatically via batched GraphQL polling", async () => {
+    const root = await createTemporaryFolder();
+    const ws1 = join(root, "ws-pr-1");
+    const ws2 = join(root, "ws-pr-2");
+    await mkdir(join(ws1, ".git"), { recursive: true });
+    await mkdir(join(ws2, ".git"), { recursive: true });
+
+    const graphqlQueries: string[] = [];
+    const realGitHubService = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      runner: async (args) => {
+        if (args[0] === "api" && args[1] === "graphql") {
+          const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+          graphqlQueries.push(queryArg);
+          const data: Record<string, unknown> = {
+            rateLimit: { remaining: 4999, limit: 5000, resetAt: "2026-12-07T09:00:00Z" },
+          };
+          if (queryArg.includes("statusCheckRollup")) {
+            for (const match of queryArg.matchAll(/\b(t\d+): repository\(/g)) {
+              data[match[1]!] = {
+                pullRequest: {
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          statusCheckRollup: {
+                            contexts: {
+                              nodes: [
+                                { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              };
+            }
+            return { stdout: JSON.stringify({ data }), stderr: "" };
+          }
+          for (const match of queryArg.matchAll(
+            /\b(t\d+): repository\(owner: "acme", name: "widgets"\) \{[\s\S]*?headRefName: "([^"]+)"/g,
+          )) {
+            const alias = match[1]!;
+            const headRef = match[2]!;
+            const num = headRef === "feat-pr-1" ? 101 : 102;
+            data[alias] = {
+              isFork: false,
+              autoMergeAllowed: true,
+              mergeCommitAllowed: true,
+              squashMergeAllowed: true,
+              rebaseMergeAllowed: true,
+              viewerDefaultMergeMethod: "SQUASH",
+              pullRequests: {
+                nodes: [
+                  {
+                    number: num,
+                    url: `https://github.com/acme/widgets/pull/${num}`,
+                    title: `PR for ${headRef}`,
+                    state: "OPEN",
+                    isDraft: false,
+                    mergedAt: null,
+                    baseRefName: "main",
+                    headRefName: headRef,
+                    headRefOid: "abc123",
+                    headRepositoryOwner: { login: "acme" },
+                    mergeable: "MERGEABLE",
+                    mergeStateStatus: "CLEAN",
+                    reviewDecision: "APPROVED",
+                    autoMergeRequest: null,
+                    viewerCanEnableAutoMerge: false,
+                    viewerCanDisableAutoMerge: false,
+                    viewerCanMergeAsAdmin: false,
+                    viewerCanUpdateBranch: false,
+                    isMergeQueueEnabled: false,
+                    isInMergeQueue: false,
+                  },
+                ],
+              },
+            };
+          }
+          return { stdout: JSON.stringify({ data }), stderr: "" };
+        }
+        if (args[0] === "repo" && args[1] === "view") {
+          return {
+            stdout: JSON.stringify({ name: "widgets", owner: { login: "acme" }, parent: null }),
+            stderr: "",
+          };
+        }
+        return { stdout: "{}", stderr: "" };
+      },
+    });
+
+    const service = createService({
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: cwd === ws1 ? "feat-pr-1" : "feat-pr-2",
+          headSha: "abc123",
+          remoteUrl: "https://github.com/acme/widgets.git",
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: cwd === ws1 ? "feat-pr-1" : "feat-pr-2",
+        headSha: "abc123",
+        remoteUrl: "https://github.com/acme/widgets.git",
+        pullRequestLookupTarget: { headRef: cwd === ws1 ? "feat-pr-1" : "feat-pr-2" },
+      })),
+      forgeOverrides: { github: realGitHubService },
+    });
+
+    const snapshots1: WorkspaceGitRuntimeSnapshot[] = [];
+    const snapshots2: WorkspaceGitRuntimeSnapshot[] = [];
+    const sub1 = service.registerWorkspace({ cwd: ws1 }, (snap) => snapshots1.push(snap));
+    const sub2 = service.registerWorkspace({ cwd: ws2 }, (snap) => snapshots2.push(snap));
+
+    // First emissions are local Git snapshots (before PR badge), then real batched GraphQL poller emits PR badges.
+    await settle(() => {
+      expect(snapshots1.at(-1)?.forge.pullRequest?.number).toBe(101);
+      expect(snapshots2.at(-1)?.forge.pullRequest?.number).toBe(102);
+    });
+    expect(snapshots1[0]?.git.currentBranch).toBe("feat-pr-1");
+    expect(snapshots1[0]?.forge.pullRequest).toBeNull();
+    expect(snapshots1.at(-1)?.forge.authState).toBe("authenticated");
+    expect(snapshots1.at(-1)?.forge.pullRequest?.title).toBe("PR for feat-pr-1");
+    expect(snapshots1.at(-1)?.forgeWeb?.host).toBe("github.com");
+    expect(snapshots2.at(-1)?.forge.pullRequest?.title).toBe("PR for feat-pr-2");
+    expect(graphqlQueries.length).toBeGreaterThanOrEqual(1);
+
+    sub1.unsubscribe();
+    sub2.unsubscribe();
     await service.dispose();
   });
 });

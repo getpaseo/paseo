@@ -5734,4 +5734,86 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     for (const sub of subs) sub?.unsubscribe();
     service.dispose?.();
   });
+
+  it("scopes bare repo view defaults per clone while sharing explicit repo views across clones", async () => {
+    const repoViewCalls: Array<{ cwd: string; repo: string | null }> = [];
+    const graphqlCalls: Array<{ cwd: string; owner: string; name: string }> = [];
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "alice/widgets",
+      resolveOriginRepository: async () => "alice/widgets",
+      runner: async (args, options) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          const explicitRepo = args[2]?.startsWith("--") ? null : (args[2] ?? null);
+          repoViewCalls.push({ cwd: options.cwd, repo: explicitRepo });
+          if (explicitRepo) {
+            return {
+              stdout: JSON.stringify({
+                name: "widgets",
+                owner: { login: "alice" },
+                parent: { name: "widgets", owner: { login: "upstream" } },
+              }),
+              stderr: "",
+            };
+          }
+          // Clone A has gh default set to upstream/widgets; clone B has gh default set to alice/widgets.
+          const owner = options.cwd === "/clone-a" ? "upstream" : "alice";
+          return {
+            stdout: JSON.stringify({ name: "widgets", owner: { login: owner } }),
+            stderr: "",
+          };
+        }
+        if (args[0] === "api" && args[1] === "graphql") {
+          const ownerArg = args.find((arg) => arg.startsWith("owner=")) ?? "";
+          const nameArg = args.find((arg) => arg.startsWith("name=")) ?? "";
+          const owner = ownerArg.slice("owner=".length);
+          const name = nameArg.slice("name=".length);
+          graphqlCalls.push({ cwd: options.cwd, owner, name });
+          return {
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    number: 42,
+                    baseRefName: "main",
+                    headRefName: `pr-from-${owner}`,
+                    headRepository: {
+                      name,
+                      url: `https://github.com/${owner}/${name}`,
+                      sshUrl: `git@github.com:${owner}/${name}.git`,
+                      owner: { login: owner },
+                    },
+                    headRepositoryOwner: { login: owner },
+                    isCrossRepository: false,
+                  },
+                },
+              },
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "{}", stderr: "" };
+      },
+    });
+
+    // Two clones of the same fork (same origin slug) with different gh repo defaults must not collide.
+    const targetA = await service.getPullRequestCheckoutTarget({ cwd: "/clone-a", number: 42 });
+    const targetB = await service.getPullRequestCheckoutTarget({ cwd: "/clone-b", number: 42 });
+
+    expect(targetA.headOwnerLogin).toBe("upstream");
+    expect(targetB.headOwnerLogin).toBe("alice");
+    expect(graphqlCalls).toEqual([
+      { cwd: "/clone-a", owner: "upstream", name: "widgets" },
+      { cwd: "/clone-b", owner: "alice", name: "widgets" },
+    ]);
+
+    // Explicit repo views (getReferenceRepository) still dedupe across both clones.
+    const refA = await service.getReferenceRepository?.({ cwd: "/clone-a" });
+    const refB = await service.getReferenceRepository?.({ cwd: "/clone-b" });
+    expect(refA).toBe("upstream/widgets");
+    expect(refB).toBe("upstream/widgets");
+    expect(repoViewCalls.filter((call) => call.repo === "alice/widgets")).toHaveLength(1);
+    expect(repoViewCalls.filter((call) => call.repo === null)).toHaveLength(2);
+  });
 });

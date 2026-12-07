@@ -1520,14 +1520,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     force?: boolean;
   }): Promise<z.infer<typeof GitHubRepoViewSchema>> {
     const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
-    const slug = input.repo ?? (await resolveRepoSlugCached(input.cwd));
-    if (!slug) {
-      return readGitHubRepoView({ cwd: input.cwd, repo: input.repo, run });
-    }
-    // Keep explicit `gh repo view <owner/name>` separate from bare `gh repo view`
-    // because bare invocations follow gh's default repository, which may be a fork's parent.
-    const scope = input.repo ? "explicit" : "default";
-    const key = `${host}\n${scope}\n${slug.toLowerCase()}`;
+    // Explicit `gh repo view <owner/name>` depends only on the host and target
+    // repository, so worktrees on the same host share one lookup. Bare
+    // `gh repo view` follows per-clone `gh repo set-default`, so keep it
+    // scoped to `input.cwd`.
+    const key = input.repo
+      ? `${host}\nexplicit\n${input.repo.toLowerCase()}`
+      : `${host}\ndefault\n${input.cwd}`;
     const now = deps.now();
     const cachedEntry = repoViewByKey.get(key);
     if (!input.force && cachedEntry && cachedEntry.expiresAt > now) {
@@ -3134,14 +3133,28 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         : "github.com";
       authByHost.delete(hostToInvalidate);
       inFlightAuthByHost.delete(hostToInvalidate);
+      if (cachedHostEntry?.resolved) {
+        const defaultRepoKey = `${hostToInvalidate}\ndefault\n${input.cwd}`;
+        repoViewByKey.delete(defaultRepoKey);
+        inFlightRepoViewByKey.delete(defaultRepoKey);
+      } else {
+        const defaultSuffix = `\ndefault\n${input.cwd}`;
+        for (const key of repoViewByKey.keys()) {
+          if (key.endsWith(defaultSuffix)) {
+            repoViewByKey.delete(key);
+          }
+        }
+        for (const key of inFlightRepoViewByKey.keys()) {
+          if (key.endsWith(defaultSuffix)) {
+            inFlightRepoViewByKey.delete(key);
+          }
+        }
+      }
       const cachedSlug = repoSlugByCwd.get(input.cwd)?.resolved?.value;
       if (cachedSlug) {
-        const normalizedSlug = cachedSlug.toLowerCase();
-        for (const scope of ["explicit", "default"] as const) {
-          const repoKey = `${hostToInvalidate}\n${scope}\n${normalizedSlug}`;
-          repoViewByKey.delete(repoKey);
-          inFlightRepoViewByKey.delete(repoKey);
-        }
+        const explicitRepoKey = `${hostToInvalidate}\nexplicit\n${cachedSlug.toLowerCase()}`;
+        repoViewByKey.delete(explicitRepoKey);
+        inFlightRepoViewByKey.delete(explicitRepoKey);
       }
       // Drop the cached host and slug so a changed remote re-resolves GH_HOST
       // and the batch-poll repository identity instead of reusing stale ones.
