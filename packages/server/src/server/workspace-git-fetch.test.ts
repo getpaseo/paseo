@@ -143,6 +143,7 @@ describe("workspace Git remote refs", () => {
   test("runs the complete fetch through the supplied Git runner", async () => {
     const objectsDir = await mkdtemp(join(tmpdir(), "paseo-fetch-objects-"));
     const commands: string[][] = [];
+    const fetchOverlays: Array<Record<string, string | undefined> | undefined> = [];
     let refRead = 0;
     const expectedOverlay = await buildBackgroundFetchEnvOverlay();
     const oldOid = "a".repeat(40);
@@ -156,7 +157,7 @@ describe("workspace Git remote refs", () => {
         stdout = `${objectsDir}\n`;
       } else if (args.includes("fetch")) {
         expect(options.envOverlay).toMatchObject(expectedOverlay);
-        expect(options.envOverlay?.GIT_OBJECT_DIRECTORY).toContain("tmp_objdir-paseo-fetch-");
+        fetchOverlays.push(options.envOverlay);
         stdout = `  ${oldOid} ${newOid} refs/remotes/origin/main\n`;
       }
       return { stdout, stderr: "", truncated: false, exitCode: 0, signal: null };
@@ -169,13 +170,12 @@ describe("workspace Git remote refs", () => {
         changes: [{ kind: "moved", ref: "origin/main", beforeOid: oldOid, afterOid: newOid }],
         error: null,
       });
-      expect(commands.map(gitSubcommand)).toEqual([
-        "for-each-ref",
-        "rev-parse",
-        "fetch",
-        "update-ref",
-        "for-each-ref",
-      ]);
+      // The command sequence after the first fetch depends on the installed Git (see
+      // git-quarantined-fetch.test.ts); every Git stages the first transfer.
+      expect(fetchOverlays[0]?.GIT_OBJECT_DIRECTORY).toContain("tmp_objdir-paseo-fetch-");
+      const subcommands = commands.map(gitSubcommand);
+      expect(subcommands[0]).toBe("for-each-ref");
+      expect(subcommands.at(-1)).toBe("for-each-ref");
     } finally {
       await rm(objectsDir, { recursive: true, force: true });
     }
