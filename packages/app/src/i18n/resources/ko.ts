@@ -3488,7 +3488,7 @@ export const ko: TranslationResources = {
         instructionsTitle: "지침",
         toolsTitle: "에이전트 도구",
         restrictAgentCreation: {
-          title: "하위 에이전트를 현재 워크스페이스에 유지",
+          title: "새 하위 에이전트를 상위 세션으로 제한",
           hint: "새 하위 에이전트는 항상 자신을 생성한 세션의 워크스페이스를 사용합니다. 다른 워크스페이스나 호스트는 선택할 수 없습니다.",
         },
         pluginNote: "플러그인이 추가한 도구도 도구 활성화 스위치를 따릅니다",

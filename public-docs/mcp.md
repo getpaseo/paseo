@@ -23,7 +23,7 @@ category: Orchestration
 
 In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, then expand it to turn each group on or off. Tools added by plugins follow **Enable tools**.
 
-Enable **Keep subagents in the current workspace** to fix the placement of agent-created workers. The daemon enforces the setting when a session calls `create_agent`; placement fields disappear from refreshed tool catalogs. External MCP callers can still choose a workspace.
+Enable **Restrict new sub agents to parent session** to fix the placement of agent-created workers. The daemon enforces the setting when a session calls `create_agent`; placement fields disappear from refreshed tool catalogs. External MCP callers can still choose a workspace.
 
 Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings to refresh the advertised tools.
 

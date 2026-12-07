@@ -156,6 +156,21 @@ describe("AgentToolsRow collapsible behavior", () => {
     act(() => expandButton().click());
     const restriction = byTestId("host-page-restrict-agent-creation-switch")!;
     const orchestration = byTestId("host-page-tool-group-orchestration-switch")!;
+    const restrictionRow = byTestId("host-page-restrict-agent-creation-row")!;
+    const orchestrationRow = byTestId("host-page-tool-group-orchestration")!;
+    const schedulesRow = byTestId("host-page-tool-group-schedules")!;
+    expect(restriction.getAttribute("aria-label")).toBe(
+      "Restrict new sub agents to parent session",
+    );
+    expect(restrictionRow.getBoundingClientRect().left).toBeGreaterThan(
+      orchestrationRow.getBoundingClientRect().left,
+    );
+    expect(restrictionRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      orchestrationRow.getBoundingClientRect().bottom,
+    );
+    expect(restrictionRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      schedulesRow.getBoundingClientRect().top,
+    );
     expect(restriction.getAttribute("aria-checked")).toBe("false");
     act(() => restriction.click());
     expect(restriction.getAttribute("aria-checked")).toBe("true");

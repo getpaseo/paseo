@@ -3476,7 +3476,7 @@ export const es: TranslationResources = {
         instructionsTitle: "Instrucciones",
         toolsTitle: "Herramientas de agentes",
         restrictAgentCreation: {
-          title: "Mantener los subagentes en el espacio de trabajo actual",
+          title: "Restringir los subagentes nuevos a la sesión principal",
           hint: "Los subagentes nuevos siempre usan el espacio de trabajo de la sesión que los crea. Los agentes no pueden elegir otro espacio de trabajo ni host.",
         },
         pluginNote: "Las herramientas de los plugins también siguen Habilitar herramientas",
