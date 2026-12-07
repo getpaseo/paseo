@@ -938,6 +938,31 @@ test.describe("Agent message submission", () => {
     }
   });
 
+  test("links bare URLs in a sent prompt and opens them in the browser", async ({
+    page,
+  }, testInfo) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: `submission-prompt-link-${testInfo.workerIndex}-`,
+      title: "Prompt link",
+    });
+    const url = "https://example.com/issues/1";
+    const prompt = `Look at ${url}. Keep **this** plain.`;
+    try {
+      await page.context().route(url, (route) => route.fulfill({ body: "ok" }));
+      await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+      await submitMessage(page, prompt);
+
+      const sentPrompt = page.getByTestId("user-message").filter({ hasText: prompt });
+      await expect(sentPrompt).toHaveCount(1);
+      await expect(sentPrompt.getByRole("link")).toHaveText(url);
+      const opened = page.context().waitForEvent("page");
+      await sentPrompt.getByRole("link").click();
+      await expect.poll(async () => (await opened).url()).toBe(url);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("keeps canonical prompts through early echoes, reload, and later turns", async ({
     page,
   }, testInfo) => {

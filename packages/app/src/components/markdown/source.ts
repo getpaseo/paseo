@@ -117,6 +117,25 @@ function httpsTextPattern(forgeReferencePattern?: string): RegExp {
   return pattern;
 }
 
+export interface PlainTextPart {
+  text: string;
+  /** True when `text` is a bare http(s) URL. */
+  isUrl: boolean;
+}
+
+/** Splits plain text into prose and the bare http(s) URLs chat Markdown would link. */
+export function splitBareUrls(text: string): PlainTextPart[] {
+  const parts: PlainTextPart[] = [];
+  let index = 0;
+  for (const match of text.matchAll(new RegExp(BARE_URL, "g"))) {
+    if (match.index > index) parts.push({ text: text.slice(index, match.index), isUrl: false });
+    parts.push({ text: match[0], isUrl: true });
+    index = match.index + match[0].length;
+  }
+  if (index < text.length) parts.push({ text: text.slice(index), isUrl: false });
+  return parts;
+}
+
 export type MarkdownDestinations = "host" | "https";
 
 function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
