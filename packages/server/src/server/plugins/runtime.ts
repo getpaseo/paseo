@@ -1133,7 +1133,11 @@ export class PluginRuntime {
                 );
               if (message.type === "tunnel.status")
                 void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
-              reject(new Error(`Plugin RPC timed out: ${pluginId}.${message.type}`));
+              const operation =
+                message.type === "invoke" || message.type === "subscribe"
+                  ? message.method
+                  : message.type;
+              reject(new Error(`Plugin RPC timed out: ${pluginId}.${operation}`));
             }, timeoutMs);
       signal?.addEventListener("abort", cancel, { once: true });
       loaded.pending.set(requestId, {

@@ -172,7 +172,7 @@ test("retrying failed agent initialization keeps the plugin metadata set on New 
   startup,
   composerMetadata,
 }) => {
-  await creation.openWorkspaceForm("local");
+  await creation.openWorkspaceForm("local", { approvePlugins: ["composer-metadata"] });
   await composerMetadata.set({ "composer-metadata.tag": "kept" });
   await creation.submitPrompt("Start the tagged task.", "Create");
   await creation.expectAgentStillStarting();

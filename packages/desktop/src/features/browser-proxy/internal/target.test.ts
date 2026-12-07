@@ -1,114 +1,53 @@
 import { describe, expect, test } from "vitest";
-import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import {
-  hostConnectionOf,
-  parseBrowserProxyTarget,
-  targetsEqual,
-  type BrowserProxyTarget,
-} from "./target.js";
+import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
+import { parseBrowserProxyTarget, targetsEqual } from "./target.js";
 
-const relay = {
-  type: "relay",
-  serverId: "srv-relay",
-  relayEndpoint: "relay.example.test:443",
-  useTls: true,
-  daemonPublicKeyB64: "cHVibGljLWtleQ",
-  minimumSecurityMode: "protected",
-} as const;
-
-const routedViaLocal = {
-  type: "routed",
-  serverId: "srv-dev",
-  originServerId: "srv-mac",
-  origin: { type: "directSocket", path: "/tmp/paseo.sock" },
-} as const;
+const relay =
+  "relay://relay.example.test:443/srv-relay?key=cHVibGljLWtleQ&ssl=true&security=protected";
+const routedViaLocal = { via: "unix:///tmp/paseo.sock", serverId: "srv-dev" } as const;
 
 describe("parseBrowserProxyTarget", () => {
-  test.each<[string, unknown, BrowserProxyTarget | null]>([
-    [
-      "direct TCP",
-      { type: "directTcp", endpoint: " 10.0.0.5:6767 ", useTls: true, extra: 1 },
-      { type: "directTcp", endpoint: "10.0.0.5:6767", useTls: true },
-    ],
-    [
-      "remote SSH",
-      { type: "remoteSsh", host: "me@box", sshPort: 2222, daemonPort: 7000 },
-      { type: "remoteSsh", host: "me@box", sshPort: 2222, daemonPort: 7000 },
-    ],
-    ["relay", { ...relay }, relay],
-    ["relay without a key", { ...relay, daemonPublicKeyB64: "" }, null],
+  test.each<[string, unknown, HostTransportSpec | null]>([
+    ["direct TCP", " tcp://10.0.0.5:6767?ssl=true ", "tcp://10.0.0.5:6767?ssl=true"],
+    ["remote SSH", "ssh://me@box:2222?daemonPort=7000", "ssh://me@box:2222?daemonPort=7000"],
+    ["relay", relay, relay],
+    ["an empty connection", "", null],
+    ["an invalid connection", "tcp://10.0.0.5", null],
     ["routed via a local socket origin", routedViaLocal, routedViaLocal],
     [
       "routed via a password-protected remote TCP origin",
-      {
-        type: "routed",
-        serverId: "srv-b",
-        originServerId: "srv-a",
-        origin: { type: "directTcp", endpoint: "a.example.test:6767", password: "pw" },
-      },
-      {
-        type: "routed",
-        serverId: "srv-b",
-        originServerId: "srv-a",
-        origin: { type: "directTcp", endpoint: "a.example.test:6767", password: "pw" },
-      },
-    ],
-    [
-      "routed via a relay origin",
-      { type: "routed", serverId: "srv-b", originServerId: "srv-relay", origin: relay },
-      { type: "routed", serverId: "srv-b", originServerId: "srv-relay", origin: relay },
+      { via: "tcp://a.example.test:6767", serverId: "srv-b", originPassword: "pw", extra: 1 },
+      { via: "tcp://a.example.test:6767", serverId: "srv-b", originPassword: "pw" },
     ],
     [
       "routed via a named pipe origin",
-      {
-        type: "routed",
-        serverId: "srv-b",
-        originServerId: "srv-a",
-        origin: { type: "directPipe", path: "\\\\.\\pipe\\paseo" },
-      },
-      {
-        type: "routed",
-        serverId: "srv-b",
-        originServerId: "srv-a",
-        origin: { type: "directPipe", path: "\\\\.\\pipe\\paseo" },
-      },
+      { via: "pipe://\\\\.\\pipe\\paseo", serverId: "srv-b" },
+      { via: "pipe://\\\\.\\pipe\\paseo", serverId: "srv-b" },
     ],
-    ["routed without an origin", { type: "routed", serverId: "b", originServerId: "a" }, null],
-    [
-      "routed through another routed origin",
-      { type: "routed", serverId: "c", originServerId: "b", origin: routedViaLocal },
-      null,
-    ],
-    ["directSocket as a top-level target", { type: "directSocket", path: "/tmp/p.sock" }, null],
-    ["unknown type", { type: "carrier-pigeon" }, null],
-    ["non-object", "directTcp", null],
+    ["routed without an origin", { serverId: "srv-b" }, null],
+    ["routed without a destination", { via: "tcp://a.example.test:6767", serverId: " " }, null],
+    ["routed via an invalid origin", { via: "not a host", serverId: "srv-b" }, null],
+    ["routed through another routed origin", { via: routedViaLocal, serverId: "srv-c" }, null],
+    ["a number", 6767, null],
   ])("%s", (_name, raw, expected) => {
     expect(parseBrowserProxyTarget(raw)).toEqual(expected);
+  });
+
+  test("keeps an origin password's surrounding whitespace verbatim", () => {
+    expect(
+      parseBrowserProxyTarget({
+        via: "tcp://a.example.test:6767",
+        serverId: "srv-b",
+        originPassword: "  pw with spaces ",
+      }),
+    ).toMatchObject({ originPassword: "  pw with spaces " });
   });
 });
 
 describe("targetsEqual", () => {
-  test.each<[string, BrowserProxyTarget, BrowserProxyTarget, boolean]>([
-    [
-      "direct TCP with default TLS",
-      { type: "directTcp", endpoint: "10.0.0.5:6767" },
-      { type: "directTcp", endpoint: "10.0.0.5:6767", useTls: false },
-      true,
-    ],
-    [
-      "direct TCP with a different TLS mode",
-      { type: "directTcp", endpoint: "10.0.0.5:6767" },
-      { type: "directTcp", endpoint: "10.0.0.5:6767", useTls: true },
-      false,
-    ],
-    [
-      "remote SSH with a different SSH port",
-      { type: "remoteSsh", host: "box", sshPort: 22 },
-      { type: "remoteSsh", host: "box", sshPort: 2222 },
-      false,
-    ],
-    ["identical relay", relay, { ...relay }, true],
-    ["relay with a different key", relay, { ...relay, daemonPublicKeyB64: "b3RoZXI" }, false],
+  test.each<[string, HostTransportSpec, HostTransportSpec, boolean]>([
+    ["identical connections", "tcp://10.0.0.5:6767", "tcp://10.0.0.5:6767", true],
+    ["a different TLS mode", "tcp://10.0.0.5:6767", "tcp://10.0.0.5:6767?ssl=true", false],
     ["identical routed", routedViaLocal, structuredClone(routedViaLocal), true],
     [
       "routed to a different destination",
@@ -119,47 +58,18 @@ describe("targetsEqual", () => {
     [
       "routed through a different origin connection",
       routedViaLocal,
-      { ...routedViaLocal, origin: { type: "directTcp", endpoint: "127.0.0.1:6767" } },
+      { ...routedViaLocal, via: "tcp://127.0.0.1:6767" },
       false,
     ],
     [
       "routed with a changed origin password",
-      { ...routedViaLocal, origin: { ...routedViaLocal.origin, password: "a" } },
-      { ...routedViaLocal, origin: { ...routedViaLocal.origin, password: "b" } },
+      { ...routedViaLocal, originPassword: "a" },
+      { ...routedViaLocal, originPassword: "b" },
       false,
     ],
-    [
-      "routed versus direct to the same server",
-      routedViaLocal,
-      { type: "directTcp", endpoint: "10.0.0.5:6767" },
-      false,
-    ],
+    ["routed versus direct to the origin", routedViaLocal, routedViaLocal.via, false],
   ])("%s", (_name, left, right, expected) => {
     expect(targetsEqual(left, right)).toBe(expected);
     expect(targetsEqual(right, left)).toBe(expected);
-  });
-});
-
-test("keeps an origin password's surrounding whitespace verbatim", () => {
-  expect(
-    parseBrowserProxyTarget({
-      type: "routed",
-      serverId: "srv-b",
-      originServerId: "srv-a",
-      origin: { type: "directTcp", endpoint: "a.example.test:6767", password: "  pw with spaces " },
-    }),
-  ).toMatchObject({ origin: { password: "  pw with spaces " } });
-});
-
-describe("hostConnectionOf for SSH hosts", () => {
-  test.each([
-    [{ host: "::1", sshPort: 2222 }, "ssh://[::1]:2222"],
-    [{ host: "[::1]", sshPort: 2222 }, "ssh://[::1]:2222"],
-    [{ host: "me@[::1]", daemonPort: 7000 }, "ssh://me@[::1]?daemonPort=7000"],
-    [{ host: "me@box" }, "ssh://me@box"],
-  ])("%o dials %s", (target, expected) => {
-    const connection = hostConnectionOf({ type: "remoteSsh", ...target });
-    expect(connection).toBe(expected);
-    expect(parseHostTarget(connection).kind).toBe("ssh");
   });
 });

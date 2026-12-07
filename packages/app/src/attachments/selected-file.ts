@@ -1,4 +1,4 @@
-import { getFileExtension } from "@/attachments/file-types";
+import { getFileExtension, getMimeTypeFromPath } from "@/attachments/file-types";
 import { copyDesktopAttachmentFile } from "@/desktop/attachments/desktop-file-commands";
 import { readDesktopFileBase64 } from "@/desktop/attachments/desktop-preview-url";
 
@@ -7,6 +7,14 @@ export interface SelectedFile {
   mimeType: string;
   readBytes(): Promise<Uint8Array>;
   dispose?(): Promise<void> | void;
+}
+
+export function selectedFileFromWebFile(file: File): SelectedFile {
+  return {
+    fileName: file.name,
+    mimeType: file.type || getMimeTypeFromPath(file.name),
+    readBytes: async () => new Uint8Array(await file.arrayBuffer()),
+  };
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {

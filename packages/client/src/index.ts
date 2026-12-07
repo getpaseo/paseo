@@ -6,9 +6,18 @@ export type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
 export type { PaseoHostActions } from "./hosts/index.js";
 export type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
+export type {
+  DaemonClientsSnapshot,
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+  HelloClientInfo,
+  HelloClientPlatform,
+  WSClientType,
+} from "@getpaseo/protocol/daemon-clients";
 import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
+export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
 import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
   ActiveTurnBehavior,
@@ -40,6 +49,7 @@ import type {
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
+export { DaemonRpcError } from "./daemon-client.js";
 export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 export type {
   SyncCollectionDescriptor,
@@ -121,6 +131,7 @@ export interface PaseoLogger {
 
 export interface PaseoClientConfig {
   capabilities?: DaemonClientConfig["capabilities"];
+  frameCodecs?: DaemonClientConfig["frameCodecs"];
   url: string;
   clientId?: string;
   appVersion?: string;

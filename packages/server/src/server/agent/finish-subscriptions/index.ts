@@ -18,6 +18,7 @@ import {
   type FollowOutcome,
   type Notice,
 } from "./internal/following.js";
+import { createReportTracker, type ReportTracker } from "./internal/report-tracker.js";
 export { createJsonFinishSubscriptionStore } from "./internal/json-store.js";
 
 export interface FinishSubscription {
@@ -52,12 +53,19 @@ export interface FinishObservationSession {
 /** What finish subscriptions need from message delivery. */
 export type FinishMessages = Pick<
   AgentMessageDelivery,
-  "dispatchOf" | "enqueue" | "hasPending" | "waitForDispatch"
+  "dispatchOf" | "enqueue" | "hasPending" | "onEnqueued" | "waitForDispatch"
 >;
+export type FinishObservationReportTracker = Pick<ReportTracker, "onActivity" | "isReported">;
 export interface FinishObservation {
-  open(subscription: FinishSubscription, signal: AbortSignal): Promise<FinishObservationSession>;
+  open(
+    subscription: FinishSubscription,
+    signal: AbortSignal,
+    reportTracker?: FinishObservationReportTracker,
+  ): Promise<FinishObservationSession>;
   /** The child's own pending work. Empty when its host cannot tell, as for remote children. */
   pendingWork(subscription: FinishSubscription): readonly PendingWork[];
+  /** Whether the child currently has an in-flight turn (including starting turns). */
+  isTurnRunning?(subscription: FinishSubscription): boolean;
 }
 interface Dependencies extends FinishObservation {
   store: FinishSubscriptionStore;
@@ -93,11 +101,16 @@ interface Watch {
   decision: Promise<boolean>;
   decide(accepted: boolean): void;
   pending: boolean;
+  finishing?: boolean;
+  recheckOnStop?: Set<Watch>;
+  reportTracker: ReportTracker;
   task?: Promise<void>;
   /** Decides a followed child's state again; see `createFollowing`. */
   recheck?(): void;
 }
-function key(record: FinishSubscription): string {
+function key(
+  record: Pick<FinishSubscription, "callerAgentId" | "childAgentId" | "serverId">,
+): string {
   return JSON.stringify([record.callerAgentId, record.childAgentId, record.serverId]);
 }
 const DEFAULT_FOLLOW_LIMIT_MS = 24 * 60 * 60_000;
@@ -108,8 +121,29 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   const watches = new Map<string, Set<Watch>>();
   let closed = false;
   let recovering = true;
+  let unsubscribeEnqueued: (() => void) | undefined;
   const registering = new Map<string, number>();
   let mutations = Promise.resolve();
+  function normalizeServerId(serverId: string | undefined): string | undefined {
+    return serverId === deps.serverId ? undefined : serverId;
+  }
+  function ensureMessageSubscription(): void {
+    if (unsubscribeEnqueued || closed) return;
+    unsubscribeEnqueued = deps.messages().onEnqueued(({ recipientId, source }) => {
+      if (source?.kind !== "agent-message") return;
+      const group = watches.get(
+        key({
+          callerAgentId: recipientId,
+          childAgentId: source.agentId,
+          serverId: normalizeServerId(source.serverId),
+        }),
+      );
+      if (!group) return;
+      for (const watch of group) {
+        if (!watch.pending) watch.reportTracker.markReported();
+      }
+    });
+  }
   function serialize<T>(action: () => Promise<T>): Promise<T> {
     const result = mutations.then(action);
     mutations = result.then(
@@ -123,7 +157,14 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     const decision = new Promise<boolean>((resolve) => {
       decide = resolve;
     });
-    const watch: Watch = { records, controller: new AbortController(), pending, decision, decide };
+    const watch: Watch = {
+      records,
+      controller: new AbortController(),
+      pending,
+      decision,
+      decide,
+      reportTracker: createReportTracker({ remote: Boolean(records[0]!.serverId) }),
+    };
     const group = watches.get(key(records[0]!)) ?? new Set<Watch>();
     group.add(watch);
     watches.set(key(records[0]!), group);
@@ -300,8 +341,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           title,
           event: finishNotificationEvents[reason],
         },
-        // A finish report never enters a running turn.
-        activeTurnBehavior: "queue",
+        // A finish report steers when the provider supports it and queues until turn end otherwise.
+        activeTurnBehavior: "steer",
         unarchive: false,
       });
       const acknowledge = () => {
@@ -317,12 +358,15 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     }
     await abortable(Promise.all(acknowledgments), signal);
   }
-  function delegations(agentId: string): FinishSubscription[] {
-    const records: FinishSubscription[] = [];
+  function delegationWatches(agentId: string): Watch[] {
+    const matching: Watch[] = [];
     for (const group of watches.values())
       for (const watch of group)
-        if (watch.records[0]!.callerAgentId === agentId) records.push(watch.records[0]!);
-    return records;
+        if (watch.records[0]!.callerAgentId === agentId) matching.push(watch);
+    return matching;
+  }
+  function delegations(agentId: string): FinishSubscription[] {
+    return delegationWatches(agentId).map((watch) => watch.records[0]!);
   }
   function delegates(agentId: string): boolean {
     return registering.has(agentId) || delegations(agentId).length > 0;
@@ -332,24 +376,31 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
    * is about to report; a delegate that only waits on agents in `chain` never will, so agents that
    * wait on each other settle together.
    */
-  function awaitsDelegates(agentId: string, chain: Set<string>): boolean {
+  function awaitsDelegates(agentId: string, chain: Set<string>, observer?: Watch): boolean {
     if (registering.has(agentId)) return true;
     chain.add(agentId);
-    return delegations(agentId).some((delegation) => {
+    return delegationWatches(agentId).some((watch) => {
+      const delegation = watch.records[0]!;
       // A remote delegate's work is known only to its host.
       if (delegation.serverId) return true;
       const delegate = delegation.childAgentId;
       if (chain.has(delegate)) return false;
-      if (deps.pendingWork(delegation).length > 0 || delegations(delegate).length === 0)
-        return true;
-      return awaitsDelegates(delegate, chain);
+      const awaits =
+        deps.pendingWork(delegation).length > 0 ||
+        delegations(delegate).length === 0 ||
+        awaitsDelegates(delegate, chain, observer);
+      if (awaits && watch.finishing && observer) {
+        watch.recheckOnStop ??= new Set();
+        watch.recheckOnStop.add(observer);
+      }
+      return awaits;
     });
   }
   /** Everything that will start the child's next turn by itself. */
-  function pendingWork(record: FinishSubscription): PendingWork[] {
+  function pendingWork(record: FinishSubscription, observer?: Watch): PendingWork[] {
     const work = [...deps.pendingWork(record)];
     // A remote child's own subscriptions live on its host.
-    if (!record.serverId && awaitsDelegates(record.childAgentId, new Set()))
+    if (!record.serverId && awaitsDelegates(record.childAgentId, new Set(), observer))
       work.push("delegated agents");
     return work;
   }
@@ -366,7 +417,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       records: watch.records,
       store: deps.store,
       limitMs: deps.followLimitMs ?? DEFAULT_FOLLOW_LIMIT_MS,
-      pendingWork: () => pendingWork(record),
+      pendingWork: () => pendingWork(record, watch),
+      isTurnRunning: () => deps.isTurnRunning?.(record) ?? false,
+      reportedToCaller: () => watch.reportTracker.isReported(),
+      onTurnCompleted: () => watch.reportTracker.onActivity({ type: "turn_completed" }),
       reasonFor,
     });
     watch.recheck = following.recheck;
@@ -379,7 +433,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     let warned = false;
     async function observeNext(): Promise<FollowOutcome | undefined> {
       try {
-        observation ??= await deps.open(record, signal);
+        observation ??= await deps.open(record, signal, watch.reportTracker);
         const result = await following.next(abortable(observation.next(), signal), signal);
         remoteFailures = 0;
         return result;
@@ -404,6 +458,9 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       await remove(watch);
       stop(watch, group);
       if (!notified) recheckCallerOf(watch);
+      else if (watch.recheckOnStop?.size) {
+        for (const watcher of watch.recheckOnStop) watcher.recheck?.();
+      }
       return true;
     }
     async function decide(outcome: FollowOutcome): Promise<Decision | "suppressed"> {
@@ -436,6 +493,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         current = { ...current, decision };
       }
       const { notice, done } = decision;
+      if (done) watch.finishing = true;
       if (notice && !current.sent) {
         await deliver(record, notice, permissions, signal);
         signal.throwIfAborted();
@@ -477,6 +535,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     },
     start: () =>
       serialize(async () => {
+        ensureMessageSubscription();
         const groups = new Map<string, FinishSubscription[]>();
         for (const record of await deps.store.list()) {
           const records = groups.get(key(record)) ?? [];
@@ -490,9 +549,10 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       registering.set(input.callerAgentId, (registering.get(input.callerAgentId) ?? 0) + 1);
       return serialize(async () => {
         if (closed) throw new Error("Finish subscriptions are closed");
+        ensureMessageSubscription();
         const record: FinishSubscription = {
           ...input,
-          serverId: input.serverId === deps.serverId ? undefined : input.serverId,
+          serverId: normalizeServerId(input.serverId),
           id: randomUUID(),
         };
         await deps.store.put(record);
@@ -523,6 +583,8 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       }),
     async close() {
       closed = true;
+      unsubscribeEnqueued?.();
+      unsubscribeEnqueued = undefined;
       await mutations;
       for (const group of watches.values())
         for (const watch of group) {

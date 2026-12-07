@@ -12,6 +12,7 @@ import {
   type UsageReport,
   type UsageDetail,
 } from "@getpaseo/plugin/server/usage";
+import { extractGithubComOAuthToken } from "./hosts-yml.js";
 
 const ApiOptionalStringSchema = z.preprocess(
   (value) => (value == null ? undefined : value),
@@ -40,7 +41,7 @@ async function readToken(input: UsageInput): Promise<string | undefined> {
   if (input.store === "env") return process.env[input.locator];
   try {
     const raw = await fs.readFile(input.locator, "utf8");
-    return raw.match(/oauth_token:\s*["']?([a-zA-Z0-9_-]+)["']?/)?.[1];
+    return extractGithubComOAuthToken(raw);
   } catch {
     return undefined;
   }

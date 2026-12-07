@@ -212,6 +212,77 @@ describe.each(
     expect(await timeline.lastAssistantMessage(root("a"))).toBe("Bye");
   });
 
+  it("reads assistant text only from the requested turn", async () => {
+    const timeline = createTimeline();
+    const scope = root("a");
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      { turnId: "first", item: { type: "assistant_message", text: "Earlier reply" } },
+      { turnId: "silent", item: { type: "user_message", text: "Run without replying" } },
+      { turnId: "latest", item: { type: "assistant_message", text: "New reply" } },
+    ]);
+
+    expect(await timeline.lastAssistantMessage(scope, "first")).toBe("Earlier reply");
+    expect(await timeline.lastAssistantMessage(scope, "silent")).toBeNull();
+    expect(await timeline.lastAssistantMessage(scope, "latest")).toBe("New reply");
+  });
+
+  it.each([
+    {
+      scenario: "the same reply",
+      firstTurnId: "turn",
+      firstMessageId: "m1",
+      lastMessageId: "m1",
+      expected: "First half and second half",
+    },
+    {
+      scenario: "different message IDs",
+      firstTurnId: "turn",
+      firstMessageId: "m0",
+      lastMessageId: "m1",
+      expected: " and second half",
+    },
+    {
+      scenario: "different turns",
+      firstTurnId: "earlier-turn",
+      firstMessageId: "m1",
+      lastMessageId: "m1",
+      expected: " and second half",
+    },
+    {
+      scenario: "missing message IDs",
+      firstTurnId: "turn",
+      firstMessageId: undefined,
+      lastMessageId: undefined,
+      expected: " and second half",
+    },
+  ])(
+    "reads the newest assistant message across notifications for $scenario",
+    async ({ firstTurnId, firstMessageId, lastMessageId, expected }) => {
+      const timeline = createTimeline();
+      const scope = root("a");
+      await timeline.create(scope);
+      const entries: TimelineEntry[] = [
+        {
+          turnId: firstTurnId,
+          item: { type: "assistant_message", text: "First half", messageId: firstMessageId },
+        },
+        { turnId: "turn", item: { type: "notification", level: "info", message: "Working" } },
+        { item: { type: "notification", level: "info", message: "Still working" } },
+        {
+          turnId: "turn",
+          item: { type: "assistant_message", text: " and second half", messageId: lastMessageId },
+        },
+      ];
+      await timeline.append(scope, entries);
+
+      expect(await timeline.lastAssistantMessage(scope)).toBe(expected);
+      expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual(
+        entries.map(({ item }) => item),
+      );
+    },
+  );
+
   it("keeps provider child history apart from its parent's", async () => {
     const timeline = createTimeline();
     const child = { agentId: "a", subagentId: "child" };
@@ -1485,6 +1556,44 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     ]);
 
     expect(result).toEqual({ kind: "unchanged" });
+  });
+
+  it("reconciles split bundled user rows sharing one providerMessageId and appends new turns", async () => {
+    const bundledRow = (id: string, text: string): TimelineEntry => ({
+      providerMessageId: "provider-bundle-1",
+      providerPromptText: text,
+      item: { type: "user_message", text, messageId: id, clientMessageId: id },
+    });
+    const { timeline } = await owned([
+      bundledRow("u-1", "ping"),
+      bundledRow("u-2", "ping"),
+      reply("Bundled reply"),
+    ]);
+
+    expect(
+      await timeline.reconcileProviderHistory(scope, [
+        bundledRow("u-1", "ping"),
+        bundledRow("u-2", "ping"),
+        reply("Bundled reply"),
+      ]),
+    ).toEqual({ kind: "unchanged" });
+
+    const appended = await timeline.reconcileProviderHistory(scope, [
+      bundledRow("u-1", "ping"),
+      bundledRow("u-2", "ping"),
+      reply("Bundled reply"),
+      prompt("p-2"),
+      reply("Next reply"),
+    ]);
+
+    expect(appended).toMatchObject({ kind: "appended" });
+    expect(texts(await timeline.readRows(scope))).toEqual([
+      "ping",
+      "ping",
+      "Bundled reply",
+      "p-2",
+      "Next reply",
+    ]);
   });
 
   it("keeps the owned history when the provider repeats a prompt id with other text", async () => {

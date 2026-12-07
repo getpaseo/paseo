@@ -4,7 +4,7 @@ export interface ActiveTurnIdentity {
 }
 
 export type TurnLiveness =
-  | { phase: "idle"; cancellationRequestId: number | null }
+  | { phase: "idle"; cancellationRequestId: number | null; closedTurnId?: string }
   | {
       phase: "open";
       turnId: string | null;
@@ -42,8 +42,15 @@ export function applyTurnLivenessTransition(
   const next = transitions.reduce(reduceTurnLiveness, current);
   if (next === current) return turns as Map<string, TurnLiveness>;
   const updated = new Map(turns);
-  if (next.phase === "idle" && next.cancellationRequestId === null) updated.delete(agentId);
-  else updated.set(agentId, next);
+  if (
+    next.phase === "idle" &&
+    next.cancellationRequestId === null &&
+    next.closedTurnId === undefined
+  ) {
+    updated.delete(agentId);
+  } else {
+    updated.set(agentId, next);
+  }
   return updated;
 }
 
@@ -109,7 +116,14 @@ function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
     turnId !== null &&
     current.turnId !== null &&
     turnId !== current.turnId;
-  return targetsDifferentIdentifiedTurn ? current : TURN_LIVENESS_IDLE;
+  if (targetsDifferentIdentifiedTurn) return current;
+  // Remember the closed turn id until a newer turn opens or destructive_close resets liveness,
+  // so a lagging running snapshot (even after an empty directory catch-up) cannot re-open a turn
+  // the stream already ended.
+  const closedTurnId = turnId ?? (current.phase === "open" ? current.turnId : current.closedTurnId);
+  return closedTurnId
+    ? { phase: "idle", cancellationRequestId: null, closedTurnId }
+    : TURN_LIVENESS_IDLE;
 }
 
 function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLiveness {
@@ -147,7 +161,24 @@ export function reduceTurnLiveness(
     return closeTurn(current, transition.turnId);
   }
 
-  const activeTurn = transition.type === "snapshot" ? transition.activeTurn : transition.turn;
-  if (!activeTurn) return TURN_LIVENESS_IDLE;
-  return openTurn(current, activeTurn);
+  if (transition.type === "snapshot") {
+    if (!transition.activeTurn) {
+      if (current.phase === "idle") {
+        return current.cancellationRequestId === null
+          ? current
+          : { ...current, cancellationRequestId: null };
+      }
+      return TURN_LIVENESS_IDLE;
+    }
+    if (
+      current.phase === "idle" &&
+      current.closedTurnId !== undefined &&
+      transition.activeTurn.turnId === current.closedTurnId
+    ) {
+      return current;
+    }
+    return openTurn(current, transition.activeTurn);
+  }
+
+  return openTurn(current, transition.turn);
 }
