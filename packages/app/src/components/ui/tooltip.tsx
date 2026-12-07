@@ -97,6 +97,11 @@ function shouldOpenOnFocus(openOnPress: boolean): boolean {
   return isWeb ? lastInputWasKeyboard : openOnPress;
 }
 
+function containsKeyboardFocus(element: HTMLElement): boolean {
+  const focused = element.ownerDocument.activeElement;
+  return focused !== null && focused.matches(":focus-visible") && element.contains(focused);
+}
+
 function isCallable(fn: unknown): fn is (...args: unknown[]) => void {
   return typeof fn === "function";
 }
@@ -135,11 +140,7 @@ function useControllableOpenState({
   return [value, setValue];
 }
 
-function measureElement(element: TooltipTriggerElement): Promise<Rect> {
-  if (isWeb && element instanceof HTMLElement) {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    return Promise.resolve({ x, y, width, height });
-  }
+function measureNativeTrigger(element: TooltipTriggerElement): Promise<Rect> {
   if ("measureInWindow" in element) {
     return new Promise((resolve) => {
       element.measureInWindow((x, y, width, height) => {
@@ -264,7 +265,6 @@ export function Tooltip({
 }>): ReactElement {
   const triggerRef = useRef<TooltipTriggerElement>(null);
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
-  const triggerRectRequestRef = useRef(0);
   const [isOpen, setIsOpen] = useControllableOpenState({
     open,
     defaultOpen,
@@ -287,47 +287,35 @@ export function Tooltip({
 
   const measureTrigger = useCallback(() => {
     const element = triggerRef.current;
-    if (!element) return;
-    const request = ++triggerRectRequestRef.current;
-    void measureElement(element).then((rect) => {
-      // A measurement that resolves after the tooltip closed, or after a newer
-      // measurement was requested, would position the next content wrongly.
-      if (request === triggerRectRequestRef.current) setTriggerRect(rect);
-      return undefined;
-    });
+    if (!(element instanceof HTMLElement)) return;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    setTriggerRect({ x, y, width, height });
   }, []);
 
   useEffect(() => {
+    if (!isWeb) return;
     if (!isOpen || !enabled) {
-      triggerRectRequestRef.current += 1;
       setTriggerRect(null);
       return;
     }
 
     const handleScroll = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
       const element = triggerRef.current;
-      const containsTrigger = element instanceof HTMLElement && target.contains(element);
-      if (!containsTrigger) return;
-
-      // The browser may scroll the trigger into view after the first measurement.
-      const focused = element.ownerDocument.activeElement;
-      const hasKeyboardFocus = focused?.matches(":focus-visible") && element.contains(focused);
-      if (hasKeyboardFocus) {
+      const containsTrigger =
+        element instanceof HTMLElement &&
+        event.target instanceof Node &&
+        event.target.contains(element);
+      if (containsTrigger && containsKeyboardFocus(element)) {
         measureTrigger();
-      } else {
+      } else if (containsTrigger || opensOnPress) {
         setIsOpen(false);
       }
     };
 
     // Element scroll events do not bubble.
-    const canListenForScroll = isWeb && typeof window !== "undefined";
-    if (canListenForScroll) window.addEventListener("scroll", handleScroll, true);
-    return () => {
-      if (canListenForScroll) window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [enabled, isOpen, setIsOpen, measureTrigger]);
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
+    return () => window.removeEventListener("scroll", handleScroll, true);
+  }, [enabled, isOpen, measureTrigger, opensOnPress, setIsOpen]);
 
   const value = useMemo<TooltipContextValue>(
     () => ({
@@ -341,7 +329,16 @@ export function Tooltip({
       opensOnHover,
       delayDuration,
     }),
-    [isOpen, setIsOpen, triggerRect, measureTrigger, enabled, opensOnPress, opensOnHover, delayDuration],
+    [
+      isOpen,
+      setIsOpen,
+      triggerRect,
+      measureTrigger,
+      enabled,
+      opensOnPress,
+      opensOnHover,
+      delayDuration,
+    ],
   );
 
   return <TooltipContext.Provider value={value}>{children}</TooltipContext.Provider>;
@@ -417,9 +414,15 @@ export function TooltipTrigger({
   const handleHoverOut = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverOut)) onHoverOut(e);
-      if (ctx.opensOnHover) close();
+      if (!ctx.opensOnHover) return;
+      const element = ctx.triggerRef.current;
+      if (isWeb && element instanceof HTMLElement && containsKeyboardFocus(element)) {
+        clearOpenTimer();
+        return;
+      }
+      close();
     },
-    [ctx.opensOnHover, onHoverOut, close],
+    [ctx.opensOnHover, ctx.triggerRef, onHoverOut, clearOpenTimer, close],
   );
 
   const handleFocus = useCallback(
@@ -562,14 +565,15 @@ export function TooltipContent({
       setNativeTriggerRect(null);
       setContentSize(null);
       setPosition(null);
+      return;
     }
 
-    if (isWeb || !ctx.open || !ctx.enabled || !ctx.triggerRef.current) return;
+    if (isWeb) return;
 
     let cancelled = false;
 
     void Promise.all([
-      measureElement(ctx.triggerRef.current),
+      measureNativeTrigger(ctx.triggerRef.current),
       rendersInPortal ? measureFloatingPanelPortalHost(portalHostName) : null,
     ]).then(([rect, layer]) => {
       if (cancelled) return undefined;
@@ -621,8 +625,7 @@ export function TooltipContent({
 
   const handleDismiss = useCallback(() => ctx.setOpen(false), [ctx]);
 
-  // A tooltip opened by a tap has no pointer leaving to close it, and the web measures its anchor
-  // once. It closes on a tap elsewhere, and when the page scrolls it would sit over other content.
+  // A tooltip opened by a tap has no pointer leaving to close it. A tap elsewhere closes it.
   const closesOnTouchDismiss = isWeb && ctx.openOnPress && ctx.open;
   useEffect(() => {
     if (!closesOnTouchDismiss) return;
@@ -633,10 +636,8 @@ export function TooltipContent({
       }
       handleDismiss();
     };
-    window.addEventListener("scroll", handleDismiss, { capture: true, passive: true });
     window.addEventListener("pointerdown", dismissOutsideTrigger, { capture: true });
     return () => {
-      window.removeEventListener("scroll", handleDismiss, { capture: true });
       window.removeEventListener("pointerdown", dismissOutsideTrigger, { capture: true });
     };
   }, [closesOnTouchDismiss, ctx.triggerRef, handleDismiss]);

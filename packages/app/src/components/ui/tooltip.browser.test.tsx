@@ -10,6 +10,7 @@ let container: HTMLDivElement;
 
 const scrollerStyle = { height: 160, overflowY: "auto" } as const;
 const spacerStyle = { height: 300 };
+const shortSpacerStyle = { height: 50 };
 const stageStyle = { height: 600, overflow: "hidden" } as const;
 
 beforeEach(() => {
@@ -69,8 +70,60 @@ it("keeps the tooltip anchored when tabbing to an offscreen trigger scrolls it i
   expect(scroller.scrollTop).toBe(nextScrollTop);
   await expect.poll(gap).toBeCloseTo(offset, 0);
 
+  await trigger.hover();
+  const wheelDelta = 32;
+  await trigger.wheel({ delta: { y: wheelDelta } });
+  await expect.poll(() => scroller.scrollTop).toBe(nextScrollTop + wheelDelta);
+  await expect.element(trigger).toHaveFocus();
+  await expect.element(tooltip).toBeVisible();
+  await expect.poll(gap).toBeCloseTo(offset, 0);
+
   await userEvent.keyboard("{Tab}");
   await expect.element(page.getByRole("button", { name: "After trigger" })).toHaveFocus();
+  await expect.element(tooltip).not.toBeInTheDocument();
+});
+
+it("dismisses a hovered tooltip only when its own container scrolls", async () => {
+  const unrelatedScrollerRef = createRef<HTMLDivElement>();
+  act(() => {
+    root.render(
+      <>
+        <div ref={unrelatedScrollerRef} style={scrollerStyle}>
+          <div style={spacerStyle} />
+        </div>
+        <div style={scrollerStyle}>
+          <div style={shortSpacerStyle} />
+          <Tooltip delayDuration={0}>
+            <TooltipTrigger accessibilityRole="button">
+              <Text>Send</Text>
+            </TooltipTrigger>
+            <TooltipContent>
+              <Text>Send message</Text>
+            </TooltipContent>
+          </Tooltip>
+          <div style={spacerStyle} />
+        </div>
+      </>,
+    );
+  });
+
+  const unrelatedScroller = unrelatedScrollerRef.current;
+  if (!unrelatedScroller) throw new Error("Expected an unrelated scroll container");
+  const trigger = page.getByRole("button", { name: "Send" });
+  const tooltip = page.getByRole("tooltip");
+  await trigger.hover();
+  await expect.element(tooltip).toBeVisible();
+
+  const unrelatedScroll = new Promise((resolve) => {
+    unrelatedScroller.addEventListener("scroll", resolve, { once: true });
+  });
+  unrelatedScroller.scrollTop = 20;
+  await unrelatedScroll;
+  await expect.element(tooltip).toBeVisible();
+
+  const top = trigger.element().getBoundingClientRect().top;
+  await trigger.wheel({ delta: { y: 5 } });
+  await expect.poll(() => trigger.element().getBoundingClientRect().top).toBe(top - 5);
   await expect.element(tooltip).not.toBeInTheDocument();
 });
 
