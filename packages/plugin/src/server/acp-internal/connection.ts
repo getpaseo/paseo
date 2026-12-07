@@ -2,11 +2,16 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { spawnProcess, terminateProcess } from "../process.js";
 import { Readable, Writable } from "node:stream";
+import type {
+  ReadableStream as NodeReadableStream,
+  WritableStream as NodeWritableStream,
+} from "node:stream/web";
 import {
   ClientSideConnection,
   CLIENT_METHODS,
   PROTOCOL_VERSION,
-  ndJsonStream,
+  RequestError,
+  type AnyMessage,
   type Client,
   type AgentCapabilities,
   type ContentBlock,
@@ -25,6 +30,10 @@ import {
 } from "@agentclientprotocol/sdk";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import {
+  createBoundedNdJsonStream,
+  ProviderStreamLimitError,
+} from "@getpaseo/protocol/provider-line-reader";
 import type {
   AcpConfigAccess,
   AcpConfigChange,
@@ -661,9 +670,11 @@ class AcpRuntime {
   private closePromise: Promise<void> | null = null;
   private activeInterrupt: Promise<InterruptResult> | null = null;
   private activeRetirement: Promise<InterruptResult> | null = null;
+  private pendingRetirement: { turnId: string; error?: ProviderError } | null = null;
   private retirementFinalized = false;
   private processFailed = false;
   private processFailureMessage: string | null = null;
+  private streamFailure: ProviderStreamLimitError | null = null;
   private canReopen = false;
   private hadWorkAtTransportClose = false;
   private configTransaction = false;
@@ -691,6 +702,7 @@ class AcpRuntime {
     }) => Promise<void> = async () => {};
     let whenConnectorClosed: () => Promise<void> | null = () => null;
     let onPartialWireRead: (() => void) | null = null;
+    let onStreamLimit: ((error: ProviderStreamLimitError) => void) | null = null;
     if (options.options.command) {
       // COMPAT(pluginProviderLaunch): added in v0.10.0, remove after 2027-03-29 once plugin host floor >= v0.10.0.
       // Standalone callers and older hosts do not send a daemon-resolved launch.
@@ -707,12 +719,10 @@ class AcpRuntime {
       });
       spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
       child.stderr.on("data", () => undefined);
-      const output = Writable.toWeb(child.stdin) as unknown as Parameters<typeof ndJsonStream>[0];
+      const output = Writable.toWeb(child.stdin) as unknown as NodeWritableStream;
       const rawInput = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
-      const input = observePartialWireReads(rawInput, () => onPartialWireRead?.()) as Parameters<
-        typeof ndJsonStream
-      >[1];
-      stream = ndJsonStream(output, input);
+      const input = observePartialWireReads(rawInput, () => onPartialWireRead?.());
+      stream = createBoundedAcpNdJsonStream(output, input, (error) => onStreamLimit?.(error));
     } else {
       if (options.wrap) throw new Error("An ACP connector cannot run behind a launch wrap");
       const owned = ownConnectorStream(await options.options.connector());
@@ -722,6 +732,7 @@ class AcpRuntime {
     }
     const runtime = new AcpRuntime(stream, child, closeConnector, whenConnectorClosed, options);
     onPartialWireRead = () => runtime.notePartialWireRead();
+    onStreamLimit = (error) => runtime.handleStreamLimit(error);
     // Closing ends the transport, which fails the pending initialize below.
     const closeOnAbort = () => void runtime.close().catch(() => undefined);
     options.signal?.addEventListener("abort", closeOnAbort, { once: true });
@@ -1074,6 +1085,30 @@ class AcpRuntime {
   async interrupt(): Promise<InterruptResult> {
     if (this.activeRetirement) return this.activeRetirement;
     if (this.activeInterrupt) return this.activeInterrupt;
+    if (this.pendingRetirement) {
+      const pending = this.pendingRetirement;
+      const killGraceMs =
+        this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
+      const retry = this.closeAndRetire(
+        pending.turnId,
+        {
+          force: true,
+          timeoutMs: killGraceMs,
+          killGraceMs,
+        },
+        pending.error,
+      ).catch((error) => {
+        if (this.activeRetirement === retry) this.activeRetirement = null;
+        throw error;
+      });
+      this.activeRetirement = retry;
+      return retry;
+    }
+    if (this.closing || this.processFailed) {
+      if (this.retirementFinalized || !this.activePrompt) {
+        return { retired: true };
+      }
+    }
     const active = this.activePrompt;
     const deferredTurnId = active?.deferred ? active.turnId : null;
     if (active && deferredTurnId) {
@@ -1124,11 +1159,53 @@ class AcpRuntime {
   private finalizeRetiredTurn(turnId: string, emitRetired: boolean, error?: ProviderError): void {
     if (this.retirementFinalized) return;
     this.retirementFinalized = true;
+    this.pendingRetirement = null;
     if (this.activePrompt?.turnId === turnId) this.activePrompt = null;
     this.finishPromptTurn(turnId, "canceled", undefined, {
       suppressTrailingToolEcho: true,
     });
     if (emitRetired) this.options.onRetired?.(error);
+  }
+
+  private whenCloseSettles(): Promise<void> | null {
+    const child = this.child;
+    if (child) {
+      if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          child.off("exit", done);
+          child.off("close", done);
+          resolve();
+        };
+        child.once("exit", done);
+        child.once("close", done);
+      });
+    }
+    return this.whenConnectorClosed();
+  }
+
+  private async closeAndRetire(
+    turnId: string,
+    options: { force: boolean; timeoutMs: number; killGraceMs?: number },
+    error?: ProviderError,
+  ): Promise<InterruptResult> {
+    const attempt = { turnId, error };
+    this.pendingRetirement = attempt;
+    try {
+      await this.close(options);
+    } catch (closeError) {
+      void this.whenCloseSettles()?.then(
+        () => {
+          // A retry owns retirement once it starts. Its request must complete before session closure.
+          if (this.pendingRetirement === attempt) this.finalizeRetiredTurn(turnId, true, error);
+          return undefined;
+        },
+        () => undefined,
+      );
+      throw closeError;
+    }
+    this.finalizeRetiredTurn(turnId, false, error);
+    return { retired: true, ...(error ? { error } : {}) };
   }
 
   private async retireUnresponsivePrompt(
@@ -1144,17 +1221,11 @@ class AcpRuntime {
       : {
           message: `Stopped unresponsive ${this.options.options.id} process after cancel timed out. This provider does not support session resume; start a new agent or reload to continue.`,
         };
-    try {
-      await this.close({ force: forceClose, timeoutMs: killGraceMs, killGraceMs });
-    } catch (closeError) {
-      void this.whenConnectorClosed()?.then(
-        () => this.finalizeRetiredTurn(active.turnId, true, error),
-        () => undefined,
-      );
-      throw closeError;
-    }
-    this.finalizeRetiredTurn(active.turnId, false, error);
-    return { retired: true, ...(error ? { error } : {}) };
+    return this.closeAndRetire(
+      active.turnId,
+      { force: forceClose, timeoutMs: killGraceMs, killGraceMs },
+      error,
+    );
   }
 
   private async retireDeferredTurn(
@@ -1185,17 +1256,7 @@ class AcpRuntime {
     // already returned. Close the process first while the turn still appears running,
     // then emit the canceled turn synchronously before request.completed and session.closed
     // so queued work and config changes immediately observe the retired session.
-    try {
-      await this.close({ force: cancelTimedOut, timeoutMs: 1_000 });
-    } catch (error) {
-      void this.whenConnectorClosed()?.then(
-        () => this.finalizeRetiredTurn(deferredTurnId, true),
-        () => undefined,
-      );
-      throw error;
-    }
-    this.finalizeRetiredTurn(deferredTurnId, false);
-    return { retired: true };
+    return this.closeAndRetire(deferredTurnId, { force: cancelTimedOut, timeoutMs: 1_000 });
   }
 
   /** Selects the most recent sessions from a bounded scan of the provider's pages. */
@@ -1400,13 +1461,30 @@ class AcpRuntime {
     await this.closeConnector(options);
     const child = this.child;
     if (!child || this.processFailed) return;
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    if (child.exitCode !== null || child.signalCode !== null) {
+      destroyChildStreams(child);
+      return;
+    }
+    // Wait for process exit rather than stream "close" alone: on Windows, a grandchild that
+    // inherited stdio handles can keep the pipes open long after the ACP child exits.
+    const exited = new Promise<void>((resolve) => {
+      const done = () => {
+        child.off("exit", done);
+        child.off("close", done);
+        resolve();
+      };
+      child.once("exit", done);
+      child.once("close", done);
+    });
     const killGraceMs = options?.killGraceMs ?? 1_000;
     await terminateProcess(child, "SIGTERM");
-    if (await settlesWithin(closed, killGraceMs)) return;
+    if (await settlesWithin(exited, killGraceMs)) {
+      destroyChildStreams(child);
+      return;
+    }
     await terminateProcess(child);
-    if (!(await settlesWithin(closed, 1_000))) {
+    destroyChildStreams(child);
+    if (!(await settlesWithin(exited, 1_000))) {
       throw new Error(`ACP provider ${this.options.options.id} did not terminate after SIGKILL`);
     }
   }
@@ -2092,14 +2170,34 @@ class AcpRuntime {
 
   private call<Value>(operation: Promise<Value>): Promise<Value> {
     if (this.connection.signal.aborted) {
-      return Promise.reject(new Error("ACP transport is closed"));
+      return Promise.reject(this.transportClosedError("ACP transport is closed"));
     }
     return Promise.race([
       operation,
       this.connection.closed.then(() => {
-        throw new Error("ACP transport closed unexpectedly");
+        throw this.transportClosedError("ACP transport closed unexpectedly");
       }),
     ]);
+  }
+
+  private transportClosedError(fallback: string): Error {
+    if (this.streamFailure) return this.streamFailure;
+    const reason = this.connection.signal.reason;
+    return reason instanceof ProviderStreamLimitError ? reason : new Error(fallback);
+  }
+
+  private handleStreamLimit(error: ProviderStreamLimitError): void {
+    this.streamFailure ??= error;
+    this.handleUnexpectedExit(error.message, { allowIdleReopen: false });
+    void this.closeQuietly();
+  }
+
+  private async closeQuietly(): Promise<void> {
+    try {
+      await this.close();
+    } catch {
+      // Best-effort cleanup after stream limit rejection.
+    }
   }
 
   private enqueueNotification(operation: () => void): Promise<void> {
@@ -2108,13 +2206,20 @@ class AcpRuntime {
     return result;
   }
 
-  private handleUnexpectedExit(message: string): void {
+  private handleUnexpectedExit(message: string, options?: { allowIdleReopen?: boolean }): void {
     if (this.closing || this.processFailed) return;
     this.processFailed = true;
     this.processFailureMessage = message;
     const wasIdle = !this.hadWorkAtTransportClose && !this.hasPendingWork();
     // A clean close lets the host reopen the session on the next prompt.
-    if (this.canReopen && wasIdle && this.options.onRetired?.()) return;
+    if (
+      options?.allowIdleReopen !== false &&
+      this.canReopen &&
+      wasIdle &&
+      this.options.onRetired?.()
+    ) {
+      return;
+    }
     this.settlePendingWork(message);
     if (!this.nativeSessionId) return;
     this.emit({
@@ -2533,6 +2638,34 @@ class AcpRuntime {
   }
 }
 
+function createBoundedAcpNdJsonStream(
+  output: NodeWritableStream,
+  input: ReadableStream<Uint8Array>,
+  onStreamLimit: (error: ProviderStreamLimitError) => void,
+): Stream {
+  return createBoundedNdJsonStream<AnyMessage>(output, input as unknown as NodeReadableStream, {
+    onStreamLimit,
+    onInvalidJson: async ({ write }) => {
+      await write({
+        jsonrpc: "2.0",
+        id: null,
+        error: RequestError.parseError().toErrorResponse(),
+      });
+    },
+    onParsedMessage: async ({ message, write }) => {
+      if ((typeof message === "object" && message !== null) || Array.isArray(message)) {
+        return message as AnyMessage;
+      }
+      await write({
+        jsonrpc: "2.0",
+        id: null,
+        error: RequestError.invalidRequest(message).toErrorResponse(),
+      });
+      return undefined;
+    },
+  }) as Stream;
+}
+
 function observePartialWireReads(
   input: ReadableStream<Uint8Array>,
   onPartialRead: () => void,
@@ -2946,6 +3079,16 @@ function withTimeout<Value>(
       },
     );
   });
+}
+
+function destroyChildStreams(child: ChildProcessWithoutNullStreams): void {
+  for (const stream of [child.stdin, child.stdout, child.stderr]) {
+    try {
+      if (!stream.destroyed) stream.destroy();
+    } catch {
+      // Ignore stream teardown errors after the child has been killed.
+    }
+  }
 }
 
 async function settlesWithin(promise: Promise<void>, timeoutMs: number): Promise<boolean> {

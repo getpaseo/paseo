@@ -1,6 +1,10 @@
-import { MockLoadTestAgentClient } from "./agent/providers/mock-load-test-agent.js";
+import {
+  MockLoadTestAgentClient,
+  MockLoadTestAgentSession,
+} from "./agent/providers/mock-load-test-agent.js";
 import { createPaseoApi } from "@getpaseo/client";
 import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentStreamEvent } from "./agent/agent-sdk-types.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { execFileSync } from "node:child_process";
@@ -1382,6 +1386,124 @@ test("dictation failure belongs only to its requesting source and releases speec
     expect(report).toContain("Producer listeners: 0");
   } finally {
     for (const peer of peers) peer.close();
+    await daemon.close();
+  }
+});
+
+test("a tool-only turn uses the generic finish notification", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: daemon.staticDir,
+      modeId: "bypassPermissions",
+    });
+
+    await client.sendMessage(agent.id, "Respond with exactly: Previous report is ready.");
+    await expect.poll(() => bodies).toEqual(["Previous report is ready."]);
+    await client.clearAgentAttention(agent.id);
+
+    await client.sendMessage(agent.id, "Run echo hello without replying");
+    await expect.poll(() => bodies.length).toBe(2);
+    expect(bodies[1]).toBe("Finished working.");
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+});
+
+test("background finish notifications preview only the completed turn", async () => {
+  class BackgroundSession extends MockLoadTestAgentSession {
+    private readonly subscribers = new Set<Parameters<MockLoadTestAgentSession["subscribe"]>[0]>();
+    model: string | undefined;
+
+    override subscribe(callback: Parameters<MockLoadTestAgentSession["subscribe"]>[0]) {
+      const unsubscribe = super.subscribe(callback);
+      this.subscribers.add(callback);
+      return () => {
+        this.subscribers.delete(callback);
+        unsubscribe();
+      };
+    }
+
+    override async getRuntimeInfo() {
+      const info = await super.getRuntimeInfo();
+      return { ...info, model: this.model ?? info.model };
+    }
+
+    publish(event: AgentStreamEvent) {
+      for (const subscriber of this.subscribers) subscriber(event);
+    }
+  }
+
+  class BackgroundClient extends MockLoadTestAgentClient {
+    session!: BackgroundSession;
+
+    override async createSession(config: Parameters<MockLoadTestAgentClient["createSession"]>[0]) {
+      this.session = new BackgroundSession({ config, sessionId: "background-notifications" });
+      return this.session;
+    }
+  }
+
+  const provider = new BackgroundClient();
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: provider },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+
+    for (const [turnId, reply, model, expectedBody] of [
+      ["first", "Previous report is ready.", undefined, "Previous report is ready."],
+      ["silent", undefined, undefined, "Finished working."],
+      ["latest", "The new report is ready.", "changed-model", "The new report is ready."],
+    ] as const) {
+      const index = bodies.length;
+      const session = provider.session;
+      session.publish({ type: "turn_started", provider: "mock", turnId });
+      await expect
+        .poll(async () => (await client.fetchAgent(agent.id))?.agent.status)
+        .toBe("running");
+      if (reply) {
+        session.publish({
+          type: "timeline",
+          provider: "mock",
+          turnId,
+          item: { type: "assistant_message", text: reply },
+        });
+      }
+      session.model = model;
+      session.publish({
+        type: "turn_completed",
+        provider: "mock",
+        turnId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+      await expect.poll(() => bodies.length).toBe(index + 1);
+      expect(bodies[index]).toBe(expectedBody);
+      await client.clearAgentAttention(agent.id);
+    }
+  } finally {
+    unsubscribe();
+    await client.close();
     await daemon.close();
   }
 });

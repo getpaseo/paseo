@@ -1,0 +1,39 @@
+import type { CommandCenterContribution, CommandCenterSublist } from "./contributions";
+
+export const COMMAND_CENTER_FILES_SUBLIST_ID = "files";
+export const COMMAND_CENTER_MODELS_SUBLIST_ID = "models";
+export const COMMAND_CENTER_PROFILES_SUBLIST_ID = "profiles";
+export const COMMAND_CENTER_THEMES_SUBLIST_ID = "themes";
+
+export interface CommandCenterActiveSublist {
+  id: string;
+  /**
+   * True when Command Center opened directly into this sub-list (for example via Cmd+P), so
+   * Escape closes the panel rather than returning to root. Backspace on an empty query and the
+   * Back control still return to root either way.
+   */
+  openedDirectly: boolean;
+}
+
+export interface ResolveCommandCenterSublistInput {
+  activeSublist: CommandCenterActiveSublist | null;
+  contributions: readonly CommandCenterContribution[];
+}
+
+/**
+ * Resolve the currently open sub-list against live contributions. Returns null when no sub-list is
+ * open or when the sub-list's contributor is unavailable (for example, the agent closed or no
+ * workspace directory is active), pruning cleanly back to root.
+ */
+export function resolveCommandCenterSublist(
+  input: ResolveCommandCenterSublistInput,
+): CommandCenterSublist | null {
+  const { activeSublist } = input;
+  if (!activeSublist) return null;
+  for (const contribution of input.contributions) {
+    if (contribution.sublist?.id === activeSublist.id) {
+      return contribution.sublist;
+    }
+  }
+  return null;
+}

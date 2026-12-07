@@ -16,7 +16,7 @@ nav: 参考
 - 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)；
 - 作为工作区标签页打开的工作区面板和 Agent 面板，以及这些标签页的[布局](#workspace-layout)；
 - 用于查看或编辑匹配文件的[文件面板](#file-panels)；
-- Command Center 中的全局、工作区和 Agent 操作；
+- Command Center 中的全局、工作区和 Agent 操作，以及它们的[键盘快捷键](#actions)；
 - 消息 Composer 中的斜杠命令、[控件](#composer-items)、胶囊和可搜索的外部资源；
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
@@ -74,18 +74,18 @@ my-plugin/
 }
 ```
 
-| 字段           | 是否必填 | 行为                                                                                                       |
-| -------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
-| `id`           | 是       | 默认的安装 ID。                                                                                            |
-| `name`         | 否       | 注册表、网站、**设置 → 插件** 中的插件行以及插件设置页标题使用的非空显示名称。没有 `name` 时显示插件 ID。  |
-| `icon`         | 否       | 插件包内 PNG 文件的相对路径。                                                                              |
-| `media`        | 否       | 包内图片或视频路径的数组，或 HTTPS URL。空数组是有效的。                                                   |
-| `description`  | 否       | 在 **设置 → 插件** 中显示在插件名称下方的非空摘要。                                                        |
-| `translations` | 否       | 其他语言的展示文本，由注册表读取，Paseo 会忽略它。见[其他语言](/docs/plugins/publishing#other-languages)。 |
-| `requirements` | 否       | 支持的 Paseo 版本，见下文。                                                                                |
-| `build`        | 否       | 准备命令，见 CLI 参考。                                                                                    |
+| 字段           | 是否必填 | 行为                                                                                                                                |
+| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `id`           | 是       | 默认的安装 ID。                                                                                                                     |
+| `name`         | 否       | 注册表、网站、**设置 → 插件** 中的插件行以及插件设置页标题使用的非空显示名称。没有 `name` 时显示插件 ID。                           |
+| `icon`         | 否       | 插件包内 PNG 文件的相对路径。                                                                                                       |
+| `media`        | 否       | 默认（英文）包内图片或视频路径的数组，或 HTTPS URL。请在 **设置 → 语言 → English** 下截取截图。空数组是有效的。                     |
+| `description`  | 否       | 在 **设置 → 插件** 中显示在插件名称下方的非空摘要。                                                                                 |
+| `translations` | 否       | 其他语言的 `name`、`description` 和 `media`，由注册表读取，Paseo 会忽略它。见[其他语言](/docs/plugins/publishing#other-languages)。 |
+| `requirements` | 否       | 支持的 Paseo 版本，见下文。                                                                                                         |
+| `build`        | 否       | 准备命令，见 CLI 参考。                                                                                                             |
 
-路径相对于 `paseo-plugin.json`，使用正斜杠，并且不能包含 `..` 片段。即使 `media` 在运行时 manifest 中是可选的，可视化插件的注册表展示页仍然需要一张界面图片。接受的格式和展示页要求见[图标和截图](/docs/plugins/publishing#icons-and-screenshots)。Paseo 会校验这些引用，但不会打开本地资源或获取 URL。
+路径相对于 `paseo-plugin.json`，使用正斜杠，并且不能包含 `..` 片段。即使 `media` 在运行时 manifest 中是可选的，可视化插件的注册表展示页仍然需要一张界面图片。请在 **设置 → 语言 → English** 下截取默认的英文 `media`，并将本地化截图放入 `translations.<locale>.media`。接受的格式、添加前后示例以及展示页规则见[图标和截图](/docs/plugins/publishing#icons-and-screenshots)和[其他语言](/docs/plugins/publishing#other-languages)。Paseo 会校验这些引用，但不会打开本地资源或获取 URL。
 
 未知的顶层字段会被忽略。已知字段仍然会被校验，`requirements` 中的未知键会被拒绝，以免拼写错误的约束悄悄跳过兼容性检查。使用 `name`、`icon` 或 `media` 的 manifest 需要 Paseo 0.11.0 或更高版本；较旧的 daemon 会在安装时拒绝这些字段。
 
@@ -287,21 +287,23 @@ export async function openDocumentation() {
 
 请直接在用户交互中调用该函数，以便浏览器允许打开新标签页。
 
-| 平台          | 外部链接                            | `navigation.openBrowser`             |
-| ------------- | ----------------------------------- | ------------------------------------ |
-| Electron      | 系统浏览器                          | 可用；创建一个本地工作区浏览器标签页 |
-| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页 | `undefined`                          |
-| iOS / Android | 操作系统的 URL 处理程序             | `undefined`                          |
+| 平台          | 外部链接                                                      | `navigation.openBrowser`             |
+| ------------- | ------------------------------------------------------------- | ------------------------------------ |
+| Electron      | HTTP(S) 打开系统浏览器；自定义应用协议经过确认弹窗            | 可用；创建一个本地工作区浏览器标签页 |
+| 浏览器 Web    | 带 `noopener,noreferrer` 的新标签页；浏览器处理自定义应用协议 | `undefined`                          |
+| iOS / Android | HTTP(S) 交给系统处理；自定义应用协议经过应用内确认弹窗        | `undefined`                          |
+
+可导航的 `paseo://` 链接（例如 `paseo://h/<serverId>/agent/<agentId>`）在所有平台上都在 Paseo 应用内直接导航，而不会跳转到操作系统。
 
 #### ExternalLink 属性 {#externallink-props}
 
-| 属性                            | 是否必填 | 行为 / 默认值                      |
-| ------------------------------- | -------- | ---------------------------------- |
-| `href: string`                  | 是       | 绝对的 HTTP(S) 目标地址            |
-| `children: ReactNode`           | 是       | 链接文本或内联的 React Native 内容 |
-| `accessibilityLabel: string`    | 否       | 覆盖从内容推导出的无障碍名称       |
-| `testID: string`                | 否       | 测试标识符；默认不设置             |
-| `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志   |
+| 属性                            | 是否必填 | 行为 / 默认值                                                 |
+| ------------------------------- | -------- | ------------------------------------------------------------- |
+| `href: string`                  | 是       | 目标地址（HTTP(S)、自定义应用协议或可导航的 `paseo://` 链接） |
+| `children: ReactNode`           | 是       | 链接文本或内联的 React Native 内容                            |
+| `accessibilityLabel: string`    | 否       | 覆盖从内容推导出的无障碍名称                                  |
+| `testID: string`                | 否       | 测试标识符；默认不设置                                        |
+| `onError(error: unknown): void` | 否       | 接收打开时的错误；默认记录到日志                              |
 
 #### 打开工作区浏览器 {#open-a-workspace-browser}
 
@@ -346,14 +348,14 @@ openBrowser({ url, workspaceId: remoteWorkspaceId, serverId: remoteServerId });
 
 #### 错误与拒绝 {#errors-and-refusal}
 
-| 条件                                             | 结果                                                                   |
-| ------------------------------------------------ | ---------------------------------------------------------------------- |
-| 外部 URL 格式错误或使用非 HTTP(S) 协议           | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
-| 操作系统打开失败                                 | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
-| 浏览器拦截了新的外部标签页                       | 无法与成功的 `noopener` 打开区分                                       |
-| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议 | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
-| 应用内浏览器的工作区 ID 为空                     | 在创建标签页之前抛出 `workspaceId is required.`                        |
-| 目标主机/工作区未知，或其工作区列表尚未加载      | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
+| 条件                                                | 结果                                                                   |
+| --------------------------------------------------- | ---------------------------------------------------------------------- |
+| 外部 URL 格式错误、使用被阻止的协议，或用户取消授权 | 被忽略；`openExternalUrl` resolve，但不会打开任何内容                  |
+| 操作系统打开失败                                    | `openExternalUrl` reject；`ExternalLink` 调用 `onError` 或记录错误     |
+| 浏览器拦截了新的外部标签页                          | 无法与成功的 `noopener` 打开区分                                       |
+| 应用内浏览器的 URL 格式错误或使用非 HTTP(S) 协议    | 在创建标签页之前抛出 `Only absolute HTTP(S) URLs are supported.`       |
+| 应用内浏览器的工作区 ID 为空                        | 在创建标签页之前抛出 `workspaceId is required.`                        |
+| 目标主机/工作区未知，或其工作区列表尚未加载         | 在创建标签页之前抛出 `Workspace is unavailable on the requested host.` |
 
 跨客户端的、带类型的主机范围持久化请使用[设置 API](#settings-screens)。打开你自己注册的贡献请使用 `openSettings` 和 `openScreen`，打开面板请使用[工作区布局](#workspace-layout)句柄。
 
@@ -910,6 +912,7 @@ export default function contribute(client: PluginClientContext) {
 | `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
 | `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
 | `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
+| `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。                                       |
 | `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
 
 路由、标题栏、关闭操作、主机选择器、错误边界和 query client 由 Paseo 负责。界面主体由插件负责。
@@ -935,6 +938,8 @@ export default function contribute(client: PluginClientContext) {
 
 `Content` 接收 `theme`、`host`、`layout`、`close()` 和 `openScreen(input)`。打开界面会关闭弹出框。
 
+弹出框向插件组件提供受边界约束的原始画布，宿主不添加外层滚动容器或外边距（宽布局下 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大高度占屏幕 80% 并由宿主处理底部安全区留空的底部面板）。请自行设置内边距，并使用来自 `@getpaseo/plugin/client/ui` 的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（例如 `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`），同一套布局在桌面弹出框与移动端底部面板中表现一致。
+
 用 `@getpaseo/plugin/client/ui` 中的侧边栏组件渲染该项：
 
 | 组件               | 属性与行为                                                                                                                                                                                                                                             |
@@ -951,7 +956,7 @@ import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
   return (
-    <Pressable onPress={() => openScreen({ screenId: "sync" })}>
+    <Pressable style={{ padding: 12 }} onPress={() => openScreen({ screenId: "sync" })}>
       <Text style={{ color: theme.colors.foreground }}>Open sync history</Text>
     </Pressable>
   );
@@ -1144,6 +1149,77 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。
 
+### Agent 对话 {#agent-chat}
+
+从 `@getpaseo/plugin/client/ui` 导入 `AgentChat`，即可在屏幕、面板或弹窗中按 Agent 标签页的样子显示
+Agent 的对话，但不带标签页的标题栏。下面的屏幕左侧列出 Agent，右侧通过一个简单的消息框与选中的 Agent 对话：
+
+```tsx
+import { AgentChat } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
+import { View } from "react-native";
+import { AgentList } from "./agent-list";
+
+export function Overseer() {
+  const [agentId, setAgentId] = useState<string | null>(null);
+  return (
+    <View style={{ flex: 1, flexDirection: "row" }}>
+      <AgentList selected={agentId} onSelect={setAgentId} />
+      {agentId ? <AgentChat agentId={agentId} composer={{ controls: "none" }} /> : null}
+    </View>
+  );
+}
+```
+
+| 属性       | 默认值                  | 含义                                                      |
+| ---------- | ----------------------- | --------------------------------------------------------- |
+| `agentId`  | 必填                    | 要显示的 Agent。                                          |
+| `hostId`   | 当前插件安装所在的主机  | Agent 所在的主机。                                        |
+| `composer` | Agent 标签页的 composer | `false` 显示不带 composer 的对话；对象用于配置 composer。 |
+| `testID`   | 无                      | 对话根节点的测试标识。                                    |
+
+`composer` 接受：
+
+| 字段          | 取值                       | 含义                                                                                                                                                                    |
+| ------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controls`    | `"all"`（默认）或 `"none"` | `"all"` 是 Agent 标签页的 composer。`"none"` 只保留输入框和发送按钮：没有模型、模式或思考控件，无法添加文件（按钮、粘贴或拖放均不可），也没有语音、自动补全或用量显示。 |
+| `placeholder` | 字符串                     | 替换输入框的占位文字。                                                                                                                                                  |
+
+对话由宿主提供：你的插件和其他插件贡献的[时间线条目](#timeline-items)、向上滚动时加载的更早历史、
+流式输出、权限、回退，以及加载、错误和已归档状态。组件会填满父容器，不添加标题；composer 位于底部，
+并在屏幕键盘弹出时移到键盘上方。在紧凑布局中请让它占满整个屏幕，就像示例中列表和对话轮流显示那样。
+
+与 Agent 标签页不同的行为：
+
+- **权限与提问。** 无论是否有 composer，用户都可以直接在对话中回答。
+- **需要关注。** 带 composer 的对话在显示时会清除 Agent 的关注状态，与获得焦点的标签页相同。
+  不带 composer 的对话从不清除，这样一页预览不会掩盖需要用户处理的 Agent。
+- **键盘。** 同一屏幕上有多个对话时，用户最后点按或输入的那个对话处理 Escape（中断）和发送，
+  与工作区中获得焦点的窗格相同。
+- **斜杠文本。** 使用 `controls: "none"` 时，用户输入的所有内容（包括 `/exit` 和 `/clear`）都会原样发送给 Agent。
+  使用标签页的 composer 时，`/exit` 会归档 Agent，`/clear` 会归档 Agent 并在其工作区中打开一个新草稿，这会离开你的屏幕。
+- **草稿。** 对话编辑的是 Agent 自己的草稿，与其标签页显示的是同一份。用户在标签页中附加的文件
+  仍留在该草稿中：使用 `controls: "none"` 时，它们显示在输入框上方，可以在那里移除，并会随消息一起发送。
+- **没有胶囊轨道。** 任务、子 Agent 和[Composer 胶囊](#composer-pills)会打开工作区的标签页和面板，
+  因此对话不显示它们。
+
+当 Agent 同时在标签页或多个对话中打开时，不会产生额外开销：Paseo 对每个 Agent 只保持一个实时订阅。
+
+早于此 API 的应用没有 `AgentChat`，该导出为 undefined。请先检查它是否存在，否则回退到 Agent 的标签页：
+
+```tsx
+{
+  typeof AgentChat === "function" ? (
+    <AgentChat agentId={agentId} composer={{ controls: "none" }} />
+  ) : (
+    <Button title="Open agent" onPress={() => navigation?.openAgent({ agentId })} />
+  );
+}
+```
+
+可运行的 [Agent 对话示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
+可在消息框、标签页的 composer 和不带 composer 的对话之间切换。
+
 ### Modal {#modal}
 
 `Modal` 在紧凑布局中使用底部面板，否则使用居中的对话框。`open` 状态由插件负责。
@@ -1178,9 +1254,9 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 当 React Native 的滚动组件会与 Paseo 的手势冲突时，请从 `@getpaseo/plugin/client/ui` 导入 `ScrollView` 和 `FlatList`。它们接受 React Native 的属性和 ref。
 
 - **所有水平滚动区域**，无论位于哪个界面：标签页、标签条、宽表格、代码。设置 `horizontal` 后，从列表上开始的横向滑动会滚动列表。在手机上，它不会打开或关闭侧边面板；在底部面板中，它不会拖动底部面板。在 iOS 和 Android 上，`react-native` 的水平滚动组件可能会把这次滑动让给侧边面板。
-- **弹窗中的所有滚动区域。** 在紧凑布局的底部面板中，列表与底部面板共享拖动手势，详见下文。
+- **弹窗或弹出框中的所有滚动区域。** 在紧凑布局的底部面板中，列表与底部面板共享拖动手势，详见下文。弹出框没有宿主滚动包装，因此请用 `<ScrollView>` 或 `<FlatList>`（在 `<View style={{ flex: 1, minHeight: 0 }}>` 容器内设置 `style={{ flex: 1 }}`）包裹可滚动主体；它们在桌面弹出框中渲染普通滚动容器，在紧凑底部面板中渲染适配面板手势的滚动容器。
 
-在弹窗之外，垂直滚动区域无论从哪里导入，行为都相同。不要直接导入底部面板库或手势库。
+在弹窗和弹出框之外，垂直滚动区域无论从哪里导入，行为都相同。不要直接导入底部面板库或手势库。
 
 只使用一个垂直滚动的所有者：要么是默认的弹窗主体，要么是你自己的、配合 `scrollable={false}` 使用的列表。在默认可滚动主体中嵌套一个固定高度的垂直列表，可能会在 Android 上与底部面板争夺手势。水平滚动可以与宿主的垂直主体共存。
 
@@ -1683,21 +1759,46 @@ export default function contribute(client: PluginClientContext) {
 
 `addWorkspacePanel` 和 `addAgentPanel` 的字段：
 
-| 字段        | 是否必填 | 含义                                                |
-| ----------- | -------- | --------------------------------------------------- |
-| `id`        | 是       | 插件内部的面板 ID。                                 |
-| `title`     | 是       | 工作区标签页的标题。                                |
-| `icon`      | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。 |
-| `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。  |
-| `Component` | 是       | 与所选上下文的属性相匹配的 React Native 组件。      |
+| 字段        | 是否必填 | 含义                                                                                                                          |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是       | 插件内部的面板 ID。                                                                                                           |
+| `title`     | 是       | 工作区标签页的标题。                                                                                                          |
+| `icon`      | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                           |
+| `locations` | 否       | `workspace` 和/或 `explorer`。默认为 `workspace`。                                                                            |
+| `minWidth`  | 否       | 在桌面端 Explorer 中显示时的最小宽度（像素，必须为正有限数）。在移动端浮层中忽略，并受主工作区至少保留 360px 宽度的上限约束。 |
+| `params`    | 否       | 用于验证扁平 `string \| number \| undefined` 调用方输入的 Zod schema（`addAgentPanel` 由宿主自动附加 `agentId`）。            |
+| `identity`  | 否       | `(params) => string` 合并键函数。相同键复用同一标签页；省略时按工作区（或按 `agentId`）只保留一个标签页。                     |
+| `Component` | 是       | 接收 `PluginWorkspacePanelProps<Params>` 或 `PluginAgentPanelProps<ExtraParams>` 的 React Native 组件。                       |
 
-每个面板都接收 `PluginPanelProps<Params>`，包含 `theme`、`host`、`layout`、`navigation`、
-`workspaceId`、只读的 `params`、`revision` 和 `tab`。工作区面板使用空的
-`PluginWorkspacePanelParams`；Agent 面板的 `PluginAgentPanelParams` 包含 `agentId`。
-每次向同一标签页重新发送 params 时，`revision` 都会递增，即使请求与上次相同。
-`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.19.0 或更高版本。
+每个面板都接收 `PluginPanelProps<Params>`，包含 `theme`、`host`、`layout`、`navigation`、`openScreen`、
+`workspaceId`、只读的 `params`、`revision` 和 `tab`：
 
-`tab.setModified(boolean)` 标记未保存的更改，并在关闭前询问。`tab.state` 是由面板定义的持久化
+- **`params`** 是调用方传入的只读输入和重定向提示，由面板的 `params` schema 验证。工作区面板默认为空对象 `{}`；Agent 面板始终在任意 schema 字段之外包含必填的 `agentId: string`。如果面板的 `params` schema 拒绝 `{}`，它不会出现在无参标签页启动器中。
+- **`identity(params)`** 控制标签页合并。省略时，工作区面板每个工作区保留一个标签页，Agent 面板每个 `agentId` 保留一个标签页。提供时，相同键的打开会合并到同一标签页，不同键会打开独立标签页；未包含在 `identity(params)` 中的参数仅作为重定向提示。
+- **`revision`** 每次通过 `workspaceLayout.open`（`"reveal"` 或 `"background"`）向同一标签页传递或重发 params 时都会递增，即使值与上次相同。
+- **`tab.state`** 是面板自身拥有的持久化不透明 JSON（不能通过 `workspaceLayout.open` 传入），在原地更新 `params`、`revision` 递增和应用重载后仍会保留。`tab.id` 是该标签页在[工作区布局](#workspace-layout)中的 ID。它需要 Paseo 0.19.0 或更高版本。
+- **`openScreen({ screenId, params })`** 在该面板所属主机上打开此插件的某个界面，未知的界面 ID 会抛出错误；面板上的 `openScreen` 需要高于 0.19.1 的 Paseo 应用，请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。
+
+```tsx
+const prParams = z.object({
+  prNumber: z.number(),
+  commentId: z.string().optional(), // excluded from identity -> retargeting hint
+});
+
+client.addWorkspacePanel({
+  id: "pr",
+  title: "Pull Request",
+  icon: "GitPullRequest",
+  params: prParams,
+  identity: (p) => String(p.prNumber),
+  Component({ params, revision, tab }) {
+    // params is Readonly<{ prNumber: number; commentId?: string }>
+    return null;
+  },
+});
+```
+
+`tab.setModified(boolean)` 标记未保存的更改，并在关闭前询问。`tab.setTitle(title)` 在面板挂载期间覆盖该标签页的标题；传入 `null` 或 `""` 可恢复为面板的静态 `title`（如需兼容旧版应用，请使用 `tab.setTitle?.(title)`）。`tab.state` 是由面板定义的持久化
 JSON，初始为 `undefined`；`tab.setState(value)` 替换整个值。每个标签页拥有独立状态。
 Paseo 只保存状态，不解释其内容。用 `useTabState(tab, schema, defaultState)` 验证它：
 
@@ -1710,6 +1811,8 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 
 从 `@getpaseo/plugin/client` 导入 `useTabState`，从 `zod` 导入 `z`。setter 替换整个 JSON 值。
 标签页恢复和应用重新加载后，状态仍然保留。
+
+`tab.state` 的值变化时，`tab` 是一个新对象，因此读取 `tab.state` 的组件会在改变该值的写入之后重新渲染。写入与当前原始类型状态相等的值则不会。`tab.setModified`、`tab.setTitle` 和 `tab.setState` 始终保持不变，因此你可以解构它们（`const { setTitle } = tab`），并将它们列入 effect 的依赖项，而不会在状态写入时重新运行 effect。
 
 统一属性、`addAgentPanel` 和 `useTabState` 需要 Paseo 0.13.0 或更高版本。
 
@@ -1835,9 +1938,11 @@ client.addCommandCenterItem({
 `close` 和 `closePane` 会询问与关闭按钮相同的问题，并产生相同的效果。例如，关闭终端标签页会终止该终端。
 当没有标签页或窗格使用该 ID 时，`focus`、`close` 和 `closePane` 不做任何事。
 
-`target` 是 `{ panelId, params? }`。默认情况下 `open` 执行显示（reveal）：如果同一面板、同一标识的标签页已经打开，
-Paseo 就在原处聚焦它，并以新的 `revision` 重新把 params 发给它。`placement` 只决定尚未打开的标签页放在哪里。
-要移动已打开的标签页，请调用 `move`。
+`target` 是 `{ panelId, params? }`。`params` 必须是键为字符串、值为 `string`、有限 `number` 或
+`undefined` 的扁平对象（会按面板注册的 Zod schema 验证；无效 params 会抛出
+`Panel "<id>" does not accept these params`）。默认情况下 `open` 执行显示（reveal）：如果同一面板、
+同一 `identity` 键的标签页已经打开，Paseo 就在原处聚焦它、原地更新它的 `params`、保留 `tab.state` 并递增
+`revision`。`placement` 只决定尚未打开的标签页放在哪里。要移动已打开的标签页，请调用 `move`。
 
 | `placement`                              | 标签页放在哪里                                                                                                                                              |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1862,8 +1967,9 @@ Paseo 就在原处聚焦它，并以新的 `revision` 重新把 params 发给它
 
 ### 面板 ID {#panel-ids}
 
-面板 ID 是 `<pluginId>/<panelId>`。不带前缀的 ID 表示你自己的面板。读取时总是返回完整形式。工作区面板不接受 params，
-Agent 面板接受 `{ agentId }`。
+面板 ID 是 `<pluginId>/<panelId>`。不带前缀的 ID 表示你自己的面板。读取时总是返回完整形式。未提供
+`params` schema 时，工作区面板接受 `{}`，Agent 面板接受 `{ agentId }`；提供 `params` 时，面板接受该
+schema 的扁平字段（Agent 面板同时包含 `agentId`）。
 
 Paseo 自带的面板使用 `paseo` 命名空间：
 
@@ -1968,13 +2074,14 @@ export default function contribute(client: PluginClientContext) {
 
 `addFilePanel` 接收一个 `PluginFilePanelContribution`，并返回一个幂等的清理函数。客户端入口被卸载时，Paseo 也会移除该注册。
 
-| 字段        | 必填 | 含义                                                                           |
-| ----------- | ---- | ------------------------------------------------------------------------------ |
-| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                    |
-| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。 |
-| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                            |
-| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。           |
-| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                           |
+| 字段        | 必填 | 含义                                                                                                                          |
+| ----------- | ---- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是   | 插件内唯一的 ID，匹配 `^[a-z][a-z0-9-]*$`。                                                                                   |
+| `title`     | 是   | 显示在选择器、**打开方式…** 菜单和 **设置 → 聊天与面板 → 文件** 中的非空标签。                                                |
+| `icon`      | 是   | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                                                                           |
+| `files`     | 是   | `{ extensions: readonly string[]; filenames?: readonly string[] }`。                                                          |
+| `minWidth`  | 否   | 在桌面端 Explorer 中显示时的最小宽度（像素，必须为正有限数）。在移动端浮层中忽略，并受主工作区至少保留 360px 宽度的上限约束。 |
+| `Component` | 是   | 接收 `PluginFilePanelProps` 的组件。                                                                                          |
 
 扩展名不带前导点，匹配时不区分大小写。文件名按完整的 basename 匹配，区分大小写。选择器不包含路径、glob 或通配符。只按文件名选择时，请使用 `extensions: []`。至少需要一个扩展名或文件名。
 
@@ -1982,13 +2089,14 @@ export default function contribute(client: PluginClientContext) {
 
 `PluginFilePanelProps` 包含[主题和布局](#theme-and-layout)中介绍的通用属性 `theme`、`host`、`layout` 和可选的 `navigation`，另外还有：
 
-| 属性          | 类型                    | 含义                                                                                       |
-| ------------- | ----------------------- | ------------------------------------------------------------------------------------------ |
-| `workspaceId` | `string`                | 包含该文件标签页的工作区。                                                                 |
-| `params`      | `PluginFilePanelParams` | 打开请求提供的只读 `path`、`lineStart?` 和 `lineEnd?`。                                    |
-| `revision`    | `number`                | 每次向该标签页重新发送 params 时递增，即使是同一行。                                       |
-| `file`        | `PluginFile`            | 从 `params.path` 解析的文件能力；标签页显示该文件期间保持不变。                            |
-| `tab`         | `PluginTab`             | `setModified`、持久化的自定义 `state` 和 `setState`。参见[工作区面板](#workspace-panels)。 |
+| 属性          | 类型                                     | 含义                                                                                                                                                                                                                                             |
+| ------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workspaceId` | `string`                                 | 包含该文件标签页的工作区。                                                                                                                                                                                                                       |
+| `params`      | `PluginFilePanelParams`                  | 打开请求提供的只读 `path`、`lineStart?` 和 `lineEnd?`。                                                                                                                                                                                          |
+| `revision`    | `number`                                 | 每次向该标签页重新发送 params 时递增，即使是同一行。                                                                                                                                                                                             |
+| `file`        | `PluginFile`                             | 从 `params.path` 解析的文件能力；标签页显示该文件期间保持不变。                                                                                                                                                                                  |
+| `tab`         | `PluginTab`                              | `setModified`、`setTitle`、持久化的自定义 `state` 和 `setState`。参见[工作区面板](#workspace-panels)。                                                                                                                                           |
+| `openScreen`  | `(input: PluginOpenScreenInput) => void` | 在该面板所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。 |
 
 Paseo 在知道文件存在及其大小后就会挂载你的面板，不会先读取文件。`file` 对象保持不变，它的 stat 字段保存 Paseo 已知的最新版本。请在渲染时读取这些字段；它们变化时不会重新渲染你的面板。面板要通过 `watch` 监听器，或 `useFileText`、`useFileBytes`、`useFileUrl` 引起的重新渲染，得知它们已变化：
 
@@ -2079,6 +2187,42 @@ hook 的重新读取会采用磁盘上的版本，因此下一次写入会覆盖
 - [PDF 面板](https://github.com/getpaseo/paseo/tree/main/plugin-examples/pdf-panel)：`useFileUrl` 搭配 `Loading` 和 `DocumentFrame`。
 - [Markdown 面板](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-panel)：打包的 CodeMirror 编辑器，只读取一次、用 `writeText` 保存并处理冲突，在原生平台上显示只读文本。
 
+## HtmlFrame {#htmlframe}
+
+从 `@getpaseo/plugin/client/ui` 导入 `HtmlFrame`，即可在所有平台的隔离框架中运行由智能体编写或来自第三方的 HTML。它适用于任何界面，不限于文件面板。
+
+```tsx
+import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
+
+const ref = useRef<HtmlFrameHandle>(null);
+<HtmlFrame
+  ref={ref}
+  html={html}
+  csp={{ resourceDomains: ["https://cdn.jsdelivr.net/npm/"] }}
+  onMessage={(message) => console.log(message)}
+/>;
+```
+
+| 属性                  | 含义                                                                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | 完整文档或片段。Paseo 会在其前面加上 doctype、策略、viewport 和引导脚本。                                                               |
+| `csp.resourceDomains` | 脚本、样式、图片、字体和媒体可使用的来源：`https://host[:port][/path/]`，主机可带前导 `*.`。                                            |
+| `csp.connectDomains`  | fetch、XHR、WebSocket 和 EventSource 可访问的来源：`https://…` 或 `wss://…`。默认没有。                                                 |
+| `autoHeight`          | 以 px 为单位的 `{ min, max }`（默认 `{ min: 80, max: 1400 }`），或 `false` 以使用 `height`。`100vh` 布局请使用 `fill` 或固定 `height`。 |
+| `height`、`fill`      | 固定高度（省略 `autoHeight` 或设为 `false` 时，或搭配 `autoHeight` 作为初始高度），或填满父容器（`flex: 1`）。                          |
+| `scrollEnabled`       | 是否在框架内滚动。自动高度时默认关闭（内容超过 `max` 时开启），其他情况默认开启。                                                       |
+| `active`              | `false` 会在 Web 和原生平台上卸载框架，并保留与上次高度相同的占位。                                                                     |
+| `onContentHeight`     | 接收 `{ height }`（页面测得的内容高度，px，未经限制）。                                                                                 |
+| `onMessage`           | 页面通过 `window.parent.postMessage(value, "*")` 发送的每个 JSON 值。                                                                   |
+| `onError`             | 接收带判别字段的 `HtmlFrameErrorEvent`（`type` 为 `"csp"`、`"script"`、`"message"`、`"navigation"` 或 `"load"`）和 `message`。          |
+| `onLoad`、`testID`    | 加载回调和测试标识。                                                                                                                    |
+
+`ref.postMessage(value)` 会把 JSON 值作为 `message` 事件交给页面，事件的 `source` 是 `window.parent`。两个方向每条消息上限都是 4 MB。页面加载完成之前发送的消息会先保留，待加载完成后再投递；但页面可能更晚才注册监听器，所以应让页面先发一条消息表明自己已就绪。
+
+页面不能使用存储、Cookie、弹窗、表单、下载或导航，除 `csp` 中的来源外也没有网络。页面可以读取 `document.documentElement.dataset.paseoPlatform`，其值为 `"ios"`、`"android"` 或 `"web"`。只接受 `https` 和 `wss` 来源；仅通配符、仅协议、`http`、IP 地址和带引号的条目都会被丢弃，并通过 `onError`（`type: "csp"`）报告。浏览器无法在请求发出前阻止页面导航自身：在 Web 上，框架会被替换为空白页、清空待发消息并通过 `onError` 报告 `type: "navigation"`；在原生平台上，该导航会被拒绝。页面在框架内能读取到的任何内容，都可以发送到 `connectDomains` 中的来源，所以只列出用户已批准的来源。
+
+**版本要求：** 早于引入 `HtmlFrame` 版本的旧版应用不会导出它（`HtmlFrame` 为 `undefined`）。可在运行时通过 `if (HtmlFrame)` 在旧版应用中回退，或在该版本发布后在 `paseo-plugin.json` 中设置 `requirements.app`（或 `requirements.paseo`）。
+
 ## Command Center 条目 {#command-center-items}
 
 在 macOS 上按 **⌘K**，在 Windows 和 Linux 上按 **Ctrl+K** 打开 Command Center，然后搜索条目标题。
@@ -2111,14 +2255,15 @@ client.addCommandCenterItem({
 
 `addCommandCenterItem` 的字段：
 
-| 字段       | 是否必填 | 含义                                                |
-| ---------- | -------- | --------------------------------------------------- |
-| `id`       | 是       | 插件内部的条目 ID。                                 |
-| `title`    | 是       | 搜索结果的标题。                                    |
-| `icon`     | 是       | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。 |
-| `keywords` | 否       | 额外的 Command Center 搜索词。                      |
-| `context`  | 是       | `global`、`workspace` 或 `agent`。                  |
-| `onSelect` | 是       | 对应上下文的客户端回调。                            |
+| 字段       | 是否必填         | 含义                                                                            |
+| ---------- | ---------------- | ------------------------------------------------------------------------------- |
+| `id`       | 是               | 插件内部的条目 ID。                                                             |
+| `action`   | 否               | 插件某个[操作](#actions)的 ID。该行从操作获取标题、图标和上下文，并显示其按键。 |
+| `title`    | 没有 `action` 时 | 搜索结果的标题。                                                                |
+| `icon`     | 没有 `action` 时 | Lucide 名称、`{ svg }` 或组件。参见[图标](#icons)。                             |
+| `keywords` | 否               | 额外的 Command Center 搜索词。                                                  |
+| `context`  | 没有 `action` 时 | `global`、`workspace` 或 `agent`。                                              |
+| `onSelect` | 没有 `action` 时 | 对应上下文的客户端回调。                                                        |
 
 全局条目出现在该安装所选择的主机上。只有当该主机有一个处于活动状态的缓存工作区时，工作区条目才会出现。只有当获得焦点的工作区标签页是一个 Agent，或者是一个缓存记录属于该工作区的 Agent 上下文插件面板时，Agent 条目才会出现。缺少上下文时条目会被移除，而不是调用插件去获取上下文。
 
@@ -2138,6 +2283,132 @@ client.addCommandCenterItem({
 
 **已弃用，2027-05-01 之后移除：** 命令上下文和 `client` 上的 `openPanel(id, options?)` 仍然可用。请按照
 [迁移指南](/docs/plugins/migration#openpanel-in-v018)通过[工作区布局](#workspace-layout)打开面板。
+
+## 操作和键盘快捷键 {#actions}
+
+操作是用户可以通过按键或 Command Center 执行的事情。使用 `addAction` 添加操作，使用
+`addKeybinding` 为它绑定按键，并在已挂载的组件中使用 `useActionHandler` 处理它。**设置 → 快捷键**
+会在插件名称下列出插件的操作，用户可以在那里修改它们的按键。需要高于 0.19.2 的 Paseo 应用。请将
+[`requirements.app`](#requirements) 设置为 `>0.19.2`。
+
+```tsx
+import {
+  type PluginClientContext,
+  useActionHandler,
+  useActionScope,
+} from "@getpaseo/plugin/client";
+import { Shortcut } from "@getpaseo/plugin/client/ui";
+
+export default function contribute(client: PluginClientContext) {
+  client.addAction({
+    id: "open",
+    title: "Open Inbox",
+    icon: "Inbox",
+    context: "global",
+    run: ({ openScreen }) => openScreen({ screenId: "inbox" }),
+  });
+  client.addAction({ id: "decision.next", title: "Next decision", context: "global" });
+  client.addAction({ id: "decision.submit", title: "Submit decision", context: "global" });
+
+  client.addKeybinding({ action: "open", combo: "Mod+Shift+I" });
+  client.addKeybinding({ action: "decision.next", combo: "J", when: { scope: "list" } });
+  client.addKeybinding({
+    action: "decision.submit",
+    combo: "Mod+Enter",
+    when: { scope: "decision" },
+  });
+
+  client.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: ["decisions"] });
+  return () => {};
+}
+
+function DecisionPanel() {
+  const [submitted, setSubmitted] = useState(false);
+  useActionScope("decision");
+  useActionHandler("decision.submit", () => setSubmitted(true), { enabled: !submitted });
+  return (
+    <Pressable onPress={() => setSubmitted(true)}>
+      <Text>Submit decision</Text>
+      <Shortcut action="decision.submit" />
+    </Pressable>
+  );
+}
+
+function DecisionList({ decisions, active }: { decisions: string[]; active: boolean }) {
+  const [index, setIndex] = useState(0);
+  const list = useActionScope("list", { active });
+  useActionHandler("decision.next", () => setIndex((current) => (current + 1) % decisions.length), {
+    scope: list,
+  });
+  return <Text>{decisions[index]}</Text>;
+}
+```
+
+[快捷键示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/shortcuts)包含一个带有两个列表和一个搜索框的界面、一个带有自己列表的弹出框，以及一个可在两个窗格中打开的面板。
+
+### 添加操作 {#add-an-action}
+
+`addAction` 的字段：
+
+| 字段      | 是否必填 | 含义                                                                                                                     |
+| --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `id`      | 是       | 插件内部 ID：用点连接的小写单词，例如 `open` 或 `decision.next`。请在各版本之间保持不变。                                |
+| `title`   | 是       | 操作在 **设置 → 快捷键** 和其 Command Center 行中的名称。支持[运行时翻译](#runtime-translations)。                       |
+| `icon`    | 否       | Lucide 名称、`{ svg }` 或组件，显示在其 Command Center 行中。参见[图标](#icons)。                                        |
+| `context` | 是       | `global`、`workspace` 或 `agent`。它决定 `run` 收到哪种命令上下文，与 [Command Center 条目](#command-center-items)相同。 |
+| `run`     | 否       | 当用户触发操作且没有已挂载的处理函数接管时运行。没有 `run` 时，操作只在有处理函数挂载时起作用。                          |
+
+全局操作在插件的一个安装上运行。Paseo 使用活动主机上的安装。如果该主机没有此插件，Paseo 使用用户上次使用此插件的主机，然后是第一个在线主机。工作区和 Agent 操作只在活动主机上运行，并且只在该主机有活动工作区或获得焦点的 Agent 时运行。
+
+安装在两台主机上的插件，其每个操作在 **设置 → 快捷键** 中只显示一次。一台主机离线时，操作在另一台主机上运行。
+
+### 绑定按键 {#bind-keys}
+
+`addKeybinding` 的字段：
+
+| 字段         | 是否必填 | 含义                                                                                                                            |
+| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `action`     | 是       | 此插件添加的某个操作的 ID。                                                                                                     |
+| `combo`      | 是       | 按键，例如 `Mod+Shift+I`、`J`，或表示先按 G 再按 I 的 `G I`。`Mod` 在 macOS 上是 Cmd，在 Windows 和 Linux 上是 Ctrl。           |
+| `id`         | 否       | 设置保存用户按键时使用的 ID。操作的第一个绑定默认使用操作的 ID。同一操作的第二个绑定必须传入自己的 ID。请在各版本之间保持不变。 |
+| `when.scope` | 否       | 只有当某个已挂载的组件激活了此作用域时，按键才起作用。参见[处理操作](#handle-an-action)。                                       |
+
+修饰键有 `Mod`、`Cmd`、`Ctrl`、`Alt` 和 `Shift`，用 `+` 与按键连接。不含 `Mod`、`Cmd`、`Ctrl` 或 `Alt` 的组合，在用户于文本框或终端中输入时，或 Command Center 打开时不起作用，按键会输入对应字母。
+
+### 处理操作 {#handle-an-action}
+
+从 `@getpaseo/plugin/client` 导入 `useActionScope` 和 `useActionHandler`。
+
+`useActionScope(name, { active })` 在组件挂载且 `active` 为 `true` 时激活一个作用域。`active` 默认为 `true`。它返回一个供 `useActionHandler` 使用的句柄。
+
+`useActionHandler(action, handler, { enabled, scope })` 让组件接管操作：
+
+- `handler` 收到 `{ action }`。返回空值或 promise 时，它接管操作。
+- 同步返回 `{ handled: false }`，把操作留给下一个处理函数，然后是 `run`。
+- `enabled: false` 把操作留给下一个处理函数。
+- `scope` 把处理函数绑定到 `useActionScope` 返回的作用域，使它只在该作用域激活时运行。不传时，处理函数属于组件所在的界面、面板或弹出框。传入 `null` 会关闭处理函数。
+
+界面、面板或弹出框中的作用域和处理函数，只在以下情况下处于激活状态：
+
+- 界面是当前打开的路由；
+- 面板所在的窗格获得焦点；
+- 弹出框处于打开状态。
+
+侧边栏项和侧边栏视图、设置界面、Composer 胶囊和时间线条目都不是界面、面板或弹出框，Paseo 不会为它们激活作用域。请在界面、面板或弹出框中处理操作，或为操作提供 `run`。
+
+当多个激活的处理函数都能接管一个操作时，最近激活的作用域中的处理函数运行。因此，在界面上打开的弹出框会在打开期间接管按键，关闭后界面重新获得按键。同一界面上的两个列表激活同一个作用域名称，只有 `active` 为 `true` 的列表接管按键。像上面的 `DecisionList` 那样，把每个列表的作用域作为 `scope` 传给它的处理函数。
+
+对话框、菜单或 Command Center 打开时，会隐藏其下方的作用域和处理函数，操作的 `run` 仍会运行。组件在 [Modal](#modal) 中激活的作用域保持激活。
+
+插件未添加的操作 ID 会在渲染时抛出错误。
+
+### 显示按键 {#show-the-keys}
+
+`@getpaseo/plugin/client/ui` 中的 `<Shortcut action="decision.submit" />` 以 Paseo 绘制自身快捷键徽标的方式绘制操作的按键。用户在设置中修改按键后，它显示新的按键。操作没有按键或设备没有硬件键盘时，它不渲染任何内容。
+
+### 从 Command Center 运行操作 {#run-an-action-from-the-command-center}
+
+`addCommandCenterItem({ id, action, keywords })` 添加一个运行插件某个操作的 Command Center 行。该行从操作获取标题、图标和上下文，并显示其按键。带有 `action` 的条目没有 `title`、`icon`、`context` 或 `onSelect`。
 
 ## 斜杠命令 {#slash-commands}
 
@@ -2405,9 +2676,78 @@ export default function contribute(client: PluginClientContext) {
 
 ## Composer 胶囊 {#composer-pills}
 
-`client.addComposerPill({ id, workspaceId, agentId, button })` 使用同样的[按钮描述符](#button-descriptor)，
-并返回同样的注册对象。它面向某个 Agent 的 Composer 栏，与 Tasks 和 Subagents 并列。Composer 胶囊始终
-显示图标和 `label`（省略 `label` 时显示 `title`）。它们从不显示箭头，菜单和弹出框也一样。
+Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否有胶囊都会保留空间，因此增减胶囊不会移动对话记录。
+
+### 声明式 Composer 胶囊 {#declarative-composer-pills}
+
+`client.addComposerPillItem({ id, title, Component })` 会为插件所在主机上每个可见的 Agent 标签页挂载 `Component`，并返回一个清理函数。当胶囊由响应式插件状态或按 Agent 查询驱动时使用此方法，无需预先为每个 Agent 注册。
+
+`Component` 接收 `PluginComposerPillItemProps`：
+
+| 字段                      | 含义                                                                       |
+| ------------------------- | -------------------------------------------------------------------------- |
+| `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                   |
+| `workspaceId`、`agentId`  | 当前标签页的工作区与 Agent ID。                                            |
+| `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。    |
+| `openPopover(Content)`    | 在宽布局中锚定于按下的胶囊上方打开 `Content`，在紧凑布局中以底部面板打开。 |
+
+`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。旧版应用不会传入这两个 ID，因此在旧版应用中它们都是 `undefined`。发布读取它们的插件之前，请将应用的最低版本提高到加入这些字段的版本：清单中有 `requirements.app` 时修改它，否则修改 `requirements.paseo`（参见 [requirements](#requirements)）。该版本尚未确定。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
+
+使用 `@getpaseo/plugin/client/ui` 中的 `ComposerPill` 渲染，或在无需显示时返回 `null`（返回 `null` 不会在轨道中留下空隙）。抛出错误的项不会渲染，轨道其余部分继续正常工作。
+
+| Prop       | 含义                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `icon`     | 必填。任意一种[图标](#icons)形式，以胶囊图标尺寸绘制。                                                                    |
+| `label`    | 必填。显示在胶囊内部的文字。                                                                                              |
+| `title`    | 可选。提示文字与无障碍标签；默认使用 `label`。                                                                            |
+| `disabled` | 可选。为 `true` 时阻止按下。                                                                                              |
+| `onPress`  | 必填。`() => void \| Promise<void>`。返回的 promise 进行期间胶囊会显示加载指示器并阻止重复按下；拒绝时以 toast 显示错误。 |
+
+```tsx
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginComposerPillPopoverProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
+
+function ReviewSummary({ theme, workspaceId, agentId }: PluginComposerPillPopoverProps) {
+  return (
+    <View style={{ padding: 12 }}>
+      <Text style={{ color: theme.colors.foreground }}>
+        2 checks passing for {agentId} in {workspaceId}
+      </Text>
+    </View>
+  );
+}
+
+function ReviewPill({ workspaceId, agentId, openPopover }: PluginComposerPillItemProps) {
+  if (!workspaceId || !agentId) return null;
+  return (
+    <ComposerPill
+      icon="Scan"
+      label="Review"
+      title="Open review summary"
+      onPress={() => openPopover(ReviewSummary)}
+    />
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  return client.addComposerPillItem({
+    id: "review",
+    title: "Review summary",
+    Component: ReviewPill,
+  });
+}
+```
+
+### 命令式 Composer 胶囊 {#imperative-composer-pills}
+
+`client.addComposerPill({ id, workspaceId, agentId, button })` 使用[按钮描述符](#button-descriptor)，
+并返回 `{ update, remove }`。它面向某个 Agent 的 Composer 栏，与 Tasks 和 Subagents 并列。Composer 胶囊始终
+显示图标和 `label`（省略 `label` 时显示 `title`）。菜单和弹出框在所有布局中都会添加一个向上的箭头，因为它们的浮层在胶囊上方打开；操作不显示箭头。
 
 ```tsx
 const pill = client.addComposerPill({
@@ -2484,7 +2824,7 @@ type PluginButtonBehavior =
 
 ### 菜单项 {#menu-entries}
 
-菜单包含条目和分隔线。ID 由小写字母、数字和连字符组成，以字母开头，并且在该菜单内唯一。
+菜单包含条目和分隔线。条目 ID 可以是任意去除首尾空白后非空的字符串（如 `"D42"` 或 UUID），并且在该菜单内唯一。
 
 ```tsx
 const behavior: PluginButtonBehavior = {
@@ -2522,9 +2862,7 @@ const behavior: PluginButtonBehavior = {
 尺寸内渲染一个 React Native 图标或指示器。图标槽的边界和所有指针交互都由 Paseo 负责。图标组件可以使用
 插件 hook。
 
-`PluginButtonContentProps` 包含 `theme`、`host`、`layout`、目标上下文以及 `close()`。只渲染主体；锚定、
-滚动、内边距和底部面板的呈现由 Paseo 负责。内容可以使用 `usePaseo`、`useRpc`、`useWorkspace`、
-`useAgent` 以及该安装的 React Query 缓存。
+`PluginButtonContentProps` 包含 `theme`、`host`、`layout`、目标上下文以及 `close()`。锚定、尺寸边界（桌面端 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大 80% 高度并包含底部安全区留空的底部面板）以及面板呈现由 Paseo 负责；宿主向你的组件传递没有滚动包装与外层内边距的原始画布。请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 中的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（在 `<View style={{ flex: 1, minHeight: 0 }}>` 内放置 `Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer`），使同一套布局在桌面弹出框和移动端底部面板中表现一致。内容可以使用 `usePaseo`、`useRpc`、`useWorkspace`、`useAgent` 以及该安装的 React Query 缓存。
 
 目标上下文是以下之一：
 
@@ -2536,13 +2874,13 @@ const behavior: PluginButtonBehavior = {
 ### 更新与生命周期 {#updates-and-lifecycle}
 
 每个注册都属于一个插件安装、一个位置、一个工作区，以及（对于胶囊）一个 Agent。`id` 在该目标内是插件
-内部的，格式与菜单 ID 相同。同一个 ID 可以用于不同的目标或位置。在同一目标中重复注册会抛出错误。
+内部的，由小写字母、数字和连字符组成且以字母开头。同一个 ID 可以用于不同的目标或位置。在同一目标中重复注册会抛出错误。
 
 `update(patch: Partial<PluginButton>)` 原地修改描述符，保留其标识和顺序。修改 `behavior` 时，请提供
 完整的新 behavior 对象。无效的更新会抛出错误，并且不会改变现有按钮。订阅你自己的模型或客户端 API，并
 调用 `update` 来发布响应式的变化；修改最初的描述符不会更新 UI。
 
-隐藏或禁用按钮会关闭它的浮层。更新它的 behavior 也会关闭浮层。隐藏会保留注册，因此再次显示时会恢复它
+隐藏或禁用按钮会关闭它的浮层。更新它的 behavior 也会关闭浮层，除非将已打开的弹出框更新为同为 `kind: "popover"` 且 `Content` 组件引用相同的描述符。隐藏会保留注册，因此再次显示时会恢复它
 原来的位置。它不会取消已经在进行中的操作。
 
 `remove()` 是幂等的。移除之后的更新不起作用。当插件安装被销毁时，Paseo 会移除尚存的按钮（参见[主机与生命周期](#hosts-and-lifecycle)）。

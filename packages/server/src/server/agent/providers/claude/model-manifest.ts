@@ -376,14 +376,12 @@ export function supportsIndependentClaudeUltracode(version: string | undefined):
 export const CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION = "2.1.326";
 
 /**
- * Whether MCP servers can reach Claude Code over stdin instead of `--mcp-config`
- * on its command line, where any local user can read their headers and env.
- * An unknown version (a wrapper command) stays on the command line so the
- * session still starts.
+ * Allow stdin delivery when a wrapper reports no Claude Code version.
+ * Refuse only versions known to predate stdin support.
  */
 export function supportsClaudeMcpServersViaInitialize(version: string | undefined): boolean {
   return (
-    version !== undefined &&
+    version === undefined ||
     compareVersions(version, CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION) >= 0
   );
 }

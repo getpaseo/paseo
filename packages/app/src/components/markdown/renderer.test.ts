@@ -497,6 +497,30 @@ it("recognizes forge references in prose but not in code, links or paths", async
   });
 });
 
+it.each([
+  ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
+  ["改了 src/a/b/c，然后", ["src/a/b/c"]],
+  ["src/foo.ts、src/bar.ts", ["src/foo.ts", "src/bar.ts"]],
+  ["查看：docs/说明.md:12。", ["docs/说明.md:12"]],
+  ["see src/app/main.ts, ok", ["src/app/main.ts"]],
+])("recognizes bare file paths next to sentence punctuation: %s", async (source, expected) => {
+  const prepared = prepareMarkdownSource(source, "/repo");
+  const tree = recognizeTextLinks(
+    await parseMarkdown(prepared.render(), { latexMath: false }),
+    prepared.linkRecognition.text,
+    prepared.linkRecognition.inlineCode,
+  );
+  const parts = tree.children?.[0]?.children ?? [];
+  expect(parts.map((node) => node.content ?? node.children?.[0]?.content).join("")).toBe(source);
+  expect(parts.filter((node) => node.type === "Link").map((node) => node.attributes?.url)).toEqual(
+    expected,
+  );
+  expect(toNativeLinkRecognition(prepared.linkRecognition).text).toMatchObject({
+    isDisabled: false,
+    isDefault: false,
+  });
+});
+
 describe("bare URL sentence punctuation", () => {
   it.each([".", ",", ";", ":", "!", "?", ")", ").", "...", "?!"])(
     "leaves %s outside the link and preserves the rendered sentence",
@@ -782,8 +806,36 @@ it.each([
       color: theme.colors.accentBright,
     });
     expect(style.thematicBreak?.color).toBe(theme.colors.border);
+    expect(style.math).toMatchObject({
+      color: theme.colors.foreground,
+      backgroundColor: "transparent",
+      padding: 8,
+      marginTop: 0,
+      marginBottom: 16,
+      textAlign: "center",
+    });
+    expect(style.inlineMath).toMatchObject({
+      color: theme.colors.foreground,
+    });
   },
 );
+
+it("uses muted text colour for math when compact and muted", () => {
+  const { markdownStyle: style } = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: true,
+    blockGap: 12,
+  });
+  expect(style.math).toMatchObject({
+    color: darkTheme.colors.foregroundMuted,
+    backgroundColor: "transparent",
+    padding: 8,
+    marginTop: 0,
+    marginBottom: 12,
+    textAlign: "center",
+  });
+  expect(style.inlineMath).toEqual({ color: darkTheme.colors.foregroundMuted });
+});
 
 it.each([darkTheme, lightTheme])("supplies the theme selection colour to the renderer", (theme) => {
   expect(createMarkdownStyles(theme, { blockGap: 16 })).toHaveProperty(
@@ -1228,6 +1280,18 @@ it.each([
 });
 
 it.each([
+  ["更正此前的进度说明：A/B/C/D 主实验", ["A/B/C/D"]],
+  ["修改：src/index.ts，然后提交。", ["src/index.ts"]],
+  ["见（docs/说明.md）。", ["docs/说明.md"]],
+  ["参考「src/index.ts:12」、「README.md」", ["src/index.ts:12", "README.md"]],
+  ["“./scripts/run”…", ["./scripts/run"]],
+  ["文档在 docs/说明.md 里", ["docs/说明.md"]],
+])("ends prose paths at CJK and typographic punctuation: %s", (source, expected) => {
+  const { linkRecognition } = prepareMarkdownSource(source, "/repo");
+  expect([...source.matchAll(linkRecognition.text)].map(([text]) => text)).toEqual(expected);
+});
+
+it.each([
   "before/after",
   "and/or",
   "input/output",
@@ -1404,5 +1468,99 @@ describe("web Markdown parser preload", () => {
     const ast = parseMarkdownSync("# Heading\n\nBody");
     expect(ast).not.toBeNull();
     expect(ast?.children?.map((node) => node.type)).toEqual(["Heading", "Paragraph"]);
+  });
+});
+
+describe("math preparation compatibility with latexMath false and true", () => {
+  it("renders currency literally with latexMath: false while enabling math with latexMath: true", async () => {
+    const source =
+      "Costs $5 and $10; inline $E = mc^2$, \\(a+b\\), \\[c+d\\], and:\n\n```math\nx^2\n```";
+    const prepared = prepareMarkdownSource(source).render();
+
+    const noMathAst = await parseMarkdown(prepared, {
+      latexMath: false,
+      hardSoftBreaks: true,
+      admonitions: true,
+    });
+    const noMathText = JSON.stringify(noMathAst);
+    expect(noMathText).toContain("Costs $5 and $10");
+    expect(noMathText).not.toContain("LatexMath");
+
+    const mathAst = await parseMarkdown(prepared, {
+      latexMath: true,
+      hardSoftBreaks: true,
+      admonitions: true,
+    });
+    const mathNodes: { type: string; content: string }[] = [];
+    const walk = (node: ASTNode) => {
+      if (node.type === "LatexMathInline" || node.type === "LatexMathDisplay") {
+        mathNodes.push({
+          type: node.type,
+          content: (node.children ?? []).map((child) => child.content ?? "").join(""),
+        });
+      }
+      node.children?.forEach(walk);
+    };
+    walk(mathAst);
+    expect(mathNodes.map((n) => [n.type, n.content.trim()])).toEqual([
+      ["LatexMathInline", "E = mc^2"],
+      ["LatexMathInline", "a+b"],
+      ["LatexMathDisplay", "c+d"],
+      ["LatexMathDisplay", "x^2"],
+    ]);
+  });
+});
+
+describe("web KaTeX .woff2-only stylesheet sync", () => {
+  it("includes all 20 .woff2 fonts from katex and drops .woff/.ttf fallbacks", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const katexCssPath = require.resolve("katex/dist/katex.min.css");
+    const katexFontsDir = path.join(path.dirname(katexCssPath), "fonts");
+    const woff2Files = fs
+      .readdirSync(katexFontsDir)
+      .filter((name) => name.endsWith(".woff2"))
+      .sort();
+    expect(woff2Files).toHaveLength(20);
+
+    const katexStylesSource = fs.readFileSync(
+      path.resolve(__dirname, "katex-styles.web.ts"),
+      "utf8",
+    );
+    for (const fontFile of woff2Files) {
+      expect(katexStylesSource).toContain(`katex/dist/fonts/${fontFile}`);
+    }
+    expect(katexStylesSource).not.toContain('.woff")');
+    expect(katexStylesSource).not.toContain('.ttf")');
+    expect(katexStylesSource).toContain(".katex{");
+    expect(katexStylesSource).toContain(".enrm-text .katex-display{margin:0}");
+  });
+});
+
+describe("strikethrough tildes", () => {
+  function struckText(node: ASTNode): string[] {
+    const text = (child: ASTNode): string =>
+      child.content ?? (child.children ?? []).map(text).join("");
+    if (node.type === "Strikethrough") return [text(node)];
+    return (node.children ?? []).flatMap(struckText);
+  }
+
+  it.each([
+    "Time window: `10:00` ~ `12:00` (UTC+8 `18:00` ~ `20:00`)",
+    "Versions 1.2 ~ 1.4 and 2.0 ~ 2.1",
+    "A ~ B ~~ C",
+  ])("keeps tildes with whitespace on both sides literal: %s", async (source) => {
+    const tree = await parseMarkdown(source, { latexMath: false });
+    expect(struckText(tree)).toEqual([]);
+  });
+
+  it.each([
+    ["~~gone~~ stays", ["gone"]],
+    ["~gone~ stays", ["gone"]],
+    ["Keep `10:00` ~ `12:00` but ~~drop this~~.", ["drop this"]],
+    ["(~~a~~) and ~b~.", ["a", "b"]],
+  ])("strikes through tilde pairs that flank text: %s", async (source, expected) => {
+    const tree = await parseMarkdown(source, { latexMath: false });
+    expect(struckText(tree)).toEqual(expected);
   });
 });

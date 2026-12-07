@@ -10,8 +10,11 @@ import { startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Daemon Status Auth ===\n");
 
+// Status probes every provider CLI on the daemon's PATH, and the CLI gives the probe 1.5 s.
+// Keep host-installed provider CLIs out so a slow runner cannot time out these checks.
+const emptyPath = await mkdtemp(join(tmpdir(), "paseo status empty path "));
 const daemon = await startTestDaemon({
-  env: { PASEO_PASSWORD: "shared-secret" },
+  env: { PASEO_PASSWORD: "shared-secret", PATH: emptyPath },
 });
 
 try {
@@ -172,6 +175,7 @@ try {
   }
 } finally {
   await daemon.stop();
+  await rm(emptyPath, { recursive: true, force: true });
 }
 
 // POSIX executable probing executes --version; Windows resolves executables differently.

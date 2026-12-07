@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.19.3 - 2026-12-06
+
+### 修复
+
+- 修复两个 Agent 互相等待对方完成时，完成通知反复唤醒彼此的问题 ([#11969](https://github.com/getpaseo/paseo/pull/11969))
+
+## 0.19.2 - 2026-12-05
+
+### 修复
+
+- 修复 OpenCode v2 中在消息中间、带附件或运行中选择的 Skill 被当作字面 `/skill` 文本发送而未加载的问题 ([#12142](https://github.com/getpaseo/paseo/pull/12142))
+- 修复 Codex 中在消息中间、带附件或运行中选择的 Skill 未加载的问题 ([#12143](https://github.com/getpaseo/paseo/pull/12143))
+- 修复桌面端图片附件在多窗口、切换标签页和排队发送追问消息时丢失的问题 ([#12082](https://github.com/getpaseo/paseo/pull/12082))
+
+## 0.19.1 - 2026-12-03
+
+### 变更
+
+- 将 Agent 消息和子 Agent 完成通知的默认行为改为 `steer`，在不支持运行中转向的 Provider 上回退到 `queue` 而不中断当前轮次 ([#11915](https://github.com/getpaseo/paseo/pull/11915))
+
+### 修复
+
+- 修复直接发送 `steer` 或 `interrupt` 消息时清空队列中的消息和完成通知的问题 ([#11915](https://github.com/getpaseo/paseo/pull/11915))
+- 修复排队消息批次在临时派发错误或启动超时后被丢弃而不是保留的问题 ([#11915](https://github.com/getpaseo/paseo/pull/11915))
+- 修复 Claude 将排队的 steer 作为独立轮次执行后，父 Agent 漏收后续完成通知的问题 ([#11872](https://github.com/getpaseo/paseo/pull/11872))
+
 ## 0.19.0 - 2026-12-03
 
 - **对话中切换 Provider**：可将对话切换到其他 Provider 并保留对话内容，对话记录现在存储在主机上。([#11410](https://github.com/getpaseo/paseo/pull/11410))

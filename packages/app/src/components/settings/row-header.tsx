@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View, type AccessibilityState } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -268,6 +268,7 @@ const styles = StyleSheet.create((theme) => ({
   // The button under the row's content; it fills the row, padding included.
   pressTarget: {
     ...StyleSheet.absoluteFill,
+    outlineOffset: -2,
   },
   passThrough: {
     pointerEvents: "none",

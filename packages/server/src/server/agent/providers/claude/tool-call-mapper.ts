@@ -9,6 +9,7 @@ interface MapperParams {
   name: string;
   input?: unknown;
   output?: unknown;
+  toolUseResult?: unknown;
   metadata?: Record<string, unknown>;
 }
 
@@ -23,6 +24,7 @@ const ClaudeRawToolCallSchema = z
     name: z.string().min(1),
     input: z.unknown().optional(),
     output: z.unknown().optional(),
+    toolUseResult: z.unknown().optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
     error: z.unknown().nullable().optional(),
     status: ClaudeToolCallStatusSchema,
@@ -141,7 +143,12 @@ function mapClaudeToolCall(
   const name = toolKind === "speak" ? "speak" : trimmedName;
   const input = raw.input ?? null;
   const output = raw.output ?? null;
-  const detail = deriveClaudeToolDetail(resolveDetailName(toolKind, name), input, output);
+  const detail = deriveClaudeToolDetail({
+    name: resolveDetailName(toolKind, name),
+    input,
+    output,
+    toolUseResult: status === "completed" ? raw.toolUseResult : undefined,
+  });
 
   if (raw.status === "failed") {
     return {

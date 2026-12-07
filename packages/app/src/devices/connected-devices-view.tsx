@@ -6,8 +6,6 @@ import type { TFunction } from "i18next";
 import type {
   DaemonClientsSnapshot,
   DaemonSessionSummary,
-  DaemonSessionTransport,
-  WSClientType,
 } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/messages";
 import type { HostDirectory, HostSummary } from "@getpaseo/protocol/hosts";
@@ -21,10 +19,19 @@ import {
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
+import {
+  formatAppDetail,
+  formatAuthMethodLabel,
+  formatDeviceDetail,
+  formatSessionHint,
+  formatSessionTitle,
+  formatTransportLabel,
+} from "./device-display";
 import { formatConnectedDuration, summarizePermissions } from "./scope-summary";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
+const RELATIVE_TIME_REFRESH_MS = 60_000;
 
 type StatusDotTone = "online" | "warning" | "error" | "offline";
 
@@ -51,6 +58,17 @@ const STATUS_DOTS: Record<StatusDotTone, React.ReactNode> = {
   offline: <StatusDot tone="offline" />,
 };
 
+function useMinuteTick(): number {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, RELATIVE_TIME_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return nowMs;
+}
+
 function ScopePill({ permissions, t }: { permissions: readonly DaemonPermission[]; t: TFunction }) {
   const summary = summarizePermissions(permissions);
   let label: string;
@@ -66,15 +84,23 @@ function ScopePill({ permissions, t }: { permissions: readonly DaemonPermission[
   return <StatusBadge label={label} variant="muted" size="xs" />;
 }
 
-function PermissionPillsRow({
+function AccessDetailRow({
   permissions,
   t,
 }: {
   permissions: readonly DaemonPermission[];
   t: TFunction;
 }) {
+  const summary = summarizePermissions(permissions);
+  if (summary.kind === "full") {
+    return (
+      <SettingsRow label={t("devices.details.access")}>
+        <Text style={styles.nestedValue}>{t("devices.scopes.fullAccess")}</Text>
+      </SettingsRow>
+    );
+  }
   return (
-    <SettingsRow label={t("devices.details.permissions")}>
+    <SettingsRow label={t("devices.details.access")}>
       <View style={styles.scopePills}>
         {permissions.length > 0 ? (
           permissions.map((permission) => (
@@ -88,9 +114,13 @@ function PermissionPillsRow({
   );
 }
 
-function formatDurationLabel(isoTimestamp: string | null | undefined, t: TFunction): string | null {
+function formatDurationLabel(
+  isoTimestamp: string | null | undefined,
+  nowMs: number,
+  t: TFunction,
+): string | null {
   if (!isoTimestamp) return null;
-  const duration = formatConnectedDuration(isoTimestamp);
+  const duration = formatConnectedDuration(isoTimestamp, nowMs);
   if (!duration) return null;
   if (duration.kind === "just_now") return t("devices.time.justNow");
   if (duration.kind === "minutes") return t("devices.time.minutesAgo", { count: duration.count });
@@ -98,77 +128,26 @@ function formatDurationLabel(isoTimestamp: string | null | undefined, t: TFuncti
   return t("devices.time.daysAgo", { count: duration.count });
 }
 
-function formatTransportLabel(
-  transport: DaemonSessionTransport,
-  viaHostName: string | null,
-  t: TFunction,
-): string {
-  switch (transport) {
-    case "local_ipc":
-    case "local":
-      return t("devices.transport.local");
-    case "tailscale":
-      return t("devices.transport.tailscale");
-    case "relay":
-      return t("devices.transport.relay");
-    case "hub":
-      return t("devices.transport.hub");
-    case "via":
-      return viaHostName
-        ? t("devices.transport.via", { host: viaHostName })
-        : t("devices.transport.viaHost");
-    case "direct":
-      return t("devices.transport.direct");
-  }
-}
-
-function formatClientPlatformLabel(
-  clientType: WSClientType,
-  platform: string | null,
-  t: TFunction,
-): string {
-  if (platform === "ios") return "iOS";
-  if (platform === "android") return "Android";
-  if (platform === "macos" || platform === "linux" || platform === "windows") {
-    return t("devices.kind.desktop");
-  }
-  if (clientType === "browser" || platform === "web") return t("devices.kind.web");
-  if (clientType === "mobile") return t("devices.kind.mobile");
-  if (clientType === "hub") return t("devices.kind.hub");
-  if (clientType === "cli") return "CLI";
-  return "MCP";
-}
-
-function formatSessionTitle(session: DaemonSessionSummary, t: TFunction): string {
-  if (session.isCurrentSession) return t("devices.connected.thisDevice");
-  if (session.name) return session.name;
-  return formatClientPlatformLabel(session.clientType, session.platform, t);
-}
-
-function formatSessionHint(
-  session: DaemonSessionSummary,
-  viaHostName: string | null,
-  t: TFunction,
-): string {
-  const transport = formatTransportLabel(session.transport, viaHostName, t);
-  const platform = formatClientPlatformLabel(session.clientType, session.platform, t);
-  const detail = session.appVersion ? `${platform} ${session.appVersion}` : platform;
-  return detail === transport ? transport : `${transport} · ${detail}`;
-}
-
 function ConnectedClientRow({
   session,
   viaHostName,
+  nowMs,
 }: {
   session: DaemonSessionSummary;
   viaHostName: string | null;
+  nowMs: number;
 }) {
   const { t } = useTranslation();
-  const tone: StatusDotTone = session.socketCount > 0 ? "online" : "warning";
-  const connectedLabel = formatDurationLabel(session.connectedAt, t);
+  const isReconnecting = session.socketCount === 0;
+  const tone: StatusDotTone = isReconnecting ? "warning" : "online";
+  const deviceDetail = formatDeviceDetail(session);
+  const appDetail = formatAppDetail(session, t);
+  const connectionLabel = formatTransportLabel(session.transport, viaHostName, t);
+  const authLabel = formatAuthMethodLabel(session.authMethod, t);
+  const connectedLabel = formatDurationLabel(session.connectedAt, nowMs, t);
   const trailing = useMemo(
-    () => <ScopePill permissions={session.permissions} t={t} />,
-    [session.permissions, t],
+    () => (isReconnecting ? undefined : <ScopePill permissions={session.permissions} t={t} />),
+    [isReconnecting, session.permissions, t],
   );
 
   return (
@@ -176,18 +155,35 @@ function ConnectedClientRow({
       label={formatSessionTitle(session, t)}
       leading={STATUS_DOTS[tone]}
       hint={formatSessionHint(session, viaHostName, t)}
+      summary={isReconnecting ? t("devices.status.reconnecting") : undefined}
       trailing={trailing}
       testID={`devices-client-${session.sessionId}`}
     >
-      <PermissionPillsRow permissions={session.permissions} t={t} />
+      {deviceDetail ? (
+        <SettingsRow label={t("devices.details.device")}>
+          <Text style={styles.nestedValue}>{deviceDetail}</Text>
+        </SettingsRow>
+      ) : null}
+      <SettingsRow label={t("devices.details.app")}>
+        <Text style={styles.nestedValue}>{appDetail}</Text>
+      </SettingsRow>
+      <SettingsRow label={t("devices.details.connection")}>
+        <Text style={styles.nestedValue}>{connectionLabel}</Text>
+      </SettingsRow>
+      {session.remoteIp ? (
+        <SettingsRow label={t("devices.details.ipAddress")}>
+          <Text style={styles.nestedMonoValue}>{session.remoteIp}</Text>
+        </SettingsRow>
+      ) : null}
+      {authLabel ? (
+        <SettingsRow label={t("devices.details.auth")}>
+          <Text style={styles.nestedValue}>{authLabel}</Text>
+        </SettingsRow>
+      ) : null}
+      <AccessDetailRow permissions={session.permissions} t={t} />
       {connectedLabel ? (
         <SettingsRow label={t("devices.details.connected")}>
           <Text style={styles.nestedValue}>{connectedLabel}</Text>
-        </SettingsRow>
-      ) : null}
-      {session.socketCount === 0 ? (
-        <SettingsRow label={t("devices.details.status")}>
-          <Text style={styles.nestedValue}>{t("devices.status.reconnecting")}</Text>
         </SettingsRow>
       ) : null}
     </SettingsCollapsibleRow>
@@ -197,22 +193,25 @@ function ConnectedClientRow({
 function InboundDaemonRow({
   daemon,
   routedSessions,
+  nowMs,
 }: {
   daemon: DaemonSessionSummary;
   routedSessions: readonly DaemonSessionSummary[];
+  nowMs: number;
 }) {
   const { t } = useTranslation();
-  const tone: StatusDotTone = daemon.socketCount > 0 ? "online" : "warning";
+  const isReconnecting = daemon.socketCount === 0;
+  const tone: StatusDotTone = isReconnecting ? "warning" : "online";
   const label = daemon.name ?? t("devices.hosts.unnamed");
   const transport = formatTransportLabel(daemon.transport, null, t);
   const hintParts = [t("devices.hosts.inbound"), transport];
   if (routedSessions.length > 0) {
     hintParts.push(t("devices.hosts.routedCount", { count: routedSessions.length }));
   }
-  const connectedLabel = formatDurationLabel(daemon.connectedAt, t);
+  const connectedLabel = formatDurationLabel(daemon.connectedAt, nowMs, t);
   const trailing = useMemo(
-    () => <ScopePill permissions={daemon.permissions} t={t} />,
-    [daemon.permissions, t],
+    () => (isReconnecting ? undefined : <ScopePill permissions={daemon.permissions} t={t} />),
+    [daemon.permissions, isReconnecting, t],
   );
 
   return (
@@ -220,10 +219,11 @@ function InboundDaemonRow({
       label={label}
       leading={STATUS_DOTS[tone]}
       hint={hintParts.join(" · ")}
+      summary={isReconnecting ? t("devices.status.reconnecting") : undefined}
       trailing={trailing}
       testID={`devices-inbound-host-${daemon.sessionId}`}
     >
-      <PermissionPillsRow permissions={daemon.permissions} t={t} />
+      <AccessDetailRow permissions={daemon.permissions} t={t} />
       {routedSessions.map((routed) => (
         <SettingsRow
           key={routed.sessionId}
@@ -233,6 +233,11 @@ function InboundDaemonRow({
           <ScopePill permissions={routed.permissions} t={t} />
         </SettingsRow>
       ))}
+      {daemon.remoteIp ? (
+        <SettingsRow label={t("devices.details.ipAddress")}>
+          <Text style={styles.nestedMonoValue}>{daemon.remoteIp}</Text>
+        </SettingsRow>
+      ) : null}
       {daemon.appVersion ? (
         <SettingsRow label={t("devices.details.version")}>
           <Text style={styles.nestedValue}>{daemon.appVersion}</Text>
@@ -241,11 +246,6 @@ function InboundDaemonRow({
       {connectedLabel ? (
         <SettingsRow label={t("devices.details.connected")}>
           <Text style={styles.nestedValue}>{connectedLabel}</Text>
-        </SettingsRow>
-      ) : null}
-      {daemon.socketCount === 0 ? (
-        <SettingsRow label={t("devices.details.status")}>
-          <Text style={styles.nestedValue}>{t("devices.status.reconnecting")}</Text>
         </SettingsRow>
       ) : null}
     </SettingsCollapsibleRow>
@@ -281,13 +281,13 @@ function outboundHostStatusLabel(status: HostSummary["status"], t: TFunction): s
   }
 }
 
-function OutboundHostRow({ host }: { host: HostSummary }) {
+function OutboundHostRow({ host, nowMs }: { host: HostSummary; nowMs: number }) {
   const { t } = useTranslation();
   const tone = outboundHostTone(host.status);
   const label = host.label ?? host.serverId ?? host.targetDescription;
   const hintParts = [t("devices.hosts.outbound"), host.targetDescription];
   const statusSummary = outboundHostStatusLabel(host.status, t);
-  const connectedLabel = formatDurationLabel(host.connectedAt ?? host.lastOnlineAt, t);
+  const connectedLabel = formatDurationLabel(host.connectedAt ?? host.lastOnlineAt, nowMs, t);
   const trailing = useMemo(
     () =>
       host.status === "online" && host.permissions ? (
@@ -306,7 +306,7 @@ function OutboundHostRow({ host }: { host: HostSummary }) {
       trailing={trailing}
       testID={`devices-outbound-host-${host.registrationId}`}
     >
-      {host.permissions ? <PermissionPillsRow permissions={host.permissions} t={t} /> : null}
+      {host.permissions ? <AccessDetailRow permissions={host.permissions} t={t} /> : null}
       {host.error ? (
         <SettingsRow label={t("devices.details.error")}>
           <Text style={styles.nestedError}>{host.error.message}</Text>
@@ -428,6 +428,7 @@ function ConnectedClientsCardBody({
   clientsState,
   connectedClients,
   hostNameBySessionId,
+  nowMs,
 }: {
   isOnline: boolean;
   hasServerInfo: boolean;
@@ -436,6 +437,7 @@ function ConnectedClientsCardBody({
   clientsState: ConnectedClientsLoadState;
   connectedClients: readonly DaemonSessionSummary[];
   hostNameBySessionId: ReadonlyMap<string, string | null>;
+  nowMs: number;
 }) {
   const { t } = useTranslation();
   const updateLink = useMemo(
@@ -486,6 +488,7 @@ function ConnectedClientsCardBody({
           viaHostName={
             entry.viaSessionId ? (hostNameBySessionId.get(entry.viaSessionId) ?? null) : null
           }
+          nowMs={nowMs}
         />
       ))}
     </>
@@ -562,6 +565,7 @@ function DevicesAccessSection({
 
 export function ConnectedDevicesView({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
+  const nowMs = useMinuteTick();
   const connectionStatus = useHostRuntimeSnapshot(serverId)?.connectionStatus;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
 
@@ -620,6 +624,7 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
             clientsState={clientsState}
             connectedClients={connectedClients}
             hostNameBySessionId={hostNameBySessionId}
+            nowMs={nowMs}
           />
         </SettingsCard>
       </SettingsSection>
@@ -632,10 +637,11 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
                 key={daemon.sessionId}
                 daemon={daemon}
                 routedSessions={routedByHostSessionId.get(daemon.sessionId) ?? EMPTY_SESSIONS}
+                nowMs={nowMs}
               />
             ))}
             {outboundHosts.map((host) => (
-              <OutboundHostRow key={host.registrationId} host={host} />
+              <OutboundHostRow key={host.registrationId} host={host} nowMs={nowMs} />
             ))}
           </SettingsCard>
         </SettingsSection>
@@ -675,6 +681,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   nestedValue: {
     fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  nestedMonoValue: {
+    fontSize: theme.fontSize.sm,
+    fontFamily: theme.fontFamily.mono,
     color: theme.colors.foregroundMuted,
   },
   nestedError: {

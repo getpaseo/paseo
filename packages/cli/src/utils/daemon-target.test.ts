@@ -3,6 +3,7 @@ import { test, expect } from "vitest";
 import { selectDaemonTarget, describeDaemonTarget } from "./daemon-target.js";
 import {
   resolveDaemonCredential,
+  defaultConnectTimeout,
   resolveClientPaseoHome,
   buildDaemonConnectionCommandError,
 } from "./client.js";
@@ -19,6 +20,15 @@ test("explicit selectors win over both environment selectors", () => {
   });
   expect(() => selectDaemonTarget({}, env)).toThrow();
   expect(() => selectDaemonTarget({ home: "/tmp/b", host: "chosen:23456" }, {})).toThrow();
+});
+
+test("slow relay connections get the full handshake budget, including status probes", () => {
+  const relay = { kind: "endpoint", host: "relay://relay.example:443/srv?key=key" } as const;
+  const direct = { kind: "endpoint", host: "127.0.0.1:6767" } as const;
+  expect(defaultConnectTimeout(relay)).toBe(90_000);
+  expect(defaultConnectTimeout(relay, 1_500)).toBe(90_000);
+  expect(defaultConnectTimeout(direct)).toBe(15_000);
+  expect(defaultConnectTimeout(direct, 1_500)).toBe(1_500);
 });
 
 test("endpoint connections resolve local credentials from PASEO_HOME", () => {

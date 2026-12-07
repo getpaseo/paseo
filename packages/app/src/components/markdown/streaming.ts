@@ -2,6 +2,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { Nodes, Root } from "mdast";
+import { findBlockMathSpans } from "./math";
 
 export {
   createStreamingMarkdownStabilizer,
@@ -80,12 +81,24 @@ export function createStreamingMarkdownSplitter(
       partStarts = [0];
       return;
     }
+    const mathSpans = findBlockMathSpans(open);
     let settled = 0;
     for (let index = 0; index < tree.children.length - 1; index++) {
       if (needsDocumentContext(tree.children[index])) break;
       // mdast starts some nodes after their indentation; the next parser needs it too.
       const nextStart = tree.children[index + 1].position!.start.offset!;
-      settled = open.lastIndexOf("\n", nextStart - 1) + 1;
+      const splitAt = open.lastIndexOf("\n", nextStart - 1) + 1;
+      let crossesMath = false;
+      let insideUnclosedMath = false;
+      for (const span of mathSpans) {
+        if (splitAt > span.start && splitAt < span.end) {
+          crossesMath = true;
+          if (span.end === Number.POSITIVE_INFINITY) insideUnclosedMath = true;
+          break;
+        }
+      }
+      if (insideUnclosedMath) break;
+      if (!crossesMath) settled = splitAt;
     }
     if (settled === 0) return;
     if (boundary - partStarts[partStarts.length - 1] >= HEAD_PART_LENGTH) partStarts.push(boundary);
