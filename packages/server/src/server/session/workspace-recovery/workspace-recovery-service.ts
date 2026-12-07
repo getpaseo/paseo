@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 
-import { resolveRepositoryDefaultBranch } from "../../../utils/checkout-git.js";
+import {
+  resolveRepositoryDefaultBaseRef,
+  resolveBaseRefInput,
+  refreshRemoteBaseRef,
+} from "../../../utils/worktree-base-ref.js";
 import { runWithRepositoryRoot } from "../../../utils/git-repository-discovery.js";
 import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
@@ -199,7 +203,7 @@ export function createWorkspaceRecoveryService(deps: {
       source = {
         kind: "restore",
         branchName: checkout.branch,
-        baseRef: workspace.baseBranch,
+        baseRef: await resolveRestoredBranchBase(sourceRepoRoot, workspace.baseBranch),
       };
     } else if (checkout.kind === "commit") {
       source = {
@@ -323,17 +327,19 @@ export function createWorkspaceRecoveryService(deps: {
         paseoHome: deps.paseoHome,
         worktreesBaseRoot: deps.worktreesRoot,
         worktreeManagers: deps.worktreeManagers,
-        run: () =>
-          deps.worktreeManagers!.restoreWorktree(
+        run: async () => {
+          if (source.kind !== "restore") await refreshRemoteBaseRef(sourceRepoRoot, source.baseRef);
+          return deps.worktreeManagers!.restoreWorktree(
             {
               repoRoot: sourceRepoRoot,
               path: previousWorktreePath,
               target: restoreTargetFromWorktreeSource(source),
-              baseRef: workspace.baseBranch,
+              baseRef: source.baseRef ?? null,
               untrusted,
             },
             { preferredPluginId: managerPluginId },
-          ),
+          );
+        },
         verifyValidatedPath: (validatedPath, pluginId) => {
           if (!createRealpathAwarePathMatcher(previousWorktreePath)(validatedPath)) {
             throw new WorktreeRequestError({
@@ -377,16 +383,23 @@ function restoreTargetFromWorktreeSource(
   return { type: "from-base", branch: source.branchName, baseRef: source.baseRef };
 }
 
+async function resolveRestoredBranchBase(
+  repoRoot: string,
+  recordedBase: string | null,
+): Promise<string | null> {
+  if (!recordedBase || recordedBase.startsWith("refs/")) return recordedBase;
+  return resolveBaseRefInput(repoRoot, recordedBase).catch(() => recordedBase);
+}
+
 async function resolveRecoveryBase(repoRoot: string, recordedBase: string | null): Promise<string> {
   if (recordedBase) {
     try {
-      await runGitCommand(["rev-parse", "--verify", `${recordedBase}^{commit}`], { cwd: repoRoot });
-      return recordedBase;
+      return await resolveBaseRefInput(repoRoot, recordedBase);
     } catch {
       // The saved base was removed; use the repository default for continued work.
     }
   }
-  const defaultBranch = await resolveRepositoryDefaultBranch(repoRoot);
+  const defaultBranch = await resolveRepositoryDefaultBaseRef(repoRoot);
   if (!defaultBranch) {
     throw new WorktreeRequestError({
       code: "unknown",

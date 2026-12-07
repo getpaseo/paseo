@@ -137,13 +137,17 @@ function connection(
   };
 }
 
-test("a plain client advertises every protocol capability and no browser host", async () => {
+test("a plain client advertises every protocol capability and no host-owned capabilities", async () => {
   const h = connection();
   try {
     const ready = h.client.connect();
     h.open();
     await ready;
-    const { browserHost: _browser, ...protocolCapabilities } = CLIENT_CAPS;
+    const {
+      browserHost: _browser,
+      frameCodecs: _frameCodecs,
+      ...protocolCapabilities
+    } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0].capabilities).toEqual(
@@ -205,6 +209,37 @@ test("SDK subscribers receive timeline replacement instead of silently losing hi
       payload: { agentId: "agent", epoch: "next", subscriptionId: off.subscriptionId },
     });
     expect(received).toEqual([{ agentId: "agent", event: { type: "replacement", epoch: "next" } }]);
+    off();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("SDK subscribers receive a conversation rewind as a retired range", async () => {
+  const { createPaseoApi } = await import("./index");
+  const h = connection();
+  const received: unknown[] = [];
+  try {
+    const ready = h.client.connect();
+    h.open();
+    await ready;
+    const off = createPaseoApi(h.client)
+      .agents.ref("agent")
+      .timeline.subscribe((event) => received.push(event));
+    await off.ready;
+    h.receive({
+      type: "agent.timeline.rewind",
+      payload: {
+        agentId: "agent",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+        subscriptionId: off.subscriptionId,
+      },
+    });
+    expect(received).toEqual([
+      { agentId: "agent", event: { type: "rewind", epoch: "epoch-1", seq: 12, retireFromSeq: 7 } },
+    ]);
     off();
   } finally {
     await h.client.close();

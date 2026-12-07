@@ -1,8 +1,14 @@
-// Drops an upstream "Vendor: " prefix ("OpenAI: GPT-5.5"). A colon inside parentheses or after a
-// comma belongs to the model name ("DeepSeek V4 (ctx: 128k)"), so it is kept.
+// Drops an upstream "Vendor: " prefix ("OpenAI: GPT-5.5"). Keep separators inside
+// model names such as "DeepSeek V4 (ctx: 128k)" and "Qwen3.8-27B [CI: 68.1]".
 function stripVendorPrefix(label: string): string {
   const vendorSeparatorIndex = label.indexOf(": ");
-  if (vendorSeparatorIndex === -1 || /[(),]/.test(label.slice(0, vendorSeparatorIndex))) {
+  if (vendorSeparatorIndex === -1) {
+    return label;
+  }
+
+  const prefix = label.slice(0, vendorSeparatorIndex);
+  const insideBrackets = prefix.lastIndexOf("[") > prefix.lastIndexOf("]");
+  if (insideBrackets || /[(),]/.test(prefix)) {
     return label;
   }
   return label.slice(vendorSeparatorIndex + 2).trim();

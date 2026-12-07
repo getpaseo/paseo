@@ -10,7 +10,7 @@ import { projectTimelineRows, selectItemsByProjectedLimit } from "./timeline-pro
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
 const MAX_TOOL_SUMMARY_CHARS = 200;
-const MAX_FORK_CONTEXT_CHARS = 100_000;
+export const MAX_FORK_CONTEXT_CHARS = 100_000;
 const MAX_FORK_METADATA_CHARS = 1_000;
 const FORK_HISTORY_OMITTED = "[Earlier chat history omitted]\n";
 // A fork copies only these kinds.
@@ -27,7 +27,7 @@ interface ActivityCuratorOptions {
   includeExternalToolInput?: boolean;
 }
 
-interface ActivityEntry {
+export interface ActivityEntry {
   text: string;
 }
 
@@ -87,7 +87,9 @@ function inputFromUnknownDetail(
   return detail.type === "unknown" ? detail.input : undefined;
 }
 
-function projectForCuration(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
+export function projectAgentActivityItems(
+  items: readonly AgentTimelineItem[],
+): AgentTimelineItem[] {
   const rows = items.map((item, index) => ({
     seq: index + 1,
     timestamp: "",
@@ -151,7 +153,7 @@ function appendToolCallEntries(
     appendBody(entries, call.detail.text);
 }
 
-function curateProjectedActivityEntries(
+export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
@@ -192,7 +194,13 @@ function curateProjectedActivityEntries(
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;
       case "compaction":
-        entries.push(activityEntry("[Compacted]"));
+        // A compaction opens a marker when it starts and closes it when it ends.
+        if (item.status === "completed") entries.push(activityEntry("[Compacted]"));
+        break;
+      case "provider_switch":
+        entries.push(
+          activityEntry(`[Switched provider: ${item.fromProvider} -> ${item.toProvider}]`),
+        );
         break;
     }
   }
@@ -204,7 +212,7 @@ function curateAgentActivityEntries(
   timeline: AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
-  const collapsed = projectForCuration(timeline);
+  const collapsed = projectAgentActivityItems(timeline);
   return curateProjectedActivityEntries(collapsed, options);
 }
 
