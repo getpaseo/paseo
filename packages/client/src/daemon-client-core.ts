@@ -161,6 +161,7 @@ import type {
   PaseoConfigRevision,
   WorkspaceCreateRequest,
   WorkspaceRecoveryState,
+  ArchivedWorkspacePayload,
   PluginListItem,
   PluginLogEntry,
   PluginSourceStatusItem,
@@ -4261,6 +4262,24 @@ export class DaemonClientCore {
         },
       });
     return payload.state;
+  }
+
+  /** Latest archive first. Gate on `server_info.features.workspaceArchiveList`. */
+  async listArchivedWorkspaces(
+    options: {
+      limit: number;
+      query?: string;
+      workspaceId?: string;
+      includeBackground?: boolean;
+    },
+    requestId?: string,
+  ): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.list.response">({
+        requestId,
+        message: { type: "workspace.archive.list.request", ...options },
+      });
+    return { workspaces: payload.workspaces, hasMore: payload.hasMore };
   }
 
   async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {
