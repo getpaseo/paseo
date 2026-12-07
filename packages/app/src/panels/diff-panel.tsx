@@ -153,6 +153,7 @@ function ChangesPanel() {
 function CommitDiffPanel() {
   const { t } = useTranslation();
   const { serverId, workspaceId, target } = usePaneContext();
+  const isActive = useRetainedPanelActive();
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
@@ -182,7 +183,7 @@ function CommitDiffPanel() {
     body = <PanelState message={t("workspace.tabs.loading")} testID="commit-diff-loading" />;
   } else if (files.length === 0) {
     body = <PanelState message={t("panels.diff.empty")} testID="commit-diff-empty" />;
-  } else {
+  } else if (isActive) {
     body = (
       <DiffDocument
         files={files}
@@ -190,6 +191,8 @@ function CommitDiffPanel() {
         mode={mode}
       />
     );
+  } else {
+    body = null;
   }
 
   return (
