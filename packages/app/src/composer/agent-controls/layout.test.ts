@@ -39,6 +39,11 @@ describe("composer control layout", () => {
       foldControls: true,
       showModelLabel: true,
     });
+    expect(resolveComposerControlPresentation("compactTight")).toMatchObject({
+      showProfileLabel: false,
+      foldControls: true,
+      showModelLabel: true,
+    });
     expect(resolveComposerControlPresentation("iconOnly")).toMatchObject({
       showProfileLabel: false,
       foldControls: true,
@@ -74,7 +79,7 @@ describe("composer control layout", () => {
     ).toBe("condensed");
 
     // An active profile pill reserves its own control width in full/condensed floors (label capped
-    // at 96px) and collapses to an icon-only slot in tight/compact floors.
+    // at 120px) and collapses to an icon-only slot in tight/compactTight floors.
     expect(
       resolveComposerControlDensity({
         availableWidth: 420,
@@ -85,10 +90,10 @@ describe("composer control layout", () => {
     ).toBe("condensed");
     expect(
       resolveComposerControlDensity({
-        availableWidth: 570,
+        availableWidth: 600,
         currentDensity: "full",
         geometry: POINTER,
-        controls: { ...controls, profileLabel: "Very Long Agent Profile Name That Caps At 96px" },
+        controls: { ...controls, profileLabel: "Very Long Agent Profile Name That Caps At 120px" },
       }),
     ).toBe("full");
     expect(
@@ -406,6 +411,56 @@ describe("composer control layout", () => {
     // The thinking label is not budgeted: it gives way before the model family label does.
     expect(resolveComposerControlDensity({ ...input, availableWidth: 96 })).toBe("compact");
     expect(resolveComposerControlDensity({ ...input, availableWidth: 64 })).toBe("iconOnly");
+  });
+
+  it("collapses a compact composer's profile label to its icon before squeezing the model label", () => {
+    const pickPresentation = (availableWidth: number, profileLabel: string) =>
+      resolveComposerControlPresentation(
+        resolveComposerControlDensity({
+          availableWidth,
+          currentDensity: "compact",
+          geometry: TOUCH,
+          minimumDensity: "compact",
+          controls: {
+            hasModel: true,
+            hasThinking: true,
+            hasMode: true,
+            features: [],
+            profileLabel,
+            fontScale: 1,
+            pluginItemsWidth: 0,
+          },
+        }),
+      );
+
+    // Wide folded toolbar (~480px+): both profile and model labels fit.
+    expect(pickPresentation(289, "Team Lead")).toMatchObject({
+      foldControls: true,
+      showProfileLabel: true,
+      showModelLabel: true,
+    });
+
+    // Portrait phone (~390px -> 199px toolbar, ~360px -> 169px toolbar): profile drops to its
+    // icon while the model keeps its label.
+    for (const profileLabel of ["Team Lead", "Senior Frontend Reviewer"]) {
+      expect(pickPresentation(199, profileLabel)).toMatchObject({
+        foldControls: true,
+        showProfileLabel: false,
+        showModelLabel: true,
+      });
+      expect(pickPresentation(169, profileLabel)).toMatchObject({
+        foldControls: true,
+        showProfileLabel: false,
+        showModelLabel: true,
+      });
+    }
+
+    // Narrowest phone (~320px -> 129px toolbar): both drop to icons so neither clips offscreen.
+    expect(pickPresentation(120, "Senior Frontend Reviewer")).toMatchObject({
+      foldControls: true,
+      showProfileLabel: false,
+      showModelLabel: false,
+    });
   });
 });
 

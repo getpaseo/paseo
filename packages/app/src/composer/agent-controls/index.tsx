@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
@@ -84,7 +84,9 @@ import {
   resolveComposerControlDensity,
   resolveComposerControlPresentation,
   type ComposerControlDensity,
+  type ComposerControlPresence,
   type ComposerControlPresentation,
+  type ComposerToolbarGeometry,
 } from "@/composer/agent-controls/layout";
 import { ComposerControlLayoutProvider } from "@/composer/agent-controls/layout-context";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
@@ -478,12 +480,31 @@ function densityFolds(density: ComposerControlDensity): boolean {
   return resolveComposerControlPresentation(density).foldControls;
 }
 
+/** Attach button + trailing actions + composer horizontal margins on compact toolbars. */
+const COMPACT_TOOLBAR_CHROME_RESERVED_WIDTH = 195;
+
+function resolveCompactFallbackDensity(input: {
+  viewportWidth: number;
+  controls: ComposerControlPresence;
+  geometry: ComposerToolbarGeometry;
+}): ComposerControlDensity {
+  if (input.viewportWidth <= 0) return "compact";
+  return resolveComposerControlDensity({
+    availableWidth: Math.max(0, input.viewportWidth - COMPACT_TOOLBAR_CHROME_RESERVED_WIDTH),
+    currentDensity: "compact",
+    controls: input.controls,
+    geometry: input.geometry,
+    minimumDensity: "compact",
+  });
+}
+
 function resolveEffectiveControlDensity(input: {
   density: ComposerControlDensity;
   isCompact: boolean;
+  compactFallbackDensity: ComposerControlDensity;
 }): ComposerControlDensity {
   if (input.isCompact && !densityFolds(input.density)) {
-    return "compact";
+    return input.compactFallbackDensity;
   }
   return input.density;
 }
@@ -545,13 +566,9 @@ function ControlledAgentControls({
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [openSelector, setOpenSelector] = useState<string | null>(null);
   useAgentModeCycleShortcut(modeControl);
-  // A compact composer always folds its controls into the model sheet; the width budget only
-  // decides whether the model keeps its label.
+  // A compact composer always folds its controls into the model sheet; the width budget decides
+  // whether the profile and model keep their labels.
   const minimumDensity: ComposerControlDensity = isCompact ? "compact" : "full";
-  const initialDensity = minimumDensity;
-  const [density, setDensity] = useState<ComposerControlDensity>(initialDensity);
-  const densityRef = useRef<ComposerControlDensity>(initialDensity);
-  const availableWidthRef = useRef(0);
 
   const canSelectModel = Boolean(onSelectModel);
   const canSelectThinking = Boolean(
@@ -604,10 +621,29 @@ function ControlledAgentControls({
       profileLabel,
     ],
   );
+  const compactFallbackDensity = useMemo(
+    () =>
+      resolveCompactFallbackDensity({
+        viewportWidth,
+        controls: controlPresence,
+        geometry: toolbarGeometry,
+      }),
+    [controlPresence, toolbarGeometry, viewportWidth],
+  );
+  const initialDensity: ComposerControlDensity = isCompact
+    ? compactFallbackDensity
+    : minimumDensity;
+  const [density, setDensity] = useState<ComposerControlDensity>(initialDensity);
+  const densityRef = useRef<ComposerControlDensity>(initialDensity);
+  const availableWidthRef = useRef(0);
   // When a mounted composer enters compact mode across a viewport resize, fold synchronously on
   // the same render so the desktop model selector never flashes or intercepts a click/shortcut
   // before `updateDensityForWidth` commits.
-  const effectiveDensity = resolveEffectiveControlDensity({ density, isCompact });
+  const effectiveDensity = resolveEffectiveControlDensity({
+    density,
+    isCompact,
+    compactFallbackDensity,
+  });
   const presentation = useMemo(
     () => resolveComposerControlPresentation(effectiveDensity),
     [effectiveDensity],
@@ -652,7 +688,7 @@ function ControlledAgentControls({
     [updateDensityForWidth],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (availableWidthRef.current > 0) {
       updateDensityForWidth(availableWidthRef.current);
     }

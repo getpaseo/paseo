@@ -283,10 +283,10 @@ export const en = {
       selectWithValue: "Select agent mode ({{value}})",
     },
     profile: {
-      title: "Profile",
-      searchPlaceholder: "Search profiles...",
+      title: "Agent profile",
+      searchPlaceholder: "Search agent profiles...",
       selectWithValue: "Select agent profile ({{value}})",
-      empty: "No saved profiles",
+      empty: "No saved agent profiles",
     },
     sheet: {
       title: "Agent settings",
@@ -295,7 +295,7 @@ export const en = {
       thinking: "Thinking mode",
       model: "Change model",
       mode: "Change mode",
-      profile: "Change profile",
+      profile: "Change agent profile",
     },
   },
   agentStream: {

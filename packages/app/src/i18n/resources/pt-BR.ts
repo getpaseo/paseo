@@ -286,10 +286,10 @@ export const ptBR: TranslationResources = {
       selectWithValue: "Selecionar modo do agente ({{value}})",
     },
     profile: {
-      title: "Perfil",
-      searchPlaceholder: "Buscar perfis...",
+      title: "Perfil do agente",
+      searchPlaceholder: "Buscar perfis do agente...",
       selectWithValue: "Selecionar perfil do agente ({{value}})",
-      empty: "Nenhum perfil salvo",
+      empty: "Nenhum perfil do agente salvo",
     },
     sheet: {
       title: "Configurações do agente",
@@ -298,7 +298,7 @@ export const ptBR: TranslationResources = {
       thinking: "Modo de raciocínio",
       model: "Alterar modelo",
       mode: "Alterar modo de permissão",
-      profile: "Alterar perfil",
+      profile: "Alterar perfil do agente",
     },
   },
   agentStream: {

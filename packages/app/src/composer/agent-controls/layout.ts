@@ -9,16 +9,25 @@ import {
 
 /**
  * How much of the toolbar shows, widest first. Each step drops something before the next:
- * carets and labels, then the mode label, then the thinking, mode and feature controls fold into
- * the model control's sheet (`compact`, the phone toolbar), then the model's own label.
+ * carets and labels, then the mode and profile labels, then the thinking, mode and feature controls
+ * fold into the model control's sheet (`compact` when both profile and model labels fit,
+ * `compactTight` on phones where the profile collapses to its icon so the model keeps its family
+ * label), then the model's own label (`iconOnly`).
  */
-export type ComposerControlDensity = "full" | "condensed" | "tight" | "compact" | "iconOnly";
+export type ComposerControlDensity =
+  | "full"
+  | "condensed"
+  | "tight"
+  | "compact"
+  | "compactTight"
+  | "iconOnly";
 
 const DENSITY_LADDER: readonly ComposerControlDensity[] = [
   "full",
   "condensed",
   "tight",
   "compact",
+  "compactTight",
   "iconOnly",
 ];
 
@@ -77,11 +86,25 @@ export function composerToolbarGeometry(sizing: ControlSizing): ComposerToolbarG
 const DENSITY_HYSTERESIS = 12;
 /** The model label's narrowest useful width: enough for the model family, such as "GPT-6…". */
 const MODEL_FAMILY_LABEL_WIDTH = 56;
-/** Max label width budgeted for an active profile pill in full/condensed toolbar floors. */
-const MAX_PROFILE_LABEL_BUDGET = 96;
+/**
+ * Model label width required before unfolding a profile text label beside it in the compact
+ * toolbar, so two-word model names ("Ten second…", "Claude Sonnet…") survive word truncation.
+ */
+const COMPACT_MODEL_WITH_PROFILE_LABEL_WIDTH = 92;
+/** Shared max width (px) for the profile pill's text label in both layout budgeting and styles. */
+export const MAX_PROFILE_TOOLBAR_LABEL_WIDTH = 120;
+const PROFILE_LABEL_CHAR_WIDTH = 9;
+const MIN_FOLDED_CONTROL_GAP = 4;
 
 function hasActiveProfile(profileLabel: string | null | undefined): boolean {
   return Boolean(profileLabel?.trim());
+}
+
+function estimateProfileLabelWidth(label: string, fontScale: number): number {
+  return (
+    Math.min(MAX_PROFILE_TOOLBAR_LABEL_WIDTH, Array.from(label).length * PROFILE_LABEL_CHAR_WIDTH) *
+    fontScale
+  );
 }
 
 function resolveProfileControlWidth(
@@ -92,7 +115,7 @@ function resolveProfileControlWidth(
 ): number {
   const trimmed = profileLabel?.trim();
   if (!trimmed) return 0;
-  const labelWidth = Math.min(MAX_PROFILE_LABEL_BUDGET, estimateLabelWidth(trimmed, 1)) * fontScale;
+  const labelWidth = estimateProfileLabelWidth(trimmed, fontScale);
   return (
     labelledChrome(geometry) +
     (withCaret ? geometry.iconLabelGap + geometry.caretSize : 0) +
@@ -197,18 +220,44 @@ function resolveTightFloor(
 }
 
 /**
- * One model control carrying the model family label, beside the profile pill when active. Its
- * thinking label is not budgeted: it is the first label to go when the control runs out of room;
- * see `resolveModelTriggerLabels`.
+ * Folded toolbar with both the profile label and a readable two-word model label fitting side by
+ * side. Below this floor, `compactTight` drops the profile label to its icon first so the model
+ * label is never crushed.
  */
 function resolveCompactFloor(
   controls: ComposerControlPresence,
   geometry: ComposerToolbarGeometry,
 ): number {
   const fontScale = normalizedFontScale(controls.fontScale);
+  const chrome = labelledChrome(geometry);
+  if (!hasActiveProfile(controls.profileLabel)) {
+    return chrome + MODEL_FAMILY_LABEL_WIDTH * fontScale;
+  }
+  const profileWidth = resolveProfileControlWidth(
+    controls.profileLabel,
+    fontScale,
+    geometry,
+    false,
+  );
+  const modelWidth = chrome + COMPACT_MODEL_WITH_PROFILE_LABEL_WIDTH * fontScale;
+  const gap = Math.max(MIN_FOLDED_CONTROL_GAP, geometry.controlGap);
+  return profileWidth + gap + modelWidth;
+}
+
+/**
+ * Folded phone toolbar: an icon-only profile button beside the model control carrying at least its
+ * model family label. Its thinking label is not budgeted: it gives way first via
+ * `resolveModelTriggerLabels`.
+ */
+function resolveCompactTightFloor(
+  controls: ComposerControlPresence,
+  geometry: ComposerToolbarGeometry,
+): number {
+  const fontScale = normalizedFontScale(controls.fontScale);
   const modelFloor = labelledChrome(geometry) + MODEL_FAMILY_LABEL_WIDTH * fontScale;
   if (!hasActiveProfile(controls.profileLabel)) return modelFloor;
-  return sumControlWidths([geometry.controlSize, modelFloor], geometry);
+  const gap = Math.max(MIN_FOLDED_CONTROL_GAP, geometry.controlGap);
+  return geometry.controlSize + gap + modelFloor;
 }
 
 function resolveDensityFloor(
@@ -225,6 +274,8 @@ function resolveDensityFloor(
       return resolveTightFloor(controls, geometry);
     case "compact":
       return resolveCompactFloor(controls, geometry);
+    case "compactTight":
+      return resolveCompactTightFloor(controls, geometry);
     case "iconOnly":
       return 0;
   }
@@ -286,6 +337,15 @@ const PRESENTATIONS: Record<ComposerControlDensity, ComposerControlPresentation>
   compact: {
     showCarets: false,
     showProfileLabel: true,
+    showThinkingLabel: true,
+    showModeLabel: false,
+    aggregateFeatures: true,
+    foldControls: true,
+    showModelLabel: true,
+  },
+  compactTight: {
+    showCarets: false,
+    showProfileLabel: false,
     showThinkingLabel: true,
     showModeLabel: false,
     aggregateFeatures: true,

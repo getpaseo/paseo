@@ -16,6 +16,7 @@ import { toolbarContentSlot, toolbarSlot } from "@/components/ui/control-geometr
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ControlTooltipHint } from "@/composer/agent-controls/composer-control";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
+import { MAX_PROFILE_TOOLBAR_LABEL_WIDTH } from "@/composer/agent-controls/layout";
 import { useComposerControlLayout } from "@/composer/agent-controls/layout-context";
 import { getAgentControlHintKey } from "@/composer/agent-controls/utils";
 import { ICON_SIZE } from "@/styles/theme";
@@ -257,10 +258,7 @@ export function AgentProfileControl({
             </ComposerToolbarGlyph>
             {showLabel ? (
               <Text
-                style={[
-                  styles.toolbarValue,
-                  presentation.foldControls && styles.compactToolbarValue,
-                ]}
+                style={styles.toolbarValue}
                 numberOfLines={1}
                 ellipsizeMode="tail"
                 testID="profile-control-label"
@@ -284,7 +282,7 @@ export function AgentProfileControl({
           anchorRef={anchorRef}
           desktopPlacement="top-start"
           desktopMinWidth={360}
-          emptyText={t("agentControls.profile.empty")}
+          emptyText={hasRows ? undefined : t("agentControls.profile.empty")}
           header={sheetHeader}
           renderOption={renderOption}
         />
@@ -310,15 +308,12 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   toolbarValue: {
-    maxWidth: 180,
+    maxWidth: MAX_PROFILE_TOOLBAR_LABEL_WIDTH,
     minWidth: 0,
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
-  },
-  compactToolbarValue: {
-    maxWidth: 96,
   },
   hovered: {
     backgroundColor: theme.colors.surface2,
