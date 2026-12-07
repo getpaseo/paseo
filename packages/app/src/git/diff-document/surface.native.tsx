@@ -282,11 +282,11 @@ export function DiffSurface(props: DiffSurfaceProps) {
   useLayoutEffect(() => {
     const retained = retainHorizontalOffsetsForPaths(
       horizontalOffsets.value,
-      model.files.map((file) => file.path),
+      props.files.map((file) => file.path),
     );
     horizontalOffsets.value = retained;
     syncHorizontalOffsets(retained);
-  }, [horizontalOffsets, model.files, syncHorizontalOffsets]);
+  }, [horizontalOffsets, props.files, syncHorizontalOffsets]);
 
   const mode = props.mode;
   const collapsedFilePaths = props.collapsedFilePaths;
