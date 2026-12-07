@@ -1644,12 +1644,20 @@ describe("ClaudeAgentSession features", () => {
             { toolUseID: approvedCall },
           );
           const [proposal] = session.getPendingPermissions();
-          await session.respondToPermission(
-            proposal!.id,
-            { behavior: "deny", interrupt: true, message: interrupted.content },
-            { deferPlanApproval: true },
-          );
+          const events: AgentStreamEvent[] = [];
+          session.subscribe((event) => events.push(event));
+          const defer = () =>
+            session.respondToPermission(
+              proposal!.id,
+              { behavior: "deny", interrupt: true, message: interrupted.content },
+              { deferPlanApproval: true },
+            );
+          await defer();
           await expect(decision).resolves.toMatchObject({ behavior: "deny", interrupt: true });
+          // Retry after the native callback was released, while the planning turn is still open.
+          await defer();
+          expect(session.getPendingPermissions()).toEqual([proposal]);
+          expect(events.filter(isPermissionResolvedEvent)).toEqual([]);
           await session.interrupt();
           await session.setMode("acceptEdits");
           const launch = session as unknown as { ensureQuery(): Promise<unknown> };

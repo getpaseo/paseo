@@ -19,7 +19,7 @@ export function PlanReviewForm({
   onSubmitSuccess,
 }: {
   permission: PendingPermission;
-  client: DaemonClient | null;
+  client: Pick<DaemonClient, "reviewAgentPlan" | "cancelAgent"> | null;
   isAwaitingReview: boolean;
   isCompact: boolean;
   draft: string;
@@ -30,16 +30,20 @@ export function PlanReviewForm({
   const { t } = useTranslation();
   const [error, setError] = useState<string | null>(null);
   const [submittingAction, setSubmittingAction] = useState<AgentPlanReviewAction | null>(null);
+  const [isStopping, setIsStopping] = useState(false);
   const submitting = useRef(false);
+  const stopping = useRef(false);
   const placeholder = t("agentStream.permission.feedbackPlaceholder");
   const isSubmitting = submittingAction !== null;
+  const isBusy = isSubmitting || isStopping;
   const stale = !isAwaitingReview && !isSubmitting;
   const errorText = error ?? (stale ? t("agentStream.permission.stalePlan") : null);
-  const submitDisabled = isSubmitting || stale || !client || !draft.trim();
+  const submitDisabled = isBusy || stale || !client || !draft.trim();
 
   const submit = useCallback(
     async (action: AgentPlanReviewAction) => {
-      if (submitting.current || !client || !isAwaitingReview || !draft.trim()) return;
+      if (submitting.current || stopping.current || !client || !isAwaitingReview || !draft.trim())
+        return;
       submitting.current = true;
       setSubmittingAction(action);
       setError(null);
@@ -64,8 +68,37 @@ export function PlanReviewForm({
   );
   const requestChanges = useCallback(() => submit("request_changes"), [submit]);
   const implementWithNotes = useCallback(() => submit("implement_with_notes"), [submit]);
-  const cancelButton = (
-    <Button size="sm" variant="ghost" onPress={onClose} disabled={isSubmitting}>
+  const stop = useCallback(async () => {
+    if (!client || !submitting.current || stopping.current) return;
+    stopping.current = true;
+    setIsStopping(true);
+    setError(null);
+    try {
+      await client.cancelAgent(permission.agentId);
+    } catch (failure) {
+      const message =
+        failure instanceof Error ? failure.message : t("agentStream.backgroundWork.stopError");
+      setError((current) => current ?? message);
+    } finally {
+      stopping.current = false;
+      setIsStopping(false);
+    }
+  }, [client, permission.agentId, t]);
+  const exitButton = isBusy ? (
+    <Button
+      size="sm"
+      variant="outline"
+      onPress={stop}
+      disabled={!client}
+      loading={isStopping}
+      accessibilityLabel={t(
+        isStopping ? "composer.cancel.cancelingAgent" : "composer.cancel.stopAgent",
+      )}
+    >
+      {t("composer.cancel.stopAgent")}
+    </Button>
+  ) : (
+    <Button size="sm" variant="ghost" onPress={onClose}>
       {t("common.actions.cancel")}
     </Button>
   );
@@ -77,7 +110,7 @@ export function PlanReviewForm({
         autoFocus
         multiline
         numberOfLines={3}
-        editable={!isSubmitting}
+        editable={!isBusy}
         placeholder={placeholder}
         initialValue={draft}
         onChangeText={onChangeDraft}
@@ -89,7 +122,7 @@ export function PlanReviewForm({
         </Text>
       ) : null}
       <View style={isCompact ? styles.compactActions : styles.actions}>
-        {isCompact ? null : cancelButton}
+        {isCompact ? null : exitButton}
         <Button
           size={isCompact ? "md" : "sm"}
           variant="outline"
@@ -110,7 +143,7 @@ export function PlanReviewForm({
         >
           {t("agentStream.permission.implementWithNotes")}
         </Button>
-        {isCompact ? cancelButton : null}
+        {isCompact ? exitButton : null}
       </View>
     </View>
   );

@@ -3547,6 +3547,8 @@ class ClaudeAgentSession implements AgentSession {
     options?: AgentPermissionResolutionOptions,
   ): Promise<AgentPermissionResult | void> {
     if (this.deferredPlanApproval?.request.id === requestId) {
+      // A retry can arrive before the original planning turn has finished settling.
+      if (options?.deferPlanApproval && response.behavior === "deny") return;
       return this.respondToDeferredPlanApproval(this.deferredPlanApproval, response);
     }
     const pending = this.pendingPermissions.get(requestId);
