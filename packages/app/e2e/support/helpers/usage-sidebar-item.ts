@@ -424,3 +424,17 @@ export async function expectCompactSidebarOpen(page: Page): Promise<void> {
     "true",
   );
 }
+
+/** Starts the drag from the last pixel inside the handle, next to the workspace. */
+export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  await expect(handle).toBeVisible();
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("Sidebar resize handle is not laid out");
+  const y = box.y + box.height / 2;
+
+  await page.mouse.move(Math.ceil(box.x + box.width) - 1, y);
+  await page.mouse.down();
+  await page.mouse.move(targetX, y, { steps: 10 });
+  await page.mouse.up();
+}

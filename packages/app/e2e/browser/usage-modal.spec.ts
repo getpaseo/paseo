@@ -1091,6 +1091,8 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
   await page.clock.install({ time: now });
   await gotoAppShell(page);
   await openCompactSidebar(page);
+  // Playwright's clock also drives the drawer animation. Let it finish before clicking Usage.
+  await page.clock.runFor(500);
   await openUsageFromIcon(page);
 }
 
