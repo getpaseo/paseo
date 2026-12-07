@@ -175,6 +175,9 @@ const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
+const IMPORTABLE_SESSION_LIST_CACHE_TTL_MS = 30_000;
+const IMPORTABLE_SESSION_LIST_CACHE_MAX_ENTRIES = 64;
+const IMPORTABLE_SESSION_LIST_CACHE_SCAN_LIMIT = 500;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
   supportsSessionPersistence: true,
@@ -1261,6 +1264,21 @@ export class AgentManager {
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
+  private readonly importableSessionCache = new Map<
+    string,
+    {
+      sessions: ImportableProviderSession[];
+      scannedLimit: number;
+      expiresAt: number;
+    }
+  >();
+  private readonly inFlightImportableSessionLists = new Map<
+    string,
+    {
+      promise: Promise<ImportableProviderSession[]>;
+      scannedLimit: number;
+    }
+  >();
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly runtimeCleanupIdentities = new WeakMap<
@@ -1361,6 +1379,7 @@ export class AgentManager {
     clients: ProviderClientMap;
     retiredProviders?: readonly AgentProvider[];
   }): void {
+    this.importableSessionCache.clear();
     this.providerEnabled.clear();
     this.providerDefinitions.clear();
     for (const [provider, definition] of Object.entries(input.providerDefinitions)) {
@@ -1798,27 +1817,19 @@ export class AgentManager {
     );
     const providerResults = await Promise.all(
       providerEntries.map(async ([provider, client]) => {
-        const cancellation = new AbortController();
         try {
-          const sessions = await withTimeout(
-            client.listImportableSessions!({
-              signal: cancellation.signal,
-              limit: options?.limit,
-              query: options?.query,
-              scanLimit: options?.scanLimit,
-              cwd: options?.cwd,
-            }),
-            IMPORTABLE_SESSION_LIST_TIMEOUT_MS,
-            `Timed out listing importable sessions for provider '${provider}' after ${IMPORTABLE_SESSION_LIST_TIMEOUT_MS}ms`,
+          const rawSessions = await this.listImportableSessionsForProvider(
+            provider,
+            client,
+            options,
           );
           return {
-            sessions: sessions
+            sessions: rawSessions
               .filter((session) => matchesImportableSessionQuery(session, options?.query))
-              .map((session) => Object.assign(session, { provider })),
+              .map((session) => ({ ...session, provider })),
             error: null,
           };
         } catch (error) {
-          cancellation.abort(error);
           // Some providers read history without a CLI, so only skip when listing needs one.
           if (error instanceof DefaultProviderExecutableNotFoundError) {
             return { sessions: [], error: null };
@@ -1846,6 +1857,92 @@ export class AgentManager {
         .slice(0, limit),
       providerErrors: providerResults.flatMap((result) => (result.error ? [result.error] : [])),
     };
+  }
+
+  private async listImportableSessionsForProvider(
+    provider: AgentProvider,
+    client: AgentClient,
+    options?: ImportablePersistedAgentQueryOptions,
+  ): Promise<ImportableProviderSession[]> {
+    const normalizedQuery = options?.query?.trim().toLowerCase() || "";
+    const useServerQuery = provider === "opencode" && normalizedQuery.length > 0;
+    const cacheKey = useServerQuery
+      ? `${provider}\0${options?.cwd ?? ""}\0q:${normalizedQuery}`
+      : `${provider}\0${options?.cwd ?? ""}`;
+    const requiredLimit = Math.max(options?.scanLimit ?? 0, options?.limit ?? 0, 20);
+    const now = Date.now();
+
+    const cached = this.importableSessionCache.get(cacheKey);
+    if (cached && cached.expiresAt > now && cached.scannedLimit >= requiredLimit) {
+      return cached.sessions;
+    }
+
+    const inFlight = this.inFlightImportableSessionLists.get(cacheKey);
+    if (inFlight && inFlight.scannedLimit >= requiredLimit) {
+      return await inFlight.promise;
+    }
+
+    const fetchLimit = useServerQuery
+      ? requiredLimit
+      : Math.max(requiredLimit, IMPORTABLE_SESSION_LIST_CACHE_SCAN_LIMIT);
+    const cancellation = new AbortController();
+    const promise = (async () => {
+      try {
+        const sessions = await withTimeout(
+          client.listImportableSessions!({
+            signal: cancellation.signal,
+            limit: fetchLimit,
+            query: useServerQuery ? options?.query : undefined,
+            scanLimit: fetchLimit,
+            cwd: options?.cwd,
+          }),
+          IMPORTABLE_SESSION_LIST_TIMEOUT_MS,
+          `Timed out listing importable sessions for provider '${provider}' after ${IMPORTABLE_SESSION_LIST_TIMEOUT_MS}ms`,
+        );
+        this.setImportableSessionCache(cacheKey, {
+          sessions,
+          scannedLimit: fetchLimit,
+          expiresAt: Date.now() + IMPORTABLE_SESSION_LIST_CACHE_TTL_MS,
+        });
+        return sessions;
+      } catch (error) {
+        cancellation.abort(error);
+        throw error;
+      } finally {
+        const current = this.inFlightImportableSessionLists.get(cacheKey);
+        if (current?.promise === promise) {
+          this.inFlightImportableSessionLists.delete(cacheKey);
+        }
+      }
+    })();
+
+    this.inFlightImportableSessionLists.set(cacheKey, { promise, scannedLimit: fetchLimit });
+    return await promise;
+  }
+
+  private setImportableSessionCache(
+    cacheKey: string,
+    entry: {
+      sessions: ImportableProviderSession[];
+      scannedLimit: number;
+      expiresAt: number;
+    },
+  ): void {
+    const now = Date.now();
+    for (const [key, value] of this.importableSessionCache) {
+      if (value.expiresAt <= now) {
+        this.importableSessionCache.delete(key);
+      }
+    }
+    if (this.importableSessionCache.has(cacheKey)) {
+      this.importableSessionCache.delete(cacheKey);
+    } else if (this.importableSessionCache.size >= IMPORTABLE_SESSION_LIST_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.importableSessionCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.importableSessionCache.delete(oldestKey);
+      }
+    }
+    this.importableSessionCache.set(cacheKey, entry);
   }
 
   private isProviderImportable(
