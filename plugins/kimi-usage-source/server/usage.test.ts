@@ -1,12 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discover, discoverSession, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 // The slot the Kimi CLI writes for a login to the global (.ai) deployment.
 const GLOBAL_SLOT = "kimi-code-env-0e4f99c69cc27850";
+
+function homeKey(home: string): string {
+  return createHash("sha256").update(home).digest("hex").slice(0, 16);
+}
 
 function kimiCredentialPath(dir: string, slot = "kimi-code"): string {
   return join(dir, "credentials", `${slot}.json`);
@@ -72,6 +77,7 @@ describe("kimi usage source", () => {
       "KIMI_TOKEN",
       "KIMI_API_KEY",
       "KIMI_CODE_HOME",
+      "KIMI_CODE_HOMES",
       "MINIMAX_API_KEY",
       "MINIMAX_BASE_URL",
     ])
@@ -205,7 +211,7 @@ describe("kimi usage source", () => {
 
     expect(await discover()).toEqual([
       {
-        key: "default",
+        key: homeKey(kimiHome),
         input: {
           store: "file",
           locator: kimiCredentialPath(kimiHome, GLOBAL_SLOT),
@@ -251,14 +257,93 @@ describe("kimi usage source", () => {
 
     expect(accounts).toEqual([
       {
-        key: "default",
+        key: homeKey(selectedHome),
         input: {
           store: "file",
           locator: kimiCredentialPath(selectedHome, GLOBAL_SLOT),
           baseUrl: "https://api.kimi.ai/coding/v1",
         },
       },
+      {
+        key: homeKey(join(homeDir, ".kimi")),
+        label: "kimi",
+        input: {
+          store: "file",
+          locator: kimiCredentialPath(join(homeDir, ".kimi")),
+          baseUrl: "https://api.kimi.com/coding/v1",
+        },
+      },
     ]);
+  });
+
+  it("discovers one account per Kimi Code home", async () => {
+    const defaultHome = join(homeDir, ".kimi-code");
+    const secondHome = join(homeDir, ".kimi-code-b");
+    writeKimiCredentials(defaultHome, "default_home_token");
+    writeKimiCredentials(secondHome, "second_home_token");
+
+    expect(await discover()).toEqual([
+      {
+        key: homeKey(defaultHome),
+        input: {
+          store: "file",
+          locator: kimiCredentialPath(defaultHome),
+          baseUrl: "https://api.kimi.com/coding/v1",
+        },
+      },
+      {
+        key: homeKey(secondHome),
+        label: "kimi-code-b",
+        input: {
+          store: "file",
+          locator: kimiCredentialPath(secondHome),
+          baseUrl: "https://api.kimi.com/coding/v1",
+        },
+      },
+    ]);
+  });
+
+  it("honours KIMI_CODE_HOMES over the default scan", async () => {
+    const defaultHome = join(homeDir, ".kimi-code");
+    writeKimiCredentials(defaultHome, "default_home_token");
+    const altA = join(homeDir, "alt-a");
+    const altB = join(homeDir, "alt-b");
+    writeKimiCredentials(altA, "alt_a_token");
+    writeKimiCredentials(altB, "alt_b_token");
+    process.env.KIMI_CODE_HOMES = [altA, altB].join(delimiter);
+
+    expect(await discover()).toEqual([
+      {
+        key: homeKey(altA),
+        label: "alt-a",
+        input: {
+          store: "file",
+          locator: kimiCredentialPath(altA),
+          baseUrl: "https://api.kimi.com/coding/v1",
+        },
+      },
+      {
+        key: homeKey(altB),
+        label: "alt-b",
+        input: {
+          store: "file",
+          locator: kimiCredentialPath(altB),
+          baseUrl: "https://api.kimi.com/coding/v1",
+        },
+      },
+    ]);
+  });
+
+  it("skips homes without a token and merges duplicate tokens", async () => {
+    const defaultHome = join(homeDir, ".kimi-code");
+    writeKimiCredentials(defaultHome, "shared_token");
+    mkdirSync(join(homeDir, ".kimi-code-empty", "credentials"), { recursive: true });
+    writeKimiCredentials(join(homeDir, ".kimi-code-copy"), "shared_token");
+
+    const accounts = await discover();
+
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.key).toBe(homeKey(defaultHome));
   });
 
   it("asks the user to run kimi when the CLI token has expired", async () => {
@@ -517,7 +602,14 @@ describe("Kimi usage source usage windows", () => {
 
 it("discovery returns a locator when fetch finds kimi credentials", async () => {
   const previous = process.env["KIMI_TOKEN"];
+  const homeDir = mkdtempSync(join(tmpdir(), "usage-locator-"));
+  const previousHome = process.env["HOME"];
+  const previousProfile = process.env["USERPROFILE"];
   try {
+    process.env["HOME"] = homeDir;
+    process.env["USERPROFILE"] = homeDir;
+    delete process.env["KIMI_CODE_HOME"];
+    delete process.env["KIMI_CODE_HOMES"];
     process.env["KIMI_TOKEN"] = "fixture-token";
     let requested = false;
     await fetchFirst(async () => {
@@ -531,6 +623,11 @@ it("discovery returns a locator when fetch finds kimi credentials", async () => 
   } finally {
     if (previous === undefined) delete process.env["KIMI_TOKEN"];
     else process.env["KIMI_TOKEN"] = previous;
+    if (previousHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previousHome;
+    if (previousProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = previousProfile;
+    rmSync(homeDir, { recursive: true, force: true });
   }
 });
 
