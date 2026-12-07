@@ -481,6 +481,12 @@ class ProviderRuntime {
     }
   }
 
+  async rename(persistence: ProviderPersistence, title: string): Promise<void> {
+    const connection = await this.getConnection();
+    if (!connection.capabilities.includes("session.rename")) return;
+    await this.complete({ type: "session.rename", requestId: randomUUID(), persistence, title });
+  }
+
   async archive(persistence: ProviderPersistence): Promise<void> {
     const connection = await this.getConnection();
     if (!connection.capabilities.includes("session.archive")) return;
@@ -1357,6 +1363,10 @@ class PluginAgentClient implements AgentClient {
       persistence,
       ...session.importedHistory(),
     };
+  }
+
+  async renameNativeSession(handle: AgentPersistenceHandle, title: string): Promise<void> {
+    await this.runtime.rename(decodePersistence(handle), title);
   }
 
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {

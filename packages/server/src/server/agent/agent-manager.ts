@@ -4085,6 +4085,10 @@ export class AgentManager {
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
+    await this.runLifecycleMutation(agentId, () => this.setTitleUnlocked(agentId, title));
+  }
+
+  private async setTitleUnlocked(agentId: string, title: string): Promise<void> {
     const agent = this.requireAgent(agentId);
     const normalizedTitle = title.trim();
     if (!normalizedTitle) {
@@ -4100,6 +4104,7 @@ export class AgentManager {
     this.touchUpdatedAt(agent);
     await this.persistSnapshot(agent, { title: normalizedTitle });
     this.emitState(agent, { persist: false });
+    await this.syncNativeTitle(agent.provider, agent.persistence, normalizedTitle);
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -4433,7 +4438,7 @@ export class AgentManager {
     const liveAgent = this.getAgent(agentId);
     if (liveAgent) {
       if (updates.title) {
-        await this.setTitle(agentId, updates.title);
+        await this.setTitleUnlocked(agentId, updates.title);
       }
       if (updates.labels) {
         await this.writeLabels(agentId, updates.labels);
@@ -4441,8 +4446,10 @@ export class AgentManager {
       return;
     }
 
-    const record = await this.writeStoredMetadata(agentId, updates);
+    const title = updates.title?.trim();
+    const record = await this.writeStoredMetadata(agentId, { ...updates, title });
     if (!record.internal) this.dispatchStoredAgentState(record);
+    if (title) await this.syncNativeTitle(record.provider, record.persistence, title);
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
@@ -8457,6 +8464,19 @@ export class AgentManager {
       throw new Error(`No client registered for provider '${provider}'`);
     }
     return client;
+  }
+
+  private async syncNativeTitle(
+    provider: AgentProvider,
+    persistence: AgentPersistenceHandle | null | undefined,
+    title: string,
+  ): Promise<void> {
+    if (!persistence) return;
+    try {
+      await this.clients.get(provider)?.renameNativeSession?.(persistence, title);
+    } catch (error) {
+      this.logger.warn({ error, provider }, "Failed to sync native session title");
+    }
   }
 
   private async syncNativeArchiveState(

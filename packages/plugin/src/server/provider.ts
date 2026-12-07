@@ -15,6 +15,7 @@ export const PROVIDER_CAPABILITIES = [
   "prompt.output_schema",
   "prompt.steer",
   "session.can_stop_runtime",
+  "session.rename",
   "session.archive",
   "session.configure",
   "session.launch_wrap",
@@ -416,6 +417,7 @@ export type ProviderInput =
       token: JsonValue;
       scope: "conversation" | "files" | "both";
     }
+  | { type: "session.rename"; requestId: string; persistence: ProviderPersistence; title: string }
   | { type: "session.archive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.unarchive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.can_stop_runtime"; requestId: string; sessionId: string }
@@ -868,6 +870,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       return ["session.configure"];
     case "session.revert":
       return [`session.revert.${input.scope}`];
+    case "session.rename":
+      return ["session.rename"];
     case "session.archive":
       return ["session.archive"];
     case "session.unarchive":
@@ -1153,6 +1157,14 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       sessionId: idSchema,
       token: z.json(),
       scope: z.enum(["conversation", "files", "both"]),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.rename"),
+      requestId: idSchema,
+      persistence: persistenceSchema,
+      title: z.string().trim().min(1),
     })
     .strip(),
   z

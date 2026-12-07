@@ -2088,9 +2088,34 @@ describe("PluginAgentClientRegistry", () => {
       sessionId: 'plugin:{"version":1,"data":{"token":"root"}}',
       metadata: { pluginProviderPersistence: { version: 1, data: { token: "root" } } },
     };
+    await expect(client.renameNativeSession?.(persistence, "New title")).resolves.toBeUndefined();
     await expect(client.archiveNativeSession?.(persistence)).resolves.toBeUndefined();
     await expect(client.unarchiveNativeSession?.(persistence)).resolves.toBeUndefined();
     expect(harness.inputs).toEqual([]);
+    await registry.shutdown();
+  });
+
+  test("renames a durable provider handle without opening a session", async () => {
+    const harness = createProviderHarness({ capabilities: ["session.rename"] });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const client = registry.clients()[harness.registration.id]!;
+    const persistence = { version: 1, data: { token: "saved" } };
+    await client.renameNativeSession?.(
+      {
+        provider: harness.registration.id,
+        sessionId: "plugin:" + JSON.stringify(persistence),
+      },
+      "New title",
+    );
+    expect(harness.inputs).toEqual([
+      {
+        type: "session.rename",
+        requestId: expect.any(String),
+        persistence,
+        title: "New title",
+      },
+    ]);
     await registry.shutdown();
   });
 

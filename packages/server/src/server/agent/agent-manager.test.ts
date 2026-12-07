@@ -6929,9 +6929,10 @@ test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-updated-at-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
+  const renameNativeSession = vi.fn().mockResolvedValue(undefined);
   const manager = new AgentManager({
     clients: {
-      codex: new TestAgentClient(),
+      codex: Object.assign(new TestAgentClient(), { renameNativeSession }),
     },
     registry: storage,
     logger,
@@ -6946,6 +6947,8 @@ test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
     undefined,
     { workspaceId: undefined },
   );
+  await manager.updateAgentMetadata(snapshot.id, { title: "Live title" });
+  expect(renameNativeSession).toHaveBeenCalledWith(snapshot.persistence, "Live title");
   await manager.closeAgent(snapshot.id);
 
   const closed = await storage.get(snapshot.id);
@@ -6964,6 +6967,7 @@ test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   expect(upsertSpy).toHaveBeenCalledTimes(1);
   const after = await storage.get(snapshot.id);
   expect(after?.title).toBe("Stored title");
+  expect(renameNativeSession).toHaveBeenLastCalledWith(before.persistence, "Stored title");
   expect(after?.labels).toEqual({ surface: "mobile", role: "worker" });
   expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
 });

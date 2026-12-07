@@ -378,6 +378,7 @@ async function dispatch(
       state.emit({ type: "request.completed", requestId: input.requestId });
       return;
     }
+    case "session.rename":
     case "session.archive":
     case "session.unarchive":
     case "session.revert":

@@ -1103,6 +1103,8 @@ export interface AgentClient {
    * Never consulted by availability, discovery, or session creation.
    */
   readonly installation?: AgentClientInstallation;
+  /** Update a durable session title without opening a runtime. */
+  renameNativeSession?(handle: AgentPersistenceHandle, title: string): Promise<void>;
   /**
    * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
    * Called when Paseo archives an agent so the provider's own UI reflects the same state.

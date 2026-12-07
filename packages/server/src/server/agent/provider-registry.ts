@@ -550,6 +550,7 @@ function wrapClientProvider(
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
   const listControls = inner.listControls?.bind(inner);
+  const renameNativeSession = inner.renameNativeSession?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
@@ -665,6 +666,9 @@ function wrapClientProvider(
             persistence,
           };
         }
+      : undefined,
+    renameNativeSession: renameNativeSession
+      ? (handle, title) => renameNativeSession({ ...handle, provider: inner.provider }, title)
       : undefined,
     archiveNativeSession: archiveNativeSession
       ? async (handle) => await archiveNativeSession({ ...handle, provider: inner.provider })
