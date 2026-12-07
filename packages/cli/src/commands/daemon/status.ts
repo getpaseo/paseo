@@ -39,7 +39,7 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
       : { host: describeDaemonTarget(target) };
   const observed =
     target.kind === "endpoint" || instance?.listen
-      ? await probeDaemonStatus(target, instance, local, timeoutMs)
+      ? await probeDaemonStatus({ target, instance, local, timeoutMs })
       : { connectedDaemon: "not_probed" };
   const data: Record<string, unknown> = { ...local, ...observed };
   return {
@@ -60,11 +60,15 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   };
 }
 
-async function tryConnectDaemon(
-  target: DaemonTarget,
-  instance: Awaited<ReturnType<typeof readDaemonInstance>>,
-  timeoutMs: number,
-) {
+async function tryConnectDaemon({
+  target,
+  instance,
+  timeoutMs,
+}: {
+  target: DaemonTarget;
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>;
+  timeoutMs: number;
+}) {
   try {
     const client = await connectToDaemon({
       target,
@@ -85,14 +89,19 @@ async function tryConnectDaemon(
   }
 }
 
-async function probeDaemonStatus(
-  target: DaemonTarget,
-  instance: Awaited<ReturnType<typeof readDaemonInstance>>,
-  local: Record<string, unknown>,
-  timeoutMs?: number,
-) {
+async function probeDaemonStatus({
+  target,
+  instance,
+  local,
+  timeoutMs,
+}: {
+  target: DaemonTarget;
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>;
+  local: Record<string, unknown>;
+  timeoutMs?: number;
+}) {
   const timeout = timeoutMs ?? defaultConnectTimeout(target, 1_500);
-  const connection = await tryConnectDaemon(target, instance, timeout);
+  const connection = await tryConnectDaemon({ target, instance, timeoutMs: timeout });
   if (!connection.client)
     return { connectedDaemon: connection.connectedDaemon, note: connection.note };
   const client = connection.client;
