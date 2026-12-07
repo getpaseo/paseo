@@ -208,7 +208,7 @@ async function expectHelperStopped(helper: ReturnType<typeof startHelper>) {
   expect(existsSync(helper.marker)).toBe(false);
 }
 
-describe("runGitCommand process tree", () => {
+describe.skipIf(process.platform === "win32")("runGitCommand process tree", () => {
   it("stops a helper before rejecting on timeout", async () => {
     const helper = startHelper({ repo: makeTempRepo(), maxOutputBytes: 1000, timeout: 2000 });
     await expect(helper.command).rejects.toThrow("timed out");
@@ -222,27 +222,31 @@ describe("runGitCommand process tree", () => {
   }, 10000);
 });
 
-it("terminates Git without process listing tools on PATH", async () => {
-  const repo = makeTempRepo();
-  const bin = path.join(repo, "bin");
-  mkdirSync(bin);
-  symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), path.join(bin, "git"));
-  const runner = new URL("./run-git-command.ts", import.meta.url).href;
-  const script = path.join(repo, "check.mts");
-  writeFileSync(
-    script,
-    `import { runGitCommand } from ${JSON.stringify(runner)};
+it.skipIf(process.platform === "win32")(
+  "terminates Git without process listing tools on PATH",
+  async () => {
+    const repo = makeTempRepo();
+    const bin = path.join(repo, "bin");
+    mkdirSync(bin);
+    symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), path.join(bin, "git"));
+    const runner = new URL("./run-git-command.ts", import.meta.url).href;
+    const script = path.join(repo, "check.mts");
+    writeFileSync(
+      script,
+      `import { runGitCommand } from ${JSON.stringify(runner)};
     await runGitCommand(["-c", "alias.stall=!exec /bin/sleep 10", "stall"], { cwd: ${JSON.stringify(repo)}, timeout: 500 }).then(
       () => { throw new Error("expected timeout"); },
       (error) => { if (!String(error).includes("timed out")) throw error; },
     );
   `,
-  );
-  await expect(
-    promisify(execFile)(process.execPath, ["--import", "tsx", script], {
-      cwd: process.cwd(),
-      env: { ...process.env, PATH: bin },
-      timeout: 10000,
-    }),
-  ).resolves.toMatchObject({ stderr: "" });
-}, 15000);
+    );
+    await expect(
+      promisify(execFile)(process.execPath, ["--import", "tsx", script], {
+        cwd: process.cwd(),
+        env: { ...process.env, PATH: bin },
+        timeout: 10000,
+      }),
+    ).resolves.toMatchObject({ stderr: "" });
+  },
+  15000,
+);
