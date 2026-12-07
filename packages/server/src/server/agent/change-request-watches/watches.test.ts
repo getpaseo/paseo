@@ -624,9 +624,12 @@ test("does not restore a withdrawn close update after restart when the handoff r
     await h.observations.get(url)!.snapshot({ ...initial, state: "closed" });
 
     // Force the handoff rewrite to fail while enqueue succeeds into the queue.
+    // Switch to real timers once the 30s digest fires so Windows' bounded EPERM retry in
+    // writeJsonFileAtomic settles instead of stalling under frozen fake timers.
     await rename(file, backup);
     await mkdir(file);
-    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
     await vi.waitFor(async () => {
       expect(await messageStore.listByRecipient("first")).toHaveLength(1);
     });
@@ -643,6 +646,7 @@ test("does not restore a withdrawn close update after restart when the handoff r
     expect(await messageStore.listByRecipient("first")).toEqual([]);
     await h.close();
 
+    vi.useFakeTimers();
     h = createHarness(home, { messageStore });
     await h.messages.start();
     await h.watches.start();
@@ -650,13 +654,13 @@ test("does not restore a withdrawn close update after restart when the handoff r
     expect(h.turns).toEqual([]);
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual([]);
   } finally {
+    vi.useRealTimers();
     await h.close();
     await rm(home, { recursive: true, force: true });
   }
 });
 
 test("does not restore a close update withdrawn after startup when the startup rewrite failed", async () => {
-  vi.useFakeTimers();
   const home = await createTestHome();
   const file = join(home, "change-request-watches.json");
   const backup = join(home, "stale-watches.json");
@@ -706,6 +710,7 @@ test("does not restore a close update withdrawn after startup when the startup r
     expect(await messageStore.listByRecipient("first")).toEqual([]);
     await h.close();
 
+    vi.useFakeTimers();
     h = createHarness(home, { messageStore });
     await h.messages.start();
     await h.watches.start();
@@ -713,6 +718,7 @@ test("does not restore a close update withdrawn after startup when the startup r
     expect(h.turns).toEqual([]);
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual([]);
   } finally {
+    vi.useRealTimers();
     await h.close();
     await rm(home, { recursive: true, force: true });
   }
