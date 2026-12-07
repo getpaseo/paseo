@@ -10,6 +10,7 @@ import { antigravityTarget } from "./targets/antigravity.js";
 import { cursorTarget } from "./targets/cursor.js";
 import { explorerTarget, fileManagerTarget, finderTarget } from "./targets/file-manager.js";
 import { intellijIdeaTarget } from "./targets/intellij-idea.js";
+import { openideaTarget } from "./targets/openidea.js";
 import { pycharmTarget } from "./targets/pycharm.js";
 import { vscodeTarget } from "./targets/vscode.js";
 import { webstormTarget } from "./targets/webstorm.js";
@@ -345,6 +346,48 @@ describe("editor target registry", () => {
         command: bundledCommand,
         args: ["/repo", "--line", "18", "--column", "3", "/repo/app/src/main/MainActivity.kt"],
       },
+    ]);
+  });
+
+  it("lists and opens OpenIDEA through its bundled macOS launcher", async () => {
+    const runtime = new FakeEditorTargets("darwin", { HOME: "/Users/me" });
+    const bundledCommand = "/Applications/OpenIDEA.app/Contents/Resources/bin/openidea";
+    runtime.installCommand(bundledCommand, bundledCommand);
+    runtime.addPath("/repo");
+    runtime.addPath("/repo/src/Main.java");
+
+    const targets = await listAvailableEditorTargets(runtime, [openideaTarget]);
+
+    expect(targets).toEqual([
+      {
+        id: "openidea",
+        label: "OpenIDEA",
+        kind: "editor",
+        icon: { kind: "image", dataUrl: "data:image/png;base64,openidea.png" },
+      },
+    ]);
+
+    await openEditorTarget(
+      {
+        editorId: "openidea",
+        workspacePath: "/repo",
+        filePath: "/repo/src/Main.java",
+        line: 12,
+        column: 5,
+      },
+      runtime,
+      [openideaTarget],
+    );
+    await openEditorTarget({ editorId: "openidea", workspacePath: "/repo" }, runtime, [
+      openideaTarget,
+    ]);
+
+    expect(runtime.launches).toEqual([
+      {
+        command: bundledCommand,
+        args: ["/repo", "--line", "12", "--column", "5", "/repo/src/Main.java"],
+      },
+      { command: bundledCommand, args: ["/repo"] },
     ]);
   });
 
