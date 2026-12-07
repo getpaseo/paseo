@@ -963,6 +963,19 @@ export class MockLoadTestAgentSession implements AgentSession {
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
+        this.emitTurnStarted(turn);
+        this.emitTimeline(turn.turnId, { type: "reasoning", text: "Diagnostic first paragraph." });
+        turn.timer = setTimeout(() => {
+          this.emitTimeline(turn.turnId, { type: "reasoning", text: "\n\n" });
+          turn.timer = setTimeout(() => {
+            this.emitTimeline(turn.turnId, {
+              type: "reasoning",
+              text: "Diagnostic second paragraph.",
+            });
+            turn.timer = setTimeout(() => this.emitSettledAssistantTurn(turn, "Done."), 1500);
+          }, 1000);
+        }, 1000);
       } else if (heldToolCallMs !== null) {
         this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
       } else if (steeringReplayShape) {
