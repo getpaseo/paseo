@@ -1,13 +1,19 @@
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import type { InlineReviewActions } from "@/review";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
+import type { DiffHorizontalOffsets } from "./horizontal-offsets";
+
+export interface DiffScrollState {
+  verticalOffset: number;
+  horizontalOffsets: DiffHorizontalOffsets;
+}
 
 interface DiffDocumentBaseProps {
   files: ParsedDiffFile[];
   /** Scrollable space kept below the last line so a floating control never traps content. */
   contentInsetBottom?: number;
-  /** Preserves vertical scroll offset across panel unmount/remount cycles. */
-  scrollOffsetRef?: { current: number };
+  /** Preserves vertical and per-file horizontal scroll offsets across panel unmount/remount cycles. */
+  scrollStateRef?: { current: DiffScrollState };
   displayPreferences: {
     layout: "unified" | "split";
     wrapLines: boolean;

@@ -29,7 +29,7 @@ import {
   resolveVisibleFileSections,
 } from "./header-layout";
 import { hitTestDiffBodyPoint } from "./native-hit-testing";
-import { retainDiffViewport } from "./viewport";
+import { maxDiffScrollTop, retainDiffViewport } from "./viewport";
 import { HorizontalScroll } from "./horizontal-scroll.native";
 import {
   horizontalOffsetForPath,
@@ -88,25 +88,42 @@ export function DiffSurface(props: DiffSurfaceProps) {
     models: ReturnType<typeof buildDiffDocumentModel>[];
   } | null>(null);
   const consumedFocusRef = useRef<string | null>(null);
-  const externalScrollOffsetRef = props.scrollOffsetRef;
+  const externalScrollStateRef = props.scrollStateRef;
   const pendingScrollRestoreRef = useRef<number | null>(
-    externalScrollOffsetRef && externalScrollOffsetRef.current > 0
-      ? externalScrollOffsetRef.current
+    externalScrollStateRef && externalScrollStateRef.current.verticalOffset > 0
+      ? externalScrollStateRef.current.verticalOffset
       : null,
   );
-  const scrollTop = useSharedValue(externalScrollOffsetRef?.current ?? 0);
+  const scrollTop = useSharedValue(externalScrollStateRef?.current.verticalOffset ?? 0);
   const syncScrollOffset = useCallback(
     (nextTop: number) => {
-      if (externalScrollOffsetRef) externalScrollOffsetRef.current = nextTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = nextTop;
     },
-    [externalScrollOffsetRef],
+    [externalScrollStateRef],
+  );
+  const syncHorizontalOffsets = useCallback(
+    (nextOffsets: DiffHorizontalOffsets) => {
+      if (externalScrollStateRef) externalScrollStateRef.current.horizontalOffsets = nextOffsets;
+    },
+    [externalScrollStateRef],
   );
   const { shift: keyboardShift } = useKeyboardShift();
   const keyboardSpacerStyle = useAnimatedStyle(
     () => ({ height: keyboardShift.value }),
     [keyboardShift],
   );
-  const horizontalOffsets = useSharedValue<DiffHorizontalOffsets>({});
+  const horizontalOffsets = useSharedValue<DiffHorizontalOffsets>(
+    externalScrollStateRef?.current.horizontalOffsets ?? {},
+  );
+  useAnimatedReaction(
+    () => horizontalOffsets.value,
+    (next, previous) => {
+      if (next !== previous) {
+        scheduleOnRN(syncHorizontalOffsets, next);
+      }
+    },
+    [syncHorizontalOffsets],
+  );
   const family = props.displayPreferences.monoFontFamily.trim() || SYSTEM_MONO;
   const typography = useMemo<DiffTypography>(
     () => ({
@@ -239,11 +256,15 @@ export function DiffSurface(props: DiffSurfaceProps) {
     const { width, height } = event.nativeEvent.layout;
     setViewport((current) => retainDiffViewport(current, { width, height }));
   }, []);
+  const contentInsetBottom = props.contentInsetBottom ?? 0;
   useLayoutEffect(() => {
     const previous = previousModelRef.current;
     const pendingRestore = pendingScrollRestoreRef.current;
     if (pendingRestore !== null && model.height > 0 && viewport.width > 0) {
-      const target = Math.min(pendingRestore, Math.max(0, model.height - viewport.height));
+      const target = Math.min(
+        pendingRestore,
+        maxDiffScrollTop(model.height, viewport.height, contentInsetBottom),
+      );
       scrollTop.value = target;
       scrollRef.current?.scrollTo({ y: target, animated: false });
       syncScrollOffset(target);
@@ -257,13 +278,15 @@ export function DiffSurface(props: DiffSurfaceProps) {
       }
     }
     previousModelRef.current = model;
-  }, [model, scrollTop, syncScrollOffset, viewport.height, viewport.width]);
+  }, [contentInsetBottom, model, scrollTop, syncScrollOffset, viewport.height, viewport.width]);
   useLayoutEffect(() => {
-    horizontalOffsets.value = retainHorizontalOffsetsForPaths(
+    const retained = retainHorizontalOffsetsForPaths(
       horizontalOffsets.value,
       model.files.map((file) => file.path),
     );
-  }, [horizontalOffsets, model.files]);
+    horizontalOffsets.value = retained;
+    syncHorizontalOffsets(retained);
+  }, [horizontalOffsets, model.files, syncHorizontalOffsets]);
 
   const mode = props.mode;
   const collapsedFilePaths = props.collapsedFilePaths;
@@ -285,7 +308,6 @@ export function DiffSurface(props: DiffSurfaceProps) {
       mode.onFocusConsumed?.(requestKey);
     }
   }, [collapsedFilePaths, mode, model.files, onToggleFile, scrollTop, syncScrollOffset]);
-  const contentInsetBottom = props.contentInsetBottom ?? 0;
   const contentStyle = useMemo(
     () => ({
       minHeight: Math.max(model.height, viewport.height) + contentInsetBottom,

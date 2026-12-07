@@ -41,10 +41,12 @@ const MONOSPACE = "monospace";
 const CODE_PADDING = 8;
 
 export function DiffSurface(props: DiffSurfaceProps) {
-  const { displayPreferences, palette, scrollOffsetRef } = props;
+  const { displayPreferences, palette, scrollStateRef } = props;
   const scrollRef = useRef<ScrollView>(null);
   const pendingScrollRestoreRef = useRef<number | null>(
-    scrollOffsetRef && scrollOffsetRef.current > 0 ? scrollOffsetRef.current : null,
+    scrollStateRef && scrollStateRef.current.verticalOffset > 0
+      ? scrollStateRef.current.verticalOffset
+      : null,
   );
   const code = useMemo<CodeStyle>(
     () => ({
@@ -60,11 +62,11 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (scrollOffsetRef) {
-        scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+      if (scrollStateRef) {
+        scrollStateRef.current.verticalOffset = event.nativeEvent.contentOffset.y;
       }
     },
-    [scrollOffsetRef],
+    [scrollStateRef],
   );
   const handleContentSizeChange = useCallback((_width: number, height: number) => {
     const pendingRestore = pendingScrollRestoreRef.current;
@@ -76,6 +78,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   return (
     <ScrollView
       ref={scrollRef}
+      testID="git-diff-scroll"
       style={[styles.fill, { backgroundColor: palette.surface }]}
       contentContainerStyle={contentStyle}
       onScroll={handleScroll}

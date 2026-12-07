@@ -3,19 +3,33 @@ import { withUnistyles } from "react-native-unistyles";
 import { RenderProfile } from "@/utils/render-profiler";
 import { createDiffPalette, retainDiffPalette } from "./palette";
 import { DiffSurface } from "./surface";
-import type { DiffDocumentProps, DiffHeaderTypography, DiffPalette } from "./types";
+import type {
+  DiffDocumentProps,
+  DiffHeaderTypography,
+  DiffPalette,
+  DiffScrollState,
+} from "./types";
 
-export type { DiffDocumentProps, WorkingDiffMode } from "./types";
+export type { DiffDocumentProps, DiffScrollState, WorkingDiffMode } from "./types";
 
-export function useDiffScrollOffsetRef(scopeKey: string): { current: number } {
-  const offsetsByScopeRef = useRef(new Map<string, number>());
+function createEmptyScrollState(): DiffScrollState {
+  return { verticalOffset: 0, horizontalOffsets: {} };
+}
+
+export function useDiffScrollStateRef(scopeKey: string): { current: DiffScrollState } {
+  const statesByScopeRef = useRef(new Map<string, DiffScrollState>());
   return useMemo(
     () => ({
       get current() {
-        return offsetsByScopeRef.current.get(scopeKey) ?? 0;
+        let entry = statesByScopeRef.current.get(scopeKey);
+        if (!entry) {
+          entry = createEmptyScrollState();
+          statesByScopeRef.current.set(scopeKey, entry);
+        }
+        return entry;
       },
-      set current(value: number) {
-        offsetsByScopeRef.current.set(scopeKey, value);
+      set current(value: DiffScrollState) {
+        statesByScopeRef.current.set(scopeKey, value);
       },
     }),
     [scopeKey],

@@ -87,9 +87,10 @@ const TALL_SAMPLE_FILE: ParsedDiffFile = {
       oldStart: 1,
       oldCount: 1,
       newStart: 1,
-      newCount: 40,
+      newCount: 41,
       lines: [
-        { type: "header", content: "@@ -1,1 +1,40 @@" },
+        { type: "header", content: "@@ -1,1 +1,41 @@" },
+        { type: "add", content: `export const wide_line = "${"x".repeat(220)}";` },
         ...Array.from({ length: 40 }, (_, idx) => ({
           type: "add" as const,
           content: `export const row_${idx} = ${idx};`,
@@ -106,6 +107,7 @@ const SILENT_TOASTS: ToastApi = {
 };
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+const BOTTOM_CLEARANCE_INSETS = { top: 0, right: 0, bottom: 80, left: 0 };
 
 const COMMIT_PANE_CONTEXT: PaneContextValue = {
   serverId: "srv-1",
@@ -131,13 +133,17 @@ const FOCUSED_PANE = {
 
 function TestProviders({
   queryClient,
+  withBottomClearance = false,
   children,
 }: {
   queryClient: QueryClient;
+  withBottomClearance?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+    <SafeAreaInsetsContext.Provider
+      value={withBottomClearance ? BOTTOM_CLEARANCE_INSETS : ZERO_INSETS}
+    >
       <QueryClientProvider client={queryClient}>
         <ToastApiProvider api={SILENT_TOASTS}>
           <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
@@ -373,7 +379,7 @@ describe("inactive DiffDocument unmounting", () => {
       .toBe(true);
   });
 
-  it("preserves scroll position and does not replay a consumed focusPath across unmount/remount", async () => {
+  it("preserves vertical (including bottom inset), horizontal, and consumed focusPath across unmount/remount", async () => {
     const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE, SECOND_FILE]);
     let latestState: ChangesState = {
       ...defaultChangesState,
@@ -387,7 +393,7 @@ describe("inactive DiffDocument unmounting", () => {
       }));
       latestState = changesState;
       return (
-        <TestProviders queryClient={queryClient}>
+        <TestProviders queryClient={queryClient} withBottomClearance>
           <RetainedPanel active={active}>
             <ChangesSurface
               serverId="srv-1"
@@ -411,7 +417,8 @@ describe("inactive DiffDocument unmounting", () => {
     // Consuming focusPath expands the previously collapsed focused file once.
     await expect.poll(() => latestState.collapsedFilePaths).toEqual([]);
 
-    // Expand via focusPath, collapse the file via header click, then scroll inside the diff.
+    // Expand via focusPath, collapse the file via header click, then scroll vertically to bottom
+    // inset clearance and horizontally inside the wide file.
     await expect
       .poll(() => container?.querySelector('[data-testid="diff-file-1-toggle"]') !== null)
       .toBe(true);
@@ -423,11 +430,26 @@ describe("inactive DiffDocument unmounting", () => {
     await expect
       .poll(() => (scroller?.scrollHeight ?? 0) > (scroller?.clientHeight ?? 0))
       .toBe(true);
+    const maxBottomScroll = scroller!.scrollHeight - scroller!.clientHeight;
+    expect(maxBottomScroll).toBeGreaterThan(80);
     act(() => {
-      scroller!.scrollTop = 80;
+      scroller!.scrollTop = maxBottomScroll;
       scroller!.dispatchEvent(new Event("scroll"));
     });
-    await expect.poll(() => scroller?.scrollTop ?? 0).toBe(80);
+    await expect.poll(() => scroller?.scrollTop ?? 0).toBe(maxBottomScroll);
+
+    const hScroller = container?.querySelector<HTMLDivElement>(
+      '[data-testid="diff-file-0-horizontal-scroll"]',
+    );
+    expect(hScroller).not.toBeNull();
+    await expect
+      .poll(() => (hScroller?.scrollWidth ?? 0) > (hScroller?.clientWidth ?? 0))
+      .toBe(true);
+    act(() => {
+      hScroller!.scrollLeft = 140;
+      hScroller!.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => hScroller?.scrollLeft ?? 0).toBe(140);
 
     // Switch away (unmounts DiffDocument), then return.
     await act(async () => {
@@ -444,7 +466,11 @@ describe("inactive DiffDocument unmounting", () => {
     const restoredScroller = container?.querySelector<HTMLDivElement>(
       '[data-testid="git-diff-scroll"]',
     );
-    await expect.poll(() => restoredScroller?.scrollTop ?? 0).toBe(80);
+    await expect.poll(() => restoredScroller?.scrollTop ?? 0).toBe(maxBottomScroll);
+    const restoredHScroller = container?.querySelector<HTMLDivElement>(
+      '[data-testid="diff-file-0-horizontal-scroll"]',
+    );
+    await expect.poll(() => restoredHScroller?.scrollLeft ?? 0).toBe(140);
     // Consumed focusPath must not re-expand src/second.ts on remount.
     expect(latestState.collapsedFilePaths).toEqual(["src/second.ts"]);
   });

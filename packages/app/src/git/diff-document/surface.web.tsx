@@ -48,12 +48,13 @@ import {
   createChunkedWidthMeasurer,
   requiresShaping,
 } from "./text-measurement";
-import { retainDiffViewport } from "./viewport";
+import { maxDiffScrollTop, retainDiffViewport } from "./viewport";
 import type {
   DiffCell,
   DiffCharacterPosition,
   DiffHit,
   DiffFileSection,
+  DiffScrollState,
   DiffSelection,
   DiffSurfaceProps,
   DiffTypography,
@@ -104,13 +105,11 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const modelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const consumedFocusRef = useRef<string | null>(null);
-  const scrollTopRef = useRef(props.scrollOffsetRef?.current ?? 0);
+  const scrollTopRef = useRef(readInitialVerticalOffset(props.scrollStateRef));
   const pendingScrollRestoreRef = useRef<number | null>(
-    props.scrollOffsetRef && props.scrollOffsetRef.current > 0
-      ? props.scrollOffsetRef.current
-      : null,
+    readPendingVerticalRestore(props.scrollStateRef),
   );
-  const horizontalOffsetsRef = useRef(new Map<string, number>());
+  const horizontalOffsetsRef = useRef(readInitialHorizontalOffsets(props.scrollStateRef));
   const selectionRef = useRef<DiffSelection | null>(null);
   const dragRef = useRef<{
     anchor: DiffSelection["anchor"];
@@ -453,31 +452,40 @@ export function DiffSurface(props: DiffSurfaceProps) {
       cancelled = true;
     };
   }, [typographyResource]);
-  const externalScrollOffsetRef = props.scrollOffsetRef;
+  const externalScrollStateRef = props.scrollStateRef;
+  const contentInsetBottom = props.contentInsetBottom ?? 0;
   useLayoutEffect(() => {
     const previous = previousModelRef.current;
     const scroll = scrollRef.current;
     const pendingRestore = pendingScrollRestoreRef.current;
     if (pendingRestore !== null && scroll && model.height > 0 && viewport.width > 0) {
-      const target = Math.min(pendingRestore, Math.max(0, model.height - viewport.height));
+      const target = Math.min(
+        pendingRestore,
+        maxDiffScrollTop(model.height, viewport.height, contentInsetBottom),
+      );
       scroll.scrollTop = target;
       scrollTopRef.current = scroll.scrollTop;
-      if (externalScrollOffsetRef) externalScrollOffsetRef.current = scroll.scrollTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = scroll.scrollTop;
       pendingScrollRestoreRef.current = null;
     } else if (previous && scroll && previous !== model) {
       const nextScrollTop = resolveRelayoutScrollTop(previous, model, scroll.scrollTop);
       scrollTopRef.current = nextScrollTop;
       scroll.scrollTop = nextScrollTop;
-      if (externalScrollOffsetRef) externalScrollOffsetRef.current = nextScrollTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = nextScrollTop;
     }
     previousModelRef.current = model;
-  }, [externalScrollOffsetRef, model, viewport.height, viewport.width]);
+  }, [contentInsetBottom, externalScrollStateRef, model, viewport.height, viewport.width]);
   useLayoutEffect(() => {
     horizontalOffsetsRef.current = retainHorizontalOffsetMapForPaths(
       horizontalOffsetsRef.current,
       props.files.map((file) => file.path),
     );
-  }, [props.files]);
+    if (externalScrollStateRef) {
+      externalScrollStateRef.current.horizontalOffsets = Object.fromEntries(
+        horizontalOffsetsRef.current,
+      );
+    }
+  }, [externalScrollStateRef, props.files]);
   const updateInteractionFiles = useCallback(
     (scrollTop: number) => {
       const windowTop = diffInteractionWindowTop(scrollTop, viewport.height);
@@ -525,17 +533,19 @@ export function DiffSurface(props: DiffSurfaceProps) {
       pendingScrollRestoreRef.current = null;
       scrollRef.current.scrollTop = file.top;
       scrollTopRef.current = scrollRef.current.scrollTop;
-      if (externalScrollOffsetRef) externalScrollOffsetRef.current = scrollRef.current.scrollTop;
+      if (externalScrollStateRef) {
+        externalScrollStateRef.current.verticalOffset = scrollRef.current.scrollTop;
+      }
       consumedFocusRef.current = requestKey;
       mode.onFocusConsumed?.(requestKey);
     }
-  }, [collapsedFilePaths, externalScrollOffsetRef, mode, model.files, onToggleFile]);
+  }, [collapsedFilePaths, externalScrollStateRef, mode, model.files, onToggleFile]);
 
   const handleVerticalScroll = useCallback(
     (scrollElement: HTMLDivElement) => {
       const scrollTop = scrollElement.scrollTop;
       scrollTopRef.current = scrollTop;
-      if (externalScrollOffsetRef) externalScrollOffsetRef.current = scrollTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = scrollTop;
       const clearedActiveHeader = activeHeaderPathRef.current !== null;
       if (clearedActiveHeader) {
         activeHeaderPathRef.current = null;
@@ -568,7 +578,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       if (nextTop !== currentWindow.top) schedulePaint(false);
     },
     [
-      externalScrollOffsetRef,
+      externalScrollStateRef,
       paintStickyHeaderPool,
       schedulePaint,
       updateInteractionFiles,
@@ -585,9 +595,14 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const handleHorizontalScroll = useCallback(
     (path: string, offset: number) => {
       horizontalOffsetsRef.current.set(path, offset);
+      if (externalScrollStateRef) {
+        externalScrollStateRef.current.horizontalOffsets = Object.fromEntries(
+          horizontalOffsetsRef.current,
+        );
+      }
       schedulePaint();
     },
-    [schedulePaint],
+    [externalScrollStateRef, schedulePaint],
   );
   const pointHitAt = useCallback((clientX: number, clientY: number) => {
     const currentModel = modelRef.current;
@@ -901,7 +916,6 @@ export function DiffSurface(props: DiffSurfaceProps) {
     () => ({ ...ROOT_STYLE, background: props.palette.surface }),
     [props.palette.surface],
   );
-  const contentInsetBottom = props.contentInsetBottom ?? 0;
   const contentStyle = useMemo<React.CSSProperties>(
     () => ({
       ...CONTENT_STYLE,
@@ -1212,6 +1226,21 @@ const SCROLL_STYLE: React.CSSProperties = {
   scrollbarWidth: "none",
   cursor: "text",
 };
+
+function readInitialVerticalOffset(scrollStateRef?: { current: DiffScrollState }): number {
+  return scrollStateRef?.current.verticalOffset ?? 0;
+}
+
+function readPendingVerticalRestore(scrollStateRef?: { current: DiffScrollState }): number | null {
+  const offset = scrollStateRef?.current.verticalOffset ?? 0;
+  return offset > 0 ? offset : null;
+}
+
+function readInitialHorizontalOffsets(scrollStateRef?: {
+  current: DiffScrollState;
+}): Map<string, number> {
+  return new Map<string, number>(Object.entries(scrollStateRef?.current.horizontalOffsets ?? {}));
+}
 
 function noop(): void {}
 const CONTENT_STYLE: React.CSSProperties = {
