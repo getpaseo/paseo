@@ -117,7 +117,7 @@ export class WorkspaceRuntimeEnvironmentService {
           `Workspace port block ${input.portBase}-${input.portBase + input.portCount - 1} is outside the TCP port range`,
         );
       }
-      if (this.intersectsReservedBlock(input.portBase, input.portCount)) {
+      if (this.findReservedPort(input.portBase, input.portCount) !== null) {
         throw new Error(
           `Workspace port block ${input.portBase}-${input.portBase + input.portCount - 1} overlaps another workspace lease`,
         );
@@ -185,7 +185,7 @@ export class WorkspaceRuntimeEnvironmentService {
         portCount,
       });
       this.assertValidBlock(base, portCount, input.excludedPorts);
-      if (this.intersectsReservedBlock(base, portCount)) {
+      if (this.findReservedPort(base, portCount) !== null) {
         throw new Error(
           `Workspace port script returned an already leased block starting at ${base}`,
         );
@@ -202,11 +202,16 @@ export class WorkspaceRuntimeEnvironmentService {
       }
       const candidateCount = range.end - range.start - portCount + 2;
       const startOffset = Math.floor(this.random() * candidateCount);
-      for (let offset = 0; offset < candidateCount; offset += 1) {
-        const base = range.start + ((startOffset + offset) % candidateCount);
-        if (await this.isAvailableBlock(base, portCount, input.excludedPorts)) {
+      for (let offset = 0; offset < candidateCount; ) {
+        const candidateOffset = (startOffset + offset) % candidateCount;
+        const base = range.start + candidateOffset;
+        const conflict = await this.findUnavailablePort(base, portCount, input.excludedPorts);
+        if (conflict === null) {
           return base;
         }
+        // Every intervening candidate still contains this conflicting port.
+        // Stop at the wrap boundary so lower candidates are not skipped.
+        offset += Math.min(conflict - base + 1, candidateCount - candidateOffset);
       }
       throw new Error(`No available workspace port block in configured range ${allocation.range}`);
     }
@@ -216,7 +221,7 @@ export class WorkspaceRuntimeEnvironmentService {
       if (!isValidTcpBlock(base, portCount)) {
         continue;
       }
-      if (await this.isAvailableBlock(base, portCount, input.excludedPorts)) {
+      if ((await this.findUnavailablePort(base, portCount, input.excludedPorts)) === null) {
         return base;
       }
     }
@@ -234,39 +239,37 @@ export class WorkspaceRuntimeEnvironmentService {
     if (!isValidTcpBlock(base, portCount)) {
       throw new Error(`Workspace port block ${base}-${end} is outside the TCP port range`);
     }
-    if (intersectsPorts(base, portCount, excludedPorts)) {
+    if (findIntersectingPort(base, portCount, excludedPorts) !== null) {
       throw new Error(`Workspace port block ${base}-${end} overlaps an explicit service port`);
     }
   }
 
-  private intersectsReservedBlock(base: number, portCount: number): boolean {
+  private findReservedPort(base: number, portCount: number): number | null {
     const end = base + portCount - 1;
     for (const environment of this.environments.values()) {
       if (base <= environment.portEnd && end >= environment.portBase) {
-        return true;
+        return Math.max(base, environment.portBase);
       }
     }
-    return false;
+    return null;
   }
 
-  private async isAvailableBlock(
+  private async findUnavailablePort(
     base: number,
     portCount: number,
     excludedPorts: ReadonlySet<number> | undefined,
-  ): Promise<boolean> {
-    if (
-      this.intersectsReservedBlock(base, portCount) ||
-      intersectsPorts(base, portCount, excludedPorts)
-    ) {
-      return false;
-    }
+  ): Promise<number | null> {
+    const reserved = this.findReservedPort(base, portCount);
+    if (reserved !== null) return reserved;
+    const excluded = findIntersectingPort(base, portCount, excludedPorts);
+    if (excluded !== null) return excluded;
     this.assertValidBlock(base, portCount, excludedPorts);
     for (let port = base; port < base + portCount; port += 1) {
       if (!(await this.checkPortAvailable(port))) {
-        return false;
+        return port;
       }
     }
-    return true;
+    return null;
   }
 }
 
@@ -341,17 +344,17 @@ function parseRange(value: string): { start: number; end: number } {
   return { start, end };
 }
 
-function intersectsPorts(
+function findIntersectingPort(
   base: number,
   portCount: number,
   ports: ReadonlySet<number> | undefined,
-): boolean {
-  if (!ports) return false;
+): number | null {
+  if (!ports) return null;
   const end = base + portCount - 1;
   for (const port of ports) {
-    if (port >= base && port <= end) return true;
+    if (port >= base && port <= end) return port;
   }
-  return false;
+  return null;
 }
 
 function resolveExcludedPorts(

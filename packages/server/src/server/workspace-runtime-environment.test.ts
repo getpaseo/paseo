@@ -14,6 +14,69 @@ describe("WorkspaceRuntimeEnvironmentService", () => {
     }
   });
 
+  it.each([
+    { start: 0, expectedChecks: 1000 },
+    { start: 0.5, expectedChecks: 1500 },
+  ])(
+    "bounds probes for exhausted overlapping blocks (start=$start)",
+    async ({ start, expectedChecks }) => {
+      let checks = 0;
+      const service = new WorkspaceRuntimeEnvironmentService({
+        random: () => start,
+        checkPortAvailable: async (port) => {
+          checks += 1;
+          return port !== 20999;
+        },
+      });
+      await expect(
+        service.ensure({
+          workspaceId: "exhausted-overlapping-range",
+          cwd: process.cwd(),
+          branchName: null,
+          allocation: { range: "20000-21998", blockSize: 1000 },
+        }),
+      ).rejects.toThrow("No available workspace port block");
+      expect(checks).toBe(expectedChecks);
+      expect(service.get("exhausted-overlapping-range")).toBeNull();
+    },
+  );
+
+  it("wraps to lower candidates after a busy port past the highest candidate base", async () => {
+    const service = new WorkspaceRuntimeEnvironmentService({
+      random: () => 0.99,
+      checkPortAvailable: async (port) => port !== 30005,
+    });
+    const environment = await service.ensure({
+      workspaceId: "wrapped-range",
+      cwd: process.cwd(),
+      branchName: null,
+      allocation: { range: "30000-30005", blockSize: 4 },
+    });
+    expect(environment.portBase).toBe(30000);
+    service.release("wrapped-range");
+  });
+
+  it("checks availability again after a failed allocation is retried", async () => {
+    let occupied = true;
+    const service = new WorkspaceRuntimeEnvironmentService({
+      random: () => 0,
+      checkPortAvailable: async (port) => !occupied || port !== 20999,
+    });
+    const input = {
+      workspaceId: "retried-range",
+      cwd: process.cwd(),
+      branchName: null,
+      allocation: { range: "20000-21998", blockSize: 1000 },
+    };
+    await expect(service.ensure(input)).rejects.toThrow("No available workspace port block");
+    occupied = false;
+    await expect(service.ensure(input)).resolves.toMatchObject({
+      portBase: 20000,
+      portCount: 1000,
+    });
+    service.release(input.workspaceId);
+  });
+
   it("shares one stable Compose name and port block across workspace commands", async () => {
     const [firstPort, secondPort] = await getFreePortPair();
     const service = new WorkspaceRuntimeEnvironmentService();
