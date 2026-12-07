@@ -315,6 +315,7 @@ describe("Codex denied command and file-change approvals", () => {
       kind: "command",
       itemId: "exec-denied",
       name: "shell",
+      detail: { type: "shell", command: "rm -rf build" },
       starts: (appServer: FakeCodexAppServer) =>
         appServer.startsTerminalCommand({
           threadId: "thread-1",
@@ -343,6 +344,11 @@ describe("Codex denied command and file-change approvals", () => {
       kind: "file change",
       itemId: "patch-denied",
       name: "apply_patch",
+      detail: {
+        type: "edit",
+        filePath: "alpha.txt",
+        unifiedDiff: "@@ -1 +1 @@\n-blue\n+green\n",
+      },
       starts: (appServer: FakeCodexAppServer) =>
         appServer.startsFileChange({
           threadId: "thread-1",
@@ -369,7 +375,7 @@ describe("Codex denied command and file-change approvals", () => {
     },
   ])(
     "denying a $kind leaves one failed row",
-    async ({ itemId, name, starts, requestsApproval, declines }) => {
+    async ({ itemId, name, detail, starts, requestsApproval, declines }) => {
       const appServer = createFakeCodexAppServer();
       const { session } = await startPublicSteeringSession(appServer);
       const events: AgentStreamEvent[] = [];
@@ -398,6 +404,7 @@ describe("Codex denied command and file-change approvals", () => {
             name,
             status: "failed",
             error: { message: "Denied by user" },
+            detail: expect.objectContaining(detail),
             metadata: expect.objectContaining({ permissionRequestId: request.id, denied: true }),
           }),
         ]);
@@ -407,6 +414,51 @@ describe("Codex denied command and file-change approvals", () => {
       }
     },
   );
+
+  test("an unsettled denial reason does not carry into the next turn", async () => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    const command = { threadId: "thread-1", itemId: "exec-1", command: "echo first" };
+    try {
+      const permission = waitForNextPermission(session);
+      appServer.requestCommandApproval({
+        ...command,
+        turnId: "native-A",
+        cwd: "/workspace/project",
+        reason: "Run the first command",
+      });
+      const { request } = await permission;
+      await session.respondToPermission(request.id, {
+        behavior: "deny",
+        message: "Denied in the first turn",
+      });
+      await expect(appServer.waitForApprovalDecision(command.itemId)).resolves.toEqual({
+        decision: "decline",
+      });
+
+      const completed = waitForNextEvent(session, "turn_completed");
+      appServer.completeTurn({ threadId: "thread-1" });
+      await completed;
+
+      await session.startTurn("second");
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+      await started;
+
+      const settled = waitForTimelineToolCall(session, command.itemId);
+      appServer.declinesCommand({ ...command, turnId: "native-B", command: "echo second" });
+      await expect(settled).resolves.toMatchObject({
+        item: {
+          callId: command.itemId,
+          status: "failed",
+          error: { message: "Tool call failed" },
+        },
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
 
   test("denying a request without a Codex item keeps its row on the permission id", async () => {
     const appServer = createFakeCodexAppServer();
