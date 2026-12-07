@@ -547,6 +547,7 @@ export function TooltipContent({
   // pointer the way a Modal's backdrop would. A press-opened tooltip keeps the Modal, whose
   // backdrop dismisses it.
   const rendersInPortal = !isWeb && !ctx.openOnPress;
+  const [webTriggerVisible, setWebTriggerVisible] = useState(false);
   const [nativeTriggerRect, setNativeTriggerRect] = useState<Rect | null>(null);
   // Window position of the layer the tooltip is placed in.
   const [layerOrigin, setLayerOrigin] = useState({ x: 0, y: 0 });
@@ -554,11 +555,24 @@ export function TooltipContent({
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
 
-  // Tooltip content can mount after opening while a file path resolves.
   useEffect(() => {
-    if (!isWeb || !ctx.open || !ctx.enabled) return;
-    measureTrigger();
-  }, [ctx.enabled, ctx.open, measureTrigger]);
+    if (!isWeb) return;
+    const trigger = ctx.triggerRef.current;
+    if (!ctx.open || !ctx.enabled || !(trigger instanceof HTMLElement)) {
+      setWebTriggerVisible(false);
+      return;
+    }
+
+    // The portal is outside the scroll pane. Observe the trigger so clipping
+    // hides the tooltip without clearing the keyboard focus that opened it.
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return;
+      if (entry.isIntersecting) measureTrigger();
+      setWebTriggerVisible(entry.isIntersecting);
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [ctx.enabled, ctx.open, ctx.triggerRef, measureTrigger]);
 
   useEffect(() => {
     if (!ctx.open || !ctx.enabled || !ctx.triggerRef.current) {
@@ -642,7 +656,7 @@ export function TooltipContent({
     };
   }, [closesOnTouchDismiss, ctx.triggerRef, handleDismiss]);
 
-  if (!ctx.open || !ctx.enabled) return null;
+  if (!ctx.open || !ctx.enabled || (isWeb && !webTriggerVisible)) return null;
 
   const surface = (
     <FloatingSurface

@@ -24,7 +24,7 @@ afterEach(() => {
   container.remove();
 });
 
-it("keeps the tooltip anchored when tabbing to an offscreen trigger scrolls it into view", async () => {
+it("keeps a focused tooltip anchored while its trigger is visible", async () => {
   const scrollerRef = createRef<HTMLDivElement>();
   const offset = 6;
   act(() => {
@@ -74,6 +74,20 @@ it("keeps the tooltip anchored when tabbing to an offscreen trigger scrolls it i
   const wheelDelta = 32;
   await trigger.wheel({ delta: { y: wheelDelta } });
   await expect.poll(() => scroller.scrollTop).toBe(nextScrollTop + wheelDelta);
+  await expect.element(trigger).toHaveFocus();
+  await expect.element(tooltip).toBeVisible();
+  await expect.poll(gap).toBeCloseTo(offset, 0);
+
+  const visibleScrollTop = scroller.scrollTop;
+  await trigger.wheel({ delta: { y: 145 } });
+  await expect.poll(() => scroller.scrollTop).toBe(visibleScrollTop + 145);
+  expect(trigger.element().getBoundingClientRect().bottom).toBeLessThan(
+    scroller.getBoundingClientRect().top,
+  );
+  await expect.element(trigger).toHaveFocus();
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  scroller.scrollTop = visibleScrollTop;
   await expect.element(trigger).toHaveFocus();
   await expect.element(tooltip).toBeVisible();
   await expect.poll(gap).toBeCloseTo(offset, 0);
