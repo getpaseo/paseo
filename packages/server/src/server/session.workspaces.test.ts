@@ -10182,6 +10182,15 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "feature" },
   };
+  const pullRequestStatus = {
+    url: "https://github.com/acme/repo/pull/123",
+    title: "Merged feature",
+    state: "merged" as const,
+    baseRefName: "main",
+    headRefName: "feature",
+    isMerged: true,
+    checksStatus: "success" as const,
+  };
   const githubStub = {
     listPullRequests: async () => [],
     listIssues: async () => [],
@@ -10197,7 +10206,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     getPullRequestCheckoutTarget: async () => {
       throw new Error("unused");
     },
-    getCurrentPullRequestStatus: async () => null,
+    getCurrentPullRequestStatus: async () => pullRequestStatus,
     createPullRequest: async () => ({ url: "https://github.com/acme/repo/pull/1", number: 1 }),
     mergePullRequest: async () => ({ success: true }),
     isAuthenticated: async () => true,
@@ -10221,15 +10230,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
         diffStat: { additions: 1, deletions: 0 },
       }),
       getPullRequestStatus: async () => ({
-        status: {
-          url: "https://github.com/acme/repo/pull/123",
-          title: "Merged feature",
-          state: "merged",
-          baseRefName: "main",
-          headRefName: "feature",
-          isMerged: true,
-          checksStatus: "success",
-        },
+        status: pullRequestStatus,
         authState: "authenticated",
         featuresEnabled: true,
         githubFeaturesEnabled: true,
@@ -11191,5 +11192,171 @@ test("fetch_workspaces_request pre-filters without building unrelated descriptor
   } finally {
     await session.cleanup();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent workspaces before older or background ones", async () => {
+  const project: PersistedProjectRecord = {
+    projectId: "proj_order",
+    rootPath: "/repo/main",
+    kind: "git",
+    displayName: "main",
+    customName: null,
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-01T00:00:00.000Z",
+    archivedAt: null,
+  };
+  const makeWorkspace = (
+    id: string,
+    overrides: Partial<PersistedWorkspaceRecord> = {},
+  ): PersistedWorkspaceRecord => ({
+    workspaceId: id,
+    projectId: project.projectId,
+    cwd: path.resolve(`/repo/worktrees/${id}`),
+    kind: "worktree",
+    title: null,
+    branch: id,
+    worktreeRoot: path.resolve(`/repo/worktrees/${id}`),
+    baseBranch: "main",
+    isPaseoOwnedWorktree: true,
+    mainRepoRoot: project.rootPath,
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-01T00:00:00.000Z",
+    archivedAt: null,
+    autoArchivedChangeRequestUrl: null,
+    pinnedAt: null,
+    metadata: {},
+    background: false,
+    ...overrides,
+  });
+
+  // Persisted in oldest-first creation order, matching FileBackedRegistry.
+  const workspaces = [
+    makeWorkspace("oldest-done", {
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+    }),
+    makeWorkspace("bg-running-newest", {
+      background: true,
+      pinnedAt: "2026-12-07T00:00:00.000Z",
+      createdAt: "2026-12-07T00:00:00.000Z",
+      updatedAt: "2026-12-07T00:00:00.000Z",
+    }),
+    makeWorkspace("done-recent-msg", {
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    }),
+    makeWorkspace("running-mid", {
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    }),
+    makeWorkspace("needs-input-old", {
+      createdAt: "2026-08-15T00:00:00.000Z",
+      updatedAt: "2026-08-15T00:00:00.000Z",
+    }),
+    makeWorkspace("pinned-done", {
+      pinnedAt: "2026-09-10T00:00:00.000Z",
+      createdAt: "2026-09-10T00:00:00.000Z",
+      updatedAt: "2026-09-10T00:00:00.000Z",
+    }),
+    makeWorkspace("newest-done", {
+      createdAt: "2026-12-06T00:00:00.000Z",
+      updatedAt: "2026-12-06T00:00:00.000Z",
+    }),
+  ];
+
+  const registerOrder: string[] = [];
+  const session = createSessionForWorkspaceTests({
+    projectRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      list: async () => [project],
+      get: async (projectId: string) => (projectId === project.projectId ? project : null),
+      getOrCreateActiveByRoot: async () => project,
+      upsert: async () => {},
+      archive: async () => {},
+      remove: async () => {},
+    },
+    workspaceRegistry: {
+      initialize: async () => {},
+      listAll: async () => workspaces,
+      listActive: async () => workspaces,
+      get: async (workspaceId: string) =>
+        workspaces.find((record) => record.workspaceId === workspaceId) ?? null,
+      findByCwd: async (cwd: string) =>
+        workspaces.find((record) => record.cwd === path.resolve(cwd)) ?? null,
+      upsert: async () => {},
+      archive: async () => {},
+      remove: async () => {},
+      onMutation: () => () => {},
+    },
+    workspaceGitService: createNoopWorkspaceGitService({
+      registerWorkspace: ({ cwd }) => {
+        registerOrder.push(path.basename(cwd));
+        return { unsubscribe: () => {} };
+      },
+    }),
+  });
+
+  const createTestAgent = (
+    id: string,
+    workspaceId: string,
+    overrides: Partial<AgentSnapshotPayload> = {},
+  ): AgentSnapshotPayload =>
+    ({
+      id,
+      provider: "claude",
+      cwd: path.resolve(`/repo/worktrees/${workspaceId}`),
+      workspaceId,
+      status: "idle",
+      pendingPermissionCount: 0,
+      requiresAttention: false,
+      attentionReason: null,
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+      lastUserMessageAt: null,
+      archivedAt: null,
+      background: false,
+      labels: {},
+      ...overrides,
+    }) as AgentSnapshotPayload;
+
+  session.listAgentPayloads = async () => [
+    createTestAgent("a-needs-input", "needs-input-old", {
+      pendingPermissionCount: 1,
+      attentionReason: "permission",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    }),
+    createTestAgent("a-running", "running-mid", {
+      status: "running",
+      updatedAt: "2026-11-15T00:00:00.000Z",
+    }),
+    createTestAgent("a-bg-running", "bg-running-newest", {
+      status: "running",
+      updatedAt: "2026-12-07T00:00:00.000Z",
+    }),
+  ];
+  session.agentDirectory.workspaceLastUserMessageTimes = async () =>
+    new Map([["done-recent-msg", "2026-12-07T01:00:00.000Z"]]);
+
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-ordered-subscribe",
+      includeBackground: true,
+      subscribe: {},
+    });
+
+    expect(registerOrder).toEqual([
+      "pinned-done",
+      "needs-input-old",
+      "running-mid",
+      "done-recent-msg",
+      "newest-done",
+      "oldest-done",
+      "bg-running-newest",
+    ]);
+  } finally {
+    await session.cleanup();
   }
 });

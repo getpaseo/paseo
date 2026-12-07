@@ -1112,7 +1112,12 @@ function WorkspaceRowInner({
     ...dragAttributes
   } = dragHandleProps?.attributes ?? {};
 
-  const { onPress: handleNavigatePress, feedback } = useWorkspaceRowPress({
+  const {
+    onPress: handleNavigatePress,
+    onPressIn: handleNavigatePressIn,
+    delayPressIn,
+    feedback,
+  } = useWorkspaceRowPress({
     didLongPressRef: interaction.didLongPressRef,
     onPress,
     selected,
@@ -1121,6 +1126,7 @@ function WorkspaceRowInner({
   const { onPress: handleRowPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress({
     workspaceKey: workspace.workspaceKey,
     onNavigate: handleNavigatePress,
+    onNavigatePressIn: handleNavigatePressIn,
     onPressIn: interaction.handlePressIn,
   });
 
@@ -1193,6 +1199,7 @@ function WorkspaceRowInner({
               style={workspaceRowStyle}
               highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
               onHighlightChange={setIsHighlighted}
+              delayPressIn={delayPressIn}
               onPressIn={isEditingTitle ? undefined : handleRowPressIn}
               onTouchMove={disableDrag ? undefined : interaction.handleTouchMove}
               onPressOut={disableDrag ? undefined : interaction.handlePressOut}

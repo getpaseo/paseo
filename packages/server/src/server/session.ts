@@ -83,11 +83,10 @@ import type {
 import type { TerminalSession } from "../terminal/terminal.js";
 import { TerminalSessionController } from "../terminal/terminal-session-controller.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
-import type { BinaryFrame } from "@getpaseo/protocol/binary-frames/index";
 import {
+  type BinaryFrame,
   encodePluginEventFrame,
   encodePluginOutputFrame,
-  PluginFrameOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager, type SortSpec } from "./pagination/sortable-pager.js";
@@ -307,6 +306,7 @@ import {
 } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
+  compareWorkspaceObservationPriority,
   resolveWorkspaceRootAgent,
   summarizeFetchWorkspacesEntries,
   workspaceIdsOnCheckout,
@@ -3971,25 +3971,12 @@ export class Session {
     return this.sessionId;
   }
 
-  public async handleBinaryFrame(binaryFrame: BinaryFrame, source: object): Promise<void> {
+  public async handleBinaryFrame(
+    binaryFrame: Exclude<BinaryFrame, { kind: "plugin" }>,
+    source: object,
+  ): Promise<void> {
     if (binaryFrame.kind === "host_route") {
       this.connectedHostSession?.binary(binaryFrame.frame, source);
-      return;
-    }
-    if (binaryFrame.kind === "plugin") {
-      const frame = binaryFrame.frame;
-      // The binary form of plugin.rpc.invoke.request; it authorizes and replies like the JSON form.
-      if (frame.opcode !== PluginFrameOpcode.Input) return;
-      await this.handleMessage(
-        {
-          type: "plugin.rpc.invoke.request",
-          requestId: frame.requestId,
-          pluginId: frame.pluginId,
-          method: frame.method,
-          input: frame.payload,
-        },
-        source,
-      );
       return;
     }
     if (!this.authorization.allowsPermission("workspace.write")) {
@@ -8042,11 +8029,13 @@ export class Session {
     const all = this.wantsEvent("checkout_status_update")
       ? await this.workspaceDirectory.listObservationTargets()
       : [];
-    const entries = [...this.workspaceUpdatesSubscriptions.values()].flatMap((subscription) =>
-      [...subscription.lastEmittedByWorkspaceId.values()].flatMap((update) =>
-        update.kind === "upsert" ? [update.workspace] : [],
-      ),
-    );
+    const entries = [...this.workspaceUpdatesSubscriptions.values()]
+      .flatMap((subscription) =>
+        [...subscription.lastEmittedByWorkspaceId.values()].flatMap((update) =>
+          update.kind === "upsert" ? [update.workspace] : [],
+        ),
+      )
+      .sort(compareWorkspaceObservationPriority);
     this.workspaceGitObserver.reconcileObservers(
       this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries,
     );

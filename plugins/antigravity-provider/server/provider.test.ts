@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAntigravityProvider } from "./provider.js";
@@ -31,6 +32,112 @@ it("uses clean agy acp command without --disable-telemetry and on_demand catalog
   const provider = createAntigravityProvider();
   expect(provider.command).toEqual(["agy", "acp"]);
   expect(provider.catalogRefresh).toBe("on_demand");
+});
+
+it("does not reuse a catalog cached before its modes carried permissionTier and icons", async () => {
+  const { launch } = await launchAgent("");
+  const options = { scope: "global" as const, force: false, launch };
+  const unclassified = runAcpProvider({
+    id: "antigravity",
+    label: "Antigravity",
+    command: ["agy", "acp"],
+  });
+  const baseKey = await unclassified.getCatalogCacheKey!(options);
+  const key = await createAntigravityProvider().getCatalogCacheKey!(options);
+  expect(key).toBeDefined();
+  expect(key).not.toBe(baseKey);
+  expect(key).not.toBe(`mode-tiers:2:${baseKey}`);
+  expect(await createAntigravityProvider().getCatalogCacheKey!(options)).toBe(key);
+});
+
+it("decorates discovered and session modes with explicit permissionTier, icons, and neutral colorTier on auto", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const configOptions = [
+      { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini",
+        options: [{ value: "gemini", name: "Gemini" }] },
+      { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "plan", name: "Plan" },
+          { value: "accept-edits", name: "Accept Edits" },
+          { value: "auto", name: "Auto" },
+          { value: "unknown-future", name: "Unknown Future" },
+        ] },
+    ];
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+      else if (method === "session/new") {
+        send({ id, result: { sessionId: "native", configOptions } });
+        send({ method: "session/update", params: { sessionId: "native", update: {
+          sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  const assertDecoratedModes = (modes: readonly unknown[]) => {
+    expect(modes).toEqual([
+      { id: "default", label: "Default", permissionTier: "safe", icon: "Shield" },
+      { id: "plan", label: "Plan", permissionTier: "safe", icon: "ShieldEllipsis" },
+      { id: "accept-edits", label: "Accept Edits", permissionTier: "moderate", icon: "ShieldPlus" },
+      {
+        id: "auto",
+        label: "Auto",
+        permissionTier: "dangerous",
+        isUnattended: false,
+        icon: "ShieldAlert",
+      },
+      { id: "unknown-future", label: "Unknown Future" },
+      {
+        id: "full-access",
+        label: "Full access",
+        description: "Approve tool requests without asking.",
+        icon: "ShieldOff",
+        colorTier: "dangerous",
+        permissionTier: "dangerous",
+        isUnattended: true,
+      },
+    ]);
+  };
+  try {
+    await connection.send({ type: "catalog", requestId: "catalog", cwd: directory });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "catalog" || event.type === "request.failed"),
+      )
+      .toMatchObject({ type: "catalog" });
+    const catalogEvent = events.find((event) => event.type === "catalog");
+    if (catalogEvent?.type !== "catalog") throw new Error("Expected catalog event");
+    assertDecoratedModes(catalogEvent.catalog.modes);
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() =>
+        events.find((event) => event.type === "session.config" || event.type === "request.failed"),
+      )
+      .toMatchObject({ type: "session.config" });
+    const configEvent = events.find((event) => event.type === "session.config");
+    if (configEvent?.type !== "session.config") throw new Error("Expected session.config event");
+    assertDecoratedModes(configEvent.config.modes);
+  } finally {
+    await connection.close();
+  }
 });
 
 it("rejects agy versions older than 1.5.1 without spawning agy acp", async () => {

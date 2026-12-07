@@ -12,7 +12,7 @@ import {
   seedDockedSidebarWidth,
   watchFooterClipping,
 } from "../support/helpers/sidebar-footer-overflow";
-import { addOfflineHostsAndReload } from "../support/helpers/hosts";
+import { addOfflineHostsAndReload, expectHostsSettingsOpen } from "../support/helpers/hosts";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
 
 const TOUCH_CONTROL = 44;
@@ -98,7 +98,9 @@ test.describe("Sidebar footer on a short, narrow phone", () => {
   // 164pt for buttons holds Settings, Add project and the caret, so Hosts moves behind it.
   test.use({ viewport: { width: 180, height: 360 }, hasTouch: true });
 
-  test("the overflow Hosts page scrolls to its last host and Add host", async ({ page }) => {
+  test("the overflow Hosts page scrolls to its last host, Add host and Manage hosts", async ({
+    page,
+  }) => {
     await gotoAppShell(page);
     await addOfflineHostsAndReload(
       page,
@@ -123,5 +125,12 @@ test.describe("Sidebar footer on a short, narrow phone", () => {
     await expect(addHost).toBeInViewport();
     await addHost.click();
     await expect(page.getByText("Add connection", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("Add connection", { exact: true })).toBeHidden();
+
+    await openFooterOverflow(page);
+    await chooseFooterOverflowAction(page, "Hosts");
+    await page.getByRole("menuitem", { name: "Manage hosts" }).click();
+    await expectHostsSettingsOpen(page);
   });
 });

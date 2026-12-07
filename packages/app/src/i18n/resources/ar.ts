@@ -1486,6 +1486,8 @@ export const ar: TranslationResources = {
         select: "تحديد",
         archive: "أرشيف",
         archiveWorkspace: "أرشفة مساحة العمل",
+        markAsRead: "وضع علامة كمقروء",
+        markAsUnread: "وضع علامة كغير مقروء",
         hideFromSidebar: "إخفاء من الشريط الجانبي",
         archiving: "أرشفة...",
         hiding: "إخفاء...",
@@ -2730,6 +2732,7 @@ export const ar: TranslationResources = {
     },
     backToWorkspace: "خلف",
     addHost: "أضف مضيفًا",
+    manageHosts: "إدارة المضيفين",
     enableBuiltInDaemon: "تفعيل البرنامج الخفي المدمج",
     projects: "المشاريع",
     projectList: {
