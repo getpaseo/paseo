@@ -428,8 +428,17 @@ import {
   useAgent,
   type PluginChatFooterItemProps,
   type PluginClientContext,
+  type PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import { Pressable, Text, View } from "react-native";
+
+function DetailsScreen({ theme, params }: PluginScreenProps) {
+  return (
+    <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>Agent {params.agentId ?? "unknown"}</Text>
+    </View>
+  );
+}
 
 function StatusFooter({ agentId, theme, openScreen }: PluginChatFooterItemProps) {
   const status = useAgent(agentId, (agent) => agent.status);
@@ -446,8 +455,17 @@ function StatusFooter({ agentId, theme, openScreen }: PluginChatFooterItemProps)
 }
 
 export default function contribute(client: PluginClientContext) {
-  if (!client.addChatFooterItem) return () => {};
-  return client.addChatFooterItem({ id: "status", Component: StatusFooter });
+  const stopScreen = client.addScreen({
+    id: "details",
+    title: "Agent details",
+    Component: DetailsScreen,
+  });
+  if (!client.addChatFooterItem) return stopScreen;
+  const stopFooter = client.addChatFooterItem({ id: "status", Component: StatusFooter });
+  return () => {
+    stopFooter();
+    stopScreen();
+  };
 }
 ```
 
