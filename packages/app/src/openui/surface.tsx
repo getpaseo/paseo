@@ -53,13 +53,16 @@ class RenderBoundary extends Component<BoundaryProps, BoundaryState> {
 export interface OpenUiSurfaceProps {
   lang: string;
   title?: string;
+  /** 工具还在跑：此时 lang 可能只写了一半，按流式渲染，不做语法门禁。 */
+  streaming?: boolean;
 }
 
-export function OpenUiSurface({ lang, title }: OpenUiSurfaceProps) {
+export function OpenUiSurface({ lang, title, streaming = false }: OpenUiSurfaceProps) {
   const [renderError, setRenderError] = useState<string | null>(null);
-  const problems = useMemo(() => countProblems(lang), [lang]);
+  const problems = useMemo(() => (streaming ? 0 : countProblems(lang)), [lang, streaming]);
   // 空 lang 能「成功」解析出零个节点 —— 那就是白屏，按失败处理。
-  const failed = lang.trim().length === 0 || renderError !== null || problems > 0;
+  const empty = lang.trim().length === 0;
+  const failed = renderError !== null || (streaming ? empty : empty || problems > 0);
   const fallback = (
     <OpenUiFallback lang={lang} reason={renderError ?? "lang 有语法错误，界面没有渲染"} />
   );
@@ -83,7 +86,7 @@ export function OpenUiSurface({ lang, title }: OpenUiSurfaceProps) {
               <Renderer.Root
                 response={lang}
                 library={openUiLibrary}
-                isStreaming={false}
+                isStreaming={streaming}
                 onError={handleError}
               >
                 <Renderer.Content />

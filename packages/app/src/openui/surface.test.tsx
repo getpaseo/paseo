@@ -47,6 +47,14 @@ describe("OpenUiSurface", () => {
     expect(screen.getByText(broken)).toBeDefined();
   });
 
+  it("流式中只写了一半也不进兜底，边生成边渲染", () => {
+    // 半截的 lang 自己解析一定报 incomplete，但工具还在跑，这时候该显示部分界面。
+    render(<OpenUiSurface lang={'root = Card("发布清单", [h])'} streaming />);
+
+    expect(screen.getByText("发布清单")).toBeDefined();
+    expect(screen.queryByText(/下面是原文/)).toBeNull();
+  });
+
   it("空串也走兜底，不抛错", () => {
     render(<OpenUiSurface lang="" />);
     expect(screen.getByText(/下面是原文/)).toBeDefined();

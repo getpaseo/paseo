@@ -886,6 +886,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               <OpenUiToolCall
                 input={data.detail.type === "unknown" ? data.detail.input : undefined}
                 error={data.error}
+                streaming={data.status === "running"}
               />
             );
           }

@@ -64,6 +64,22 @@ describe("Pi tool call mapper", () => {
   });
 });
 
+describe("render_ui detail", () => {
+  // app 侧的界面渲染从 `detail.input.lang` 取 OpenUI Lang（见 packages/app/src/openui）。
+  // 这条用例把那个取值约定钉在服务端：改了映射就会先在这里红。
+  test("keeps the OpenUI lang on the unknown detail input", () => {
+    const lang = 'root = Card("依赖体积", [t])';
+    const toolCall = parseToolArgs("render_ui", { lang, title: "依赖" });
+    const result = parseToolResult({ text: "已渲染 1 个组件" });
+
+    expect(mapToolDetail(toolCall, result)).toEqual({
+      type: "unknown",
+      input: { lang, title: "依赖" },
+      output: { text: "已渲染 1 个组件" },
+    });
+  });
+});
+
 describe("splitPiToolResultImages", () => {
   test("extracts image blocks and replaces them with [image] placeholders", () => {
     const parsed = parseToolResult({

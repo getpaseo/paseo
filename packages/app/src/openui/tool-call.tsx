@@ -21,6 +21,8 @@ interface RenderUiInput {
 export interface OpenUiToolCallProps {
   input: unknown;
   error?: unknown;
+  /** 工具还在跑：界面边生成边渲染。 */
+  streaming?: boolean;
 }
 
 function readLang(input: unknown): { lang: string; title?: string } | null {
@@ -50,7 +52,7 @@ function readErrorMessage(error: unknown): string | null {
   return String(error);
 }
 
-export function OpenUiToolCall({ input, error }: OpenUiToolCallProps) {
+export function OpenUiToolCall({ input, error, streaming = false }: OpenUiToolCallProps) {
   const parsed = readLang(input);
   const errorText = readErrorMessage(error);
 
@@ -75,7 +77,7 @@ export function OpenUiToolCall({ input, error }: OpenUiToolCallProps) {
     return <Text style={styles.empty}>没有拿到界面内容</Text>;
   }
 
-  return <OpenUiSurface lang={parsed.lang} title={parsed.title} />;
+  return <OpenUiSurface lang={parsed.lang} title={parsed.title} streaming={streaming} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
