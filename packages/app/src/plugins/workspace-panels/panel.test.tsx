@@ -413,13 +413,106 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
 
     await act(async () => {
       pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+    expect(
+      mounted.container.querySelector('[data-testid="plugin-panel-execution-allow"]'),
+    ).toBeInstanceOf(HTMLElement);
+
+    await act(async () => {
       pluginRegistry.installCatalog(SERVER_ID, [], {
         client: fakeDaemon,
         audio: { play: async () => 0 },
       });
+    });
+    expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
+  });
+
+  it("does not offer Allow when the catalog entry is incompatible with this app", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "Blocked panel"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
       pluginRegistry.pruneDisallowed(SERVER_ID);
     });
+    expect(
+      mounted.container.querySelector('[data-testid="plugin-panel-execution-allow"]'),
+    ).toBeInstanceOf(HTMLElement);
 
+    await act(async () => {
+      pluginRegistry.installCatalog(
+        SERVER_ID,
+        [
+          {
+            id: "test-plugin",
+            requirements: { paseo: ">=99.0.0" },
+            clientBundle: "unused",
+          },
+        ],
+        { client: fakeDaemon, audio: { play: async () => 0 } },
+      );
+    });
+    expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
+  });
+
+  it("does not offer Allow when the catalog entry has no client bundle", async () => {
+    const plugin = installPluginWithBundle(`(function(require) {
+      const React = require("react");
+      const { Text } = require("react-native");
+      return { default: function(client) {
+        client.addWorkspacePanel({
+          id: "decision",
+          title: "Decision",
+          icon: "File",
+          Component: () => React.createElement(Text, null, "Blocked panel"),
+        });
+        return function() {};
+      }};
+    })`);
+
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
+    const opened = layout.open({ panelId: "decision" });
+    const mounted = mountTab(opened.tabId);
+    await mounted.render();
+
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+    expect(
+      mounted.container.querySelector('[data-testid="plugin-panel-execution-allow"]'),
+    ).toBeInstanceOf(HTMLElement);
+
+    await act(async () => {
+      pluginRegistry.installCatalog(
+        SERVER_ID,
+        [
+          {
+            id: "test-plugin",
+            requirements: { paseo: ">=0.8.0" },
+            clientBundle: "",
+          },
+        ],
+        { client: fakeDaemon, audio: { play: async () => 0 } },
+      );
+    });
     expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
   });
 
