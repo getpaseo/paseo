@@ -609,6 +609,52 @@ test("does not repeat a digest after restart when dispatch completed before clea
   }
 });
 
+test("does not restore a withdrawn close update after restart when the handoff rewrite failed", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const backup = join(home, "stale-watches.json");
+  const messageStore = createMemoryAgentMessageQueueStore();
+  let h = createHarness(home, { messageStore });
+  try {
+    await h.messages.start();
+    await h.watches.start();
+    await h.watches.subscribe("first", url);
+    h.busy.add("first");
+    await h.observations.get(url)!.snapshot({ ...initial, state: "closed" });
+
+    // Force the handoff rewrite to fail while enqueue succeeds into the queue.
+    await rename(file, backup);
+    await mkdir(file);
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(async () => {
+      expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+    });
+    // While the watch file is still unwritable, unsubscribe refuses to report removal
+    // rather than dropping only the queue copy while a stale digest stays on disk.
+    await expect(h.watches.unsubscribe("first", url)).rejects.toThrow();
+    expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+
+    // Restore the stale pre-handoff file on disk (as left by a failed atomic write).
+    await rm(file, { recursive: true, force: true });
+    await rename(backup, file);
+
+    await expect(h.watches.unsubscribe("first", url)).resolves.toEqual({ url, removed: true });
+    expect(await messageStore.listByRecipient("first")).toEqual([]);
+    await h.close();
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual([]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("preserves a prior subscriber's close update when the PR reopens and a later subscriber unsubscribes before flush", async () => {
   vi.useFakeTimers();
   const home = await createTestHome();
@@ -744,7 +790,9 @@ test("retries a failed pending digest for an unsupported forge once the message 
     expect(h.turns).toEqual([]);
 
     // Retry fires after the 30s window and delivers while keeping the unknown forge watch intact.
-    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(h.messages.hasPending("future-agent")).toBe(true));
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(h.turns).toEqual([
       { recipientId: "future-agent", prompt: expect.stringContaining("Checks passed on aaa.") },
     ]);

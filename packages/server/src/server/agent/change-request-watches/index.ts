@@ -48,6 +48,8 @@ interface DigestWindow {
   recipients: Map<string, string[]>;
   /** Watch baseline metadata so the pending digest stays durable even after all watchers leave. */
   group: WatchGroup;
+  /** True when recovered from disk so retries still check completed delivery receipts. */
+  checkReceipts?: boolean;
 }
 
 interface RecoveryState {
@@ -164,6 +166,8 @@ export function createChangeRequestWatches(deps: Dependencies) {
   const registrations = new Map<string, number>();
   let mutations = Promise.resolve();
   const windows = new Map<string, DigestWindow>();
+  /** URLs whose handed-off digest failed to clear from disk and must be rewritten before withdrawal or shutdown. */
+  const staleDigestUrls = new Set<string>();
   let closed = false;
   let recoveryError: unknown;
 
@@ -225,7 +229,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
     const timer = setTimeout(
       () => {
         void serialize(async () => {
-          await handOff(url, window);
+          await handOff({ url, window });
         }).catch((err) =>
           deps.logger.warn({ err, url }, "Could not enqueue change request updates"),
         );
@@ -290,7 +294,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
       url,
       digestId: window.id,
       recipients: window.recipients,
-      checkReceipts: false,
+      checkReceipts: Boolean(window.checkReceipts),
     });
     if (failed.size) {
       window.recipients = failed;
@@ -309,7 +313,8 @@ export function createChangeRequestWatches(deps: Dependencies) {
     return true;
   }
 
-  async function handOff(url: string, window: DigestWindow): Promise<void> {
+  async function handOff(input: { url: string; window: DigestWindow }): Promise<void> {
+    const { url, window } = input;
     if (windows.get(url) !== window) return;
     const changed = await flushWindow({ url, window, reschedule: true });
     if (changed) {
@@ -318,27 +323,31 @@ export function createChangeRequestWatches(deps: Dependencies) {
           file,
           buildPersistedRecords({ nextGroups: groups, nextWindows: windows }),
         );
+        staleDigestUrls.clear();
       } catch (err) {
+        staleDigestUrls.add(url);
         deps.logger.warn({ err, url, file }, "Could not persist change request digest handoff");
       }
     }
   }
 
   async function flushAllWindows(): Promise<void> {
-    if (!windows.size) return;
-    let changed = false;
+    if (!windows.size && !staleDigestUrls.size) return;
+    const flushedUrls: string[] = [];
     for (const [url, window] of windows) {
       if (await flushWindow({ url, window, reschedule: false })) {
-        changed = true;
+        flushedUrls.push(url);
       }
     }
-    if (changed) {
+    if (flushedUrls.length || staleDigestUrls.size) {
       try {
         await writeJsonFileAtomic(
           file,
           buildPersistedRecords({ nextGroups: groups, nextWindows: windows }),
         );
+        staleDigestUrls.clear();
       } catch (err) {
+        for (const url of flushedUrls) staleDigestUrls.add(url);
         deps.logger.warn({ err, file }, "Could not persist change request digest flush");
       }
     }
@@ -379,8 +388,12 @@ export function createChangeRequestWatches(deps: Dependencies) {
     return withdrawn;
   }
 
-  async function withdrawByInput(agentId: string, input: string): Promise<string | undefined> {
-    const trimmed = input.trim();
+  async function withdrawByInput(input: {
+    agentId: string;
+    address: string;
+  }): Promise<string | undefined> {
+    const { agentId, address } = input;
+    const trimmed = address.trim();
     const candidates = new Set([trimmed]);
     for (const forge of FORGE_IDS) {
       const source = deps.router.source(forge);
@@ -393,17 +406,19 @@ export function createChangeRequestWatches(deps: Dependencies) {
     }
     const matches = (url: string) => candidates.has(url);
     const { updates: windowUpdates, withdrawnUrl } = buildWindowWithdrawals({ agentId, matches });
-    if (windowUpdates.size) {
-      await commit([], windowUpdates);
+    const hasStaleDigest = [...staleDigestUrls].some(matches);
+    if (windowUpdates.size || hasStaleDigest) {
+      await commit({ updates: [], windowUpdates });
     }
     const withdrawnQueued = withdrawQueued({ agentId, matches });
     return withdrawnUrl ?? withdrawnQueued;
   }
 
-  async function commit(
-    updates: WatchGroup[],
-    windowUpdates?: ReadonlyMap<string, DigestWindow | null>,
-  ): Promise<void> {
+  async function commit(input: {
+    updates: WatchGroup[];
+    windowUpdates?: ReadonlyMap<string, DigestWindow | null>;
+  }): Promise<void> {
+    const { updates, windowUpdates } = input;
     const nextGroups = new Map(groups);
     for (const group of updates) nextGroups.set(group.url, group);
     const nextWindows = new Map(windows);
@@ -414,6 +429,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
       }
     }
     await writeJsonFileAtomic(file, buildPersistedRecords({ nextGroups, nextWindows }));
+    staleDigestUrls.clear();
     for (const group of updates) {
       const previous = groups.get(group.url);
       // An in-flight subscription still needs the committed baseline and its observation.
@@ -509,7 +525,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
           const { activity: _activity, ...status } = snapshot;
           if (!changes.length) {
             if (JSON.stringify(status) !== JSON.stringify(group.snapshot)) {
-              await commit([{ ...group, snapshot: status }]);
+              await commit({ updates: [{ ...group, snapshot: status }] });
             }
             observation.stale = false;
             resolve(snapshot);
@@ -519,7 +535,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
           const currentWindow = windows.get(url);
           const wasOverdue = Boolean(currentWindow && observedAt >= currentWindow.dueAt);
           if (currentWindow && wasOverdue) {
-            await handOff(url, currentWindow);
+            await handOff({ url, window: currentWindow });
             if (closed || observations.get(url) !== observation) return;
           }
           const nextGroup: WatchGroup = {
@@ -536,7 +552,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
             changes,
             observedAt,
           });
-          await commit([nextGroup], new Map([[url, nextWindow]]));
+          await commit({ updates: [nextGroup], windowUpdates: new Map([[url, nextWindow]]) });
           observation.stale = false;
           resolve(snapshot);
           if (snapshot.state !== "open") stopObserving(url);
@@ -630,18 +646,20 @@ export function createChangeRequestWatches(deps: Dependencies) {
         const snapshot = group?.snapshot ?? initialStatus;
         const subscribed = snapshot.state === "open";
         if (subscribed && !group?.watchers.some((watcher) => watcher.agentId === agentId)) {
-          await commit([
-            {
-              forge: group?.forge ?? forge,
-              url,
-              snapshot,
-              seenActivity: group?.seenActivity ?? activity.map(({ id }) => id),
-              watchers: [
-                ...(group?.watchers ?? []),
-                { agentId, startedAt: new Date().toISOString() },
-              ],
-            },
-          ]);
+          await commit({
+            updates: [
+              {
+                forge: group?.forge ?? forge,
+                url,
+                snapshot,
+                seenActivity: group?.seenActivity ?? activity.map(({ id }) => id),
+                watchers: [
+                  ...(group?.watchers ?? []),
+                  { agentId, startedAt: new Date().toISOString() },
+                ],
+              },
+            ],
+          });
         }
         return {
           url,
@@ -676,8 +694,8 @@ export function createChangeRequestWatches(deps: Dependencies) {
         agentId,
         matches: (address) => address === url,
       });
-      if (groupUpdates.length || windowUpdates.size) {
-        await commit(groupUpdates, windowUpdates);
+      if (groupUpdates.length || windowUpdates.size || staleDigestUrls.has(url)) {
+        await commit({ updates: groupUpdates, windowUpdates });
       }
       const withdrawnQueued = withdrawQueued({ agentId, matches: (address) => address === url });
       return { url, removed: Boolean(watcher || withdrawnUrl || withdrawnQueued) };
@@ -687,16 +705,16 @@ export function createChangeRequestWatches(deps: Dependencies) {
   function archive(agentId: string): Promise<void> {
     return serialize(async () => {
       if (closed) return;
-      withdrawQueued({ agentId, matches: () => true });
       const groupUpdates: WatchGroup[] = [];
       for (const group of groups.values()) {
         const watchers = group.watchers.filter((watcher) => watcher.agentId !== agentId);
         if (watchers.length !== group.watchers.length) groupUpdates.push({ ...group, watchers });
       }
       const { updates: windowUpdates } = buildWindowWithdrawals({ agentId, matches: () => true });
-      if (groupUpdates.length || windowUpdates.size) {
-        await commit(groupUpdates, windowUpdates);
+      if (groupUpdates.length || windowUpdates.size || staleDigestUrls.size) {
+        await commit({ updates: groupUpdates, windowUpdates });
       }
+      withdrawQueued({ agentId, matches: () => true });
     });
   }
 
@@ -784,6 +802,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
             timer: undefined,
             recipients: recovered.failed,
             group: { ...group, watchers: [] },
+            checkReceipts: true,
           },
         });
       }
@@ -862,7 +881,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
     async unsubscribe(agentId: string, input: string) {
       const active = matchActiveGroup(input);
       if (active) return unsubscribe(agentId, active.url);
-      const withdrawn = await serialize(async () => withdrawByInput(agentId, input));
+      const withdrawn = await serialize(async () => withdrawByInput({ agentId, address: input }));
       if (withdrawn) return { url: withdrawn, removed: true };
       const { url } = await deps.router.resolve(input);
       return unsubscribe(agentId, url);
