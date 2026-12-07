@@ -63,9 +63,37 @@ function resolveLocalModulePath(source, currentFile, appRoot) {
   return stripped !== rawTarget ? resolveCandidateFile(stripped) : null;
 }
 
+function isTypeOrParenWrapper(node) {
+  return (
+    t.isTSAsExpression(node) ||
+    t.isTSTypeAssertion(node) ||
+    t.isTSSatisfiesExpression(node) ||
+    t.isTSNonNullExpression(node) ||
+    t.isTypeCastExpression(node) ||
+    t.isParenthesizedExpression(node)
+  );
+}
+
+function unwrapExpressionNode(node) {
+  let cur = node;
+  while (cur && isTypeOrParenWrapper(cur)) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function unwrapExpressionPath(exprPath) {
+  let cur = exprPath;
+  while (cur && cur.node && isTypeOrParenWrapper(cur.node)) {
+    cur = cur.get("expression");
+  }
+  return cur;
+}
+
 function isStyleSheetCreateNode(node, styleSheetLocalNames) {
-  if (!t.isCallExpression(node)) return false;
-  const { callee } = node;
+  const unwrapped = unwrapExpressionNode(node);
+  if (!t.isCallExpression(unwrapped)) return false;
+  const { callee } = unwrapped;
   return (
     t.isMemberExpression(callee) &&
     t.isIdentifier(callee.object) &&
@@ -111,7 +139,7 @@ function classifyAstVariable(declarator, styleSheetLocalNames, localStyleBinding
   const name = declarator.id.name;
   if (localStyleBindings.has(name)) return null;
 
-  const init = declarator.init;
+  const init = unwrapExpressionNode(declarator.init);
   if (isStyleSheetCreateNode(init, styleSheetLocalNames)) {
     return { name, kind: "sheet" };
   }
@@ -226,7 +254,7 @@ function addStatementExports(
     return;
   }
   if (t.isExportDefaultDeclaration(stmt)) {
-    const decl = stmt.declaration;
+    const decl = unwrapExpressionNode(stmt.declaration);
     if (isStyleSheetCreateNode(decl, styleSheetLocalNames)) {
       exportedKinds.set("default", "sheet");
     } else if (t.isIdentifier(decl) && localStyleBindings.has(decl.name)) {
@@ -370,14 +398,14 @@ function isHookOrComponentCall(callee) {
 }
 
 function unwrapReactComponentCall(exprPath) {
-  let current = exprPath;
+  let current = unwrapExpressionPath(exprPath);
   let wrapped = false;
   while (current && current.isCallExpression()) {
     if (!isHookOrComponentCall(current.node.callee)) break;
     const arg0 = current.get("arguments.0");
     if (!arg0 || Array.isArray(arg0)) break;
     wrapped = true;
-    current = arg0;
+    current = unwrapExpressionPath(arg0);
   }
   if (current && (current.isArrowFunctionExpression() || current.isFunctionExpression())) {
     return { fnPath: current, wrapped };
@@ -400,7 +428,7 @@ function isMemoOrCallbackCall(callee) {
 }
 
 function isStyleSheetCreateCall(initPath, styleSheetLocalNames) {
-  return initPath.isCallExpression() && isStyleSheetCreateNode(initPath.node, styleSheetLocalNames);
+  return isStyleSheetCreateNode(initPath.node, styleSheetLocalNames);
 }
 
 function containsReactRenderOrHook(fnPath) {
@@ -745,13 +773,16 @@ function injectStyleSubscription(
     CallExpression(callPath) {
       if (!isMemoOrCallbackCall(callPath.node.callee)) return;
       const args = callPath.get("arguments");
-      if (args.length < 2 || !args[1].isArrayExpression()) return;
-      if (resolveStyleDepsForPath(args[0]).size === 0) return;
-      const alreadyHasRev = args[1].node.elements.some(
+      if (args.length < 2) return;
+      const depsArg = unwrapExpressionPath(args[1]);
+      if (!depsArg || !depsArg.isArrayExpression()) return;
+      const cbArg = unwrapExpressionPath(args[0]);
+      if (!cbArg || resolveStyleDepsForPath(cbArg).size === 0) return;
+      const alreadyHasRev = depsArg.node.elements.some(
         (el) => t.isIdentifier(el) && el.name === revId.name,
       );
       if (!alreadyHasRev) {
-        args[1].pushContainer("elements", t.cloneNode(revId));
+        depsArg.pushContainer("elements", t.cloneNode(revId));
       }
     },
   });

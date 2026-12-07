@@ -1,5 +1,5 @@
 import { transformSync } from "@babel/core";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -225,6 +225,25 @@ describe("GPUI release babel config", () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  test("tracks StyleSheet.create expressions wrapped in TypeScript casts such as the real composer and autocomplete", () => {
+    const composerPath = "../src/composer/input/input.tsx";
+    const composerCode = transformReleaseModule(
+      readFileSync(path.join(GPUI_DIR, composerPath), "utf8"),
+      composerPath,
+    );
+    expect(composerCode).toContain("__useStyleSubscription");
+    expect(composerCode).toMatch(/__useStyleSubscription\)\(.*styles\)/);
+    expect(composerCode).toMatch(/styles\.inputWrapper.*\[[^\]]*_gpuiStyleRev/);
+
+    const autocompletePath = "../src/components/ui/autocomplete.tsx";
+    const autocompleteCode = transformReleaseModule(
+      readFileSync(path.join(GPUI_DIR, autocompletePath), "utf8"),
+      autocompletePath,
+    );
+    expect(autocompleteCode).toContain("__useStyleSubscription");
+    expect(autocompleteCode).toMatch(/__useStyleSubscription\)\(.*styles\)/);
   });
 
   test("leaves plain non-unistyles files untouched", () => {
