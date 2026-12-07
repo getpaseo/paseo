@@ -67,22 +67,6 @@ vi.mock("@/components/provider-icons", () => ({
   useProviderIcons: () => () => () => null,
 }));
 
-vi.mock("lucide-react-native", () => {
-  const icon = (name: string) => {
-    const Icon = () => React.createElement("span", { "data-icon": name });
-    Icon.displayName = name;
-    return Icon;
-  };
-  return {
-    ChevronDown: icon("ChevronDown"),
-    Inbox: icon("Inbox"),
-    Layers: icon("Layers"),
-    RotateCw: icon("RotateCw"),
-    Search: icon("Search"),
-    X: icon("X"),
-  };
-});
-
 vi.mock("@/components/ui/loading-spinner", () => ({
   LoadingSpinner: () =>
     React.createElement("span", { "data-testid": "import-session-loading-spinner" }),
@@ -455,24 +439,43 @@ describe("ImportSessionSheet", () => {
     expect(screen.queryByText("No recent sessions to import.")).toBeNull();
   });
 
-  it("shows a fetch error state when recent provider sessions cannot be loaded", async () => {
-    const fetchRecentProviderSessions = vi.fn(async () => {
-      throw new Error("recent sessions unavailable");
-    });
-    const importAgent = vi.fn();
-
-    renderSheet(
-      { fetchRecentProviderSessions, importAgent } as Pick<
-        DaemonClient,
-        "fetchRecentProviderSessions" | "importAgent"
-      >,
-      {
-        snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+  it("keeps a request error visible while Retry is pending and clears it after success", async () => {
+    const retry =
+      Promise.withResolvers<Awaited<ReturnType<DaemonClient["fetchRecentProviderSessions"]>>>();
+    let firstRequest = true;
+    const client = createRecentSessionsClient(
+      async () => {
+        if (firstRequest) {
+          firstRequest = false;
+          throw new Error("recent sessions unavailable");
+        }
+        return retry.promise;
+      },
+      async () => {
+        throw new Error("Unexpected import");
       },
     );
 
-    await screen.findByText("Could not load Claude Code sessions");
-    screen.getByTestId("import-session-retry-claude");
+    renderSheet(client, {
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("claude")] },
+    });
+
+    await screen.findByText("recent sessions unavailable");
+    fireEvent.click(screen.getByTestId("import-session-retry-claude"));
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByText("recent sessions unavailable")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" }).getAttribute("aria-disabled")).toBe(
+          "true",
+        );
+      });
+    } finally {
+      retry.resolve({ requestId: "retry", entries: [] });
+    }
+
+    await screen.findByText("No recent sessions to import.");
+    expect(screen.queryByText("recent sessions unavailable")).toBeNull();
   });
 
   it("loads recent provider sessions for the workspace and renders descriptor-owned labels", async () => {

@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { copyAttachmentFileToManagedStorage } from "./attachments";
+import { copyAttachmentFileToManagedStorage, createDesktopAttachmentManager } from "./attachments";
 
 const originalPaseoHome = process.env.PASEO_HOME;
 let testHome: string | null = null;
@@ -61,5 +61,153 @@ describe("desktop attachment files", () => {
       byteSize: 9,
     });
     await expect(readFile(result.path, "utf8")).resolves.toBe("# Report\n");
+  });
+
+  it("keeps another window's draft and sent-message attachments when one window runs GC", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const w1Draft = await manager.writeAttachmentBytes(
+      { attachmentId: "att_w1_draft", bytes: new Uint8Array([1, 2, 3]), extension: ".png" },
+      1,
+    );
+    const w1Sent = await manager.writeAttachmentBytes(
+      { attachmentId: "att_w1_sent", bytes: new Uint8Array([4, 5, 6]), extension: ".png" },
+      1,
+    );
+    const w2Draft = await manager.writeAttachmentBytes(
+      { attachmentId: "att_w2_draft", bytes: new Uint8Array([7, 8, 9]), extension: ".png" },
+      2,
+    );
+    const orphan = await manager.writeAttachmentBytes(
+      { attachmentId: "att_orphan", bytes: new Uint8Array([0]), extension: ".png" },
+      1,
+    );
+
+    // Window 1 reports its draft and sent image (dropping att_orphan).
+    // Window 2 has not reported yet, so GC must defer deletion.
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles(
+        { referencedIds: ["att_w1_draft", "att_w1_sent"] },
+        1,
+      ),
+    ).resolves.toBe(0);
+    await expect(stat(orphan.path)).resolves.toBeDefined();
+
+    // Window 2 reports only its own draft. Only att_orphan is unreferenced across all windows.
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: ["att_w2_draft"] }, 2),
+    ).resolves.toBe(1);
+
+    await expect(readFile(w1Draft.path)).resolves.toEqual(Buffer.from([1, 2, 3]));
+    await expect(readFile(w1Sent.path)).resolves.toEqual(Buffer.from([4, 5, 6]));
+    await expect(readFile(w2Draft.path)).resolves.toEqual(Buffer.from([7, 8, 9]));
+    await expect(stat(orphan.path)).rejects.toThrow();
+  });
+
+  it("protects attachments written by window 1 before window 1 sends a new GC report", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+
+    // Window 1 writes a daemon-uploaded image cache or newly pasted draft image without running GC yet.
+    const w1Preview = await manager.writeAttachmentBytes(
+      { attachmentId: "daemon-upload-local-1", bytes: new Uint8Array([9, 9]), extension: ".png" },
+      1,
+    );
+
+    // Window 2 runs GC with an empty set. Window 1's newly written file must stay on disk.
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2),
+    ).resolves.toBe(0);
+    await expect(readFile(w1Preview.path)).resolves.toEqual(Buffer.from([9, 9]));
+
+    // Once window 1 itself reports without that ID, it is reclaimed.
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1),
+    ).resolves.toBe(1);
+    await expect(stat(w1Preview.path)).rejects.toThrow();
+  });
+
+  it("defers pruning while another window is reloading and reclaims after a window closes", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const w1File = await manager.writeAttachmentBytes(
+      { attachmentId: "att_reload", bytes: new Uint8Array([42]), extension: ".png" },
+      1,
+    );
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: ["att_reload"] }, 1);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+
+    // Window 1 starts reloading; window 2 must not sweep while window 1 is loading.
+    manager.windowLoading(1);
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2),
+    ).resolves.toBe(0);
+    await expect(readFile(w1File.path)).resolves.toEqual(Buffer.from([42]));
+
+    // Window 1 closes; once window 2 sweeps without att_reload, the file is reclaimed.
+    manager.unregisterWindow(1);
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2),
+    ).resolves.toBe(1);
+    await expect(stat(w1File.path)).rejects.toThrow();
+  });
+
+  it("protects attachments recently read by another window before that window sweeps again", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const file = await manager.writeAttachmentBytes(
+      { attachmentId: "att_shared_read", bytes: new Uint8Array([5, 6]), extension: ".png" },
+      1,
+    );
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: ["att_shared_read"] }, 1);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+
+    // Window 2 reads the file (e.g. previewing or preparing upload) before window 1 drops it.
+    await expect(manager.readManagedFileBase64({ path: file.path }, 2)).resolves.toBe(
+      Buffer.from([5, 6]).toString("base64"),
+    );
+
+    // Window 1 drops the reference; window 2's recent read keeps the file on disk.
+    await expect(
+      manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1),
+    ).resolves.toBe(0);
+    await expect(readFile(file.path)).resolves.toEqual(Buffer.from([5, 6]));
+  });
+
+  it("keeps reads that arrive after a GC report was queued behind another window's sweep", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const preview = await manager.writeAttachmentBytes(
+      { attachmentId: "att_queued_read", bytes: new Uint8Array([9, 8, 7]), extension: ".png" },
+      1,
+    );
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: ["att_queued_read"] }, 1);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+
+    // Window 1 starts a sweep dropping att_queued_read, and window 2 queues an empty sweep behind it.
+    const w1Sweep = manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1);
+    const w2QueuedSweep = manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+    // While window 2's sweep is queued behind window 1, window 2 reads the preview.
+    const w2Read = manager.readManagedFileBase64({ path: preview.path }, 2);
+
+    await Promise.all([w1Sweep, w2QueuedSweep, w2Read]);
+    await expect(readFile(preview.path)).resolves.toEqual(Buffer.from([9, 8, 7]));
   });
 });

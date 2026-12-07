@@ -1,8 +1,9 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { SquarePen, SquareTerminal } from "lucide-react-native";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
 import { DraggableList } from "@/components/draggable-list";
 import { useStoreWithEqualityFn } from "zustand/traditional";
@@ -23,11 +24,12 @@ import {
   WorkspaceTabOptionRow,
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
-import { useFilePanelOpenWithMenu } from "@/file-panels";
+import { useFilePanelOpenWithMenu, type FilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import { MobileTabTrailingAccessory } from "@/screens/workspace/workspace-tab-trailing-accessory";
 import {
   buildWorkspaceTabMenuEntries,
+  type WorkspaceTabMenuEntry,
   type WorkspaceTabMenuLabels,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -119,6 +121,67 @@ interface MobileWorkspaceTabSwitcherProps {
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+}
+
+function MobileWorkspaceTabOptionRow({
+  presentation,
+  selected,
+  active,
+  onPress,
+  onLongPress,
+  titleNumberOfLines,
+  details,
+  disabled,
+  testID,
+  menuTestIDBase,
+  fallbackLabel,
+  menuEntries,
+  openWith,
+  fileMenu,
+}: {
+  presentation: WorkspaceTabPresentation;
+  selected: boolean;
+  active: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+  titleNumberOfLines: number;
+  details: string | undefined;
+  disabled: boolean;
+  testID: string;
+  menuTestIDBase: string;
+  fallbackLabel: string;
+  menuEntries: WorkspaceTabMenuEntry[];
+  openWith: FilePanelOpenWithMenu;
+  fileMenu: ReactElement | null;
+}) {
+  const presentationLabel =
+    presentation.titleState === "loading" ? fallbackLabel : presentation.label;
+  const trailingAccessory = useMemo(
+    () => (
+      <MobileTabTrailingAccessory
+        menuTestIDBase={menuTestIDBase}
+        presentationLabel={presentationLabel}
+        menuEntries={menuEntries}
+        openWith={openWith}
+        fileMenu={fileMenu}
+      />
+    ),
+    [fileMenu, menuEntries, menuTestIDBase, openWith, presentationLabel],
+  );
+  return (
+    <WorkspaceTabOptionRow
+      presentation={presentation}
+      selected={selected}
+      active={active}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      titleNumberOfLines={titleNumberOfLines}
+      details={details}
+      disabled={disabled}
+      testID={testID}
+      trailingAccessory={trailingAccessory}
+    />
+  );
 }
 
 function MobileWorkspaceTabOption({
@@ -223,22 +286,9 @@ function MobileWorkspaceTabOption({
     testIDBase: menuTestIDBase,
     onRevealInFiles: onDismissSwitcher,
   });
-  const trailingAccessory = useMemo(
-    () => (
-      <MobileTabTrailingAccessory
-        menuTestIDBase={menuTestIDBase}
-        presentationLabel={fallbackLabel}
-        menuEntries={menuEntries}
-        openWith={openWith}
-        fileMenu={fileMenu}
-      />
-    ),
-    [menuTestIDBase, fallbackLabel, menuEntries, openWith, fileMenu],
-  );
-
   const renderPresentation = useCallback(
     (presentation: WorkspaceTabPresentation) => (
-      <WorkspaceTabOptionRow
+      <MobileWorkspaceTabOptionRow
         presentation={presentation}
         selected={selected}
         active={active}
@@ -249,7 +299,11 @@ function MobileWorkspaceTabOption({
         // Disabled DOM buttons swallow mouseup before dnd-kit's document listener receives it.
         disabled={dragging && isNative}
         testID={`workspace-tab-option-${tab.tabId}`}
-        trailingAccessory={trailingAccessory}
+        menuTestIDBase={menuTestIDBase}
+        fallbackLabel={fallbackLabel}
+        menuEntries={menuEntries}
+        openWith={openWith}
+        fileMenu={fileMenu}
       />
     ),
     [
@@ -261,7 +315,11 @@ function MobileWorkspaceTabOption({
       details,
       dragging,
       tab.tabId,
-      trailingAccessory,
+      menuTestIDBase,
+      fallbackLabel,
+      menuEntries,
+      openWith,
+      fileMenu,
     ],
   );
 

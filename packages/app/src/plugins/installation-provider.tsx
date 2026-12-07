@@ -6,12 +6,14 @@ import {
   PluginComposersProvider,
   PluginRpcProvider,
   PluginTranslationProvider,
+  PluginWorkspaceLayoutProvider,
   type PluginClientStateSource,
 } from "@getpaseo/plugin/client/host";
 import React, { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { createPluginClientStateSource } from "./client-state/source";
 import { pluginComposersSource } from "./composer-items/source";
 import type { InstalledPlugin } from "./types";
+import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 
 const PluginInstallationServerIdContext = createContext<string | undefined>(undefined);
 
@@ -30,6 +32,23 @@ export function usePluginInstallationServerIdBridge() {
       </PluginInstallationServerIdContext.Provider>
     ),
     [serverId],
+  );
+}
+
+/** Where the handle hooks, such as `useComposer` and `useWorkspaceLayout`, get their handles. */
+function PluginHandleSources({
+  plugin,
+  children,
+}: {
+  plugin: InstalledPlugin;
+  children: ReactNode;
+}) {
+  return (
+    <PluginComposersProvider source={pluginComposersSource(plugin)}>
+      <PluginWorkspaceLayoutProvider source={pluginWorkspaceLayoutSource(plugin)}>
+        {children}
+      </PluginWorkspaceLayoutProvider>
+    </PluginComposersProvider>
   );
 }
 
@@ -57,9 +76,9 @@ export function PluginInstallationProvider({
         <PaseoApiProvider paseo={getPluginClientApi(plugin).paseo}>
           <PluginRpcProvider invoke={plugin.invoke} subscribe={plugin.subscribe}>
             <PluginTranslationProvider runtime={plugin.i18n}>
-              <PluginComposersProvider source={pluginComposersSource(plugin)}>
+              <PluginHandleSources plugin={plugin}>
                 <PluginClientStateProvider source={state}>{children}</PluginClientStateProvider>
-              </PluginComposersProvider>
+              </PluginHandleSources>
             </PluginTranslationProvider>
           </PluginRpcProvider>
         </PaseoApiProvider>

@@ -50,5 +50,60 @@ describe("panel manifest", () => {
     expect(panelResourceKey({ kind: "file", path: "src/a.ts" })).not.toBe(
       panelResourceKey({ kind: "file", path: "src/b.ts" }),
     );
+    expect(
+      panelResourceKey({
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "decisions",
+        context: "workspace",
+        params: { decisionId: "D1" },
+      }),
+    ).toBe(
+      panelResourceKey({
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "decisions",
+        context: "workspace",
+        params: { decisionId: "D2" },
+      }),
+    );
+    expect(
+      panelResourceKey({
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "pr",
+        context: "workspace",
+        params: { prNumber: 1, commentId: "a" },
+        identityKey: "1",
+      }),
+    ).toBe(
+      panelResourceKey({
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "pr",
+        context: "workspace",
+        params: { prNumber: 1, commentId: "b" },
+        identityKey: "1",
+      }),
+    );
+    expect(
+      panelResourceKey({
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "pr",
+        context: "workspace",
+        params: { prNumber: 1 },
+        identityKey: "1",
+      }),
+    ).not.toBe(
+      panelResourceKey({
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "pr",
+        context: "workspace",
+        params: { prNumber: 2 },
+        identityKey: "2",
+      }),
+    );
   });
 });

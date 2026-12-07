@@ -21,6 +21,14 @@ test("discovers only host credentials and returns credential-free inputs", async
   ]);
   expect(await discover(scope, { OPENROUTER_API_KEY: " " })).toEqual([]);
   expect(await discover({ kind: "session", provider: "pi", env }, env)).toEqual([]);
+  for (const provider of ["pi", "omp"]) {
+    expect(
+      await discover({ kind: "session", provider, model: "openrouter/test", env }, env),
+    ).toEqual([
+      { key: "key", label: "API key spend", input: { meter: "key" } },
+      { key: "credits", label: "Account credits", input: { meter: "credits" } },
+    ]);
+  }
   expect(
     await discover(
       {

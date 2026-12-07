@@ -59,6 +59,71 @@ test("press primitives and pressable types are allowed", () => {
   assert.equal(result.failed, false, result.output);
 });
 
+test("raw EditingTextInput value imports are reported", () => {
+  const result = lint(
+    'import { EditingTextInput } from "@/components/ui/text-input";\nexport { EditingTextInput };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(result.failed, true);
+  assert.match(result.output, /no-raw-text-input/);
+  assert.match(result.output, /FormTextInput/);
+});
+
+test("aliased, namespace, and SheetAwareTextInput imports are reported", () => {
+  const aliased = lint(
+    'import { EditingTextInput as TextInput } from "@/components/ui/text-input";\nexport { TextInput };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(aliased.failed, true);
+  assert.match(aliased.output, /no-raw-text-input/);
+
+  const namespace = lint(
+    'import * as Inputs from "@/components/ui/text-input";\nexport { Inputs };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(namespace.failed, true);
+  assert.match(namespace.output, /no-raw-text-input/);
+
+  const sheetAware = lint(
+    'import { SheetAwareTextInput } from "@/components/ui/text-input/sheet-aware";\nexport { SheetAwareTextInput };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(sheetAware.failed, true);
+  assert.match(sheetAware.output, /no-raw-text-input/);
+});
+
+test("type-only EditingTextInputHandle imports and FormTextInput imports are allowed", () => {
+  const result = lint(
+    'import type { EditingTextInputHandle } from "@/components/ui/text-input";\n' +
+      'import { type EditingTextInputProps } from "@/components/ui/text-input";\n' +
+      'import { FormTextInput } from "@/components/ui/form-field";\n' +
+      "export type Handle = EditingTextInputHandle;\nexport type Props = EditingTextInputProps;\nexport { FormTextInput };\n",
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("repository config enforces no-raw-text-input outside components/ui and bespoke allowlist", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const source =
+    'import { EditingTextInput } from "@/components/ui/text-input";\nexport { EditingTextInput };\n';
+  const rejected = lintWithConfig(source, config, "packages/app/src/screens/probe-form.tsx");
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /no-raw-text-input/);
+
+  for (const filename of [
+    "packages/app/src/components/ui/probe-field.tsx",
+    "packages/app/src/composer/input/input.tsx",
+    "packages/app/src/screens/probe-form.test.tsx",
+  ]) {
+    const allowed = lintWithConfig(source, config, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});
+
 for (const source of [
   'import { readFileSync as read } from "node:fs"; export { read };',
   'import { execSync } from "child_process"; export { execSync };',

@@ -11,8 +11,8 @@ export function measureInWindow(element: View): Promise<WindowRect> {
 /**
  * The element's window rect with `frame`'s own transform left out. Whether
  * `measureInWindow` includes a transform depends on the driver: Reanimated commits
- * it to the shadow tree every frame, the iOS translate view commits it only once the
- * keyboard settles. Fabric's `measureLayout` and a view's `measure` origin ignore
+ * it to the shadow tree every frame, the iOS translate view commits only where the
+ * keyboard rests. Fabric's `measureLayout` and a view's `measure` origin ignore
  * transforms. The frame's parent must not move with the keyboard; the composer dock
  * is the only anchor host, and its parent is the stationary dock viewport.
  */
