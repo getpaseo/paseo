@@ -10,11 +10,7 @@ import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
-import {
-  NewTabLauncherProvider,
-  useWorkspaceTabLaunchCatalog,
-  type WorkspaceTabLaunchGroup,
-} from "@/workspace-tabs/launcher";
+import { NewTabLauncherProvider } from "@/workspace-tabs/launcher";
 import { newTabPanelRegistration } from "./new-tab-panel";
 
 vi.mock("expo-router", () => ({
@@ -68,19 +64,6 @@ const LAUNCHER_VALUE = {
   launch: noop,
 };
 
-let observedGroups: readonly WorkspaceTabLaunchGroup[] = [];
-
-function CatalogProbe() {
-  const groups = useWorkspaceTabLaunchCatalog({
-    serverId: SERVER_ID,
-    purpose: "primary",
-    host: "main",
-    surface: "panel",
-  });
-  observedGroups = groups;
-  return null;
-}
-
 describe("NewTabPanel spacing and plugin panel grouping", () => {
   let root: Root;
   let host: HTMLDivElement;
@@ -128,8 +111,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     vi.unstubAllGlobals();
   });
 
-  it("places plugin workspace panels inside the tabs group and keeps rail and header gaps uniform", () => {
-    observedGroups = [];
+  it("places plugin workspace panels right after built-in tabs and keeps rail and header gaps uniform", () => {
     const queryClient = new QueryClient();
 
     act(() => {
@@ -140,7 +122,6 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
               <PaneFocusProvider value={PANE_FOCUS_VALUE}>
                 <PaneProvider value={PANE_VALUE}>
                   <NewTabLauncherProvider value={LAUNCHER_VALUE}>
-                    <CatalogProbe />
                     <NewTabPanel />
                   </NewTabLauncherProvider>
                 </PaneProvider>
@@ -151,13 +132,15 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
       );
     });
 
-    expect(observedGroups.map((group) => group.id)).toEqual(["tabs", "terminal-profiles"]);
-    expect(observedGroups[0]?.items.map((item) => item.id)).toEqual([
-      "agent",
-      "terminal",
-      "diff",
-      "browser",
-      "plugin:launcher-plugin:decision",
+    const renderedRowIds = Array.from(
+      host.querySelectorAll('[data-new-tab-launcher-row="true"]'),
+    ).map((node) => node.getAttribute("data-testid"));
+    expect(renderedRowIds.slice(0, 5)).toEqual([
+      "workspace-new-tab-agent",
+      "workspace-new-tab-terminal",
+      "workspace-new-tab-diff",
+      "workspace-new-tab-browser",
+      "workspace-new-tab-plugin:launcher-plugin:decision",
     ]);
 
     const box = (selector: string) => {
