@@ -104,7 +104,12 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const modelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const consumedFocusRef = useRef<string | null>(null);
-  const scrollTopRef = useRef(0);
+  const scrollTopRef = useRef(props.scrollOffsetRef?.current ?? 0);
+  const pendingScrollRestoreRef = useRef<number | null>(
+    props.scrollOffsetRef && props.scrollOffsetRef.current > 0
+      ? props.scrollOffsetRef.current
+      : null,
+  );
   const horizontalOffsetsRef = useRef(new Map<string, number>());
   const selectionRef = useRef<DiffSelection | null>(null);
   const dragRef = useRef<{
@@ -448,16 +453,25 @@ export function DiffSurface(props: DiffSurfaceProps) {
       cancelled = true;
     };
   }, [typographyResource]);
+  const externalScrollOffsetRef = props.scrollOffsetRef;
   useLayoutEffect(() => {
     const previous = previousModelRef.current;
     const scroll = scrollRef.current;
-    if (previous && scroll && previous !== model) {
+    const pendingRestore = pendingScrollRestoreRef.current;
+    if (pendingRestore !== null && scroll && model.height > 0 && viewport.width > 0) {
+      const target = Math.min(pendingRestore, Math.max(0, model.height - viewport.height));
+      scroll.scrollTop = target;
+      scrollTopRef.current = scroll.scrollTop;
+      if (externalScrollOffsetRef) externalScrollOffsetRef.current = scroll.scrollTop;
+      pendingScrollRestoreRef.current = null;
+    } else if (previous && scroll && previous !== model) {
       const nextScrollTop = resolveRelayoutScrollTop(previous, model, scroll.scrollTop);
       scrollTopRef.current = nextScrollTop;
       scroll.scrollTop = nextScrollTop;
+      if (externalScrollOffsetRef) externalScrollOffsetRef.current = nextScrollTop;
     }
     previousModelRef.current = model;
-  }, [model]);
+  }, [externalScrollOffsetRef, model, viewport.height, viewport.width]);
   useLayoutEffect(() => {
     horizontalOffsetsRef.current = retainHorizontalOffsetMapForPaths(
       horizontalOffsetsRef.current,
@@ -508,15 +522,20 @@ export function DiffSurface(props: DiffSurfaceProps) {
     if (collapsedFilePaths.has(focusPath)) onToggleFile(focusPath);
     const file = model.files.find((entry) => entry.path === focusPath);
     if (file && scrollRef.current) {
+      pendingScrollRestoreRef.current = null;
       scrollRef.current.scrollTop = file.top;
+      scrollTopRef.current = scrollRef.current.scrollTop;
+      if (externalScrollOffsetRef) externalScrollOffsetRef.current = scrollRef.current.scrollTop;
       consumedFocusRef.current = requestKey;
+      mode.onFocusConsumed?.(requestKey);
     }
-  }, [collapsedFilePaths, mode, model.files, onToggleFile]);
+  }, [collapsedFilePaths, externalScrollOffsetRef, mode, model.files, onToggleFile]);
 
   const handleVerticalScroll = useCallback(
     (scrollElement: HTMLDivElement) => {
       const scrollTop = scrollElement.scrollTop;
       scrollTopRef.current = scrollTop;
+      if (externalScrollOffsetRef) externalScrollOffsetRef.current = scrollTop;
       const clearedActiveHeader = activeHeaderPathRef.current !== null;
       if (clearedActiveHeader) {
         activeHeaderPathRef.current = null;
@@ -548,7 +567,13 @@ export function DiffSurface(props: DiffSurfaceProps) {
       const nextTop = Math.round(requestedTop * ratio) / ratio;
       if (nextTop !== currentWindow.top) schedulePaint(false);
     },
-    [paintStickyHeaderPool, schedulePaint, updateInteractionFiles, viewport.height],
+    [
+      externalScrollOffsetRef,
+      paintStickyHeaderPool,
+      schedulePaint,
+      updateInteractionFiles,
+      viewport.height,
+    ],
   );
   useEffect(() => {
     const scroll = scrollRef.current;

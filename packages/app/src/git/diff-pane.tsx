@@ -34,7 +34,7 @@ import { type ParsedDiffFile } from "@/git/use-diff-query";
 import type { ChangesState } from "@/panels/changes/state";
 import { defaultChangesState } from "@/panels/changes/state";
 import { ReviewCommentSheet, ReviewFeedbackAction } from "@/review";
-import { DiffDocument, type WorkingDiffMode } from "@/git/diff-document";
+import { DiffDocument, useDiffScrollOffsetRef, type WorkingDiffMode } from "@/git/diff-document";
 import { ChangedFilesTree } from "@/git/changed-files-tree";
 import { JUMP_TO_FILE_CLEARANCE, JumpToFile } from "@/git/jump-to-file";
 import {
@@ -1495,6 +1495,52 @@ function resolveSurfaceActive(panelActive: boolean, enabled: boolean | undefined
   return panelActive && enabled !== false;
 }
 
+function useDiffDocumentFocusState(input: {
+  focusPath?: string;
+  focusRequestId?: number;
+  presentation: ChangesPresentation;
+  onSelectDiffFile?: (path: string) => void;
+}) {
+  const { focusPath, focusRequestId, presentation, onSelectDiffFile } = input;
+  const [localFocusRequest, setLocalFocusRequest] = useState<{
+    path: string;
+    revision: number;
+  } | null>(null);
+  const [consumedFocusKey, setConsumedFocusKey] = useState<string | null>(null);
+  const externalFocusRequest = useMemo(
+    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
+    [focusPath, focusRequestId],
+  );
+  const documentFocusRequest =
+    localFocusRequest &&
+    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
+      ? localFocusRequest
+      : externalFocusRequest;
+  const pendingFocusRequest =
+    documentFocusRequest &&
+    `${documentFocusRequest.revision}:${documentFocusRequest.path}` !== consumedFocusKey
+      ? documentFocusRequest
+      : null;
+  const handleSelectTreeFile = useCallback(
+    (path: string) => {
+      if (presentation === "tree" && onSelectDiffFile) {
+        onSelectDiffFile(path);
+        return;
+      }
+      setLocalFocusRequest((current) => ({
+        path,
+        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
+      }));
+    },
+    [onSelectDiffFile, presentation],
+  );
+  return {
+    pendingFocusRequest,
+    handleSelectTreeFile,
+    onFocusConsumed: setConsumedFocusKey,
+  };
+}
+
 export function ChangesSurface({
   serverId,
   workspaceId,
@@ -1689,38 +1735,22 @@ export function ChangesSurface({
     [client, cwd, t, toast],
   );
   const onRevertPath = useDiscardChangesAction({ serverId, cwd, diffMode });
-  const [localFocusRequest, setLocalFocusRequest] = useState<{
-    path: string;
-    revision: number;
-  } | null>(null);
-  const externalFocusRequest = useMemo(
-    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
-    [focusPath, focusRequestId],
-  );
-  const documentFocusRequest =
-    localFocusRequest &&
-    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
-      ? localFocusRequest
-      : externalFocusRequest;
-  const handleSelectTreeFile = useCallback(
-    (path: string) => {
-      if (presentation === "tree" && onSelectDiffFile) {
-        onSelectDiffFile(path);
-        return;
-      }
-      setLocalFocusRequest((current) => ({
-        path,
-        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
-      }));
-    },
-    [onSelectDiffFile, presentation],
+  const { pendingFocusRequest, handleSelectTreeFile, onFocusConsumed } = useDiffDocumentFocusState({
+    focusPath,
+    focusRequestId,
+    presentation,
+    onSelectDiffFile,
+  });
+  const diffScrollOffsetRef = useDiffScrollOffsetRef(
+    `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
   );
   const workingMode = useMemo(
     () => ({
       kind: "working" as const,
       reviewActions,
-      focusPath: documentFocusRequest?.path,
-      focusRequestId: documentFocusRequest?.revision,
+      focusPath: pendingFocusRequest?.path,
+      focusRequestId: pendingFocusRequest?.revision,
+      onFocusConsumed,
       workspaceFileDragScope: workspaceId ? { serverId, workspaceId } : undefined,
       onOpenFile,
       onOpenToSide,
@@ -1735,8 +1765,9 @@ export function ChangesSurface({
     }),
     [
       reviewActions,
-      documentFocusRequest?.path,
-      documentFocusRequest?.revision,
+      pendingFocusRequest?.path,
+      pendingFocusRequest?.revision,
+      onFocusConsumed,
       serverId,
       workspaceId,
       onOpenFile,
@@ -1818,6 +1849,7 @@ export function ChangesSurface({
       >
         <DiffDocument
           files={files}
+          scrollOffsetRef={diffScrollOffsetRef}
           contentInsetBottom={floatingActionsClearance(
             [jumpToFileInset, reviewFeedback.clearance],
             bottomInset,

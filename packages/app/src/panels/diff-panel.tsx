@@ -10,7 +10,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { isWeb, isNative } from "@/constants/platform";
-import { DiffDocument } from "@/git/diff-document";
+import { DiffDocument, useDiffScrollOffsetRef } from "@/git/diff-document";
 import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-pane";
 import { useCommitDiffFiles } from "@/git/use-diff-files";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
@@ -157,6 +157,7 @@ function CommitDiffPanel() {
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
+  const diffScrollOffsetRef = useDiffScrollOffsetRef(`${serverId}:${cwd ?? ""}:${target.sha}`);
   const { files, isLoading, error, capabilityMissing } = useCommitDiffFiles({
     serverId,
     cwd: cwd ?? "",
@@ -187,6 +188,7 @@ function CommitDiffPanel() {
     body = (
       <DiffDocument
         files={files}
+        scrollOffsetRef={diffScrollOffsetRef}
         displayPreferences={panelPreferences.displayPreferences}
         mode={mode}
       />

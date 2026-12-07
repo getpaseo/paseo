@@ -6,6 +6,8 @@ interface DiffDocumentBaseProps {
   files: ParsedDiffFile[];
   /** Scrollable space kept below the last line so a floating control never traps content. */
   contentInsetBottom?: number;
+  /** Preserves vertical scroll offset across panel unmount/remount cycles. */
+  scrollOffsetRef?: { current: number };
   displayPreferences: {
     layout: "unified" | "split";
     wrapLines: boolean;
@@ -20,6 +22,7 @@ export interface WorkingDiffMode {
   onFilePress?: (path: string) => void;
   focusPath?: string;
   focusRequestId?: number;
+  onFocusConsumed?: (requestKey: string) => void;
   workspaceFileDragScope?: { serverId: string; workspaceId: string };
   onOpenFile?: (path: string) => void;
   onOpenToSide?: (path: string) => void;

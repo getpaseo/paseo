@@ -1,6 +1,15 @@
-import { memo, useMemo } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from "react-native";
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { lineNumberGutterWidth } from "@/components/code-insets";
 import { buildUnifiedDiffLines } from "@/utils/diff-layout";
@@ -32,7 +41,11 @@ const MONOSPACE = "monospace";
 const CODE_PADDING = 8;
 
 export function DiffSurface(props: DiffSurfaceProps) {
-  const { displayPreferences, palette } = props;
+  const { displayPreferences, palette, scrollOffsetRef } = props;
+  const scrollRef = useRef<ScrollView>(null);
+  const pendingScrollRestoreRef = useRef<number | null>(
+    scrollOffsetRef && scrollOffsetRef.current > 0 ? scrollOffsetRef.current : null,
+  );
   const code = useMemo<CodeStyle>(
     () => ({
       fontFamily: displayPreferences.monoFontFamily.trim() || MONOSPACE,
@@ -45,10 +58,29 @@ export function DiffSurface(props: DiffSurfaceProps) {
     () => ({ paddingBottom: props.contentInsetBottom ?? 0 }),
     [props.contentInsetBottom],
   );
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (scrollOffsetRef) {
+        scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+      }
+    },
+    [scrollOffsetRef],
+  );
+  const handleContentSizeChange = useCallback((_width: number, height: number) => {
+    const pendingRestore = pendingScrollRestoreRef.current;
+    if (pendingRestore !== null && height > 0) {
+      pendingScrollRestoreRef.current = null;
+      scrollRef.current?.scrollTo({ y: pendingRestore, animated: false });
+    }
+  }, []);
   return (
     <ScrollView
+      ref={scrollRef}
       style={[styles.fill, { backgroundColor: palette.surface }]}
       contentContainerStyle={contentStyle}
+      onScroll={handleScroll}
+      onContentSizeChange={handleContentSizeChange}
+      scrollEventThrottle={16}
     >
       {props.files.map((file, fileIndex) => (
         <FileSection

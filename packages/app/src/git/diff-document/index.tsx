@@ -7,6 +7,21 @@ import type { DiffDocumentProps, DiffHeaderTypography, DiffPalette } from "./typ
 
 export type { DiffDocumentProps, WorkingDiffMode } from "./types";
 
+export function useDiffScrollOffsetRef(scopeKey: string): { current: number } {
+  const offsetsByScopeRef = useRef(new Map<string, number>());
+  return useMemo(
+    () => ({
+      get current() {
+        return offsetsByScopeRef.current.get(scopeKey) ?? 0;
+      },
+      set current(value: number) {
+        offsetsByScopeRef.current.set(scopeKey, value);
+      },
+    }),
+    [scopeKey],
+  );
+}
+
 type ThemedDiffDocumentProps = DiffDocumentProps & {
   palette: DiffPalette;
   headerTypography: DiffHeaderTypography;
