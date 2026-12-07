@@ -1,4 +1,3 @@
-import { imageHistory } from "./fixtures/image-history.js";
 import { buildAgentForkContextAttachment } from "../../activity-curator.js";
 import { readPiTranscript } from "./transcript.js";
 import { describe, expect, test } from "vitest";
@@ -78,14 +77,14 @@ describe("Pi history mapper", () => {
           content: [{ type: "text", text: "file contents" }],
         },
       ]),
-    ).resolves.toEqual([
+    ).resolves.toMatchObject([
       {
         type: "timeline",
         provider: "pi",
         item: {
           type: "user_message",
           text: "read this\n\nthen answer",
-          images: [{ data: "base64", mimeType: "image/png" }],
+          images: [{ mimeType: "image/png", size: Buffer.from("base64", "base64").byteLength }],
         },
       },
       {
@@ -227,96 +226,44 @@ describe("Pi history mapper", () => {
       },
     ]);
   });
-});
 
-test("replays captured native Pi images without dropping the image-only entry", async () => {
-  const entries = imageHistory.entries;
-  const userEntries = entries.flatMap((entry) =>
-    entry.message.role === "user" ? [{ id: entry.id, text: "" }] : [],
-  );
-  const history = await collectHistory(
-    entries.map((entry) => entry.message),
-    userEntries,
-  );
-  expect(
-    history.flatMap((event) =>
-      event.type === "timeline" && event.item.type === "user_message" ? [event.item] : [],
-    ),
-  ).toEqual(
-    entries.flatMap((entry) =>
-      entry.message.role === "user"
-        ? [
-            {
-              type: "user_message",
-              messageId: entry.id,
-              text: Array.isArray(entry.message.content)
-                ? entry.message.content
-                    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                    .join("\n\n")
-                : entry.message.content,
-              images: Array.isArray(entry.message.content)
-                ? entry.message.content.flatMap((part) =>
-                    part.type === "image" ? [{ data: part.data, mimeType: part.mimeType }] : [],
-                  )
-                : [],
-            },
-          ]
-        : [],
-    ),
-  );
-});
-
-test("replays only explicit captured client identities and preserves native entry ids", async () => {
-  const userEntries = [
-    { id: "native-image", text: "same", clientMessageId: "client-image" },
-    { id: "native-external", text: "same" },
-  ];
-  const events = await collectHistory(
-    [
-      { role: "user", content: "same" },
-      { role: "user", content: "same" },
-    ],
-    userEntries,
-  );
-  expect(events.map((event) => event.item)).toEqual([
-    {
-      type: "user_message",
-      text: "same",
-      messageId: "native-image",
-      clientMessageId: "client-image",
-    },
-    { type: "user_message", text: "same", messageId: "native-external" },
-  ]);
-});
-
-test("ignores empty user content without shifting later image identities", async () => {
-  const events = await collectHistory(
-    [
-      { role: "user", content: [] },
-      {
-        role: "user",
-        content: [
-          { type: "image", data: "AA==", mimeType: "image/png" },
-          { type: "image", data: "AQ==", mimeType: "image/jpeg" },
-        ],
-      },
-    ],
-    [
-      { id: "empty", text: "" },
-      { id: "images", text: "" },
-    ],
-  );
-  expect(events.map((event) => event.item)).toEqual([
-    {
-      type: "user_message",
-      text: "",
-      messageId: "images",
-      images: [
-        { data: "AA==", mimeType: "image/png" },
-        { data: "AQ==", mimeType: "image/jpeg" },
+  test("replays image-only and text-plus-image user messages as materialized uploaded images", async () => {
+    const tinyPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    const events = await collectHistory(
+      [
+        {
+          role: "user",
+          content: [{ type: "image", data: tinyPng, mimeType: "image/png" }],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Check screenshot" },
+            { type: "image", data: tinyPng, mimeType: "image/png" },
+          ],
+        },
       ],
-    },
-  ]);
+      [
+        { id: "pi-1", text: "" },
+        { id: "pi-2", text: "Check screenshot" },
+      ],
+    );
+    expect(events.map((event) => event.item)).toMatchObject([
+      {
+        type: "user_message",
+        text: "",
+        messageId: "pi-1",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+      {
+        type: "user_message",
+        text: "Check screenshot",
+        messageId: "pi-2",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+    ]);
+  });
 });
 
 describe("Pi tool-result image replay", () => {
@@ -436,6 +383,59 @@ test("replays both sides of compaction with native IDs and isolates rewound bran
       { type: "custom", id: "r2", parentId: "a1", customType: "paseo_rewind" },
     ]).userEntries.map((entry) => entry.id),
   ).toEqual(["u1"]);
+});
+
+test("keeps saved messages when auto-title metadata has no ID", () => {
+  const userMessage = { role: "user", content: "hello" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "message", id: "u1", parentId: null, message: userMessage },
+    { type: "session_info", name: "Updated title", autoTitle: true },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "hello" }]);
+});
+
+test("replays the active branch rooted at a model change without a parent ID", () => {
+  const userMessage = { role: "user", content: "after reopening" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    {
+      type: "message",
+      id: "old",
+      parentId: null,
+      message: { role: "user", content: "old branch" },
+    },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "model_change", id: "model", provider: "test", modelId: "test-model" },
+    { type: "message", id: "u1", parentId: "model", message: userMessage },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "after reopening" }]);
+});
+
+test("replays a message that Pi writes without a parent ID after an ID-less title", () => {
+  const userMessage = { role: "user", content: "after reopening" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    {
+      type: "message",
+      id: "old",
+      parentId: null,
+      message: { role: "user", content: "old branch" },
+    },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "message", id: "u1", message: userMessage },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "after reopening" }]);
 });
 
 test("preserves native custom entries and legacy linear messages without inventing native IDs", async () => {

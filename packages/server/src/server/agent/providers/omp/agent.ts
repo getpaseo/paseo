@@ -10,8 +10,6 @@ import { homedir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import stripAnsi from "strip-ansi";
-import { z } from "zod";
-import { OmpSubmittedUserMessageSchema, type OmpSubmittedUserMessage } from "./message-history.js";
 
 import {
   type AgentCapabilityFlags,
@@ -47,13 +45,18 @@ import {
   type SteerActiveTurnOptions,
   type SteerResult,
   type ToolCallDetail,
+  type ConversationRewindCut,
+  RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
+import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { runProviderRefreshActivity } from "../../provider-refresh-deadline.js";
 import { runProviderTurn } from "../provider-runner.js";
 import {
+  buildProviderUsageLaunch,
   checkProviderLaunchAvailable,
+  createProviderEnv,
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
   type ResolvedProviderLaunch,
@@ -70,6 +73,8 @@ import {
 import {
   formatOmpVersionSupport,
   mergeOmpRuntimeSettings,
+  readOmpCommandProfile,
+  resolveOmpBlobDirectory,
   resolveOmpDiagnosticPaths,
   resolveOmpLaunchMode,
   resolveOmpProviderOptions,
@@ -82,12 +87,22 @@ import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
 import { OmpSubagentCardTracker } from "./subagent-card-tracker.js";
 import { ompSkillPromptUserText, shouldDisplayOmpCustomMessage } from "./custom-message.js";
-import { getUserMessageImages, getUserMessageText } from "./message-history.js";
+import {
+  getUserMessageImages,
+  getUserMessageText,
+  materializeOmpUserImages,
+} from "./message-history.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
 import { createOmpInstallation } from "./installation.js";
 import { listOmpImportableSessions, readOmpImportSessionConfig } from "./session-descriptor.js";
+import {
+  OMP_BACKGROUND_WORK_STATUS_KEY,
+  isOmpBackgroundJobKillOutput,
+  ompBackgroundJobKillCommand,
+  parseOmpBackgroundWorkStatus,
+} from "./integration-extension.js";
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import { OmpMcpBridge, type OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import type {
@@ -110,10 +125,11 @@ import {
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
 import { mapOmpAvailableCommandsUpdate, mapOmpRuntimeSlashCommands } from "./commands.js";
-import { readOmpHistoryTodoState, streamOmpHistory } from "./history.js";
+import { readOmpHistoryTodoState, streamOmpHistoryWithTodos } from "./history.js";
 import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "./todo-mapper.js";
 import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";
+import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
 import { handleOmpHostToolRuntimeEvent, OmpHostToolRouter } from "./host-tools.js";
 import { OmpSubagentIndex } from "./subagent-index.js";
 import { OmpQuestionUi } from "./question-ui.js";
@@ -167,16 +183,13 @@ export interface OmpNoTurnScheduler {
 const OMP_NO_TURN_SETTLE_MS = 5_000;
 const OMP_PROVIDER_IDLE_DEADLINE_MS = 600_000;
 const OMP_FAST_INACTIVE_MESSAGE = "Fast is enabled but does not apply to this model.";
+const OMP_BACKGROUND_JOB_STOP_TIMEOUT_MS = 15_000;
+// OMP before this version consumes `/jobs kill` as a plain `/jobs` listing without cancelling.
+const OMP_BACKGROUND_JOB_KILL_MIN_VERSION = "18.8.8";
 
 interface OmpPromptPayload {
   text: string;
   images?: OmpImageContent[];
-}
-
-interface OmpPendingClientMessage {
-  clientMessageId: string | null;
-  text: string;
-  images: OmpSubmittedUserMessage["images"];
 }
 
 interface OmpModelReference {
@@ -191,7 +204,6 @@ interface OmpPersistenceMetadata {
   modeId?: string;
   systemPrompt?: string;
   bridgedTools: Map<string, OmpBridgedToolIdentity>;
-  submittedUserMessages: Map<string, OmpSubmittedUserMessage>;
 }
 
 /** OMP's outcome for one prompt, correlated by the prompt's request id. */
@@ -215,6 +227,8 @@ interface StartTurnResult {
 
 interface OmpAgentSessionOptions {
   runtimeSession: OmpRuntimeSession;
+  runtimeSettings?: ProviderRuntimeSettings;
+  commandProfile?: string;
   hostTools?: OmpHostToolRouter;
   restartRuntime: (
     sessionFile: string | null,
@@ -222,9 +236,11 @@ interface OmpAgentSessionOptions {
   ) => Promise<{
     runtimeSession: OmpRuntimeSession;
     hostTools?: OmpHostToolRouter;
+    canStopBackgroundJobs: boolean;
   }>;
   config: AgentSessionConfig;
   initialState: OmpSessionState;
+  canStopBackgroundJobs: boolean;
   currentModeId?: string | null;
   logger: Logger;
   providerIdleScheduler?: OmpProviderIdleScheduler;
@@ -237,7 +253,33 @@ interface OmpAgentSessionOptions {
    * timeline items.
    */
   live?: boolean;
-  submittedUserMessages?: ReadonlyMap<string, OmpSubmittedUserMessage>;
+}
+
+// True when OMP has nothing running, queued, or able to resume the session.
+function isOmpSessionSettled(state: OmpSessionState): boolean {
+  return (
+    state.isSettled === true &&
+    state.hasPendingAsyncWork === false &&
+    !state.isStreaming &&
+    !state.isCompacting &&
+    state.queuedMessageCount === 0
+  );
+}
+
+// `/jobs kill` arrived in OMP 18.8.8. Older releases list background jobs but cannot stop one.
+async function supportsOmpBackgroundJobKill(
+  runtime: OmpRuntimeSession,
+  logger: Logger,
+): Promise<boolean> {
+  try {
+    const commands = await runtime.getCommands();
+    const jobs = commands.find((command) => command.name === "jobs");
+    return jobs?.subcommands?.some((subcommand) => subcommand.name === "kill") ?? false;
+  } catch (error) {
+    // Background work must never break launching OMP.
+    logger.warn({ err: error }, "OMP command list unavailable; background jobs cannot be stopped");
+    return false;
+  }
 }
 
 function createOmpProviderIdleScheduler(): OmpProviderIdleScheduler {
@@ -387,7 +429,7 @@ function parseModelReference(modelId: string | null): OmpModelReference | null {
 
 function parsePersistenceMetadata(metadata: AgentMetadata | undefined): OmpPersistenceMetadata {
   if (!metadata) {
-    return { bridgedTools: new Map(), submittedUserMessages: new Map() };
+    return { bridgedTools: new Map() };
   }
   const bridgedTools = new Map<string, OmpBridgedToolIdentity>();
   if (Array.isArray(metadata.bridgedTools)) {
@@ -401,13 +443,6 @@ function parsePersistenceMetadata(metadata: AgentMetadata | undefined): OmpPersi
   }
   return {
     bridgedTools,
-    submittedUserMessages: new Map(
-      Object.entries(
-        z
-          .record(z.string(), OmpSubmittedUserMessageSchema)
-          .parse(metadata.submittedUserMessages ?? {}),
-      ),
-    ),
     ...(typeof metadata.cwd === "string" ? { cwd: metadata.cwd } : {}),
     ...(typeof metadata.model === "string" ? { model: metadata.model } : {}),
     ...(typeof metadata.thinkingOptionId === "string"
@@ -506,6 +541,13 @@ function isOmpSteerTransportFailure(error: unknown): boolean {
 function hasOmpFastMode(state: OmpSessionState): boolean {
   return typeof state.fastModeEnabled === "boolean" && typeof state.fastModeActive === "boolean";
 }
+
+const OMP_FAST_CONTROL = {
+  type: "toggle",
+  key: "fast_mode",
+  label: "Fast",
+  icon: "zap",
+} satisfies AgentOptionControl;
 
 function resolveThinkingOptionId(
   cachedThinkingOptionId: string | null,
@@ -623,7 +665,7 @@ class OmpHistorySession implements AgentSession {
     private readonly sessionFile: string,
     provider: AgentProvider,
     private readonly bridgedTools: ReadonlyMap<string, OmpBridgedToolIdentity>,
-    private readonly submittedUserMessages: ReadonlyMap<string, OmpSubmittedUserMessage>,
+    private readonly blobDirectory: string,
   ) {
     this.provider = provider;
   }
@@ -645,14 +687,16 @@ class OmpHistorySession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    yield* streamOmpHistory({
+    yield* streamOmpHistoryWithTodos({
       sessionFile: this.sessionFile,
       provider: this.provider,
       bridgedTools: this.bridgedTools,
-      submittedUserMessages: this.submittedUserMessages,
+      blobDirectory: this.blobDirectory,
+      readTodos: async () => {
+        const todo = await readOmpHistoryTodoState(this.sessionFile);
+        return todo ? [todo] : [];
+      },
     });
-    const todo = await readOmpHistoryTodoState(this.sessionFile);
-    if (todo) yield { type: "timeline", provider: this.provider, item: todo };
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -699,15 +743,18 @@ export class OmpAgentSession implements AgentSession {
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+  private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
   private readonly questionUi = new OmpQuestionUi();
   private activeTurnId: string | null = null;
-  private readonly pendingClientMessages: OmpPendingClientMessage[] = [];
-  private readonly submittedUserMessages: Map<string, OmpSubmittedUserMessage>;
+  private readonly pendingClientMessages: Array<{ clientMessageId: string | null; text: string }> =
+    [];
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
   private activeTurnTerminalAssistantMessage: OmpAgentMessage | null = null;
+  // Set while the run has ended to wait on async work; holds what completes the turn.
+  private messagesAwaitingAsyncWork: OmpAgentMessage[] | null = null;
   private activeTurnStarted = false;
   private outOfBandTurnStartAnnounced = false;
   private activeTurnHasUserMessage = false;
@@ -727,6 +774,7 @@ export class OmpAgentSession implements AgentSession {
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
+  private canStopBackgroundJobs: boolean;
   private replacingRuntime: Promise<void> | null = null;
   private unsubscribeRuntime: (() => void) | null = null;
   private readonly providerIdleScheduler: OmpProviderIdleScheduler;
@@ -744,6 +792,11 @@ export class OmpAgentSession implements AgentSession {
   private readonly extensionUiWaiters = new Set<() => void>();
   private readonly emittedUserMessageIds = new Set<string>();
 
+  private backgroundWorkItems: AgentBackgroundWorkInput[] | null = null;
+  private readonly backgroundWorkWaiters = new Set<() => void>();
+  private backgroundJobKillsInFlight = 0;
+  private readonly backgroundJobKillRequestIds = new Set<string>();
+
   private readonly usageSessionKey = randomUUID();
 
   usageSession() {
@@ -753,13 +806,20 @@ export class OmpAgentSession implements AgentSession {
       provider: "omp",
       model: modelToId(this.state.model) ?? undefined,
       env,
+      launch: buildProviderUsageLaunch("omp", this.runtimeSettings, env),
       sessionKey: this.usageSessionKey,
     };
   }
 
+  private readonly runtimeSettings?: ProviderRuntimeSettings;
+  private readonly commandProfile?: string;
+
   constructor(options: OmpAgentSessionOptions) {
     this.runtimeSession = options.runtimeSession;
+    this.runtimeSettings = options.runtimeSettings;
+    this.commandProfile = options.commandProfile;
     this.hostTools = options.hostTools;
+    this.canStopBackgroundJobs = options.canStopBackgroundJobs;
     this.restartRuntime = options.restartRuntime;
     this.config = options.config;
     this.state = options.initialState;
@@ -770,7 +830,6 @@ export class OmpAgentSession implements AgentSession {
     this.currentModeId = options.currentModeId ?? null;
     this.logger = options.logger;
     this.live = options.live ?? true;
-    this.submittedUserMessages = new Map(options.submittedUserMessages);
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.providerIdleDeadlineMs = options.providerIdleDeadlineMs ?? OMP_PROVIDER_IDLE_DEADLINE_MS;
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
@@ -827,10 +886,7 @@ export class OmpAgentSession implements AgentSession {
     if (!hasOmpFastMode(this.state)) return [];
     return [
       {
-        type: "toggle",
-        key: "fast_mode",
-        label: "Fast",
-        icon: "zap",
+        ...OMP_FAST_CONTROL,
         ...(this.state.fastModeEnabled && !this.state.fastModeActive
           ? { description: OMP_FAST_INACTIVE_MESSAGE, tooltip: OMP_FAST_INACTIVE_MESSAGE }
           : {}),
@@ -921,6 +977,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeAssistantMessageId = null;
     this.activeAssistantContent.reset();
     this.activeTurnTerminalAssistantMessage = null;
+    this.messagesAwaitingAsyncWork = null;
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
@@ -929,7 +986,7 @@ export class OmpAgentSession implements AgentSession {
     const payload = await convertPromptInput(prompt, { model: this.state.model });
     if (this.closed) throw new Error("OMP session is closed");
     if (this.activeTurnId !== turnId) return { turnId };
-    this.rememberClientMessage(options?.clientMessageId ?? null, payload.text, prompt);
+    this.rememberClientMessage(options?.clientMessageId ?? null, payload.text);
     this.activeNoTurnPromptText = payload.text;
     this.usagePoller.startTurn();
     if (announceTurn) {
@@ -1000,11 +1057,7 @@ export class OmpAgentSession implements AgentSession {
     if (this.closed || this.activeTurnId !== options.expectedTurnId)
       return { status: "unavailable" };
     if (this.parseSlashCommandInput(payload.text)) return { status: "unavailable" };
-    const submission = this.rememberClientMessage(
-      options.clientMessageId ?? null,
-      payload.text,
-      prompt,
-    );
+    const submission = this.rememberClientMessage(options.clientMessageId ?? null, payload.text);
     this.lastProviderActivityAt = Date.now();
     try {
       await this.runtimeSession.steer(payload.text, payload.images);
@@ -1029,26 +1082,22 @@ export class OmpAgentSession implements AgentSession {
   private rememberClientMessage(
     clientMessageId: string | null,
     text: string,
-    prompt: AgentPromptInput,
-  ): OmpPendingClientMessage {
-    const images =
-      typeof prompt === "string"
-        ? []
-        : prompt.flatMap((block) =>
-            block.type === "image" ? [{ data: block.data, mimeType: block.mimeType }] : [],
-          );
-    const submission = { clientMessageId, text, images };
+  ): {
+    clientMessageId: string | null;
+    text: string;
+  } {
+    const submission = { clientMessageId, text };
     this.pendingClientMessages.push(submission);
     if (this.pendingClientMessages.length > 16) this.pendingClientMessages.shift();
     return submission;
   }
 
-  private forgetClientMessage(submission: OmpPendingClientMessage): void {
+  private forgetClientMessage(submission: { clientMessageId: string | null; text: string }): void {
     const index = this.pendingClientMessages.indexOf(submission);
     if (index >= 0) this.pendingClientMessages.splice(index, 1);
   }
 
-  private takeClientMessage(): OmpPendingClientMessage | undefined {
+  private takeClientMessage(): { clientMessageId: string | null; text: string } | undefined {
     return this.pendingClientMessages.shift();
   }
 
@@ -1060,12 +1109,17 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    const replay = yield* streamOmpHistory({
+    const replay = yield* streamOmpHistoryWithTodos({
       sessionFile: this.state.sessionFile,
       runtimeSession: this.runtimeSession,
       provider: this.provider,
       bridgedTools: this.hostTools?.bridge?.toolIdentities(),
-      submittedUserMessages: this.submittedUserMessages,
+      blobDirectory: await resolveOmpBlobDirectory({
+        env: this.runtimeSession.environment,
+        cwd: this.config.cwd,
+        commandProfile: this.commandProfile,
+      }),
+      readTodos: () => mapOmpTodoState(this.state),
     });
     this.lastReply ??= replay.lastReply;
     const stats = await this.runtimeSession.getSessionStats().catch((error: unknown) => {
@@ -1077,13 +1131,6 @@ export class OmpAgentSession implements AgentSession {
         type: "session_metrics_updated",
         provider: this.provider,
         metrics: ompSessionMetrics(stats, this.lastReply),
-      };
-    }
-    for (const item of mapOmpTodoState(this.state)) {
-      yield {
-        type: "timeline",
-        provider: this.provider,
-        item,
       };
     }
   }
@@ -1144,12 +1191,15 @@ export class OmpAgentSession implements AgentSession {
         // Request ids restart with each OMP process, so results held for the old one cannot
         // correlate with prompts sent to the new one.
         this.pendingPromptResults.clear();
+        this.backgroundJobKillRequestIds.clear();
         this.runtimeSession = next;
         this.hostTools = restarted.hostTools;
+        this.canStopBackgroundJobs = restarted.canStopBackgroundJobs;
         this.installState(state);
         this.currentModeId = modeId;
         this.config.modeId = modeId;
         this.runtimeDead = false;
+        this.clearBackgroundWork();
         this.attachRuntime(next);
         this.subagentIndex.clear(old);
         await oldHostTools?.close();
@@ -1210,9 +1260,6 @@ export class OmpAgentSession implements AgentSession {
       nativeHandle: this.state.sessionFile,
       metadata: {
         cwd: this.config.cwd,
-        ...(this.submittedUserMessages.size > 0
-          ? { submittedUserMessages: Object.fromEntries(this.submittedUserMessages) }
-          : {}),
         ...(this.hostTools?.bridge
           ? { bridgedTools: [...this.hostTools.bridge.toolIdentities()] }
           : {}),
@@ -1223,9 +1270,102 @@ export class OmpAgentSession implements AgentSession {
     };
   }
 
+  async stopBackgroundWork(id: string): Promise<void> {
+    const item = this.backgroundWorkItems?.find((candidate) => candidate.id === id);
+    if (this.closed || this.runtimeDead || !item) {
+      throw new Error("Background work is no longer available");
+    }
+    // Without `/jobs kill`, OMP would send the command to the model as a prompt.
+    if (!item.canStop) {
+      throw new Error(
+        `Stopping OMP background jobs requires OMP ${OMP_BACKGROUND_JOB_KILL_MIN_VERSION} or newer`,
+      );
+    }
+    this.backgroundJobKillsInFlight += 1;
+    let requestId: string | undefined;
+    try {
+      ({ requestId } = await this.runtimeSession.prompt({
+        message: ompBackgroundJobKillCommand(id),
+      }));
+      if (requestId) this.backgroundJobKillRequestIds.add(requestId);
+      await this.waitForBackgroundWorkAbsent(id);
+    } finally {
+      if (requestId) {
+        this.backgroundJobKillRequestIds.delete(requestId);
+        this.pendingPromptResults.delete(requestId);
+      }
+      this.backgroundJobKillsInFlight -= 1;
+    }
+    await this.completeTurnLeftWaiting();
+  }
+
+  // Before 18.21.0, OMP sends no further event when cancelling work leaves a waiting run with
+  // nothing to resume it.
+  private async completeTurnLeftWaiting(): Promise<void> {
+    const turnId = this.activeTurnId;
+    const messages = this.messagesAwaitingAsyncWork;
+    if (!turnId || !messages) return;
+    try {
+      const state = await this.runtimeSession.getState();
+      // The run resumed, ended, or was interrupted while the state check was in flight.
+      if (this.activeTurnId !== turnId || this.messagesAwaitingAsyncWork !== messages) return;
+      this.installState(state);
+      if (isOmpSessionSettled(state)) this.completeTurn(turnId, messages);
+    } catch (error) {
+      // The job is stopped either way, so this must not surface as a failed Stop.
+      this.logger.warn({ err: error }, "OMP state unavailable after stopping a background job");
+    }
+  }
+
+  private handleBackgroundWorkStatus(statusText: unknown): void {
+    const items = parseOmpBackgroundWorkStatus(statusText, {
+      canStop: this.canStopBackgroundJobs,
+    });
+    if (!items || JSON.stringify(items) === JSON.stringify(this.backgroundWorkItems)) return;
+    this.backgroundWorkItems = items;
+    this.emit({ type: "background_work", provider: this.provider, items });
+    this.wakeBackgroundWorkWaiters();
+  }
+
+  private waitForBackgroundWorkAbsent(id: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        this.backgroundWorkWaiters.delete(check);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(
+        () => finish(new Error("Background work confirmation timed out")),
+        OMP_BACKGROUND_JOB_STOP_TIMEOUT_MS,
+      );
+      const check = () => {
+        if (this.closed) finish(new Error("OMP session closed"));
+        else if (!this.backgroundWorkItems?.some((item) => item.id === id)) finish();
+      };
+      this.backgroundWorkWaiters.add(check);
+      check();
+    });
+  }
+
+  private wakeBackgroundWorkWaiters(): void {
+    for (const wake of this.backgroundWorkWaiters) wake();
+  }
+
+  private clearBackgroundWork(): void {
+    if (this.backgroundWorkItems) {
+      this.emit({ type: "background_work", provider: this.provider, items: null });
+    }
+    this.backgroundWorkItems = null;
+    this.wakeBackgroundWorkWaiters();
+  }
+
   async interrupt(): Promise<void> {
     const turnId = this.activeTurnId;
-    await this.runtimeSession.abort();
+    const runtime = this.runtimeSession;
+    await runtime.abort(
+      () => turnId !== null && this.activeTurnId === turnId && this.runtimeSession === runtime,
+    );
     this.clearPendingExtensionUiRequests();
     if (turnId && this.activeTurnId === turnId) {
       this.usagePoller.stopTurn();
@@ -1239,17 +1379,21 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     if (this.activeTurnId) {
-      throw new Error("Cannot rewind the OMP conversation while a turn is active");
+      throw new RewindNotAppliedError("Cannot rewind the OMP conversation while a turn is active");
     }
     const target = input.messageId.trim();
     if (!target) {
-      throw new Error("OMP rewind requires a user message id");
+      throw new RewindNotAppliedError("OMP rewind requires a user message id");
     }
+    // A failed branch call may still have moved the session, so its error is left unknown.
     await this.runtimeSession.branch(target);
-    await this.refreshState();
     this.activeToolCalls.clear();
+    await this.refreshState().catch((error: unknown) => {
+      this.logger.warn({ err: error }, "OMP rewound the conversation but failed to refresh state");
+    });
+    return { kind: "at_target" };
   }
 
   async canStopRuntime(): Promise<boolean> {
@@ -1263,14 +1407,7 @@ export class OmpAgentSession implements AgentSession {
       this.pendingNoTurnCompletionAbort
     )
       return false;
-    const state = await this.runtimeSession.getState();
-    return (
-      state.isSettled === true &&
-      state.hasPendingAsyncWork === false &&
-      !state.isStreaming &&
-      !state.isCompacting &&
-      state.queuedMessageCount === 0
-    );
+    return isOmpSessionSettled(await this.runtimeSession.getState());
   }
 
   async close(): Promise<void> {
@@ -1282,9 +1419,12 @@ export class OmpAgentSession implements AgentSession {
     this.usagePoller.close();
     this.cancelNoTurnPromptCompletion();
     this.clearPendingExtensionUiRequests();
+    this.clearBackgroundWork();
     try {
       await this.runtimeSession.close();
     } finally {
+      // The manager can drain only events that the provider has published.
+      await this.pendingOutput;
       await this.hostTools?.close();
       this.clearOmpSessionState();
     }
@@ -1323,6 +1463,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeTurnId = null;
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
+    this.messagesAwaitingAsyncWork = null;
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
@@ -1420,9 +1561,32 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
+    if (this.pendingOutput) {
+      this.emitAsync(async () => [event]);
+      return;
+    }
+    this.publish(event);
+  }
+
+  private publish(event: AgentStreamEvent): void {
     for (const subscriber of this.subscribers) {
       subscriber(event);
     }
+  }
+
+  // Keep later timeline events behind the image while it is written to disk.
+  private emitAsync(render: () => Promise<AgentStreamEvent[]>): void {
+    const pending = (this.pendingOutput ?? Promise.resolve())
+      .then(render)
+      .then((events) => {
+        for (const event of events) this.publish(event);
+        return undefined;
+      })
+      .catch((err: unknown) => this.logger.error({ err }, "OMP output rendering failed"));
+    this.pendingOutput = pending;
+    void pending.finally(() => {
+      if (this.pendingOutput === pending) this.pendingOutput = null;
+    });
   }
 
   private currentTurnIdForEvent(): string | undefined {
@@ -1659,6 +1823,10 @@ export class OmpAgentSession implements AgentSession {
   private handleExtensionUiRequest(
     event: Extract<OmpRuntimeEvent, { type: "extension_ui_request" }>,
   ): void {
+    if (event.method === "setStatus" && event.statusKey === OMP_BACKGROUND_WORK_STATUS_KEY) {
+      this.handleBackgroundWorkStatus(event.statusText);
+      return;
+    }
     if (event.method === "cancel") {
       if (event.targetId) this.closeExtensionUiRequest(event.targetId);
       return;
@@ -1771,6 +1939,9 @@ export class OmpAgentSession implements AgentSession {
     if (!text) {
       return;
     }
+    if (this.backgroundJobKillsInFlight > 0 && isOmpBackgroundJobKillOutput(text)) {
+      return;
+    }
     if (!this.activeTurnStarted) {
       this.bufferNoTurnOutput(text);
       return;
@@ -1850,9 +2021,8 @@ export class OmpAgentSession implements AgentSession {
     }
     if (event.type === "subagent_event") {
       const payload = (event as Extract<OmpRuntimeEvent, { type: "subagent_event" }>).payload;
-      for (const mapped of this.subagentIndex.handleEvent(this.runtimeSession, payload)) {
-        this.emit(mapped);
-      }
+      const events = this.subagentIndex.handleEvent(this.runtimeSession, payload);
+      this.emitAsync(() => events);
       return true;
     }
     if (event.type === "todo_reminder") {
@@ -1925,7 +2095,7 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     if (isProcessExitEvent(event)) {
-      this.handleProcessExit(event.error);
+      this.handleProcessExit(event.error, event.stopTimedOut === true);
       return;
     }
     if (event.type === "command_output") {
@@ -1934,6 +2104,9 @@ export class OmpAgentSession implements AgentSession {
     }
     if (event.type === "prompt_result") {
       const requestId = optionalString("id" in event ? event.id : undefined);
+      if (requestId && this.backgroundJobKillRequestIds.delete(requestId)) {
+        return;
+      }
       const agentInvoked =
         "agentInvoked" in event && typeof event.agentInvoked === "boolean"
           ? event.agentInvoked
@@ -1972,27 +2145,58 @@ export class OmpAgentSession implements AgentSession {
     this.logger.debug({ event }, "Dropped unknown OMP runtime event");
   }
 
-  private handleProcessExit(error: string): void {
+  private handleProcessExit(error: string, stopped = false): void {
     this.runtimeDead = true;
     void this.hostTools?.close();
     this.usagePoller.stopTurn();
+    this.clearBackgroundWork();
     if (!this.activeTurnId) {
       this.flushActiveAssistantContent(undefined);
       this.activeAssistantMessageId = null;
       this.terminalizeActiveWork();
       this.subagentIndex.clear(this.runtimeSession);
-      this.emit({ type: "turn_failed", provider: this.provider, error });
+      if (!stopped) this.emit({ type: "turn_failed", provider: this.provider, error });
       return;
     }
     const turnId = this.activeTurnId;
     this.resetActiveTurn({ terminalizeWork: true, turnId });
     this.subagentIndex.clear(this.runtimeSession);
-    this.emit({
-      type: "turn_failed",
-      provider: this.provider,
-      turnId,
-      error,
-    });
+    this.emit(
+      stopped
+        ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
+        : { type: "turn_failed", provider: this.provider, turnId, error },
+    );
+  }
+
+  private handleAgentEnd(
+    event: Extract<OmpAgentSessionEvent, { type: "agent_end" }>,
+    turnId: string | undefined,
+  ): void {
+    const messages = event.messages ?? [];
+    let terminalMessages: OmpAgentMessage[] | null = null;
+    if (messages.some((message) => message.role === "assistant")) {
+      terminalMessages = messages;
+    } else if (this.activeTurnTerminalAssistantMessage) {
+      terminalMessages = [this.activeTurnTerminalAssistantMessage];
+    }
+    const awaitsAsyncWork = event.isTerminal === false && event.awaitingAsyncWork === true;
+    this.messagesAwaitingAsyncWork = awaitsAsyncWork ? terminalMessages : null;
+    // OMP reports a turn that has a queued continuation or async delivery
+    // as non-terminal. The final end owns the idle wait; starting the
+    // failure clock here would fail a turn that is still running.
+    if (event.isTerminal === false) {
+      return;
+    }
+    // OMP can end an internal extension-notice cycle before it starts the
+    // model turn for the same prompt. Ignore only cycles where neither the
+    // terminal payload nor the live stream contained an assistant message.
+    if (!terminalMessages) {
+      return;
+    }
+    this.flushActiveAssistantContent(turnId);
+    // A state request is processed after OMP's RPC loop becomes promptable,
+    // so do not advertise Paseo idle until it reports that transition.
+    void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
   }
 
   private handleSessionEvent(event: OmpAgentSessionEvent): void {
@@ -2000,6 +2204,7 @@ export class OmpAgentSession implements AgentSession {
 
     switch (event.type) {
       case "agent_start":
+        this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
         this.emit({
@@ -2009,6 +2214,7 @@ export class OmpAgentSession implements AgentSession {
         });
         return;
       case "turn_start":
+        this.messagesAwaitingAsyncWork = null;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
         if (this.outOfBandTurnStartAnnounced) {
@@ -2018,6 +2224,7 @@ export class OmpAgentSession implements AgentSession {
         }
         return;
       case "message_start":
+        this.messagesAwaitingAsyncWork = null;
         this.handleMessageStart(event, turnId);
         return;
       case "message_end":
@@ -2044,7 +2251,9 @@ export class OmpAgentSession implements AgentSession {
           return;
         }
 
-        const partialResult = parseToolResult(event.partialResult);
+        const { result: partialResult } = splitOmpToolResultImages(
+          parseToolResult(event.partialResult),
+        );
         this.emitToolCallEvent(event.toolCallId, toolCall, "running", partialResult, null);
         return;
       }
@@ -2057,32 +2266,9 @@ export class OmpAgentSession implements AgentSession {
       case "compaction_end":
         this.handleCompactionEvent(event, turnId);
         return;
-      case "agent_end": {
-        // OMP reports a turn that has a queued continuation or async delivery
-        // as non-terminal. The final end owns the idle wait; starting the
-        // failure clock here would fail a turn that is still running.
-        if (event.isTerminal === false) {
-          return;
-        }
-        const messages = event.messages ?? [];
-        let terminalMessages: OmpAgentMessage[] | null = null;
-        if (messages.some((message) => message.role === "assistant")) {
-          terminalMessages = messages;
-        } else if (this.activeTurnTerminalAssistantMessage) {
-          terminalMessages = [this.activeTurnTerminalAssistantMessage];
-        }
-        // OMP can end an internal extension-notice cycle before it starts the
-        // model turn for the same prompt. Ignore only cycles where neither the
-        // terminal payload nor the live stream contained an assistant message.
-        if (!terminalMessages) {
-          return;
-        }
-        this.flushActiveAssistantContent(turnId);
-        // A state request is processed after OMP's RPC loop becomes promptable,
-        // so do not advertise Paseo idle until it reports that transition.
-        void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
+      case "agent_end":
+        this.handleAgentEnd(event, turnId);
         return;
-      }
       default:
         return;
     }
@@ -2098,11 +2284,14 @@ export class OmpAgentSession implements AgentSession {
 
     this.questionUi.finish(event.toolName);
 
-    const result = parseToolResult(event.result);
+    const { images, result } = splitOmpToolResultImages(parseToolResult(event.result));
     const failed = isOmpToolFailure(toolCall, result, Boolean(event.isError));
     const error = failed ? toolFailureMessage(result) : null;
     const status = failed ? "failed" : "completed";
     this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
+    if (images.length > 0) {
+      this.emitAsync(() => renderOmpToolResultImages({ images, provider: this.provider, turnId }));
+    }
     if (event.toolName === "task") {
       this.subagentCardTracker.delete(event.toolCallId);
     }
@@ -2248,8 +2437,8 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     const text = getUserMessageText(event.message.content);
-    const images = getUserMessageImages(event.message.content);
-    if (!text && images.length === 0) {
+    const rawImages = getUserMessageImages(event.message.content);
+    if (!text && rawImages.length === 0) {
       return;
     }
     const nativeMessage = event.message as OmpAgentMessage & { id?: unknown; entryId?: unknown };
@@ -2264,38 +2453,38 @@ export class OmpAgentSession implements AgentSession {
         }
         this.emittedUserMessageIds.add(resolvedMessageId);
       }
-      const pending = this.takeClientMessage();
-      const retained = resolvedMessageId
-        ? this.submittedUserMessages.get(resolvedMessageId)
-        : undefined;
-      const submitted = pending
-        ? {
-            ...(pending.clientMessageId ? { clientMessageId: pending.clientMessageId } : {}),
-            ...(pending.images?.length ? { images: pending.images } : {}),
-          }
-        : retained;
-      if (
-        resolvedMessageId &&
-        submitted &&
-        (submitted.clientMessageId || submitted.images?.length)
-      ) {
-        // OMP normalizes images before persisting its native entry. Keep the exact submitted
-        // bytes and client identity under the confirmed native ID for every later replay.
-        this.submittedUserMessages.set(resolvedMessageId, submitted);
+      const clientMessageId = this.takeClientMessage()?.clientMessageId;
+      if (rawImages.length === 0) {
+        this.emit({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: {
+            type: "user_message",
+            text,
+            ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
+            ...(clientMessageId ? { clientMessageId } : {}),
+          },
+        });
+        return;
       }
-      const clientMessageId = submitted?.clientMessageId;
-      const originalImages = submitted?.images ?? images;
-      this.emit({
-        type: "timeline",
-        provider: this.provider,
-        turnId,
-        item: {
-          type: "user_message",
-          text,
-          ...(originalImages.length > 0 ? { images: originalImages } : {}),
-          ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
-          ...(clientMessageId ? { clientMessageId } : {}),
-        },
+      this.emitAsync(async () => {
+        const images = await materializeOmpUserImages(rawImages, this.blobDirectory);
+        if (!text && images.length === 0) return [];
+        return [
+          {
+            type: "timeline",
+            provider: this.provider,
+            turnId,
+            item: {
+              type: "user_message",
+              text,
+              ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
+              ...(clientMessageId ? { clientMessageId } : {}),
+              ...(images.length > 0 ? { images } : {}),
+            },
+          },
+        ];
       });
     };
     if (messageId) {
@@ -2533,6 +2722,14 @@ export class OmpAgentClient implements AgentClient {
     this.runtime = options.runtime;
   }
 
+  async resolveUsageLaunch() {
+    return buildProviderUsageLaunch(
+      "omp",
+      this.runtimeSettings,
+      createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
+    );
+  }
+
   private async configureNativePaseoTools(
     runtimeSession: OmpRuntimeSession,
     catalog: PaseoToolCatalog | undefined,
@@ -2611,10 +2808,13 @@ export class OmpAgentClient implements AgentClient {
       );
       return new OmpAgentSession({
         runtimeSession,
+        runtimeSettings: this.runtimeSettings,
+        commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
         hostTools,
         restartRuntime: this.buildRestartRuntime(startInput, config, launchContext),
         config,
         initialState,
+        canStopBackgroundJobs: await supportsOmpBackgroundJobKill(runtimeSession, this.logger),
         currentModeId: launchMode.modeId,
         logger: this.logger,
         providerIdleScheduler: this.providerIdleScheduler,
@@ -2650,7 +2850,11 @@ export class OmpAgentClient implements AgentClient {
         sessionFile,
         this.provider,
         persistenceMetadata.bridgedTools,
-        persistenceMetadata.submittedUserMessages,
+        await resolveOmpBlobDirectory({
+          env: { ...process.env, ...this.runtimeSettings?.env, ...launchContext?.env },
+          cwd: resumeConfig.config.cwd,
+          commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
+        }),
       );
     }
 
@@ -2683,10 +2887,13 @@ export class OmpAgentClient implements AgentClient {
       const initialState = await this.restoreFastMode(runtimeSession, config, resumedState);
       return new OmpAgentSession({
         runtimeSession,
+        runtimeSettings: this.runtimeSettings,
+        commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
         hostTools,
         restartRuntime: this.buildRestartRuntime(startInput, config, launchContext),
         config,
         initialState,
+        canStopBackgroundJobs: await supportsOmpBackgroundJobKill(runtimeSession, this.logger),
         currentModeId: launchMode.modeId,
         logger: this.logger,
         providerIdleScheduler: this.providerIdleScheduler,
@@ -2694,7 +2901,6 @@ export class OmpAgentClient implements AgentClient {
         usagePollScheduler: this.usagePollScheduler,
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
         live: false,
-        submittedUserMessages: persistenceMetadata.submittedUserMessages,
       });
     } catch (error) {
       await hostTools?.close();
@@ -2757,7 +2963,8 @@ export class OmpAgentClient implements AgentClient {
         );
         const state = await next.getState();
         await this.restoreFastMode(next, config, state);
-        return { runtimeSession: next, hostTools };
+        const canStopBackgroundJobs = await supportsOmpBackgroundJobKill(next, this.logger);
+        return { runtimeSession: next, hostTools, canStopBackgroundJobs };
       } catch (error) {
         await hostTools?.close();
         await next.close().catch(() => undefined);
@@ -2810,7 +3017,27 @@ export class OmpAgentClient implements AgentClient {
   }
 
   async listControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
-    return { controls: [], options: config.providerOptions ?? {} };
+    const options = config.providerOptions ?? {};
+    const launchMode = this.resolveLaunchMode(config.modeId, options);
+    const probe = await this.resolveRuntime(options).startSession({
+      cwd: config.cwd,
+      protocolMode: "rpc-ui",
+      model: config.model,
+      modeId: launchMode.modeId,
+      noSession: true,
+      extraArgs: [...launchMode.extraArgs, "--no-skills", "--no-title"],
+    });
+    try {
+      const state = await probe.getState();
+      if (!hasOmpFastMode(state)) return { controls: [], options };
+
+      return {
+        controls: [OMP_FAST_CONTROL],
+        options: { fast_mode: state.fastModeEnabled, ...options },
+      };
+    } finally {
+      await probe.close();
+    }
   }
 
   async listImportableSessions(

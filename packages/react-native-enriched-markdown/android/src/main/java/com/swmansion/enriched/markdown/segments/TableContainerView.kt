@@ -131,7 +131,7 @@ class TableContainerView(
             TableCellData(
               attributedText = renderCellNode(cell, isHeader, align),
               plainText = extractPlainText(cell),
-              markdownText = MarkdownASTSerializer.serializeChildren(cell),
+              markdownText = MarkdownASTSerializer.serializeTableCell(cell),
               isHeader = isHeader,
               alignment = align,
             )
@@ -169,7 +169,12 @@ class TableContainerView(
       }
   }
 
-  private fun extractPlainText(node: MarkdownASTNode): String = node.content + node.children.joinToString("") { extractPlainText(it) }
+  private fun extractPlainText(node: MarkdownASTNode): String =
+    if (node.type == NodeType.LineBreak) {
+      " "
+    } else {
+      node.content + node.children.joinToString("") { extractPlainText(it) }
+    }
 
   private fun textAlignmentFromString(align: String?): Layout.Alignment =
     when (align) {

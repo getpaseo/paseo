@@ -32,17 +32,26 @@ function sourceToolCallTimelineItem(data: AgentToolCallData): ToolCallTimelineIt
 
 function sourceUserMessageTimelineItem(
   item: Extract<StreamItem, { kind: "user_message" }>,
-): AgentTimelineItem | null {
-  // Local attachment metadata cannot be rendered outside its storage owner.
-  // Keep that row native until the canonical event supplies portable images.
-  if (item.images?.length && !item.inlineImages?.length && !item.imageRefs?.length) return null;
+): Extract<AgentTimelineItem, { type: "user_message" }> {
+  const images = item.images?.flatMap((image) =>
+    image.storageType === "daemon-upload"
+      ? [
+          {
+            id: image.id,
+            fileName: image.fileName,
+            mimeType: image.mimeType,
+            size: image.size,
+            path: image.path,
+          },
+        ]
+      : [],
+  );
   return {
     type: "user_message",
     text: item.text,
-    ...(item.inlineImages?.length ? { images: item.inlineImages } : {}),
-    ...(item.imageRefs?.length ? { imageRefs: item.imageRefs } : {}),
     ...(item.messageId ? { messageId: item.messageId } : {}),
     ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
   };
 }
 
@@ -76,6 +85,7 @@ function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
         ...(item.preTokens !== undefined ? { preTokens: item.preTokens } : {}),
       };
     case "plugin":
+    case "provider_switch":
     case "turn_summary":
       return null;
   }

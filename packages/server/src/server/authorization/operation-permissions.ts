@@ -3,7 +3,11 @@ import type { DaemonPermission } from "./index.js";
 
 type InboundOperation = SessionInboundMessage["type"];
 type OutboundOperation = SessionOutboundMessage["type"];
-export type PermissionRequirement = DaemonPermission | readonly DaemonPermission[] | null;
+export type PermissionRequirement =
+  | DaemonPermission
+  | readonly DaemonPermission[]
+  | { readonly all: readonly DaemonPermission[] }
+  | null;
 
 const INBOUND_PERMISSION = {
   "hosts.list.request": "daemon.read",
@@ -26,7 +30,11 @@ const INBOUND_PERMISSION = {
   "agent.provider_subagents.list.request": "workspace.read",
   "agent.background_work.list.request": "workspace.read",
   "agent.background_work.stop.request": ["workspace.write", "hub.execute"],
+  "agent.queue.sync.request": "workspace.read",
+  "agent.queue.withdraw.request": ["workspace.write", "hub.execute"],
+  "agent.queue.promote.request": ["workspace.write", "hub.execute"],
   "agent.provider_subagents.timeline.get.request": "workspace.read",
+  "agent.provider.switch.request": "workspace.write",
   "agent.rewind.request": "workspace.write",
   "agent.skills.get_status.request": "daemon.read",
   "agent.skills.import_legacy_selection.request": "daemon.manage",
@@ -34,7 +42,6 @@ const INBOUND_PERMISSION = {
   "agent.skills.save_selection.request": "daemon.manage",
   "agent.skills.uninstall.request": "daemon.manage",
   "agent.timeline.search.request": "workspace.read",
-  "agent.timeline.image.read.request": "workspace.read",
   "agent.timeline.list_prompts.request": "workspace.read",
   "agent.timeline.append.request": "workspace.write",
   "browser.host.register.request": ["workspace.write"],
@@ -84,6 +91,8 @@ const INBOUND_PERMISSION = {
   "creation.subscribe.request": "workspace.read",
   create_paseo_worktree_request: "workspace.manage",
   create_terminal_request: "workspace.write",
+  "daemon.auth.password.set.request": { all: ["daemon.manage", "access.manage"] },
+  "daemon.clients.list.request": "access.manage",
   "daemon.config.reload.request": "daemon.manage",
   "daemon.get_pairing_offer.request": "access.manage",
   "daemon.get_status.request": "daemon.read",
@@ -246,6 +255,8 @@ const INBOUND_PERMISSION = {
   "workspace.script.list.request": "workspace.read",
   "workspace.script.start.request": "workspace.write",
   "workspace.script.stop.request": "workspace.write",
+  "workspace.script.tunnel.open.request": "tunnel.manage",
+  "workspace.script.tunnel.close.request": "tunnel.manage",
   "workspace.title.set.request": ["workspace.manage", "hub.execute"],
   workspace_setup_status_request: "workspace.read",
   "workspace.setup.subscribe.request": "workspace.read",
@@ -282,6 +293,11 @@ const OUTBOUND_PERMISSION = {
   "agent.background_work.list.response": "workspace.read",
   "agent.background_work.stop.response": ["workspace.write", "hub.execute"],
   "agent.background_work.update": "workspace.read",
+  "agent.provider.switch.response": "workspace.write",
+  "agent.queue.sync.response": "workspace.read",
+  "agent.queue.withdraw.response": ["workspace.write", "hub.execute"],
+  "agent.queue.promote.response": ["workspace.write", "hub.execute"],
+  "agent.queue.update": "workspace.read",
   "agent.rewind.response": "workspace.write",
   "agent.skills.get_status.response": "daemon.read",
   "agent.skills.import_legacy_selection.response": "daemon.manage",
@@ -292,6 +308,7 @@ const OUTBOUND_PERMISSION = {
   "agent.timeline.list_prompts.response": "workspace.read",
   "agent.timeline.append.response": "workspace.write",
   "agent.timeline.replacement": ["workspace.read", "hub.execute"],
+  "agent.timeline.rewind": ["workspace.read", "hub.execute"],
   "browser.host.register.response": ["workspace.write"],
   "subscription.release.response": null,
   "session.events.set_subscription.response": ["workspace.read", "daemon.read", "hub.execute"],
@@ -345,6 +362,9 @@ const OUTBOUND_PERMISSION = {
   close_items_response: "workspace.manage",
   create_paseo_worktree_response: "workspace.manage",
   create_terminal_response: "workspace.write",
+  "daemon.auth.password.set.response": { all: ["daemon.manage", "access.manage"] },
+  "daemon.clients.list.response": "access.manage",
+  "daemon.clients.changed": "access.manage",
   "daemon.config.reload.response": "daemon.manage",
   "daemon.get_pairing_offer.response": "access.manage",
   "daemon.get_status.response": "daemon.read",
@@ -366,7 +386,6 @@ const OUTBOUND_PERMISSION = {
   fetch_workspaces_response: ["workspace.read", "hub.execute"],
   "file.upload.response": "workspace.write",
   file_download_token_response: "workspace.read",
-  "agent.timeline.image.read.response": "workspace.read",
   file_explorer_response: "workspace.read",
   "forge.search.response": "workspace.read",
   "fs.entry.create.response": "workspace.write",
@@ -515,6 +534,8 @@ const OUTBOUND_PERMISSION = {
   "workspace.script.list.response": "workspace.read",
   "workspace.script.start.response": "workspace.write",
   "workspace.script.stop.response": "workspace.write",
+  "workspace.script.tunnel.open.response": "tunnel.manage",
+  "workspace.script.tunnel.close.response": "tunnel.manage",
   "workspace.title.set.response": ["workspace.manage", "hub.execute"],
   workspace_setup_progress: "workspace.read",
   workspace_setup_status_response: "workspace.read",

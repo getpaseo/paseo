@@ -8,6 +8,7 @@ import { WindowLayoutProvider } from "@/window-layout";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { RetainedChatContent as NativeChatContent } from "@/panels/retained-chat-content.native";
 import { RetainedChatContent as WebChatContent } from "@/panels/retained-chat-content.web";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
 interface FrameSample {
@@ -92,11 +93,13 @@ afterEach(() => {
 
 function renderLightbox(source: ImageLightboxSource | null) {
   root.render(
-    <SafeAreaProvider>
-      <WindowLayoutProvider>
-        <AttachmentLightbox source={source} onClose={noop} />
-      </WindowLayoutProvider>
-    </SafeAreaProvider>,
+    <CoreRegistriesProvider>
+      <SafeAreaProvider>
+        <WindowLayoutProvider>
+          <AttachmentLightbox source={source} onClose={noop} />
+        </WindowLayoutProvider>
+      </SafeAreaProvider>
+    </CoreRegistriesProvider>,
   );
 }
 
@@ -173,15 +176,17 @@ describe("AttachmentLightbox when its chat leaves the screen", () => {
       const uri = URL.createObjectURL(await createPng(400, 300));
       const showThread = (active: boolean) =>
         root.render(
-          <SafeAreaProvider>
-            <WindowLayoutProvider>
-              <RetainedPanelActivity active={active}>
-                <ChatContent>
-                  <ThreadWithImage uri={uri} />
-                </ChatContent>
-              </RetainedPanelActivity>
-            </WindowLayoutProvider>
-          </SafeAreaProvider>,
+          <CoreRegistriesProvider>
+            <SafeAreaProvider>
+              <WindowLayoutProvider>
+                <RetainedPanelActivity active={active}>
+                  <ChatContent>
+                    <ThreadWithImage uri={uri} />
+                  </ChatContent>
+                </RetainedPanelActivity>
+              </WindowLayoutProvider>
+            </SafeAreaProvider>
+          </CoreRegistriesProvider>,
         );
       await act(async () => showThread(true));
       await act(async () => openImage?.());

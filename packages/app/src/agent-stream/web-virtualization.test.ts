@@ -66,6 +66,19 @@ function thought(id: string, seed: number): StreamItem {
   };
 }
 
+function pluginItem(id: string, seed: number): StreamItem {
+  return {
+    kind: "plugin",
+    id,
+    timestamp: createTimestamp(seed),
+    pluginId: "test-plugin",
+    pluginItemId: id,
+    itemKind: "compact",
+    version: 1,
+    data: {},
+  };
+}
+
 function indexEntries(items: StreamItem[]): IndexedStreamItem[] {
   return items.map((item, index) => ({ item, index }));
 }
@@ -211,6 +224,12 @@ describe("estimateStreamItemHeight", () => {
         contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
       }),
     ).toBe(40);
+    expect(
+      estimateStreamItemHeight({
+        item: pluginItem("plugin", 3),
+        contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+      }),
+    ).toBe(40);
   });
 
   it("uses a larger estimate for user messages with image attachments", () => {
@@ -286,15 +305,4 @@ describe("web virtualization test overrides", () => {
       }
     }
   });
-});
-
-it("reserves image height for cross-client timeline attachments", () => {
-  const item: StreamItem = {
-    kind: "user_message",
-    id: "inline-image",
-    text: "",
-    timestamp: createTimestamp(1),
-    inlineImages: [{ data: "AA==", mimeType: "image/png" }],
-  };
-  expect(estimateStreamItemHeight({ item, contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH })).toBe(220);
 });

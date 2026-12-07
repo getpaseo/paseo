@@ -1,6 +1,6 @@
 {
   "name": "paseo",
-  "version": "0.18.1",
+  "version": "0.19.3",
   "private": true,
   "description": "Paseo: voice-controlled development environment for local AI coding agents",
   "keywords": [
@@ -99,7 +99,7 @@
     "web": "npm run web --workspace=@getpaseo/app",
     "dev:desktop": "cross-env PASEO_LISTEN=127.0.0.1:6768 npm run dev --workspace=@getpaseo/desktop",
     "dev:win:desktop": "npm run dev:win --workspace=@getpaseo/desktop",
-    "build:desktop": "npm run build:app-deps:clean && cd packages/app && cross-env PASEO_WEB_PLATFORM=electron npx expo export --platform web && cd ../.. && npm run build --workspace=@getpaseo/desktop --",
+    "build:desktop": "npm run build:app-deps:clean && cd packages/app && cross-env PASEO_WEB_PLATFORM=electron npx expo export --platform web && cd ../.. && node scripts/precompress-assets.mjs packages/app/dist && npm run build --workspace=@getpaseo/desktop --",
     "db:query": "npm run db:query --workspace=@getpaseo/server --",
     "cli": "./scripts/dev-home.sh npx tsx packages/cli/src/index.js",
     "version": "npm run version:sync-internal && npm run fdroid:changelogs && npm run release:prepare && git add -A",
@@ -127,9 +127,13 @@
     "release:publish": "node scripts/publish-release-packages.mjs",
     "release:publish:beta": "node scripts/publish-release-packages.mjs --beta",
     "release:push": "node scripts/push-current-release-tag.mjs",
-    "release:ship": "npm run release:push && npm run release:publish",
-    "release:ship:beta": "npm run release:push && npm run release:publish:beta",
-    "release:reconcile": "node scripts/reconcile-release.mjs"
+    "release:ship": "npm run release:push",
+    "release:ship:beta": "npm run release:push",
+    "release:reconcile": "node scripts/reconcile-release.mjs",
+    "gpui:install": "node scripts/gpui.mjs install",
+    "gpui:bundle": "node scripts/gpui.mjs bundle",
+    "build:gpui": "node scripts/gpui.mjs build",
+    "dev:gpui": "node scripts/gpui.mjs run"
   },
   "devDependencies": {
     "@types/ws": "^8.5.14",
@@ -144,6 +148,7 @@
     "js-yaml": "^4.1.1",
     "knip": "^5.82.1",
     "lefthook": "^2.1.6",
+    "lockfile-lint": "5.1.1",
     "oxfmt": "0.46.0",
     "oxlint": "1.61.0",
     "oxlint-tsgolint": "^0.22.1",
@@ -172,5 +177,8 @@
     "tiny-async-pool": {
       "semver@^5": "5.7.2"
     }
+  },
+  "engines": {
+    "node": ">=22.16.0"
   }
 }

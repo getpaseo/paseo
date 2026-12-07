@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
 import path from "node:path";
+import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
@@ -16,6 +18,10 @@ export interface ProviderImageOutput {
 
 export interface MaterializedProviderImage {
   path: string;
+  size: number;
+  hash: string;
+  fileName: string;
+  mimeType: string;
 }
 
 const PROVIDER_IMAGE_ATTACHMENT_DIR = "paseo-attachments";
@@ -99,18 +105,41 @@ export async function materializeProviderImage(image: {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
   const hash = createHash("sha256");
-  for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  let size = 0;
+  for await (const bytes of decodeImage(data)) {
+    hash.update(bytes);
+    size += bytes.byteLength;
+  }
+  const digest = hash.digest("hex");
+  const filename = `${digest}.${getImageExtension(mimeType)}`;
   const directory = getMaterializedImageAttachmentDir();
   const dir = await directory;
   try {
-    return await materializeInDirectory(dir, filename, data);
+    return await materializeInDirectory(dir, filename, data, { digest, size, mimeType });
   } catch (error) {
     if (!isMissingPath(error)) throw error;
     // Other requests may have already replaced the directory after the same deletion.
     if (attachmentDirectory === directory) attachmentDirectory = undefined;
     const replacement = await getMaterializedImageAttachmentDir();
-    return materializeInDirectory(replacement, filename, data);
+    return materializeInDirectory(replacement, filename, data, { digest, size, mimeType });
+  }
+}
+
+export async function materializeUserMessageImage(image: {
+  data: string;
+  mimeType: string | null;
+}): Promise<UploadedImage | null> {
+  try {
+    const materialized = await materializeProviderImage(image);
+    return {
+      id: `provider-image-${materialized.hash.slice(0, 16)}`,
+      fileName: materialized.fileName,
+      mimeType: materialized.mimeType,
+      size: materialized.size,
+      path: materialized.path,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -118,12 +147,13 @@ function materializeInDirectory(
   dir: string,
   filename: string,
   data: string,
+  meta: { digest: string; size: number; mimeType: string },
 ): Promise<MaterializedProviderImage> {
   const filePath = path.join(dir, filename);
   const pending = pendingWrites.get(filePath);
   if (pending) return pending;
 
-  const write = publishImage(dir, filePath, data).finally(() => {
+  const write = publishImage(dir, filePath, data, { ...meta, fileName: filename }).finally(() => {
     pendingWrites.delete(filePath);
   });
   pendingWrites.set(filePath, write);
@@ -134,6 +164,7 @@ async function publishImage(
   dir: string,
   filePath: string,
   data: string,
+  meta: { digest: string; size: number; fileName: string; mimeType: string },
 ): Promise<MaterializedProviderImage> {
   const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
   if (directory.status === "rejected") throw directory.reason;
@@ -147,9 +178,16 @@ async function publishImage(
       code: "ENOENT",
     });
   }
-  if (existing.status === "fulfilled") return { path: filePath };
+  if (existing.status === "fulfilled") {
+    return {
+      path: filePath,
+      size: existing.value.size,
+      hash: meta.digest,
+      fileName: meta.fileName,
+      mimeType: meta.mimeType,
+    };
+  }
   if (!isMissingPath(existing.reason)) throw existing.reason;
-
   const stagingPath = path.join(dir, `.pending-${randomUUID()}`);
   const file = await fs.open(stagingPath, "wx", MATERIALIZED_IMAGE_FILE_MODE);
   try {
@@ -162,7 +200,13 @@ async function publishImage(
       await file.close();
     }
     await fs.rename(stagingPath, filePath);
-    return { path: filePath };
+    return {
+      path: filePath,
+      size: meta.size,
+      hash: meta.digest,
+      fileName: meta.fileName,
+      mimeType: meta.mimeType,
+    };
   } catch (error) {
     await fs.unlink(stagingPath).catch((cleanupError) => {
       if (!isMissingPath(cleanupError)) throw cleanupError;
@@ -240,38 +284,39 @@ function encodeFilePath(value: string): string {
     .join("/");
 }
 
-function windowsFileUri(value: string): string | null {
-  const isWindowsNetworkPath = value.startsWith("\\\\");
-  let normalizedPath = value.replace(/\\/g, "/");
-  if (/^\/\/\?\/UNC\//i.test(normalizedPath)) {
-    normalizedPath = `//${normalizedPath.slice(8)}`;
-  } else if (/^\/\/\?\/[A-Za-z]:\//.test(normalizedPath)) {
-    normalizedPath = normalizedPath.slice(4);
+const OMITTED_PROVIDER_IMAGE_MESSAGE =
+  "Image output was omitted because it was not available as a file path or URL.";
+
+function markdownImageSource(value: string): string | null {
+  if (/^(https?:|blob:)/i.test(value)) {
+    return value;
   }
 
-  if (/^[A-Za-z]:\//.test(normalizedPath)) {
-    const drive = normalizedPath.slice(0, 2);
-    return `file:///${drive}${encodeFilePath(normalizedPath.slice(2))}`;
+  const parsed = parseLocalImagePath(value);
+  if (!parsed) {
+    return null;
   }
-  if (isWindowsNetworkPath && normalizedPath.startsWith("//")) {
-    return `file:${encodeFilePath(normalizedPath)}`;
-  }
-  return null;
-}
 
-function markdownImageSource(value: string): string {
-  const windowsUri = windowsFileUri(value);
-  if (windowsUri) {
-    return windowsUri;
+  switch (parsed.kind) {
+    case "drive": {
+      const drive = parsed.path.slice(0, 2);
+      return `file:///${drive}${encodeFilePath(parsed.path.slice(2))}`;
+    }
+    case "unc": {
+      const suffix = parsed.segments.length
+        ? `/${parsed.segments.map((segment) => encodeURIComponent(segment)).join("/")}`
+        : "";
+      return `file://${encodeURIComponent(parsed.host)}/${encodeURIComponent(parsed.share)}${suffix}`;
+    }
+    case "posix":
+      return `file://${encodeFilePath(parsed.path)}`;
+    case "relative":
+      return parsed.path;
   }
-  if (value.startsWith("/")) {
-    return `file://${encodeFilePath(value)}`;
-  }
-  return value;
 }
 
 function escapeMarkdownImageSource(value: string): string {
-  return markdownImageSource(value).replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
+  return value.replace(/\\/g, "\\\\").replace(/\)/g, "\\)");
 }
 
 export async function renderProviderImageOutputAsAssistantMarkdown(
@@ -280,17 +325,25 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
 ): Promise<AgentTimelineItem | null> {
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
-    const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-    return {
-      type: "assistant_message",
-      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-      text: `\n\n![${altText}](${escapeMarkdownImageSource(source)})\n\n`,
-    };
+    const resolvedSource = markdownImageSource(source);
+    if (resolvedSource) {
+      const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
+      return {
+        type: "assistant_message",
+        // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
+        text: `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
+      };
+    }
   }
 
   const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
   if (!data) {
-    return null;
+    return source
+      ? {
+          type: "assistant_message",
+          text: OMITTED_PROVIDER_IMAGE_MESSAGE,
+        }
+      : null;
   }
 
   let materialized: MaterializedProviderImage | null = null;
@@ -304,16 +357,17 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   } catch {
     materialized = null;
   }
-  if (!materialized?.path || isDataImageSource(materialized.path)) {
+  const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
+  if (!materializedSource || isDataImageSource(materialized!.path)) {
     return {
       type: "assistant_message",
-      text: "Image output was omitted because it was not available as a file path or URL.",
+      text: OMITTED_PROVIDER_IMAGE_MESSAGE,
     };
   }
 
   const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
   return {
     type: "assistant_message",
-    text: `\n\n![${altText}](${escapeMarkdownImageSource(materialized.path)})\n\n`,
+    text: `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
   };
 }

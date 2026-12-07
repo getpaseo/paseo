@@ -21,86 +21,6 @@ import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
-it.each(["", "Describe this image"])(
-  "cross-client image messages survive live and history reducers with text %j",
-  (text) => {
-    const images = [{ data: "AA==", mimeType: "image/png" }];
-    const event = {
-      type: "timeline" as const,
-      provider: "omp",
-      item: {
-        type: "user_message" as const,
-        text,
-        messageId: "user-image",
-        images,
-      },
-    };
-    const timestamp = new Date(1);
-    expect(hydrateStreamState([{ event, timestamp }])).toMatchObject([
-      { kind: "user_message", messageId: "user-image", text, inlineImages: images },
-    ]);
-    for (const unmatchedUserMessageInsert of ["tail", "head"] as const) {
-      const result = applyStreamEvent({
-        tail: [],
-        head: [],
-        event,
-        timestamp,
-        unmatchedUserMessageInsert,
-      });
-      expect([...result.tail, ...result.head]).toMatchObject([
-        { kind: "user_message", messageId: "user-image", text, inlineImages: images },
-      ]);
-    }
-  },
-);
-
-it("cross-client canonical images reconcile into a locally submitted row without duplicating it", () => {
-  const local = createUserMessage({
-    clientMessageId: "client-image",
-    text: "",
-    timestamp: new Date(1),
-  });
-  const images = [{ data: "AA==", mimeType: "image/png" }];
-  const result = applyStreamEvent({
-    tail: [local],
-    head: [],
-    timestamp: new Date(2),
-    event: {
-      type: "timeline",
-      provider: "omp",
-      item: {
-        type: "user_message",
-        text: "",
-        messageId: "user-image",
-        clientMessageId: "client-image",
-        images,
-      },
-    },
-  });
-  expect(result.tail).toHaveLength(1);
-  expect(result.tail[0]).toMatchObject({
-    id: local.id,
-    messageId: "user-image",
-    inlineImages: images,
-  });
-  expect(result.acknowledgedClientMessageIds).toEqual(["client-image"]);
-});
-
-it("keeps image-only references in live and restored timeline rows", () => {
-  const imageRefs = [{ id: "a".repeat(64), mimeType: "image/png", size: 307_200 }];
-  const event = {
-    type: "timeline" as const,
-    provider: "omp",
-    item: { type: "user_message" as const, text: "", messageId: "image", imageRefs },
-  };
-  const timestamp = new Date(1);
-  expect(hydrateStreamState([{ event, timestamp }])).toMatchObject([
-    { kind: "user_message", imageRefs },
-  ]);
-  const result = applyStreamEvent({ tail: [], head: [], event, timestamp });
-  expect(result.tail).toMatchObject([{ kind: "user_message", imageRefs }]);
-});
-
 type CanonicalToolStatus = "running" | "completed" | "failed" | "canceled";
 
 it("updates a resolved Claude plan at its proposal position across a follow-up", () => {
@@ -407,6 +327,104 @@ describe("user message identity", () => {
         id: "client-1",
         messageId: "provider-1",
       },
+    ]);
+  });
+
+  it("assigns distinct row ids to batched user messages that share a provider messageId", () => {
+    const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+    const firstTimestamp = new Date("2026-11-29T13:00:00.000Z");
+    const secondTimestamp = new Date("2026-11-29T13:00:01.000Z");
+
+    const hydrated = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "user_message",
+              text: "first queued prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-queued-1",
+            },
+          },
+          timestamp: firstTimestamp,
+          timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "user_message",
+              text: "second direct prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-direct-2",
+            },
+          },
+          timestamp: secondTimestamp,
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
+    expect(hydrated).toMatchObject([
+      {
+        kind: "user_message",
+        id: "client-queued-1",
+        clientMessageId: "client-queued-1",
+        messageId: sharedProviderMessageId,
+        text: "first queued prompt",
+      },
+      {
+        kind: "user_message",
+        id: "client-direct-2",
+        clientMessageId: "client-direct-2",
+        messageId: sharedProviderMessageId,
+        text: "second direct prompt",
+      },
+    ]);
+
+    const afterFirstLive = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "first queued prompt",
+          messageId: sharedProviderMessageId,
+          clientMessageId: "client-queued-1",
+        },
+      },
+      timestamp: firstTimestamp,
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    });
+    const afterSecondLive = applyStreamEvent({
+      tail: afterFirstLive.tail,
+      head: afterFirstLive.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "second direct prompt",
+          messageId: sharedProviderMessageId,
+          clientMessageId: "client-direct-2",
+        },
+      },
+      timestamp: secondTimestamp,
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+    });
+
+    expect(afterSecondLive.tail).toHaveLength(2);
+    expect(afterSecondLive.tail.map((item) => item.id)).toEqual([
+      "client-queued-1",
+      "client-direct-2",
     ]);
   });
 });
@@ -1120,7 +1138,7 @@ describe("stream reducer canonical tool calls", () => {
   });
 
   it("keeps the timeline position on the whole assistant message", () => {
-    const timelineCursor = { epoch: "epoch-1", seq: 42 };
+    const timelineCursor = { epoch: "epoch-1", seq: 42, anchorSeq: 42 };
     const result = applyStreamEvent({
       tail: [],
       head: [],
@@ -2001,7 +2019,7 @@ describe("turn lifecycle events", () => {
       new Date("2025-01-01T15:03:11Z"),
       {
         source: "canonical",
-        timelineCursor: { epoch: "epoch-1", seq: 42 },
+        timelineCursor: { epoch: "epoch-1", seq: 42, anchorSeq: 42 },
       },
     );
 
@@ -2013,7 +2031,11 @@ describe("turn lifecycle events", () => {
     assert.strictEqual(userMessage.messageId, "provider-owned-canonical");
     assert.strictEqual(userMessage.text, "Analyze this");
     assert.strictEqual(userMessage.timestamp.getTime(), submittedTimestamp.getTime());
-    assert.deepStrictEqual(userMessage.timelineCursor, { epoch: "epoch-1", seq: 42 });
+    assert.deepStrictEqual(userMessage.timelineCursor, {
+      epoch: "epoch-1",
+      seq: 42,
+      anchorSeq: 42,
+    });
     assert.deepStrictEqual(userMessage.images, [image]);
     assert.deepStrictEqual(userMessage.attachments, [attachment]);
   });

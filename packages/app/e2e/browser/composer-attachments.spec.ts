@@ -1,7 +1,4 @@
 import { expect, test } from "../support/fixtures";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
-import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { clickNewChat } from "../support/helpers/launcher";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
@@ -24,6 +21,7 @@ import {
   expectAttachButtonDisabled,
   fillComposerDraft,
   dropFileOnComposer,
+  pasteFilesIntoComposer,
   sendDraftToQueue,
   expectQueuedMessageButton,
   startRunningMockAgent,
@@ -155,7 +153,7 @@ test.describe("Composer attachments", () => {
     // needed before this can be exercised end-to-end.
   });
 
-  test("attaches, previews, and removes an image before dropping a file", async ({
+  test("attaches files from the menu, clipboard, and drag and drop", async ({
     page,
     withWorkspace,
   }) => {
@@ -188,12 +186,34 @@ test.describe("Composer attachments", () => {
       await expectComposerFocused(page);
     });
 
+    await test.step("paste a Markdown file into the composer", async () => {
+      const file = {
+        name: "notes.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Clipboard notes"),
+      };
+      const handled = await pasteFilesIntoComposer(page, [file]);
+      await expect(page.getByText(file.name, { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: file.name, exact: true })).toBeVisible();
+      expect(handled).toBe(true);
+      await expectComposerDraft(page, "");
+    });
+
     await test.step("dropping an image focuses the composer", async () => {
       await blurComposerInput(page);
       await expectComposerNotFocused(page);
       await dropFileOnComposer(page, TEST_IMAGE);
       await expectAttachmentPill(page, "composer-image-attachment-pill");
       await expectComposerFocused(page);
+    });
+
+    await test.step("paste a file and an image together", async () => {
+      await removeAttachmentPill(page, "composer-image-attachment-pill", "Remove image attachment");
+      await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+      const file = { ...TEST_JSON, name: "clipboard.json" };
+      await pasteFilesIntoComposer(page, [file, TEST_IMAGE]);
+      await expect(page.getByRole("button", { name: file.name, exact: true })).toBeVisible();
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
     });
   });
 
@@ -330,101 +350,3 @@ test.describe("Composer attachments", () => {
     }
   });
 });
-
-for (const width of [390, 1280]) {
-  for (const text of ["", "Describe this image"]) {
-    test(`cross-client image previews and lightbox survive reload at width ${width} with text ${JSON.stringify(text)}`, async ({
-      page,
-    }, testInfo) => {
-      test.setTimeout(120_000);
-      await page.setViewportSize({ width, height: 900 });
-      const workspace = await seedMockAgentWorkspace({
-        repoPrefix: "cross-client-images-",
-        title: "Cross-client image",
-        model: "e2e-fast-stream",
-      });
-      const sender = await connectDaemonClient<
-        Pick<
-          DaemonClient,
-          "connect" | "close" | "sendAgentMessage" | "fetchAgentTimeline" | "readTimelineImage"
-        >
-      >({ clientIdPrefix: "image-sender" });
-      try {
-        await openAgentRoute(page, workspace);
-        await expectComposerVisible(page);
-        await sender.sendAgentMessage(workspace.agentId, text, {
-          images: [{ data: MINIMAL_PNG.toString("base64"), mimeType: "image/png" }],
-        });
-        const preview = page.getByTestId("user-message-image");
-        await expect(preview).toHaveCount(1);
-        await expect
-          .poll(() =>
-            preview.locator("img").evaluate((image: HTMLImageElement) => ({
-              width: image.naturalWidth,
-              height: image.naturalHeight,
-            })),
-          )
-          .toEqual({ width: 1, height: 1 });
-        await preview.click();
-        await expect(page.getByTestId("attachment-lightbox-close")).toBeVisible();
-        await expect
-          .poll(() =>
-            page
-              .getByTestId("attachment-lightbox")
-              .locator("img")
-              .evaluate((image: HTMLImageElement) => ({
-                width: image.naturalWidth,
-                height: image.naturalHeight,
-              })),
-          )
-          .toEqual({ width: 1, height: 1 });
-        await page.keyboard.press("Escape");
-        await expect(page.getByTestId("attachment-lightbox-close")).toHaveCount(0);
-        await workspace.client.waitForFinish(workspace.agentId, 30_000);
-        const beforeReload = await sender.fetchAgentTimeline(workspace.agentId);
-        const beforeRefs = beforeReload.entries.flatMap((entry) =>
-          entry.item.type === "user_message" ? (entry.item.imageRefs ?? []) : [],
-        );
-        expect(beforeRefs).toEqual([
-          {
-            id: expect.stringMatching(/^[0-9a-f]{64}$/),
-            mimeType: "image/png",
-            size: MINIMAL_PNG.byteLength,
-          },
-        ]);
-        expect(
-          Buffer.from(await sender.readTimelineImage(workspace.agentId, beforeRefs[0]!.id)),
-        ).toEqual(MINIMAL_PNG);
-        await page.reload();
-        const afterReload = await sender.fetchAgentTimeline(workspace.agentId);
-        const afterRefs = afterReload.entries.flatMap((entry) =>
-          entry.item.type === "user_message" ? (entry.item.imageRefs ?? []) : [],
-        );
-        expect(afterRefs).toEqual(beforeRefs);
-        expect(
-          Buffer.from(await sender.readTimelineImage(workspace.agentId, afterRefs[0]!.id)),
-        ).toEqual(MINIMAL_PNG);
-        await expect(preview).toHaveCount(1);
-        await expect
-          .poll(() =>
-            preview.locator("img").evaluate((image: HTMLImageElement) => ({
-              width: image.naturalWidth,
-              height: image.naturalHeight,
-            })),
-          )
-          .toEqual({ width: 1, height: 1 });
-        await preview.scrollIntoViewIfNeeded();
-        await expect(preview).toBeVisible();
-        const screenshot = testInfo.outputPath("cross-client-image-after-reload.png");
-        await page.screenshot({ path: screenshot });
-        await testInfo.attach("cross-client-image-after-reload", {
-          path: screenshot,
-          contentType: "image/png",
-        });
-      } finally {
-        await sender.close();
-        await workspace.cleanup();
-      }
-    });
-  }
-}

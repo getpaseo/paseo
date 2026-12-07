@@ -152,7 +152,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The workspace rows' pressed fill.
   rowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   button: {
     flex: 1,

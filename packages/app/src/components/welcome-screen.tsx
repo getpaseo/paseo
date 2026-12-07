@@ -4,14 +4,12 @@ import { useTranslation } from "react-i18next";
 import { Pressable, Text, View, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import {
-  QrCode,
-  Link2,
-  ClipboardPaste,
-  ExternalLink,
-  Settings,
-  Terminal,
-} from "lucide-react-native";
+import QrCode from "lucide-react-native/icons/qr-code";
+import Link2 from "lucide-react-native/icons/link-2";
+import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Settings from "lucide-react-native/icons/settings";
+import Terminal from "lucide-react-native/icons/terminal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getHostRuntimeStore, isHostRuntimeConnected, useHosts } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";

@@ -13,25 +13,6 @@ function thought(text: string, status: "loading" | "ready" = "loading"): StreamI
   };
 }
 
-it("cross-client images reach plugin transformers intact", () => {
-  const images = [{ data: "AA==", mimeType: "image/png" }];
-  const imageRefs = [{ id: "a".repeat(64), mimeType: "image/png", size: 1 }];
-  const source: StreamItem = {
-    kind: "user_message",
-    id: "user-image",
-    text: "",
-    timestamp: new Date(1),
-    inlineImages: images,
-    imageRefs,
-  };
-  let received: unknown;
-  projectPluginTimelineItems([source], ({ item }) => {
-    received = item;
-    return undefined;
-  });
-  expect(received).toMatchObject({ type: "user_message", text: "", images, imageRefs });
-});
-
 describe("plugin timeline projection", () => {
   it.each(["message", "finished", "errored", "permission-required", "closed"] as const)(
     "preserves immutable agent-message provenance for %s cards",
@@ -309,7 +290,7 @@ describe("plugin timeline projection", () => {
       kind: "assistant_message",
       id: "assistant-1",
       messageId: "provider-msg-1",
-      timelineCursor: { epoch: "e1", seq: 7 },
+      timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
       turnId: "turn-1",
       text: 'Summary\n\n```ui\nCard("Hi", [])\n```',
       timestamp: new Date("2026-01-01T00:00:02.000Z"),
@@ -338,13 +319,13 @@ describe("plugin timeline projection", () => {
       {
         kind: "plugin",
         pluginItemId: "assistant-1/text",
-        timelineCursor: { epoch: "e1", seq: 7 },
+        timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
         turnId: "turn-1",
       },
       {
         kind: "plugin",
         pluginItemId: "assistant-1/card",
-        timelineCursor: { epoch: "e1", seq: 7 },
+        timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
         turnId: "turn-1",
       },
     ]);
@@ -353,29 +334,47 @@ describe("plugin timeline projection", () => {
       source,
     ]);
   });
-});
 
-it("keeps local-only image previews native until portable images arrive", () => {
-  const source: StreamItem = {
-    kind: "user_message",
-    id: "local-image",
-    text: "",
-    timestamp: new Date(1),
-    images: [
+  it("exposes daemon-uploaded user message images to plugin timeline transformers", () => {
+    const seen: unknown[] = [];
+    const source: StreamItem = {
+      kind: "user_message",
+      id: "user-1",
+      messageId: "msg-1",
+      clientMessageId: "client-1",
+      text: "Look",
+      images: [
+        {
+          id: "upload_1",
+          fileName: "photo.png",
+          mimeType: "image/png",
+          size: 42,
+          path: "/tmp/paseo/uploads/upload_1/photo.png",
+          storageType: "daemon-upload",
+        },
+      ],
+      timestamp: new Date("2026-01-01T00:00:01.000Z"),
+    };
+    projectPluginTimelineItems([source], ({ item }) => {
+      seen.push(item);
+      return undefined;
+    });
+    expect(seen).toEqual([
       {
-        id: "attachment",
-        mimeType: "image/png",
-        storageType: "native-file",
-        storageKey: "/device/image.png",
-        createdAt: 1,
+        type: "user_message",
+        text: "Look",
+        messageId: "msg-1",
+        clientMessageId: "client-1",
+        images: [
+          {
+            id: "upload_1",
+            fileName: "photo.png",
+            mimeType: "image/png",
+            size: 42,
+            path: "/tmp/paseo/uploads/upload_1/photo.png",
+          },
+        ],
       },
-    ],
-  };
-  let calls = 0;
-  const result = projectPluginTimelineItems([source], () => {
-    calls += 1;
-    return [];
+    ]);
   });
-  expect(result).toEqual([source]);
-  expect(calls).toBe(0);
 });

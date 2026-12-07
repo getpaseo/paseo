@@ -1,4 +1,8 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import {
+  createBoundedNdJsonStream,
+  type ProviderStreamLimitError,
+} from "@getpaseo/protocol/provider-line-reader";
 import { ACPProviderOptionsSchema } from "./acp-options.js";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive } from "../provider-options.js";
@@ -122,6 +126,7 @@ import {
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import {
+  defaultProviderExecutableError,
   checkProviderLaunchAvailable,
   createProviderEnv,
   createProviderEnvSpec,
@@ -176,7 +181,13 @@ function rejectOnProcessFailure(child: ChildProcess, stderrChunks: string[]): Pr
   });
 }
 
-function describeACPDisconnect(child: ChildProcess | null): string {
+function describeACPDisconnect(
+  child: ChildProcess | null,
+  streamFailure: ProviderStreamLimitError | null = null,
+): string {
+  if (streamFailure) {
+    return streamFailure.message;
+  }
   if (child?.signalCode) {
     return `ACP agent disconnected (signal ${child.signalCode})`;
   }
@@ -199,6 +210,9 @@ function isACPInvalidParams(error: unknown): boolean {
 }
 
 function extractACPErrorDataMessage(data: unknown): string | null {
+  if (typeof data === "string") {
+    return data.trim() || null;
+  }
   if (!isRecord(data)) {
     return null;
   }
@@ -387,68 +401,39 @@ function normalizeACPIncomingMessage(message: AnyMessage): AnyMessage {
 export function createLoggedNdJsonStream(
   output: NodeWritableStream,
   input: NodeReadableStream,
-  options: { logger: Logger; provider: string },
+  options: {
+    logger: Logger;
+    provider: string;
+    closeOnStreamLimit?: boolean;
+    onStreamLimit?: (error: ProviderStreamLimitError) => void;
+  },
 ): ACPStream {
-  const textEncoder = new TextEncoder();
-  const textDecoder = new TextDecoder();
-
-  const readable = new ReadableStream<AnyMessage>({
-    async start(controller) {
-      let content = "";
-      const reader = input.getReader();
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) {
-            break;
-          }
-          if (!value) {
-            continue;
-          }
-
-          content += textDecoder.decode(value, { stream: true });
-          const lines = content.split("\n");
-          content = lines.pop() || "";
-
-          for (const line of lines) {
-            const trimmedLine = line.trim();
-            if (!trimmedLine) {
-              continue;
-            }
-
-            try {
-              const message: AnyMessage = JSON.parse(trimmedLine);
-              controller.enqueue(normalizeACPIncomingMessage(message));
-            } catch (error) {
-              options.logger.warn(
-                {
-                  err: summarizeMalformedACPStdoutError(error),
-                  provider: options.provider,
-                },
-                "ACP agent emitted non-JSON stdout; ignoring line",
-              );
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock();
-        controller.close();
-      }
+  return createBoundedNdJsonStream<AnyMessage>(output, input, {
+    closeOnStreamLimit: options.closeOnStreamLimit,
+    onStreamLimit: options.onStreamLimit,
+    onInvalidJson: ({ error }) => {
+      options.logger.warn(
+        {
+          err: summarizeMalformedACPStdoutError(error),
+          provider: options.provider,
+        },
+        "ACP agent emitted non-JSON stdout; ignoring line",
+      );
     },
-  });
-
-  const writable = new WritableStream<AnyMessage>({
-    async write(message) {
-      const writer = output.getWriter();
-      try {
-        await writer.write(textEncoder.encode(`${JSON.stringify(message)}\n`));
-      } finally {
-        writer.releaseLock();
+    onParsedMessage: ({ message }) => {
+      if (typeof message !== "object" || message === null || Array.isArray(message)) {
+        options.logger.warn(
+          {
+            err: summarizeMalformedACPStdoutError(new TypeError("Expected JSON object message")),
+            provider: options.provider,
+          },
+          "ACP agent emitted non-JSON stdout; ignoring line",
+        );
+        return undefined;
       }
+      return normalizeACPIncomingMessage(message as AnyMessage);
     },
-  });
-
-  return { readable, writable };
+  }) as ACPStream;
 }
 
 // Lets a provider that publishes its slash commands through a vendor-specific
@@ -1753,10 +1738,23 @@ export class ACPAgentClient implements AgentClient {
       });
     });
 
+    let rejectStreamFailure!: (error: ProviderStreamLimitError) => void;
+    const streamFailurePromise = new Promise<never>((_resolve, reject) => {
+      rejectStreamFailure = reject;
+    });
+    streamFailurePromise.catch(() => undefined);
     const stream = createLoggedNdJsonStream(
       Writable.toWeb(child.stdin),
       Readable.toWeb(child.stdout),
-      { logger: this.logger, provider: this.provider },
+      {
+        logger: this.logger,
+        provider: this.provider,
+        closeOnStreamLimit: true,
+        onStreamLimit: (error) => {
+          rejectStreamFailure(error);
+          void this.terminateTransportChildQuietly(child, detached);
+        },
+      },
     );
     const connection = new ClientSideConnection(() => client, stream);
 
@@ -1766,8 +1764,19 @@ export class ACPAgentClient implements AgentClient {
       connection,
       stderrChunks,
       spawnReady: spawnReadyPromise,
-      processError: processErrorPromise,
+      processError: Promise.race([processErrorPromise, streamFailurePromise]),
     };
+  }
+
+  private async terminateTransportChildQuietly(
+    child: ChildProcessWithoutNullStreams,
+    ownsProcessGroup: boolean,
+  ): Promise<void> {
+    try {
+      await terminateChildProcess({ child, ownsProcessGroup }, 2_000, this.terminateProcess);
+    } catch {
+      // Best-effort cleanup after stream limit rejection.
+    }
   }
 
   protected async initializeTransport(
@@ -1813,6 +1822,8 @@ export class ACPAgentClient implements AgentClient {
       async requestPermission(): Promise<RequestPermissionResponse> {
         return { outcome: { outcome: "cancelled" } };
       },
+      // Catalog and diagnostic probes do not consume vendor extension notifications.
+      async extNotification() {},
       async sessionUpdate(params): Promise<void> {
         await onSessionUpdate?.(params);
       },
@@ -1984,7 +1995,11 @@ export class ACPAgentClient implements AgentClient {
     });
     const availability = await checkProviderLaunchAvailable(prefix);
     if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+      const message = `${this.provider} command '${prefix.command}' not found`;
+      if (prefix.source === "override") {
+        throw new Error(message);
+      }
+      throw await defaultProviderExecutableError(prefix.command, message);
     }
     return {
       command: prefix.command,
@@ -2014,7 +2029,7 @@ export class ACPAgentClient implements AgentClient {
 
 export class ACPAgentSession implements AgentSession, ACPClient {
   readonly provider: string;
-  readonly capabilities: AgentCapabilityFlags;
+  private readonly baseCapabilities: AgentCapabilityFlags;
 
   private readonly logger: Logger;
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -2098,6 +2113,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private retiredAfterInterrupt = false;
   private fallbackAssistantMessageId: string | null = null;
   private closed = false;
+  private streamFailure: ProviderStreamLimitError | null = null;
+  private streamFailurePromise: Promise<never> | null = null;
   private historyPending = false;
   private historyRuntimeReleased = false;
   private replayingHistory = false;
@@ -2111,7 +2128,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.interruptGraceMs = options.interruptGraceMs ?? ACP_INTERRUPT_GRACE_MS;
     this.interruptKillGraceMs = options.interruptKillGraceMs ?? ACP_INTERRUPT_KILL_GRACE_MS;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
-    this.capabilities = options.capabilities;
+    this.baseCapabilities = { ...options.capabilities };
     this.logger = options.logger.child({ module: "agent", provider: options.provider });
     this.runtimeSettings = options.runtimeSettings;
     this.defaultCommand = options.defaultCommand;
@@ -2147,6 +2164,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.waitForInitialCommands = options.waitForInitialCommands ?? false;
     this.initialCommandsWaitTimeoutMs = options.initialCommandsWaitTimeoutMs ?? 1500;
     this.extensionCommandsParser = options.extensionCommandsParser;
+  }
+
+  get capabilities(): AgentCapabilityFlags {
+    return {
+      ...this.baseCapabilities,
+      supportsHttpMcpServers:
+        this.baseCapabilities.supportsMcpServers &&
+        this.agentCapabilities?.mcpCapabilities?.http !== false,
+    };
   }
 
   get id(): string | null {
@@ -2313,6 +2339,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error(`${this.provider} session is not initialized`);
     }
     if (this.connection.signal.aborted) {
+      if (this.streamFailure) {
+        throw this.streamFailure;
+      }
       const disconnect = describeACPDisconnect(this.child);
       // The caller reopens a resumable session from persistence, on a new process.
       if (this.canResumeSession()) {
@@ -2384,7 +2413,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
     this.synthesizeCanceledToolCalls();
-    const error = describeACPDisconnect(child);
+    const error = describeACPDisconnect(child, this.streamFailure);
     this.finishTurn({
       type: "turn_failed",
       provider: this.provider,
@@ -2507,6 +2536,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.currentMode = providerResult.currentModeId ?? modeId;
       if (providerResult.configOptions) {
         this.configOptions = this.transformConfigOptions(providerResult.configOptions);
+        this.syncThinkingAfterModeChange();
       }
       this.availableModes = this.modesFromConfig().modes;
       this.pushEvent({
@@ -2588,6 +2618,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modeId,
       label: "mode",
     });
+    this.syncThinkingAfterModeChange();
     this.reportFeatureChanges(before);
     this.availableModes = this.modesFromConfig().modes;
     this.pushEvent({
@@ -2595,6 +2626,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       provider: this.provider,
       currentModeId: this.currentMode,
       availableModes: [...this.availableModes],
+    });
+  }
+
+  private syncThinkingAfterModeChange(): void {
+    const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
+    if (level === null || level === this.thinkingOptionId) return;
+    this.thinkingOptionId = level;
+    this.pushEvent({
+      type: "thinking_option_changed",
+      provider: this.provider,
+      thinkingOptionId: level,
     });
   }
 
@@ -2751,6 +2793,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const option = findSelectConfigOption({
       configOptions: this.configOptions,
       category: "thought_level",
+      value: thinkingOptionId,
     });
     if (!option) {
       throw new Error(`${this.provider} does not expose ACP thought-level selection`);
@@ -3515,17 +3558,35 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         this.finishTurn({
           type: "turn_failed",
           provider: this.provider,
-          error: `ACP agent exited unexpectedly (${code ?? "null"}${signal ? `, ${signal}` : ""})`,
+          error:
+            this.streamFailure?.message ??
+            `ACP agent exited unexpectedly (${code ?? "null"}${signal ? `, ${signal}` : ""})`,
           diagnostic: stderrChunks.join("").trim() || undefined,
           turnId: this.activeForegroundTurnId,
         });
       }
     });
 
+    this.streamFailure = null;
+    let rejectStreamFailure!: (error: ProviderStreamLimitError) => void;
+    const streamFailurePromise = new Promise<never>((_resolve, reject) => {
+      rejectStreamFailure = reject;
+    });
+    streamFailurePromise.catch(() => undefined);
+    this.streamFailurePromise = streamFailurePromise;
     const stream = createLoggedNdJsonStream(
       Writable.toWeb(child.stdin),
       Readable.toWeb(child.stdout),
-      { logger: this.logger, provider: this.provider },
+      {
+        logger: this.logger,
+        provider: this.provider,
+        closeOnStreamLimit: true,
+        onStreamLimit: (error) => {
+          this.streamFailure ??= error;
+          rejectStreamFailure(error);
+          void this.terminateSessionChildQuietly(child);
+        },
+      },
     );
     const connection = new ClientSideConnection(() => this, stream);
     // Take ownership before initialize so the outer initialization guard can
@@ -3549,16 +3610,38 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     return { child, connection, initialize };
   }
 
-  private async runACPRequest<T>(request: () => Promise<T>): Promise<T> {
+  private async terminateSessionChildQuietly(child: ChildProcessWithoutNullStreams): Promise<void> {
     try {
-      return await request();
+      await this.terminateChildWithStdioCleanup(child, 2_000);
+    } catch {
+      // Best-effort cleanup after stream limit rejection.
+    }
+  }
+
+  private async runACPRequest<T>(request: () => Promise<T>): Promise<T> {
+    if (this.streamFailure) {
+      throw this.streamFailure;
+    }
+    const streamFailurePromise = this.streamFailurePromise;
+    try {
+      if (!streamFailurePromise) {
+        return await request();
+      }
+      return await Promise.race([request(), streamFailurePromise]);
     } catch (error) {
       throw toACPRequestError(error);
     }
   }
 
   private acpMcpServers(): McpServer[] {
-    return this.capabilities.supportsMcpServers ? normalizeMcpServers(this.config.mcpServers) : [];
+    if (!this.baseCapabilities.supportsMcpServers) {
+      return [];
+    }
+    const servers = normalizeMcpServers(this.config.mcpServers);
+    if (this.agentCapabilities?.mcpCapabilities?.http === false) {
+      return servers.filter((server) => !("type" in server && server.type === "http"));
+    }
+    return servers;
   }
 
   private applySessionState(response: SessionStateResponse): void {
@@ -3619,9 +3702,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         );
       }
     }
-    if (this.config.thinkingOptionId && this.config.thinkingOptionId !== this.thinkingOptionId) {
-      await this.setThinkingOption(this.config.thinkingOptionId);
-    }
+    await this.applyConfiguredThinkingOption();
     const configuredFeatureValues = this.config.providerOptions ?? {};
     for (const featureOption of this.configFeatureOptions) {
       if (!Object.prototype.hasOwnProperty.call(configuredFeatureValues, featureOption.id)) {
@@ -3642,6 +3723,41 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     // The options are the state, so every select the session opened with is reported, including
     // ones nobody set (a native default is stored like any other value).
     this.openOptionsPatch = this.featureDifferences(configuredFeatureValues);
+  }
+
+  private async applyConfiguredThinkingOption(): Promise<void> {
+    if (this.initialHandle) {
+      // Restoring the saved model or mode can also change the current thinking level.
+      this.thinkingOptionId =
+        deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
+    }
+
+    const requested = this.config.thinkingOptionId;
+    if (!requested || requested === this.thinkingOptionId) {
+      return;
+    }
+
+    try {
+      await this.setThinkingOption(requested);
+    } catch (error) {
+      if (!this.initialHandle || this.thinkingOptionWriter || !isACPInvalidParams(error)) {
+        throw error;
+      }
+
+      const option = findSelectConfigOption({
+        configOptions: this.configOptions,
+        category: "thought_level",
+        value: requested,
+      });
+      if (!option || findSelectConfigChoice({ option, value: requested })) {
+        throw error;
+      }
+
+      this.logger.warn(
+        { requested, current: this.thinkingOptionId, model: this.currentModel },
+        "Saved ACP thinking option is unavailable on resume; keeping the provider's current value",
+      );
+    }
   }
 
   /**
@@ -4143,16 +4259,31 @@ export function findSelectConfigOption({
   configOptions,
   category,
   id,
+  value,
 }: {
   configOptions: SessionConfigOption[] | null | undefined;
   category: string;
   id?: string;
+  value?: string;
 }): SelectConfigOption | null {
-  const option = configOptions?.find(
+  const matching = configOptions?.filter(
     (entry): entry is SelectConfigOption =>
       entry.type === "select" && entry.category === category && (!id || entry.id === id),
   );
-  return option ?? null;
+  if (category === "thought_level" && matching && matching.length > 1) {
+    // Some models offer a thinking toggle and a separate effort selector.
+    // Display the levels, but send stored toggle values to the selector that accepts them.
+    const candidates = value
+      ? matching.filter((option) => findSelectConfigChoice({ option, value }))
+      : matching;
+    const levels = candidates.find((option) =>
+      flattenSelectOptions(option.options).some(
+        (choice) => choice.value !== "true" && choice.value !== "false",
+      ),
+    );
+    return levels ?? candidates[0] ?? matching[0] ?? null;
+  }
+  return matching?.[0] ?? null;
 }
 
 function findSelectConfigOptionById({
@@ -4267,10 +4398,7 @@ function deriveCurrentConfigValue(
   configOptions: SessionConfigOption[] | null | undefined,
   category: string,
 ): string | null {
-  const option = configOptions?.find(
-    (entry): entry is Extract<SessionConfigOption, { type: "select" }> =>
-      entry.type === "select" && entry.category === category,
-  );
+  const option = findSelectConfigOption({ configOptions, category });
   return option?.currentValue ?? null;
 }
 
@@ -4555,13 +4683,69 @@ function buildEditToolDetail(context: MapToolDetailContext): ToolCallDetail {
 
 function buildSearchAcpToolDetail(context: MapToolDetailContext): ToolCallDetail {
   const { snapshot, textContent, rawInput, rawOutput } = context;
+  const webAction = readWebSearchAction(rawOutput);
+  const webResults = collectWebSearchResults(rawOutput, webAction, snapshot.content);
   return {
     type: "search",
-    query: readString(rawInput, ["query", "pattern"]) ?? snapshot.title,
-    toolName: "search",
+    query:
+      readString(rawInput, ["query", "pattern"]) ??
+      readString(webAction, ["query"]) ??
+      readString(webAction, ["url"]) ??
+      snapshot.title,
+    toolName: webAction || webResults.length > 0 ? "web_search" : "search",
     content: textContent ?? readString(rawOutput, ["content", "text"]),
     filePaths: snapshot.locations?.map((location) => location.path),
+    ...(webResults.length > 0 ? { webResults } : {}),
   };
+}
+
+const WEB_SEARCH_ACTION_TYPES = new Set(["search", "open_page", "find_in_page"]);
+
+/** The OpenAI Responses `web_search_call.action` some ACP agents (Grok) report as `rawOutput.action`. */
+function readWebSearchAction(
+  rawOutput: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  const action = readRecord(rawOutput?.action);
+  const type = readString(action, ["type"]);
+  return action && type && WEB_SEARCH_ACTION_TYPES.has(type) ? action : null;
+}
+
+function collectWebSearchResults(
+  rawOutput: Record<string, unknown> | null,
+  webAction: Record<string, unknown> | null,
+  content: ToolCallContent[] | null | undefined,
+): Array<{ title: string; url: string }> {
+  const results: Array<{ title: string; url: string }> = [];
+  const seen = new Set<string>();
+  const add = (url: unknown, title: unknown) => {
+    if (typeof url !== "string" || !isWebUrl(url) || seen.has(url)) {
+      return;
+    }
+    seen.add(url);
+    results.push({ title: typeof title === "string" && title.trim() ? title : url, url });
+  };
+  for (const list of [webAction?.sources, rawOutput?.sources, rawOutput?.results]) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    for (const entry of list) {
+      const record = readRecord(entry);
+      add(record?.url, record?.title);
+    }
+  }
+  for (const item of content ?? []) {
+    if (item.type === "content" && item.content.type === "resource_link") {
+      add(item.content.uri, item.content.title ?? item.content.name);
+    }
+  }
+  if (readString(webAction, ["type"]) === "open_page") {
+    add(webAction?.url, undefined);
+  }
+  return results;
+}
+
+function isWebUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
 }
 
 function buildShellToolDetail(context: MapToolDetailContext): ToolCallDetail {

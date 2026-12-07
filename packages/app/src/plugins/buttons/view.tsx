@@ -1,6 +1,7 @@
-import type {
-  ResolvedPluginButtonBehavior as PluginButtonBehavior,
-  ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
+import {
+  buttonPageId,
+  type ResolvedPluginButtonBehavior as PluginButtonBehavior,
+  type ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
 } from "./validation";
 import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -13,7 +14,10 @@ import {
 } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { AlertCircle, ChevronDown, ChevronUp, MoreHorizontal } from "lucide-react-native";
+import AlertCircle from "lucide-react-native/icons/circle-alert";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import { useTranslation } from "react-i18next";
 import {
   MenuRoot,
@@ -210,11 +214,6 @@ function ButtonSurfaceBody({
   );
 }
 
-// Prefixed so plugin pages can share a surface with the host's own pages.
-function buttonPageId(key: number, path: readonly string[]): string {
-  return ["plugin-button", key, ...path].join("/");
-}
-
 type RenderButtonPage = (behavior: PluginButtonBehavior, path: readonly string[]) => ReactNode;
 
 /** A page for every menu and popover item below `behavior`, depth first. */
@@ -234,6 +233,7 @@ function buttonPages(
         id: buttonPageId(key, itemPath),
         title: item.title,
         hoverIntent: item.behavior.kind === "menu",
+        scrollable: item.behavior.kind === "menu",
         content: render(item.behavior, itemPath),
       },
       ...buttonPages(key, item.behavior, itemPath, render),
@@ -340,6 +340,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
           side={composer ? "top" : "bottom"}
           align={composer ? "start" : "end"}
           offset={composer ? 12 : 4}
+          scrollable={button.behavior.kind === "menu"}
           pages={pages}
         >
           <ButtonSurfaceBody view={view} behavior={button.behavior} path={ROOT_PATH} />
@@ -529,6 +530,7 @@ function buttonsMenu(entries: readonly RegisteredPluginButton[]): PluginButtonsM
         id: buttonPageId(entry.key, ROOT_PATH),
         title: entry.button.title,
         hoverIntent: false,
+        scrollable: behavior.kind === "menu",
         content: render(behavior, ROOT_PATH),
       },
       ...buttonPages(entry.key, behavior, ROOT_PATH, render),
@@ -544,6 +546,7 @@ function OverflowSurface({ entries }: { entries: readonly RegisteredPluginButton
     <PluginPopoverSurface
       sheetTitle={t("workspace.git.actions.moreActions")}
       align="end"
+      scrollable
       pages={menu.pages}
     >
       {menu.rows}

@@ -57,7 +57,7 @@ export function estimateStreamItemHeight({
 }: StreamItemHeightEstimateInput): number {
   switch (item.kind) {
     case "user_message":
-      return item.images?.length || item.inlineImages?.length ? 220 : 96;
+      return item.images && item.images.length > 0 ? 220 : 96;
     case "assistant_message":
       return (
         estimateAssistantMessageHeightFromCache({
@@ -70,11 +70,16 @@ export function estimateStreamItemHeight({
     case "thought":
     case "turn_summary":
       return COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE;
+    case "plugin":
+      // Common plugin rows (route badges, collapsed thought/tool cards, hidden markers) are mostly
+      // compact single-line rows, so reuse 40px to avoid large overestimation shrinkage.
+      return COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE;
     case "todo_list":
       return 144;
     case "notification":
       return 88;
     case "compaction":
+    case "provider_switch":
       return 72;
     default:
       return 120;

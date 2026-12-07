@@ -1,5 +1,5 @@
-import { z } from "zod";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type {
   AgentStreamEvent,
   ToolCallDetail,
@@ -23,13 +23,12 @@ import {
   type OmpToolResult,
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
-
-export const OmpSubmittedUserMessageSchema = z.object({
-  clientMessageId: z.string().min(1).optional(),
-  images: z.array(z.object({ data: z.string(), mimeType: z.string() })).optional(),
-});
-
-export type OmpSubmittedUserMessage = z.infer<typeof OmpSubmittedUserMessageSchema>;
+import {
+  readOmpImageBlob,
+  renderOmpToolResultImages,
+  splitOmpToolResultImages,
+} from "./tool-result-images.js";
+import { materializeUserMessageImage } from "../provider-image-output.js";
 
 export interface OmpCapturedUserMessageEntry {
   id: string;
@@ -74,11 +73,41 @@ export function getUserMessageText(content: string | (OmpTextContent | OmpImageC
   return textParts.join("\n\n");
 }
 
-export function getUserMessageImages(content: string | (OmpTextContent | OmpImageContent)[]) {
-  if (typeof content === "string") return [];
-  return content.flatMap((block) =>
-    block.type === "image" ? [{ data: block.data, mimeType: block.mimeType }] : [],
+function isImageContentBlock(block: unknown): block is OmpImageContent {
+  return (
+    typeof block === "object" &&
+    block !== null &&
+    !Array.isArray(block) &&
+    Reflect.get(block, "type") === "image" &&
+    typeof Reflect.get(block, "data") === "string" &&
+    typeof Reflect.get(block, "mimeType") === "string"
   );
+}
+
+export function getUserMessageImages(
+  content: string | (OmpTextContent | OmpImageContent)[],
+): OmpImageContent[] {
+  if (typeof content === "string") return [];
+  return content.filter(isImageContentBlock);
+}
+
+export async function materializeOmpUserImages(
+  images: readonly OmpImageContent[],
+  blobDirectory?: string,
+): Promise<UploadedImage[]> {
+  const result: UploadedImage[] = [];
+  for (const image of images) {
+    try {
+      const data = image.data.startsWith("blob:")
+        ? await readOmpImageBlob(image.data, blobDirectory)
+        : image.data;
+      const uploaded = await materializeUserMessageImage({ data, mimeType: image.mimeType });
+      if (uploaded) result.push(uploaded);
+    } catch {
+      // Skip unresolvable blob references rather than aborting history replay.
+    }
+  }
+  return result;
 }
 
 export class OmpHistoryMapper {
@@ -92,19 +121,16 @@ export class OmpHistoryMapper {
     private readonly userEntries: readonly OmpCapturedUserMessageEntry[] = [],
     private readonly hooks: OmpHistoryMapperHooks = {},
     private readonly bridgedTools: ReadonlyMap<string, OmpBridgedToolIdentity> = new Map(),
-    private readonly submittedUserMessages: ReadonlyMap<
-      string,
-      OmpSubmittedUserMessage
-    > = new Map(),
+    private readonly blobDirectory?: string,
   ) {}
 
-  mapMessages(messages: readonly OmpAgentMessage[]): AgentStreamEvent[] {
+  async mapMessages(messages: readonly OmpAgentMessage[]): Promise<AgentStreamEvent[]> {
     const events: AgentStreamEvent[] = [];
 
     for (const message of messages) {
       switch (message.role) {
         case "user":
-          events.push(...this.mapUserMessage(message));
+          events.push(...(await this.mapUserMessage(message)));
           break;
         case "custom":
           events.push(...this.mapCustomMessage(message));
@@ -113,10 +139,7 @@ export class OmpHistoryMapper {
           events.push(...this.mapAssistantMessage(message));
           break;
         case "toolResult": {
-          const event = this.mapToolResultMessage(message);
-          if (event) {
-            events.push(event);
-          }
+          events.push(...(await this.mapToolResultMessage(message)));
           break;
         }
         case "bashExecution":
@@ -128,14 +151,18 @@ export class OmpHistoryMapper {
     return events;
   }
 
-  private mapUserMessage(message: Extract<OmpAgentMessage, { role: "user" }>): AgentStreamEvent[] {
+  private async mapUserMessage(
+    message: Extract<OmpAgentMessage, { role: "user" }>,
+  ): Promise<AgentStreamEvent[]> {
     const text = getUserMessageText(message.content);
-    const userEntry = this.userEntries[this.userIndex++];
-    const submitted = userEntry ? this.submittedUserMessages.get(userEntry.id) : undefined;
-    const images = submitted?.images ?? getUserMessageImages(message.content);
+    const rawImages = getUserMessageImages(message.content);
+    this.userIndex += 1;
+    const images =
+      rawImages.length > 0 ? await materializeOmpUserImages(rawImages, this.blobDirectory) : [];
     if (!text && images.length === 0) {
       return [];
     }
+    const userEntry = this.userEntries[this.userIndex - 1];
     return [
       {
         type: "timeline",
@@ -143,9 +170,8 @@ export class OmpHistoryMapper {
         item: {
           type: "user_message",
           text,
-          ...(images.length > 0 ? { images } : {}),
           ...(userEntry ? { messageId: userEntry.id } : {}),
-          ...(submitted?.clientMessageId ? { clientMessageId: submitted.clientMessageId } : {}),
+          ...(images.length > 0 ? { images } : {}),
         },
       },
     ];
@@ -239,18 +265,18 @@ export class OmpHistoryMapper {
     return events;
   }
 
-  private mapToolResultMessage(
+  private async mapToolResultMessage(
     message: Extract<OmpAgentMessage, { role: "toolResult" }>,
-  ): AgentStreamEvent | null {
+  ): Promise<AgentStreamEvent[]> {
     const tracked =
       this.pendingToolCalls.get(message.toolCallId) ?? parseToolArgs(message.toolName, null);
     this.pendingToolCalls.delete(message.toolCallId);
-    const result = parseToolResult({ content: message.content, details: message.details });
+    const { images, result } = splitOmpToolResultImages(
+      parseToolResult({ content: message.content, details: message.details }),
+    );
     const detail = this.mapToolDetail(message.toolCallId, tracked, result);
-    if (!detail) {
-      return null;
-    }
-    return {
+    if (!detail) return [];
+    const event: AgentStreamEvent = {
       type: "timeline",
       provider: this.provider,
       item: withOmpToolIntent(
@@ -264,6 +290,14 @@ export class OmpHistoryMapper {
         tracked,
       ),
     };
+    return [
+      event,
+      ...(await renderOmpToolResultImages({
+        images,
+        provider: this.provider,
+        blobDirectory: this.blobDirectory,
+      })),
+    ];
   }
 
   private mapBashExecutionMessage(
@@ -320,11 +354,7 @@ export async function* streamOmpCoreHistory(
   hooks: OmpHistoryMapperHooks = {},
 ): AsyncGenerator<AgentStreamEvent> {
   const mapper = new OmpHistoryMapper(provider, userEntries, hooks);
-  for (const event of mapper.mapMessages(messages)) {
-    if (event) {
-      yield event;
-    }
-  }
+  yield* await mapper.mapMessages(messages);
 }
 
 function toToolResultTimelineItem(input: {

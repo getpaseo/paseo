@@ -1,4 +1,5 @@
 import { mapCustomMessageToToolCall } from "../custom-message.js";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type {
   AgentMetric,
   AgentStreamEvent,
@@ -9,6 +10,7 @@ import type { MeasuredStep } from "../turn-metrics.js";
 import { piReplayedTurns } from "./metrics.js";
 import {
   materializeProviderImage,
+  materializeUserMessageImage,
   renderProviderImageOutputAsAssistantMarkdown,
 } from "../provider-image-output.js";
 import {
@@ -30,7 +32,6 @@ import {
 export interface PiCapturedUserMessageEntry {
   id: string;
   text: string;
-  clientMessageId?: string;
 }
 
 export interface PiHistoryMapperHooks {
@@ -70,6 +71,38 @@ export function getUserMessageText(content: string | (PiTextContent | PiImageCon
   return textParts.join("\n\n");
 }
 
+function isImageContentBlock(block: unknown): block is PiImageContent {
+  return (
+    typeof block === "object" &&
+    block !== null &&
+    !Array.isArray(block) &&
+    Reflect.get(block, "type") === "image" &&
+    typeof Reflect.get(block, "data") === "string" &&
+    typeof Reflect.get(block, "mimeType") === "string"
+  );
+}
+
+export function getUserMessageImages(
+  content: string | (PiTextContent | PiImageContent)[],
+): PiImageContent[] {
+  if (typeof content === "string") return [];
+  return content.filter(isImageContentBlock);
+}
+
+async function materializePiUserImages(
+  images: readonly PiImageContent[],
+): Promise<UploadedImage[]> {
+  const result: UploadedImage[] = [];
+  for (const image of images) {
+    const uploaded = await materializeUserMessageImage({
+      data: image.data,
+      mimeType: image.mimeType,
+    });
+    if (uploaded) result.push(uploaded);
+  }
+  return result;
+}
+
 export class PiHistoryMapper {
   private readonly pendingToolCalls = new Map<string, PiTrackedToolCall>();
   private readonly hydrations: Promise<AgentStreamEvent[]>[] = [];
@@ -90,7 +123,7 @@ export class PiHistoryMapper {
     for (const message of messages) {
       switch (message.role) {
         case "user":
-          events.push(...this.mapUserMessage(message));
+          events.push(...(await this.mapUserMessage(message)));
           break;
         case "custom":
           events.push(...this.mapCustomMessage(message));
@@ -115,14 +148,13 @@ export class PiHistoryMapper {
     return (await Promise.all(this.hydrations)).flat();
   }
 
-  private mapUserMessage(message: Extract<PiAgentMessage, { role: "user" }>): AgentStreamEvent[] {
+  private async mapUserMessage(
+    message: Extract<PiAgentMessage, { role: "user" }>,
+  ): Promise<AgentStreamEvent[]> {
     const text = getUserMessageText(message.content);
-    const images = Array.isArray(message.content)
-      ? message.content.flatMap((part) =>
-          part.type === "image" ? [{ data: part.data, mimeType: part.mimeType }] : [],
-        )
-      : [];
+    const rawImages = getUserMessageImages(message.content);
     this.userIndex += 1;
+    const images = rawImages.length > 0 ? await materializePiUserImages(rawImages) : [];
     if (!text && images.length === 0) {
       return [];
     }
@@ -134,9 +166,8 @@ export class PiHistoryMapper {
         item: {
           type: "user_message",
           text,
-          ...(images.length > 0 ? { images } : {}),
           ...(userEntry ? { messageId: userEntry.id } : {}),
-          ...(userEntry?.clientMessageId ? { clientMessageId: userEntry.clientMessageId } : {}),
+          ...(images.length > 0 ? { images } : {}),
         },
       },
     ];

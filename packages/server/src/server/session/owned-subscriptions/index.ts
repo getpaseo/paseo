@@ -1,7 +1,7 @@
 import { isReply } from "./replies.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 interface Source {
   socket: object;
@@ -58,7 +58,6 @@ export interface OwnedSubscription {
 
 const BINARY_REPLY_REQUESTS: ReadonlySet<string> = new Set([
   "file_explorer_request",
-  "agent.timeline.image.read.request",
   "plugin.rpc.invoke.request",
 ]);
 

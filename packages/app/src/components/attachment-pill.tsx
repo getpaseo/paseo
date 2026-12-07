@@ -1,9 +1,8 @@
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { X } from "lucide-react-native";
-import { isNative } from "@/constants/platform";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import X from "lucide-react-native/icons/x";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
 import type { Theme } from "@/styles/theme";
@@ -31,10 +30,9 @@ export function AttachmentPill({
   testID,
   children,
 }: AttachmentPillProps) {
-  const isCompact = useIsCompactFormFactor();
   const [isBodyHovered, setIsBodyHovered] = useState(false);
   const [isCloseHovered, setIsCloseHovered] = useState(false);
-  const alwaysShow = isNative || isCompact;
+  const alwaysShow = useRevealsWithoutHover();
   const showRemove = alwaysShow || isBodyHovered || isCloseHovered;
   const closeButtonStyle = useMemo(
     () => [styles.closeButton, !showRemove && styles.closeButtonHidden],
@@ -131,19 +129,19 @@ export function AttachmentLabel({ icon, title, subtitle }: AttachmentLabelProps)
   );
 }
 
+/** Holds a thumbnail's space while its image loads. */
+export function AttachmentThumbnailPlaceholder() {
+  return <View style={styles.thumbnailPlaceholder} />;
+}
+
 /** Square image preview pill body. */
 export function AttachmentThumbnail({ metadata }: { metadata: AttachmentMetadata }) {
   const preview = useAttachmentPreviewUrl(metadata);
   const uri = preview.status === "ready" ? preview.url : null;
-  if (!uri) {
-    return <View style={styles.thumbnailPlaceholder} />;
+  const source = useMemo(() => (uri ? { uri } : null), [uri]);
+  if (!source) {
+    return <AttachmentThumbnailPlaceholder />;
   }
-  return <AttachmentUriThumbnail uri={uri} />;
-}
-
-/** A timeline image already carries portable bytes and needs no local store lookup. */
-export function AttachmentUriThumbnail({ uri }: { uri: string }) {
-  const source = useMemo(() => ({ uri }), [uri]);
   return <Image source={source} style={styles.thumbnail} />;
 }
 

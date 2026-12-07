@@ -1,7 +1,8 @@
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
-import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
@@ -14,243 +15,13 @@ import { OmpRuntimeEventSchema, OmpSessionStateSchema } from "./rpc-types.js";
 import { OmpHarness } from "./test-utils/omp-harness.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
-import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
-import { TimelineImageStore } from "../../timeline-images.js";
-import { imageHistory } from "./fixtures/image-history.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js";
 
 isolatePaseoHome();
 
-test.each(["", "Describe this image"])(
-  "cross-client live events preserve images with text %j",
-  async (text) => {
-    const omp = new OmpHarness();
-    await omp.start();
-    onTestFinished(() => omp.close());
-    const message: Extract<OmpAgentMessage, { role: "user" }> & { id: string } = {
-      role: "user",
-      id: "user-image",
-      content: [
-        { type: "text", text },
-        { type: "image", data: "AA==", mimeType: "image/png" },
-      ],
-    };
-    omp.emit({ type: "message_end", message });
-    omp.emit({ type: "message_end", message });
-    expect(omp.timeline()).toEqual([
-      {
-        type: "user_message",
-        text,
-        messageId: "user-image",
-        images: [{ data: "AA==", mimeType: "image/png" }],
-      },
-    ]);
-  },
-);
-
-test.each(["message ID", "branch lookup"])(
-  "captured OMP image normalization survives disk restart and refresh via %s",
-  async (identitySource) => {
-    const root = await mkdtemp(path.join(tmpdir(), "omp-image-persistence-"));
-    const sessionFile = path.join(root, "session.jsonl");
-    const entry = imageHistory.nativeEntry;
-    await writeFile(sessionFile, JSON.stringify(entry) + "\n");
-    const text =
-      "Describe the dominant colors and shapes in the attached test image in one short sentence. Do not use tools.";
-    const logger = createTestLogger();
-    const storagePath = path.join(root, "agents");
-    const storage = new AgentStorage(storagePath, logger);
-    const runtime = new FakeOmp();
-    const setupRuntime = (native: ReturnType<FakeOmp["latestSession"]>) => {
-      native.state = {
-        ...native.state,
-        sessionFile,
-        model: { provider: "fixture", id: "vision", input: ["text", "image"] },
-      };
-      native.branchMessages = [{ entryId: entry.id, text }];
-    };
-    runtime.queueSessionSetup(setupRuntime);
-    const client = new OmpAgentClient({ logger, runtime });
-    let manager = new AgentManager({
-      clients: { omp: client },
-      registry: storage,
-      timelineImages: new TimelineImageStore(root),
-      paseoToolsEnabled: false,
-      logger,
-    });
-    let agentId: string | undefined;
-    let run: Promise<unknown> | undefined;
-    try {
-      const agent = await manager.createAgent(
-        { provider: "omp", cwd: root, model: "fixture/vision", modeId: "full" },
-        undefined,
-        {},
-      );
-      agentId = agent.id;
-      expect(runtime.allSessions().map((session) => session.state.sessionFile)).toEqual([
-        sessionFile,
-      ]);
-      expect(agent.persistence?.nativeHandle).toBe(sessionFile);
-      const promptStarted = runtime.latestSession().nextPrompt();
-      run = manager.runAgent(
-        agent.id,
-        [
-          { type: "text", text },
-          { type: "image", ...imageHistory.originalImage },
-        ],
-        { clientMessageId: imageHistory.clientMessageId },
-      );
-      await promptStarted;
-      await manager.waitForAgentRunStart(agent.id);
-      const native = runtime.latestSession();
-      native.beginTurn();
-      native.emit({
-        type: "message_end",
-        message: {
-          ...entry.message,
-          ...(identitySource === "message ID" ? { id: entry.id } : {}),
-        },
-      });
-      await waitForImmediate();
-      await manager.flush();
-      await storage.flush();
-      expect(manager.fetchTimeline(agent.id, { limit: 0 }).rows[0].providerMessageId).toBe(
-        entry.id,
-      );
-      // Confirmation must reach disk before turn completion, not only on graceful close.
-      const confirmed = await new AgentStorage(storagePath, logger).get(agent.id);
-      expect(confirmed?.persistence?.metadata?.submittedUserMessages).toEqual({
-        [entry.id]: {
-          clientMessageId: imageHistory.clientMessageId,
-          images: [imageHistory.originalImage],
-        },
-      });
-      native.finishTurn();
-      await run;
-      run = undefined;
-      const canonical = manager
-        .getTimeline(agent.id)
-        .filter((item) => item.type === "user_message");
-      const imageRef = await new TimelineImageStore(root).put(agent.id, {
-        bytes: Buffer.from(imageHistory.originalImage.data, "base64"),
-        mimeType: imageHistory.originalImage.mimeType,
-      });
-      expect(canonical).toEqual([
-        {
-          type: "user_message",
-          text,
-          clientMessageId: imageHistory.clientMessageId,
-          messageId: imageHistory.clientMessageId,
-          imageRefs: [imageRef],
-        },
-      ]);
-      await manager.closeAgent(agent.id);
-      await manager.flush();
-      await storage.flush();
-
-      for (const purpose of ["interactive", "history"] as const) {
-        const reloadedStorage = new AgentStorage(storagePath, logger);
-        const record = await reloadedStorage.get(agent.id);
-        if (!record?.persistence) throw new Error("Expected disk-persisted OMP handle");
-        expect(record.persistence.nativeHandle, `purpose=${purpose}`).toBe(sessionFile);
-        if (purpose === "history") {
-          await reloadedStorage.upsert({ ...record, archivedAt: "2026-10-27T06:07:00.000Z" });
-        }
-        const restoredRuntime = new FakeOmp();
-        restoredRuntime.queueSessionSetup(setupRuntime);
-        manager = new AgentManager({
-          clients: { omp: new OmpAgentClient({ logger, runtime: restoredRuntime }) },
-          registry: reloadedStorage,
-          timelineImages: new TimelineImageStore(root),
-          paseoToolsEnabled: false,
-          logger,
-        });
-        await manager.resumeAgentFromPersistence(
-          record.persistence,
-          { cwd: root },
-          agent.id,
-          undefined,
-          { purpose },
-        );
-        expect(restoredRuntime.allSessions()).toHaveLength(purpose === "history" ? 0 : 1);
-        for (const force of [false, true]) {
-          await manager.hydrateTimelineFromProvider(agent.id, { force });
-          expect(
-            manager.getTimeline(agent.id).filter((item) => item.type === "user_message"),
-            `purpose=${purpose} force=${force}`,
-          ).toEqual(canonical);
-          expect(manager.fetchTimeline(agent.id, { limit: 0 }).rows).toMatchObject([
-            {
-              providerMessageId: entry.id,
-              item: canonical[0],
-            },
-          ]);
-        }
-        if (purpose === "interactive") {
-          restoredRuntime.queueSessionSetup(setupRuntime);
-          await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
-          await manager.hydrateTimelineFromProvider(agent.id);
-          expect(
-            manager.getTimeline(agent.id).filter((item) => item.type === "user_message"),
-          ).toEqual(canonical);
-          await manager.rewind(agent.id, imageHistory.clientMessageId, "conversation");
-          expect(restoredRuntime.latestSession().branchRequests).toEqual([entry.id]);
-        }
-        expect(restoredRuntime.allSessions().flatMap((session) => session.prompts)).toEqual([]);
-        await manager.closeAgent(agent.id);
-        await manager.flush();
-        await reloadedStorage.flush();
-      }
-    } finally {
-      runtime.latestSession().finishTurn();
-      await run?.catch(() => undefined);
-      if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
-      await manager.flush();
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-);
-
-test("old OMP handles replay the native normalized image without inventing a client identity", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "omp-native-image-history-"));
-  const sessionFile = path.join(root, "session.jsonl");
-  await writeFile(sessionFile, JSON.stringify(imageHistory.nativeEntry) + "\n");
-  const runtime = new FakeOmp();
-  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
-  const session = await client.resumeSession(
-    {
-      provider: "omp",
-      sessionId: "captured",
-      nativeHandle: sessionFile,
-    },
-    undefined,
-    undefined,
-    { purpose: "history" },
-  );
-  try {
-    const history: AgentStreamEvent[] = [];
-    for await (const event of session.streamHistory()) history.push(event);
-    expect(history).toMatchObject([
-      {
-        type: "timeline",
-        item: {
-          type: "user_message",
-          messageId: imageHistory.nativeEntry.id,
-          images: imageHistory.nativeEntry.message.content
-            .filter((block) => block.type === "image")
-            .map((block) => ({ data: block.data, mimeType: block.mimeType })),
-        },
-      },
-    ]);
-    expect(history[0].type === "timeline" && history[0].item).not.toHaveProperty("clientMessageId");
-    expect(runtime.allSessions()).toEqual([]);
-  } finally {
-    await session.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
+const ONE_PIXEL_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
 
 const TURN_LIFECYCLE_EVENTS = new Set<AgentStreamEvent["type"]>([
   "turn_started",
@@ -274,6 +45,50 @@ const ABORTED_TERMINAL_RESPONSE: OmpAgentMessage = {
   stopReason: "aborted",
   errorMessage: "Interrupted by user",
 };
+
+test("exposes the OMP Fast setting before the first prompt", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    session.state = { ...session.state, fastModeEnabled: false, fastModeActive: false };
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+  const config = { provider: "omp", cwd: process.cwd(), model: "openai-codex/gpt-5.6-sol" };
+
+  const draft = await client.listControls(config);
+  expect(draft).toEqual({
+    controls: [{ type: "toggle", key: "fast_mode", label: "Fast", icon: "zap" }],
+    options: { fast_mode: false },
+  });
+  expect(runtime.recordedLaunches[0]).toMatchObject({ model: config.model, noSession: true });
+  expect(runtime.latestSession().prompts).toEqual([]);
+  expect(runtime.latestSession().closed).toBe(true);
+
+  runtime.queueSessionSetup((session) => {
+    session.fastModeResult = { enabled: true, active: true };
+  });
+  const session = await client.createSession({
+    ...config,
+    providerOptions: { ...draft.options, fast_mode: true },
+  });
+  onTestFinished(() => session.close());
+  expect(runtime.latestSession().setFastModeRequests).toEqual([true]);
+  expect(session.controls).toEqual(draft.controls);
+});
+
+test("keeps the draft Fast control hidden when OMP does not report Fast state", async () => {
+  const runtime = new FakeOmp();
+  runtime.queueSessionSetup((session) => {
+    delete session.state.fastModeEnabled;
+    delete session.state.fastModeActive;
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+
+  await expect(client.listControls({ provider: "omp", cwd: process.cwd() })).resolves.toEqual({
+    controls: [],
+    options: {},
+  });
+  expect(runtime.latestSession().closed).toBe(true);
+});
 
 test("an idle follow-up is submitted as a prompt so OMP can start a turn", async () => {
   const runtime = new FakeOmp();
@@ -318,6 +133,97 @@ test("OMP import uses the runtime's custom agent directory without a configured 
     expect.objectContaining({ providerHandleId: sessionFile }),
   ]);
 });
+test.each([
+  { profileArgs: ["--profile", "work"], usesProfileEnv: false },
+  {
+    profileArgs: ["--profile=work"],
+    usesProfileEnv: false,
+  },
+  ...(process.platform === "win32"
+    ? []
+    : [{ profileArgs: ["--profile", "work"], usesProfileEnv: true }]),
+])(
+  "replays an OMP screenshot from the command-selected profile ($profileArgs, profile .env: $usesProfileEnv)",
+  async ({ profileArgs, usesProfileEnv }) => {
+    const configRoot = await mkdtemp(path.join(tmpdir(), "paseo-omp-profile-"));
+    onTestFinished(() => rm(configRoot, { recursive: true, force: true }));
+    const agentDir = path.join(configRoot, "profiles", "work", "agent");
+    const sessionFile = path.join(agentDir, "sessions", "project", "session.jsonl");
+    const png = Buffer.from(ONE_PIXEL_PNG, "base64");
+    const hash = createHash("sha256").update(png).digest("hex");
+    await mkdir(path.dirname(sessionFile), { recursive: true });
+    const dataHome = path.join(configRoot, "data");
+    const blobDirectory = usesProfileEnv
+      ? path.join(dataHome, "omp", "profiles", "work", "blobs")
+      : path.join(agentDir, "blobs");
+    if (usesProfileEnv) {
+      await writeFile(path.join(agentDir, "..", ".env"), `XDG_DATA_HOME="${dataHome}"\n`);
+    }
+    await mkdir(blobDirectory, { recursive: true });
+    await writeFile(path.join(blobDirectory, hash), png);
+    await writeFile(
+      sessionFile,
+      [
+        { type: "session", id: "profile-session", cwd: configRoot },
+        {
+          type: "message",
+          id: "capture",
+          parentId: null,
+          message: {
+            role: "toolResult",
+            toolCallId: "shot-1",
+            toolName: "browser_screenshot",
+            content: [{ type: "image", data: `blob:sha256:${hash}`, mimeType: "image/png" }],
+          },
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n") + "\n",
+    );
+    const env = {
+      PI_CONFIG_DIR: path.relative(homedir(), configRoot),
+      OMP_PROFILE: "unrelated",
+      XDG_DATA_HOME: usesProfileEnv ? "" : configRoot,
+    };
+    const command: [string, ...string[]] = ["omp", ...profileArgs];
+    const client = new OmpAgentClient({
+      logger: createTestLogger(),
+      runtime: new FakeOmp(command),
+      runtimeSettings: { command: { mode: "replace", argv: command }, env },
+    });
+    const config = {
+      provider: "omp",
+      cwd: configRoot,
+      providerOptions: { sessionDir: path.dirname(sessionFile) },
+    };
+    const context = { config, storedConfig: config, launchContext: { env } };
+    const imported = await client.importSession(
+      { providerHandleId: sessionFile, cwd: configRoot },
+      context,
+    );
+    onTestFinished(() => imported.session.close());
+    const session = await client.resumeSession(
+      imported.persistence,
+      config,
+      context.launchContext,
+      { purpose: "history" },
+    );
+    onTestFinished(() => session.close());
+
+    const items = [];
+    for await (const event of session.streamHistory()) {
+      if (event.type === "timeline") items.push(event.item);
+    }
+    for (const timeline of [imported.timeline.map(({ item }) => item), items]) {
+      const screenshot = timeline.find((item) => item.type === "assistant_message");
+      expect(screenshot?.text).toContain(`${hash}.png`);
+      const url = screenshot?.text.match(/\(([^()]+)\)/)?.[1];
+      if (!url) throw new Error("Missing screenshot URL");
+      expect(await readFile(new URL(url))).toEqual(png);
+    }
+  },
+);
+
 test("OMP resumes a session whose model was removed on the model OMP falls back to", async () => {
   const runtime = new FakeOmp();
   runtime.removeModel("9router/deepseek-v4-flash");
@@ -390,6 +296,22 @@ class ManualIdleScheduler implements OmpProviderIdleScheduler {
     if (!resolve) throw new Error("OMP has not requested an idle-state retry");
     resolve();
   }
+}
+
+/**
+ * The provider idle deadline compares Date.now() with the last provider event. Freeze that clock
+ * so the test decides how much silence passes, not the speed of the runner.
+ */
+function freezeProviderClock(): { advance(ms: number): void } {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return {
+    advance(ms) {
+      vi.setSystemTime(Date.now() + ms);
+    },
+  };
 }
 
 class ManualNoTurnScheduler implements OmpNoTurnScheduler {
@@ -572,6 +494,219 @@ describe("OMP agent client and session", () => {
       modeId: "write",
       argv: ["omp", "--mode", "rpc-ui", "--approval-mode", "write"],
     });
+  });
+
+  test("reports OMP background jobs from the background work extension status", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+
+    omp.emit({
+      type: "extension_ui_request",
+      id: "status-1",
+      method: "setStatus",
+      statusKey: "paseo:background-work",
+      statusText: JSON.stringify({
+        v: 1,
+        jobs: [{ id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" }],
+      }),
+    });
+
+    expect(omp.eventTypes()).toContain("background_work");
+  });
+
+  test("emits background work only when the parsed job list changes", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    const job = { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" };
+    const task = { id: "task_1", type: "task", label: "explore the repo" };
+
+    omp.publishBackgroundJobs([job, task]);
+    omp.publishBackgroundJobs([job, task]);
+    expect(omp.backgroundWorkUpdates()).toEqual([
+      [
+        {
+          id: "bg_1",
+          kind: "shell",
+          description: "sleep 45",
+          command: "sleep 45",
+          canStop: true,
+        },
+      ],
+    ]);
+
+    omp.emit({
+      type: "extension_ui_request",
+      id: "status-other",
+      method: "setStatus",
+      statusKey: "some-other-extension",
+      statusText: JSON.stringify({ v: 1, jobs: [{ id: "bg_2", type: "bash", label: "ls" }] }),
+    });
+    expect(omp.backgroundWorkUpdates()).toHaveLength(1);
+  });
+
+  test("stops an idle OMP background job with the kill command once it leaves the inventory", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+    const runtime = omp.runtime();
+    runtime.dropKilledJobFromStatus = false;
+
+    let stopped = false;
+    const stop = omp.stopBackgroundWork("bg_1").then(() => {
+      stopped = true;
+      return undefined;
+    });
+    await waitForImmediate();
+    await waitForImmediate();
+    expect(runtime.prompts).toEqual([{ message: "/jobs kill bg_1", imageCount: 0 }]);
+    expect(stopped).toBe(false);
+
+    runtime.publishBackgroundJobs([]);
+    await stop;
+    expect(omp.timeline()).toEqual([]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual([]);
+  });
+
+  test("stops a background job during an active turn without leaking the kill output into it", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+    await omp.requireStartTurn("watch the build");
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.acceptPrompt("watch the build", "user-1");
+    runtime.streamAssistantText("Watching the build.");
+    runtime.emit({ type: "command_output", text: "Build log: 3 warnings" });
+
+    await omp.stopBackgroundWork("bg_1");
+    const assistantTexts = omp
+      .timeline()
+      .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []));
+    expect(assistantTexts).toContain("Build log: 3 warnings");
+    expect(assistantTexts.some((text) => text.includes("Cancelled background job"))).toBe(false);
+    expect(runtime.prompts.at(-1)).toEqual({ message: "/jobs kill bg_1", imageCount: 0 });
+
+    runtime.finishTurn();
+    await waitForImmediate();
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+    expect(omp.completedTurnCount()).toBe(1);
+  });
+
+  const SLEEP_JOB = { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" };
+  const WATCH_JOB = { id: "bg_2", type: "bash", label: "npm run watch" };
+
+  test("completes the turn waiting on a background job when Stop leaves nothing pending", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("run it in the background", [SLEEP_JOB]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started"]);
+
+    await omp.stopBackgroundWork("bg_1");
+
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+    await omp.requireStartTurn("follow up");
+  });
+
+  test("keeps the turn waiting until Stop reaches the last of two background jobs", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("run both", [SLEEP_JOB, WATCH_JOB]);
+
+    await omp.stopBackgroundWork("bg_1");
+    expect(omp.backgroundWorkUpdates().at(-1)).toEqual([expect.objectContaining({ id: "bg_2" })]);
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started"]);
+
+    await omp.stopBackgroundWork("bg_2");
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+  });
+
+  test("completes the waiting turn once when OMP ends it itself after Stop", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("run it in the background", [SLEEP_JOB]);
+    omp.runtime().endsRunAfterLastKill = true;
+
+    await omp.stopBackgroundWork("bg_1");
+    await waitForImmediate();
+
+    expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_completed"]);
+  });
+
+  test("leaves a turn OMP has not run yet alone when an earlier job is stopped", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([SLEEP_JOB]);
+    omp.runtime().state = { ...omp.runtime().state, isSettled: true, hasPendingAsyncWork: false };
+    await omp.requireStartTurn("next question");
+
+    await omp.stopBackgroundWork("bg_1");
+
+    expect(omp.eventTypes().filter(isTurnLifecycle)).not.toContain("turn_completed");
+  });
+
+  test("lists background jobs without Stop on OMP without /jobs kill", async () => {
+    const omp = new OmpHarness();
+    omp.queueCommands([{ name: "jobs", subcommands: [{ name: "full" }] }]);
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+
+    omp.publishBackgroundJobs([SLEEP_JOB]);
+
+    expect(omp.backgroundWorkUpdates()).toEqual([
+      [expect.objectContaining({ id: "bg_1", canStop: false })],
+    ]);
+  });
+
+  test("rejects stopping a background job that is not in the inventory without sending a prompt", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    await expect(omp.stopBackgroundWork("bg_9")).rejects.toThrow(
+      "Background work is no longer available",
+    );
+    expect(omp.runtime().prompts).toEqual([]);
+  });
+
+  test("rejects stopping a background job on OMP without /jobs kill without sending a prompt", async () => {
+    const omp = new OmpHarness();
+    omp.queueCommands([{ name: "jobs", subcommands: [{ name: "full" }] }]);
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    await expect(omp.stopBackgroundWork("bg_1")).rejects.toThrow(
+      "Stopping OMP background jobs requires OMP 18.8.8 or newer",
+    );
+    expect(omp.runtime().prompts).toEqual([]);
+  });
+
+  test("clears the background work inventory when the OMP process exits", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    omp.processExit("OMP RPC process exited with code 1 and signal null");
+    expect(omp.backgroundWorkUpdates()).toEqual([[expect.objectContaining({ id: "bg_1" })], null]);
+  });
+
+  test("clears background work when the session closes", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    omp.publishBackgroundJobs([
+      { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" },
+    ]);
+
+    await omp.close();
+    expect(omp.backgroundWorkUpdates().at(-1)).toBeNull();
   });
 
   test("passes --thinking when a thinking option is provided", async () => {
@@ -759,9 +894,8 @@ describe("OMP agent client and session", () => {
   });
 
   test("fails a turn when the provider idle gate passes its deadline", async () => {
+    const clock = freezeProviderClock();
     const scheduler = new ManualIdleScheduler();
-    // Long enough that the gate's first check, made right after the turn ends, cannot already
-    // be past it on a slow runner.
     const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 50 });
     await omp.start();
     const { completion } = await omp.startPromptUntilProviderIdle("first", "first done", {
@@ -776,7 +910,7 @@ describe("OMP agent client and session", () => {
       args: { command: "sleep 30" },
     });
     expect(omp.runningToolCallIds()).toEqual(["tool-at-deadline"]);
-    await delay(60);
+    clock.advance(60);
     scheduler.retry();
     await expect(completion).rejects.toThrow(/provider idle/i);
     expect(omp.runningToolCallIds()).toEqual([]);
@@ -807,6 +941,7 @@ describe("OMP agent client and session", () => {
   });
 
   test("extends the idle deadline while the provider keeps producing events", async () => {
+    const clock = freezeProviderClock();
     const scheduler = new ManualIdleScheduler();
     const omp = new OmpHarness({ providerIdleScheduler: scheduler, providerIdleDeadlineMs: 80 });
     await omp.start();
@@ -816,9 +951,10 @@ describe("OMP agent client and session", () => {
     });
     await scheduler.waitForWaits(1);
 
-    await delay(50);
+    // 100 ms pass in all, more than the deadline, but OMP spoke 50 ms ago.
+    clock.advance(50);
     omp.runtime().emit({ type: "turn_start" });
-    await delay(50);
+    clock.advance(50);
     scheduler.retry();
     await waitForImmediate();
 
@@ -1285,6 +1421,82 @@ describe("OMP agent client and session", () => {
         metadata: { synthetic: true, customType: "custom-message" },
         error: null,
       },
+    ]);
+  });
+
+  test("shows a live OMP browser screenshot after its completed tool call", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    onTestFinished(() => omp.close());
+    omp.emit({
+      type: "tool_execution_start",
+      toolCallId: "shot-1",
+      toolName: "browser_screenshot",
+      args: {},
+    });
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_end",
+        toolCallId: "shot-1",
+        toolName: "browser_screenshot",
+        result: {
+          content: [
+            { type: "text", text: "Captured browser screenshot (1x1)." },
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: ONE_PIXEL_PNG,
+            },
+          ],
+        },
+      }),
+    );
+    await expect
+      .poll(() => omp.timeline().slice(-2), { timeout: 500 })
+      .toMatchObject([
+        {
+          type: "tool_call",
+          status: "completed",
+          detail: {
+            output: {
+              content: [
+                { type: "text", text: "Captured browser screenshot (1x1)." },
+                { type: "text", text: "[image]" },
+              ],
+            },
+          },
+        },
+        { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+      ]);
+  });
+
+  test("publishes the queued OMP browser screenshot and reply before close returns", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    onTestFinished(() => omp.close());
+    await omp.startTurn("capture the page");
+    omp.emit({ type: "agent_start" });
+    omp.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "tool_execution_end",
+        toolCallId: "shot-1",
+        toolName: "browser_screenshot",
+        result: {
+          content: [{ type: "image", mimeType: "image/png", data: ONE_PIXEL_PNG }],
+        },
+      }),
+    );
+    omp.runtime().streamAssistantText("Here is the captured page.");
+    omp.runtime().finishTurn();
+
+    const closing = omp.close();
+    omp.runtime().acceptCustomMessage("Output after shutdown started");
+    await closing;
+
+    expect(omp.timeline().slice(-3)).toMatchObject([
+      { type: "tool_call", status: "completed" },
+      { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+      { type: "assistant_message", text: "Here is the captured page." },
     ]);
   });
 
@@ -2621,4 +2833,40 @@ test("OMP catalog sessions skip startup work that agent sessions keep", async ()
   for (const flag of catalogOnlyFlags) {
     expect(agentLaunch?.argv).not.toContain(flag);
   }
+});
+
+test("OMP resolves configured command and env for usage discovery and sessions", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({
+    logger: createTestLogger(),
+    runtime,
+    runtimeSettings: {
+      command: { mode: "replace", argv: ["/custom/bin/omp", "--profile", "broker"] },
+      env: {
+        OMP_AUTH_BROKER_URL: "http://127.0.0.1:8787",
+        OMP_AUTH_BROKER_TOKEN: "test-token",
+      },
+    },
+  });
+
+  const launch = await client.resolveUsageLaunch();
+  expect(launch).toMatchObject({
+    command: "/custom/bin/omp",
+    args: ["--profile", "broker"],
+    env: expect.objectContaining({
+      OMP_AUTH_BROKER_URL: "http://127.0.0.1:8787",
+      OMP_AUTH_BROKER_TOKEN: "test-token",
+    }),
+  });
+
+  const session = await client.createSession({ provider: "omp", cwd: "/workspace/project" });
+  onTestFinished(() => session.close());
+
+  expect(session.usageSession?.()).toMatchObject({
+    provider: "omp",
+    launch: {
+      command: "/custom/bin/omp",
+      args: ["--profile", "broker"],
+    },
+  });
 });

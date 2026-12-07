@@ -20,11 +20,6 @@ import { describe, expect, onTestFinished, test } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
-import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
-import { TimelineImageStore } from "../../timeline-images.js";
-import { imageHistory } from "./fixtures/image-history.js";
-import { getUserMessageText } from "./history-mapper.js";
 import { PiCliRuntime } from "./cli-runtime.js";
 import { FakePi } from "./test-utils/fake-pi.js";
 import { createPiExtensionHost } from "./extensions/index.js";
@@ -209,7 +204,9 @@ async function createSession(
   events: SessionEvents;
 }> {
   const client = createClient(pi, usagePollScheduler);
-  const session = (await client.createSession(createConfig())) as PiRpcAgentSession;
+  const session = (await client.createSession(createConfig(), {
+    approveProjectResources: true,
+  })) as PiRpcAgentSession;
   const events = new SessionEvents(session);
   return { pi, session, events };
 }
@@ -230,15 +227,42 @@ test("forwards launch-context env to the Pi process launch", async () => {
   await session.close();
 });
 
+test("approves project-local Pi resources for trusted interactive sessions", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const session = await client.createSession(createConfig(), {
+    approveProjectResources: true,
+  });
+
+  expect(pi.recordedLaunches[0]?.argv).toContain("--approve");
+
+  await session.close();
+});
+
+test("does not approve project-local Pi resources for untrusted interactive sessions", async () => {
+  const pi = new FakePi();
+  const client = createClient(pi);
+  const session = await client.createSession(createConfig(), {
+    approveProjectResources: false,
+  });
+
+  expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
+
+  await session.close();
+});
+
 test("starts internal Pi agents without persisting a native session", async () => {
   const pi = new FakePi();
   const client = createClient(pi);
-  const session = await client.createSession(createConfig({ internal: true }));
+  const session = await client.createSession(createConfig({ internal: true }), {
+    approveProjectResources: true,
+  });
 
   expect(pi.recordedLaunches[0]).toMatchObject({
     noSession: true,
     argv: expect.arrayContaining(["--no-session"]),
   });
+  expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
 
   await session.close();
 });
@@ -528,6 +552,174 @@ describe("PiRpcAgentSession", () => {
     });
     await expect(session.close()).resolves.toBeUndefined();
   });
+  test("answers a Pi select with selectedActionId when it names an offered label", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Allow bash?",
+      options: ["Yes", "No"],
+    });
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([{ id: "ui-1", response: { value: "Yes" } }]);
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("answers a Pi confirm approved by selectedActionId as confirmed", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "confirm",
+      title: "Authorize",
+      message: "Run it?",
+    });
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-1", response: { confirmed: true } },
+    ]);
+  });
+
+  test("rejects an undeliverable Pi allow and keeps the request pending for a corrected retry", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Allow bash?",
+      options: ["Yes", "No"],
+    });
+
+    await expect(
+      session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Sure" }),
+    ).rejects.toThrow(/"Yes", "No"/);
+    await expect(session.respondToPermission("ui-1", { behavior: "allow" })).rejects.toThrow(
+      /must name the option/,
+    );
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+    expect(fakeSession.extensionUiResponses).toEqual([{ id: "ui-1", response: { value: "Yes" } }]);
+  });
+
+  test("never answers a free-text Pi input with a generic selectedActionId", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "input",
+      title: "Name?",
+    });
+
+    await expect(
+      session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" }),
+    ).rejects.toThrow(/updatedInput\.answers/);
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+  });
+
+  test("prefers updatedInput.answers over selectedActionId and maps a confirm No", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Pick",
+      options: ["A", "B"],
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-2",
+      method: "confirm",
+      title: "Authorize",
+    });
+
+    await session.respondToPermission("ui-1", {
+      behavior: "allow",
+      selectedActionId: "A",
+      updatedInput: { answers: { Response: "B" } },
+    });
+    await session.respondToPermission("ui-2", { behavior: "allow", selectedActionId: "No" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-1", response: { value: "B" } },
+      { id: "ui-2", response: { confirmed: false } },
+    ]);
+  });
+
+  test("quotes and caps what a rejected Pi allow echoes back", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    const options = Array.from({ length: 25 }, (_, index) => `Option ${index}`);
+    options[0] = "Yes', 'No\u001b[31m";
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Pick",
+      options,
+    });
+
+    const error = await session
+      .respondToPermission("ui-1", { behavior: "allow", selectedActionId: "x".repeat(500) })
+      .catch((caught: unknown) => caught as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("\"Yes', 'No\\u001b[31m\"");
+    expect(message).not.toContain("\u001b");
+    expect(message).toContain("and 5 more");
+    expect(message).not.toContain("x".repeat(100));
+    expect(message).toContain(`--input '{"answers":{"Response":"<answer>"}}'`);
+  });
+
+  test("caps each echoed option label length in a rejected Pi allow error", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-long-label",
+      method: "select",
+      title: "Pick",
+      options: ["y".repeat(500), "Short"],
+    });
+
+    const error = await session
+      .respondToPermission("ui-long-label", { behavior: "allow" })
+      .catch((caught: unknown) => caught as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain(`"${"y".repeat(80)}"...`);
+    expect(message).not.toContain("y".repeat(100));
+    expect(message).toContain('"Short"');
+  });
+
   test("bridges Pi RPC select extension UI requests through question permissions", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -1336,12 +1528,16 @@ describe("PiRpcAgentSession", () => {
   test("uses the Pi entry attached to a submitted prompt after resuming old history", async () => {
     const pi = new FakePi();
     const client = createClient(pi);
-    const session = (await client.resumeSession({
-      provider: "pi",
-      sessionId: "pi-session-1",
-      nativeHandle: "/tmp/native-pi-session",
-      metadata: { cwd: "/workspace/project" },
-    })) as PiRpcAgentSession;
+    const session = (await client.resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-1",
+        nativeHandle: "/tmp/native-pi-session",
+        metadata: { cwd: "/workspace/project" },
+      },
+      undefined,
+      { approveProjectResources: true },
+    )) as PiRpcAgentSession;
     const events = new SessionEvents(session);
     const fakeSession = pi.latestSession();
     fakeSession.treeUserEntries = [{ id: "entry-old", parentId: null, text: "old prompt" }];
@@ -1435,6 +1631,87 @@ describe("PiRpcAgentSession", () => {
       },
       { type: "turn_completed" },
     ]);
+  });
+
+  test("keeps the turn open when an extension sends context before Pi answers the prompt", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    // Pi answers `prompt` after before_agent_start, where extensions inject hidden context.
+    fakeSession.holdNextPrompt();
+    const { turnId } = await session.startTurn("hello", { clientMessageId: "client-hello" });
+    fakeSession.emit({
+      type: "message_end",
+      message: {
+        role: "custom",
+        customType: "project-context",
+        content: [{ type: "text", text: "Hidden context" }],
+        display: false,
+      },
+    });
+    // Pi writes its answer and agent_start back to back.
+    const answered = fakeSession.answerHeldPrompt();
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.emit({ type: "turn_start" });
+    await answered;
+    fakeSession.finishSubmittedUserMessage({ id: "entry-hello", parentId: null, text: "hello" });
+
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+    expect(events.timelineItems()).toEqual([
+      {
+        type: "user_message",
+        text: "hello",
+        messageId: "entry-hello",
+        clientMessageId: "client-hello",
+      },
+    ]);
+
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+    expect(events.turnCompletedEvents()).toHaveLength(1);
+    await session.close();
+  });
+
+  test("keeps the turn open when Pi has answered the prompt and is still starting the run", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    fakeSession.holdNextPrompt();
+    const { turnId } = await session.startTurn("hello");
+    fakeSession.emit({
+      type: "message_end",
+      message: {
+        role: "custom",
+        content: [{ type: "text", text: "Hidden context" }],
+        display: false,
+      },
+    });
+    fakeSession.state = { ...fakeSession.state, isStreaming: true };
+    await fakeSession.answerHeldPrompt();
+    await flushTurnScheduling();
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+
+    fakeSession.emit({ type: "agent_start" });
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+    await session.close();
+  });
+
+  test("completes a prompt an extension handled with a custom message once Pi answers it", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    fakeSession.holdNextPrompt();
+    const { turnId } = await session.startTurn("show status");
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "custom", content: [{ type: "text", text: "Extension output" }] },
+    });
+    expect(events.turnCompletedEvents()).toHaveLength(0);
+
+    await fakeSession.answerHeldPrompt();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+    await session.close();
   });
 
   test("settles an autonomous turn triggered by a Pi extension custom message", async () => {
@@ -1901,7 +2178,7 @@ describe("PiRpcAgentSession", () => {
         },
       },
       {},
-      { env: { RESUME_PROBE: "expected" } },
+      { env: { RESUME_PROBE: "expected" }, approveProjectResources: true },
     );
 
     expect(session.usageSession?.()).toMatchObject({
@@ -1922,6 +2199,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -2167,6 +2445,24 @@ describe("PiRpcAgentSession", () => {
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({ thinkingOptionId: "high" });
   });
 
+  test("does not approve persisted Pi sessions when the workspace is untrusted", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+
+    await client.resumeSession(
+      {
+        provider: "pi",
+        sessionId: "pi-session-untrusted",
+        nativeHandle: "/tmp/native-pi-untrusted",
+        metadata: { cwd: "/workspace/untrusted" },
+      },
+      undefined,
+      { approveProjectResources: false },
+    );
+
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
+  });
+
   test("reports the persisted Pi entry attached to the submitted message", async () => {
     const pi = new FakePi();
     const client = createClient(pi);
@@ -2259,6 +2555,7 @@ describe("PiRpcAgentSession", () => {
         daemonAppendSystemPrompt: "Daemon prompt",
         pluginAppendSystemPrompt: ["Plugin one", "Plugin two"],
       }),
+      { approveProjectResources: true },
     );
 
     const actualLaunch = pi.recordedLaunches[0]!;
@@ -2270,6 +2567,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--extension",
       actualLaunch.extensionPaths[0],
     ]);
@@ -2303,6 +2601,7 @@ describe("PiRpcAgentSession", () => {
         daemonAppendSystemPrompt: "Daemon prompt",
         pluginAppendSystemPrompt: ["Plugin one", "Plugin two"],
       },
+      { approveProjectResources: true },
     );
 
     expect(pi.recordedLaunches).toHaveLength(1);
@@ -2316,6 +2615,7 @@ describe("PiRpcAgentSession", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -2552,6 +2852,23 @@ describe("PiRpcAgentSession", () => {
         imageCount: 1,
       },
     ]);
+  });
+
+  test("requests session reload when settings change after Stop retires Pi", async () => {
+    const { pi, session } = await createSession();
+    try {
+      await session.startTurn("hello");
+      pi.latestSession().emit({ type: "process_exit", error: "Pi stopped", stopTimedOut: true });
+
+      await expect(session.setModel("openai/gpt-4o")).rejects.toThrow(
+        /after its process was stopped/,
+      );
+      await expect(session.setThinkingOption("high")).rejects.toThrow(
+        /after its process was stopped/,
+      );
+    } finally {
+      await session.close();
+    }
   });
 
   test("fails the active turn when the Pi process exits mid-turn", async () => {
@@ -3348,7 +3665,11 @@ describe("PiRpcAgentClient", () => {
 
     const imported = await client.importSession(
       { providerHandleId: sessionFile, cwd },
-      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+      {
+        config: createConfig({ cwd }),
+        storedConfig: createConfig({ cwd }),
+        launchContext: { approveProjectResources: true },
+      },
     );
 
     const actualLaunch = pi.recordedLaunches[0]!;
@@ -3357,6 +3678,7 @@ describe("PiRpcAgentClient", () => {
       "pi",
       "--mode",
       "rpc",
+      "--approve",
       "--thinking",
       "high",
       "--session",
@@ -3407,6 +3729,7 @@ describe("PiRpcAgentClient", () => {
       modes: [],
     });
     expect(pi.recordedLaunches[0]).toMatchObject({ cwd: "/workspace/with-extension" });
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
   });
 
   test("marks the model Pi resolves from its own settings as the catalog default", async () => {
@@ -4097,6 +4420,7 @@ describe("PiRpcAgentClient", () => {
     );
 
     expect(pi.recordedLaunches).toHaveLength(2);
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
     const actualLaunch = pi.recordedLaunches[1]!;
     expect(actualLaunch.extensionPaths).toHaveLength(1);
     expect(actualLaunch.argv).toEqual([
@@ -4458,6 +4782,24 @@ describe("Pi catalog model labels", () => {
       label: "Qwen3 IQ3_S (tail skip: on, 52/56)",
     },
     {
+      name: "keeps a colon inside a bracketed model annotation",
+      model: {
+        provider: "amd-tokenlab",
+        id: "Qwen3.8-27B",
+        name: "Qwen3.8-27B [CI: 68.1]",
+      },
+      label: "Qwen3.8-27B [CI: 68.1]",
+    },
+    {
+      name: "drops a vendor prefix that carries a bracketed tag",
+      model: {
+        provider: "openrouter",
+        id: "tokenlab/Qwen3.8-27B",
+        name: "[free] TokenLab: Qwen3.8-27B",
+      },
+      label: "Qwen3.8-27B",
+    },
+    {
       name: "drops the vendor prefix from an upstream model name",
       model: { provider: "openrouter", id: "openai/gpt-5.5", name: "OpenAI: GPT-5.5" },
       label: "GPT-5.5",
@@ -4496,173 +4838,6 @@ describe("Pi catalog model labels", () => {
     expect(catalog.models.map((entry) => entry.label)).toEqual([label]);
     expect(catalog.models[0]?.id).toBe(`${model.provider}/${model.id}`);
   });
-});
-
-test("captured Pi image history keeps canonical identities across disk reload and refresh", async () => {
-  const entries = imageHistory.entries;
-  const users = entries.filter((entry) => entry.message.role === "user");
-  const workdir = mkdtempSync(path.join(tmpdir(), "pi-image-history-storage-"));
-  const logger = pino({ level: "silent" });
-  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
-  const pi = new FakePi();
-  const visionModel: PiModel = {
-    provider: "google-cloud",
-    id: "gemini-3.8-flash",
-    input: ["text", "image"],
-  };
-  pi.queueSessionSetup((session) => {
-    session.state.model = visionModel;
-  });
-  let manager = new AgentManager({
-    clients: { pi: createClient(pi) },
-    registry: storage,
-    timelineImages: new TimelineImageStore(workdir),
-    paseoToolsEnabled: false,
-    logger,
-  });
-  let agentId: string | undefined;
-  try {
-    const agent = await manager.createAgent(
-      { provider: "pi", cwd: workdir, model: "google-cloud/gemini-3.8-flash" },
-      undefined,
-      { workspaceId: undefined },
-    );
-    agentId = agent.id;
-    for (const [index, entry] of users.entries()) {
-      if (entry.message.role !== "user") throw new Error("Expected captured user entry");
-      const run = manager.runAgent(agent.id, entry.message.content, {
-        clientMessageId: "client-image-" + index,
-      });
-      await manager.waitForAgentRunStart(agent.id);
-      const native = pi.latestSession();
-      native.finishSubmittedUserMessage({
-        id: entry.id,
-        parentId: entry.parentId,
-        text: getUserMessageText(entry.message.content),
-      });
-      native.finishTurn(entries[entries.indexOf(entry) + 1].message);
-      await run;
-    }
-    const canonical = manager.getTimeline(agent.id).filter((item) => item.type === "user_message");
-    expect(canonical).toHaveLength(2);
-    expect(canonical.map((item) => item.imageRefs)).toEqual(
-      await Promise.all(
-        users.map(async (entry) =>
-          entry.message.role === "user" && Array.isArray(entry.message.content)
-            ? Promise.all(
-                entry.message.content.flatMap((part) =>
-                  part.type === "image"
-                    ? [
-                        new TimelineImageStore(workdir).put(agent.id, {
-                          bytes: Buffer.from(part.data, "base64"),
-                          mimeType: part.mimeType,
-                        }),
-                      ]
-                    : [],
-                ),
-              )
-            : [],
-        ),
-      ),
-    );
-    await manager.closeAgent(agent.id);
-    await manager.flush();
-    await storage.flush();
-
-    // A new storage instance must load the actual serialized Pi handle, not a memory-only map.
-    const reloadedStorage = new AgentStorage(path.join(workdir, "agents"), logger);
-    const record = await reloadedStorage.get(agent.id);
-    expect(record?.persistence?.metadata?.submittedUserMessageIds).toEqual(
-      Object.fromEntries(users.map((entry, index) => [entry.id, "client-image-" + index])),
-    );
-    if (!record?.persistence) throw new Error("Expected persisted Pi handle");
-    const resumedPi = new FakePi();
-    const setupReplay = (session: ReturnType<FakePi["latestSession"]>) => {
-      session.state.model = visionModel;
-      session.messages = entries.map((entry) => entry.message);
-      session.treeUserEntries = users.map((entry) => ({
-        id: entry.id,
-        parentId: entry.parentId,
-        text: entry.message.role === "user" ? getUserMessageText(entry.message.content) : "",
-      }));
-      session.historyUserEntries = session.treeUserEntries;
-    };
-    resumedPi.queueSessionSetup(setupReplay);
-    manager = new AgentManager({
-      clients: { pi: createClient(resumedPi) },
-      registry: reloadedStorage,
-      timelineImages: new TimelineImageStore(workdir),
-      paseoToolsEnabled: false,
-      logger,
-    });
-    await manager.resumeAgentFromPersistence(record.persistence, { cwd: workdir }, agent.id);
-    expect(resumedPi.latestSession().messages).toEqual(entries.map((entry) => entry.message));
-    for (const force of [false, true]) {
-      await manager.hydrateTimelineFromProvider(agent.id, { force });
-      expect(manager.getTimeline(agent.id).filter((item) => item.type === "user_message")).toEqual(
-        canonical,
-      );
-      expect(
-        manager
-          .fetchTimeline(agent.id, { limit: 0 })
-          .rows.filter((row) => row.item.type === "user_message")
-          .map((row) => row.providerMessageId),
-      ).toEqual(users.map((entry) => entry.id));
-    }
-    resumedPi.queueSessionSetup(setupReplay);
-    await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
-    await manager.hydrateTimelineFromProvider(agent.id);
-    expect(manager.getTimeline(agent.id).filter((item) => item.type === "user_message")).toEqual(
-      canonical,
-    );
-    await manager.rewind(agent.id, "client-image-1", "conversation");
-    expect(resumedPi.latestSession().treeNavigationRequests).toEqual([users[1].id]);
-  } finally {
-    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
-    await manager.flush();
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("old Pi handles replay native identities without inventing client mappings", async () => {
-  const pi = new FakePi();
-  const entries = imageHistory.entries;
-  pi.queueSessionSetup((session) => {
-    session.messages = entries.map((entry) => entry.message);
-    session.treeUserEntries = entries.flatMap((entry) =>
-      entry.message.role === "user"
-        ? [
-            {
-              id: entry.id,
-              parentId: entry.parentId,
-              text: getUserMessageText(entry.message.content),
-            },
-          ]
-        : [],
-    );
-    session.historyUserEntries = session.treeUserEntries;
-  });
-  const session = await createClient(pi).resumeSession({
-    provider: "pi",
-    sessionId: "old-pi",
-    nativeHandle: "/tmp/old-synthetic-pi",
-    metadata: { cwd: "/tmp/synthetic" },
-  });
-  onTestFinished(() => session.close());
-  const items = [];
-  for await (const event of session.streamHistory())
-    if (event.type === "timeline" && event.item.type === "user_message") items.push(event.item);
-  expect(
-    items.map((item) => ({
-      messageId: item.messageId,
-      clientMessageId: item.clientMessageId,
-      imageCount: item.images?.length,
-    })),
-  ).toEqual([
-    { messageId: "57061f34", clientMessageId: undefined, imageCount: 1 },
-    { messageId: "8417b730", clientMessageId: undefined, imageCount: 1 },
-  ]);
-  expect(session.describePersistence()?.metadata?.submittedUserMessageIds).toBeUndefined();
 });
 
 test("pi runtime safety protects queued replies and runtime-owned activity", async () => {
