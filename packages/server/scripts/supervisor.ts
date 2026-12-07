@@ -323,15 +323,17 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     if (spawnSpec) {
       child = spawn(spawnSpec.command, spawnSpec.args, {
         detached,
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: spawnSpec.env ?? workerEnv,
+        windowsHide: true,
       });
     } else {
       child = fork(workerEntry, workerArgs, {
         detached,
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: workerEnv,
         execArgv: workerExecArgv,
+        windowsHide: true,
       });
     }
 
