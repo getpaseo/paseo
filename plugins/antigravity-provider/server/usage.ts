@@ -27,7 +27,7 @@ const response = z.object({
               z.object({
                 id: z.string().min(1),
                 name: z.string(),
-                window: z.string(),
+                window: z.string().optional(),
                 remaining_fraction: z.number().min(0).max(1).nullish(),
                 reset_time: z.string().nullish(),
                 disabled: z.boolean().optional(),
@@ -48,8 +48,8 @@ function accountKey(env: ProviderLaunch["env"]): string {
   );
 }
 
-function formatWindowLabel(name: string, window: string): string {
-  if (window.trim().toLowerCase() === "5h") return "5h";
+function formatWindowLabel(name: string, window: string | undefined): string {
+  if (window?.trim().toLowerCase() === "5h") return "5h";
   return name.trim().replace(/(?:\s+Limit)?\s+Remaining$/i, "");
 }
 
@@ -61,8 +61,8 @@ function shortWindow(window: string): string {
   return trimmed;
 }
 
-function windowDurationSeconds(window: string): number | undefined {
-  switch (window.trim().toLowerCase()) {
+function windowDurationSeconds(window: string | undefined): number | undefined {
+  switch (window?.trim().toLowerCase()) {
     case "5h":
       return 5 * 3600;
     case "weekly":
@@ -169,7 +169,10 @@ export class Usage {
                 ]
                   .filter(Boolean)
                   .join(" · "),
-                shortLabel: formatShortLabel(includeGroup ? groupLabel : "", bucket.window),
+                shortLabel:
+                  bucket.window === undefined
+                    ? undefined
+                    : formatShortLabel(includeGroup ? groupLabel : "", bucket.window),
                 summary: !bucket.disabled && bucket.window === "weekly",
                 utilizationPct: used,
                 durationSeconds: windowDurationSeconds(bucket.window),
