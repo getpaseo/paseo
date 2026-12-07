@@ -1513,6 +1513,8 @@ export const ptBR: TranslationResources = {
         select: "Selecionar",
         archive: "Arquivar",
         archiveWorkspace: "Arquivar workspace",
+        markAsRead: "Marcar como lido",
+        markAsUnread: "Marcar como não lido",
         hideFromSidebar: "Ocultar da barra lateral",
         archiving: "Arquivando...",
         hiding: "Ocultando...",

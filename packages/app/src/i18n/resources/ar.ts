@@ -1486,6 +1486,8 @@ export const ar: TranslationResources = {
         select: "تحديد",
         archive: "أرشيف",
         archiveWorkspace: "أرشفة مساحة العمل",
+        markAsRead: "وضع علامة كمقروء",
+        markAsUnread: "وضع علامة كغير مقروء",
         hideFromSidebar: "إخفاء من الشريط الجانبي",
         archiving: "أرشفة...",
         hiding: "إخفاء...",
