@@ -497,6 +497,8 @@ export const en = {
       workspace: "This workspace",
     },
     filters: {
+      directory: "Directory",
+      allDirectories: "All directories",
       all: "All",
     },
     status: {

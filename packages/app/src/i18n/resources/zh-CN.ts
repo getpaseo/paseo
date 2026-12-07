@@ -498,6 +498,8 @@ export const zhCN: TranslationResources = {
       workspace: "此 workspace",
     },
     filters: {
+      directory: "目录",
+      allDirectories: "全部目录",
       all: "全部",
     },
     status: {

@@ -502,6 +502,8 @@ export const ptBR: TranslationResources = {
       workspace: "Este workspace",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "Tudo",
     },
     status: {

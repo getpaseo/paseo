@@ -498,6 +498,8 @@ export const ar: TranslationResources = {
       workspace: "مساحة العمل هذه",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "الجميع",
     },
     status: {

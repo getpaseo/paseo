@@ -499,6 +499,8 @@ export const ko: TranslationResources = {
       workspace: "이 워크스페이스",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "전체",
     },
     status: {
