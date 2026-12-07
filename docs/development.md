@@ -5,6 +5,8 @@
 - Node.js (see `.tool-versions` for exact version)
 - npm workspaces (comes with Node)
 
+In PowerShell, quote npm's argument separator: `npm run build:desktop '--' --publish never --win`. PowerShell runs `npm` through the `npm.ps1` shim, which loses a bare `--`, so npm keeps the flags after it for itself.
+
 ## Running the dev server
 
 ```bash
