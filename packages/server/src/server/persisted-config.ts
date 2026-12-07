@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
-import { DaemonAgentMessagesConfigSchema } from "@getpaseo/protocol/messages";
+import { DaemonAgentMessagesConfigSchema } from "@getpaseo/protocol/agent-message";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";

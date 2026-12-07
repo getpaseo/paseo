@@ -1,4 +1,4 @@
-import { AgentMessageSchema } from "./agent-message.js";
+import { AgentMessageSchema, DaemonAgentMessagesConfigSchema } from "./agent-message.js";
 import { AgentQueueCollection } from "./sync/resources.js";
 import {
   DAEMON_PERMISSIONS,
@@ -285,11 +285,6 @@ const MutableRelayConfigSchema = z
     requireProtectedSecurity: z.boolean().optional(),
   })
   .passthrough();
-
-export const DaemonAgentMessagesConfigSchema = z.object({
-  defaultBehavior: z.enum(["queue", "steer"]).optional(),
-  defaultNotifyOnFinish: z.boolean().optional(),
-});
 
 export const MutableDaemonConfigSchema = z
   .object({

@@ -12,3 +12,8 @@ export const AgentMessageSchema = z.object({
 });
 
 export type AgentMessage = z.infer<typeof AgentMessageSchema>;
+
+export const DaemonAgentMessagesConfigSchema = z.object({
+  defaultBehavior: z.enum(["queue", "steer"]).optional(),
+  defaultNotifyOnFinish: z.boolean().optional(),
+});
