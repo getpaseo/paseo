@@ -76,6 +76,8 @@ interface QuestionForm {
   index: number;
   customInput: boolean;
   deferred: PiExtensionDialog | null;
+  /** Rank in line for this call's next dialog; null while none is due. */
+  due: number | null;
 }
 
 function answerFor(answers: Record<string, unknown>, question: Question): string | null {
@@ -113,6 +115,18 @@ function approvedAnswers(
     });
   }
   return provided as Record<string, unknown>;
+}
+
+// rpiv titles a dialog `[Header] question`, followed only by newline-separated
+// previews or instructions, after normalizing line endings this way.
+function asks(form: QuestionForm, title: string): boolean {
+  const question = form.questions[form.index];
+  if (!question) return false;
+  const clean = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "");
+  const text = clean(question.question);
+  return [`[${clean(question.header)}] ${text}`, text].some(
+    (asked) => title === asked || title.startsWith(`${asked}\n`),
+  );
 }
 
 function replyToDialog(
@@ -162,23 +176,17 @@ export const rpivAskUserQuestion: PiExtension = {
     // every call lets a second questionnaire overwrite the first, and lets a
     // stale form's dismissal cancel a questionnaire it never belonged to.
     const forms: QuestionForm[] = [];
+    let rank = 0;
 
-    function dialogTitle(dialog: PiExtensionDialog): string {
-      return typeof dialog.title === "string" ? dialog.title : "";
-    }
-
-    // The provider dialog titles are `[Header] question…`, so a dialog can be
-    // attributed to the form whose current question it asks. When titles cannot
-    // decide (older provider format), the form still waiting for its form wins.
+    // Pi runs tool calls in parallel, so several calls can be asking at once and
+    // titles can repeat. Each call raises one dialog at a time, in the order the
+    // calls started or were last answered, so the longest-due match is the asker.
+    // When no title matches, a form still waiting for its answers wins.
     function formForDialog(dialog: PiExtensionDialog): QuestionForm | undefined {
-      const title = dialogTitle(dialog);
-      const asked = forms.find((form) => {
-        const question = form.questions[form.index];
-        return (
-          !!question &&
-          (title.startsWith(`[${question.header}] `) || title.startsWith(question.question))
-        );
-      });
+      const title = typeof dialog.title === "string" ? dialog.title : "";
+      const [asked] = forms
+        .filter((form) => form.due !== null && asks(form, title))
+        .sort((left, right) => (left.due ?? 0) - (right.due ?? 0));
       if (asked) return asked;
       const waiting = forms.find((form) => !form.answers && !form.cancelled);
       return waiting ?? forms.find((form) => form.cancelled);
@@ -212,6 +220,7 @@ export const rpivAskUserQuestion: PiExtension = {
       const mapped = replyToDialog(dialog, question, answer, form.customInput);
       form.customInput = mapped.customInput;
       if (!form.customInput) form.index++;
+      form.due = form.customInput || form.index < form.questions.length ? ++rank : null;
       return mapped.response;
     }
 
@@ -230,6 +239,7 @@ export const rpivAskUserQuestion: PiExtension = {
           index: 0,
           customInput: false,
           deferred: null,
+          due: ++rank,
         });
         // The card appears when the tool actually asks (its first dialog), not
         // at tool start: a call pi rejects, interrupts, or finishes without
@@ -244,6 +254,7 @@ export const rpivAskUserQuestion: PiExtension = {
         if (dialog.method !== "select" && dialog.method !== "input") return undefined;
         const form = formForDialog(dialog);
         if (!form) return undefined;
+        form.due = null;
         if (form.cancelled) return { type: "response", response: { cancelled: true } };
         if (!form.answers) {
           form.deferred = dialog;

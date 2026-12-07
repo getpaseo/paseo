@@ -399,3 +399,96 @@ test("omits the literal CLI hint when a model-supplied question header contains 
   expect(message).not.toContain("$(");
   expect(message).not.toContain("/tmp/x");
 });
+
+// Pi runs tool calls in parallel, so two questionnaires can be asking at once.
+function snackArgs(question: string, labels: [string, string]) {
+  const options = labels.map((label) => ({ label, description: label }));
+  return { questions: [{ question, header: "Choice", options }] };
+}
+
+function concurrentHost(first: unknown, second: unknown) {
+  const host = createPiExtensionHost();
+  for (const [callId, args] of [
+    ["call_a", first],
+    ["call_b", second],
+  ] as const) {
+    host.onToolStart({
+      callId,
+      toolName: "ask_user_question",
+      args,
+      status: "running",
+      result: null,
+    });
+  }
+  const card = (id: string, title: string) => {
+    const mapped = host.mapDialog(
+      { id, type: "extension_ui_request", method: "select", title, options: [] },
+      "pi",
+    );
+    if (mapped?.type !== "permission") throw new Error("Expected permission");
+    return mapped.request;
+  };
+  return { host, card };
+}
+
+test("calls sharing a header are told apart by their question", () => {
+  const { card } = concurrentHost(
+    snackArgs("Which snack?", ["Apple", "Cookie"]),
+    snackArgs("Which snack? Pick again", ["Nuts", "Chips"]),
+  );
+
+  expect(card("dialog-b", "[Choice] Which snack? Pick again").id).toBe("rpiv-question:call_b");
+  expect(card("dialog-a", "[Choice] Which snack?").id).toBe("rpiv-question:call_a");
+});
+
+test("identical calls each keep their own card and dialog", () => {
+  const args = snackArgs("Which snack?", ["Apple", "Cookie"]);
+  const { host, card } = concurrentHost(args, args);
+
+  const first = card("dialog-a", "[Choice] Which snack?");
+  const second = card("dialog-b", "[Choice] Which snack?");
+  expect([first.id, second.id]).toEqual(["rpiv-question:call_a", "rpiv-question:call_b"]);
+
+  expect(
+    host.respondToPermission(second, { behavior: "allow", selectedActionId: "Cookie" }),
+  ).toEqual({ responses: [{ id: "dialog-b", response: { value: "2. Cookie — Cookie" } }] });
+  expect(host.respondToPermission(first, { behavior: "allow", selectedActionId: "Apple" })).toEqual(
+    { responses: [{ id: "dialog-a", response: { value: "1. Apple — Apple" } }] },
+  );
+});
+
+test("follow-up dialogs of identical calls follow the order they were answered", () => {
+  const options = [
+    { label: "Yes", description: "Yes" },
+    { label: "No", description: "No" },
+  ];
+  const args = {
+    questions: [
+      { question: "First?", header: "One", options },
+      { question: "Second?", header: "Two", options },
+    ],
+  };
+  const { host, card } = concurrentHost(args, args);
+  const first = card("dialog-a1", "[One] First?");
+  const second = card("dialog-b1", "[One] First?");
+  const answer = (value: string) => ({
+    behavior: "allow" as const,
+    updatedInput: { answers: { One: "Yes", Two: value } },
+  });
+  host.respondToPermission(second, answer("No"));
+  host.respondToPermission(first, answer("Yes"));
+
+  const followUp = (id: string) =>
+    host.mapDialog(
+      { id, type: "extension_ui_request", method: "select", title: "[Two] Second?", options: [] },
+      "pi",
+    );
+  expect(followUp("dialog-b2")).toEqual({
+    type: "response",
+    response: { value: "2. No — No" },
+  });
+  expect(followUp("dialog-a2")).toEqual({
+    type: "response",
+    response: { value: "1. Yes — Yes" },
+  });
+});
