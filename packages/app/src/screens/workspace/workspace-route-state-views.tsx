@@ -360,7 +360,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    fontFamily: theme.fontFamily.mono,
   },
   textStack: {
     alignItems: "center",
