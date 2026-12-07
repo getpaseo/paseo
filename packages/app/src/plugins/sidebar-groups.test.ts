@@ -52,7 +52,7 @@ function installed(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
-    timelineFooters: [],
+    chatFooterItems: [],
   };
 }
 

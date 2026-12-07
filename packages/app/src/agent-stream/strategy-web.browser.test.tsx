@@ -131,6 +131,8 @@ interface MountTimelineOptions {
   viewportHeight?: number;
   hostMarginTop?: number;
   onReadingPositionChange?: StreamRenderInput["onReadingPositionChange"];
+  listEmptyComponent?: StreamRenderInput["listEmptyComponent"];
+  pluginFooters?: StreamRenderInput["pluginFooters"];
 }
 
 function mountTimeline(
@@ -143,6 +145,8 @@ function mountTimeline(
     viewportHeight = VIEWPORT_HEIGHT,
     hostMarginTop = 0,
     onReadingPositionChange,
+    listEmptyComponent = null,
+    pluginFooters,
   }: MountTimelineOptions = {},
 ) {
   host.style.height = `${viewportHeight}px`;
@@ -163,7 +167,8 @@ function mountTimeline(
       renderLiveHeadRow: renderRow,
       renderLiveAuxiliary: () => null,
     },
-    listEmptyComponent: null,
+    listEmptyComponent,
+    pluginFooters,
     viewportRef,
     routeBottomAnchorRequest: null,
     isAuthoritativeHistoryReady: true,
@@ -901,5 +906,69 @@ describe("web virtualizer reconcile stability", () => {
     await timeline.settle(4);
 
     expect(timeline.scrollTop()).toBe(0);
+  });
+
+  it("keeps empty-chat placeholder visible when pluginFooters mounts alongside null liveAuxiliary", async () => {
+    const timeline = mountTimeline([], {
+      viewportHeight: 200,
+      listEmptyComponent: <div data-testid="empty-chat">Start chatting with this agent...</div>,
+      pluginFooters: <div data-testid="null-footer-host" />,
+    });
+    await timeline.settle(4);
+
+    expect(host.querySelector('[data-testid="empty-chat"]')?.textContent).toBe(
+      "Start chatting with this agent...",
+    );
+    expect(host.querySelector('[data-testid="null-footer-host"]')).not.toBeNull();
+  });
+
+  it("keeps bottom pinned across async pluginFooters growth, shrink, and unmount without yanking a scrolled-up reader", async () => {
+    let setFooterHeight: ((height: number | null) => void) | null = null;
+    function DynamicPluginFooter() {
+      const [height, setHeight] = React.useState<number | null>(40);
+      setFooterHeight = setHeight;
+      const boxStyle = React.useMemo(() => (height === null ? undefined : { height }), [height]);
+      return height === null ? null : <div data-testid="dynamic-plugin-footer" style={boxStyle} />;
+    }
+
+    const rows = Array.from({ length: 12 }, (_, index) => row(index, 40));
+    const timeline = mountTimeline(rows, {
+      viewportHeight: 200,
+      pluginFooters: <DynamicPluginFooter />,
+    });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Grow asynchronously while following the bottom.
+    act(() => setFooterHeight?.(140));
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Shrink asynchronously while following the bottom.
+    act(() => setFooterHeight?.(60));
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Scroll up to read an earlier message, then grow footer: reader must stay put.
+    timeline.scrollUp(240);
+    await timeline.settle(8);
+    const detachedScrollTop = timeline.scrollTop();
+    const readingTopBeforeGrowth = timeline.rowTop("message-6");
+
+    act(() => setFooterHeight?.(200));
+    await timeline.settle(8);
+    expect(timeline.scrollTop()).toBe(detachedScrollTop);
+    expect(timeline.rowTop("message-6")).toBe(readingTopBeforeGrowth);
+
+    // Return to bottom and unmount footer content (null): stays pinned to bottom.
+    act(() => {
+      const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      scrollContainer.dispatchEvent(new Event("scroll"));
+    });
+    await timeline.settle(4);
+    act(() => setFooterHeight?.(null));
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
 });

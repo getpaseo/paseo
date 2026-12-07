@@ -144,6 +144,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     boundary,
     renderers,
     listEmptyComponent,
+    pluginFooters,
     viewportRef,
     routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
@@ -659,6 +660,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       previousViewportHeight,
       viewportHeight,
     });
+    if (rows.length === 0 && isAuthoritativeHistoryReady && !isListPlacedRef.current) {
+      // LegendList never emits onReady when data is empty because container count stays 0.
+      handleListPlaced();
+      return;
+    }
     evaluateHistoryStart();
   });
 
@@ -697,17 +703,27 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
 
   useEffect(() => {
+    if (
+      rows.length === 0 &&
+      isAuthoritativeHistoryReady &&
+      streamViewportMetricsRef.current.viewportMeasuredForKey === "native-virtualized" &&
+      !isListPlacedRef.current
+    ) {
+      handleListPlaced();
+    }
     evaluateHistoryStart();
     if (isHistoryStartSettling()) {
       scheduleHistoryStartSettle();
     }
   }, [
     evaluateHistoryStart,
+    handleListPlaced,
     hasOlderHistory,
     isActive,
     isAuthoritativeHistoryReady,
     isLoadingOlderHistory,
     olderHistoryProgressKey,
+    rows.length,
     scheduleHistoryStartSettle,
     isHistoryStartSettling,
   ]);
@@ -727,18 +743,37 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     ),
   );
 
-  const liveAuxiliaryContent = useMemo(() => {
+  const { listEmptyElement, listFooterElement } = useMemo(() => {
     const liveAuxiliary = renderLiveAuxiliary();
-    if (
-      liveRows.length === 0 &&
-      !liveAuxiliary &&
-      !boundary.hasMountedHistory &&
-      !boundary.hasVirtualizedHistory
-    ) {
-      return (listEmptyComponent ?? null) as ReactElement | null;
+    const hasTimelineRows =
+      liveRows.length > 0 || boundary.hasMountedHistory || boundary.hasVirtualizedHistory;
+    if (!hasTimelineRows) {
+      if (!listEmptyComponent && !pluginFooters && !liveAuxiliary) {
+        return { listEmptyElement: undefined, listFooterElement: undefined };
+      }
+      return {
+        // LegendList wraps ListFooterComponent in RevealedLayoutView (opacity: 0 until containers
+        // lay out), so empty-timeline content uses ListEmptyComponent instead.
+        listEmptyElement: (
+          <View>
+            {listEmptyComponent}
+            {pluginFooters}
+            {liveAuxiliary}
+          </View>
+        ),
+        listFooterElement: undefined,
+      };
     }
-    return <View>{liveAuxiliary}</View>;
-  }, [boundary, listEmptyComponent, liveRows.length, renderLiveAuxiliary]);
+    return {
+      listEmptyElement: undefined,
+      listFooterElement: (
+        <View>
+          {pluginFooters}
+          {liveAuxiliary}
+        </View>
+      ),
+    };
+  }, [boundary, listEmptyComponent, liveRows.length, pluginFooters, renderLiveAuxiliary]);
 
   const historyStartContent = useMemo(() => {
     const isLoadingOperation = isHistoryStartLoadingOperation(historyStartPaginationState);
@@ -779,7 +814,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         testID="agent-chat-scroll"
         nativeID="agent-chat-scroll-native-virtualized"
         ListHeaderComponent={historyStartContent}
-        ListFooterComponent={liveAuxiliaryContent ?? undefined}
+        ListEmptyComponent={listEmptyElement}
+        ListFooterComponent={listFooterElement}
         contentContainerStyle={listContentContainerStyle}
         automaticallyAdjustContentInsets={false}
         automaticallyAdjustsScrollIndicatorInsets={false}

@@ -22,7 +22,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - slash commands, [controls](#composer-items), pills, and searchable external resources in the message composer;
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
-- transformed and daemon-pushed agent timeline rows;
+- transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
 - [hooks](/docs/plugins/hooks) that change or observe workspace, worktree, and agent operations;
@@ -1779,9 +1779,60 @@ when rendering across hosts, such as in a sidebar view.
 
 Unknown providers render Paseo's standard provider fallback.
 
-## Timeline footer
+## Chat footer items {#chat-footer-items}
 
-`client.addTimelineFooter({ id, Component })` registers one surface at the end of each agent's chat on the plugin's host. The component receives `agentId`, `host`, `theme`, `layout`, and `activeCalls`: an immutable list of tool calls currently running in the active turn, before timeline transformers run. It is mounted even when no plugin timeline rows are visible. Return `null` when the surface has nothing to show. Registrations are removed when the plugin stops.
+`client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.
+
+`Component` receives `PluginChatFooterItemProps`:
+
+| Field                     | Meaning                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
+| `agentId`                 | The conversation's agent ID.                                                    |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
+
+The host gives each item a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Supply your own spacing and styling, or return `null` when there is nothing to show (returning `null` keeps empty-chat prompts intact).
+
+Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
+
+Read reactive state inside the component with `useAgent(agentId, selector)` or plugin RPCs and subscriptions. Apps older than this API have no `addChatFooterItem`; check for it before calling:
+
+```tsx
+import {
+  useAgent,
+  type PluginChatFooterItemProps,
+  type PluginClientContext,
+} from "@getpaseo/plugin/client";
+import { Pressable, Text, View } from "react-native";
+
+function AgentFooter({ agentId, theme, openScreen }: PluginChatFooterItemProps) {
+  const status = useAgent(agentId, (agent) => agent.status);
+  if (status !== "running") return null;
+
+  return (
+    <View
+      style={{
+        marginTop: 8,
+        padding: 12,
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <Pressable onPress={() => openScreen({ screenId: "details", params: { agentId } })}>
+        <Text style={{ color: theme.colors.foreground }}>Agent is running. View details</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addChatFooterItem) return () => {};
+  return client.addChatFooterItem({
+    id: "run-status",
+    Component: AgentFooter,
+  });
+}
+```
 
 ## Timeline items
 

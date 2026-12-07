@@ -187,7 +187,7 @@ export function runPluginClientBundle(
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
-    timelineFooters: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -211,7 +211,7 @@ export function runPluginClientBundle(
   const clientSlashCommandNames = new Set<string>();
   const attachmentSourceIds = new Set<string>();
   const themeIds = new Set<string>();
-  const timelineFooterIds = new Set<string>();
+  const chatFooterItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
@@ -733,15 +733,17 @@ export function runPluginClientBundle(
       themeIds.add(normalizedId);
       return register(collector.themes, theme, () => themeIds.delete(normalizedId));
     },
-    addTimelineFooter(contribution) {
-      const normalizedId = requireId(contribution.id, "timeline footer id");
-      if (timelineFooterIds.has(normalizedId))
-        throw new Error(`Duplicate timeline footer: ${normalizedId}`);
+    addChatFooterItem(contribution) {
+      const normalizedId = requireId(contribution.id, "chat footer item id");
+      if (chatFooterItemIds.has(normalizedId))
+        throw new Error(`Duplicate chat footer item: ${normalizedId}`);
       if (!isComponentType(contribution.Component))
-        throw new Error(`Timeline footer ${normalizedId} is not a component`);
-      timelineFooterIds.add(normalizedId);
-      return register(collector.timelineFooters, { ...contribution, id: normalizedId }, () =>
-        timelineFooterIds.delete(normalizedId),
+        throw new Error(`Chat footer item ${normalizedId} is not a component`);
+      chatFooterItemIds.add(normalizedId);
+      return register(
+        collector.chatFooterItems,
+        { id: normalizedId, Component: contribution.Component },
+        () => chatFooterItemIds.delete(normalizedId),
       );
     },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
@@ -897,7 +899,7 @@ export function runPluginClientBundle(
     clientSlashCommands: collector.clientSlashCommands,
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
-    timelineFooters: collector.timelineFooters,
+    chatFooterItems: collector.chatFooterItems,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,
