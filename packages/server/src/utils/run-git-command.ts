@@ -17,7 +17,7 @@ import {
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
 import { spawnProcess } from "./spawn.js";
-import { terminateWithTreeKill } from "./tree-kill.js";
+import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
   GitProcessScheduler,
   type GitProcessPriority,
@@ -76,6 +76,7 @@ export type RunGitCommand = (
 export interface GitCommandRunnerOptions {
   /** Overrides the ambient `runWithGitCommandPriority` lane for every command this runner starts. */
   priority?: GitProcessPriority;
+  terminate?: ProcessTerminator;
 }
 
 export function createRunGitCommand(
@@ -83,7 +84,11 @@ export function createRunGitCommand(
   runnerOptions: GitCommandRunnerOptions = {},
 ): RunGitCommand {
   return (args, options) =>
-    executeGitCommand(args, options, decodeUtf8, { provenance, priority: runnerOptions.priority });
+    executeGitCommand(args, options, decodeUtf8, {
+      provenance,
+      priority: runnerOptions.priority,
+      terminate: runnerOptions.terminate,
+    });
 }
 
 export interface GitCommandMetric {
@@ -285,6 +290,7 @@ function decodeUtf8(output: Buffer): string {
 interface GitCommandSubmission {
   provenance?: string;
   priority?: GitProcessPriority;
+  terminate?: ProcessTerminator;
 }
 
 /** Binary stdout preserves cat-file byte framing before text decoding. */
@@ -441,7 +447,7 @@ function executeGitCommand<Output>(
       }
 
       const terminate = () => {
-        return (termination ??= terminateWithTreeKill(child, {
+        return (termination ??= (submission.terminate ?? terminateWithTreeKill)(child, {
           gracefulSignal: "SIGKILL",
           forceSignal: "SIGKILL",
           gracefulTimeoutMs: 0,
@@ -527,6 +533,7 @@ function executeGitCommand<Output>(
       child.on("exit", markProcessExited);
 
       child.on("close", async (exitCode, signal) => {
+        if (timer) clearTimeout(timer);
         if (termination) await termination;
         markProcessExited(exitCode, signal);
         const result: GitCommandResult<Output> = {

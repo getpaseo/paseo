@@ -443,6 +443,21 @@ describe("runGitCommand", () => {
     expect(fakeSpawnController.processes[0]?.killSignals).toEqual(["SIGKILL"]);
   });
 
+  it("keeps truncated output when cleanup finishes after the deadline and pipes already closed", async () => {
+    const { createRunGitCommand } = await loadRunGitCommand(1);
+    enqueueSpawnBehaviors({ delayMs: 5000, stdoutData: "too much" });
+    const run = createRunGitCommand("test", {
+      terminate: async (child) => {
+        child.kill("SIGKILL");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return "killed";
+      },
+    });
+    await expect(
+      run(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+    ).resolves.toMatchObject({ truncated: true, stdout: "t" });
+  });
+
   it("times out if a descendant holds stdout open after the launcher exits", async () => {
     const { runGitCommand } = await loadRunGitCommand(1);
     enqueueSpawnBehaviors({
