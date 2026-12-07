@@ -1,4 +1,4 @@
-import type { KeyboardFocusScope } from "@/keyboard/actions";
+import type { KeyboardFocusScope } from "./internal/key-event";
 
 function isElement(value: unknown): value is Element {
   return typeof Element !== "undefined" && value instanceof Element;

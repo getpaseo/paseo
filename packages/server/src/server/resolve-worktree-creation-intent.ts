@@ -1,10 +1,26 @@
 import type { ForgeService, PullRequestCheckoutTarget } from "../services/forge-service.js";
 import type { WorktreeCheckoutRef, WorktreeSource } from "../utils/worktree.js";
+import type { RemoteBranch } from "../utils/worktree-base-ref.js";
+import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
 export type WorktreeCreationIntent = Exclude<
   WorktreeSource,
   { kind: "restore" | "restore-from-base" | "restore-commit" }
->;
+> & { untrustedSource?: UntrustedWorkspaceSource };
+
+export function worktreeUntrustedSource(
+  intent: WorktreeCreationIntent,
+): UntrustedWorkspaceSource | undefined {
+  if (intent.kind === "checkout-change-request" && intent.headRepository) {
+    return {
+      kind: "change_request",
+      forge: intent.forge,
+      number: intent.changeRequestNumber,
+      headRepository: intent.headRepository,
+    };
+  }
+  return intent.untrustedSource;
+}
 
 export interface ResolveWorktreeCreationIntentInput {
   worktreeSlug?: string;
@@ -28,9 +44,13 @@ export interface ResolveWorktreeCreationIntentInput {
 export interface ResolveWorktreeCreationIntentDeps {
   forge: string;
   forgeService: ForgeService;
-  resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  /** The ref a new branch starts from when the request names none. */
+  resolveDefaultBaseRef: (repoRoot: string) => Promise<string | null>;
+  /** The name of the branch that ref stands for, for a change request that reports no base. */
+  resolveDefaultBranch: (repoRoot: string) => Promise<string | null>;
   /** Fetches the first ref a remote serves into a local ref, and returns that remote's name. */
   fetchRef: (input: FetchRefInput) => Promise<string>;
+  resolveRemoteBranchBaseRef: (repoRoot: string, branch: RemoteBranch) => Promise<string | null>;
 }
 
 export interface FetchRefInput {
@@ -89,7 +109,8 @@ export async function resolveWorktreeCreationIntent(
     }
     return {
       kind: "branch-off",
-      baseBranch: input.refName?.trim() || (await resolveDefaultBranch(repoRoot, deps)),
+      // A supplied base, even a blank one, is validated by the caller; only an omitted one defaults.
+      baseBranch: input.refName ?? (await resolveDefaultBaseRef(repoRoot, deps)),
       branchName,
     };
   }
@@ -128,17 +149,17 @@ export async function resolveWorktreeCreationIntent(
     });
   }
 
-  if (input.refName?.trim()) {
+  if (input.refName !== undefined) {
     return {
       kind: "branch-off",
-      baseBranch: input.refName.trim(),
+      baseBranch: input.refName,
       branchName: input.branchName ?? input.worktreeSlug ?? "worktree",
     };
   }
 
   return {
     kind: "branch-off",
-    baseBranch: await resolveDefaultBranch(repoRoot, deps),
+    baseBranch: await resolveDefaultBaseRef(repoRoot, deps),
     branchName: input.branchName ?? input.worktreeSlug ?? "worktree",
   };
 }
@@ -156,7 +177,11 @@ async function fetchChangeRequestHead(params: {
   changeRequest: { number: number; forge?: string };
   repoRoot: string;
   deps: ResolveWorktreeCreationIntentDeps;
-}): Promise<{ baseBranch: string; startPoint: string }> {
+}): Promise<{
+  baseBranch: string;
+  startPoint: string;
+  untrustedSource?: UntrustedWorkspaceSource;
+}> {
   const { input, changeRequest, repoRoot, deps } = params;
   assertCheckoutSourceMatchesResolvedForge(changeRequest, deps);
   const checkout = await resolvePrCheckoutIntent({
@@ -165,6 +190,7 @@ async function fetchChangeRequestHead(params: {
     repoRoot,
     deps,
   });
+  const untrustedSource = worktreeUntrustedSource(checkout);
   const startPoint = `refs/paseo/change-requests/${changeRequest.number}`;
   const remote = await deps.fetchRef({
     repoRoot,
@@ -172,19 +198,11 @@ async function fetchChangeRequestHead(params: {
     destination: startPoint,
   });
   const baseName = checkout.trackOriginHead ? checkout.headRef : checkout.baseRefName;
-  const baseBranch = `refs/remotes/${remote}/${baseName}`;
-  try {
-    // Compared as the remote has it, not as a local branch last pulled.
-    await deps.fetchRef({
-      repoRoot,
-      sources: [{ remoteName: remote, remoteRef: `refs/heads/${baseName}` }],
-      destination: baseBranch,
-    });
-    return { baseBranch, startPoint };
-  } catch {
-    // Without the remote's copy, the base resolves as any base branch name does.
-    return { baseBranch: baseName, startPoint };
-  }
+  // Compared as the remote has it, not as a local branch last pulled. Without a tracking ref of
+  // its own on that remote, the base resolves as any base branch name does.
+  const baseBranch =
+    (await deps.resolveRemoteBranchBaseRef(repoRoot, { remote, branch: baseName })) ?? baseName;
+  return { baseBranch, startPoint, untrustedSource };
 }
 
 interface PrCheckoutIntentParams {
@@ -313,15 +331,23 @@ async function resolvePrCheckoutTarget(params: {
   });
 }
 
+async function resolveDefaultBaseRef(
+  repoRoot: string,
+  deps: ResolveWorktreeCreationIntentDeps,
+): Promise<string> {
+  return requireDefault(await deps.resolveDefaultBaseRef(repoRoot));
+}
+
 async function resolveDefaultBranch(
   repoRoot: string,
   deps: ResolveWorktreeCreationIntentDeps,
 ): Promise<string> {
-  const baseBranch = await deps.resolveDefaultBranch(repoRoot);
-  if (!baseBranch) {
-    throw new Error("Unable to resolve repository default branch");
-  }
-  return baseBranch;
+  return requireDefault(await deps.resolveDefaultBranch(repoRoot));
+}
+
+function requireDefault(value: string | null): string {
+  if (!value) throw new Error("Unable to resolve repository default branch");
+  return value;
 }
 
 async function resolvePrHeadRef(params: {

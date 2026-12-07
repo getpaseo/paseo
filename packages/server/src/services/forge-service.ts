@@ -1,4 +1,5 @@
 import type { ForgeSearchKind } from "@getpaseo/protocol/messages";
+import type { ChangeRequestSource } from "./change-request-source.js";
 
 export type ForgeSearchRequestKind = ForgeSearchKind | "github-issue" | "github-pr" | "pr";
 
@@ -441,6 +442,8 @@ export interface CurrentPullRequestLookup {
   headRef: string;
   headSha?: string;
   headRepositoryOwner?: string;
+  /** Repository remote already resolved by workspace status polling. */
+  pollRemoteUrl?: string;
   /** Local branch name when it differs from the PR source ref. */
   currentBranch?: string;
 }
@@ -533,6 +536,8 @@ export interface ForgeService {
       onError?: (error: unknown) => void;
     },
   ): { unsubscribe: () => void };
+  /** Exact-URL change request observation adapter for watches, when supported by the forge. */
+  changeRequests?: ChangeRequestSource;
   invalidate(options: { cwd: string }): void;
   dispose?(): void;
 }

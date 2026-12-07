@@ -53,14 +53,14 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
 }
 
 /**
- * Shortcut action ids (`resolveShortcutKeysForAction`) for the builtins that have one.
+ * Action ids whose shortcut badge the builtins show, for the builtins that have one.
  * Both the sidebar row and the Appearance settings row read the badge from here so the
  * two never disagree about which shortcut belongs to which item.
  */
 const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
-  "new-workspace": "new-workspace",
+  "new-workspace": "paseo/workspace.new",
   history: null,
-  search: "toggle-command-center",
+  search: "paseo/command-center.toggle",
   schedules: null,
   usage: null,
 };
@@ -69,11 +69,8 @@ export function builtinSidebarNavShortcutAction(id: BuiltinSidebarItemId): strin
   return BUILTIN_SHORTCUT_ACTIONS[id];
 }
 
-/** Builtins that start hidden until the user turns them on: the Usage summary is opt-in. */
-const HIDDEN_BY_DEFAULT: ReadonlySet<BuiltinSidebarItemId> = new Set(["usage"]);
-
-function builtinVisibleByDefault(id: BuiltinSidebarItemId): boolean {
-  return !HIDDEN_BY_DEFAULT.has(id);
+function builtinVisibleByDefault(_id: BuiltinSidebarItemId): boolean {
+  return true;
 }
 
 export function pluginSidebarNavKey(

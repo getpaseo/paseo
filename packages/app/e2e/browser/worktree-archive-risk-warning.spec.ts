@@ -7,6 +7,11 @@ import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
+import {
   archiveWorkspaceFromDaemon,
   connectNewWorkspaceDaemonClient,
   createWorktreeViaDaemon,
@@ -17,9 +22,11 @@ import { getServerId } from "../support/helpers/server-id";
 import {
   clickArchiveWorkspaceMenuItem,
   expectWorkspaceAbsentFromSidebar,
+  selectSidebarStatusGrouping,
 } from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
+  pressArchiveShortcut,
   rowArchiveButton,
   undoButton,
   workspaceRow,
@@ -98,6 +105,22 @@ async function clickRowArchiveButton(page: Page, workspaceId: string): Promise<v
   await rowArchiveButton(page, workspaceId).click();
 }
 
+function rowArchivePendingIndicator(page: Page, workspaceId: string) {
+  return workspaceRow(page, workspaceId).getByTestId("workspace-archive-pending-indicator");
+}
+
+async function cycleThemeAndWaitForSidebar(page: Page, workspaceId: string): Promise<void> {
+  const rowBeforeThemeChange = await workspaceRow(page, workspaceId).elementHandle();
+  if (!rowBeforeThemeChange)
+    throw new Error("The workspace row must be mounted before cycling the theme");
+  await page.keyboard.press("ControlOrMeta+Alt+t");
+  await expect
+    .poll(() => rowBeforeThemeChange.evaluate((element) => element.isConnected), {
+      message: "the sidebar remounts after the theme changes",
+    })
+    .toBe(false);
+}
+
 interface SessionEnvelope {
   type?: unknown;
   message?: {
@@ -108,12 +131,8 @@ interface SessionEnvelope {
   };
 }
 
-function parseSessionEnvelope(message: string): SessionEnvelope | null {
-  try {
-    return JSON.parse(message) as SessionEnvelope;
-  } catch {
-    return null;
-  }
+function parseSessionEnvelope(message: string | Buffer): SessionEnvelope | null {
+  return parseWsJsonFrame<SessionEnvelope>(message);
 }
 
 function removeGitStatusFromDescriptors(value: unknown, workspaceId: string): number {
@@ -151,24 +170,25 @@ async function relayDaemon(
   let archiveRequests = 0;
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     browser.onMessage((message) => {
-      if (typeof message === "string") {
-        const request = parseSessionEnvelope(message)?.message;
-        if (
-          request?.type === "archive_workspace_request" &&
-          request.workspaceId === input.workspaceId
-        ) {
-          archiveRequests += 1;
-        }
+      const request = parseSessionEnvelope(message)?.message;
+      if (
+        request?.type === "archive_workspace_request" &&
+        request.workspaceId === input.workspaceId
+      ) {
+        archiveRequests += 1;
       }
       server.send(message);
     });
-    server.onMessage((message) => {
-      if (typeof message !== "string") {
-        browser.send(message);
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      if (assembled.text === null) {
+        sendWsFrames(browser, assembled.frames);
         return;
       }
-      const envelope = parseSessionEnvelope(message);
+      const envelope = parseSessionEnvelope(assembled.text);
       const response = envelope?.message;
       if (
         input.failCheckoutStatusFor &&
@@ -193,8 +213,8 @@ async function relayDaemon(
         browser.send(JSON.stringify(envelope));
         return;
       }
-      if (!envelope || !message.includes(input.workspaceId)) {
-        browser.send(message);
+      if (!envelope || !assembled.text.includes(input.workspaceId)) {
+        sendWsFrames(browser, assembled.frames);
         return;
       }
       descriptorRewrites += removeGitStatusFromDescriptors(envelope, input.workspaceId);
@@ -211,18 +231,28 @@ async function relayDaemon(
  * Holds the app's next checkout status request for `directory` once armed, so a test can act
  * while the archive waits for the host's answer.
  */
-async function holdCheckoutStatusRequest(page: Page, directory: string) {
+async function holdCheckoutStatusRequest(
+  page: Page,
+  worktree: { workspaceDirectory: string; workspaceId: string },
+) {
   let armed = false;
   let held: (() => void) | null = null;
+  let archiveRequests = 0;
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      const request = typeof message === "string" ? parseSessionEnvelope(message)?.message : null;
+      const request = parseSessionEnvelope(message)?.message;
+      if (
+        request?.type === "archive_workspace_request" &&
+        request.workspaceId === worktree.workspaceId
+      ) {
+        archiveRequests += 1;
+      }
       if (
         armed &&
         !held &&
         request?.type === "checkout_status_request" &&
-        request.cwd === directory
+        request.cwd === worktree.workspaceDirectory
       ) {
         held = () => server.send(message);
         return;
@@ -236,6 +266,7 @@ async function holdCheckoutStatusRequest(page: Page, directory: string) {
       armed = true;
     },
     waitForHeld: () => expect.poll(() => held !== null).toBe(true),
+    archiveRequests: () => archiveRequests,
     release: () => {
       if (!held) throw new Error("No checkout status request is held");
       held();
@@ -339,8 +370,94 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
     expect(warning.message()).toContain("1 unpushed commit");
 
     await expectWorktreeKept(page, worktree);
+    await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toHaveCount(0);
     expect(relay.archiveRequests()).toBe(0);
     expect(existsSync(path.join(worktree.workspaceDirectory, "DIRTY.md"))).toBe(true);
+  });
+
+  test("the row shows a trailing archive spinner without changing status or shifting layout", async ({
+    page,
+  }) => {
+    const worktree = await createWorktree("archive-risk-pending");
+    const statusRequest = await holdCheckoutStatusRequest(page, worktree);
+    await openSidebarRow(page, worktree.workspaceId);
+    const row = workspaceRow(page, worktree.workspaceId);
+    const title = page.getByTestId(
+      `sidebar-workspace-title-${getServerId()}:${worktree.workspaceId}`,
+    );
+    await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toHaveCount(0);
+    await expect(row.getByTestId("workspace-status-indicator-done")).toBeVisible();
+
+    const idleRowBox = await row.boundingBox();
+    const idleTitleBox = await title.boundingBox();
+    expect(idleRowBox).not.toBeNull();
+    expect(idleTitleBox).not.toBeNull();
+
+    statusRequest.arm();
+    await clickRowArchiveButton(page, worktree.workspaceId);
+    await statusRequest.waitForHeld();
+    try {
+      await expect(rowArchivePendingIndicator(page, worktree.workspaceId)).toBeVisible();
+      // Leading status must stay done — never turn into the Working status ring.
+      await expect(row.getByTestId("workspace-status-indicator-done")).toBeVisible();
+      await expect(row.getByTestId("workspace-status-indicator-loading")).toHaveCount(0);
+      await expect(row.getByTestId("workspace-status-indicator-running")).toHaveCount(0);
+
+      const archivingRowBox = await row.boundingBox();
+      const archivingTitleBox = await title.boundingBox();
+      expect(archivingRowBox).toEqual(idleRowBox);
+      expect(archivingTitleBox).toEqual(idleTitleBox);
+      expect(statusRequest.archiveRequests()).toBe(0);
+    } finally {
+      statusRequest.release();
+    }
+
+    await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
+    await expect(undoButton(page)).toBeVisible();
+  });
+
+  test("status grouping keeps the row in its original group with no Working badge while archiving", async ({
+    page,
+  }) => {
+    const worktree = await createWorktree("archive-risk-status-pending");
+    const statusRequest = await holdCheckoutStatusRequest(page, worktree);
+    await openSidebarRow(page, worktree.workspaceId);
+    await selectSidebarStatusGrouping(page);
+
+    const doneRows = page.getByTestId("sidebar-status-group-rows-done");
+    const row = doneRows.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${worktree.workspaceId}`,
+    );
+    const title = row.getByTestId(
+      `sidebar-workspace-title-${getServerId()}:${worktree.workspaceId}`,
+    );
+    await expect(row).toBeVisible();
+    await expect(row.getByTestId("project-status-badge")).toHaveCount(0);
+
+    const idleRowBox = await row.boundingBox();
+    const idleTitleBox = await title.boundingBox();
+    expect(idleRowBox).not.toBeNull();
+    expect(idleTitleBox).not.toBeNull();
+
+    statusRequest.arm();
+    await row.hover();
+    await rowArchiveButton(page, worktree.workspaceId).click();
+    await statusRequest.waitForHeld();
+    try {
+      await expect(row.getByTestId("workspace-archive-pending-indicator")).toBeVisible();
+      // Must remain in the Done group and never gain a Working status ring badge.
+      await expect(row).toBeVisible();
+      await expect(row.getByTestId("project-status-badge")).toHaveCount(0);
+
+      const archivingRowBox = await row.boundingBox();
+      const archivingTitleBox = await title.boundingBox();
+      expect(archivingRowBox).toEqual(idleRowBox);
+      expect(archivingTitleBox).toEqual(idleTitleBox);
+    } finally {
+      statusRequest.release();
+    }
+
+    await expectWorkspaceAbsentFromSidebar(page, worktree.workspaceId);
   });
 
   test("a worktree holding only new files warns when the repository hides untracked files", async ({
@@ -388,7 +505,7 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
   ): Promise<string> {
     const serverId = getServerId();
     const worktree = await createWorktree(slug);
-    const statusRequest = await holdCheckoutStatusRequest(page, worktree.workspaceDirectory);
+    const statusRequest = await holdCheckoutStatusRequest(page, worktree);
     await openSidebarRow(page, worktree.workspaceId);
     await workspaceRow(page, worktree.workspaceId).click();
     await expectAppRoute(page, buildHostWorkspaceRoute(serverId, worktree.workspaceId));
@@ -430,6 +547,82 @@ test.describe("Workspace archive risk warning for worktree backing", () => {
       () => gitActionsArchiveButton(page).click(),
     );
     await expectAppRoute(page, openedRoute);
+  });
+
+  async function openWorktreeWithCheckoutHeld(page: Page, slug: string) {
+    const worktree = await createWorktree(slug);
+    const statusRequest = await holdCheckoutStatusRequest(page, worktree);
+    // Opening the workspace can start a checkout read that the archive reuses.
+    statusRequest.arm();
+    await openSidebarRow(page, worktree.workspaceId);
+    await workspaceRow(page, worktree.workspaceId).click();
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), worktree.workspaceId));
+    return { worktree, statusRequest };
+  }
+
+  test("the archive shortcut works in another workspace while a checkout check is pending", async ({
+    page,
+  }) => {
+    const { worktree, statusRequest } = await openWorktreeWithCheckoutHeld(
+      page,
+      "archive-risk-switch-shortcut",
+    );
+
+    await pressArchiveShortcut(page);
+    await statusRequest.waitForHeld();
+    try {
+      const otherWorkspaceId = worktree.project.workspaceId;
+      await workspaceRow(page, otherWorkspaceId).click();
+      await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), otherWorkspaceId));
+
+      await pressArchiveShortcut(page);
+      await expect.poll(() => hostListsWorkspace(otherWorkspaceId)).toBe(false);
+    } finally {
+      statusRequest.release();
+    }
+    await expect.poll(() => hostListsWorkspace(worktree.workspaceId)).toBe(false);
+  });
+
+  test("the row button and shortcut send one archive for the same worktree", async ({ page }) => {
+    const { worktree, statusRequest } = await openWorktreeWithCheckoutHeld(
+      page,
+      "archive-risk-repeat-shortcut",
+    );
+
+    await clickRowArchiveButton(page, worktree.workspaceId);
+    await statusRequest.waitForHeld();
+    try {
+      await pressArchiveShortcut(page);
+    } finally {
+      statusRequest.release();
+    }
+
+    await expect.poll(() => hostListsWorkspace(worktree.workspaceId)).toBe(false);
+    expect(statusRequest.archiveRequests()).toBe(1);
+  });
+
+  test("keeps the newly opened workspace after a theme change during an archive check", async ({
+    page,
+  }) => {
+    const { worktree, statusRequest } = await openWorktreeWithCheckoutHeld(
+      page,
+      "archive-risk-theme",
+    );
+
+    await pressArchiveShortcut(page);
+    await statusRequest.waitForHeld();
+    const otherWorkspaceId = worktree.project.workspaceId;
+    const otherRoute = buildHostWorkspaceRoute(getServerId(), otherWorkspaceId);
+    try {
+      await cycleThemeAndWaitForSidebar(page, otherWorkspaceId);
+      await workspaceRow(page, otherWorkspaceId).click();
+      await expectAppRoute(page, otherRoute);
+    } finally {
+      statusRequest.release();
+    }
+
+    await expect.poll(() => hostListsWorkspace(worktree.workspaceId)).toBe(false);
+    await expectAppRoute(page, otherRoute);
   });
 
   test("archiving the open worktree from its git actions leaves it for a new workspace", async ({
